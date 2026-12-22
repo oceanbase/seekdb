@@ -382,6 +382,205 @@ mod tests {
             assert_eq!(parsed.contains_sensitive_routine_call(), sensitive, "{sql}");
         }
     }
+
+    #[test]
+    fn postgres_escape_continuations_and_scanners_stay_in_sync() {
+        let pg = SqlMode {
+            postgres: true,
+            ansi_quotes: true,
+            no_backslash_escapes: true,
+            ..SqlMode::default()
+        };
+        let ok = parse(
+            b"SELECT E'a'\n'\\n', E'\\xC3'--nospace\n '\\xA9', 'x'\n'y', 1 /*!99999 + 1 */, \
+              U&'\\0061\\+01D11E', U&'!0061\\' UESCAPE E'!', U&'\\D834'\n'\\DD1E', \
+              $tag$a;$$b$tag$, /* outer /* inner ; */ still outer */ 1--2\n, \
+              1 AS U&\"\\0041\", 2 AS U&\"!0042\" UESCAPE '!' FROM (SELECT 1 AS c) t WHERE U&\"\\0074\".c = 1",
+            SqlMode { postgres: true, ..SqlMode::default() },
+            ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX },
+        )
+        .unwrap();
+        let items = crate::query::query_projection(ok.root());
+        assert_eq!(items.len(), 11);
+        assert_eq!(crate::query::projection_expression(&items[0]).literal().unwrap().text, b"a\n");
+        assert_eq!(crate::query::projection_expression(&items[1]).literal().unwrap().text, "é".as_bytes());
+        assert_eq!(crate::query::projection_expression(&items[2]).literal().unwrap().text, b"xy");
+        assert_eq!(crate::query::projection_expression(&items[3]).literal().unwrap().integer, 1);
+        assert_eq!(crate::query::projection_expression(&items[4]).literal().unwrap().text, "a𝄞".as_bytes());
+        assert_eq!(crate::query::projection_expression(&items[5]).literal().unwrap().text, b"a\\");
+        assert_eq!(crate::query::projection_expression(&items[6]).literal().unwrap().text, "𝄞".as_bytes());
+        assert_eq!(crate::query::projection_expression(&items[7]).literal().unwrap().text, b"a;$$b");
+        assert_eq!(crate::query::projection_expression(&items[8]).literal().unwrap().integer, 1);
+        assert_eq!(crate::query::projection_alias(&items[9]).as_text(), b"A");
+        assert_eq!(crate::query::projection_alias(&items[10]).as_text(), b"B");
+
+        let plain_backslash = parse(
+            b"SELECT 'a\\nb\\%\\_\\Z'",
+            SqlMode { postgres: true, ..SqlMode::default() },
+            ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX },
+        )
+        .unwrap();
+        assert_eq!(
+            crate::query::projection_expression(&crate::query::query_projection(plain_backslash.root())[0])
+                .literal()
+                .unwrap()
+                .text,
+            b"a\\nb\\%\\_\\Z"
+        );
+
+        let default_comment = parse(
+            b"SELECT 1--2",
+            SqlMode::default(),
+            ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX },
+        )
+        .unwrap();
+        assert!(crate::query::projection_expression(&crate::query::query_projection(default_comment.root())[0])
+            .binary_expression()
+            .is_some());
+
+        for (bad, expected) in [
+            (&b"SELECT 'a' 'b'"[..], ParseErrorKind::Syntax),
+            (b"SELECT E'a' 'b'", ParseErrorKind::Syntax),
+            (b"SELECT upper('a' 'b')", ParseErrorKind::Syntax),
+            (b"SELECT upper(E'a' 'b')", ParseErrorKind::Syntax),
+            (b"SELECT E'\\uD834'\n'\\uDD1E'", ParseErrorKind::Syntax),
+            (b"SELECT E'\\uD834\\u0041'", ParseErrorKind::Syntax),
+            (b"SELECT E'\\uD834\\u12'", ParseErrorKind::InvalidEscape),
+            (b"SELECT E'abc\\'", ParseErrorKind::Syntax),
+            (b"SELECT U&'abc", ParseErrorKind::Syntax),
+            (b"SELECT $tag$abc", ParseErrorKind::Syntax),
+            (b"SELECT 1 /* a /* b */", ParseErrorKind::Syntax),
+            (b"SELECT U&'\\12'", ParseErrorKind::Syntax),
+            (b"SELECT U&'a' UESCAPE '+'", ParseErrorKind::Syntax),
+            (b"SELECT U&'a' UESCAPE 'ab'", ParseErrorKind::Syntax),
+            (b"SELECT U&'a' UESCAPE U&'!'", ParseErrorKind::Syntax),
+            (b"SELECT $bad", ParseErrorKind::Syntax),
+            (b"SELECT \"\"", ParseErrorKind::Syntax),
+            (b"SELECT 1 AS \"\"", ParseErrorKind::Syntax),
+            (b"SELECT 1 AS U&\"\"", ParseErrorKind::Syntax),
+            (b"SELECT `a`", ParseErrorKind::Syntax),
+            (b"SELECT 123abc", ParseErrorKind::Syntax),
+            (b"SELECT N'abc", ParseErrorKind::Syntax),
+            (b"SELECT U&\"abc", ParseErrorKind::Syntax),
+            (b"SELECT 1 -- \xff\n+ 2", ParseErrorKind::InvalidEncoding),
+            (b"SELECT 1 /* \xff */ + 2", ParseErrorKind::InvalidEncoding),
+            (b"SELECT \"\xff\"", ParseErrorKind::InvalidEncoding),
+            (b"SELECT 1\0 + 2", ParseErrorKind::InvalidEncoding),
+            (b"SELECT 1\0 ", ParseErrorKind::InvalidEncoding),
+            (b"SELECT 1\0\0", ParseErrorKind::InvalidEncoding),
+        ] {
+            let err = parse(bad, pg, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).err().unwrap();
+            assert_eq!(err.kind, expected, "{}", String::from_utf8_lossy(bad));
+        }
+        assert!(parse(b"SELECT 1\0", pg, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert_eq!(crate::postgres_object_name("2"), Some((None, "2".into())));
+        assert_eq!(crate::postgres_object_name("ns.2"), Some((Some("ns".into()), "2".into())));
+        assert_eq!(crate::postgres_object_name("\"\""), None);
+        assert!(parse(b"SELECT 'a' 'b', upper('a' 'b'), DATE \"2026-03-15\", `a`, 123abc, _utf8'x'", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert!(parse(b"SELECT 1\0 ", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert!(parse(b"SELECT 1\0", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert!(parse(b"SELECT 1::national character varying(5)", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_err());
+        let non_pg_dec = parse(b"SELECT 1::dec(5,2)", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).unwrap();
+        assert_eq!(crate::query::projection_expression(&crate::query::query_projection(non_pg_dec.root())[0]).named_cast().unwrap().2, "dec");
+        let pg_dec = parse(b"SELECT 1::national character varying(5), 1::dec(5,2)", pg, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).unwrap();
+        assert_eq!(crate::query::projection_expression(&crate::query::query_projection(pg_dec.root())[1]).named_cast().unwrap().2, "numeric");
+        assert_eq!(classify_statement(b"-- x\rSELECT 1", SqlMode::default()).kind, crate::StatementClass::Other);
+        assert_eq!(classify_statement(b"-- x\rSELECT 1", pg).kind, crate::StatementClass::Select);
+        let non_pg_eof_dash = crate::scan_sql(b"SELECT 1--", crate::ScanOptions {
+            mode: SqlMode::default(),
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: false,
+            preserve_case: true,
+        });
+        assert_eq!(non_pg_eof_dash.sql, b"SELECT ?--");
+
+        let prefix = b"--nospace\n/* a /* b ; */ c */ SELECT 1";
+        assert_eq!(classify_statement(prefix, pg).kind, crate::StatementClass::Select);
+
+        let batch = b"SELECT E'\\'', U&'!003B' UESCAPE '!', $t$a;$$b$t$, DATE E'2026-03-15', $1 AS U&\"!0061\" UESCAPE '!' /* a /* ; */ b */;--c\nSELECT 1";
+        let splits = crate::split_sql(batch, pg, false, StackBounds { low: 0, high: usize::MAX });
+        assert!(!splits.failed);
+        assert_eq!(splits.ends.len(), 2);
+        let scan = crate::scan_sql(batch, crate::ScanOptions {
+            mode: pg,
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: true,
+            preserve_case: true,
+        });
+        assert!(scan.error.is_empty(), "{}", scan.error);
+        assert_eq!(scan.sql, b"SELECT ?, ?, ?, ?, $1 AS U&\"!0061\" UESCAPE '!'");
+        assert_eq!(scan.literals[3].kind, crate::LiteralKind::Date);
+
+        let bad_utf8_split = crate::split_sql(b"SELECT 1; -- \xff\nSELECT 2", pg, false, StackBounds { low: 0, high: usize::MAX });
+        assert!(bad_utf8_split.failed);
+        assert_eq!(bad_utf8_split.error_kind, ParseErrorKind::InvalidEncoding);
+        let bad_utf8_scan = crate::scan_sql(b"SELECT 1 -- \xff", crate::ScanOptions {
+            mode: pg,
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: false,
+            preserve_case: true,
+        });
+        assert!(!bad_utf8_scan.error.is_empty());
+
+        for nul_input in [&b"SELECT 1\0 "[..], b"SELECT 1\0\0"] {
+            let s = crate::split_sql(nul_input, pg, false, StackBounds { low: 0, high: usize::MAX });
+            assert!(s.failed);
+            assert_eq!(s.error_kind, ParseErrorKind::InvalidEncoding);
+            let sc = crate::scan_sql(nul_input, crate::ScanOptions {
+                mode: pg,
+                parameterize: true,
+                filter_hints: false,
+                format: false,
+                batch_statement: false,
+                preserve_case: true,
+            });
+            assert!(!sc.error.is_empty());
+        }
+        assert!(!crate::split_sql(b"SELECT 1\0", pg, false, StackBounds { low: 0, high: usize::MAX }).failed);
+        let cstr_scan = crate::scan_sql(b"SELECT 1\0", crate::ScanOptions {
+            mode: pg,
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: false,
+            preserve_case: true,
+        });
+        assert!(cstr_scan.error.is_empty());
+        assert_eq!(cstr_scan.sql, b"SELECT ?");
+
+        let qual_uident = b"SELECT t.U&\"!0061\" UESCAPE '!', s.t.U&\"!0062\" UESCAPE '!', U&\"!0073\" UESCAPE '!'.U&\"!0074\" UESCAPE '!'.U&\"!0063\" UESCAPE '!' FROM t";
+        let qual_scan = crate::scan_sql(qual_uident, crate::ScanOptions {
+            mode: pg,
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: false,
+            preserve_case: true,
+        });
+        assert!(qual_scan.error.is_empty(), "{}", qual_scan.error);
+        assert!(qual_scan.literals.is_empty());
+        assert_eq!(qual_scan.sql, qual_uident);
+
+        let date_ident_scan = crate::scan_sql(b"SELECT DATE \"2026-03-15\"", crate::ScanOptions {
+            mode: pg,
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: false,
+            preserve_case: true,
+        });
+        assert!(date_ident_scan.error.is_empty());
+        assert!(date_ident_scan.literals.is_empty());
+    }
 }
 
 fn stack_failure(offset: usize) -> ParseFailure {
@@ -391,6 +590,16 @@ fn stack_failure(offset: usize) -> ParseFailure {
 pub fn parse(sql: &[u8], mode: SqlMode, parse_mode: ParseMode, bounds: StackBounds) -> Result<Parsed, ParseFailure> {
     let budget = &Budget::new(bounds);
     budget.checkpoint(0).map_err(|_| stack_failure(0))?;
+    if mode.postgres {
+        let raw = sql.strip_suffix(&[0]).unwrap_or(sql);
+        if let Some(offset) = crate::lex::postgres_utf8_error_offset(raw) {
+            return Err(ParseFailure::at(
+                ParseErrorKind::InvalidEncoding,
+                "invalid byte sequence for encoding UTF8",
+                Span { start: offset, end: offset },
+            ));
+        }
+    }
     let sql = &sql[..normalized_sql_length(sql)];
     let source = if parse_mode == ParseMode::RoutineDefinition {
         let mut source = Vec::with_capacity(b"CREATE\n".len() + sql.len());
@@ -436,6 +645,7 @@ fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
         parsed
     });
     if let Some(offset) = budget.failure() { return Err(stack_failure(offset)); }
+    if let Some(failure) = diagnostics.lexical_failure() { return Err(failure); }
     let parsed = parsed.map_err(|error| ParseFailure::syntax(
         if expanded_sql.is_empty() { sql } else { &expanded_sql }, mode, error, diagnostics,
     )).and_then(|(query, pl)| {

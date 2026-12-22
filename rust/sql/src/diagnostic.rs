@@ -35,6 +35,12 @@ impl From<crate::statement::SyntaxError> for error::Error {
                 };
                 Diagnostic::error(SqlState::SYNTAX_ERROR, message)
             }
+            parser::ParseErrorKind::InvalidEncoding => Diagnostic::error(
+                SqlState::CHARACTER_NOT_IN_REPERTOIRE, "invalid byte sequence for encoding UTF8",
+            ),
+            parser::ParseErrorKind::InvalidEscape => Diagnostic::error(
+                SqlState::INVALID_ESCAPE_SEQUENCE, "invalid Unicode escape",
+            ),
             parser::ParseErrorKind::StackLimit => Diagnostic::error(
                 SqlState::PROGRAM_LIMIT_EXCEEDED,
                 "parser stack limit exceeded",

@@ -126,6 +126,14 @@ pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 
+pub fn canonical_temporal_text(date: bool, value: i64) -> Option<String> {
+    if date {
+        Temporal::Date(Some(i32::try_from(value).ok()?)).iso_text()
+    } else {
+        Temporal::DateTime(Some(value)).iso_text()
+    }
+}
+
 pub fn postgres_input(
     value: String,
     target: Oid,
@@ -533,12 +541,45 @@ fn convert_representation(
                 .ok_or(FunctionError::InvalidTemporal)?;
                 sql_types::TemporalType::DateTime(precision)
             };
-            match Temporal::parse_canonical_literal(
-                literal.as_bytes(),
-                ty,
-                DateRepresentation::Epoch,
-                FractionalSecondsMode::Truncate,
-            ) {
+            let parsed = if target != Oid::DATE
+                && literal.as_bytes().get(19) == Some(&b'.')
+                && literal.len() > 26
+                && literal.as_bytes()[20..].iter().all(u8::is_ascii_digit)
+            {
+                let extra = literal.as_bytes()[26] >= b'5';
+                let max_ty = sql_types::TemporalType::DateTime(
+                    sql_types::FractionalSecondsPrecision::new(6).unwrap(),
+                );
+                Temporal::parse_canonical_literal(
+                    &literal.as_bytes()[..26],
+                    max_ty,
+                    DateRepresentation::Epoch,
+                    FractionalSecondsMode::Round,
+                )
+                .and_then(|t| match t {
+                    Temporal::DateTime(Some(micros)) => {
+                        Temporal::DateTime(Some(micros + i64::from(extra)))
+                            .assign(
+                                ty,
+                                FractionalSecondsMode::Round,
+                                DateRepresentation::Epoch,
+                                Default::default(),
+                                OverflowPolicy::Error,
+                            )
+                            .ok()
+                            .flatten()
+                    }
+                    other => Some(other),
+                })
+            } else {
+                Temporal::parse_canonical_literal(
+                    literal.as_bytes(),
+                    ty,
+                    DateRepresentation::Epoch,
+                    FractionalSecondsMode::Round,
+                )
+            };
+            match parsed {
                 Some(Temporal::Date(Some(n))) => Ok(ScalarValue::bigint(n.into())),
                 Some(Temporal::DateTime(Some(n))) => Ok(ScalarValue::bigint(n)),
                 _ if literal.as_bytes().get(4) == Some(&b'-')

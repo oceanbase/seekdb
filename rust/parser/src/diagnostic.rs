@@ -16,7 +16,10 @@ use crate::{budget::Budget, grammar, ParseDiagnostic, ParseErrorKind, Span, SqlM
 use std::cell::Cell;
 
 #[derive(Default)]
-pub(crate) struct Diagnostics(Cell<Option<RuleFailure>>);
+pub(crate) struct Diagnostics {
+    rule: Cell<Option<RuleFailure>>,
+    lexical: Cell<Option<(ParseErrorKind, Span)>>,
+}
 
 #[derive(Clone, Copy)]
 struct RuleFailure {
@@ -26,12 +29,28 @@ struct RuleFailure {
 }
 
 impl Diagnostics {
-    pub(crate) fn clear(&self) { self.0.take(); }
+    pub(crate) fn clear(&self) {
+        self.rule.take();
+        self.lexical.take();
+    }
+
+    pub(crate) fn lexical(&self, kind: ParseErrorKind, span: Span) -> &'static str {
+        if self.lexical.get().is_none_or(|(_, prev)| prev.start < span.start) {
+            self.lexical.set(Some((kind, span)));
+        }
+        "invalid escape string"
+    }
+
+    // An invalid token must not become a different valid production when
+    // PEG backtracks (for example a type name followed by a string).
+    pub(crate) fn lexical_failure(&self) -> Option<ParseFailure> {
+        self.lexical.get().map(|(kind, span)| ParseFailure::at(kind, "invalid escape string", span))
+    }
 
     pub(crate) fn record(&self, message: &'static str, span: Span, offset: usize) -> &'static str {
-        let failure = self.0.get();
+        let failure = self.rule.get();
         if failure.as_ref().is_none_or(|previous| previous.offset < offset) {
-            self.0.set(Some(RuleFailure { offset, span, message }));
+            self.rule.set(Some(RuleFailure { offset, span, message }));
         }
         message
     }
@@ -70,7 +89,7 @@ impl ParseFailure {
             expected: error.expected.tokens().map(str::to_owned).collect(),
             detail: detail.into(),
         };
-        if let Some(failure) = diagnostics.0.get().filter(|failure|
+        if let Some(failure) = diagnostics.rule.get().filter(|failure|
             failure.offset == error.location
                 && error.expected.tokens().any(|expected| expected == failure.message)) {
             diagnostic.span = failure.span;

@@ -100,7 +100,19 @@ fn character_position(source: &[u8], leading: usize, offset: usize) -> Option<us
 
 fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, mode: parser::SqlMode) -> Result<ParsedStatement<'_>, SyntaxError> {
     let leading = sql.len() - sql.trim_ascii_start().len();
-    let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
+    let source = if mode.postgres {
+        let raw = sql.strip_suffix(&[0]).unwrap_or(sql);
+        if let Some(offset) = raw.iter().position(|&b| b == 0) {
+            return Err(SyntaxError {
+                kind: parser::ParseErrorKind::InvalidEncoding,
+                position: character_position(raw, 0, offset),
+                token: None,
+            });
+        }
+        raw.trim_ascii()
+    } else {
+        sql[..parser::normalized_sql_length(sql)].trim_ascii()
+    };
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
         None => {

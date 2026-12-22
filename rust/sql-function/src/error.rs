@@ -99,6 +99,12 @@ impl From<sql_session::SessionError> for FunctionError {
     }
 }
 
+impl FunctionError {
+    pub fn is_invalid_decimal_literal(&self) -> bool {
+        matches!(self, Self::Decimal(DecimalError::InvalidLiteral))
+    }
+}
+
 impl std::fmt::Display for FunctionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "function execution failed: {self:?}")

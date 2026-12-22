@@ -135,7 +135,7 @@ pub(crate) fn executable_sql_with_comments<'sql>(
     mode: SqlMode,
     execute: bool,
 ) -> Result<ExpandedSql<'sql>, peg::error::ParseError<usize>> {
-    if !sql.windows(3).any(|bytes| bytes == b"/*!") {
+    if mode.postgres || !sql.windows(3).any(|bytes| bytes == b"/*!") {
         return Ok(ExpandedSql { text: Cow::Borrowed(sql), comments: Vec::new() });
     }
     let spans = sql::executable_comments(sql, mode, false, &Budget::lexical_scan(), &Diagnostics::default())?;
@@ -261,11 +261,30 @@ impl Tail {
 
 peg::parser! {
     pub grammar sql(mode: SqlMode, pl: bool, budget: &Budget, diagnostics: &Diagnostics) for [u8] {
+        rule pg_block_comment()
+            = #{|input: &[u8], pos| {
+                match crate::lex::block_comment_end(input, pos, true) {
+                    Some(end) => peg::RuleResult::Matched(end, ()),
+                    None => peg::RuleResult::Failed,
+                }
+            }}
+        rule pg_dollar_opaque()
+            = #{|input: &[u8], pos| {
+                match crate::lex::dollar_quoted_body(input, pos) {
+                    Some(Ok((_, end))) => peg::RuleResult::Matched(end, ()),
+                    _ => peg::RuleResult::Failed,
+                }
+            }}
         rule opaque_comment_token()
-            = "'" ("''" / enabled(!mode.no_backslash_escapes) "\\" [_] / !"'" [_])* "'"
-            / "\"" ("\"\"" / enabled(!mode.ansi_quotes && !mode.no_backslash_escapes) "\\" [_] / !"\"" [_])* "\""
-            / "`" ("``" / !"`" [_])* "`"
-            / "/*" !"!" (!"*/" [_])* "*/"
+            = enabled(mode.postgres) (pg_dollar_opaque()
+                / [b'e'|b'E'] "'" ("''" / "\\" [_] / !"'" [_])* "'"
+                / [b'n'|b'N'] "'" ("''" / !"'" [_])* "'"
+                / [b'u'|b'U'] "&'" ("''" / !"'" [_])* "'"
+                / [b'u'|b'U'] "&\"" ("\"\"" / !"\"" [_])* "\"")
+            / "'" ("''" / enabled(!mode.postgres && !mode.no_backslash_escapes) "\\" [_] / !"'" [_])* "'"
+            / "\"" ("\"\"" / enabled(!mode.postgres && !mode.ansi_quotes && !mode.no_backslash_escapes) "\\" [_] / !"\"" [_])* "\""
+            / enabled(!mode.postgres) "`" ("``" / !"`" [_])* "`"
+            / block_comment()
             / line_comment()
         rule executable_comment_start() -> (usize,usize)
             = start:position!() "/*!" ([b'0'..=b'9']*<5>)? content:position!() { (start,content) }
@@ -286,8 +305,12 @@ peg::parser! {
         rule syntax_text(value: rule<&'input [u8]>) -> &'input str
             = bytes:value() {? std::str::from_utf8(bytes).map_err(|_| "UTF-8 syntax text") }
         rule space() = [b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c']
-        rule line_comment() = ("--" &(space() / ![_]) / "#" enabled(!mode.postgres)) (!"\n" [_])*
-        rule block_comment() = "/*" !"!" (!"*/" [_])* "*/"
+        rule line_comment()
+            = enabled(mode.postgres) "--" (![b'\n' | b'\r'] [_])*
+            / enabled(!mode.postgres) ("--" &(space() / ![_]) / "#") (!"\n" [_])*
+        rule block_comment()
+            = enabled(mode.postgres) pg_block_comment()
+            / enabled(!mode.postgres) "/*" !"!" (!"*/" [_])* "*/"
         rule _() = quiet!{(space() / block_comment() / line_comment())*}
         rule hint_gap() = quiet!{(space() / !"/*+" block_comment())*}
         rule cont() = [b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$' | b'\x80'..=b'\xff']
@@ -301,21 +324,53 @@ peg::parser! {
         rule kw(word: &'static str) -> () = keyword(word) _
         rule distinct_keyword() = kw("distinct") / kw("distinctrow") / kw("unique")
         rule hint_slot() -> Option<Vec<Node>> = hint_gap() value:hints()? !"/*+" _ { value }
+        rule unterminated_pg_block_comment()
+            = #{|input: &[u8], pos| {
+                if input.get(pos..pos + 2) == Some(b"/*")
+                    && crate::lex::block_comment_end(input, pos, true).is_none()
+                {
+                    peg::RuleResult::Matched(input.len(), ())
+                } else {
+                    peg::RuleResult::Failed
+                }
+            }}
+        rule unterminated_pg_dollar_quote()
+            = #{|input: &[u8], pos| {
+                if matches!(
+                    crate::lex::dollar_quoted_body(input, pos),
+                    Some(Err(crate::ParseErrorKind::Syntax))
+                ) {
+                    peg::RuleResult::Matched(input.len(), ())
+                } else {
+                    peg::RuleResult::Failed
+                }
+            }}
         rule unterminated_token() -> &'static str
-            = "/*" (!"*/" [_])* ![_] { "unterminated block comment" }
-            / "'" ("''" / enabled(!mode.no_backslash_escapes) "\\" [_] / !"'" [_])* ![_] { "unterminated string literal" }
-            / "\"" ("\"\"" / enabled(!mode.ansi_quotes && !mode.no_backslash_escapes) "\\" [_] / !"\"" [_])* ![_] {
-                if mode.ansi_quotes { "unterminated quoted identifier" } else { "unterminated string literal" }
+            = enabled(mode.postgres) unterminated_pg_block_comment() { "unterminated block comment" }
+            / enabled(mode.postgres) unterminated_pg_dollar_quote() { "unterminated dollar-quoted string" }
+            / enabled(mode.postgres) [b'e'|b'E'] "'" ("''" / "\\" [_] / !"'" [_])* ![_] { "unterminated string literal" }
+            / enabled(mode.postgres) [b'n'|b'N'] "'" ("''" / !"'" [_])* ![_] { "unterminated string literal" }
+            / enabled(mode.postgres) [b'u'|b'U'] "&'" ("''" / !"'" [_])* ![_] { "unterminated string literal" }
+            / enabled(mode.postgres) [b'u'|b'U'] "&\"" ("\"\"" / !"\"" [_])* ![_] { "unterminated quoted identifier" }
+            / enabled(!mode.postgres) "/*" (!"*/" [_])* ![_] { "unterminated block comment" }
+            / "'" ("''" / enabled(!mode.postgres && !mode.no_backslash_escapes) "\\" [_] / !"'" [_])* ![_] { "unterminated string literal" }
+            / "\"" ("\"\"" / enabled(!mode.postgres && !mode.ansi_quotes && !mode.no_backslash_escapes) "\\" [_] / !"\"" [_])* ![_] {
+                if mode.postgres || mode.ansi_quotes { "unterminated quoted identifier" } else { "unterminated string literal" }
             }
-            / "`" ("``" / !"`" [_])* ![_] { "unterminated quoted identifier" }
+            / enabled(!mode.postgres) "`" ("``" / !"`" [_])* ![_] { "unterminated quoted identifier" }
         rule quoted_hex_token() = [b'x'|b'X'] "'" (!"'" [_])* "'"
         rule quoted_bit_diagnostic() -> &'static str
             = [b'b'|b'B'] "'" text:$((!"'" [_])*) "'" {
                 if text.iter().all(|byte| matches!(byte,b'0'|b'1')) { "" }
                 else { "invalid binary literal" }
             }
+        rule object_ident() -> Name
+            = ident()
+            / !([b'e'|b'E'] "'" / [b'n'|b'N'] "'" / [b'u'|b'U'] "&" [b'\''|b'"'])
+              start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
+              { Name { text: identifier(text, mode), quoted: false, start, end } }
         pub rule object_name() -> (Option<String>, String)
-            = _ schema:(schema:qualified_ident() "." _ { schema.text })? name:qualified_ident()
+            = _ schema:(schema:object_ident() "." _ { schema.text })? name:object_ident()
                 { (schema, name.text) }
         pub rule diagnostic_token(offset: usize) -> (crate::Span, &'static str) = tokens:(space()* span:(
             value:(temporal_literal() / number()) { (crate::Span { start:value.start,end:value.end },"") }
@@ -336,14 +391,31 @@ peg::parser! {
             }
         rule enabled(value: bool) = quiet!{ {? if value { Ok(()) } else { Err("SQL mode") } } }
         rule reserved_word() = text:syntax_text(<$(word())>) {? if reserved(text, mode.postgres) { Ok(()) } else { Err("reserved keyword") } }
+        rule pg_uident() -> Name
+            = start:position!() raw:$([b'u'|b'U'] "&\"" ("\"\"" / !"\"" [_])* "\"") _
+              uescape:uescape_clause()? end:position!() _ {?
+                let bytes = crate::lex::decode_unicode_escape_strings(&[&raw[2..]], uescape.as_deref())
+                    .and_then(|v| if v.is_empty() { Err(crate::ParseErrorKind::Syntax) } else { Ok(v) })
+                    .map_err(|kind| diagnostics.lexical(kind, crate::Span { start, end }))?;
+                let text = String::from_utf8(bytes).map_err(|_| "UTF-8 identifier")?;
+                Ok(Name { text, quoted: true, start, end })
+            }
         rule ident() -> Name
-            = quiet!{ start:position!() text:syntax_text(<$("`" ("``" / !"`" [_])* "`")>) end:position!() _
+            = quiet!{ enabled(!mode.postgres) start:position!() text:syntax_text(<$("`" ("``" / !"`" [_])* "`")>) end:position!() _
                 { Name { text: text[1..text.len()-1].replace("``", "`"), quoted: true, start, end } }
-            / enabled(mode.ansi_quotes) start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
-                { Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end } }
-            / !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
+            / enabled(mode.postgres) value:pg_uident() { value }
+            / enabled(mode.postgres || mode.ansi_quotes) start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
+                {?
+                    let body = &text[1..text.len()-1];
+                    if mode.postgres && body.is_empty() {
+                        return Err(diagnostics.lexical(crate::ParseErrorKind::Syntax, crate::Span { start, end }));
+                    }
+                    Ok(Name { text: body.replace("\"\"", "\""), quoted: true, start, end })
+                }
+            / !(enabled(mode.postgres) ([b'e'|b'E'] "'" / [b'n'|b'N'] "'" / [b'u'|b'U'] "&" [b'\''|b'"'] / "$"))
+                !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
-            / !(number() / binary_literal() / ("0X" hex_digit()+ / "0B" [b'0'|b'1']+) !cont())
+            / enabled(!mode.postgres) !(number() / binary_literal() / ("0X" hex_digit()+ / "0B" [b'0'|b'1']+) !cont())
                 start:position!() text:syntax_text(<$([b'0'..=b'9']+ word())>) end:position!() _
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
             } / expected!("identifier")
@@ -355,10 +427,13 @@ peg::parser! {
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
         rule dotted_ident() -> Name = ident() / name_keyword()
         rule qualified_ident() -> Name = ident()
-            / start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
-            { Name { text: identifier(text,mode), quoted: false, start, end } }
+            / enabled(mode.postgres) !([b'e'|b'E'] "'" / [b'n'|b'N'] "'" / [b'u'|b'U'] "&" [b'\''|b'"'] / "$")
+              start:position!() text:syntax_text(<$(word())>) end:position!() _
+              { Name { text: identifier(text,mode), quoted: false, start, end } }
+            / enabled(!mode.postgres) start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
+              { Name { text: identifier(text,mode), quoted: false, start, end } }
         rule qualified_name() -> Vec<Name>
-            = &quiet!{(cont()+ / ident()) _ "."} !([b'0'..=b'9']+ _ ".")
+            = &quiet!{ident() _ "." / cont()+ _ "."} !([b'0'..=b'9']+ _ ".")
                 first:qualified_ident() "." _ rest:(qualified_ident() ++ ("." _)) {
             let mut parts=vec![first];parts.extend(rest);parts
         }
@@ -400,33 +475,86 @@ peg::parser! {
                 / "." [b'0'..=b'9']+ ([b'e' | b'E'] [b'+' | b'-']? [b'0'..=b'9']+)?
             )>) end:position!() _
                 {? Node::number(text, start, end) }
+        rule horiz_space() = [b' ' | b'\t' | b'\x0b' | b'\x0c']
+        rule pg_string_gap()
+            = (horiz_space() / "--" (![b'\n' | b'\r'] [_])*)* [b'\n' | b'\r']
+              (horiz_space() / [b'\n' | b'\r'] / "--" (![b'\n' | b'\r'] [_])*)*
+        rule escape_segment() -> &'input [u8]
+            = text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") { text }
         rule string_segment(quote: rule<()>) -> &'input [u8]
-            = text:$(quote() (quote() quote() / enabled(!mode.no_backslash_escapes) "\\" [_]
-                / !(quote() / enabled(!mode.no_backslash_escapes) "\\") [_])* quote()) { text }
-        rule string_gap() = [b' '|b'\t'|b'\n'|b'\r'|b'\x0c']+ / "--" [b'\n'|b'\r']
+            = text:$(quote() (quote() quote() / enabled(!mode.postgres && !mode.no_backslash_escapes) "\\" [_]
+                / !(quote() / enabled(!mode.postgres && !mode.no_backslash_escapes) "\\") [_])* quote()) { text }
+        rule string_gap()
+            = enabled(mode.postgres) pg_string_gap()
+            / enabled(!mode.postgres) ([b' '|b'\t'|b'\n'|b'\r'|b'\x0c']+ / "--" [b'\n'|b'\r'])
         rule string_token(quote: rule<()>) -> Node
             = start:position!() parts:(string_segment(&quote) ++ string_gap()) end:position!() _ {?
-                let mut text=decode(parts[0],mode.no_backslash_escapes);
+                let no_escapes = mode.postgres || mode.no_backslash_escapes;
+                let mut text=decode(parts[0],no_escapes);
                 let children=if parts.len()>1 { vec![Node::new(Kind::StringColumnName,vec![]).bytes(text.clone())] } else { vec![] };
-                for part in &parts[1..] { text.extend_from_slice(&decode(part,mode.no_backslash_escapes)); }
+                for part in &parts[1..] { text.extend_from_slice(&decode(part,no_escapes)); }
+                if mode.postgres {
+                    crate::lex::validate_postgres_utf8(&text)
+                        .map_err(|kind| diagnostics.lexical(kind, crate::Span { start, end }))?;
+                }
                 Node::new(Kind::String,children).bytes(text).expression(start,end)
             }
-        rule string() -> Node = quiet!{
-            enabled(mode.postgres) start:position!() "$$" text:$((!"$$" [_])*) "$$" end:position!() _ {?
-                Node::new(Kind::String, vec![]).bytes(text.to_vec()).expression(start, end)
+        rule pg_dollar_raw() -> Result<Vec<u8>, crate::ParseErrorKind>
+            = #{|input: &[u8], pos| {
+                match crate::lex::dollar_quoted_body(input, pos) {
+                    Some(Ok((body, end))) => peg::RuleResult::Matched(end, Ok(body.to_vec())),
+                    Some(Err(kind)) => peg::RuleResult::Matched(input.len(), Err(kind)),
+                    None => peg::RuleResult::Failed,
+                }
+            }}
+        rule pg_dollar_start()
+            = #{|input: &[u8], pos| {
+                if crate::lex::dollar_quote_delimiter(input, pos).is_some() {
+                    peg::RuleResult::Matched(pos, ())
+                } else {
+                    peg::RuleResult::Failed
+                }
+            }}
+        rule pg_string_start() = "'" / [b'e'|b'E'] "'" / [b'u'|b'U'] "&'" / pg_dollar_start()
+        rule base_string() -> Node
+            = enabled(mode.postgres) start:position!() raw:pg_dollar_raw() end:position!() _ {?
+                let value = raw.map_err(|kind| diagnostics.lexical(kind, crate::Span { start, end }))?;
+                Node::new(Kind::String, vec![]).bytes(value).expression(start, end)
             }
             / enabled(mode.postgres) start:position!() [b'e'|b'E']
-            text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") end:position!() _ {?
-                Node::new(Kind::String,vec![]).bytes(decode(text,false)).expression(start,end)
+            parts:(escape_segment() ++ pg_string_gap()) end:position!() _ {?
+                let value = crate::lex::decode_escape_strings(&parts)
+                    .map_err(|kind| diagnostics.lexical(kind, crate::Span { start, end }))?;
+                Node::new(Kind::String, vec![]).bytes(value).expression(start, end)
             }
             / string_token(<"'">)
-            / enabled(!mode.ansi_quotes) value:string_token(<"\"">) { value }} / expected!("string literal")
+            / enabled(!mode.postgres && !mode.ansi_quotes) value:string_token(<"\"">) { value }
+        rule uescape_clause() -> Vec<u8>
+            = kw("uescape") value:(s:base_string() { Ok(s.as_text().to_vec()) }
+                / pos:position!() { Err(pos) }) {?
+                value.map_err(|pos| diagnostics.lexical(crate::ParseErrorKind::Syntax, crate::Span { start: pos, end: pos }))
+            }
+        rule string() -> Node = quiet!{
+            enabled(mode.postgres) start:position!() [b'u'|b'U'] "&"
+            parts:(string_segment(<"'">) ++ pg_string_gap()) _ uescape:uescape_clause()? end:position!() _ {?
+                let value = crate::lex::decode_unicode_escape_strings(&parts, uescape.as_deref())
+                    .map_err(|kind| diagnostics.lexical(kind, crate::Span { start, end }))?;
+                Node::new(Kind::String, vec![]).bytes(value).expression(start, end)
+            }
+            / base_string()
+        } / expected!("string literal")
         rule string_expression() -> Node
             = charset_literal()
-            / &("n'" / "N'") start:position!() [b'n'|b'N'] value:string_token(<"'">) {
+            / enabled(mode.postgres) &("n'" / "N'") start:position!() [b'n'|b'N'] value:string_token(<"'">) {?
+                let end = value.end;
+                let target = Node::new(Kind::CastType, vec![]).text("bpchar".into()).at(start, start + 1);
+                let name = Node::new(Kind::Ident, vec![]).text("cast".into()).at(start, start);
+                Node::named_call(Kind::Cast, name, vec![value, target]).expression(start, end)
+            }
+            / enabled(!mode.postgres) &("n'" / "N'") start:position!() [b'n'|b'N'] value:string_token(<"'">) {
                 let end=value.end;value.with_kind(Kind::NationalString).at(start,end)
             }
-            / first:string() rest:string()* {?
+            / first:string() rest:(enabled(!mode.postgres) s:string() { s })* {?
             if rest.is_empty() { Ok(first) }
             else {
                 let (start,end)=(first.start,rest.last().unwrap().end);
@@ -446,8 +574,9 @@ peg::parser! {
             / temporal_literal() / binary_literal() / number() / string_expression() / bool_null()
         rule temporal_kind() -> Kind = keyword("date") { Kind::DateLiteral }
             / keyword("time") { Kind::TimeLiteral } / keyword("timestamp") { Kind::TimestampLiteral }
-        rule temporal_literal() -> Node = start:position!() kind:temporal_kind() _
-            text:("'" text:$([^b'\'']*) "'" { text } / "\"" text:$([^b'"']*) "\"" { text }) end:position!() _ {?
+        rule temporal_literal() -> Node
+            = enabled(!mode.postgres) start:position!() kind:temporal_kind() _
+              text:("'" text:$([^b'\'']*) "'" { text } / "\"" text:$([^b'"']*) "\"" { text }) end:position!() _ {?
                 Node::new(kind,vec![]).bytes(text.to_vec()).expression(start,end)
             }
         rule parameter() -> Node
@@ -494,9 +623,31 @@ peg::parser! {
             ) _ {
                 Node::new(Kind::UserVariable,vec![]).text(name.0).at(start,name.1)
         }} / expected!("user variable")
+        rule pg_typed_literal_name() -> (Option<Node>, String)
+            = schema:ident() "." _ name:ident() { (Some(Node::name(schema)), name.text) }
+            / name:(kw("smallint") { "int2".into() }
+                / (kw("int") / kw("integer")) { "int4".into() }
+                / kw("bigint") { "int8".into() }
+                / kw("boolean") { "bool".into() }
+                / kw("real") { "float4".into() }
+                / kw("double") kw("precision") { "float8".into() }
+                / (kw("decimal") / kw("dec") / kw("numeric")) { "numeric".into() }
+                / ((kw("national") (kw("character") / kw("char")) / kw("nchar") / kw("character") / kw("char")) kw("varying") / kw("varchar")) { "varchar".into() }
+                / (kw("national") (kw("character") / kw("char")) / kw("nchar") / kw("char") / kw("character")) { "bpchar".into() }
+                / !(kw("end") / kw("offset") / kw("except") / kw("intersect") / kw("returning")
+                    / kw("ilike") / kw("similar") / kw("escape") / kw("uescape"))
+                  value:ident() { if value.quoted && value.text == "char" { "\"char\"".into() } else { value.text } }) { (None, name) }
+        rule pg_typed_literal_target() -> Node
+            = start:position!() target:pg_typed_literal_name()
+              parameters:("(" _ values:(type_size() ++ ("," _)) ")" _ { values })? end:position!() {
+                let (schema, name) = target;
+                let mut children = parameters.unwrap_or_default();
+                if let Some(schema) = schema { children.insert(0, schema); }
+                Node::new(Kind::CastType, children).text(name).at(start, end)
+            }
         rule atom(level: usize) -> Node
             = temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
-            / enabled(mode.postgres) start:position!() &(ident() [b'\'']) target:pg_cast_type() value:string() {?
+            / enabled(mode.postgres) start:position!() target:pg_typed_literal_target() &pg_string_start() value:string() {?
                 let end=value.end;
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
@@ -625,7 +776,7 @@ peg::parser! {
         }
         rule star() -> Node = start:position!() "*" end:position!() _ {? Node::new(Kind::Star, vec![]).expression(start, end) }
         rule function_argument(level: usize) -> Node = value:expr(level)
-            alias:(enabled(!value.is_wildcard()) kw("as")? label:(name:ident() { Node::name(name) } / string()) { label })? {
+            alias:(enabled(!mode.postgres && !value.is_wildcard()) kw("as")? label:(name:ident() { Node::name(name) } / string()) { label })? {
                 match alias {
                     Some(alias) => { let (start,end)=(value.start,alias.end); Node::new(Kind::AliasedArgument,vec![value,alias]).at(start,end) },
                     None => value,
@@ -665,7 +816,7 @@ peg::parser! {
                 }
                 / kw("point") "(" _ x:expr(level) "," _ y:expr(level) ")" { Node::callable(Kind::Point,vec![x,y]) }
             ) end:position!() _ {? value.expression(start,end) }
-        rule charset_literal() -> Node = start:position!() charset:((kw("_utf8") / kw("_utf8mb4") / kw("_utf8mb3")) { "utf8mb4" } / kw("_binary") { "binary" })
+        rule charset_literal() -> Node = enabled(!mode.postgres) start:position!() charset:((kw("_utf8") / kw("_utf8mb4") / kw("_utf8mb3")) { "utf8mb4" } / kw("_binary") { "binary" })
             value:(string() / binary_literal()) {
                 let end=value.end;
                 Node::new(Kind::CharsetLiteral,vec![Node::new(Kind::Charset,vec![]).text(charset.into()),value]).at(start,end)
@@ -984,14 +1135,14 @@ peg::parser! {
         rule expr(level: usize) -> Node = left:xor_expr(level) rest:((kw("or") / enabled(!mode.pipes_as_concat) "||" _) right:xor_expr(level) { right })* {? boolean_chain("or", left, rest) }
         rule expr_list(level: usize) -> Vec<Node> = values:(expr(level) ++ ("," _)) { values }
         rule projection_label() -> Node
-            = start:position!() text:$("`" ("``" / !"`" [_])* "`") end:position!() _ {
+            = enabled(!mode.postgres) start:position!() text:$("`" ("``" / !"`" [_])* "`") end:position!() _ {
                 Node::new(Kind::Ident,vec![]).bytes(decode(text,true)).value(1).at(start,end)
             }
-            / enabled(mode.ansi_quotes) start:position!() text:$("\"" ("\"\"" / !"\"" [_])* "\"") end:position!() _ {
+            / enabled(!mode.postgres && mode.ansi_quotes) start:position!() text:$("\"" ("\"\"" / !"\"" [_])* "\"") end:position!() _ {
                 Node::new(Kind::Ident,vec![]).bytes(decode(text,true)).value(1).at(start,end)
             }
             / name:ident() { Node::name(name) }
-            / string()
+            / enabled(!mode.postgres) value:string() { value }
         rule item(level: usize) -> Node = expression:(star() / expr(level)) alias:(enabled(!expression.is_wildcard()) value:(
                 enabled(mode.postgres) kw("as") name:qualified_ident() { Node::name(name) }
                 / (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
@@ -1820,7 +1971,15 @@ peg::parser! {
                 Node::new(Kind::CastType,children).text(name).at(start,end)
             }
         rule pg_type_alias() -> String
-            = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
+            = enabled(mode.postgres) value:(kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
+                / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
+                / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
+                / (kw("decimal") / kw("dec")) { "numeric".into() }
+                / (kw("national") (kw("character") / kw("char")) / kw("nchar") / kw("character") / kw("char")) kw("varying") { "varchar".into() }
+                / (kw("national") (kw("character") / kw("char")) / kw("nchar") / kw("char") / kw("character")) { "char".into() }
+                / value:ident() { if value.quoted && value.text == "char" { "\"char\"".into() } else { value.text } }
+                / !([b'u'|b'U'] "&\"" / "$") value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() }) { value }
+            / enabled(!mode.postgres) value:(kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
                 / kw("decimal") { "numeric".into() }
@@ -1828,7 +1987,7 @@ peg::parser! {
                 / "\"char\"" _ { "\"char\"".into() }
                 / (kw("char") / kw("character")) { "char".into() }
                 / value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() }
-                / value:ident() { value.text })
+                / value:ident() { value.text }) { value }
         rule cast_type() -> Node
             = start:position!() (kw("nchar") / kw("national") (kw("char") / kw("character")))
                 parameters:("(" _ value:string_length() ")" _ { vec![value] })? end:position!() {?
