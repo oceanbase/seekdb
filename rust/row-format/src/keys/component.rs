@@ -299,6 +299,32 @@ fn restore_numeric(key: &mut &[u8]) -> Result<ScalarValue, Error> {
             {
                 return Err(Error::InvalidRow);
             }
+            // Up to 38 significant or whole digits fit in i128. Recover
+            // directly without constructing and parsing a SQL exponent.
+            if len <= 38 && exponent <= 38 {
+                let mut coefficient = 0i128;
+                for &byte in &key[..len] {
+                    let digit = byte ^ mask;
+                    if !digit.is_ascii_digit() {
+                        return Err(Error::InvalidRow);
+                    }
+                    coefficient = coefficient * 10 + i128::from(digit - b'0');
+                }
+                let shift = exponent.checked_sub(len as i32).ok_or(Error::InvalidRow)?;
+                let scale = if shift > 0 {
+                    coefficient *= 10i128.pow(shift as u32);
+                    0
+                } else {
+                    u16::try_from(shift.unsigned_abs()).map_err(|_| Error::InvalidRow)?
+                };
+                if class == 1 {
+                    coefficient = -coefficient;
+                }
+                *key = &key[len + 1..];
+                let decimal =
+                    Decimal::numeric(coefficient.into(), scale).map_err(|_| Error::InvalidRow)?;
+                return ScalarValue::decimal(decimal).map_err(|_| Error::InvalidRow);
+            }
             let mut text = String::with_capacity(len + 10);
             if class == 1 {
                 text.push('-');
@@ -704,6 +730,31 @@ mod tests {
             bytes
         });
         assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn numeric_roundtrip_at_the_machine_integer_boundary() {
+        let ty = Oid::NUMERIC.sql_type();
+        let format = KeyFormat::new(&ty, KeyOrder::default());
+        for places in [37, 38, 39] {
+            for literal in [
+                "9".repeat(places),
+                format!("-{}0.00", "9".repeat(places - 1)),
+                format!("0.{}730", "0".repeat(places)),
+            ] {
+                let decimal = Decimal::from_sql_text(literal.as_bytes()).unwrap();
+                let field = ScalarValue::decimal(decimal).unwrap();
+                let key = encoded(Oid::NUMERIC, &field);
+                let mut image = Vec::new();
+                format
+                    .save(&field, |bytes| image.extend_from_slice(bytes))
+                    .unwrap();
+                let mut value = ScalarValue::NULL;
+                restore(&mut key.as_slice(), &ty, &mut value).unwrap();
+                complete(&ty, &mut value, &mut image.as_slice()).unwrap();
+                assert_eq!(value.as_decimal().unwrap().unwrap().to_sql_text(), literal);
+            }
+        }
     }
 
     #[test]
