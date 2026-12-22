@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TEMP TABLE lhs_pairs(id int, a int, b int);
+CREATE TEMP TABLE rhs_pairs(x int, y int, flag int);
+INSERT INTO lhs_pairs VALUES (1,1,9),(2,2,1),(3,2,2),(4,4,1),(5,NULL,1),(6,1,NULL);
+INSERT INTO rhs_pairs VALUES (2,2,0),(2,2,1),(2,NULL,0),(5,5,7),(9,9,NULL);
+SELECT id FROM lhs_pairs WHERE (a,b) < ANY(SELECT x,y FROM rhs_pairs WHERE flag<2) AND id<=5 ORDER BY id;
+SELECT id FROM lhs_pairs WHERE (a,b) < ALL(SELECT x,y FROM rhs_pairs WHERE flag<2) ORDER BY id;
+SELECT id FROM lhs_pairs WHERE (a,b) < ALL(SELECT x,x FROM rhs_pairs WHERE flag<0) ORDER BY id;
+SELECT id FROM lhs_pairs WHERE (a,b) < ANY(SELECT x,y FROM rhs_pairs WHERE flag=id-1) ORDER BY id;
+SELECT id FROM lhs_pairs WHERE id<0 AND (a,b) < ANY(SELECT x,y FROM rhs_pairs WHERE 10/flag>0);
+--error 22012
+SELECT id FROM lhs_pairs WHERE id=1 AND (a,b) < ANY(SELECT x,y FROM rhs_pairs WHERE 10/(x-x)>0);

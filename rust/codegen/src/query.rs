@@ -1968,6 +1968,31 @@ fn fixed_for_scan(probe: &optimizer::RowProbe<'_>) -> bool {
         && !probe.predicates.iter().any(|p| p.any_child(current_row))
 }
 
+// A quantified WHERE test may scan the inner relation for every driver
+// row. Evaluate cheap, non-throwing local restrictions first. Keep the
+// original evaluation order if either side can have visible side effects.
+fn quantified_driver_filter(
+    test: &optimizer::SubqueryTest,
+    inner: &[query::Predicate],
+    filters: &[query::Predicate],
+) -> bool {
+    use query::{ColumnRef, Expr, Predicate};
+    let optimizer::SubqueryTest::Quantified { left, right, operator, .. } = test else {
+        return false;
+    };
+    let atom = |e: &Expr| match e {
+        Expr::Column(ColumnRef::Column(v)) => v.relation.0 == 0
+            && !v.generated && v.catalog_id().is_some() && v.column_type.sql_type.is_signed_integer(),
+        Expr::SignedInteger { .. } => true,
+        _ => false,
+    };
+    !filters.is_empty() && operator.is_immutable() && left.is_immutable() && right.is_immutable()
+        && inner.iter().all(Predicate::is_immutable)
+        && filters.iter().all(|p| matches!(p,
+            Predicate::Compare { operator, left, right, .. }
+                if access::key_comparison(*operator).is_some() && atom(left) && atom(right)))
+}
+
 fn lower_probes<C: PlanCatalog>(
     probes: Vec<optimizer::ScalarProbe<'_>>,
     parents: &[&[Vec<u64>]],
@@ -2917,6 +2942,10 @@ fn generate_input<'sql, C: PlanCatalog>(
             let computed = if anti.is_none() && !negated && predicates.is_empty() {
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?
             } else { None };
+            let restrict_driver = unlocked && !negated && !merge_outer && parents.is_empty()
+                && slots.len() == 1 && matches!(outer, PhysicalNode::Scan { .. })
+                && matches!(inner.source, Inner::Table(_))
+                && quantified_driver_filter(&test, &predicates, &spec.filter);
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
             if let (Some((outer_slot, key)), Inner::Table(table)) = (unique_probe, &inner.source) {
                 use executor::plan::{InnerReuse, JoinCondition, JoinOutput, Projection};
@@ -3141,6 +3170,11 @@ fn generate_input<'sql, C: PlanCatalog>(
                     },
                 }
             } else {
+                if restrict_driver {
+                    let local = spec.filter.drain(..)
+                        .map(|p| lowering.predicate(&p)).collect::<Result<_, _>>()?;
+                    outer = PhysicalNode::Filter { input: Box::new(outer), predicates: local };
+                }
                 let filter = PhysicalNode::SubqueryFilter {
                     outer: Box::new(outer), inner: inner.source, predicates, test,
                 };
