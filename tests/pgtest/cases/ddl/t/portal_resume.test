@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE TABLE resume_l (id int PRIMARY KEY);
+CREATE TABLE resume_r (id int PRIMARY KEY, k int);
+INSERT INTO resume_l VALUES (1),(2),(3);
+INSERT INTO resume_r VALUES (10,1),(11,1),(20,2),(40,4);
+CREATE INDEX resume_k ON resume_r(k);
+CREATE SEQUENCE resume_ticks;
+BEGIN;
+--delimiter //
+DO $$
+DECLARE c refcursor := 'grouped';
+BEGIN
+  OPEN c NO SCROLL FOR SELECT k, count(*) AS n FROM resume_r GROUP BY k ORDER BY k;
+  c := 'sorted';
+  OPEN c NO SCROLL FOR SELECT id FROM resume_r ORDER BY id DESC LIMIT 2 OFFSET 1;
+  c := 'matched';
+  OPEN c NO SCROLL FOR SELECT a.id AS l, b.id AS r FROM resume_l a JOIN resume_r b ON a.id=b.k;
+  c := 'unmatched';
+  OPEN c NO SCROLL FOR SELECT a.id AS l, b.id AS r FROM resume_l a FULL JOIN resume_r b ON a.id=b.k;
+  c := 'branches';
+  OPEN c NO SCROLL FOR SELECT nextval('resume_ticks') AS n FROM generate_series(1,2) i
+    UNION ALL SELECT nextval('resume_ticks');
+  c := 'once_only';
+  OPEN c NO SCROLL FOR SELECT i, (SELECT nextval('resume_ticks')) AS n FROM generate_series(1,2) i;
+END $$//
+--delimiter ;
+INSERT INTO resume_r VALUES (12,1);
+FETCH NEXT FROM grouped;
+FETCH ALL FROM grouped;
+FETCH NEXT FROM sorted;
+FETCH ALL FROM sorted;
+FETCH NEXT FROM matched;
+FETCH ALL FROM matched;
+FETCH NEXT FROM unmatched;
+FETCH NEXT FROM unmatched;
+FETCH ALL FROM unmatched;
+FETCH NEXT FROM branches;
+SELECT currval('resume_ticks') AS calls;
+FETCH ALL FROM branches;
+FETCH NEXT FROM once_only;
+FETCH NEXT FROM once_only;
+SELECT currval('resume_ticks') AS calls;
+COMMIT;
+DROP TABLE resume_l,resume_r;
+DROP SEQUENCE resume_ticks;
