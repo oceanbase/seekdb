@@ -18,22 +18,28 @@
 use super::{SqlType, Repr};
 use crate::Oid;
 
-/// Entries are in pg_enum.enumsortorder order. Persist entries only.
-/// The two indexes borrow no storage outside this definition.
+/// Entries are in pg_enum.enumsortorder order. Persist the immutable
+/// creation sequence too, so altering the type can never change existing
+/// ordered keys, even if pg_enum renumbers every sort position.
 #[derive(Debug, Eq, PartialEq, Hash, serde::Deserialize)]
-#[serde(try_from = "Vec<(Oid, Box<str>)>")]
+#[serde(try_from = "Vec<(Oid, Box<str>, u64)>")]
 pub struct EnumMembers {
     entries: Box<[(Oid, Box<str>)]>,
+    created: Box<[u64]>,
+    order: Box<[Box<[u8]>]>,
     #[serde(skip)]
     by_oid: Box<[usize]>,
     #[serde(skip)]
     by_name: Box<[usize]>,
 }
 
-impl TryFrom<Vec<(Oid, Box<str>)>> for EnumMembers {
+impl TryFrom<Vec<(Oid, Box<str>, u64)>> for EnumMembers {
     type Error = &'static str;
 
-    fn try_from(entries: Vec<(Oid, Box<str>)>) -> Result<Self, Self::Error> {
+    fn try_from(input: Vec<(Oid, Box<str>, u64)>) -> Result<Self, Self::Error> {
+        let (entries, created): (Vec<_>, Vec<_>) = input.into_iter()
+            .map(|(id, label, sequence)| ((id, label), sequence)).unzip();
+        let order = enum_order(&created).ok_or("invalid enum creation sequence")?;
         if entries
             .iter()
             .any(|(oid, label)| *oid == Oid::INVALID || label.len() >= 64 || label.contains('\0'))
@@ -55,15 +61,67 @@ impl TryFrom<Vec<(Oid, Box<str>)>> for EnumMembers {
         }
         Ok(Self {
             entries: entries.into(),
+            created: created.into(),
+            order,
             by_oid,
             by_name,
         })
     }
 }
 
+/// Replay insertions against the final relative order. Each insertion
+/// sees exactly the neighbors it saw at creation, independently of names,
+/// OID allocation and floating point sort positions.
+fn enum_order(created: &[u64]) -> Option<Box<[Box<[u8]>]>> {
+    use std::collections::BTreeMap;
+    let mut sequence = vec![None; created.len()];
+    for (rank, &number) in created.iter().enumerate() {
+        let index = usize::try_from(number.checked_sub(1)?).ok()?;
+        if sequence.get_mut(index)?.replace(rank).is_some() { return None; }
+    }
+    let mut keys = BTreeMap::<usize, Box<[u8]>>::new();
+    for (i, rank) in sequence.into_iter().enumerate() {
+        let rank = rank?;
+        let left = keys.range(..rank).next_back();
+        let right = keys.range(rank..).next();
+        let order = match (left, right) {
+            (Some((_, a)), Some((_, b))) => between(a, b),
+            _ => {
+                // Leave both ends open for inexpensive appends and prepends.
+                let offset = i32::try_from(i).ok()?;
+                let position = if left.is_none() { -offset } else { offset };
+                let mut bytes = (position ^ i32::MIN).to_be_bytes().to_vec();
+                bytes.push(128);
+                bytes.into_boxed_slice()
+            }
+        };
+        keys.insert(rank, order);
+    }
+    Some(keys.into_values().collect())
+}
+
+/// Treat bytes as base-256 fractions, padded with zeros. Results always
+/// end in a nonzero digit, so lexicographic order agrees with this order.
+fn between(a: &[u8], b: &[u8]) -> Box<[u8]> {
+    let mut bytes = Vec::new();
+    let mut bounded = true;
+    for i in 0.. {
+        let low = u16::from(a.get(i).copied().unwrap_or(0));
+        let high = if bounded { u16::from(b[i]) } else { 256 };
+        if low + 1 < high {
+            bytes.push(((low + high) / 2) as u8);
+            break;
+        }
+        bytes.push(low as u8);
+        bounded &= low == high;
+    }
+    bytes.into_boxed_slice()
+}
+
 impl serde::Serialize for EnumMembers {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.entries.serialize(serializer)
+        serializer.collect_seq(self.entries.iter().zip(self.created.iter())
+            .map(|((id, name), created)| (id, name, created)))
     }
 }
 
@@ -71,6 +129,9 @@ impl EnumMembers {
     /// Heap retained by this definition, excluding the enclosing Arc.
     pub fn heap_bytes(&self) -> usize {
         std::mem::size_of_val(&*self.entries)
+            + std::mem::size_of_val(&*self.created)
+            + std::mem::size_of_val(&*self.order)
+            + self.order.iter().map(|key| key.len()).sum::<usize>()
             + std::mem::size_of_val(&*self.by_oid)
             + std::mem::size_of_val(&*self.by_name)
             + self
@@ -82,6 +143,15 @@ impl EnumMembers {
 
     pub fn entries(&self) -> &[(Oid, Box<str>)] {
         &self.entries
+    }
+
+    pub fn order_key(&self, oid: Oid) -> Option<&[u8]> {
+        Some(&self.order[self.rank(oid)?])
+    }
+
+    pub fn by_order_key(&self, key: &[u8]) -> Option<Oid> {
+        let rank = self.order.binary_search_by(|bytes| bytes.as_ref().cmp(key)).ok()?;
+        Some(self.entries[rank].0)
     }
 
     pub fn rank(&self, oid: Oid) -> Option<usize> {
@@ -265,12 +335,19 @@ impl SqlType {
 
     /// The caller provides the members sorted by their catalog order key.
     pub fn named_enum(oid: Oid, members: impl IntoIterator<Item = (Oid, String)>) -> Option<Self> {
+        Self::ordered_enum(oid, members.into_iter().enumerate()
+            .map(|(i, (id, name))| (id, name, i as u64 + 1)))
+    }
+
+    /// Catalog order and creation order are independent. Creation numbers
+    /// start at one and are unique within this enum.
+    pub fn ordered_enum(oid: Oid, members: impl IntoIterator<Item = (Oid, String, u64)>) -> Option<Self> {
         if !user_defined(oid) {
             return None;
         }
         let entries: Vec<_> = members
             .into_iter()
-            .map(|(id, s)| (id, s.into_boxed_str()))
+            .map(|(id, s, created)| (id, s.into_boxed_str(), created))
             .collect();
         Some(Self::shared(TypeInfo::NamedEnum {
             oid,

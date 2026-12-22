@@ -468,3 +468,30 @@ fn shared_enum_can_be_cloned_across_threads() {
         drop(declaration);
     });
 }
+
+#[test]
+fn enum_order_survives_insertion_rename_and_dense_renumbering() {
+    // Simulate repeated ALTER TYPE ... ADD VALUE BEFORE at a single gap.
+    let mut labels = vec![1u64, 2];
+    let mut saved = std::collections::BTreeMap::new();
+    for i in 3..150 {
+        labels.insert(if i == 3 { 0 } else { 2 }, i);
+        let ty = SqlType::ordered_enum(Oid(13070), labels.iter().map(|&n| {
+            (Oid(22000 - n as u32), format!("{i}_{n}"), n)
+        })).unwrap();
+        let members = ty.enum_members().unwrap();
+        let mut previous: &[u8] = &[];
+        for &(id, _) in members.entries() {
+            let key = members.order_key(id).unwrap();
+            assert!(previous < key);
+            assert_eq!(members.by_order_key(key), Some(id));
+            assert_eq!(saved.entry(id).or_insert_with(|| key.to_vec()), key);
+            previous = key;
+        }
+    }
+    for sequence in [0, 1, 3] {
+        assert!(SqlType::ordered_enum(Oid(13070), [
+            (Oid(1), "a".into(), 1), (Oid(2), "b".into(), sequence)
+        ]).is_none());
+    }
+}
