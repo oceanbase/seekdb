@@ -25,3 +25,12 @@ EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (label,id) DO 
 INSERT INTO orchard VALUES(2,'Blue');
 INSERT INTO orchard VALUES(2,'blue') ON CONFLICT (lower(label) COLLATE "C" text_pattern_ops, id) DO NOTHING;
 SELECT * FROM orchard;
+CREATE TABLE guarded (code text COLLATE "C" PRIMARY KEY, n INT);
+INSERT INTO guarded VALUES ('one', 1);
+INSERT INTO guarded VALUES ('one', 2) ON CONFLICT (code COLLATE "C" text_ops) DO NOTHING;
+--error 42P10
+INSERT INTO guarded VALUES ('one', 3) ON CONFLICT (code text_pattern_ops) DO NOTHING;
+--error 42P10
+INSERT INTO guarded VALUES ('one', 4) ON CONFLICT (code COLLATE "default") DO NOTHING;
+SELECT * FROM guarded;
+DROP TABLE guarded;
