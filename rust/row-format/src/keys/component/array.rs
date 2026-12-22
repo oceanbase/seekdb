@@ -15,9 +15,9 @@
 //! PostgreSQL compares element values (NULL last), then the number of
 //! elements, rank, all dimension lengths, and finally all lower bounds.
 use super::{append_bytes, decode_signed, float_key, read_bytes, restore_float, take, Error};
-use sql_types::postgres::{Array, ArrayDimension, FloatText, TupleId};
+use sql_types::postgres::{interval::Interval, Array, ArrayDimension, FloatText, TupleId};
 use sql_types::{Oid, SqlType};
-use values::ScalarValue;
+use values::{Decimal, ScalarValue};
 
 fn parse(field: &ScalarValue, ty: Oid) -> Result<Array, Error> {
     let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
@@ -25,7 +25,9 @@ fn parse(field: &ScalarValue, ty: Oid) -> Result<Array, Error> {
     Array::parse(text, ty).ok_or(Error::InvalidRow)
 }
 
-pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: Oid) -> Result<(), Error> {
+pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Result<(), Error> {
+    let members = ty.enum_element().and_then(SqlType::enum_members);
+    let ty = ty.builtin().unwrap_or(Oid::TEXT_ARRAY);
     let array = parse(field, ty)?;
     out.push(0);
     for element in array.elements {
@@ -35,7 +37,12 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: Oid) -> Result<
         };
         out.push(1);
         match ty {
-            Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY => {
+            Oid::INT2_ARRAY
+            | Oid::INT4_ARRAY
+            | Oid::INT8_ARRAY
+            | Oid::OID_ARRAY
+            | Oid::REGCLASS_ARRAY
+            | Oid::REGTYPE_ARRAY => {
                 out.extend_from_slice(&crate::key(s.parse().map_err(|_| Error::InvalidRow)?));
             }
             Oid::TID_ARRAY => {
@@ -45,6 +52,20 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: Oid) -> Result<
             Oid::BOOL_ARRAY => out.push(u8::from(s == "t")),
             Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => {
                 out.extend_from_slice(&float_key(s.parse().map_err(|_| Error::InvalidRow)?));
+            }
+            Oid::BPCHAR_ARRAY => append_bytes(out, s.trim_end_matches(' ').as_bytes()),
+            Oid::NUMERIC_ARRAY => super::decimal_key(
+                out,
+                &Decimal::postgres_input(&s).map_err(|_| Error::InvalidRow)?,
+            ),
+            Oid::JSONB_ARRAY => super::jsonb::write(out, &s, 0)?,
+            Oid::INTERVAL_ARRAY => {
+                let span = Interval::from_storage(&s).ok_or(Error::InvalidRow)?;
+                out.extend_from_slice(&(span.key() ^ i128::MIN).to_be_bytes());
+            }
+            _ if let Some(members) = members => {
+                let id = Oid(s.parse().map_err(|_| Error::InvalidRow)?);
+                append_bytes(out, members.order_key(id).ok_or(Error::InvalidRow)?);
             }
             _ => append_bytes(out, s.as_bytes()),
         }
@@ -61,6 +82,7 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: Oid) -> Result<
 }
 
 pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Error> {
+    let members = ty.enum_element().and_then(SqlType::enum_members);
     let mut elements = Vec::new();
     loop {
         match key.split_off_first().ok_or(Error::InvalidRow)? {
@@ -73,9 +95,12 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Erro
             _ => return Err(Error::InvalidRow),
         }
         let value = match ty.oid() {
-            Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY => {
-                decode_signed(&take::<8>(key)?)?.to_string()
-            }
+            Oid::INT2_ARRAY
+            | Oid::INT4_ARRAY
+            | Oid::INT8_ARRAY
+            | Oid::OID_ARRAY
+            | Oid::REGCLASS_ARRAY
+            | Oid::REGTYPE_ARRAY => decode_signed(&take::<8>(key)?)?.to_string(),
             Oid::TID_ARRAY => TupleId::unpack(decode_signed(&take::<8>(key)?)?)
                 .ok_or(Error::InvalidRow)?
                 .to_string(),
@@ -86,6 +111,23 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Erro
             },
             Oid::FLOAT4_ARRAY => FloatText(restore_float(key)? as f32).to_string(),
             Oid::FLOAT8_ARRAY => FloatText(restore_float(key)?).to_string(),
+            Oid::NUMERIC_ARRAY => super::restore_numeric(key)?
+                .as_decimal()
+                .ok()
+                .flatten()
+                .ok_or(Error::InvalidRow)?
+                .to_sql_text(),
+            Oid::JSONB_ARRAY => {
+                let mut s = String::new();
+                super::jsonb::read(key, &mut s, 0)?;
+                s
+            }
+            Oid::INTERVAL_ARRAY => (i128::from_be_bytes(take(key)?) ^ i128::MIN).to_string(),
+            _ if let Some(members) = members => members
+                .by_order_key(&read_bytes(key)?)
+                .ok_or(Error::InvalidRow)?
+                .0
+                .to_string(),
             _ => String::from_utf8(read_bytes(key)?.into_owned()).map_err(|_| Error::InvalidRow)?,
         };
         elements.push(Some(value));
@@ -117,18 +159,40 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Erro
     ScalarValue::from_bytes(ty, array.to_string().as_bytes()).map_err(|_| Error::InvalidRow)
 }
 
-// The sorted representation of a floating point array only loses the
-// signs of its zeros. Ordinary arrays have no restoration bytes at all.
-pub(super) fn save_zero_signs(
-    field: &ScalarValue,
-    ty: Oid,
-    mut put: impl FnMut(&[u8]),
-) -> Result<(), Error> {
+pub(super) fn needs_image(ty: Oid) -> bool {
+    matches!(
+        ty,
+        Oid::FLOAT4_ARRAY
+            | Oid::FLOAT8_ARRAY
+            | Oid::NUMERIC_ARRAY
+            | Oid::BPCHAR_ARRAY
+            | Oid::JSONB_ARRAY
+            | Oid::INTERVAL_ARRAY
+    )
+}
+
+// The key already retains the element count and NULL positions. Store
+// only what each element loses by normalization, in encounter order.
+pub(super) fn save(field: &ScalarValue, ty: Oid, mut put: impl FnMut(&[u8])) -> Result<(), Error> {
     for s in parse(field, ty)?.elements.into_iter().flatten() {
-        match s.as_str() {
-            "0" => put(&[0]),
-            "-0" => put(&[1]),
-            _ => {}
+        match ty {
+            Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => match s.as_str() {
+                "0" => put(&[0]),
+                "-0" => put(&[1]),
+                _ => {}
+            },
+            Oid::BPCHAR_ARRAY => {
+                let spaces = u32::try_from(s.len() - s.trim_end_matches(' ').len())
+                    .map_err(|_| Error::RowTooLarge)?;
+                put(&spaces.to_le_bytes());
+            }
+            Oid::NUMERIC_ARRAY | Oid::JSONB_ARRAY => super::jsonb::save_scales(&s, &mut put)?,
+            Oid::INTERVAL_ARRAY => {
+                let span = Interval::from_storage(&s).ok_or(Error::InvalidRow)?;
+                put(&span.months.to_le_bytes());
+                put(&span.days.to_le_bytes());
+            }
+            _ => return Err(Error::Unsupported),
         }
     }
     Ok(())
@@ -141,20 +205,52 @@ pub(super) fn complete(
 ) -> Result<(), Error> {
     let mut array = parse(field, ty.oid())?;
     let mut changed = false;
-    for s in array
-        .elements
-        .iter_mut()
-        .flatten()
-        .filter(|s| s.as_str() == "0")
-    {
-        match image.split_off_first() {
-            Some(0) => {}
-            Some(1) => {
-                s.insert(0, '-');
-                changed = true;
+    let mut remaining = storage_row::MAX_ROW_BYTES;
+    for s in array.elements.iter_mut().flatten() {
+        match ty.oid() {
+            Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => {
+                if s != "0" {
+                    continue;
+                }
+                match image.split_off_first() {
+                    Some(0) => continue,
+                    Some(1) => s.insert(0, '-'),
+                    _ => return Err(Error::InvalidRow),
+                }
             }
-            _ => return Err(Error::InvalidRow),
+            Oid::BPCHAR_ARRAY => {
+                let spaces = u32::from_le_bytes(take(image)?) as usize;
+                if spaces == 0 {
+                    continue;
+                }
+                if spaces > remaining {
+                    return Err(Error::InvalidRow);
+                }
+                s.extend(std::iter::repeat_n(' ', spaces));
+            }
+            Oid::NUMERIC_ARRAY | Oid::JSONB_ARRAY => {
+                let Some(original) = super::jsonb::restore_scales(s, image)? else {
+                    continue;
+                };
+                *s = original;
+            }
+            Oid::INTERVAL_ARRAY => {
+                let mut span = Interval {
+                    months: i32::from_le_bytes(take(image)?),
+                    days: i32::from_le_bytes(take(image)?),
+                    micros: 0,
+                };
+                let total = s.parse::<i128>().map_err(|_| Error::InvalidRow)?;
+                span.micros = total
+                    .checked_sub(span.key())
+                    .and_then(|n| i64::try_from(n).ok())
+                    .ok_or(Error::InvalidRow)?;
+                *s = span.to_string();
+            }
+            _ => return Err(Error::Unsupported),
         }
+        remaining = remaining.checked_sub(s.len()).ok_or(Error::RowTooLarge)?;
+        changed = true;
     }
     if changed {
         *field = ScalarValue::from_bytes(ty, array.to_string().as_bytes())

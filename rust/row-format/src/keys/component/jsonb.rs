@@ -29,7 +29,7 @@ pub(super) fn append(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error
     write(key, text(field)?, 0)
 }
 
-fn write(key: &mut Vec<u8>, input: &str, depth: u32) -> Result<(), Error> {
+pub(super) fn write(key: &mut Vec<u8>, input: &str, depth: u32) -> Result<(), Error> {
     if depth > json::DEFAULT_MAX_DEPTH {
         return Err(Error::InvalidRow);
     }
@@ -97,7 +97,7 @@ fn string(key: &mut &[u8], out: &mut String) -> Result<(), Error> {
     quoted(text, out).map_err(|_| Error::InvalidRow)
 }
 
-fn read(key: &mut &[u8], out: &mut String, depth: u32) -> Result<(), Error> {
+pub(super) fn read(key: &mut &[u8], out: &mut String, depth: u32) -> Result<(), Error> {
     if depth > json::DEFAULT_MAX_DEPTH {
         return Err(Error::InvalidRow);
     }
@@ -178,8 +178,14 @@ fn numbers(
     Ok(())
 }
 
-pub(super) fn save(field: &ScalarValue, mut put: impl FnMut(&[u8])) -> Result<(), Error> {
-    numbers(text(field)?, |_, scale| {
+pub(super) fn save(field: &ScalarValue, put: impl FnMut(&[u8])) -> Result<(), Error> {
+    save_scales(text(field)?, put)
+}
+
+// Canonical NUMERIC elements are single numeric tokens. NaN and infinity
+// have no digits and hence no scale to preserve.
+pub(super) fn save_scales(input: &str, mut put: impl FnMut(&[u8])) -> Result<(), Error> {
+    numbers(input, |_, scale| {
         put(&scale.to_le_bytes());
         Ok(())
     })
@@ -190,7 +196,13 @@ pub(super) fn complete(
     ty: &SqlType,
     image: &mut &[u8],
 ) -> Result<(), Error> {
-    let input = text(field)?;
+    if let Some(result) = restore_scales(text(field)?, image)? {
+        *field = ScalarValue::from_bytes(ty, result.as_bytes()).map_err(|_| Error::InvalidRow)?;
+    }
+    Ok(())
+}
+
+pub(super) fn restore_scales(input: &str, image: &mut &[u8]) -> Result<Option<String>, Error> {
     let mut result = String::new();
     let mut start = 0;
     numbers(input, |end, scale| {
@@ -211,9 +223,9 @@ pub(super) fn complete(
         }
         Ok(())
     })?;
-    if start != 0 {
-        result.push_str(&input[start..]);
-        *field = ScalarValue::from_bytes(ty, result.as_bytes()).map_err(|_| Error::InvalidRow)?;
+    if start == 0 {
+        return Ok(None);
     }
-    Ok(())
+    result.push_str(&input[start..]);
+    Ok(Some(result))
 }

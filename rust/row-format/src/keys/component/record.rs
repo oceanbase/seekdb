@@ -16,10 +16,7 @@
 //! define numeric order. Keep member tags so projection and size estimation
 //! can recover the record without resolving a catalog during a raw read.
 use super::{take, Error, KeyFormat, KeyOrder};
-use sql_types::{
-    postgres::{Array, FloatText},
-    Oid, SqlType,
-};
+use sql_types::{postgres::FloatText, Oid, SqlType};
 use values::{Decimal, ScalarValue};
 
 const END: u16 = 0;
@@ -43,7 +40,7 @@ fn carrier(ty: Oid) -> Oid {
         | Oid::TSVECTOR
         | Oid::TIME_WITH_TIME_ZONE
         | Oid::INTERVAL => ty,
-        _ if Array::supports_order(ty) => ty,
+        _ if values::array::supports_builtin(ty) => ty,
         _ => Oid::BYTEA,
     }
 }

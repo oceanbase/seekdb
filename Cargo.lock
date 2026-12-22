@@ -2010,6 +2010,7 @@ version = "0.1.0"
 dependencies = [
  "charset",
  "jiff",
+ "json",
  "num-bigint",
  "sql-types",
 ]

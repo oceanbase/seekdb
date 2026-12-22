@@ -19,7 +19,7 @@ mod record;
 use super::{Error, KeyOrder};
 use charset::{Padding, TextCollation};
 use sql_types::{
-    postgres::{time::Time, Array, TsVector},
+    postgres::{time::Time, TsVector},
     Oid, SqlType,
 };
 use values::ScalarValue;
@@ -44,7 +44,7 @@ enum Encoding {
     Jsonb,
     Record(Option<std::sync::Arc<[Oid]>>),
     Enum(SqlType),
-    Array(Oid),
+    Array(SqlType),
     Numeric,
     Float4,
     Float8,
@@ -68,7 +68,7 @@ impl KeyFormat {
             || ty.is_decimal()
             || ty.is_named_enum()
             || ty.is_binary_string()
-            || ty.builtin().is_some_and(Array::supports_order)
+            || values::array::supports_order(ty)
             || matches!(
                 ty.builtin(),
                 Some(
@@ -102,7 +102,7 @@ impl KeyFormat {
             Some(Oid::TIME_WITH_TIME_ZONE) => Encoding::TimeTz,
             _ if ty.is_composite() => Encoding::Record(None),
             _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
-            Some(oid) if Array::supports_order(oid) => Encoding::Array(oid),
+            _ if values::array::supports_order(ty) => Encoding::Array(ty.clone()),
             Some(Oid::NUMERIC) => Encoding::Numeric,
             Some(Oid::FLOAT4) => Encoding::Float4,
             Some(Oid::FLOAT8) => Encoding::Float8,
@@ -162,7 +162,7 @@ impl KeyFormat {
                     key.extend_from_slice(&crate::key(micros));
                     key.extend_from_slice(&(west ^ i32::MIN).to_be_bytes());
                 }
-                Encoding::Array(ty) => array::append(key, field, ty)?,
+                Encoding::Array(ref ty) => array::append(key, field, ty)?,
                 Encoding::Text(collation, padding) => {
                     let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
                     key.push(0);
@@ -238,7 +238,7 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             };
         }
         0 if ty.is_decimal() => *value = restore_numeric(key)?,
-        0 if ty.builtin().is_some_and(Array::supports_order) => *value = array::restore(key, ty)?,
+        0 if values::array::supports_order(ty) => *value = array::restore(key, ty)?,
         0 => {
             let bytes = read_bytes(key)?;
             *value = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
@@ -359,11 +359,10 @@ impl KeyFormat {
             Encoding::Text(_, Padding::TrimTrailingSpaces)
                 | Encoding::Record(_)
                 | Encoding::Jsonb
-                | Encoding::Array(Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)
                 | Encoding::Numeric
                 | Encoding::Float4
                 | Encoding::Float8
-        )
+        ) || matches!(self.encoding, Encoding::Array(ref ty) if array::needs_image(ty.oid()))
     }
 
     pub(crate) fn save(
@@ -387,8 +386,8 @@ impl KeyFormat {
                 record::save(field, types.as_deref().ok_or(Error::Unsupported)?, &mut put)?
             }
             Encoding::Jsonb => jsonb::save(field, put)?,
-            Encoding::Array(ty @ (Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)) => {
-                array::save_zero_signs(field, ty, put)?;
+            Encoding::Array(ref ty) if array::needs_image(ty.oid()) => {
+                array::save(field, ty.oid(), put)?;
             }
             Encoding::Float4 | Encoding::Float8 => {
                 let n = field.as_float().ok().flatten().ok_or(Error::InvalidRow)?;
@@ -444,7 +443,7 @@ pub(crate) fn complete(
             bytes.resize(len, b' ');
             *field = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
         }
-    } else if matches!(ty.builtin(), Some(Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)) {
+    } else if ty.builtin().is_some_and(array::needs_image) {
         array::complete(field, ty, image)?;
     } else if ty.is_floating() {
         let n = field.as_float().ok().flatten().ok_or(Error::InvalidRow)?;
@@ -590,6 +589,7 @@ fn float_key(n: f64) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sql_types::postgres::Array;
     use values::Decimal;
 
     fn encoded(ty: Oid, value: &ScalarValue) -> Vec<u8> {
@@ -800,6 +800,22 @@ mod tests {
             (Oid::FLOAT8_ARRAY, ["{-0,0,2}", "{0,-0,2}", "{10}", "{NaN}"]),
             (Oid::BOOL_ARRAY, ["{true}", "{false}", "{NULL}", "{f,NULL}"]),
             (
+                Oid::NUMERIC_ARRAY,
+                ["{10,NaN}", "{2.0,NULL}", "{2.000,NULL}", "{-0.20}"],
+            ),
+            (Oid::JSONB_ARRAY, ["{[1.000]}", "{[1]}", "{[10]}", "{null}"]),
+            (Oid::REGCLASS_ARRAY, ["{10}", "{2}", "{NULL}", "{}"]),
+            (Oid::BPCHAR_ARRAY, [r#"{"a "}"#, "{a}", "{ab}", "{NULL}"]),
+            (
+                Oid::INTERVAL_ARRAY,
+                [
+                    r#"{"1 mon"}"#,
+                    r#"{"30 days"}"#,
+                    "{00:00:00}",
+                    "{-infinity}",
+                ],
+            ),
+            (
                 Oid::TID_ARRAY,
                 [r#"{"(2,1)"}"#, r#"{"(10,1)"}"#, "{NULL}", "{}"],
             ),
@@ -818,10 +834,49 @@ mod tests {
                 assert_eq!(decoded, field);
                 for b in &arrays {
                     let other = ScalarValue::binary(b.to_string().into_bytes().into());
-                    assert_eq!(bytes.cmp(&encoded(oid, &other)), a.compare(b, oid).unwrap());
+                    assert_eq!(
+                        bytes.cmp(&encoded(oid, &other)),
+                        field
+                            .view(&ty)
+                            .unwrap()
+                            .compare(other.view(&ty).unwrap())
+                            .unwrap()
+                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn enum_array_keys_order_by_declared_rank() {
+        let element = SqlType::ordered_enum(
+            Oid(18000),
+            [
+                (Oid(18019), "red".into(), 1),
+                (Oid(18010), "green".into(), 3),
+                (Oid(18007), "blue".into(), 2),
+            ],
+        )
+        .unwrap();
+        let ty = SqlType::enum_array(Oid(18001), element).unwrap();
+        let format = KeyFormat::new(&ty, KeyOrder::default());
+        let [a, b, c] = [b"{18019,NULL}", b"{18010,NULL}", b"{18007,NULL}"].map(|text| {
+            let v = ScalarValue::from_bytes(&ty, text).unwrap();
+            let mut key = Vec::new();
+            format.append(&mut key, &v).unwrap();
+            let mut value = ScalarValue::NULL;
+            restore(&mut key.as_slice(), &ty, &mut value).unwrap();
+            assert_eq!(v, value);
+            (key, value)
+        });
+        assert!(a.0 < b.0 && b.0 < c.0);
+        assert!(a
+            .1
+            .view(&ty)
+            .unwrap()
+            .compare(b.1.view(&ty).unwrap())
+            .unwrap()
+            .is_lt());
     }
 
     #[test]

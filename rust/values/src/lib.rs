@@ -14,6 +14,7 @@
 
 //! Exact decimal arithmetic, SQL scalars and rows.
 
+pub mod array;
 pub mod decimal;
 pub mod record;
 mod temporal;
