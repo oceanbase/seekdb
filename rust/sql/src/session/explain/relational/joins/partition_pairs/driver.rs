@@ -49,14 +49,14 @@ fn indexed(
 ) -> Option<Vec<String>> {
     let binding = access.binding(&j.inner.table).ok()?;
     let (_, leaf) = binding.leaves().next()?;
-    let index = leaf.indexes().iter().find(|i| i.oid == j.inner.index)?;
+    let index = leaf.logical_indexes().find(|i| i.oid == j.inner.index)?;
     let key = access
         .resolver()
         .ok()?
         .index_definition(index.oid, 1, true)
         .ok()??;
     let relation = range.relation(access, &j.inner.table, false)?;
-    let name = quote(String::from_utf8(index.name.clone()).ok()?);
+    let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
     Some(vec![
         format!("Index Scan using {name} on {relation}"),
         format!("  Index Cond: ({key} = {value})"),

@@ -599,8 +599,8 @@ impl OnProbe {
         if (*lower, *upper) != (i64::from(i32::MIN), i64::from(i32::MAX)) { return None; }
         let binding = access.binding(table).ok()?;
         let (_, leaf) = binding.leaves().next()?;
-        let meta = leaf.indexes().iter().find(|i| i.oid == *index)?;
-        let index = quote(String::from_utf8(meta.name.clone()).ok()?);
+        let meta = leaf.logical_indexes().find(|i| i.oid == *index)?;
+        let index = quote(String::from_utf8(meta.name.to_vec()).ok()?);
         let key = quote(String::from_utf8(leaf.codec().columns().get(slot.0)?.name.clone()).ok()?);
         let range = self.range.relation(access, table, false)?;
         lines.push(format!("{pad}->  Nested Loop"));

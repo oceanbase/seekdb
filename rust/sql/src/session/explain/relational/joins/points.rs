@@ -63,7 +63,7 @@ fn scan(access: &Access<'_>, range: &Range, node: &Node) -> Option<Path> {
     };
     let value = bound.as_i64().ok()??;
     let binding = access.binding(table).ok()?;
-    let column = binding.table.index_target(*index).ok()?.column;
+    let column = binding.table.logical_indexes().find(|i| i.oid == *index)?.column;
     let slot = binding
         .table
         .codec()

@@ -1807,8 +1807,8 @@ fn bitmap_path(
     let relation = range.relation(access, table, false)?;
     let binding = access.binding(table).ok()?;
     let (_, leaf) = binding.leaves().next()?;
-    let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
-    let name = quote(String::from_utf8(index.name.clone()).ok()?);
+    let index = leaf.logical_indexes().find(|i| i.oid == *index)?;
+    let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
     let mut lines = vec![format!("Bitmap Heap Scan on {relation}")];
     let mut probe = vec![format!("Bitmap Index Scan on {name}")];
     if let Some(test) = test {

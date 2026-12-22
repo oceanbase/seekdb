@@ -126,10 +126,9 @@ impl Labels {
                 let binding = access.binding(table).ok()?;
                 let index = binding
                     .table
-                    .indexes()
-                    .iter()
+                    .logical_indexes()
                     .find(|d| d.oid == join.inner.index)?;
-                let name = quote(String::from_utf8(index.name.clone()).ok()?);
+                let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
                 let column = binding
                     .table
                     .codec()
@@ -188,10 +187,9 @@ impl Labels {
         let binding = access.binding(table).ok()?;
         let index = binding
             .table
-            .indexes()
-            .iter()
+            .logical_indexes()
             .find(|i| i.oid == join.inner.index)?;
-        let name = quote(String::from_utf8(index.name.clone()).ok()?);
+        let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
         let relation = self.range.relation(access, table, false)?;
         if join.condition.predicates.len() != self.keys.len() || join.outer_slot.0 != 0 {
             return None;
@@ -395,8 +393,8 @@ impl Subplan {
                     },
                 ) => {
                     let binding = access.binding(table).ok()?;
-                    let descriptor = binding.table.indexes().iter().find(|d| d.oid == *index)?;
-                    let name = quote(String::from_utf8(descriptor.name.clone()).ok()?);
+                    let descriptor = binding.table.logical_indexes().find(|d| d.oid == *index)?;
+                    let name = quote(String::from_utf8(descriptor.name.to_vec()).ok()?);
                     let rel = range.relation(access, table, false)?;
                     let attr = match (&label.access, key) {
                         (

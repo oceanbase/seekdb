@@ -60,8 +60,8 @@ pub(super) fn render(
                 };
                 let binding = access.binding(table).ok()?;
                 let (_, child_table) = binding.leaves().next()?;
-                let idx = child_table.indexes().iter().find(|k| k.oid == *index)?;
-                let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+                let idx = child_table.logical_indexes().find(|k| k.oid == *index)?;
+                let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
                 let label = nested::numbered(b, i + 1).relation(access, table, false)?;
                 let key = access
                     .resolver()

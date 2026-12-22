@@ -76,8 +76,8 @@ pub(in super::super) fn render(
     let target = numbered(target, number);
     let binding = access.binding(&j.inner.table).ok()?;
     let (_, leaf) = binding.leaves().next()?;
-    let idx = leaf.indexes().iter().find(|i| i.oid == j.inner.index)?;
-    let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+    let idx = leaf.logical_indexes().find(|i| i.oid == j.inner.index)?;
+    let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
     let relation = base.relation(access, &j.inner.table, false)?;
     let index_col = access
         .resolver()

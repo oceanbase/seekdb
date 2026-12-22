@@ -31,8 +31,8 @@ pub(in super::super) fn index(
 ) -> Option<(String, String)> {
     let binding = access.binding(table).ok()?;
     let (_, leaf) = binding.leaves().next()?;
-    let idx = leaf.indexes().iter().find(|i| i.oid == oid)?;
-    let id = binding.table.index_target(oid).ok()?.column;
+    let idx = leaf.logical_indexes().find(|i| i.oid == oid)?;
+    let id = idx.column;
     let field = binding
         .table
         .codec()
@@ -40,7 +40,7 @@ pub(in super::super) fn index(
         .iter()
         .find(|c| c.id == id)?;
     Some((
-        quote(String::from_utf8(idx.name.clone()).ok()?),
+        quote(String::from_utf8(idx.name.to_vec()).ok()?),
         quote(String::from_utf8(field.name.clone()).ok()?),
     ))
 }

@@ -113,8 +113,8 @@ pub(super) fn render(
     let target = numbered(target, number);
     let binding = access.binding(table).ok()?;
     let (_, leaf) = binding.leaves().next()?;
-    let idx = leaf.indexes().iter().find(|i| i.oid == index)?;
-    let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+    let idx = leaf.logical_indexes().find(|i| i.oid == index)?;
+    let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
     let relation = base.relation(access, table, false)?;
     let resolver = access.resolver().ok()?;
     let key = resolver.index_definition(index, 1, true).ok()??;

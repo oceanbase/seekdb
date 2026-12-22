@@ -93,8 +93,8 @@ impl Labels {
                 {
                     let binding = access.binding(&join.inner.table).ok()?;
                     let (_, leaf) = binding.leaves().next()?;
-                    let index = leaf.indexes().iter().find(|i| i.oid == join.inner.index)?;
-                    let name = super::super::quote(String::from_utf8(index.name.clone()).ok()?);
+                    let index = leaf.logical_indexes().find(|i| i.oid == join.inner.index)?;
+                    let name = super::super::quote(String::from_utf8(index.name.to_vec()).ok()?);
                     let relation = range.relation(access, &join.inner.table, false)?;
                     (
                         format!("Index Scan using {name} on {relation}"),

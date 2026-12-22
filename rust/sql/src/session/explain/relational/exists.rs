@@ -167,8 +167,8 @@ impl Labels {
             }
             let binding = access.binding(table).ok()?;
             let (_, leaf) = binding.leaves().next()?;
-            let storage = leaf.indexes().iter().find(|i| i.oid == *index)?;
-            let name = quote(String::from_utf8(storage.name.clone()).ok()?);
+            let storage = leaf.logical_indexes().find(|i| i.oid == *index)?;
+            let name = quote(String::from_utf8(storage.name.to_vec()).ok()?);
             let relation = self.outer.relation(access, table, false)?;
             let probe = self.inner.path(access, outer, false)?;
             return Some(vec![

@@ -212,8 +212,8 @@ impl Labels {
                     IndexSearch::OuterBitmap(_) => {
                         let binding = access.binding(table).ok()?;
                         let (_, leaf) = binding.leaves().next()?;
-                        let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
-                        let name = quote(String::from_utf8(index.name.clone()).ok()?);
+                        let index = leaf.logical_indexes().find(|i| i.oid == *index)?;
+                        let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
                         tree.node(
                             &format!(
                                 "Bitmap Heap Scan on {}",
@@ -466,8 +466,8 @@ impl Labels {
             let table = &join.inner.table;
             let binding = access.binding(table).ok()?;
             let (_, leaf) = binding.leaves().next()?;
-            let index = leaf.indexes().iter().find(|d| d.oid == join.inner.index)?;
-            let name = quote(String::from_utf8(index.name.clone()).ok()?);
+            let index = leaf.logical_indexes().find(|d| d.oid == join.inner.index)?;
+            let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
             tree.node(
                 &format!(
                     "Index Scan using {name} on {}",

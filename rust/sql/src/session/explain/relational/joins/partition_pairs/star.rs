@@ -126,8 +126,8 @@ fn edge(
                 let [s] = slots.as_slice() else { return None };
                 let binding = access.binding(table).ok()?;
                 let (_, part) = binding.leaves().next()?;
-                let idx = part.indexes().iter().find(|t| t.oid == *index)?;
-                let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+                let idx = part.logical_indexes().find(|t| t.oid == *index)?;
+                let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
                 let term = access
                     .resolver()
                     .ok()?

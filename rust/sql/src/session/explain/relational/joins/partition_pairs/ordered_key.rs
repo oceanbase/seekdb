@@ -122,8 +122,8 @@ fn branch(
         Node::IndexNestedLoopJoin(j) => {
             let binding = access.binding(&j.inner.table).ok()?;
             let (_, leaf) = binding.leaves().next()?;
-            let index = leaf.indexes().iter().find(|idx| idx.oid == j.inner.index)?;
-            let name = quote(String::from_utf8(index.name.clone()).ok()?);
+            let index = leaf.logical_indexes().find(|idx| idx.oid == j.inner.index)?;
+            let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
             let relation = l.relation(access, &j.inner.table, false)?;
             let key = access
                 .resolver()

@@ -70,8 +70,8 @@ pub(super) fn render(
     let (_, part) = binding.leaves().next()?;
     let resolver = access.resolver().ok()?;
     for (index, expr) in paths {
-        let idx = part.indexes().iter().find(|i| i.oid == *index)?;
-        let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+        let idx = part.logical_indexes().find(|i| i.oid == *index)?;
+        let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
         let column = resolver.index_definition(*index, 1, true).ok()??;
         let key = format!("({column} = {})", predicate(expr, &value)?);
         child(

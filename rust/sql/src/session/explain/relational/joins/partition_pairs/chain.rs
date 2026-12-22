@@ -46,8 +46,8 @@ pub(super) fn render(
     let value = prefix_key(access, &prefix, number, &j.outer, j.outer_slot.0)?;
     let binding = access.binding(&j.inner.table).ok()?;
     let (_, leaf) = binding.leaves().next()?;
-    let index = leaf.indexes().iter().find(|i| i.oid == j.inner.index)?;
-    let name = quote(String::from_utf8(index.name.clone()).ok()?);
+    let index = leaf.logical_indexes().find(|i| i.oid == j.inner.index)?;
+    let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
     let probe = nested::numbered(probe, number);
     let relation = probe.relation(access, &j.inner.table, false)?;
     let key = access

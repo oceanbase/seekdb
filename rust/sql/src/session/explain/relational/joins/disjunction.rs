@@ -82,9 +82,9 @@ fn scan(access: &Access<'_>, range: &Range, node: &Node) -> Option<Vec<String>> 
     let mut tree = vec!["BitmapOr".to_string()];
     let mut groups = Vec::new();
     for (oid, key) in keys {
-        let idx = leaf.indexes().iter().find(|i| i.oid == *oid)?;
-        let index = quote(String::from_utf8(idx.name.clone()).ok()?);
-        let column = binding.table.index_target(*oid).ok()?.column;
+        let idx = leaf.logical_indexes().find(|i| i.oid == *oid)?;
+        let index = quote(String::from_utf8(idx.name.to_vec()).ok()?);
+        let column = idx.column;
         let slot = binding
             .table
             .codec()

@@ -543,8 +543,8 @@ fn subtree(
         };
         let binding = access.binding(&j.inner.table).ok()?;
         let (_, scan) = binding.leaves().next()?;
-        let index = scan.indexes().iter().find(|i| i.oid == j.inner.index)?;
-        let name = quote(String::from_utf8(index.name.clone()).ok()?);
+        let index = scan.logical_indexes().find(|i| i.oid == j.inner.index)?;
+        let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
         let table = target.relation(access, &j.inner.table, false)?;
         let key = access
             .resolver()
@@ -853,8 +853,8 @@ fn lateral_scan(
         if predicates.len()!=1 {return None}
         let binding = access.binding(table).ok()?;
         let (_, child) = binding.leaves().next()?;
-        let idx = child.indexes().iter().find(|i| i.oid == *index)?;
-        let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+        let idx = child.logical_indexes().find(|i| i.oid == *index)?;
+        let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
         let key = access
             .resolver()
             .ok()?
@@ -989,8 +989,8 @@ fn lookup_chain(
         };
         let binding = access.binding(table).ok()?;
         let (_, child) = binding.leaves().next()?;
-        let idx = child.indexes().iter().find(|i| i.oid == index)?;
-        let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+        let idx = child.logical_indexes().find(|i| i.oid == index)?;
+        let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
         let key = access
             .resolver()
             .ok()?

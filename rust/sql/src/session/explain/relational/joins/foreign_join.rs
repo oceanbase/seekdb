@@ -172,8 +172,8 @@ impl Labels {
         let index = j.inner.index;
         let binding = access.binding(&j.inner.table).ok()?;
         let (_, leaf) = binding.leaves().next()?;
-        let idx = leaf.indexes().iter().find(|i| i.oid == index)?;
-        let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+        let idx = leaf.logical_indexes().find(|i| i.oid == index)?;
+        let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
         let relation = c.relation(access, &j.inner.table, false)?;
         let key = access
             .resolver()

@@ -34,7 +34,7 @@ pub(super) fn lookup(access: &Access<'_>, range: &Range, node: &Node) -> Option<
         return None;
     };
     let binding = access.binding(table).ok()?;
-    let id = binding.table.index_target(*index).ok()?.column;
+    let id = binding.table.logical_indexes().find(|i| i.oid == *index)?.column;
     let slot = binding
         .table
         .codec()

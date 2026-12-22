@@ -161,8 +161,8 @@ fn tree(
                 .binding(table)
                 .ok()?
                 .table
-                .index_target(*index)
-                .ok()?
+                .logical_indexes()
+                .find(|i| i.oid == *index)?
                 .column,
         ),
         Node::Scan {

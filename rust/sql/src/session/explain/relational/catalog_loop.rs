@@ -27,8 +27,8 @@ fn index(
     id: catalog::Oid,
 ) -> Option<(String, &'static [&'static str])> {
     let binding = access.binding(table).ok()?;
-    let descriptor = binding.table.indexes().iter().find(|d| d.oid == id)?;
-    let name = quote(String::from_utf8(descriptor.name.clone()).ok()?);
+    let descriptor = binding.table.logical_indexes().find(|d| d.oid == id)?;
+    let name = quote(String::from_utf8(descriptor.name.to_vec()).ok()?);
     Some((name, binding.table.catalog_index_keys(id)?))
 }
 

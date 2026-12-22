@@ -55,8 +55,8 @@ impl Range {
         let relation = self.relation(access, table, false)?;
         let binding = access.binding(table).ok()?;
         let (_, leaf) = binding.leaves().next()?;
-        let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
-        let name = quote(String::from_utf8(index.name.clone()).ok()?);
+        let index = leaf.logical_indexes().find(|i| i.oid == *index)?;
+        let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
         let key = access.resolver().ok()?.index_definition(index.oid, i64::try_from(*position).ok()? + 1, true).ok()??;
         let field = quote(String::from_utf8(input.codec().columns().get(slot.0)?.name.clone()).ok()?);
         let alias = quote(outer.alias.clone());
@@ -78,8 +78,8 @@ impl Range {
                     || matches!(key, IndexSearch::Outer { .. } | IndexSearch::OuterRange { .. } | IndexSearch::OuterAny(_) | IndexSearch::OuterCoalesce(_) | IndexSearch::OuterTuple { .. } | IndexSearch::Point(_) | IndexSearch::SignedRange { .. }) => {
                 let binding = access.binding(table).ok()?;
                 let (_, leaf) = binding.leaves().next()?;
-                let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
-                let name = quote(String::from_utf8(index.name.clone()).ok()?);
+                let index = leaf.logical_indexes().find(|i| i.oid == *index)?;
+                let name = quote(String::from_utf8(index.name.to_vec()).ok()?);
                 let method = index_kind(key);
                 let direction = if matches!(key, IndexSearch::Tuple(t)
                     if matches!(t.heap, Some(executor::plan::HeapFetch::CoveredBackward))) {

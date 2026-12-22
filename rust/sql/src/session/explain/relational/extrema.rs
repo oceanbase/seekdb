@@ -247,8 +247,8 @@ impl Labels {
         };
         let binding = access.binding(table).ok()?;
         let (_, leaf) = binding.leaves().next()?;
-        let meta = leaf.indexes().iter().find(|i| i.oid == *index)?;
-        let name = quote(String::from_utf8(meta.name.clone()).ok()?);
+        let meta = leaf.logical_indexes().find(|i| i.oid == *index)?;
+        let name = quote(String::from_utf8(meta.name.to_vec()).ok()?);
         let relation = source.relation(access, table, false)?;
         let direction = if bounds.reverse { " Backward" } else { "" };
         let mut terms = filters.to_owned();
@@ -336,8 +336,8 @@ impl Labels {
                 } } = child else { return None };
                 let binding = access.binding(table).ok()?;
                 let (_, leaf) = binding.leaves().next()?;
-                let meta = leaf.indexes().iter().find(|i| i.oid == *index)?;
-                let index = quote(String::from_utf8(meta.name.clone()).ok()?);
+                let meta = leaf.logical_indexes().find(|i| i.oid == *index)?;
+                let index = quote(String::from_utf8(meta.name.to_vec()).ok()?);
                 let range = Range { alias: unique(&source.alias, &mut names), schema: source.schema.clone() };
                 let relation = range.relation(access, table, false)?;
                 let backward = if bounds.reverse ^ bounds.descending { " Backward" } else { "" };

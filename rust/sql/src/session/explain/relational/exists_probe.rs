@@ -229,8 +229,8 @@ impl Labels {
             } else {
                 let binding = access.binding(table).ok()?;
                 let (_, leaf) = binding.leaves().next()?;
-                let idx = leaf.indexes().iter().find(|i| i.oid == *index)?;
-                let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+                let idx = leaf.logical_indexes().find(|i| i.oid == *index)?;
+                let name = quote(String::from_utf8(idx.name.to_vec()).ok()?);
                 lines.push(format!(
                     "{}Bitmap Heap Scan on {}",
                     prefix(depth),
