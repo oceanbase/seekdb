@@ -15,7 +15,7 @@
 //! PostgreSQL compares element values (NULL last), then the number of
 //! elements, rank, all dimension lengths, and finally all lower bounds.
 use super::{append_bytes, decode_signed, float_key, read_bytes, restore_float, take, Error};
-use sql_types::postgres::{interval::Interval, Array, ArrayDimension, FloatText, TupleId};
+use sql_types::postgres::{interval::Interval, Array, ArrayDimension, FloatText, Network, TupleId};
 use sql_types::{Oid, SqlType};
 use values::{Decimal, ScalarValue};
 
@@ -35,10 +35,35 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Re
             Oid::INT2_ARRAY
             | Oid::INT4_ARRAY
             | Oid::INT8_ARRAY
+            | Oid::XID_ARRAY
             | Oid::OID_ARRAY
             | Oid::REGCLASS_ARRAY
             | Oid::REGTYPE_ARRAY => {
                 out.extend_from_slice(&crate::key(s.parse().map_err(|_| Error::InvalidRow)?));
+            }
+            Oid::INT2_VECTOR_ARRAY | Oid::OID_VECTOR_ARRAY => {
+                for n in s.split_ascii_whitespace() {
+                    out.push(1);
+                    out.extend_from_slice(&crate::key(n.parse().map_err(|_| Error::InvalidRow)?));
+                }
+                out.push(0);
+            }
+            Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => {
+                let n = values::array::timestamp_micros(s).ok_or(Error::InvalidRow)?;
+                out.extend_from_slice(&crate::key(n));
+            }
+            Oid::INET_ARRAY | Oid::CIDR_ARRAY => {
+                let network = Network::parse(s, ty == Oid::CIDR_ARRAY).ok_or(Error::InvalidRow)?;
+                let (v6, base, bits, host) = values::array::network_key(network);
+                let width = if v6 { 16 } else { 4 };
+                out.push(u8::from(v6));
+                out.extend_from_slice(&base.to_be_bytes()[16 - width..]);
+                out.push(bits);
+                if !network.cidr {
+                    out.extend_from_slice(
+                        &host.to_be_bytes()[16 - width + usize::from(bits / 8)..],
+                    );
+                }
             }
             Oid::TID_ARRAY => {
                 let tid = TupleId::parse(s).ok_or(Error::InvalidRow)?;
@@ -121,9 +146,64 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Erro
             Oid::INT2_ARRAY
             | Oid::INT4_ARRAY
             | Oid::INT8_ARRAY
+            | Oid::XID_ARRAY
             | Oid::OID_ARRAY
             | Oid::REGCLASS_ARRAY
             | Oid::REGTYPE_ARRAY => decode_signed(&take::<8>(key)?)?.to_string(),
+            Oid::INT2_VECTOR_ARRAY | Oid::OID_VECTOR_ARRAY => {
+                use std::fmt::Write;
+                let mut s = String::new();
+                loop {
+                    match key.split_off_first() {
+                        Some(0) => break,
+                        Some(1) => {
+                            if !s.is_empty() {
+                                s.push(' ');
+                            }
+                            write!(s, "{}", decode_signed(&take::<8>(key)?)?)
+                                .map_err(|_| Error::InvalidRow)?;
+                        }
+                        _ => return Err(Error::InvalidRow),
+                    }
+                }
+                s
+            }
+            Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => {
+                values::array::timestamp_text(decode_signed(&take::<8>(key)?)?)
+                    .ok_or(Error::InvalidRow)?
+            }
+            Oid::INET_ARRAY | Oid::CIDR_ARRAY => {
+                let cidr = ty.oid() == Oid::CIDR_ARRAY;
+                let width = match key.split_off_first() {
+                    Some(0) => 4usize,
+                    Some(1) => 16,
+                    _ => return Err(Error::InvalidRow),
+                };
+                let mut bytes = [0; 16];
+                bytes[16 - width..]
+                    .copy_from_slice(key.split_off(..width).ok_or(Error::InvalidRow)?);
+                let bits = *key.split_off_first().ok_or(Error::InvalidRow)?;
+                if usize::from(bits) > width * 8 {
+                    return Err(Error::InvalidRow);
+                }
+                if !cidr {
+                    let len = width - usize::from(bits / 8);
+                    let host = key.split_off(..len).ok_or(Error::InvalidRow)?;
+                    for (b, h) in bytes[16 - len..].iter_mut().zip(host) {
+                        *b |= h;
+                    }
+                }
+                let address = if width == 16 {
+                    std::net::IpAddr::from(bytes)
+                } else {
+                    std::net::IpAddr::from(
+                        <[u8; 4]>::try_from(&bytes[12..]).map_err(|_| Error::InvalidRow)?,
+                    )
+                };
+                Network::new(address, bits, cidr)
+                    .ok_or(Error::InvalidRow)?
+                    .to_string()
+            }
             Oid::TID_ARRAY => TupleId::unpack(decode_signed(&take::<8>(key)?)?)
                 .ok_or(Error::InvalidRow)?
                 .to_string(),

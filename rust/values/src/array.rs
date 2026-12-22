@@ -14,11 +14,26 @@
 
 //! Comparisons that require resolved element declarations or SQL values.
 use crate::Decimal;
-use sql_types::{postgres::Array, Oid, SqlType};
+use sql_types::{
+    postgres::{time::Time, timestamp, Array, Date, DateStyle, Network},
+    Oid, SqlType,
+};
 use std::cmp::Ordering;
 
 pub fn supports_builtin(oid: Oid) -> bool {
-    Array::supports_order(oid) || matches!(oid, Oid::NUMERIC_ARRAY | Oid::JSONB_ARRAY)
+    Array::supports_order(oid)
+        || matches!(
+            oid,
+            Oid::NUMERIC_ARRAY
+                | Oid::JSONB_ARRAY
+                | Oid::XID_ARRAY
+                | Oid::TIMESTAMP_ARRAY
+                | Oid::TIMESTAMPTZ_ARRAY
+                | Oid::INT2_VECTOR_ARRAY
+                | Oid::OID_VECTOR_ARRAY
+                | Oid::INET_ARRAY
+                | Oid::CIDR_ARRAY
+        )
 }
 
 pub fn supports_order(ty: &SqlType) -> bool {
@@ -44,6 +59,61 @@ pub(crate) fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Orderin
             )
         }),
         Oid::JSONB_ARRAY => a.compare_by(&b, |x, y| json::postgres::compare(x, y).ok()),
+        Oid::XID_ARRAY => a.compare_by(&b, |x, y| {
+            Some(x.parse::<u32>().ok()?.cmp(&y.parse().ok()?))
+        }),
+        Oid::INT2_VECTOR_ARRAY | Oid::OID_VECTOR_ARRAY => {
+            let vector = oid.array_element()?;
+            a.compare_by(&b, |x, y| {
+                Array::parse(x, vector)?.compare(&Array::parse(y, vector)?, vector)
+            })
+        }
+        Oid::INET_ARRAY | Oid::CIDR_ARRAY => {
+            let parse = |s: &str| Network::parse(s, oid == Oid::CIDR_ARRAY).map(network_key);
+            a.compare_by(&b, |x, y| Some(parse(x)?.cmp(&parse(y)?)))
+        }
+        Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => a.compare_by(&b, |x, y| {
+            Some(timestamp_micros(x)?.cmp(&timestamp_micros(y)?))
+        }),
         _ => a.compare(&b, oid),
     }
+}
+
+// Both timestamp array types store ISO text with no session formatting.
+// TIMESTAMPTZ elements have already been converted to UTC on input.
+pub fn timestamp_micros(s: &str) -> Option<i64> {
+    if let Some(n) = crate::Temporal::parse_timestamp_infinity(s.as_bytes()) {
+        return Some(n);
+    }
+    let (date, clock) = s.strip_suffix(" BC").unwrap_or(s).split_once(' ')?;
+    let (year, rest) = date.split_once('-')?;
+    let (month, day) = rest.split_once('-')?;
+    let year = year.parse::<i32>().ok()?;
+    let year = if s.ends_with(" BC") {
+        1i32.checked_sub(year)?
+    } else {
+        year
+    };
+    let date = Date::from_calendar(year, month.parse().ok()?, day.parse().ok()?)?;
+    let clock = Time::from_storage(clock, false).ok()?;
+    timestamp::finite(timestamp::midnight(date)?.checked_add(clock.micros)?)
+}
+
+pub fn timestamp_text(n: i64) -> Option<String> {
+    crate::Temporal::timestamp_infinity(n)
+        .map(str::to_owned)
+        .or_else(|| timestamp::finite(n).and_then(|t| DateStyle::Iso.timestamp(t, None)))
+}
+
+// Sort by address family and the shared prefix, with the shorter prefix
+// first. Only addresses in the same network compare by host bits.
+pub fn network_key(network: Network) -> (bool, u128, u8, u128) {
+    let (ip, width) = match network.address {
+        std::net::IpAddr::V4(a) => (u128::from(u32::from(a)), 32),
+        std::net::IpAddr::V6(a) => (u128::from(a), 128),
+    };
+    let mask = u128::MAX
+        .checked_shl(u32::from(width - network.bits))
+        .unwrap_or(0);
+    (width == 128, ip & mask, network.bits, ip & !mask)
 }
