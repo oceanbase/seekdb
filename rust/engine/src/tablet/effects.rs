@@ -76,7 +76,7 @@ impl TabletStore {
             return Err(Error::transaction(error));
         }
         let commit = match engine.commit_with_storage(&tx).map_err(Error::transaction)? {
-            CommitProgress::Published(_) if effect.kind == RESERVE_SEQUENCE => return Ok(()),
+            CommitProgress::Published(_) if matches!(effect.kind, RESERVE_SEQUENCE | EffectKind::InstanceRowIdBound) => return Ok(()),
             CommitProgress::Published(_) => return Err(Error::Corrupt),
             CommitProgress::Install(commit) => commit,
         };
