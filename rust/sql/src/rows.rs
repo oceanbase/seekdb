@@ -924,14 +924,19 @@ impl ReadCatalog for &Access<'_> {
         if table.is_virtual() || self.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableBitmapscan)) {
             return Ok(None);
         }
-        let relation = self.resolve(table)?;
-        if relation.has_descendants() || relation.is_partitioned() || relation.has_row_security() {
+        let binding = self.binding(table)?;
+        let mut leaves = binding.leaves();
+        let Some((_, relation)) = leaves.next() else { return Ok(None) };
+        if binding.table.has_descendants() || binding.table.has_row_security() || leaves.next().is_some()
+            || (binding.table.is_partitioned() && binding.selected.is_none()) {
             return Ok(None);
         }
+        let key = relation.leaf_ids(&[key])?[0];
         for index in relation.indexes().iter().filter(|i| !i.partial && i.column == key) {
             let target = relation.index_target(index.oid)?;
-            if target.encoding == row_store::IndexEncoding::Signed
-                || (!range && target.encoding == row_store::IndexEncoding::Tuple) {
+            if target.tablet != relation.leaf()?.base.tablet &&
+                (target.encoding == row_store::IndexEncoding::Signed
+                || (!range && target.encoding == row_store::IndexEncoding::Tuple)) {
                 return Ok(Some(index.oid));
             }
         }

@@ -17,6 +17,7 @@ use super::super::quote;
 use super::*;
 use scalar::PhysicalExprKind as Kind;
 mod chain;
+mod bitmap;
 mod full_chain;
 mod levels;
 mod global;
@@ -433,6 +434,7 @@ fn subtree(
 ) -> Option<Vec<String>> {
     if let Node::Join { condition, .. } = join {
         if matches!(condition.output, JoinOutput::Semi | JoinOutput::Anti) {
+            if condition.lateral { return bitmap::render(access, ranges, number, join); }
             return membership(access, ranges, number, join);
         }
     }

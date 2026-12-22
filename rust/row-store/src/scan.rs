@@ -381,6 +381,13 @@ impl LocatorBitmap {
         *self.0.entry(id >> 6).or_default() |= 1 << (id & 63);
     }
 
+    pub fn intersect(&mut self, other: &Self) {
+        self.0.retain(|block, bits| {
+            *bits &= other.0.get(block).copied().unwrap_or_default();
+            *bits != 0
+        });
+    }
+
     pub fn locators(self) -> impl Iterator<Item = i64> {
         self.0.into_iter().flat_map(|(block, mut bits)| {
             std::iter::from_fn(move || {

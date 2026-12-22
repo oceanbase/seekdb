@@ -487,7 +487,10 @@ impl<'tx> IndexReader for Access<'tx> {
             let mut bitmap = row_store::LocatorBitmap::default();
             for &(probe, key) in searches {
                 let Probe::Secondary(index, encoding, _) = probe else { return Err(sql_error::invalid_row()) };
-                let points = matches!(key.heap, Some(executor::plan::HeapFetch::BitmapPoints));
+                use executor::plan::HeapFetch;
+                let points = matches!(key.heap, Some(HeapFetch::BitmapPoints | HeapFetch::BitmapIntersection));
+                let previous = matches!(key.heap, Some(HeapFetch::BitmapIntersection))
+                    .then(|| std::mem::take(&mut bitmap));
                 if !key.bitmap || !(*encoding == IndexEncoding::Signed || points && *encoding == IndexEncoding::Tuple) {
                     return Err(sql_error::invalid_row());
                 }
@@ -516,6 +519,9 @@ impl<'tx> IndexReader for Access<'tx> {
                             bitmap.insert_id(id?);
                         }
                     }
+                }
+                if let Some(previous) = previous {
+                    bitmap.intersect(&previous);
                 }
             }
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };

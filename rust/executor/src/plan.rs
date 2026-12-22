@@ -53,6 +53,8 @@ pub enum HeapFetch {
     Condition(usize),
     /// Each bound is an independent equality key. Union heap locators.
     BitmapPoints,
+    /// Intersect the point hits of this index with the preceding bitmap.
+    BitmapIntersection,
     /// Read the matching tuple prefix from a covering index.
     CoveredPrefix,
     /// Read every tuple from a covering index in reverse key order.
@@ -138,6 +140,8 @@ pub enum IndexSearch {
 pub enum ScanAccess<I> {
     /// Union index hits by physical row locator before visiting the heap.
     BitmapOr(Vec<(I, TupleSearch)>),
+    /// One equality search per index, evaluated against a nested loop's outer row.
+    BitmapProbes { intersection: bool, paths: Vec<(I, Arc<PhysicalExpr>)> },
     Table(PrimaryScan),
     Secondary { index: I, key: IndexSearch },
     Ann(AnnSearch),

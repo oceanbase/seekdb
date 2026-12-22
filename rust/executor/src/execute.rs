@@ -1444,11 +1444,35 @@ fn scan<R: StatementReader>(
                 run,
             )
         }
-        ScanAccess::BitmapOr(paths) => {
+        ScanAccess::BitmapOr(_) | ScanAccess::BitmapProbes { .. } => {
+            use crate::plan::{HeapFetch, TupleSearch};
             let storage = prepare()?;
-            let probes = paths.iter().map(|(index, _)| reader.prepare_index(&storage, index))
+            let bound;
+            let keys = match access {
+                ScanAccess::BitmapProbes { intersection, paths } => {
+                    let row = outer.ok_or(Error::MissingInput)?;
+                    bound = paths.iter().enumerate().map(|(i, (index, expr))| {
+                        let value = expr.evaluate(row).map_err(Error::from)?;
+                        let heap = if *intersection && i > 0 {
+                            HeapFetch::BitmapIntersection
+                        } else {
+                            HeapFetch::BitmapPoints
+                        };
+                        Ok::<_, R::Error>((index, TupleSearch {
+                            bound: if value.is_null() { vec![] } else { vec![value] },
+                            comparison: scalar::Comparison::Eq,
+                            bitmap: true,
+                            heap: Some(heap),
+                        }))
+                    }).collect::<Result<Vec<_>, _>>()?;
+                    bound.iter().map(|(index, key)| (*index, key)).collect::<Vec<_>>()
+                }
+                ScanAccess::BitmapOr(paths) => paths.iter().map(|(index, key)| (index, key)).collect(),
+                _ => unreachable!(),
+            };
+            let probes = keys.iter().map(|(index, _)| reader.prepare_index(&storage, index))
                 .collect::<Result<Vec<_>, _>>()?;
-            let searches = probes.iter().zip(paths.iter().map(|(_, key)| key)).collect::<Vec<_>>();
+            let searches = probes.iter().zip(keys.into_iter().map(|(_, key)| key)).collect::<Vec<_>>();
             let mut check = || Ok(control.check()?);
             let mut rows = reader.tuple_rows(&storage, &searches, &mut check)?;
             send_rows(Scan(move || {

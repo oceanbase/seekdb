@@ -479,7 +479,7 @@ fn scan_explanation<'a, I>(
     access: &'a ScanAccess<I>, index_name: impl FnOnce(&'a I) -> &'a [u8],
 ) -> (&'static [u8], Option<&'a [u8]>) {
     match access {
-        ScanAccess::BitmapOr(_) => (b"BITMAP HEAP SCAN", None),
+        ScanAccess::BitmapOr(_) | ScanAccess::BitmapProbes { .. } => (b"BITMAP HEAP SCAN", None),
         ScanAccess::Fulltext(search) => (b"FULLTEXT INDEX SEARCH", Some(&search.index_name)),
         ScanAccess::Ann(search) => (b"HNSW INDEX SEARCH", Some(&search.index_name)),
         ScanAccess::Table(PrimaryScan::ParallelRanges(_)) => (b"PARALLEL TABLE SCAN", None),
