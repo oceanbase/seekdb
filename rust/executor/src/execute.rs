@@ -60,7 +60,7 @@ fn qualify(
 }
 
 use crate::operators::Sort;
-use crate::projection::{filter, Project};
+use crate::projection::filter;
 use crate::retrieval::{AnnScan, FulltextScan};
 use crate::{
     with_partitions, BatchSource, Cursor, ExecContext, IndexReader, PartitionReader, ReadInterruption, Scan,

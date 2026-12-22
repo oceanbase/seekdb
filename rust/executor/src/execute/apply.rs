@@ -20,7 +20,7 @@ pub(super) struct Apply<'a, T, I> {
     pub outer: &'a PhysicalNode<T, I>,
     probes: &'a [ScalarProbe<T, I>],
     filters: &'a [std::sync::Arc<scalar::PhysicalExpr>],
-    projection: Option<Project<'a>>,
+    projection: Option<&'a crate::plan::Projection>,
     memory: &'a MemoryBudget,
 }
 
@@ -48,7 +48,7 @@ impl<'a, T, I> Apply<'a, T, I> {
             outer,
             probes,
             filters,
-            projection: projection.map(Project::new),
+            projection,
             memory,
         })
     }

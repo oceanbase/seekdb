@@ -211,7 +211,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
             }),
             (Self::Project(child), N::Projection { input, expressions }) => child
                 .next(input, ctx, stream, max)?
-                .map(|rows| Project::new(expressions).apply(rows, params, eval))
+                .map(|rows| expressions.apply(rows, params, eval))
                 .transpose()
                 .map_err(E::from),
             (Self::Apply(child, cache), _) => {
