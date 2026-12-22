@@ -17,6 +17,8 @@
 use catalog_types::{Column, ColumnVisibility};
 
 const PAGE: f64 = 8192.0;
+const CPU_OPERATOR_COST: f64 = 0.0025;
+const CPU_TUPLE_COST: f64 = 0.01;
 const RANDOM_PAGE: f64 = 4.0;
 const LEAF_FILL: f64 = 0.9;
 
@@ -75,8 +77,28 @@ pub(super) fn fits_buffer(rows: f32, payload: i64, slots: usize, work_mem: usize
 // charges the binary search plus 50 operator evaluations per page.
 // Excluding I/O here is conservative for a reusable in-memory scan.
 pub(super) fn cheap_rescan(rows: f32) -> bool {
-    let operator = 0.0025;
-    let tuple = 0.01;
-    let probe = (50.0 + rows.max(1.0).log2().ceil()) * operator + tuple + 0.005;
-    rows * (tuple + operator) <= probe
+    let rows = f64::from(rows);
+    let probe = (50.0 + rows.max(1.0).log2().ceil()) * CPU_OPERATOR_COST + CPU_TUPLE_COST + 0.005;
+    rows * (CPU_TUPLE_COST + CPU_OPERATOR_COST) <= probe
+}
+
+// PG19 cost_material, cost_rescan and the CPU terms of the join cost
+// estimates. Both plans read both inputs once. A buffered loop visits all
+// pairs. Hashing checks at most one matching unique entry per probe, with
+// the standard half-bucket allowance for equality comparisons.
+pub(super) fn prefer_unique_loop(
+    outer: f32, inner: f32, outer_width: i64, inner_width: i64, keys: usize,
+) -> bool {
+    let (outer, inner) = (f64::from(outer), f64::from(inner));
+    let comparisons = keys as f64 * CPU_OPERATOR_COST;
+    let scans = heap_pages(outer, outer_width) + heap_pages(inner, inner_width)
+        + (outer + inner) * CPU_TUPLE_COST;
+    let material = inner * (2.0 * CPU_OPERATOR_COST) + (outer - 1.0) * inner * CPU_OPERATOR_COST;
+    let nested = scans + material + outer * inner * (CPU_TUPLE_COST + comparisons);
+    let hash = scans + inner * (CPU_TUPLE_COST + comparisons) + outer * comparisons
+        + outer * (CPU_TUPLE_COST + 0.5 * comparisons);
+    // pathnode.c compares the full costs within STD_FUZZ_FACTOR before
+    // preferring the lower startup cost of a loop without a hash build.
+    const STD_FUZZ_FACTOR: f64 = 1.01;
+    nested <= hash * STD_FUZZ_FACTOR
 }

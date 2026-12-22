@@ -205,6 +205,24 @@ pub(super) fn choose<C: PlanCatalog>(
         }
         _ => l < r,
     };
+    // With a unique inner key a LEFT join produces exactly one row per
+    // outer row, even when the key is NULL. Compare the two right-build
+    // alternatives only when all ON terms are equality keys. Keep every
+    // predicate at execution time regardless of the estimates.
+    if kind == JoinKind::Left && !build_left && l > 1.0 && rhs.len() == on.len()
+        && catalog.strict_join_columns(b, &rhs)?
+    {
+        if let (Some(slots), Some(limit)) = (catalog.scan_width(b), catalog.work_mem_bytes()) {
+            let payload = catalog.estimated_payload(b)?;
+            if super::scan_cost::fits_buffer(r, payload, slots, limit)
+                && super::scan_cost::prefer_unique_loop(
+                    l, r, catalog.estimated_payload(a)?, payload, rhs.len(),
+                )
+            {
+                return Ok(Some(Path::Loop { reverse: false, buffer: true }));
+            }
+        }
+    }
     Ok(Some(Path::Hash { build_left }))
 }
 
