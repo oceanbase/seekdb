@@ -58,6 +58,7 @@ impl<'a> Triggers<'a> {
 
     pub fn before<'r>(
         &mut self,
+        root: &Relation,
         table: &Relation,
         event: TriggerEvent,
         old: Option<&[ScalarValue]>,
@@ -77,6 +78,18 @@ impl<'a> Triggers<'a> {
             let Some(result) = self.session.run_trigger(self.tx, call, &mut self.pending)? else {
                 return Ok(None);
             };
+            if matches!(event, TriggerEvent::Insert)
+                && action.inherited
+                && !belongs_to(root, table, &result)?
+            {
+                let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    "moving row to another partition during a BEFORE FOR EACH ROW trigger is not supported");
+                report.detail = Some(format!(
+                    r#"Before executing trigger "{}", the row was to be in partition "{}.{}"."#,
+                    action.name, table.schema_name, table.name
+                ));
+                return Err(report.into());
+            }
             if !delete {
                 tuple = Cow::Owned(result);
             }
@@ -90,8 +103,8 @@ impl<'a> Triggers<'a> {
         event: TriggerEvent,
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
-    ) {
-        self.transitions.capture(old, new);
+    ) -> error::Result<()> {
+        self.transitions.capture(table, old, new)?;
         if table.row_triggers(event).any(|t| !t.before()) {
             self.after.push(AfterRow {
                 table: table.clone(),
@@ -100,6 +113,7 @@ impl<'a> Triggers<'a> {
                 new: new.map(<[_]>::to_vec),
             });
         }
+        Ok(())
     }
 
     pub fn finish_rows(&mut self, pending: &mut DeferredChecks) -> error::Result<()> {
@@ -118,5 +132,24 @@ impl<'a> Triggers<'a> {
             }
         }
         Ok(())
+    }
+}
+
+pub(super) fn belongs_to(
+    root: &Relation,
+    leaf: &Relation,
+    row: &[ScalarValue],
+) -> error::Result<bool> {
+    match root.route(&leaf.parent_values(row)?) {
+        Ok(target) => Ok(target.oid() == leaf.oid()),
+        Err(error)
+            if matches!(
+                error.downcast_ref(),
+                Some(catalog::Error::PartitionViolation | catalog::Error::NoPartition { .. })
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
     }
 }

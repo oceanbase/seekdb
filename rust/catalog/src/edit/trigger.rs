@@ -101,10 +101,21 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let class = self.lock_with_privilege(
-            table, &["r", "p"], ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
+            table,
+            &["r", "p"],
+            ObjectLockMode::ShareRowExclusive,
+            Privileges::TRIGGER,
         )?;
         if self.find_trigger(&class, name)?.is_some() {
             return Err(Error::TriggerExists(name.into(), class.relname));
+        }
+        if event & 1 != 0 && (transitions.old.is_some() || transitions.new.is_some()) {
+            if class.relkind == "p" {
+                return Err(Error::PartitionedRowTransition(class.relname));
+            }
+            if class.relispartition != 0 {
+                return Err(Error::PartitionRowTransition);
+            }
         }
         let w = self.writer();
         self.lock_procedure(function, ObjectLockMode::AccessShare)?;
@@ -115,12 +126,14 @@ impl CatalogEdit<'_> {
         proc.trigger_source()?;
         let mut args = Vec::new();
         for argument in arguments {
-            if argument.contains('\0') { return Err(Error::UnsupportedConstraint); }
+            if argument.contains('\0') {
+                return Err(Error::UnsupportedConstraint);
+            }
             args.extend_from_slice(argument.as_bytes());
             args.push(0);
         }
         let oid = w.oid()?;
-        w.insert(&Trigger {
+        let trigger = Trigger {
             oid,
             tgrelid: class.oid,
             tgparentid: Oid::INVALID,
@@ -140,23 +153,15 @@ impl CatalogEdit<'_> {
             tgqual: None,
             tgoldtable: transitions.old,
             tgnewtable: transitions.new,
-        })?;
-        let object = ObjectAddress::whole(Trigger::DEF.oid, oid);
-        w.record_dependency(
-            object,
-            ObjectAddress::relation(class.oid),
-            DependencyKind::Auto,
-        )?;
-        w.record_dependency(
-            object,
-            ObjectAddress::procedure(function),
-            DependencyKind::Normal,
-        )?;
-        // PostgreSQL keeps this hint set after DROP until catalog maintenance.
-        if class.relhastriggers == 0 {
-            let mut next = class.clone();
-            next.relhastriggers = 1;
-            w.change(Some(&class), Some(&next))?;
+        };
+        w.insert_trigger(&trigger)?;
+        w.mark_triggers(&class)?;
+        if event & 1 != 0 && class.relkind == "p" {
+            let tree = self.lock_hierarchy(class, ObjectLockMode::ShareRowExclusive)?;
+            w.clone_descendants(&trigger, tree.iter().skip(1))?;
+            for child in tree.iter().skip(1) {
+                w.mark_triggers(child)?;
+            }
         }
         Ok(())
     }
@@ -168,6 +173,155 @@ impl CatalogEdit<'_> {
     ) -> Result<Option<ObjectAddress>, Error> {
         let class = self.lock_definition(table, &["r", "p"], ObjectLockMode::AccessExclusive)?;
         let existing = self.find_trigger(&class, name)?;
+        if let Some(t) = existing.as_ref().filter(|t| t.tgparentid != Oid::INVALID) {
+            let parent = self.writer().read.require::<Trigger>(t.tgparentid)?;
+            let owner = self.writer().read.require::<Class>(parent.tgrelid)?;
+            return Err(Error::InheritedTrigger(
+                name.into(),
+                class.relname,
+                owner.relname,
+            ));
+        }
         Ok(existing.map(|t| ObjectAddress::whole(Trigger::DEF.oid, t.oid)))
+    }
+}
+
+impl Writer<'_> {
+    fn insert_trigger(self, trigger: &Trigger) -> Result<(), Error> {
+        self.insert(trigger)?;
+        let object = ObjectAddress::whole(Trigger::DEF.oid, trigger.oid);
+        let kind = if trigger.tgparentid == Oid::INVALID {
+            DependencyKind::Auto
+        } else {
+            self.record_dependency(
+                object,
+                ObjectAddress::whole(Trigger::DEF.oid, trigger.tgparentid),
+                DependencyKind::PartitionPrimary,
+            )?;
+            DependencyKind::PartitionSecondary
+        };
+        self.record_dependency(object, ObjectAddress::relation(trigger.tgrelid), kind)?;
+        self.record_dependency(
+            object,
+            ObjectAddress::procedure(trigger.tgfoid),
+            DependencyKind::Normal,
+        )
+    }
+
+    pub(super) fn mark_triggers(self, class: &Class) -> Result<(), Error> {
+        if class.relhastriggers == 0 {
+            let mut next = class.clone();
+            next.relhastriggers = 1;
+            self.change(Some(class), Some(&next))?;
+        }
+        Ok(())
+    }
+
+    fn clone_trigger(
+        self,
+        trigger: &Trigger,
+        parent: Oid,
+        child: &Class,
+    ) -> Result<Trigger, Error> {
+        if child.relhastriggers != 0
+            && self
+                .read
+                .children::<Trigger>(Oid(2701), child.oid)?
+                .iter()
+                .any(|t| t.tgname == trigger.tgname)
+        {
+            return Err(Error::TriggerExists(
+                trigger.tgname.clone(),
+                child.relname.clone(),
+            ));
+        }
+        let cloned = Trigger {
+            oid: self.oid()?,
+            tgrelid: child.oid,
+            tgparentid: parent,
+            ..trigger.clone()
+        };
+        self.insert_trigger(&cloned)?;
+        Ok(cloned)
+    }
+
+    fn clone_descendants<'a>(
+        self,
+        root: &Trigger,
+        children: impl Iterator<Item = &'a Class>,
+    ) -> Result<(), Error> {
+        let mut parents = std::collections::BTreeMap::from([(root.tgrelid, root.oid)]);
+        for child in children {
+            let owner = self.read.partition_link(child.oid)?.inhparent;
+            let parent = *parents.get(&owner).ok_or(Error::InvalidCatalog)?;
+            let trigger = self.clone_trigger(root, parent, child)?;
+
+            if child.relkind == "p" {
+                parents.insert(child.oid, trigger.oid);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn inherit_triggers(
+        self,
+        parent: &Class,
+        child: &mut Class,
+        tree: Option<&LockedTree>,
+    ) -> Result<bool, Error> {
+        if child.relhastriggers != 0 {
+            let triggers = self.read.children::<Trigger>(Oid(2701), child.oid)?;
+            if let Some(t) = triggers.iter().find(|t| {
+                t.tgtype & 1 != 0 && (t.tgoldtable.is_some() || t.tgnewtable.is_some())
+            }) {
+                return Err(Error::AttachRowTransition(t.tgname.clone(), child.relname.clone()));
+            }
+        }
+        if parent.relhastriggers == 0 {
+            return Ok(false);
+        }
+        let mut inherited = false;
+        for trigger in self.read.children::<Trigger>(Oid(2701), parent.oid)? {
+            if trigger.tgisinternal != 0 || trigger.tgtype & 1 == 0 {
+                continue;
+            }
+            let cloned = self.clone_trigger(&trigger, trigger.oid, child)?;
+            inherited = true;
+            child.relhastriggers = 1;
+            if let Some(tree) = tree {
+                self.clone_descendants(
+                    &cloned,
+                    tree.parents
+                        .iter()
+                        .map(|p| &p.parent)
+                        .chain(tree.tables.iter().map(|t| &t.before))
+                        .filter(|c| c.oid != child.oid),
+                )?;
+            }
+        }
+        Ok(inherited)
+    }
+
+    pub(super) fn detach_triggers(self, table: Oid) -> Result<(), Error> {
+        let mut pending: Vec<_> = self
+            .read
+            .children::<Trigger>(Oid(2701), table)?
+            .into_iter()
+            .filter(|t| t.tgparentid != Oid::INVALID)
+            .collect();
+        while let Some(trigger) = pending.pop() {
+            let object = ObjectAddress::whole(Trigger::DEF.oid, trigger.oid);
+            for dep in self.read.incoming(object)? {
+                if dep.classid != Trigger::DEF.oid || dep.deptype != "P" {
+                    return Err(Error::InvalidCatalog);
+                }
+                pending.push(self.read.require::<Trigger>(dep.objid)?);
+            }
+            for dep in self.read.outgoing(object)? {
+                self.remove(&dep)?;
+            }
+            self.remove(&trigger)?;
+        }
+        Ok(())
     }
 }

@@ -113,6 +113,14 @@ pub enum Error {
     RemoveFunctionDefaults,
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
     TriggerExists(String, String),
+    #[error("cannot drop trigger {0} on table {1} because trigger {0} on table {2} requires it")]
+    InheritedTrigger(String, String, String),
+    #[error(r#""{0}" is a partitioned table"#)]
+    PartitionedRowTransition(String),
+    #[error("ROW triggers with transition tables are not supported on partitions")]
+    PartitionRowTransition,
+    #[error(r#"trigger "{0}" prevents table "{1}" from becoming a partition"#)]
+    AttachRowTransition(String, String),
     #[error("function {0} must return type trigger")]
     InvalidTriggerFunction(String),
     #[error(r#"cannot {0} "{1}" because it is being used by active queries in this session"#)]

@@ -184,43 +184,24 @@ impl StatementWriter for StatementRows<'_, '_> {
         Ok(())
     }
 
-    fn insert(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        let Some(proposed) = self.writer.triggers.before(storage, TriggerEvent::Insert, None, row)? else {
-            return Ok(false);
+    fn insert(&mut self, root: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+        let leaf = if root.is_partitioned() {
+            root.route(row).map_err(|e| crate::diagnostic::check_failure(
+                &self.writer.details, self.writer.date_style, e, root, row))?
+        } else {
+            root
         };
-        let row = proposed.as_ref();
-        let root = storage;
-        let storage = storage.route(row)
-            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
-        let values = storage.leaf_values(row)?;
-        let normalized = self.writer.normalize(&values, storage, None)?;
-        let row = normalized.as_ref();
-        storage.check_row(row, self.writer.notice)
-            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
-        let tuple = storage.parent_values(row)?;
-        self.writer.references.record(None, Some(&tuple))?;
-        self.writer.capture_result(&tuple);
-        self.writer.rows
-            .insert(storage.leaf()?, row)
-            .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row))?;
-        self.check_view(storage, row)?;
-        self.writer.triggers.capture(root, TriggerEvent::Insert, None, Some(&tuple));
-        Ok(true)
+        self.insert_leaf(root, leaf, row, None)
     }
 
-    fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        if self.writer.triggers.before(storage, TriggerEvent::Delete, Some(row), row)?.is_none() {
+    fn delete(&mut self, root: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+        let leaf = root.route(row)?;
+        if !self.delete_leaf(root, leaf, &leaf.leaf_values(row)?)? {
             return Ok(false);
         }
-        self.writer.triggers.capture(storage, TriggerEvent::Delete, Some(row), None);
         self.writer.capture_result(row);
-        let storage = storage.route(row)?;
-        let values = storage.leaf_values(row)?;
         self.writer.references.record(Some(row), None)?;
-        self.writer.rows
-            .delete(storage.leaf()?, &values)
-            .map(|_| true)
-            .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))
+        Ok(true)
     }
 
     fn update(
@@ -230,26 +211,31 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        let Some(proposed) = self.writer.triggers.before(storage, TriggerEvent::Update, Some(before), after)? else {
+        let old = before;
+        let source = storage.route(old)?;
+        let original = source.leaf_values(old)?;
+        let before = original.as_ref();
+        let values = source.leaf_values(after)?;
+        let Some(proposed) = self.writer.triggers.before(storage, source, TriggerEvent::Update, Some(before), &values)? else {
             return Ok(false);
         };
-        let mut assigned = std::borrow::Cow::Borrowed(assigned);
+        let tuple = source.parent_values(&proposed)?;
+        let dest = storage.route(&tuple)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, &tuple))?;
+        if source.oid() != dest.oid() {
+            if !self.delete_leaf(storage, source, before)? {
+                return Ok(false);
+            }
+            return self.insert_leaf(storage, dest, &tuple, Some(old));
+        }
+        let mut ids = source.leaf_ids(assigned)?;
         if matches!(proposed, std::borrow::Cow::Owned(_)) {
-            for (slot, column) in storage.codec().columns().iter().enumerate() {
-                if proposed[slot] != after[slot] && !assigned.contains(&column.id) {
-                    assigned.to_mut().push(column.id);
+            for (slot, column) in source.codec().columns().iter().enumerate() {
+                if proposed[slot] != values[slot] && !ids.contains(&column.id) {
+                    ids.to_mut().push(column.id);
                 }
             }
         }
-        let after = proposed.as_ref();
-        let old = before;
-        let source = storage.route(before)?;
-        let dest = storage.route(after)
-            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, after))?;
-        let original = source.leaf_values(before)?;
-        let before = original.as_ref();
-        let values = dest.leaf_values(after)?;
-        let mut ids = dest.leaf_ids(&assigned)?;
         for (slot, _) in dest.generated_columns() {
             let id = dest.codec().columns()[*slot].id;
             if !ids.contains(&id) {
@@ -257,7 +243,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let assigned = ids.as_ref();
-        let normalized = self.writer.normalize(&values, dest, Some(assigned))?;
+        let normalized = self.writer.normalize(&proposed, dest, Some(assigned))?;
         let after = normalized.as_ref();
         dest.check_row(after, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
@@ -271,7 +257,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let private_heap = heap && (source.is_temporary() || self.writer.snapshot.is_own_insert(
             source.leaf()?.base.tablet, &row_store::row_key(source.codec(), before)?,
         )?);
-        if private_heap || source.oid() != dest.oid()
+        if private_heap
             || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()]
         {
             self.writer.rows.delete(source.leaf()?, before)?;
@@ -282,7 +268,54 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
         }
         self.check_view(dest, after)?;
-        self.writer.triggers.capture(storage, TriggerEvent::Update, Some(old), Some(&tuple));
+        self.writer.triggers.capture(source, TriggerEvent::Update, Some(before), Some(after))?;
+        self.update_actions(&tuple)?;
+        Ok(true)
+    }
+}
+
+impl StatementRows<'_, '_> {
+    fn insert_leaf(&mut self, root: &Relation, leaf: &Relation, row: &[ScalarValue], moved: Option<&[ScalarValue]>) -> error::Result<bool> {
+        let values = leaf.leaf_values(row)?;
+        let Some(proposed) = self.writer.triggers.before(root, leaf, TriggerEvent::Insert, None, &values)? else {
+            if moved.is_some() {
+                self.writer.references.record(moved, None)?;
+            }
+            return Ok(false);
+        };
+        let normalized = self.writer.normalize(&proposed, leaf, None)?;
+        let row = normalized.as_ref();
+        let tuple = leaf.parent_values(row)?;
+        if (matches!(proposed, std::borrow::Cow::Owned(_)) || !root.is_partitioned())
+            && !super::triggers::belongs_to(root, leaf, row)? {
+            return Err(crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style,
+                catalog::Error::PartitionViolation.into(), leaf, row));
+        }
+        leaf.check_row(row, self.writer.notice)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, leaf, row))?;
+        self.writer.references.record(moved, Some(&tuple))?;
+        self.writer.capture_result(&tuple);
+        self.writer.rows.insert(leaf.leaf()?, row)
+            .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, leaf, row))?;
+        self.check_view(leaf, row)?;
+        self.writer.triggers.capture(leaf, TriggerEvent::Insert, None, Some(row))?;
+        if moved.is_some() {
+            self.update_actions(&tuple)?;
+        }
+        Ok(true)
+    }
+
+    fn delete_leaf(&mut self, root: &Relation, leaf: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+        if self.writer.triggers.before(root, leaf, TriggerEvent::Delete, Some(row), row)?.is_none() {
+            return Ok(false);
+        }
+        self.writer.rows.delete(leaf.leaf()?, row)
+            .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, leaf, row))?;
+        self.writer.triggers.capture(leaf, TriggerEvent::Delete, Some(row), None)?;
+        Ok(true)
+    }
+
+    fn update_actions(&mut self, tuple: &[ScalarValue]) -> error::Result<()> {
         for action in &mut self.writer.row_actions {
             let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
             for &(src, dest) in &action.slots {
@@ -290,6 +323,6 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             action.writer.direct().insert(&action.target, &row)?;
         }
-        Ok(true)
+        Ok(())
     }
 }

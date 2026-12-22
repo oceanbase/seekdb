@@ -302,6 +302,22 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::InheritedTrigger(name, _, parent) => {
+                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                report.hint = Some(format!("You can drop trigger {name} on table {parent} instead."));
+                return Ok(report);
+            }
+            Catalog::PartitionedRowTransition(_) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some("ROW triggers with transition tables are not supported on partitioned tables.".into());
+                return Ok(report);
+            }
+            Catalog::AttachRowTransition(..) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some("ROW triggers with transition tables are not supported on partitions.".into());
+                return Ok(report);
+            }
+            Catalog::PartitionRowTransition => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::TriggerExists(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),

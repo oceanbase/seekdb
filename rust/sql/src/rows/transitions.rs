@@ -73,17 +73,24 @@ impl TransitionRows {
         Ok(())
     }
 
-    pub fn capture(&mut self, old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>) {
+    pub fn capture(
+        &mut self,
+        table: &Relation,
+        old: Option<&[ScalarValue]>,
+        new: Option<&[ScalarValue]>,
+    ) -> error::Result<()> {
         for (images, row) in [(&mut self.old, old), (&mut self.new, new)] {
             if let (Some(images), Some(row)) = (images, row) {
                 Arc::make_mut(images).push(
-                    self.projection
+                    table
+                        .leaf_slots(&self.projection)?
                         .iter()
                         .map(|&slot| row[slot].clone())
                         .collect(),
                 );
             }
         }
+        Ok(())
     }
 
     pub fn scope(

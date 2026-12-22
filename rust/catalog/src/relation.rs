@@ -305,6 +305,7 @@ pub struct TransitionNames {
 }
 
 pub struct StatementTrigger {
+    pub inherited: bool,
     pub transitions: TransitionNames,
     pub(crate) kind: i64,
     pub name: String,
@@ -326,6 +327,7 @@ impl Relation {
 
     pub fn has_triggers(&self) -> bool {
         self.triggers.as_ref().is_some_and(|t| !t.is_empty())
+            || (self.is_partitioned() && self.leaves().iter().any(Self::has_triggers))
     }
 
     pub fn statement_triggers(&self, event: TriggerEvent, before: bool) -> impl Iterator<Item = &StatementTrigger> {

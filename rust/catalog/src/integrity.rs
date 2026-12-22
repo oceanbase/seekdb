@@ -592,7 +592,17 @@ impl Reader<'_> {
                 && t.tgnargs == t.tgargs.iter().filter(|&&b| b == 0).count() as i64
                 && (t.tgargs.is_empty() || t.tgargs.last() == Some(&0)))?;
             ensure(self.require::<Proc>(t.tgfoid)?.prolang == Proc::PLPGSQL)?;
-            ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
+            let kind = if t.tgparentid == Oid::INVALID {
+                DependencyKind::Auto
+            } else {
+                let parent = self.require::<Trigger>(t.tgparentid)?;
+                ensure(self.partition_link(t.tgrelid)?.inhparent == parent.tgrelid
+                    && t.tgtype & 1 != 0 && t.tgname == parent.tgname && t.tgfoid == parent.tgfoid
+                    && t.tgtype == parent.tgtype)?;
+                ensure(edges.remove(&edge(address, Address::whole(Trigger::DEF.oid, parent.oid), DependencyKind::PartitionPrimary)))?;
+                DependencyKind::PartitionSecondary
+            };
+            ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), kind)))?;
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
         }
         for p in self.all::<Proc>()? {
