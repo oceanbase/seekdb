@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE tenant_root(k bigint NOT NULL);
+CREATE INDEX tenant_idx ON tenant_root(k);
+CREATE TABLE tenant_keys(PRIMARY KEY (k)) INHERITS (tenant_root);
+CREATE TABLE tenant_details(tag text, PRIMARY KEY (k, tag)) INHERITS (tenant_root);
+INSERT INTO tenant_root VALUES (0);
+INSERT INTO tenant_keys VALUES (-8), (12);
+INSERT INTO tenant_details (k, tag) VALUES (-9223372036854775808, ''), (3, 'x'), (3, 'y'), (9223372036854775807, 'z');
+EXPLAIN (COSTS OFF) SELECT min(k), max(k) FROM tenant_root;
+SELECT min(k), max(k) FROM tenant_root;
+SET LOCAL enable_seqscan = off;
+SELECT k,tag FROM tenant_details WHERE k=3 ORDER BY tag;
+DELETE FROM tenant_details WHERE k=9223372036854775807;
+SELECT min(k), max(k) FROM tenant_root;
+DELETE FROM tenant_details;
+SELECT min(k), max(k) FROM tenant_root;
+ROLLBACK;

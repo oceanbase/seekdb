@@ -1,0 +1,32 @@
+QUERY PLAN
+Result
+  Replaces: MinMaxAggregate
+  InitPlan minmax_1
+    ->  Limit
+          ->  Merge Append
+                Sort Key: tenant_root.k
+                ->  Index Only Scan using tenant_idx on tenant_root tenant_root_1
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan using tenant_keys_pkey on tenant_keys tenant_root_2
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan using tenant_details_pkey on tenant_details tenant_root_3
+                      Index Cond: (k IS NOT NULL)
+  InitPlan minmax_2
+    ->  Limit
+          ->  Merge Append
+                Sort Key: tenant_root_4.k DESC
+                ->  Index Only Scan Backward using tenant_idx on tenant_root tenant_root_5
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan Backward using tenant_keys_pkey on tenant_keys tenant_root_6
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan Backward using tenant_details_pkey on tenant_details tenant_root_7
+                      Index Cond: (k IS NOT NULL)
+min	max
+-9223372036854775808	9223372036854775807
+k	tag
+3	x
+3	y
+min	max
+-9223372036854775808	12
+min	max
+-8	12
