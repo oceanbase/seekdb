@@ -24,7 +24,7 @@ pub mod prep;
 pub use catalog::{PlanCatalog, ScanTable};
 pub use config::Optimizer;
 pub use logic::{key_output, logical_plan, LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
-pub use planner::{cost, join, scan::access};
+pub use planner::{cost, join, optimize, scan::access};
 
 /// Public path types and index rules shared with SQL and codegen.
 pub mod path {
