@@ -28,7 +28,7 @@ pub struct FunctionDefinition {
     pub variadic: Oid,
     pub names: Vec<String>,
     pub result: sql_types::SqlType,
-    pub plpgsql: bool,
+    pub language: sql_types::postgres::routines::RoutineLanguage,
     pub strict: bool,
     pub notices: Vec<query::FunctionNotice>,
     pub returns_set: bool,
@@ -62,7 +62,7 @@ impl CatalogEdit<'_> {
             if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
-            if def.plpgsql && old.prorettype == Oid::RECORD {
+            if def.language.is_procedural() && old.prorettype == Oid::RECORD {
                 let resolver = self.resolver();
                 let previous = resolver.function_definition(old.clone())?.0;
                 if let (query::FunctionBody::Block { outputs: before, .. },
@@ -74,10 +74,10 @@ impl CatalogEdit<'_> {
             }
         }
         if (matches!(&def.body, query::FunctionBody::Block { .. } if
-                !def.plpgsql || !def.body.valid_pl_outputs(&def.args, def.returns_set) || !def.notices.is_empty()))
+                !def.language.is_procedural() || !def.body.valid_pl_outputs(&def.args, def.returns_set) || !def.notices.is_empty()))
             || def.args.len() != def.names.len()
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
-            || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
+            || (def.standard && def.language.is_procedural()) || (def.atomic && !def.standard)
             || def
                 .body
                 .sql_type()
@@ -87,7 +87,7 @@ impl CatalogEdit<'_> {
         }
         let needs_session = !matches!(&def.body, query::FunctionBody::Expression(_));
         let (body, mut refs) = if matches!(def.body, query::FunctionBody::SqlSource(_)) {
-            if def.standard || def.plpgsql || def.returns_set || def.source.is_empty() || !def.notices.is_empty() {
+            if def.standard || def.language.is_procedural() || def.returns_set || def.source.is_empty() || !def.notices.is_empty() {
                 return Err(Error::UnsupportedConstraint);
             }
             (Vec::new(), query::codec::References::default())
@@ -126,7 +126,13 @@ impl CatalogEdit<'_> {
             proname: name.table.into(),
             pronamespace: ns.oid,
             proowner: self.actor, proparallel: def.parallel.into(), prosecdef: 0, proleakproof: def.leakproof.into(), proacl: None,
-            prolang: if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
+            prolang: match def.language {
+                sql_types::postgres::routines::RoutineLanguage::Sql => Proc::SQL,
+                sql_types::postgres::routines::RoutineLanguage::Procedural(oid) => {
+                    w.read.check_procedural_language(oid)?;
+                    oid
+                }
+            },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
             provariadic: def.variadic,

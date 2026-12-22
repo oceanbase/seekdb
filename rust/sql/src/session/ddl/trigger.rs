@@ -99,9 +99,12 @@ pub(super) fn execute(
         } => {
             let target = resolver.creation_target(object(name)?)?;
             let source = text(source)?;
-            crate::languages::default_handler()?
-                .validate_trigger(source.as_bytes())?;
-            ddl.create_trigger_function(target, source.into(), replace)?;
+            let handler = crate::languages::default_handler()?;
+            let sql_types::postgres::routines::RoutineLanguage::Procedural(language) = handler.language() else {
+                return Err(sql_error::unsupported());
+            };
+            handler.validate_trigger(source.as_bytes())?;
+            ddl.create_trigger_function(target, language, source.into(), replace)?;
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {

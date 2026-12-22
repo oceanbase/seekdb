@@ -113,7 +113,17 @@ pub struct RoutineCall {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoutineLanguage {
     Sql,
-    PlPgSql,
+    /// Identity of the procedure language in pg_language.
+    Procedural(Oid),
+}
+
+/// Stable pg_language OID shared by the bootstrap catalog and the handler.
+pub const PLPGSQL_LANGUAGE: Oid = Oid(14534);
+
+impl RoutineLanguage {
+    pub fn is_procedural(self) -> bool {
+        matches!(self, Self::Procedural(_))
+    }
 }
 
 /// Resolved at bind time, evaluated against the executing session.

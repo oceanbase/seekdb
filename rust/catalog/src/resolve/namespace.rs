@@ -726,6 +726,7 @@ impl Reader<'_> {
                         new: trigger.tgnewtable,
                     },
                     function_oid: trigger.tgfoid,
+                    language: function.prolang,
                     arguments: std::str::from_utf8(&trigger.tgargs)
                         .map_err(|_| Error::InvalidCatalog)?
                         .split_terminator('\0').map(str::to_owned).collect(),

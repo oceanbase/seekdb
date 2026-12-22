@@ -14,8 +14,17 @@
 
 use super::*;
 use query::{Candidate, SqlFunction};
-use sql_types::SqlType;
+use sql_types::{postgres::routines::RoutineLanguage, SqlType};
 use std::sync::Arc;
+
+impl Reader<'_> {
+    pub(crate) fn check_procedural_language(self, oid: Oid) -> Result<()> {
+        if self.require::<Language>(oid)?.lanispl == 0 {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
+    }
+}
 
 impl Proc {
     pub(super) fn unqualified_label(&self) -> String {
@@ -31,15 +40,16 @@ impl Proc {
     }
 
     pub(crate) const SQL: Oid = Oid(14);
-    pub(crate) const PLPGSQL: Oid = Oid(14534);
+    pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
     pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
 
     pub(crate) fn user_defined(&self) -> bool {
-        matches!(self.prolang, Self::SQL | Self::PLPGSQL)
+        // The internal and C entries describe built-in procedures.
+        !matches!(self.prolang, Oid(12) | Oid(13))
     }
 
     pub(crate) fn trigger_source(&self) -> Result<&str> {
-        if self.prolang != Self::PLPGSQL || self.prorettype != Oid::TRIGGER
+        if !self.user_defined() || self.prolang == Self::SQL || self.prorettype != Oid::TRIGGER
             || self.pronargdefaults != 0 || self.proargdefaults.is_some() || self.prosqlbody.is_some()
             || self.pronargs != 0 || !self.proargtypes.is_empty() || self.proretset != 0 {
             return Err(Error::WrongObjectType);
@@ -63,6 +73,11 @@ impl Proc {
 }
 
 impl Resolver<'_, '_> {
+    pub fn procedural_language(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.lookup::<Language>(Oid(2681), name.as_bytes())?
+            .filter(|language| language.lanispl != 0).map(|language| language.oid))
+    }
+
     pub fn sql_source(self, oid: Oid) -> Result<(String, String, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
@@ -154,7 +169,7 @@ impl Resolver<'_, '_> {
             })?
         };
         if (matches!(&body, query::FunctionBody::Block { .. } if
-                p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty()))
+                p.prolang == Proc::SQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty()))
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {
@@ -167,7 +182,11 @@ impl Resolver<'_, '_> {
             }
         }
         Ok((Arc::new(SqlFunction {
-            plpgsql: p.prolang == Proc::PLPGSQL,
+            language: if p.prolang == Proc::SQL {
+                RoutineLanguage::Sql
+            } else {
+                RoutineLanguage::Procedural(p.prolang)
+            },
             parallel: match p.proparallel.as_str() {
                 "s" => query::ParallelSafety::Safe,
                 "r" => query::ParallelSafety::Restricted,

@@ -22,11 +22,13 @@ impl CatalogEdit<'_> {
     pub fn stage_trigger_function(
         &self,
         name: TableName<'_>,
+        language: Oid,
         source: String,
         replace: bool,
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
+        w.read.check_procedural_language(language)?;
         let ns = self.creation_namespace(w.read, name.schema)?;
         let key = procedure_key(name.table, "", ns.oid);
         let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
@@ -47,7 +49,7 @@ impl CatalogEdit<'_> {
             proname: name.table.into(),
             pronamespace: ns.oid,
             proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
-            prolang: Proc::PLPGSQL,
+            prolang: language,
             prorettype: Oid::TRIGGER,
             pronargs: 0,
             provariadic: Oid::INVALID,

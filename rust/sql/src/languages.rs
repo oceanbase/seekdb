@@ -19,7 +19,7 @@ use sql_spi::Language;
 use sql_types::postgres::routines::RoutineLanguage;
 use std::sync::LazyLock;
 
-const DEFAULT: RoutineLanguage = RoutineLanguage::PlPgSql;
+
 static BUILTINS: &[&dyn Language] = &[&plpgsql::Handler];
 
 static REGISTRY: LazyLock<Vec<(RoutineLanguage, &'static dyn Language)>> = LazyLock::new(|| {
@@ -43,7 +43,7 @@ pub(super) fn initialize() -> error::Result<()> {
 
 // The current inline and trigger syntax uses the default procedural language.
 pub(super) fn default_handler() -> error::Result<&'static dyn Language> {
-    handler(DEFAULT)
+    BUILTINS.first().copied().ok_or_else(sql_error::unsupported)
 }
 
 pub(super) fn handler(language: RoutineLanguage) -> error::Result<&'static dyn Language> {

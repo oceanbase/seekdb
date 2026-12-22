@@ -66,7 +66,7 @@ impl Language for Handler {
     }
 
     fn language(&self) -> RoutineLanguage {
-        RoutineLanguage::PlPgSql
+        RoutineLanguage::Procedural(sql_types::postgres::routines::PLPGSQL_LANGUAGE)
     }
     fn validate(
         &self,

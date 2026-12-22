@@ -67,7 +67,7 @@ pub enum ParallelSafety {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
-    pub plpgsql: bool,
+    pub language: sql_types::postgres::routines::RoutineLanguage,
     pub parallel: ParallelSafety,
     pub atomic: bool,
     pub strict: bool,
@@ -89,7 +89,7 @@ pub use sql_types::postgres::routines::{FunctionNotice, OutputBinding as PlOutpu
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
     SqlSource(Oid),
-    /// The PL/pgSQL program in prosrc is parsed and bound at execution.
+    /// The procedural program in prosrc is parsed and bound at execution.
     Block {
         result: Oid,
         outputs: Vec<(String, Oid)>,
@@ -159,17 +159,13 @@ impl SqlFunction {
     /// Expression bodies can run in a standalone evaluator. Source bodies
     /// need the session's language handler and the caller's transaction.
     pub fn routine_call(&self) -> Option<sql_types::postgres::routines::RoutineCall> {
-        use sql_types::postgres::routines::{RoutineCall, RoutineLanguage};
-        let language = if matches!(self.body, FunctionBody::SqlSource(_)) {
-            RoutineLanguage::Sql
-        } else if self.uses_block() {
-            RoutineLanguage::PlPgSql
-        } else {
+        use sql_types::postgres::routines::RoutineCall;
+        if !matches!(self.body, FunctionBody::SqlSource(_)) && !self.uses_block() {
             return None;
-        };
+        }
         Some(RoutineCall {
             oid: self.oid,
-            language,
+            language: self.language,
             strict: self.strict,
             returns_set: self.returns_set,
             types: self.polymorphic,
@@ -177,7 +173,7 @@ impl SqlFunction {
     }
 
     pub fn uses_block(&self) -> bool {
-        self.plpgsql && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
+        self.language.is_procedural() && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
     }
 
     /// Compare SQL types, as for explicit call operands. For example, the

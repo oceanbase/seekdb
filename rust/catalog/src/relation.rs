@@ -310,6 +310,7 @@ pub struct StatementTrigger {
     pub(crate) kind: i64,
     pub name: String,
     pub function_oid: Oid,
+    pub language: Oid,
     pub function: String,
     pub source: String,
     pub arguments: Vec<String>,

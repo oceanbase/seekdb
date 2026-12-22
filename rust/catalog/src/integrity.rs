@@ -591,7 +591,7 @@ impl Reader<'_> {
                 && (4..=63).contains(&t.tgtype) && t.tgtype & 33 != 33
                 && t.tgnargs == t.tgargs.iter().filter(|&&b| b == 0).count() as i64
                 && (t.tgargs.is_empty() || t.tgargs.last() == Some(&0)))?;
-            ensure(self.require::<Proc>(t.tgfoid)?.prolang == Proc::PLPGSQL)?;
+            self.check_procedural_language(self.require::<Proc>(t.tgfoid)?.prolang)?;
             let kind = if t.tgparentid == Oid::INVALID {
                 DependencyKind::Auto
             } else {
@@ -609,6 +609,9 @@ impl Reader<'_> {
             self.verify_acl(&p)?;
             if !p.user_defined() {
                 continue;
+            }
+            if p.prolang != Proc::SQL {
+                self.check_procedural_language(p.prolang)?;
             }
             self.verify_owner(&p)?;
             self.require::<Namespace>(p.pronamespace)?;

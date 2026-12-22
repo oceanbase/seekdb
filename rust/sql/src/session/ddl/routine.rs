@@ -431,7 +431,11 @@ impl Session {
                 defaults,
                 standard: body.standard,
                 atomic: body.atomic,
-                plpgsql: body.plpgsql,
+                language: if body.plpgsql {
+                    crate::languages::default_handler()?.language()
+                } else {
+                    sql_types::postgres::routines::RoutineLanguage::Sql
+                },
                 strict: body.strict,
                 parallel: body.parallel,
                 leakproof: body.leakproof,
