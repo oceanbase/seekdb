@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Dispatch sources to their planners. Nested queries re-enter Planner::block.
-use super::{scan, subquery, Planner};
+use super::{scan, subquery, BlockMode, Planner};
 use crate::{plan::*, LogicalPlan, PlanCatalog, Unsupported};
 
 impl<C: PlanCatalog> Planner<'_, C> {
@@ -22,34 +22,31 @@ impl<C: PlanCatalog> Planner<'_, C> {
         node: LogicalPlan<'sql>,
         spec: &mut ProjectionSpec<'sql>,
         limit: crate::RowLimit,
-        parallel: bool,
-        correlated: bool,
+        mode: BlockMode,
     ) -> Result<Source<'sql, C::Table, C::Index>, C::Error> {
-        if parallel && !correlated && !matches!(node, LogicalPlan::Scan { .. }) {
+        if mode == BlockMode::Parallel && !matches!(node, LogicalPlan::Scan { .. }) {
             return Err(Unsupported.into());
         }
         Ok(match node {
-            mut node if correlated => {
+            mut node if mode == BlockMode::Correlated => {
                 node.collect_inner_filters(&mut spec.filter)?;
-                Source::Correlated(self.joins(node, &mut spec.filter, true, &[])?)
+                Source::Correlated(self.joins(node, &mut spec.filter, mode, &[])?)
             }
-            LogicalPlan::Scan { relation, table } => scan::plan_scan(
-                self.optimizer,
-                self.catalog,
-                spec,
-                relation,
-                &table,
-                limit,
-                parallel,
-            )?,
+            LogicalPlan::Scan { relation, table } => {
+                self.plan_scan(spec, relation, &table, limit, mode == BlockMode::Parallel)?
+            }
             LogicalPlan::Join { .. } | LogicalPlan::FunctionScan { .. } => {
+                // Fulltext access requires a single scan.
+                if scan::match_predicate(&spec.filter).is_some() {
+                    return Err(Unsupported.into());
+                }
                 self.plan_join(node, &mut spec.filter)?
             }
             LogicalPlan::ScalarApply { outer, probes } => {
                 let mut outer = *outer;
                 let mut filters = outer.take_filters();
                 outer.collect_inner_filters(&mut filters)?;
-                let outer = self.joins(outer, &mut filters, false, &[])?;
+                let outer = self.joins(outer, &mut filters, BlockMode::Serial, &[])?;
                 Source::Apply {
                     outer,
                     probes: self.probes(probes)?,
@@ -62,8 +59,8 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 predicates,
                 test,
             } => Source::SubqueryFilter {
-                outer: self.input(*outer, false)?,
-                inner: self.input(*inner, false)?,
+                outer: self.input(*outer, BlockMode::Serial)?,
+                inner: self.input(*inner, BlockMode::Serial)?,
                 use_membership: subquery::use_membership(&predicates, &test),
                 predicates,
                 test,
@@ -71,7 +68,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
             LogicalPlan::Append { branches } => Source::Append(
                 branches
                     .into_iter()
-                    .map(|b| self.block(b, false, false))
+                    .map(|b| self.block(b, BlockMode::Serial))
                     .collect::<Result<_, _>>()?,
             ),
             LogicalPlan::OneRow
@@ -83,9 +80,9 @@ impl<C: PlanCatalog> Planner<'_, C> {
             }
             LogicalPlan::OneRow => Source::OneRow,
             LogicalPlan::Values { cells } => Source::Values(cells),
-            LogicalPlan::Inline { .. } => Source::Inline(self.input(node, false)?),
+            LogicalPlan::Inline { .. } => Source::Inline(self.input(node, BlockMode::Serial)?),
             LogicalPlan::ScalarSubquery { input } => {
-                Source::ScalarSubquery(Box::new(self.block(*input, false, false)?))
+                Source::ScalarSubquery(Box::new(self.block(*input, BlockMode::Serial)?))
             }
             _ => return Err(Unsupported.into()),
         })
@@ -94,7 +91,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
     pub(super) fn input<'sql>(
         &mut self,
         node: LogicalPlan<'sql>,
-        correlated: bool,
+        mode: BlockMode,
     ) -> Result<Input<'sql, C::Table, C::Index>, C::Error> {
         Ok(match node {
             LogicalPlan::Scan { table, .. } if table.index_hints.is_none() => {
@@ -122,7 +119,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 name,
                 ..
             } => Input::Query {
-                plan: Box::new(self.block(*input, false, correlated)?),
+                plan: Box::new(self.block(*input, mode)?),
                 origin: ColumnOrigin {
                     schema,
                     alias,

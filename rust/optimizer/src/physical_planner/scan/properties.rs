@@ -133,7 +133,6 @@ pub(super) struct ScanGoal {
     primary_asc: bool,
     streaming: bool,
     limit: crate::RowLimit,
-    pub parallel: bool,
 }
 
 impl ScanGoal {
@@ -141,7 +140,6 @@ impl ScanGoal {
         spec: &ProjectionSpec<'_>,
         primary: Option<u64>,
         limit: crate::RowLimit,
-        parallel: bool,
     ) -> Self {
         let streaming = !spec.order.is_empty()
             && !spec.distinct
@@ -165,7 +163,6 @@ impl ScanGoal {
             primary_asc,
             streaming,
             limit,
-            parallel,
         }
     }
 

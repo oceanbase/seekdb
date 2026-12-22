@@ -21,14 +21,206 @@ mod properties;
 pub(super) use fulltext::match_predicate;
 pub use index::{equality, range, IndexRule};
 
-use crate::access::{read_primary, IndexSearch, PrimaryKeyOperand, PrimaryKeySelection, Rank};
 use self::fulltext::fulltext_search;
 use self::properties::ScanGoal;
-use super::{best::Best, cost::ScanEstimate};
+use super::{best::Best, cost::ScanEstimate, Planner};
+use crate::access::{read_primary, IndexSearch, PrimaryKeyOperand, PrimaryKeySelection, Rank};
 use crate::plan::{AccessStrategy, ProjectionSpec, Source};
 use crate::{Optimizer, PlanCatalog, ScanTable, Unsupported};
 use catalog_types::name_matches;
-use query::{ColumnRef, Expr, FulltextMatch, Predicate, RelationIndex, RelationRef};
+use query::{
+    ColumnRef, Expr, FulltextMatch, Predicate, RelationIndex, RelationRef, TableIndexHints,
+};
+
+impl<C: PlanCatalog> Planner<'_, C> {
+    pub(super) fn plan_scan<'sql>(
+        &mut self,
+        spec: &mut ProjectionSpec<'sql>,
+        relation: RelationIndex,
+        source: &RelationRef<'_>,
+        limit: crate::RowLimit,
+        parallel: bool,
+    ) -> Result<Source<'sql, C::Table, C::Index>, C::Error> {
+        let mut input = self.catalog.take_table(source)?;
+        spec.remove_redundant_distinct(&input, self.catalog)?;
+        let hint = source.index_hints.as_ref();
+        if hint.is_some_and(|h| h.multiple) {
+            return Err(Unsupported.into());
+        }
+
+        let access = if let Some((column, search)) = match_predicate(&spec.filter) {
+            if hint.is_some() || parallel || spec.distinct || !input.fulltext {
+                return Err(Unsupported.into());
+            }
+            let matched = FulltextMatch {
+                column,
+                search: search.into(),
+            };
+            let access = fulltext_search(
+                matched,
+                &spec.projection,
+                relation,
+                self.catalog.fulltext(&input.handle)?,
+            )?;
+            spec.filter.clear();
+            access
+        } else {
+            let goal = ScanGoal::new(spec, input.origin.primary_key, limit);
+            let (access, ordered) = self.ordinary_scan(spec, &input, hint, &goal)?;
+            spec.skip_sort = ordered;
+            match access {
+                AccessStrategy::Base(PrimaryKeySelection::Full) if parallel => {
+                    AccessStrategy::ParallelScan
+                }
+                other => other,
+            }
+        };
+        access.apply_layout(&mut input)?;
+        Ok(Source::Scan {
+            table: input.handle,
+            origin: input.origin,
+            slots: input.slots,
+            access,
+        })
+    }
+
+    /// Candidate evaluation borrows the requirements. Only the winner can remove a sort.
+    fn ordinary_scan(
+        &mut self,
+        spec: &ProjectionSpec<'_>,
+        input: &ScanTable<C::Table>,
+        hint: Option<&TableIndexHints<'_>>,
+        goal: &ScanGoal,
+    ) -> Result<(AccessStrategy<C::Index>, bool), C::Error> {
+        if !input.ordinary {
+            return Err(Unsupported.into());
+        }
+        self.catalog.require_base(&input.handle)?;
+        if hint.is_none() && !spec.filter.is_empty() {
+            if let Some((storage, key)) = self.catalog.tuple_index(&input.handle, &spec.filter)? {
+                let access = AccessStrategy::Index {
+                    storage,
+                    value: IndexSearch::Tuple(key),
+                };
+                return Ok((access, false));
+            }
+        }
+        let primary = input.origin.primary_key;
+        let mut base = read_primary(&spec.filter, primary);
+        let candidate = match hint {
+            Some(_) => Some((Rank::FullScan, None)),
+            None => primary.and_then(|id| competing_scan(&base, &spec.filter, id)),
+        };
+        if let (Some(primary), Some((rank, width))) = (primary, candidate) {
+            if width == Some(0) {
+                return Ok((AccessStrategy::Base(base), false));
+            }
+            let rows = if hint.is_none() {
+                self.catalog
+                    .scan_rows(&input.handle)?
+                    .filter(|n| n.is_finite() && *n >= 0.)
+            } else {
+                None
+            };
+            let mut paths = ScanPaths {
+                optimizer: self.optimizer,
+                spec,
+                goal,
+                primary,
+                rows,
+                sort_rows: rows.and_then(|n| goal.sort_rows(n, width, &spec.filter)),
+                best: Best::new(),
+            };
+            if hint.is_none() {
+                paths.offer_base(base, rank, width);
+            }
+            self.catalog.visit_indexes(&input.handle, |storage, meta| {
+                if allowed(hint, meta.name) {
+                    paths.offer_index(storage, meta);
+                }
+            })?;
+            if let Some(winner) = paths.best.finish() {
+                return Ok(winner);
+            }
+        }
+        if hint.is_some_and(|h| h.force) {
+            return Err(Unsupported.into());
+        }
+        if !allowed(hint, b"PRIMARY") {
+            base = PrimaryKeySelection::Full;
+        }
+        let access = AccessStrategy::Base(base);
+        let ordered = goal.skips_sort(&access, false);
+        Ok((access, ordered))
+    }
+}
+
+fn allowed(hint: Option<&TableIndexHints<'_>>, name: &[u8]) -> bool {
+    hint.is_none_or(|h| {
+        h.names
+            .iter()
+            .any(|candidate| name_matches(false, candidate, name))
+            != h.exclude
+    })
+}
+
+/// A streaming competition for one table. Missing statistics use rank and ID.
+struct ScanPaths<'a, 'sql, I> {
+    optimizer: &'a Optimizer,
+    spec: &'a ProjectionSpec<'sql>,
+    goal: &'a ScanGoal,
+    primary: u64,
+    rows: Option<f64>,
+    sort_rows: Option<f64>,
+    best: Best<(AccessStrategy<I>, bool), Rank>,
+}
+
+impl<I> ScanPaths<'_, '_, I> {
+    fn offer_base(&mut self, base: PrimaryKeySelection, rank: Rank, width: Option<u64>) {
+        let score = self.rows.map_or(0., |rows| {
+            (self.optimizer.scan_cost)(ScanEstimate {
+                rank,
+                rows,
+                width,
+                column: None,
+                covering: false,
+                sort_rows: self.sort_rows,
+                row_goal: None,
+            })
+        });
+        self.best
+            .offer(score, rank, 0, (AccessStrategy::Base(base), false));
+    }
+
+    fn offer_index(&mut self, storage: I, meta: crate::catalog::IndexMeta<'_>) {
+        let column = &meta.column;
+        let Some((rank, value)) = self.optimizer.index_rules.iter().find_map(|rule| {
+            let (rank, key) = rule(&self.spec.filter, column)?;
+            Some((rank, self.spec.index_search(self.primary, column, key)?))
+        }) else {
+            return;
+        };
+        let covering = matches!(value, IndexSearch::CoveringPoint { .. });
+        let access = AccessStrategy::Index { storage, value };
+        let ordered = self.goal.skips_sort(&access, column.unique);
+        let score = self.rows.map_or(0., |rows| {
+            (self.optimizer.scan_cost)(ScanEstimate {
+                sort_rows: if ordered { None } else { self.sort_rows },
+                row_goal: self.goal.row_goal(
+                    ordered
+                        && self.spec.filter.len() == 1
+                        && matches!(rank, Rank::Equality | Rank::UniqueEquality),
+                ),
+                rank,
+                rows,
+                width: None,
+                column: Some(column),
+                covering,
+            })
+        });
+        self.best.offer(score, rank, meta.id, (access, ordered));
+    }
+}
 
 /// A primary-only range needs no secondary metadata. Leave the choice of
 /// operators on other columns to the registered rules, including range rules.
@@ -49,7 +241,10 @@ fn competing_scan(
         PrimaryKeySelection::Point(_) => None,
         PrimaryKeySelection::Full => (!filter.is_empty()).then_some((Rank::FullScan, None)),
         PrimaryKeySelection::Range { lower, upper } => {
-            if !filter.iter().any(|p| p.any_child(|e| references_other_column(e, primary))) {
+            if !filter
+                .iter()
+                .any(|p| p.any_child(|e| references_other_column(e, primary)))
+            {
                 return None;
             }
             let (Signed(lo), Signed(hi)) = (lower, upper) else {
@@ -68,166 +263,4 @@ fn competing_scan(
             Some((rank, Some(width)))
         }
     }
-}
-
-pub(super) fn plan_scan<'sql, C: PlanCatalog>(
-    optimizer: &Optimizer,
-    catalog: &mut C,
-    spec: &mut ProjectionSpec<'sql>,
-    relation: RelationIndex,
-    source: &RelationRef<'_>,
-    limit: crate::RowLimit,
-    parallel: bool,
-) -> Result<Source<'sql, C::Table, C::Index>, C::Error> {
-    let mut input = catalog.take_table(source)?;
-    spec.remove_redundant_distinct(&input, catalog)?;
-    let goal = ScanGoal::new(spec, input.origin.primary_key, limit, parallel);
-    let access = scan(optimizer, spec, relation, source, &input, catalog, &goal)?;
-    let access = if parallel && matches!(access, AccessStrategy::Base(PrimaryKeySelection::Full)) {
-        AccessStrategy::ParallelScan
-    } else {
-        access
-    };
-    access.apply_layout(&mut input)?;
-    Ok(Source::Scan {
-        table: input.handle,
-        origin: input.origin,
-        slots: input.slots,
-        access,
-    })
-}
-
-fn scan<C: PlanCatalog>(
-    optimizer: &Optimizer,
-    spec: &mut ProjectionSpec<'_>,
-    relation: RelationIndex,
-    source: &RelationRef<'_>,
-    input: &ScanTable<C::Table>,
-    catalog: &mut C,
-    goal: &ScanGoal,
-) -> Result<AccessStrategy<C::Index>, C::Error> {
-    let hint = source.index_hints.as_ref();
-    if hint.is_some_and(|h| h.multiple) {
-        return Err(Unsupported.into());
-    }
-    let matched = match_predicate(&spec.filter);
-    if matched.is_some() && (hint.is_some() || goal.parallel || spec.distinct) {
-        return Err(Unsupported.into());
-    }
-    if let Some((column, search)) = matched {
-        if !input.fulltext {
-            return Err(Unsupported.into());
-        }
-        let matched = FulltextMatch {
-            column,
-            search: search.into(),
-        };
-        let access = fulltext_search(
-            matched,
-            &spec.projection,
-            relation,
-            catalog.fulltext(&input.handle)?,
-        )?;
-        spec.filter.clear();
-        return Ok(access);
-    }
-    if !input.ordinary {
-        return Err(Unsupported.into());
-    }
-    catalog.require_base(&input.handle)?;
-    if hint.is_none() && !spec.filter.is_empty() {
-        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter)? {
-            return Ok(AccessStrategy::Index {
-                storage,
-                value: IndexSearch::Tuple(key),
-            });
-        }
-    }
-    let allowed = |name: &[u8]| {
-        hint.is_none_or(|h| {
-            h.names
-                .iter()
-                .any(|candidate| name_matches(false, candidate, name))
-                != h.exclude
-        })
-    };
-    let primary = input.origin.primary_key;
-    let mut base = read_primary(&spec.filter, primary);
-    let candidate = match hint {
-        Some(_) => Some((Rank::FullScan, None)),
-        None => primary.and_then(|id| competing_scan(&base, &spec.filter, id)),
-    };
-    if let (Some(primary), Some((base_rank, width))) = (primary, candidate) {
-        if width == Some(0) {
-            return Ok(AccessStrategy::Base(base));
-        }
-        let rows = if hint.is_none() {
-            catalog
-                .scan_rows(&input.handle)?
-                .filter(|n| n.is_finite() && *n >= 0.)
-        } else {
-            None
-        };
-
-        let sort_rows = rows.and_then(|n| goal.sort_rows(n, width, &spec.filter));
-        let mut best = Best::new();
-        if hint.is_none() {
-            let score = rows.map_or(0., |rows| {
-                (optimizer.scan_cost)(ScanEstimate {
-                    rank: base_rank,
-                    rows,
-                    width,
-                    column: None,
-                    covering: false,
-                    sort_rows,
-                    row_goal: None,
-                })
-            });
-            best.offer(score, base_rank, 0, (AccessStrategy::Base(base), false));
-        }
-        catalog.visit_indexes(&input.handle, |storage, meta| {
-            if !allowed(meta.name) {
-                return;
-            }
-            let column = &meta.column;
-            let Some((rank, value)) = optimizer.index_rules.iter().find_map(|rule| {
-                let (rank, key) = rule(&spec.filter, column)?;
-                Some((rank, spec.index_search(primary, column, key)?))
-            }) else {
-                return;
-            };
-            let covering = matches!(value, IndexSearch::CoveringPoint { .. });
-            let access = AccessStrategy::Index { storage, value };
-            let ordered = goal.skips_sort(&access, column.unique);
-            let score = rows.map_or(0., |rows| {
-                (optimizer.scan_cost)(ScanEstimate {
-                    sort_rows: if ordered { None } else { sort_rows },
-                    row_goal: goal.row_goal(
-                        ordered
-                            && spec.filter.len() == 1
-                            && matches!(rank, Rank::Equality | Rank::UniqueEquality),
-                    ),
-                    rank,
-                    rows,
-                    width: None,
-                    column: Some(column),
-                    covering,
-                })
-            });
-            best.offer(score, rank, meta.id, (access, ordered));
-        })?;
-        if let Some((index @ AccessStrategy::Index { .. }, ordered)) = best.finish() {
-            spec.skip_sort = ordered;
-            return Ok(index);
-        }
-    }
-    if hint.is_some_and(|h| h.force) {
-        return Err(Unsupported.into());
-    }
-    if !allowed(b"PRIMARY") {
-        base = PrimaryKeySelection::Full;
-    }
-    let access = AccessStrategy::Base(base);
-    spec.skip_sort = goal.skips_sort(&access, false);
-    Ok(access)
 }

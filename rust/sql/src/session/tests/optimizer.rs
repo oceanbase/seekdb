@@ -618,6 +618,28 @@ fn scan_extensions_compete_before_codegen_without_changing_the_default() {
 }
 
 #[test]
+fn only_the_winning_scan_can_remove_the_sort() {
+    use optimizer::plan::{AccessStrategy, Source};
+    with_tables(|s| {
+        query(s, "ANALYZE orders").unwrap();
+        let sql = "SELECT id FROM orders WHERE buyer=1 ORDER BY id LIMIT 2";
+        let mut config = crate::select::default_optimizer();
+        config.scan_cost = |e| if e.column.is_none() { 0. } else { 1. };
+        inspect_with(s, sql, &config, |p| {
+            assert!(matches!(p.input, Source::Scan { access: AccessStrategy::Base(_), .. }));
+            assert!(!p.spec.skip_sort);
+        });
+        check_extension(s, sql, &config);
+        config.scan_cost = |e| if e.column.is_some() { 0. } else { 1. };
+        inspect_with(s, sql, &config, |p| {
+            assert!(matches!(p.input, Source::Scan { access: AccessStrategy::Index { .. }, .. }));
+            assert!(p.spec.skip_sort);
+        });
+        check_extension(s, sql, &config);
+    });
+}
+
+#[test]
 fn join_extensions_change_only_legal_alternatives() {
     use optimizer::{path::ProbeKind, plan::{JoinMethod, Source}};
     with_tables(|s| {

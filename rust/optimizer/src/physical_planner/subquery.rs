@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Select a subquery implementation while references are still bound expressions.
-use super::Planner;
+use super::{BlockMode, Planner};
 use crate::{plan::*, LogicalPlan, PlanCatalog};
 use query::{Expr, Predicate};
 
@@ -29,7 +29,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
             // Probe predicates belong to the child, never to the outer join.
             probe.input.collect_inner_filters(&mut probe.predicates)?;
             let fast = integer_probe(&probe);
-            let input = self.joins(probe.input, &mut Vec::new(), true, &[])?;
+            let input = self.joins(probe.input, &mut Vec::new(), BlockMode::Correlated, &[])?;
             let strategy = match fast {
                 Some(strategy) => strategy,
                 None => ProbeStrategy::General {

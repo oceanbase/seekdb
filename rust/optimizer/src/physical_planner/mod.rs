@@ -31,7 +31,20 @@ pub(super) fn plan<'sql, C: PlanCatalog>(
     parallel: bool,
     optimizer: &Optimizer,
 ) -> Result<OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
-    Planner { catalog, optimizer }.block(logical, parallel, false)
+    let mode = if parallel {
+        BlockMode::Parallel
+    } else {
+        BlockMode::Serial
+    };
+    Planner { catalog, optimizer }.block(logical, mode)
+}
+
+/// Only a top-level scan may be parallel. A correlated block needs outer bindings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockMode {
+    Serial,
+    Parallel,
+    Correlated,
 }
 
 struct Planner<'a, C> {
@@ -43,15 +56,14 @@ impl<C: PlanCatalog> Planner<'_, C> {
     fn block<'sql>(
         &mut self,
         node: LogicalPlan<'sql>,
-        parallel: bool,
-        correlated: bool,
+        mode: BlockMode,
     ) -> Result<OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
         let Block {
             source,
             mut spec,
             limit,
         } = Block::split(node)?;
-        let input = self.source(source, &mut spec, limit, parallel, correlated)?;
+        let input = self.source(source, &mut spec, limit, mode)?;
         Ok(OptimizedPlan { spec, input, limit })
     }
 }

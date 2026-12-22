@@ -23,7 +23,7 @@ mod search;
 pub use crate::catalog::JoinStats;
 pub use search::{order, Edge, IndexKeys, Input, Search};
 
-use super::{scan, Planner};
+use super::{BlockMode, Planner};
 use crate::access::{local_relation, read_primary, PrimaryKeySelection};
 use crate::plan::{self, JoinMethod, JoinPlan, JoinStep, Source};
 use crate::{LogicalPlan, PlanCatalog, Unsupported};
@@ -35,9 +35,6 @@ impl<C: PlanCatalog> Planner<'_, C> {
         mut source: LogicalPlan<'sql>,
         filters: &mut Vec<Predicate>,
     ) -> Result<Source<'sql, C::Table, C::Index>, C::Error> {
-        if scan::match_predicate(filters).is_some() {
-            return Err(Unsupported.into());
-        }
         let mut local = Vec::new();
         source.collect_inner_filters(&mut local)?;
         let search =
@@ -50,7 +47,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
         // Driver predicates feed the early/PK path. Other unplaced filters
         // retain the same fallback as a query with no structural rules.
         filters.append(&mut local);
-        let plan = self.joins(source, filters, false, &search.inputs)?;
+        let plan = self.joins(source, filters, BlockMode::Serial, &search.inputs)?;
         let positions = search.layout.map(|l| l.restore(filters));
         Ok(Source::Join { plan, positions })
     }
@@ -82,7 +79,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
         &mut self,
         mut node: LogicalPlan<'sql>,
         filters: &mut Vec<Predicate>,
-        correlated: bool,
+        mode: BlockMode,
         estimates: &[Input],
     ) -> Result<JoinPlan<'sql, C::Table, C::Index>, C::Error> {
         let mut inputs = Vec::new();
@@ -96,14 +93,14 @@ impl<C: PlanCatalog> Planner<'_, C> {
             inputs.push((*right, kind, conditions));
             node = *left;
         }
-        let plain = !correlated
+        let plain = mode == BlockMode::Serial
             && matches!(node, LogicalPlan::Scan { .. })
             && inputs.iter().all(|(right, kind, _)| {
                 *kind == JoinKind::Inner && matches!(right, LogicalPlan::Scan { .. })
             });
         let driver = match node {
             LogicalPlan::OneRow if inputs.is_empty() => None,
-            _ => Some(self.input(node, false)?),
+            _ => Some(self.input(node, BlockMode::Serial)?),
         };
         let mut selection = PrimaryKeySelection::Full;
         let mut steps = Vec::with_capacity(inputs.len());
@@ -128,12 +125,13 @@ impl<C: PlanCatalog> Planner<'_, C> {
             }
             let lateral = matches!(right, LogicalPlan::Inline { lateral: true, .. });
             let preserve_right = matches!(kind, JoinKind::Full | JoinKind::Right);
-            if (lateral && correlated)
+            if (lateral && mode == BlockMode::Correlated)
                 || (preserve_right && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })))
             {
                 return Err(Unsupported.into());
             }
-            let inner = self.input(right, lateral)?;
+            let inner_mode = if lateral { BlockMode::Correlated } else { BlockMode::Serial };
+            let inner = self.input(right, inner_mode)?;
             // A post-join predicate must not decide whether an outer row matched.
             let use_where = !nullable && kind == JoinKind::Inner;
             let keys = conditions
