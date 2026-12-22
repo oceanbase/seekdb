@@ -2,7 +2,7 @@
 CREATE TABLE versions(k int UNIQUE, v int);
 CREATE INDEX versions_v ON versions(v);
 INSERT INTO versions VALUES (1,2),(2,3);
-CREATE TEMP TABLE captured AS SELECT k,ctid AS old_tid FROM versions;
+CREATE TEMP TABLE captured AS SELECT k,_rowid AS old_id FROM versions;
 --connect peer
 SET lock_timeout='250ms';
 --switch default
@@ -22,9 +22,9 @@ DELETE FROM versions WHERE k=1;
 --error 55P03
 UPDATE versions SET k=10 WHERE k=1;
 --switch default
-SELECT v.k, v.ctid=c.old_tid AS stable FROM versions v JOIN captured c ON v.k=c.k ORDER BY v.k;
+SELECT v.k, v._rowid=c.old_id AS stable FROM versions v JOIN captured c ON v.k=c.k ORDER BY v.k;
 SELECT k,v FROM versions WHERE k=1;
-DELETE FROM versions WHERE ctid=(SELECT old_tid FROM captured WHERE k=1);
+DELETE FROM versions WHERE _rowid=(SELECT old_id FROM captured WHERE k=1);
 SELECT k,v FROM versions ORDER BY k;
 ROLLBACK TO before_lock;
 --switch peer

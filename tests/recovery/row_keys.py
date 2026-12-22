@@ -31,12 +31,12 @@ def run(binary, root):
         db.execute("INSERT INTO events VALUES (repeat('a',300),-1,2.00),('b',3,0.1)")
         db.execute("UPDATE events SET n=1 WHERE v=2")
         db.execute("INSERT INTO duplicates VALUES (1),(1),(2)")
-        ids = db.execute("SELECT ctid::text FROM duplicates WHERE k=1 ORDER BY 1").fetchall()
+        ids = db.execute("SELECT _rowid FROM duplicates WHERE k=1 ORDER BY 1").fetchall()
         assert len(ids) == 2 and ids[0] != ids[1]
         db.execute("BEGIN")
         db.execute("DELETE FROM events WHERE v=2.0")
         db.execute("INSERT INTO duplicates VALUES (9)")
-        unused = db.execute("SELECT ctid::text FROM duplicates WHERE k=9").fetchone()
+        unused = db.execute("SELECT _rowid FROM duplicates WHERE k=9").fetchone()
         assert unused is not None
     shutil.copytree(store / "wal", recovered / "store" / "2" / "wal")
     with server(binary, recovered, "", log) as port, connect(port, "") as db:
@@ -45,12 +45,12 @@ def run(binary, root):
             (1, 300, "2.00")
         ]
         assert db.execute("SELECT count(*) FROM events WHERE n=-1").fetchone() == (0,)
-        assert db.execute("SELECT ctid::text FROM duplicates WHERE k=1 ORDER BY 1").fetchall() == ids
+        assert db.execute("SELECT _rowid FROM duplicates WHERE k=1 ORDER BY 1").fetchall() == ids
         assert db.execute("SELECT count(*) FROM duplicates WHERE k=9").fetchone() == (0,)
         db.execute("INSERT INTO duplicates VALUES (3)")
-        fresh = db.execute("SELECT ctid::text FROM duplicates WHERE k=3").fetchone()
+        fresh = db.execute("SELECT _rowid FROM duplicates WHERE k=3").fetchone()
         assert fresh is not None and fresh != unused and fresh not in ids
-        assert db.execute("SELECT count(DISTINCT ctid::text) FROM duplicates").fetchone() == (4,)
+        assert db.execute("SELECT count(DISTINCT _rowid) FROM duplicates").fetchone() == (4,)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,14 @@
-current_tid	n
+current_id	n
 t	1
 stable	new_version
 t	t
-current_tid	n
+current_id	n
 t	1
 stable
 t
 restored	n	val
 t	3	one
+stale
+0
 new_identity
 t

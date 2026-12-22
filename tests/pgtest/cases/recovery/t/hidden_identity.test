@@ -1,21 +1,21 @@
 --disable_query_log
 CREATE TABLE durable_ids (k int NOT NULL, payload text);
 INSERT INTO durable_ids VALUES (1,'a'),(2,'b');
-CREATE TABLE original_ids AS SELECT k,ctid AS old_tid FROM durable_ids;
+CREATE TABLE original_ids AS SELECT k,_rowid AS old_id FROM durable_ids;
 ALTER TABLE durable_ids ADD PRIMARY KEY (k);
 INSERT INTO durable_ids VALUES (3,'c');
 ALTER TABLE durable_ids DROP CONSTRAINT durable_ids_pkey;
-SELECT count(*) AS reused_on_rewrite FROM durable_ids d JOIN original_ids o ON d.ctid=o.old_tid;
-CREATE TABLE rewritten_ids AS SELECT k,ctid AS old_tid FROM durable_ids;
+SELECT count(*) AS reused_on_rewrite FROM durable_ids d JOIN original_ids o ON d._rowid=o.old_id;
+CREATE TABLE rewritten_ids AS SELECT k,_rowid AS old_id FROM durable_ids;
 TRUNCATE durable_ids;
 INSERT INTO durable_ids VALUES (1,'d'),(2,'e'),(3,'f');
-SELECT count(*) AS reused_on_truncate FROM durable_ids d JOIN rewritten_ids o ON d.ctid=o.old_tid;
-CREATE TABLE before_crash AS SELECT k,ctid AS old_tid FROM durable_ids;
+SELECT count(*) AS reused_on_truncate FROM durable_ids d JOIN rewritten_ids o ON d._rowid=o.old_id;
+CREATE TABLE before_crash AS SELECT k,_rowid AS old_id FROM durable_ids;
 BEGIN;
 INSERT INTO durable_ids VALUES (4,'uncommitted');
 --kill
 --start
-SELECT d.k,d.ctid=o.old_tid AS same_tid FROM durable_ids d JOIN before_crash o ON d.k=o.k ORDER BY d.k;
+SELECT d.k,d._rowid=o.old_id AS same_id FROM durable_ids d JOIN before_crash o ON d.k=o.k ORDER BY d.k;
 INSERT INTO durable_ids VALUES (4,'committed');
-SELECT count(*) AS rows_after_restart,count(DISTINCT ctid::text) AS distinct_tids FROM durable_ids;
+SELECT count(*) AS rows_after_restart,count(DISTINCT _rowid) AS distinct_ids FROM durable_ids;
 DROP TABLE durable_ids,original_ids,rewritten_ids,before_crash;
