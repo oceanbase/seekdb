@@ -2435,6 +2435,10 @@ pub struct RoleDefinition<'a> {
     pub login: Option<bool>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
+    pub createrole: Option<bool>,
+    pub createdb: Option<bool>,
+    pub replication: Option<bool>,
+    pub bypassrls: Option<bool>,
     pub admins: Vec<&'a str>,
     pub members: Vec<&'a str>,
     pub parents: Vec<&'a str>,
@@ -2490,6 +2494,10 @@ impl Node {
                         "login" => &mut syntax.login,
                         "inherit" => &mut syntax.inherit,
                         "superuser" => &mut syntax.superuser,
+                        "createrole" => &mut syntax.createrole,
+                        "createdb" => &mut syntax.createdb,
+                        "replication" => &mut syntax.replication,
+                        "bypassrls" => &mut syntax.bypassrls,
                         _ => return None,
                     };
                     if field.replace(item.value != 0).is_some() { return None; }

@@ -203,9 +203,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::ReplicaNotUnique(_) | Catalog::ReplicaNullable(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::InvalidReplicaIndex(..) | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
-            Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound
+            | Catalog::ConcurrentRoleDrop(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),
             Catalog::DatabaseExists => Some(SqlState::DUPLICATE_DATABASE),
+            Catalog::CannotOpenRelation(_) | Catalog::TupleUpdated | Catalog::TupleDeleted => Some(SqlState::INTERNAL_ERROR),
             Catalog::DatabaseNotFound => Some(SqlState::INVALID_CATALOG_NAME),
             Catalog::IdExhausted => Some(SqlState::PROGRAM_LIMIT_EXCEEDED),
             Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),

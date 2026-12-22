@@ -204,6 +204,9 @@ macro_rules! field_type {
     (OptionalBytes) => {
         Some(Oid::BYTEA)
     };
+    (OptionalTimestamptz) => {
+        Some(Oid::TIMESTAMPTZ)
+    };
     (OptionalText) => {
         Some(Oid::TEXT)
     };
@@ -243,6 +246,7 @@ macro_rules! stored {
     (OptionalInt2) => { Option<i64> };
     (OptionalName) => { Option<String> };
     (OptionalText) => { Option<String> };
+    (OptionalTimestamptz) => { Option<i64> };
     (OptionalBytes) => { Option<Vec<u8>> };
     (OptionalOidArray) => { Option<String> };
     (OptionalInt2Array) => { Option<String> };
@@ -543,7 +547,10 @@ relations! {
     primary 6114 pg_subscription_oid_index (oid);
 
     table Role pg_authid 1260 true {
-        oid: OID, rolname: NAME, rolsuper: BOOL, rolinherit: BOOL, rolcanlogin: BOOL,
+        oid: OID, rolname: NAME, rolsuper: BOOL, rolinherit: BOOL,
+        rolcreaterole: BOOL, rolcreatedb: BOOL, rolcanlogin: BOOL,
+        rolreplication: BOOL, rolbypassrls: BOOL, rolconnlimit: INT4,
+        rolpassword: OptionalText, rolvaliduntil: OptionalTimestamptz,
     }
     primary 2677 pg_authid_oid_index (oid);
     index 2676 pg_authid_rolname_index (rolname) true;

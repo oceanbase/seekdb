@@ -31,15 +31,21 @@ impl Reader<'_> {
             ensure(role.rolname == name && role.rolsuper == 0 && role.rolinherit == 1 && role.rolcanlogin == 0)?;
         }
         for role in self.all::<Role>()? {
+            ensure([
+                role.rolsuper, role.rolinherit, role.rolcreaterole, role.rolcreatedb,
+                role.rolcanlogin, role.rolreplication, role.rolbypassrls,
+            ].into_iter().all(|flag| matches!(flag, 0 | 1)))?;
+            ensure((-1..=i64::from(i32::MAX)).contains(&role.rolconnlimit))?;
             if role.oid != root.oid && !Role::BUILTINS.iter().any(|(id, _)| role.oid == *id) {
-                ensure(role.oid >= Oid(crate::FIRST) && matches!(role.rolsuper, 0 | 1))?;
+                ensure(role.oid >= Oid(crate::FIRST))?;
                 crate::check_name(&role.rolname)?;
             }
         }
         self.verify_memberships(&mut owners)?;
         for db in self.all::<Database>()? {
             self.verify_acl(&db)?;
-            ensure(db.datdba == Oid(10) && db.datallowconn == 1)?;
+            self.require::<Role>(db.datdba)?;
+            ensure(db.datallowconn == 1)?;
             let slot = owners
                 .iter()
                 .position(|d| d._key == i64::from(db.oid))

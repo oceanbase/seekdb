@@ -17,6 +17,23 @@ use super::*;
 pub(super) const SUPERUSER: Oid = Oid(10);
 
 impl Role {
+    pub(crate) fn new(oid: Oid, name: &str, options: RoleOptions) -> Self {
+        Self {
+            oid,
+            rolname: name.into(),
+            rolsuper: options.superuser.unwrap_or(false).into(),
+            rolinherit: options.inherit.unwrap_or(true).into(),
+            rolcreaterole: options.createrole.unwrap_or(false).into(),
+            rolcreatedb: options.createdb.unwrap_or(false).into(),
+            rolcanlogin: options.login.unwrap_or(false).into(),
+            rolreplication: options.replication.unwrap_or(false).into(),
+            rolbypassrls: options.bypassrls.unwrap_or(false).into(),
+            rolconnlimit: -1,
+            rolpassword: None,
+            rolvaliduntil: None,
+        }
+    }
+
     pub(crate) const READ_ALL_DATA: Oid = Oid(6181);
     pub(crate) const WRITE_ALL_DATA: Oid = Oid(6182);
     pub(crate) const MAINTAIN: Oid = Oid(6337);
@@ -45,6 +62,10 @@ pub struct RoleOptions {
     pub login: Option<bool>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
+    pub createrole: Option<bool>,
+    pub createdb: Option<bool>,
+    pub replication: Option<bool>,
+    pub bypassrls: Option<bool>,
 }
 
 pub struct RoleDefinition<'a> {
@@ -56,6 +77,15 @@ pub struct RoleDefinition<'a> {
 }
 
 impl ClusterEdit<'_> {
+    pub(super) fn lock_role(&self, id: Oid, mode: catalog_storage::ObjectLockMode) -> Result<(), Error> {
+        let object = catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Role,
+            id: GLOBAL.lock_key(id)?,
+        };
+        self.tx.lock(object, mode, false)?;
+        Ok(())
+    }
+
     pub fn create_role(&self, actor: Oid, definition: RoleDefinition<'_>) -> Result<(), Error> {
         let RoleDefinition {
             name,
@@ -72,13 +102,7 @@ impl ClusterEdit<'_> {
         if w.read.lookup::<Role>(Oid(2676), name.as_bytes())?.is_some() {
             return Err(Error::RoleExists(name.into()));
         }
-        let role = Role {
-            oid: w.oid()?,
-            rolname: name.into(),
-            rolsuper: options.superuser.unwrap_or(false).into(),
-            rolinherit: options.inherit.unwrap_or(true).into(),
-            rolcanlogin: options.login.unwrap_or(false).into(),
-        };
+        let role = Role::new(w.oid()?, name, options);
         w.insert(&role)?;
         w.initial_members(&role, &admins, &members, &parents)
     }
@@ -98,6 +122,18 @@ impl ClusterEdit<'_> {
         }
         if let Some(value) = options.superuser {
             after.rolsuper = value.into();
+        }
+        if let Some(value) = options.createrole {
+            after.rolcreaterole = value.into();
+        }
+        if let Some(value) = options.createdb {
+            after.rolcreatedb = value.into();
+        }
+        if let Some(value) = options.replication {
+            after.rolreplication = value.into();
+        }
+        if let Some(value) = options.bypassrls {
+            after.rolbypassrls = value.into();
         }
         if before != after {
             w.change(Some(&before), Some(&after))?;
@@ -140,6 +176,17 @@ impl ClusterEdit<'_> {
                 roles.push(role);
             }
         }
+        if dropping.is_empty() {
+            return Ok(missing);
+        }
+        for &id in &dropping {
+            self.lock_role(id, catalog_storage::ObjectLockMode::AccessExclusive)?;
+        }
+        // A database may have committed while we waited on its owner.
+        let snapshot = self.tx.view()?;
+        let edit = self.catalog.edit(self.tx, snapshot.as_ref());
+        let w = edit.shared();
+        let read = w.read;
         // A role or a member can disappear with its memberships. A grantor
         // can disappear only if all of its grants are removed in this command.
         let mut removing = std::collections::BTreeMap::new();
@@ -218,10 +265,9 @@ impl Reader<'_> {
             ));
         }
         if edge.classid == Database::DEF.oid {
-            return Ok(format!(
-                "privileges for database {}",
-                self.require::<Database>(edge.objid)?.datname
-            ));
+            let database = self.require::<Database>(edge.objid)?;
+            let kind = if edge.deptype == "o" { "owner of" } else { "privileges for" };
+            return Ok(format!("{kind} database {}", database.datname));
         }
         let db = self.require::<Database>(edge.dbid)?;
         let local = self.database(&db.datname)?;
@@ -350,6 +396,19 @@ impl CatalogEdit<'_> {
 }
 
 impl Writer<'_> {
+    // As in shdepLockAndCheckObject, recheck the original OID after waiting,
+    // never a replacement with the same name. The bootstrap owner is pinned.
+    pub(crate) fn pin_owner(self, owner: Oid) -> Result<(), Error> {
+        if owner != role::SUPERUSER {
+            ClusterCatalog.edit(self.tx, self.read.snapshot)
+                .lock_role(owner, catalog_storage::ObjectLockMode::AccessShare)?;
+            let snapshot = self.tx.view()?;
+            ClusterCatalog.shared(snapshot.as_ref()).get::<Role>(owner)?
+                .ok_or(Error::ConcurrentRoleDrop(owner))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn transfer_type(self, id: Oid, owner: Oid) -> Result<(), Error> {
         let row = self.read.require::<TypeDefinition>(id)?;
         if row.typtype == "r" {

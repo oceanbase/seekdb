@@ -130,8 +130,47 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.reassign_owned(roles, to)?))
+        let initial = self.storage.view()?;
+        let (sources, owner) = self.catalog.resolver(initial.as_ref()).reassign_role_ids(self.actor, roles, to)?;
+        self.storage.with_savepoint(|| {
+            // Each source has its own dependency scan. Do not open the next scan
+            // until every object from this one has been processed.
+            for &source in &sources {
+                let objects = {
+                    let snapshot = self.storage.view()?;
+                    self.catalog.edit(&self.storage, snapshot.as_ref()).owned_objects(source, owner)?
+                };
+                for object in objects {
+                    self.reassign_object(object, owner)?;
+                }
+            }
+            let current = self.storage.view()?;
+            let read = self.catalog.resolver(current.as_ref());
+            for (name, id) in roles.iter().copied().zip(sources).chain([(to, owner)]) {
+                if read.role_id(name)? != id {
+                    return Err(catalog::Error::MissingMember("role", name.into()).into());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn reassign_object(&self, object: catalog::ObjectAddress, owner: catalog::Oid) -> error::Result<()> {
+        // A concurrent rename or catalog edit can invalidate the object view.
+        // Retry the same class and OID without rebinding names or rescanning dependencies.
+        for _ in 0..=8 {
+            let result = self.storage.with_savepoint(|| {
+                let snapshot = self.storage.view()?;
+                let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
+                    .with_search_path(self.path).as_role(self.actor)?;
+                Ok(edit.reassign_object(object, owner)?)
+            });
+            if !matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<catalog::Error>()),
+                Some(catalog::Error::Transaction(error::transaction::Failure::StaleSchema))) {
+                return result;
+            }
+        }
+        Err(catalog::Error::TupleUpdated.into())
     }
 
     pub fn drop_owned(
@@ -216,11 +255,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_database(&self, name: &str) -> error::Result<()> {
-        self.execute_cluster(|catalog| {
-            catalog
-                .stage_create_database(name)
-                .map_err(error::Error::from)
-        })
+        self.execute_cluster(|catalog| Ok(catalog.stage_create_database(self.actor, name)?))
     }
 
     pub fn alter_defaults(&self, database: Option<&str>, role: Option<&str>,

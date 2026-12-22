@@ -96,8 +96,15 @@ oid	0	0	26	4	0	-1	0
 rolname	0	0	19	64	0	-1	0
 rolsuper	0	0	16	1	0	-1	0
 rolinherit	0	0	16	1	0	-1	0
+rolcreaterole	0	0	16	1	0	-1	0
+rolcreatedb	0	0	16	1	0	-1	0
 rolcanlogin	0	0	16	1	0	-1	0
-oid	rolname	rolsuper	rolinherit	rolcanlogin
+rolreplication	0	0	16	1	0	-1	0
+rolbypassrls	0	0	16	1	0	-1	0
+rolconnlimit	0	0	23	4	0	-1	0
+rolpassword	0	0	25	-1	0	-1	0
+rolvaliduntil	0	0	1184	8	0	-1	0
+oid	rolname	rolsuper	rolinherit	rolcreaterole	rolcreatedb	rolcanlogin	rolreplication	rolbypassrls	rolconnlimit	rolpassword	rolvaliduntil
 pg_cast
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

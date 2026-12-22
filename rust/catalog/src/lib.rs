@@ -127,6 +127,8 @@ pub enum Error {
     InvalidEnumLabel(String),
     #[error("cannot drop {0} because other objects depend on it")]
     ObjectInUse(String, Vec<Dependent>),
+    #[error("could not open relation with OID {0}")]
+    CannotOpenRelation(Oid),
     #[error("invalid catalog")]
     InvalidCatalog,
     #[error("ALTER action {action} cannot be performed on relation \"{relation}\"")]
@@ -331,10 +333,16 @@ pub enum Error {
     ConstraintIndex { index: String, constraint: String, table: String },
     #[error("database already exists")]
     DatabaseExists,
+    #[error("tuple concurrently updated")]
+    TupleUpdated,
+    #[error("tuple concurrently deleted")]
+    TupleDeleted,
     #[error("database does not exist")]
     DatabaseNotFound,
     #[error("role does not exist")]
     RoleNotFound,
+    #[error("role {0} was concurrently dropped")]
+    ConcurrentRoleDrop(Oid),
     #[error("role \"{0}\" already exists")]
     RoleExists(String),
     #[error(r#"role "{0}" cannot be dropped because some objects depend on it"#)]

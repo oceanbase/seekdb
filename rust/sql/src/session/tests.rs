@@ -94,6 +94,103 @@ pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarVa
 }
 
 #[test]
+fn createdb_pins_the_owner_until_the_dependency_commits() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let engine = instance.main.engine().clone();
+    let mut admin = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    query(&mut admin, "CREATE ROLE builder CREATEDB").unwrap();
+    query(&mut admin, "CREATE ROLE unrelated").unwrap();
+    query(&mut admin, "SET lock_timeout='100ms'").unwrap();
+    let owner = database(&engine).resolver(&engine.snapshot(None).unwrap()).role_id("builder").unwrap();
+    // SQL disallows CREATE DATABASE in a transaction block. Hold its DDL
+    // transaction open here to test the interval before the commit.
+    let waiter = run_ddl(&engine, |ddl| {
+        ddl.as_role(owner).create_database("building")?;
+        query(&mut admin, "DROP ROLE unrelated").unwrap();
+        let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
+
+        // The waiting statement must see the dependency committed after its
+        // initial lookup. The internal run_ddl transaction has client ID 0.
+        let waiter = std::thread::spawn(move || {
+            let mut dropper = Session::new(instance.main, config, || false, 2);
+            query(&mut dropper, "SET lock_timeout='10s'").unwrap();
+            let err = query(&mut dropper, "DROP ROLE builder").unwrap_err();
+            crate::into_diagnostic(err).unwrap().state
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !engine.client_is_blocked_by(2, &[0]) {
+            assert!(Instant::now() < deadline, "DROP ROLE did not wait for CREATE DATABASE");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(waiter)
+    }).unwrap();
+    assert_eq!(waiter.join().unwrap(), sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+}
+
+#[test]
+fn reassign_database_requires_createdb_before_transferring_local_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE ROLE donor CREATEDB").unwrap();
+    run("CREATE ROLE recipient").unwrap();
+    run("GRANT recipient TO donor WITH SET TRUE").unwrap();
+    run("GRANT CREATE ON SCHEMA public TO donor").unwrap();
+    run("SET ROLE donor").unwrap();
+    run("CREATE TABLE donor_table(i int)").unwrap();
+    run("CREATE DATABASE donor_db").unwrap();
+    run("RESET ROLE").unwrap();
+    run("ALTER ROLE donor NOCREATEDB").unwrap();
+    run("SET ROLE donor").unwrap();
+    let err = run("REASSIGN OWNED BY donor TO recipient").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    let table = run("SELECT relowner FROM pg_class WHERE relname='donor_table'").unwrap();
+    let db = run("SELECT datdba FROM pg_database WHERE datname='donor_db'").unwrap();
+    assert_eq!(table, run("SELECT oid FROM pg_roles WHERE rolname='donor'").unwrap());
+    assert_eq!(db, table);
+    // Without a shared database to transfer, CREATEDB is not required.
+    run("DROP DATABASE donor_db").unwrap();
+    run("REASSIGN OWNED BY donor TO recipient").unwrap();
+    assert_eq!(run("SELECT relowner FROM pg_class WHERE relname='donor_table'").unwrap(),
+        run("SELECT oid FROM pg_roles WHERE rolname='recipient'").unwrap());
+}
+
+#[test]
+fn reassign_rolls_back_database_transfer_when_a_local_lock_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE donor CREATEDB", "CREATE ROLE dest", "CREATE ROLE table_owner",
+        "SET ROLE donor", "CREATE DATABASE moving_db", "RESET ROLE",
+        "CREATE TABLE moving(i int)", "ALTER TABLE moving OWNER TO table_owner", "BEGIN",
+        "LOCK TABLE moving IN ACCESS EXCLUSIVE MODE"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut waiter, "BEGIN").unwrap();
+    query(&mut waiter, "SAVEPOINT pre").unwrap();
+    query(&mut waiter, "SET LOCAL lock_timeout='100ms'").unwrap();
+    let err = query(&mut waiter, "REASSIGN OWNED BY donor, table_owner TO dest").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
+    query(&mut waiter, "ROLLBACK TO pre").unwrap();
+    query(&mut waiter, "COMMIT").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    let donor = query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='donor'").unwrap();
+    assert_eq!(query(&mut holder, "SELECT datdba FROM pg_database WHERE datname='moving_db'").unwrap(), donor);
+    let original = query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='table_owner'").unwrap();
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='moving'").unwrap(), original);
+    query(&mut holder, "DROP ROLE dest").unwrap();
+}
+
+#[test]
 fn failed_statement_does_not_publish_partial_writes() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

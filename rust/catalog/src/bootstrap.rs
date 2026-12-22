@@ -30,7 +30,7 @@ use std::ops::Bound::Unbounded;
 mod aggregate;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v29";
+const FORMAT: &[u8] = b"pg-catalog-v30";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -122,18 +122,21 @@ impl ClusterCatalog {
                     spcacl: None, spcoptions: None,
                 })?;
             }
-            shared.insert(&Role {
-                oid: Oid(10),
-                rolname: "root".into(),
-                rolsuper: 1,
-                rolinherit: 1,
-                rolcanlogin: 1,
-            })?;
+            let root = RoleOptions {
+                login: Some(true),
+                superuser: Some(true),
+                createrole: Some(true),
+                createdb: Some(true),
+                replication: Some(true),
+                bypassrls: Some(true),
+                ..RoleOptions::default()
+            };
+            shared.insert(&Role::new(Oid(10), "root", root))?;
             for &(oid, name) in Role::BUILTINS {
-                shared.insert(&Role { oid, rolname: name.into(), rolsuper: 0, rolinherit: 1, rolcanlogin: 0 })?;
+                shared.insert(&Role::new(oid, name, RoleOptions::default()))?;
             }
             storage_row::catalog_step("shared");
-            shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
+            shared.create_database(TEST_DB, DEFAULT_DATABASE, Oid(10))?;
             storage_row::catalog_step("local");
             marker.change(tx, MARKER, None, Some(FORMAT))?;
             storage_row::catalog_step("marker");
@@ -283,8 +286,11 @@ impl Writer<'_> {
         Ok(())
     }
 
-    pub fn create_database(self, id: DatabaseId, name: &str) -> Result<()> {
-        self.insert(&Database::new(Oid(id.0), name.into()))?;
+    pub fn create_database(self, id: DatabaseId, name: &str, owner: Oid) -> Result<()> {
+        // Reserve the name before locking the owner, as in PG's createdb().
+        // A failed OID recheck rolls the insert back with its unique index.
+        self.insert(&Database::new(Oid(id.0), name.into(), owner))?;
+        self.pin_owner(owner)?;
         self.insert(&SharedDependency {
             _key: id.0.into(),
             dbid: Oid::INVALID,
@@ -292,7 +298,7 @@ impl Writer<'_> {
             objid: Oid(id.0),
             objsubid: 0,
             refclassid: Oid(1260),
-            refobjid: Oid(10),
+            refobjid: owner,
             deptype: "o".into(),
         })?;
         let local = Writer {
