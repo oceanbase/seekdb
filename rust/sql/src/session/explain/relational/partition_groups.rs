@@ -39,7 +39,10 @@ impl Labels {
             return None;
         };
         let range = Range::new(entry)?;
-        let term = |e: &Expr| r.expanded_plan_term(q, e, true).ok();
+        // The physical leaf order is only known after planning. NUL
+        // cannot occur in SQL identifiers or literals. Mark only bound
+        // column qualifiers, leaving all user text intact.
+        let term = |e: &Expr| r.expanded_member_term(q, e, true, Some("\0")).ok();
         let key = |e: &Expr| match e {
             Expr::OutputRef { index, .. } => term(&q.projection.get(index.0)?.expression),
             e => term(e),
@@ -122,8 +125,7 @@ impl Labels {
         }
     }
     fn qualify(&self, text: &str, i: usize) -> String {
-        let old = quote(self.range.alias.clone());
-        text.replace(&format!("{old}."), &format!("{}.", quote(self.alias(i))))
+        text.replace('\0', &quote(self.alias(i)))
     }
     fn group_key(&self, i: usize) -> String {
         self.qualify(&self.keys.join(", "), i)
@@ -168,7 +170,7 @@ impl Labels {
             }
             Node::Sort { input, keys, .. } => {
                 let name = if output {
-                    ordered::Labels::keys(&self.targets, keys)?
+                    self.qualify(&ordered::Labels::keys(&self.targets, keys)?, n)
                 } else {
                     let mut terms = self.keys.clone();
                     for extra in &self.ordered {
@@ -221,9 +223,7 @@ impl Labels {
                 lines.push(format!("{mode}{title}"));
                 if empty {
                     if *hashed {
-                        let key = self
-                            .group_key(0)
-                            .replace(&format!("{}.", quote(self.range.alias.clone())), "");
+                        let key = self.keys.join(", ").replace("\0.", "");
                         lines.push(format!("  Group Key: {key}"));
                     }
                     child(

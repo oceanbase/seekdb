@@ -571,7 +571,13 @@ impl<'s> Resolver<'s, '_> {
     /// Label an expression after a derived relation has been pulled into
     /// the parent plan. Preserve each output's scope while following Vars.
     pub fn expanded_plan_term(self, query: &Query<'_>, expr: &Expr, qualified: bool) -> Result<String> {
+        self.expanded_member_term(query, expr, qualified, None)
+    }
+
+    /// Supply a member alias for bound Vars of one partitioned input.
+    pub fn expanded_member_term(self, query: &Query<'_>, expr: &Expr, qualified: bool, member: Option<&str>) -> Result<String> {
         let mut sql = Definition::new(self, None);
+        sql.target_member = member;
         sql.scopes.push(query);
         sql.show_operators = true;
         sql.plan_aliases = Some(qualified);

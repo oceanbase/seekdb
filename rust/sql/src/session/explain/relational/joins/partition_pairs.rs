@@ -654,19 +654,11 @@ fn subtree(
     } else {
         (left, right)
     };
-    let name =
-        match (condition.output, condition.left_nulls, *build_left) {
-            (JoinOutput::Matches, None, _) => "Hash Join",
-            (JoinOutput::PreserveLeft { .. }, Some(_), _) => "Hash Full Join",
-            (JoinOutput::PreserveLeft { .. }, None, false)
-            | (JoinOutput::Matches, Some(_), true) => "Hash Left Join",
-            (JoinOutput::PreserveLeft { .. }, None, true)
-            | (JoinOutput::Matches, Some(_), false) => "Hash Right Join",
-            _ => return None,
-        };
+    let kind = crate::session::explain::hash_pair_type(condition.output, condition.left_nulls.is_some(), *build_left);
+    let name = if kind == "Inner" { "Hash Join".to_owned() } else { format!("Hash {kind} Join") };
     let mut hash = vec!["Hash".into()];
     child(&mut hash, build);
-    let mut lines = vec![name.into(), format!("  Hash Cond: ({a} = {b})")];
+    let mut lines = vec![name, format!("  Hash Cond: ({a} = {b})")];
     if !post.is_empty() {
         let term = |slot| output_term(access, ranges, number, join, slot);
         let tests = post

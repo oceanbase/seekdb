@@ -294,7 +294,12 @@ fn scan(access: &Access<'_>, table: &BindingId, kind: &str) -> error::Result<Val
     if table.is_virtual() {
         return Ok(json!({"Node Type": "Function Scan"}));
     }
-    let relation = access.resolve(table)?;
+    let binding = access.binding(table)?;
+    let mut leaves = binding.leaves();
+    let relation = match (leaves.next(), leaves.next()) {
+        (Some((_, leaf)), None) => leaf,
+        _ => &binding.table,
+    };
     Ok(json!({"Node Type": kind, "Relation Name": relation.name.as_str()}))
 }
 
@@ -474,10 +479,8 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         }
     };
     let mut plan = json!({"Node Type": kind});
-    if let Join { method: executor::plan::JoinMethod::HashPairs { .. }, condition, .. } = node {
-        plan["Join Type"] = json!(if matches!(condition.output, executor::plan::JoinOutput::Matches) {
-            "Inner"
-        } else if condition.left_nulls.is_some() { "Full" } else { "Right" });
+    if let Join { method: executor::plan::JoinMethod::HashPairs { build_left, .. }, condition, .. } = node {
+        plan["Join Type"] = json!(super::hash_pair_type(condition.output, condition.left_nulls.is_some(), *build_left));
     }
     if let Aggregate { hashed: true, .. } = node {
         plan["Strategy"] = json!("Hashed");
@@ -486,8 +489,13 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         plan["Strategy"] = json!(if *hashed { "Hashed" } else { "Sorted" });
         plan["Command"] = json!(operator.command());
     }
-    if let Gather { splits, .. } = node {
-        plan["Workers Planned"] = json!(1 + splits.len());
+    if let Gather { splits, mode, .. } = node {
+        use executor::plan::GatherMode;
+        plan["Workers Planned"] = json!(match mode {
+            GatherMode::Ranges => 1 + splits.len(),
+            GatherMode::Partitions { workers, .. } => *workers,
+            GatherMode::SingleCopy => 1,
+        });
     }
     if !children.is_empty() {
         plan["Plans"] = Value::Array(children);

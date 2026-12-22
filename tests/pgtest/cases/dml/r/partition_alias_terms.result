@@ -1,0 +1,30 @@
+QUERY PLAN
+Append
+  ->  HashAggregate
+        Group Key: p.k
+        ->  Seq Scan on gr_a p
+              Filter: (k <> 'p.x'::text)
+  ->  HashAggregate
+        Group Key: p_1.k
+        ->  Seq Scan on gr_b p_1
+              Filter: (k <> 'p.x'::text)
+QUERY PLAN
+Append
+  ->  HashAggregate
+        Group Key: p.k
+        Filter: (min(p.k) <> 'p.x'::text)
+        ->  Seq Scan on gr_a p
+  ->  HashAggregate
+        Group Key: p_1.k
+        Filter: (min(p_1.k) <> 'p.x'::text)
+        ->  Seq Scan on gr_b p_1
+QUERY PLAN
+Append
+  ->  HashAggregate
+        Group Key: "A p".k
+        Filter: (min("A p".k) <> '"A p".x'::text)
+        ->  Seq Scan on gr_a "A p"
+  ->  HashAggregate
+        Group Key: "A p_1".k
+        Filter: (min("A p_1".k) <> '"A p".x'::text)
+        ->  Seq Scan on gr_b "A p_1"

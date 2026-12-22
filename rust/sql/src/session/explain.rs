@@ -27,6 +27,22 @@ use super::{Access, Oid, Parameters, QueryRows};
 use crate::{select, system_view};
 use query::{Expr, Function, Predicate};
 
+// HashPairs describes logical left/right rows. EXPLAIN presents the
+// probe input first, so building the left input reverses the labels.
+fn hash_pair_type(output: executor::plan::JoinOutput, right_preserved: bool, build_left: bool) -> &'static str {
+    use executor::plan::JoinOutput::*;
+    match (output, right_preserved, build_left) {
+        (Matches, false, _) => "Inner",
+        (PreserveLeft { .. }, true, _) => "Full",
+        (PreserveLeft { .. }, false, false) | (Matches, true, true) => "Left",
+        (PreserveLeft { .. }, false, true) | (Matches, true, false) => "Right",
+        (Semi, _, false) => "Semi",
+        (Semi, _, true) => "Right Semi",
+        (Anti, _, false) => "Anti",
+        (Anti, _, true) => "Right Anti",
+    }
+}
+
 fn scan_prefix(lines: &mut Vec<String>, parent: Option<select::ScanParent>, keys: &[String]) -> (&'static str, &'static str) {
     let Some(parent) = parent else { return ("", "  "); };
     match parent {
