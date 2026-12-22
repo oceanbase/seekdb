@@ -17,7 +17,9 @@
 //! loop bodies. Only OPEN transfers ownership to the session's portal table.
 use super::*;
 use crate::session::{environment::Environment, output_batch_size, ReadPlan};
-use sql_spi::{Arguments, Bind, Column, Demand, Output, Plan, Purpose, CommandKind, Executed, Row, Statements};
+use sql_spi::{
+    Arguments, Bind, Column, CommandKind, Demand, Executed, Output, Plan, Purpose, Row, Statements,
+};
 use std::num::NonZeroUsize;
 
 pub(super) fn columns(columns: &[crate::SelectColumn]) -> error::Result<Vec<Column>> {
@@ -100,8 +102,8 @@ impl Plan for Prepared<'_, '_, '_> {
     fn columns(&self) -> &[Column] {
         &self.columns
     }
-    fn arguments(&self) -> &Arguments {
-        &self.args
+    fn parameterized(&self) -> bool {
+        !self.args.values.is_empty()
     }
     fn constant(&self) -> bool {
         self.constant
@@ -160,7 +162,8 @@ impl Plan for Prepared<'_, '_, '_> {
             })?;
             spi.publish(host.pending.borrow_mut().as_deref_mut());
             Ok(())
-        }).map_err(|error| shift_position(error, self.prefix))
+        })
+        .map_err(|error| shift_position(error, self.prefix))
     }
 
     fn open(self: Box<Self>, name: &str, scroll: Option<bool>, pinned: bool) -> error::Result<u64> {
@@ -291,26 +294,43 @@ impl Statements for Invocation<'_, '_> {
             let mode = crate::statement::postgres_mode(self.session.compile_settings());
             match parser::single_command(source, mode, stack_bounds()) {
                 Ok(Some(command)) => Some(command),
-                Ok(None) => return Err(Diagnostic::error(
-                    SqlState::INVALID_CURSOR_DEFINITION,
-                    "cannot open multi-query plan as cursor",
-                ).into()),
-                Err(parser::ParseErrorKind::StackLimit) => return Err(Diagnostic::error(
-                    SqlState::STATEMENT_TOO_COMPLEX,
-                    "stack depth limit exceeded",
-                ).into()),
+                Ok(None) => {
+                    return Err(Diagnostic::error(
+                        SqlState::INVALID_CURSOR_DEFINITION,
+                        "cannot open multi-query plan as cursor",
+                    )
+                    .into())
+                }
+                Err(parser::ParseErrorKind::StackLimit) => {
+                    return Err(Diagnostic::error(
+                        SqlState::STATEMENT_TOO_COMPLEX,
+                        "stack depth limit exceeded",
+                    )
+                    .into())
+                }
                 Err(_) => None,
             }
         } else {
             None
         };
         let (input, prefix) = command.map_or((source, 0), |(span, _)| {
-            (&source[span.start..span.end], String::from_utf8_lossy(&source[..span.start]).chars().count())
+            (
+                &source[span.start..span.end],
+                String::from_utf8_lossy(&source[..span.start])
+                    .chars()
+                    .count(),
+            )
         });
         let context = |err| {
-            if cursor { sql_context(shift_position(err, prefix), source) } else { err }
+            if cursor {
+                sql_context(shift_position(err, prefix), source)
+            } else {
+                err
+            }
         };
-        let (parsed, args, _) = self.bind(&access, input, bind, false, false).map_err(context)?;
+        let (parsed, args, _) = self
+            .bind(&access, input, bind, false, false)
+            .map_err(context)?;
         let mode = mode(&args);
         let mut constant = false;
         let mut locator = None;
@@ -322,13 +342,17 @@ impl Statements for Invocation<'_, '_> {
             Purpose::Expression => spi::Purpose::Expression(&mut constant),
             Purpose::ReturnQuery => spi::Purpose::ReturnQuery,
         };
-        let Some(plan) = spi::prepare(&access, &parsed, mode, purpose).map_err(context)? else {
+        let command_kind = parsed.classify().map_err(context)?;
+        let Some(plan) =
+            spi::prepare(&access, &parsed, command_kind, mode, purpose).map_err(context)?
+        else {
             let (_, command) = command.ok_or_else(sql_error::unsupported)?;
             let tag = String::from_utf8_lossy(command).to_ascii_uppercase();
             return Err(Diagnostic::error(
                 SqlState::INVALID_CURSOR_DEFINITION,
                 format!("cannot open {tag} query as cursor"),
-            ).into());
+            )
+            .into());
         };
         let columns = columns(plan.columns()).map_err(context)?;
         let Access {
@@ -359,54 +383,96 @@ impl Statements for Invocation<'_, '_> {
         let access = env.access()?;
         let dynamic = matches!(bind, Bind::Positional(_));
         let capture = !matches!(demand, Demand::Discard);
-        let (parsed, args, cursor) = self.bind(&access, source, bind, names, true)
-            .map_err(|error| if capture { sql_context(error, source) } else { error })?;
+        let (parsed, args, cursor) =
+            self.bind(&access, source, bind, names, true)
+                .map_err(|error| {
+                    if capture {
+                        sql_context(error, source)
+                    } else {
+                        error
+                    }
+                })?;
         let mode = mode(&args);
         let command = parsed.classify()?;
-        if let crate::Statement::Select { query, explain } = command {
-            let plan = if dynamic && !capture && explain.is_none() {
-                spi::prepare_select(&access, query, mode).map_err(|error| parsed.locate(error))?
-            } else {
-                spi::prepare(&access, &parsed, mode, spi::Purpose::Query)
+        if let crate::Statement::Select { .. } = command {
+            let plan = match command {
+                crate::Statement::Select {
+                    query,
+                    explain: None,
+                } if dynamic && !capture => spi::prepare_select(&access, query, mode)
+                    .map_err(|error| parsed.locate(error))?,
+                query => spi::prepare(&access, &parsed, query, mode, spi::Purpose::Query)
                     .map_err(|error| sql_context(error, source))?
-                    .ok_or_else(sql_error::unsupported)?
+                    .ok_or_else(sql_error::unsupported)?,
             };
             let rows = spi::read(
-                self.session, &access, &plan, &args.values, demand,
-                self.pending.borrow_mut().as_deref_mut(), self.run,
-            ).map_err(|error| if capture { sql_context(error, source) } else { error })?;
+                self.session,
+                &access,
+                &plan,
+                &args.values,
+                demand,
+                self.pending.borrow_mut().as_deref_mut(),
+                self.run,
+            )
+            .map_err(|error| {
+                if capture {
+                    sql_context(error, source)
+                } else {
+                    error
+                }
+            })?;
             return Ok(Executed {
                 kind: CommandKind::Query,
-                columns: if capture { columns(plan.columns())? } else { Vec::new() },
+                columns: if capture {
+                    columns(plan.columns())?
+                } else {
+                    Vec::new()
+                },
                 row: rows.first,
                 arguments: args,
                 processed: rows.processed,
             });
         }
-        if capture && !matches!(&command, crate::Statement::Write(write) if write.returning.is_some()) {
+        if capture
+            && !matches!(&command, crate::Statement::Write(write) if write.returning.is_some())
+        {
             return Err(sql_error::unsupported());
         }
-        self.writable(&command)
-            .map_err(|error| if capture { sql_context(error, source) } else { error })?;
+        self.writable(&command).map_err(|error| {
+            if capture {
+                sql_context(error, source)
+            } else {
+                error
+            }
+        })?;
         let mut checks = self.pending.borrow_mut();
         let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
         if let crate::Statement::Write(write) = command {
             if !capture && !dynamic && write.returning.is_some() {
                 return Err(Diagnostic::error(
-                    SqlState::SYNTAX_ERROR, "query has no destination for result data",
-                ).into());
+                    SqlState::SYNTAX_ERROR,
+                    "query has no destination for result data",
+                )
+                .into());
             }
             let mut output = Default::default();
-            let count = self.run.write(
-                self.session, &access, pending, (write, cursor.as_deref()),
-                (mode, &args.values), capture.then_some(&mut output),
-            ).map_err(|error| {
-                if dynamic || capture {
-                    spi::locate_body(error, source, parser::Span::default())
-                } else {
-                    parsed.locate(error)
-                }
-            })?;
+            let count = self
+                .run
+                .write(
+                    self.session,
+                    &access,
+                    pending,
+                    (write, cursor.as_deref()),
+                    (mode, &args.values),
+                    capture.then_some(&mut output),
+                )
+                .map_err(|error| {
+                    if dynamic || capture {
+                        spi::locate_body(error, source, parser::Span::default())
+                    } else {
+                        parsed.locate(error)
+                    }
+                })?;
             return Ok(Executed {
                 kind: CommandKind::Write,
                 columns: columns(&output.0)?,
@@ -421,8 +487,14 @@ impl Statements for Invocation<'_, '_> {
             crate::Statement::Ddl(crate::DdlStatement::Block(language, body, span)) => {
                 self.session
                     .with_block_depth(|| {
-                        self.session
-                            .run_inline(self.ddl, language, body, notices, self.run.settings, pending)
+                        self.session.run_inline(
+                            self.ddl,
+                            language,
+                            body,
+                            notices,
+                            self.run.settings,
+                            pending,
+                        )
                     })
                     .map_err(|error| spi::locate_body(error, body, span))?;
                 Ok(0)

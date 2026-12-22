@@ -57,7 +57,7 @@ impl Program {
         setting: &dyn Fn(&str) -> Option<sql_spi::Setting>,
         notice: &mut dyn FnMut(Diagnostic),
         source: &[u8],
-        span: parser::Span,
+        span: sql_types::query::Span,
     ) -> error::Result<()> {
         let Some(severity) = level(setting, "shadowed_variables") else {
             return Ok(());

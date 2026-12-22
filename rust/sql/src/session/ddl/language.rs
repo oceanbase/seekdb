@@ -22,6 +22,7 @@ mod types;
 use super::{Ddl, Notices, Session};
 use crate::rows::{DeferredChecks, TransitionTables};
 use crate::session::{functions, parse, spi, Access, Parameters};
+pub(super) use host::setting;
 use sql_error::{Diagnostic, SqlState};
 use sql_spi::{Call, Definition, Language, Row, Set};
 use sql_types::{
@@ -29,7 +30,6 @@ use sql_types::{
     Oid, SqlType,
 };
 use std::{cell::RefCell, sync::Arc};
-pub(super) use host::setting;
 pub(super) use types::Schema;
 use values::ScalarValue;
 
@@ -124,22 +124,25 @@ impl Session {
             let _entry = self.enter_language(handler, &signature);
             let result = handler.call(
                 &host,
-                sql_spi::Invocation::Function(Call {
-                    oid,
-                    signature: &signature,
-                    types: &Schema(resolver),
-                    arguments: args,
-                    definition: Definition {
-                        name: &name,
-                        source: source.as_bytes(),
-                        names: &names,
-                        args: types,
-                        result: &def.result,
-                        returns_set: def.returns_set,
-                        outputs,
-                        bindings,
+                sql_spi::Invocation::Function(
+                    Call {
+                        oid,
+                        signature: &signature,
+                        types: &Schema(resolver),
+                        arguments: args,
+                        definition: Definition {
+                            name: &name,
+                            source: source.as_bytes(),
+                            names: &names,
+                            args: types,
+                            result: &def.result,
+                            returns_set: def.returns_set,
+                            outputs,
+                            bindings,
+                        },
                     },
-                }, set),
+                    set,
+                ),
             );
             self.notices.borrow_mut().extend(notices.0);
             match result? {
@@ -161,7 +164,9 @@ impl Session {
         let handler = match language {
             Some(name) => {
                 let env = self.environment(ddl.storage().transaction(), settings);
-                self.instance.languages.resolve(env.access()?.resolver()?, name)?
+                self.instance
+                    .languages
+                    .resolve(env.access()?.resolver()?, name)?
             }
             None => self.instance.languages.default_handler()?,
         };

@@ -72,7 +72,7 @@ pub enum StreamMode {
 
 pub trait Plan {
     fn columns(&self) -> &[Column];
-    fn arguments(&self) -> &Arguments;
+    fn parameterized(&self) -> bool;
     fn constant(&self) -> bool;
     fn read(&self, demand: Demand) -> Result<Output>;
     /// Return false to stop pulling. A loop can execute nested SQL per row.
@@ -104,7 +104,13 @@ pub trait Statements {
     ) -> Result<Box<dyn Plan + '_>>;
     /// The session classifies and binds SQL once. Read demand never limits
     /// the number of rows modified by a write.
-    fn execute(&self, source: &[u8], bind: Bind<'_>, demand: Demand, names: bool) -> Result<Executed>;
+    fn execute(
+        &self,
+        source: &[u8],
+        bind: Bind<'_>,
+        demand: Demand,
+        names: bool,
+    ) -> Result<Executed>;
 }
 
 pub trait Cursors {

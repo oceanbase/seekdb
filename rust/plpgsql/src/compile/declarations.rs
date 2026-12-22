@@ -14,7 +14,7 @@
 
 use super::{Compiler, Diagnostic, Local, Namespace, Oid, Scope, SqlState, SqlType};
 use crate::syntax::{BlockDeclaration, BlockDeclarationKind, BlockVariable, BlockVariableType};
-use parser::Span;
+use sql_types::query::Span;
 use std::{collections::BTreeSet, rc::Rc};
 
 impl Namespace {
@@ -236,8 +236,7 @@ impl Compiler<'_, '_> {
                     })?;
                 if let Some(modifier) = &var.modifier {
                     let spelling = std::str::from_utf8(&self.source[start..modifier.open])?;
-                    if parser::postgres_object_name(spelling)
-                        .is_none_or(|(_, ident)| ident != *name)
+                    if !crate::syntax::simple_type_name(spelling, name)
                         || matches!(
                             oid,
                             Oid::NUMERIC

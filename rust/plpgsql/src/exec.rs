@@ -194,11 +194,7 @@ pub(super) fn annotate(
     }
 }
 
-pub(super) fn sql_context(
-    host: &dyn Host,
-    error: error::Error,
-    source: &[u8],
-) -> error::Error {
+pub(super) fn sql_context(host: &dyn Host, error: error::Error, source: &[u8]) -> error::Error {
     annotate(host, error, |report| {
         let sql = String::from_utf8_lossy(source);
         if let Some(position) = report.position.take() {
@@ -633,8 +629,7 @@ impl Execution<'_> {
     fn print_strict_params(&self) -> bool {
         self.frame.program.print_strict_params.unwrap_or_else(|| {
             matches!(
-                self.host
-                    .setting("plpgsql.print_strict_params"),
+                self.host.setting("plpgsql.print_strict_params"),
                 Some(sql_spi::Setting::Bool(true))
             )
         })
@@ -658,36 +653,57 @@ impl Execution<'_> {
             Fetch::First
         };
         let demand = into.map_or(Demand::Discard, |target| {
-            Destination::Into { strict: target.strict, fetch }.demand()
+            Destination::Into {
+                strict: target.strict,
+                fetch,
+            }
+            .demand()
         });
         let names = into.is_some() && self.print_strict_params();
-        let output = params.bind(self.host, |bind| {
-            self.host.execute(source, bind, demand, names)
-        }).map_err(|error| {
-            if !dynamic && into.is_none() { sql_context(self.host, error, source) } else { error }
-        })?;
+        let output = params
+            .bind(self.host, |bind| {
+                self.host.execute(source, bind, demand, names)
+            })
+            .map_err(|error| {
+                if !dynamic && into.is_none() {
+                    sql_context(self.host, error, source)
+                } else {
+                    error
+                }
+            })?;
         let count = output.processed;
-        let Some(into) = into else {
-            self.frame.processed = count;
+        let record_count = |frame: &mut Frame<'_>| {
+            frame.processed = count;
             if !dynamic && output.kind != CommandKind::Utility {
-                self.frame.set_found(count != 0);
+                frame.set_found(count != 0);
             }
+        };
+        let Some(into) = into else {
+            record_count(&mut self.frame);
             return Ok(());
         };
+        // DML has completed even if assigning its result raises an exception.
         let write = output.kind == CommandKind::Write;
         if write {
-            if dynamic { self.frame.processed = count; } else { self.frame.processed(count); }
+            record_count(&mut self.frame);
         }
         // A static DML RETURNING must not silently choose between affected rows.
         let strict = into.strict || (write && !dynamic && count > 1);
         let args = output.arguments;
-        super::read::check_cardinality(Destination::Into { strict, fetch }, count)
-            .map_err(|err| super::diagnostics::strict_detail(
-                self.host.types(), err, &args.names, &args.types, &args.values,
-            ))?;
+        super::read::check_cardinality(Destination::Into { strict, fetch }, count).map_err(
+            |err| {
+                super::diagnostics::strict_detail(
+                    self.host.types(),
+                    err,
+                    &args.names,
+                    &args.types,
+                    &args.values,
+                )
+            },
+        )?;
         let row = Datum::query_row(self.host.types(), &output.columns, output.row)?;
         if !write {
-            if dynamic { self.frame.processed = count; } else { self.frame.processed(count); }
+            record_count(&mut self.frame);
             if !dynamic && count > 1 {
                 if let Some(severity) = self.extra_check("too_many_rows") {
                     super::extra::report(self.host, super::read::too_many_rows(), severity)?;

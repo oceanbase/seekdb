@@ -99,9 +99,20 @@ impl Context {
     prefix!(string, fragment_string, StringLiteral);
     prefix!(query, fragment_query, ());
 
-    pub fn expression(&self, input: &[u8], offset: usize, mode: ExpressionMode) -> RuleResult<Expression> {
+    pub fn expression(
+        &self,
+        input: &[u8],
+        offset: usize,
+        mode: ExpressionMode,
+    ) -> RuleResult<Expression> {
         self.prefix(sql::fragment_expression(
-            input, self.mode, true, &self.budget, &self.diagnostics, offset, mode,
+            input,
+            self.mode,
+            true,
+            &self.budget,
+            &self.diagnostics,
+            offset,
+            mode,
         ))
     }
 
@@ -112,7 +123,8 @@ impl Context {
         match sql::fragment_statement(input, self.mode, true, &self.budget, &diagnostics) {
             Ok(kind) => Some(kind),
             Err(error) => {
-                self.furthest.set(self.furthest.get().max(origin + error.location));
+                self.furthest
+                    .set(self.furthest.get().max(origin + error.location));
                 None
             }
         }
@@ -123,7 +135,13 @@ impl Context {
         let mut tokens = crate::prefix::Tokens::new(input, self.mode);
         std::iter::from_fn(move || {
             let token = tokens.next().ok()??;
-            Some((Span { start: token.start, end: token.end }, token.text))
+            Some((
+                Span {
+                    start: token.start,
+                    end: token.end,
+                },
+                token.text,
+            ))
         })
     }
 }
@@ -157,7 +175,12 @@ impl Expression {
     pub(crate) fn describe(value: &Node, source: bool) -> Self {
         use crate::NodeKind as Kind;
         if source {
-            return Self { reference: Vec::new(), row: None, unknown_literal: false, subquery: true };
+            return Self {
+                reference: Vec::new(),
+                row: None,
+                unknown_literal: false,
+                subquery: true,
+            };
         }
         let text = |node: &Node| String::from_utf8_lossy(node.as_text()).into_owned();
         let reference = match value.column_path() {
@@ -166,14 +189,22 @@ impl Expression {
             _ => Vec::new(),
         };
         let row = (value.kind() == Kind::ExprList).then(|| {
-            crate::query::row_elements(value).iter().map(|field| {
-                let unknown = field.literal().is_some_and(|v|
-                    matches!(v.kind, crate::LiteralKind::String | crate::LiteralKind::Null));
-                (field.span(), unknown)
-            }).collect()
+            crate::query::row_elements(value)
+                .iter()
+                .map(|field| {
+                    let unknown = field.literal().is_some_and(|v| {
+                        matches!(
+                            v.kind,
+                            crate::LiteralKind::String | crate::LiteralKind::Null
+                        )
+                    });
+                    (field.span(), unknown)
+                })
+                .collect()
         });
         Self {
-            reference, row,
+            reference,
+            row,
             unknown_literal: matches!(value.unparenthesized().kind(), Kind::String | Kind::Null),
             subquery: value.contains_subquery(),
         }

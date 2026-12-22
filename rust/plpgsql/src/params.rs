@@ -49,16 +49,11 @@ impl Parameters for Locals<'_, '_> {
         let frame = self.frame;
         let mode = frame.program.variable_conflict.unwrap_or_else(|| {
             use crate::syntax::VariableConflict;
-            match self
-                .host
-                .setting("plpgsql.variable_conflict")
-            {
+            match self.host.setting("plpgsql.variable_conflict") {
                 Some(sql_spi::Setting::Text(s)) if s == "use_variable" => {
                     VariableConflict::UseVariable
                 }
-                Some(sql_spi::Setting::Text(s)) if s == "use_column" => {
-                    VariableConflict::UseColumn
-                }
+                Some(sql_spi::Setting::Text(s)) if s == "use_column" => VariableConflict::UseColumn,
                 _ => VariableConflict::Error,
             }
         });

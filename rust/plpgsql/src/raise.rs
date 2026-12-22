@@ -18,7 +18,7 @@ use super::compile::{Expression, Scope, Statement};
 
 use super::{Datum, Execution, Oid};
 use crate::syntax::{BlockExpr, RaiseField as Field, RaiseLevel, RaiseOption, RaiseSource};
-use parser::Span;
+use sql_types::query::Span;
 use sql_error::{Diagnostic, Severity, SqlState};
 
 pub(super) fn condition_states(name: &str) -> impl Iterator<Item = SqlState> + '_ {

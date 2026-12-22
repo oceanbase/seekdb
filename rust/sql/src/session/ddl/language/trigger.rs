@@ -59,7 +59,10 @@ impl Session {
                 .filter(|column| column.visibility == ColumnVisibility::Visible)
                 .map(|column| column.column_type.sql_type.clone())
                 .collect();
-            let handler = self.instance.languages.handler(RoutineLanguage::Procedural(action.language))?;
+            let handler = self
+                .instance
+                .languages
+                .handler(RoutineLanguage::Procedural(action.language))?;
             let ddl = self.ddl_context(tx)?.within_statement(table.oid());
             let mut notices = Notices::default();
             let probe = self.cancellation_probe();

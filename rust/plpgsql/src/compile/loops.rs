@@ -14,7 +14,7 @@
 
 use super::{Action, Compiler, Expression, IntoTarget, Scope, Statement};
 use crate::syntax::{BlockForSource, BlockLoop, BlockLoopKind, BlockName};
-use parser::Span;
+use sql_types::query::Span;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::Oid;
 use std::rc::Rc;

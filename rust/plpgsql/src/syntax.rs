@@ -42,10 +42,35 @@ fn context(bounds: StackBounds, pipes_as_concat: bool) -> Context {
     )
 }
 
-pub(super) fn anonymous_block(
-    source: &[u8],
-    bounds: StackBounds,
-) -> Result<Block, parser::ParseFailure> {
+fn stack_bounds() -> parser::StackBounds {
+    parser::StackBounds::with_remaining(stacker::remaining_stack().unwrap_or(1024 * 1024))
+}
+
+pub(super) fn simple_type_name(spelling: &str, name: &str) -> bool {
+    parser::postgres_object_name(spelling).is_some_and(|(_, ident)| ident == name)
+}
+
+pub(super) fn parse(source: &[u8]) -> Result<Block, sql_error::LocatedDiagnostic> {
+    use sql_error::{Diagnostic, SqlState};
+    anonymous_block(source, stack_bounds()).map_err(|failure| {
+        let offset = failure.diagnostic.span.start;
+        if failure.kind == parser::ParseErrorKind::StackLimit {
+            return Diagnostic::error(SqlState::STATEMENT_TOO_COMPLEX, failure.message)
+                .at_offset(offset);
+        }
+        let error = failure.diagnostic;
+        let span = error.span;
+        let message = if span.start == source.len() {
+            "syntax error at end of input".into()
+        } else {
+            let token = String::from_utf8_lossy(&source[span.start..span.end]);
+            format!(r#"{} at or near "{token}""#, error.detail)
+        };
+        Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(span.start)
+    })
+}
+
+fn anonymous_block(source: &[u8], bounds: StackBounds) -> Result<Block, parser::ParseFailure> {
     let ctx = context(bounds, true);
     body::anonymous_block(source, &ctx).map_err(|error| {
         let detail = error
@@ -59,8 +84,8 @@ pub(super) fn anonymous_block(
     })
 }
 
-pub(super) fn record_body(source: &[u8], bounds: StackBounds) -> Option<RecordBody> {
-    body::record_body(source, &context(bounds, false)).ok()
+pub(super) fn record_body(source: &[u8]) -> Option<RecordBody> {
+    body::record_body(source, &context(stack_bounds(), false)).ok()
 }
 
 peg::parser! {
@@ -407,7 +432,12 @@ enum Form {
 
 // Only PL owns the INTO target list. Never split a quoted token or treat
 // INSERT INTO, MERGE INTO or a nested SELECT as an assignment.
-fn embedded_sql(ctx: &Context, input: &[u8], pos: usize, form: Form) -> peg::RuleResult<BlockAction> {
+fn embedded_sql(
+    ctx: &Context,
+    input: &[u8],
+    pos: usize,
+    form: Form,
+) -> peg::RuleResult<BlockAction> {
     use peg::RuleResult::{Failed, Matched};
     let text = &input[pos..];
     let mut nesting = 0usize;
@@ -429,22 +459,29 @@ fn embedded_sql(ctx: &Context, input: &[u8], pos: usize, form: Form) -> peg::Rul
                         return Failed;
                     };
                     // Preserve byte offsets for SQL diagnostics after the removed clause.
-                    source[start..start+len].fill(b' ');
+                    source[start..start + len].fill(b' ');
                     target = Some(into);
                 }
                 let origin = match form {
                     Form::Perform => {
-                        let prefix = if from { b"SELECT 1 ".as_slice() } else { b"SELECT " };
+                        let prefix = if from {
+                            b"SELECT 1 ".as_slice()
+                        } else {
+                            b"SELECT "
+                        };
                         source = [prefix, &source].concat();
                         pos.saturating_sub(prefix.len())
                     }
                     _ => pos,
                 };
-                let Some(kind) = ctx.statement(&source, origin) else { return Failed };
+                let Some(kind) = ctx.statement(&source, origin) else {
+                    return Failed;
+                };
                 let action = match (form, kind, target) {
                     (Form::Perform, Statement::Query, _) => BlockAction::Perform(source),
-                    (Form::ReturnQuery, Statement::Query, _) =>
-                        BlockAction::ReturnQuery(source.trim_ascii_end().to_vec()),
+                    (Form::ReturnQuery, Statement::Query, _) => {
+                        BlockAction::ReturnQuery(source.trim_ascii_end().to_vec())
+                    }
                     (Form::Statement, Statement::Query, None)
                     | (Form::Statement, Statement::Command, Some(_)) => return Failed,
                     (Form::Statement, _, into) => {
@@ -457,11 +494,15 @@ fn embedded_sql(ctx: &Context, input: &[u8], pos: usize, form: Form) -> peg::Rul
                 };
                 return Matched(pos + span.start, action);
             }
-            _ if form == Form::Statement && nesting == 0
+            _ if form == Form::Statement
+                && nesting == 0
                 && token.eq_ignore_ascii_case(b"into")
                 && !previous.eq_ignore_ascii_case(b"insert")
-                && !previous.eq_ignore_ascii_case(b"merge") => {
-                if clause.replace(span.start).is_some() { return Failed; }
+                && !previous.eq_ignore_ascii_case(b"merge") =>
+            {
+                if clause.replace(span.start).is_some() {
+                    return Failed;
+                }
             }
             _ => {}
         }

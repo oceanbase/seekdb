@@ -287,6 +287,16 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         .except_in_test_code()
         .verify(workspace)?;
 
+    rule("procedural compilation and execution consume SQL through SPI")
+        .modules(any_of([
+            "plpgsql", "plpgsql::compile", "plpgsql::compile::**", "plpgsql::exec",
+            "plpgsql::exec::**", "plpgsql::params", "plpgsql::datum", "plpgsql::trigger",
+        ]))
+        .must_not_use(any_of(["parser", "parser::**"]))
+        .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::DevDependency, Kind::TransitiveDependency])
+        .except_in_test_code()
+        .verify(workspace)?;
+
     for provider in members() {
         let name = provider.name;
         let allowed = &callers[name];

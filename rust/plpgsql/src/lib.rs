@@ -22,8 +22,8 @@ mod extra;
 mod params;
 mod raise;
 mod read;
-mod trigger;
 mod syntax;
+mod trigger;
 
 use compile::{Program, ReturnSpec, Scope};
 use datum::{Datum, Field};
@@ -31,14 +31,14 @@ use exec::{Execution, Frame};
 use params::Bindings;
 use read::Destination;
 use sql_error::{Diagnostic, SqlState};
-use sql_spi::{locate_body, Call, Definition, Host, Language, Row, Set, Trigger, Types, Invocation, Projection, Returned, Validation};
+use sql_spi::{
+    locate_body, Call, Definition, Host, Invocation, Language, Projection, Returned, Row, Set,
+    Trigger, Types, Validation,
+};
 use sql_types::{postgres::routines::RoutineLanguage, Oid, SqlType};
 use values::{record, ScalarValue};
 type Resolver<'a> = &'a dyn Types;
 
-fn stack_bounds() -> parser::StackBounds {
-    parser::StackBounds::with_remaining(stacker::remaining_stack().unwrap_or(1024 * 1024))
-}
 fn text(value: impl AsRef<[u8]>) -> ScalarValue {
     ScalarValue::binary(value.as_ref().into())
 }
@@ -72,27 +72,33 @@ impl Language for Handler {
     fn validate(&self, input: Validation<'_>) -> error::Result<()> {
         let (types, def, span, setting, notice, projection) = match input {
             Validation::Trigger(source) => {
-                crate::syntax::anonymous_block(source, stack_bounds()).map_err(|_| {
+                crate::syntax::parse(source).map_err(|_| {
                     Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid PL/pgSQL trigger body")
                 })?;
                 return Ok(());
             }
-            Validation::Function { types, definition, span, setting, notice, projection } => {
-                (types, definition, span, setting, notice, projection)
-            }
+            Validation::Function {
+                types,
+                definition,
+                span,
+                setting,
+                notice,
+                projection,
+            } => (types, definition, span, setting, notice, projection),
         };
         if def.result.is_composite()
             && !def.returns_set
             && !def.args.iter().any(|ty| ty.oid().family().is_some())
         {
-            if let Some(record) = crate::syntax::record_body(def.source, stack_bounds()) {
+            if let Some(record) = crate::syntax::record_body(def.source) {
                 *projection = Some(record.projection(types, &def)?);
                 return Ok(());
             }
         }
         let program = compile(types, &def).map_err(|e| locate_body(e, def.source, span))?;
         program.check_shadows(setting, notice, def.source, span)?;
-        *projection = program.stored_expression()
+        *projection = program
+            .stored_expression()
             .map(|(sql, notices)| Projection::Scalar(sql.into_owned(), notices));
         Ok(())
     }
@@ -134,7 +140,9 @@ impl syntax::RecordBody {
         let fields = types.composite_fields(def.result.oid())?;
         let mut columns = vec![None; fields.len()];
         for (field, span) in self.fields {
-            let slot = fields.iter().position(|(name, _)| name == &field)
+            let slot = fields
+                .iter()
+                .position(|(name, _)| name == &field)
                 .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
             if columns[slot].is_some() {
                 return Err(sql_error::unsupported());
@@ -231,11 +239,7 @@ impl Execution<'_> {
         } else {
             sql_spi::Purpose::Query
         };
-        let plan = locals
-            .bind(self.host, |bind| {
-                self.host.prepare(source, bind, purpose)
-            })?;
-        let args = plan.arguments();
+        let plan = locals.bind(self.host, |bind| self.host.prepare(source, bind, purpose))?;
         if matches!(destination, Destination::Subscript) {
             if let [column] = plan.columns() {
                 read::check_subscript(self.host.types(), column.1.oid())?;
@@ -258,15 +262,7 @@ impl Execution<'_> {
                 }
             })
         })?;
-        read::check_cardinality(destination, rows.processed).map_err(|err| {
-            diagnostics::strict_detail(
-                self.host.types(),
-                err,
-                &args.names,
-                &args.types,
-                &args.values,
-            )
-        })?;
+        read::check_cardinality(destination, rows.processed)?;
         let mut row = Datum::query_row(self.host.types(), plan.columns(), rows.first)?;
         if let (Destination::Row(flags), Datum::Row(_, fields)) = (destination, &mut row) {
             if flags.len() != fields.len() {
@@ -282,7 +278,7 @@ impl Execution<'_> {
         Ok(QueryResult {
             row,
             processed: rows.processed,
-            parameterized: !args.values.is_empty(),
+            parameterized: plan.parameterized(),
         })
     }
 }

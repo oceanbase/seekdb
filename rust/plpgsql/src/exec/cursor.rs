@@ -21,7 +21,7 @@ use super::{
     IntoTarget, Oid, Scope, SqlState, Statement,
 };
 use crate::syntax::CursorDirection;
-use parser::CursorMotion as Motion;
+use sql_types::query::CursorMotion as Motion;
 use std::ops::ControlFlow;
 
 impl super::Frame<'_> {

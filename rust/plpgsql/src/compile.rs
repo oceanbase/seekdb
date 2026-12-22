@@ -230,7 +230,7 @@ struct Compiler<'a, 'b> {
 
 impl Program {
     pub(crate) fn compile(
-        resolver: &'_ dyn sql_spi::TypeCatalog,
+        resolver: &dyn sql_spi::TypeCatalog,
         source: &[u8],
         name: &str,
         names: &[String],
@@ -254,29 +254,14 @@ impl Program {
     }
 
     pub(crate) fn compile_function(
-        resolver: &'_ dyn sql_spi::TypeCatalog,
+        resolver: &dyn sql_spi::TypeCatalog,
         source: &[u8],
         name: &str,
         names: &[String],
         types: &[SqlType],
         spec: ReturnSpec<'_>,
     ) -> error::Result<Self> {
-        let block = crate::syntax::anonymous_block(source, super::stack_bounds()).map_err(|failure| {
-            let offset = failure.diagnostic.span.start;
-            if failure.kind == parser::ParseErrorKind::StackLimit {
-                return Diagnostic::error(SqlState::STATEMENT_TOO_COMPLEX, failure.message)
-                    .at_offset(offset);
-            }
-            let error = failure.diagnostic;
-            let span = error.span;
-            let message = if span.start == source.len() {
-                "syntax error at end of input".into()
-            } else {
-                let token = String::from_utf8_lossy(&source[span.start..span.end]);
-                format!(r#"{} at or near "{token}""#, error.detail)
-            };
-            Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(span.start)
-        })?;
+        let block = crate::syntax::parse(source)?;
         let mut namespace = Namespace::default();
         let mut scope = None;
         let label = Some(Rc::from(name));

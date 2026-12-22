@@ -49,7 +49,7 @@ impl Compiler<'_, '_> {
 
     pub(super) fn foreach(
         &self,
-        targets: Vec<(parser::Span, crate::syntax::BlockName)>,
+        targets: Vec<(sql_types::query::Span, crate::syntax::BlockName)>,
         slice: usize,
         array: BlockExpr,
         scope: Scope,

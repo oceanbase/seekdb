@@ -177,14 +177,19 @@ pub(crate) struct BlockAssignmentExpr {
 impl BlockExpr {
     pub(crate) fn new(start: usize, end: usize, value: Expression) -> Self {
         let mut parts = value.reference.into_iter();
-        let reference = match parts.len() {
-            1 | 2 => Some(BlockName {
-                label: (parts.len() == 2).then(|| parts.next().unwrap()),
-                name: parts.next().unwrap(),
+        let reference = match (parts.next(), parts.next(), parts.next()) {
+            (Some(name), None, _) => Some(BlockName { label: None, name }),
+            (Some(label), Some(name), None) => Some(BlockName {
+                label: Some(label),
+                name,
             }),
             _ => None,
         };
-        Self { span: Span { start, end }, reference, row: value.row }
+        Self {
+            span: Span { start, end },
+            reference,
+            row: value.row,
+        }
     }
 }
 
@@ -374,11 +379,17 @@ mod tests {
             panic!()
         };
         assert_eq!(sql, b"SELECT fn(i)");
-        let BlockAction::Sql { into: Some(into), .. } = &body[1].action else {
+        let BlockAction::Sql {
+            into: Some(into), ..
+        } = &body[1].action
+        else {
             panic!()
         };
         assert_eq!(into.targets.len(), 2);
-        let BlockAction::Sql { into: Some(into), .. } = &body[2].action else {
+        let BlockAction::Sql {
+            into: Some(into), ..
+        } = &body[2].action
+        else {
             panic!()
         };
         assert!(into.strict);
