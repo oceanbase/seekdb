@@ -360,6 +360,22 @@ pub(super) fn describe(
         };
         let prefix = plan.tuple_scan().and_then(|(_, _, key, _)|
             matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))).then_some(&key.bound));
+        if table.primary_index_oid() == Some(*oid) {
+            let (_, _, key, parent) = plan.tuple_scan().ok_or_else(sql_error::invalid_row)?;
+            if let Predicate::Compare {
+                left: Expr::Call { function: Function::Record, operands: fields, .. },
+                right: Expr::Call { function: Function::Record, operands: values, .. }, ..
+            } = &filters[slot] {
+                // An INCLUDE column cannot tighten the physical prefix.
+                let row = |items: &[Expr]| -> error::Result<String> {
+                    let items = items.get(..key.bound.len()).ok_or_else(sql_error::invalid_row)?;
+                    Ok(format!("ROW({})", resolver.render_expressions(table.oid(), items)?.join(", ")))
+                };
+                lines.push(format!("  Index Cond: ({} {} {})", row(fields)?, key.comparison.symbol(), row(values)?));
+                append_filter(&mut lines, "  ", &terms);
+                return finish_scan(lines, parent);
+            }
+        }
         if let Some(bound) = prefix {
             let index = index.ok_or_else(sql_error::invalid_row)?;
             let field = table.codec().columns().iter().find(|c| c.id == index.column).ok_or_else(sql_error::invalid_row)?;

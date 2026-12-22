@@ -542,7 +542,11 @@ pub(super) fn choose(
                     row_store::IndexEncoding::Signed => !target.unique && order == [target.column],
                     row_store::IndexEncoding::Tuple => target.parts.iter().take(order.len()).map(|part| {
                         if let row_store::KeyPart::Column(slot, format) = part {
-                            if format.order == Default::default() { return Some(codec.columns()[*slot].id); }
+                            if format.order == Default::default()
+                                && row_store::KeyFormat::supports_order(&codec.columns()[*slot].column_type.sql_type)
+                            {
+                                return Some(codec.columns()[*slot].id);
+                            }
                         }
                         None
                     }).eq(order.iter().copied().map(Some)),
