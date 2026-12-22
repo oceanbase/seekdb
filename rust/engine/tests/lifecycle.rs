@@ -1766,7 +1766,7 @@ fn hidden_row_lease_replays_to_an_independent_store_before_promotion() {
     let source = tempdir().unwrap();
     let dest = tempdir().unwrap();
     let db = open(source.path(), true);
-    let id = create(&db);
+    create(&db);
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
@@ -1868,4 +1868,40 @@ fn benchmark_hidden_ids() {
             db.abort(&tx).unwrap();
         }
     }
+}
+
+#[test]
+fn idle_tablets_do_not_grow_the_hidden_id_allocator() {
+    use storage_row::StatementWrite;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let footprint = test_support::hidden_id_footprint(&db);
+    assert!(footprint.0 > 0 && footprint.1 <= 17 * 1024);
+    let reserve = || {
+        let tx = begin(&db);
+        let stmt = db.begin_statement(&tx).unwrap();
+        let writer = db.statement_writes(&tx, &stmt);
+        let start = db.current_wal_lsn().unwrap();
+        let ids = writer.reserve_row_ids(NonZeroU64::new(16_384).unwrap()).unwrap();
+        let wal = db.current_wal_lsn().unwrap() - start;
+        db.end_statement(&tx, &stmt, false).unwrap();
+        db.abort(&tx).unwrap();
+        (ids, wal)
+    };
+    let (before, cold_wal) = reserve();
+    assert!(cold_wal > 0);
+    let baseline = db.live_tablets().unwrap().len();
+    for _ in 0..16 {
+        let tx = begin(&db);
+        for _ in 0..256 {
+            db.stage_create_tablet(&tx).unwrap();
+        }
+        db.commit(&tx).unwrap();
+    }
+    assert_eq!(db.live_tablets().unwrap().len(), baseline + 4096);
+    let (after, cached_wal) = reserve();
+    assert_eq!(before.end, after.start);
+    assert_eq!(cached_wal, 0);
+    assert_eq!(test_support::hidden_id_footprint(&db), footprint);
+    eprintln!("4096 idle tablets, {} shards, {} bytes before and after", footprint.0, footprint.1);
 }

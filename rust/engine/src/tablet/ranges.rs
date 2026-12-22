@@ -255,3 +255,13 @@ mod tests {
         );
     }
 }
+
+#[cfg(feature = "test-support")]
+impl super::TabletStore {
+    pub(crate) fn hidden_id_footprint(&self) -> (usize, usize) {
+        use std::mem::size_of_val;
+        let allocator = &self.hidden_ids;
+        let bytes = size_of_val(allocator) + size_of_val(&*allocator.shards);
+        (allocator.shards.len(), bytes)
+    }
+}
