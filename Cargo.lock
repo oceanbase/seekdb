@@ -1598,7 +1598,6 @@ name = "sql-spi"
 version = "0.1.0"
 dependencies = [
  "error",
- "parser",
  "sql-error",
  "sql-types",
  "values",

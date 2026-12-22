@@ -30,7 +30,6 @@ impl Execution<'_> {
 
         let Prepared {
             source,
-            start,
             plan,
         } = self
             .prepare_cursor_query(query, stmt.scope, false)
@@ -48,7 +47,7 @@ impl Execution<'_> {
                 .and_then(|()| self.iteration(spec));
             Ok(matches!(outcome, Ok(ControlFlow::Continue(()))))
         })
-        .map_err(|e| self.context(sql_context(self.host, e, &source, start), stmt, label))?;
+        .map_err(|e| self.context(sql_context(self.host, e, &source), stmt, label))?;
         let flow = outcome?.break_value().unwrap_or(Flow::Next);
         if !found {
             read_row(None)

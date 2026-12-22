@@ -237,7 +237,7 @@ impl Execution<'_> {
         let sql_error_context = |err| match destination {
             Destination::Expression(_) | Destination::Row(_) | Destination::Subscript => err,
             Destination::Perform | Destination::Into { .. } => {
-                exec::sql_context(self.host, err, source, 0)
+                exec::sql_context(self.host, err, source)
             }
         };
         let purpose = if matches!(destination, Destination::Expression(_)) {
@@ -249,8 +249,7 @@ impl Execution<'_> {
             .bind(self.host, |bind| {
                 self.host.prepare(source, bind, purpose, print)
             })
-            .map_err(sql_error_context)?
-            .ok_or_else(sql_error::unsupported)?;
+            .map_err(sql_error_context)?;
         let args = plan.arguments();
         if matches!(destination, Destination::Subscript) {
             if let [column] = plan.columns() {

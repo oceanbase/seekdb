@@ -198,13 +198,11 @@ pub(super) fn sql_context(
     host: &dyn Host,
     error: error::Error,
     source: &[u8],
-    start: usize,
 ) -> error::Error {
     annotate(host, error, |report| {
         let sql = String::from_utf8_lossy(source);
         if let Some(position) = report.position.take() {
-            let prefix = String::from_utf8_lossy(&source[..start]).chars().count();
-            report.internal_query = Some((sql.into_owned(), prefix + position));
+            report.internal_query = Some((sql.into_owned(), position));
         } else {
             add_context(report, format!(r#"SQL statement "{}""#, sql.trim_end()));
         }
@@ -812,7 +810,7 @@ impl Execution<'_> {
             Action::Write(source) | Action::Utility(source) => {
                 let n = self
                     .command(source, None, scope)
-                    .map_err(|error| sql_context(self.host, error, source, 0))?;
+                    .map_err(|error| sql_context(self.host, error, source))?;
                 self.frame.processed = n;
                 if matches!(&stmt.action, Action::Write(_)) {
                     self.frame.set_found(n != 0);

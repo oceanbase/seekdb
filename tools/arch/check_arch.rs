@@ -36,7 +36,7 @@ const CRATES: &[Crate] = &[
     member("server"),
     member("plpgsql").used_by(&["server"]),
     member("sql_spi").used_and_exposed_by(&["plpgsql", "sql"]).used_by(&["server"]),
-    member("parser").used_by(&["plpgsql", "sql", "server"]).used_and_exposed_by(&["binding", "sql_spi"]),
+    member("parser").used_by(&["plpgsql", "sql", "server"]).used_and_exposed_by(&["binding"]),
     member("sql").used_by(&["server"])
         .private(&[
             member("sql_session").used_by(&["binding", "scalar", "executor", "codegen"]).used_and_exposed_by(&["sql_function"]),

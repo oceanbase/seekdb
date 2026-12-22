@@ -241,8 +241,7 @@ impl Execution<'_> {
             .bind(self.host, |bind| {
                 self.host.prepare(source, bind, Purpose::ReturnQuery, false)
             })
-            .map_err(|e| sql_context(self.host, e, source))?
-            .ok_or_else(sql_error::unsupported)?;
+            .map_err(|e| sql_context(self.host, e, source))?;
         let set = self.frame.set.as_mut().ok_or_else(sql_error::invalid_row)?;
         set.check(
             self.host.types(),

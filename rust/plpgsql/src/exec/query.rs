@@ -13,14 +13,12 @@
 // limitations under the License.
 
 use super::super::compile::Query;
-use super::{sql_context, Bindings, Execution, Scope};
-use sql_error::{Diagnostic, SqlState};
+use super::{Bindings, Execution, Scope};
 use sql_spi::{Plan, Purpose};
 use std::borrow::Cow;
 
 pub(super) struct Prepared<'q, 'a> {
     pub source: Cow<'q, [u8]>,
-    pub start: usize,
     pub plan: Box<dyn Plan + 'a>,
 }
 
@@ -41,54 +39,9 @@ impl<'a> Execution<'a> {
                 (Cow::Owned(sql.into_bytes()), Bindings::Using(args))
             }
         };
-        let command = if matches!(query, Query::Dynamic { .. }) {
-            match parser::single_command(
-                &source,
-                self.host.sql_mode(),
-                super::super::stack_bounds(),
-            ) {
-                Ok(Some(command)) => Some(command),
-                Ok(None) => {
-                    return Err(Diagnostic::error(
-                        SqlState::INVALID_CURSOR_DEFINITION,
-                        "cannot open multi-query plan as cursor",
-                    )
-                    .into())
-                }
-                Err(parser::ParseErrorKind::StackLimit) => {
-                    return Err(Diagnostic::error(
-                        SqlState::STATEMENT_TOO_COMPLEX,
-                        "stack depth limit exceeded",
-                    )
-                    .into())
-                }
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-        let (input, start) = command.map_or((source.as_ref(), 0), |(span, _)| {
-            (&source[span.start..span.end], span.start)
-        });
-        let Some(plan) = bindings
-            .bind(self.host, |bind| {
-                self.host
-                    .prepare(input, bind, Purpose::Cursor { positioned }, false)
-            })
-            .map_err(|error| sql_context(self.host, error, &source, start))?
-        else {
-            let (_, command) = command.ok_or_else(sql_error::unsupported)?;
-            let tag = String::from_utf8_lossy(command).to_ascii_uppercase();
-            return Err(Diagnostic::error(
-                SqlState::INVALID_CURSOR_DEFINITION,
-                format!("cannot open {tag} query as cursor"),
-            )
-            .into());
-        };
-        Ok(Prepared {
-            source,
-            start,
-            plan,
-        })
+        let plan = bindings.bind(self.host, |bind| {
+            self.host.prepare(&source, bind, Purpose::Cursor { positioned }, false)
+        })?;
+        Ok(Prepared { source, plan })
     }
 }

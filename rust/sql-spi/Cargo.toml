@@ -6,7 +6,6 @@ publish = false
 
 [dependencies]
 error = { workspace = true }
-parser = { workspace = true }
 sql-error = { workspace = true }
 sql-types = { workspace = true }
 values = { workspace = true }

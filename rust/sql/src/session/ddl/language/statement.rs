@@ -51,6 +51,19 @@ fn sql_context(error: error::Error, source: &[u8]) -> error::Error {
     })
 }
 
+// Cursor commands may follow empty SQL statements. Report positions in the
+// complete original source, including errors deferred until the first pull.
+fn shift_position(error: error::Error, prefix: usize) -> error::Error {
+    if prefix == 0 {
+        return error;
+    }
+    spi::annotate(error, |report| {
+        if let Some(pos) = &mut report.position {
+            *pos += prefix;
+        }
+    })
+}
+
 struct Prepared<'a, 'call, 'tx> {
     host: &'a Invocation<'call, 'tx>,
     env: Environment<'a>,
@@ -61,6 +74,7 @@ struct Prepared<'a, 'call, 'tx> {
     columns: Vec<Column>,
     args: Arguments,
     constant: bool,
+    prefix: usize,
 }
 
 impl Prepared<'_, '_, '_> {
@@ -146,7 +160,7 @@ impl Plan for Prepared<'_, '_, '_> {
             })?;
             spi.publish(host.pending.borrow_mut().as_deref_mut());
             Ok(())
-        })
+        }).map_err(|error| shift_position(error, self.prefix))
     }
 
     fn open(self: Box<Self>, name: &str, scroll: Option<bool>, pinned: bool) -> error::Result<u64> {
@@ -264,20 +278,40 @@ impl Invocation<'_, '_> {
 }
 
 impl Statements for Invocation<'_, '_> {
-    fn sql_mode(&self) -> parser::SqlMode {
-        crate::statement::postgres_mode(self.session.compile_settings())
-    }
-
     fn prepare(
         &self,
         source: &[u8],
         bind: Bind<'_>,
         purpose: Purpose,
         names: bool,
-    ) -> error::Result<Option<Box<dyn Plan + '_>>> {
+    ) -> error::Result<Box<dyn Plan + '_>> {
         let env = self.environment();
         let access = env.access()?;
-        let (parsed, args, _) = self.bind(&access, source, bind, names, false)?;
+        let cursor = matches!(purpose, Purpose::Cursor { .. });
+        let command = if cursor && matches!(bind, Bind::Positional(_)) {
+            let mode = crate::statement::postgres_mode(self.session.compile_settings());
+            match parser::single_command(source, mode, stack_bounds()) {
+                Ok(Some(command)) => Some(command),
+                Ok(None) => return Err(Diagnostic::error(
+                    SqlState::INVALID_CURSOR_DEFINITION,
+                    "cannot open multi-query plan as cursor",
+                ).into()),
+                Err(parser::ParseErrorKind::StackLimit) => return Err(Diagnostic::error(
+                    SqlState::STATEMENT_TOO_COMPLEX,
+                    "stack depth limit exceeded",
+                ).into()),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let (input, prefix) = command.map_or((source, 0), |(span, _)| {
+            (&source[span.start..span.end], String::from_utf8_lossy(&source[..span.start]).chars().count())
+        });
+        let context = |err| {
+            if cursor { sql_context(shift_position(err, prefix), source) } else { err }
+        };
+        let (parsed, args, _) = self.bind(&access, input, bind, names, false).map_err(context)?;
         let mode = mode(&args);
         let mut constant = false;
         let mut locator = None;
@@ -289,13 +323,20 @@ impl Statements for Invocation<'_, '_> {
             Purpose::Expression => spi::Purpose::Expression(&mut constant),
             Purpose::ReturnQuery => spi::Purpose::ReturnQuery,
         };
-        let plan = spi::prepare(&access, &parsed, mode, purpose)?;
-        let Some(plan) = plan else { return Ok(None) };
-        let columns = columns(plan.columns())?;
+        let Some(plan) = spi::prepare(&access, &parsed, mode, purpose).map_err(context)? else {
+            let (_, command) = command.ok_or_else(sql_error::unsupported)?;
+            let tag = String::from_utf8_lossy(command).to_ascii_uppercase();
+            return Err(Diagnostic::error(
+                SqlState::INVALID_CURSOR_DEFINITION,
+                format!("cannot open {tag} query as cursor"),
+            ).into());
+        };
+        let columns = columns(plan.columns()).map_err(context)?;
         let Access {
             bindings, snapshot, ..
         } = access;
-        Ok(Some(Box::new(Prepared {
+        Ok(Box::new(Prepared {
+            prefix,
             host: self,
             env,
             snapshot,
@@ -305,7 +346,7 @@ impl Statements for Invocation<'_, '_> {
             columns,
             args,
             constant,
-        })))
+        }))
     }
 
     fn command(&self, source: &[u8], bind: Bind<'_>) -> error::Result<u64> {

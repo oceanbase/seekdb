@@ -88,14 +88,13 @@ pub struct Returning {
 }
 
 pub trait Statements {
-    fn sql_mode(&self) -> parser::SqlMode;
     fn prepare(
         &self,
         source: &[u8],
         bind: Bind<'_>,
         purpose: Purpose,
         names: bool,
-    ) -> Result<Option<Box<dyn Plan + '_>>>;
+    ) -> Result<Box<dyn Plan + '_>>;
     fn command(&self, source: &[u8], bind: Bind<'_>) -> Result<u64>;
     fn returning(&self, source: &[u8], bind: Bind<'_>, names: bool) -> Result<Returning>;
 }
