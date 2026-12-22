@@ -1033,7 +1033,7 @@ pub(crate) fn sequence_width(
 
 // Object identity lookup reports a missing type without the declaration's source position.
 pub(crate) fn identity_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {
-    signature_type(resolver, node).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
+    resolve_signature_type(resolver, node, true).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
         Ok(located) if located.diagnostic.state == sql_error::SqlState::UNDEFINED_OBJECT => located.diagnostic.into(),
         Ok(located) => located.into(),
         Err(err) => err,
@@ -1041,8 +1041,18 @@ pub(crate) fn identity_type(resolver: catalog::Resolver<'_, '_>, node: &parser::
 }
 
 pub(crate) fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {
+    resolve_signature_type(resolver, node, false)
+}
+
+fn resolve_signature_type(
+    resolver: catalog::Resolver<'_, '_>, node: &parser::Node, aggregate_identity: bool,
+) -> error::Result<sql_types::SqlType> {
     if node.kind() == parser::NodeKind::Missing { return Err(sql_error::syntax()); }
-    if let Some(oid @ (catalog::Oid::ANYELEMENT | catalog::Oid::ANYARRAY | catalog::Oid::ANYENUM | catalog::Oid::ANYCOMPATIBLE | catalog::Oid::ANYCOMPATIBLEARRAY)) = declared_type_oid(resolver, node)? {
+    let declared = declared_type_oid(resolver, node)?;
+    if aggregate_identity && declared == Some(catalog::Oid::ANY) {
+        return Ok(catalog::Oid::ANY.sql_type());
+    }
+    if let Some(oid @ (catalog::Oid::ANYELEMENT | catalog::Oid::ANYARRAY | catalog::Oid::ANYENUM | catalog::Oid::ANYCOMPATIBLE | catalog::Oid::ANYCOMPATIBLEARRAY)) = declared {
         return Ok(oid.sql_type());
     }
     let mut column = binding::ddl::bind_column_type(1, b"arg", node, true, true)

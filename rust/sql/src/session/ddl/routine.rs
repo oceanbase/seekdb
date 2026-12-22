@@ -377,11 +377,7 @@ impl Session {
                 return Ok(drop_tag);
             }
             args.push(if syntax.target == RoutineTarget::Aggregate && syntax.body.is_none() {
-                if crate::ddl::declared_type_oid(resolver, node)? == Some(catalog::Oid::ANY) {
-                    catalog::Oid::ANY.sql_type()
-                } else {
-                    crate::ddl::identity_type(resolver, node)?
-                }
+                crate::ddl::identity_type(resolver, node)?
             } else {
                 signature_type(resolver, node)?
             });
