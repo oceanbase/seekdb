@@ -3528,9 +3528,12 @@ fn generate_input<'sql, C: PlanCatalog>(
                     spec.hash_distinct = false;
                 }
                 if live == 1 && catalog.sort_enabled() {
-                    let child = branches.iter().find(|(_, state)| *state == Read).ok_or(Unsupported)?;
-                    if set_cost::prefer_unique(&child.0, catalog)? {
-                        spec.hash_distinct = false;
+                    // A constant-false branch can be the only remaining
+                    // input. Only a real scan has a group estimate to cost.
+                    if let Some((child, _)) = branches.iter().find(|(_, state)| *state == Read) {
+                        if set_cost::prefer_unique(child, catalog)? {
+                            spec.hash_distinct = false;
+                        }
                     }
                 }
             }
