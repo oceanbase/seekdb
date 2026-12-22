@@ -1578,7 +1578,24 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     let name = relation.name().table.as_bytes().to_vec();
     let policy = relation.policy_actor(actor, via)?;
     let temporary = relation.is_temporary();
-    let catalog::ScanDefinition { mut columns, mut slots, virtuals, primary_key, hidden_key, source } = relation.scan_definition()?;
+    let system_table = relation.is_system();
+    let catalog::ScanDefinition {
+        mut columns, mut slots, virtuals, primary_key, mut hidden_columns, source,
+    } = relation.scan_definition()?;
+    // Private storage slots require types for planning, but their original
+    // names must not resolve in SQL. An inheritance member's local key
+    // cannot serve as a locator for the whole family.
+    let mut has_tid = false;
+    for column in &mut hidden_columns {
+        if primary_key == Some(column.id) && slots.first() == Some(&column.id)
+            && (column.id == 1 || system_table)
+        {
+            column.name = HEAP_LOCATOR.as_bytes().to_vec();
+            has_tid = column.id == 1;
+        } else {
+            column.name = format!("\0storage_{}", column.id).into_bytes();
+        }
+    }
     // Explicit names can resolve system attributes. Star expansion and
     // NATURAL joins only use user attributes.
     let mut system = |id, name: &str, ty: sql_types::Oid| -> error::Result<()> {
@@ -1596,28 +1613,16 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
         Ok(())
     };
     system(catalog::TABLE_OID_COLUMN, catalog::TABLE_OID_NAME, sql_types::Oid::OID)?;
-    // An inherited scan needs the physical key's type for a complete
-    // layout. It cannot expose a family-wide heap locator or CTID.
-    let (locator, storage_key) = match hidden_key {
-        Some(mut column) if primary_key.is_none() => {
-            column.name = b"\0member_key".to_vec();
-            (None, Some(column))
-        }
-        key => (key.map(|mut column| {
-            column.name = HEAP_LOCATOR.as_bytes().to_vec();
-            column
-        }), None),
-    };
-    if locator.as_ref().is_some_and(|c| c.id == 1) {
+    if has_tid {
         system(catalog::CTID_COLUMN, catalog::CTID_NAME, sql_types::Oid::TID)?;
     }
     system(catalog::XMIN_COLUMN, catalog::XMIN_NAME, sql_types::Oid::XID)?;
-    if locator.as_ref().is_some_and(|c| c.id == 1) && temporary {
+    if has_tid && temporary {
         system(catalog::CMIN_COLUMN, "cmin", sql_types::Oid::CID)?;
         system(catalog::CMAX_COLUMN, "cmax", sql_types::Oid::CID)?;
     }
-    // The locator already has a storage slot.
-    columns.columns.extend(locator.or(storage_key));
+    // The private fields already have storage slots.
+    columns.columns.extend(hidden_columns);
     Ok(ReadTable {
         virtuals, name, columns, slots, primary_key,
         ordinary_columns: true,

@@ -22,7 +22,9 @@ use row_store::RowCodec;
 pub struct ScanDefinition {
     pub columns: Columns,
     pub slots: Vec<u64>,
-    pub hidden_key: Option<catalog_types::Column>,
+    // Physical slots need descriptors even when they are excluded from
+    // the binding schema (heap keys and private catalog fields).
+    pub hidden_columns: Vec<catalog_types::Column>,
     pub primary_key: Option<u64>,
     pub virtuals: query::VirtualColumns,
     pub source: ScanSource,
@@ -62,15 +64,13 @@ impl ResolvedRelation<'_, '_> {
         } else {
             None
         };
-        let mut hidden_key = None;
+        let mut hidden_columns = Vec::new();
         let (columns, slots, primary_key, virtuals, root) = if let Some(table) = cached {
             let table = table.in_schema(self.name.schema);
             let codec = table.codec();
             let slots = codec.columns().iter().map(|c| c.id).collect();
-            // Keep a descriptor for every storage slot, including a heap
-            // key that is only unique within one inheritance member.
-            hidden_key = codec.columns().first().filter(|c|
-                (c.id == 1 || self.is_system()) && c.visibility == ColumnVisibility::Hidden).cloned();
+            hidden_columns.extend(codec.columns().iter()
+                .filter(|c| c.visibility == ColumnVisibility::Hidden).cloned());
             let primary = codec.columns()[codec.primary_slot()].id;
             (
                 table.metadata(),
@@ -102,8 +102,8 @@ impl ResolvedRelation<'_, '_> {
                 slots.push(c.id);
                 if c.visibility != ColumnVisibility::Hidden {
                     columns.columns.push(c);
-                } else if slots.len() == 1 && c.id == 1 {
-                    hidden_key = Some(c);
+                } else {
+                    hidden_columns.push(c);
                 }
             }
             (
@@ -118,7 +118,7 @@ impl ResolvedRelation<'_, '_> {
             columns,
             slots,
             virtuals,
-            hidden_key,
+            hidden_columns,
             primary_key: (!descendants).then_some(primary_key),
             source: ScanSource {
                 root,
