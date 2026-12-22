@@ -236,8 +236,8 @@ impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> IndexCursor<I> 
     /// The signed covering paths reconstruct a single compact primary column.
     pub fn signed(self) -> impl Iterator<Item = Result<i64, Error>> {
         self.rows.map(|entry| {
-            let (_, payload) = entry.map_err(Error::Engine)?;
-            row_format::decode_signed(&payload)
+            let (key, payload) = entry.map_err(Error::Engine)?;
+            RowCodec::signed_index_locator(&key, &payload)
         })
     }
 }
@@ -363,8 +363,8 @@ pub fn range_bitmap(
         check()?;
         let (key, payload) = row?;
         let prefix = key.first_chunk::<8>().ok_or(Error::InvalidRow)?;
-        let locator = u64::from_be_bytes(*payload.first_chunk().ok_or(Error::InvalidRow)?);
-        let id = (locator ^ (1 << 63)) as i64;
+        let id = RowCodec::signed_index_locator(&key, &payload)?;
+        let locator = (id ^ i64::MIN) as u64;
         let block = id >> 6;
         if locator >> 6 != u64::from_be_bytes(*prefix) || key.len() < 17 {
             return Err(Error::InvalidRow.into());

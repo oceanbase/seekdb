@@ -80,6 +80,13 @@ fn split_locator<'a>(
     compact: bool, key: &'a [u8], payload: &'a [u8],
 ) -> Result<(&'a [u8], &'a [u8]), Error> {
     if compact {
+        // An empty value means the complete signed locator is already
+        // the suffix. The index must have at least one key component.
+        if payload.is_empty() {
+            let (prefix, suffix) = key.split_last_chunk::<8>().ok_or(Error::InvalidRow)?;
+            if prefix.is_empty() { return Err(Error::InvalidRow); }
+            return Ok((suffix, payload));
+        }
         return payload.split_at_checked(8).ok_or(Error::InvalidRow);
     }
     let (word, body) = payload.split_first_chunk::<4>().ok_or(Error::InvalidRow)?;
@@ -99,9 +106,16 @@ impl RowCodec {
         split_locator(self.compact_primary(), key, payload).map(|(locator, _)| locator)
     }
 
-    fn index_payload(&self, primary: &[u8], in_key: bool) -> Option<Vec<u8>> {
-        if self.compact_primary() || primary.is_empty() {
-            return None;
+    pub fn signed_index_locator(key: &[u8], payload: &[u8]) -> Result<i64, Error> {
+        decode_signed(split_locator(true, key, payload)?.0)
+    }
+
+    fn index_payload(&self, primary: &[u8], in_key: bool, has_image: bool) -> Option<Vec<u8>> {
+        if primary.is_empty() { return None; }
+        if self.compact_primary() {
+            // None borrows the primary bytes. An explicit empty value
+            // costs no allocation. Keep the locator prefix for INCLUDE.
+            return (in_key && !has_image).then(Vec::new);
         }
         // row_key bounds the key by MAX_ROW_BYTES (< 2^31).
         let mut payload = Vec::with_capacity(4 + if in_key { 0 } else { primary.len() });
@@ -112,7 +126,7 @@ impl RowCodec {
     }
 
     fn posting(&self, key: Vec<u8>, primary: &[u8]) -> storage_row::IndexRow {
-        storage_row::IndexRow { key, value: self.index_payload(primary, true) }
+        storage_row::IndexRow { key, value: self.index_payload(primary, true, false) }
     }
 }
 
@@ -199,7 +213,7 @@ impl IndexTarget {
                 return Ok(Default::default());
             };
             return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow {
-                key, value: codec.index_payload(primary, !self.unique),
+                key, value: codec.index_payload(primary, !self.unique, false),
             }]));
         }
         if let super::IndexEncoding::ExclusionOps(ops) = self.encoding {
@@ -399,7 +413,10 @@ impl IndexTarget {
             }
             key.extend_from_slice(&primary[skip..]);
         }
-        let mut value = codec.index_payload(primary, append_locator || overlap == codec.primary_slots().len());
+        let mut value = codec.index_payload(
+            primary, append_locator || overlap == codec.primary_slots().len(),
+            !residue.is_empty() || !included.is_empty(),
+        );
         if !residue.is_empty() {
             let body = value.get_or_insert_with(|| {
                 let mut payload = Vec::with_capacity(primary.len() + residue.len());
@@ -799,7 +816,12 @@ mod tests {
                 let rebuilt = index.backfill(&codec, &primary, &image).unwrap();
                 assert!(encoded == rebuilt);
                 assert_eq!(encoded.len(), 1);
-                entries.push((encoded[0].key.clone(), id));
+                let entry = &encoded[0];
+                let payload = entry.value_or(&primary);
+                assert!(payload.is_empty());
+                assert_eq!(codec.index_locator(&entry.key, payload).unwrap(), primary);
+                assert_eq!(RowCodec::signed_index_locator(&entry.key, payload).unwrap(), i64::from(id));
+                entries.push((entry.key.clone(), id));
             }
             entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             assert_eq!(

@@ -111,7 +111,7 @@ fn secondary() {
         } else {
             vec![KeyPart::Column(1, KeyFormat::new(ty, KeyOrder::default()))]
         };
-        let index = IndexTarget {
+        let mut index = IndexTarget {
             tablet: storage_row::TabletId(123),
             column: 17,
             encoding: if parts.is_empty() {
@@ -126,18 +126,27 @@ fn secondary() {
         };
         let row = [ScalarValue::bigint(1), value];
         let primary = row_key(&codec, &row).unwrap();
-        let entry = index
-            .entries(&codec, &primary, &row)
-            .unwrap()
-            .pop()
-            .unwrap();
-        let size = entry.key.len() + entry.value_or(&primary).len();
-        let ns = median(|| {
-            index
-                .entries(black_box(&codec), black_box(&primary), black_box(&row))
+        for (label, unique) in [("secondary", true), ("nonunique", false)] {
+            index.unique = unique;
+            let entry = index
+                .entries(&codec, &primary, &row)
                 .unwrap()
-        });
-        println!("secondary {name} {ns}ns {size}B");
+                .pop()
+                .unwrap();
+            let size = entry.key.len() + entry.value_or(&primary).len();
+            let ns = median(|| {
+                index
+                    .entries(black_box(&codec), black_box(&primary), black_box(&row))
+                    .unwrap()
+            });
+            assert_eq!(
+                codec
+                    .index_locator(&entry.key, entry.value_or(&primary))
+                    .unwrap(),
+                primary.as_slice()
+            );
+            println!("{label} {name} {ns}ns {size}B");
+        }
     }
 }
 

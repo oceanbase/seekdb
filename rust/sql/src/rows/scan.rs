@@ -36,7 +36,7 @@ pub(crate) enum BaseRead {
 
 fn signed_projection(codec: &row_store::RowCodec, slot: usize, bytes: &[u8], payload: &[u8])
     -> error::Result<Vec<ScalarValue>> {
-    let id = row_store::LocatorBitmap::locator(payload)?;
+    let id = row_store::RowCodec::signed_index_locator(bytes, payload)?;
     let mut values = vec![ScalarValue::NULL; codec.layout().len()];
     values[codec.primary_slot()] = ScalarValue::bigint(id);
     // Only non-unique nullable keys carry the sentinel followed
