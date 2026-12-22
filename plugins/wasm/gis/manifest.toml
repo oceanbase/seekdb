@@ -1,0 +1,39 @@
+name = "gis"
+version = "0.1.0"
+abi_major = 1
+capabilities = []
+
+[[functions]]
+id = 1
+name = "ST_Point"
+arguments = ["DOUBLE", "DOUBLE"]
+returns = "GEOMETRY"
+null_policy = "strict"
+
+[[functions]]
+id = 2
+name = "ST_MakePoint"
+arguments = ["DOUBLE", "DOUBLE"]
+returns = "GEOMETRY"
+null_policy = "strict"
+
+[[functions]]
+id = 3
+name = "ST_MakePoint"
+arguments = ["DOUBLE", "DOUBLE", "DOUBLE"]
+returns = "GEOMETRY"
+null_policy = "strict"
+
+[[functions]]
+id = 4
+name = "ST_MakeEnvelope"
+arguments = ["DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE"]
+returns = "GEOMETRY"
+null_policy = "strict"
+
+[[functions]]
+id = 5
+name = "ST_Intersects"
+arguments = ["GEOMETRY", "GEOMETRY"]
+returns = "BOOLEAN"
+null_policy = "strict"

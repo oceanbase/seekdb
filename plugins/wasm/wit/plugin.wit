@@ -1,0 +1,56 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package database:plugin@0.1.0;
+
+interface scalar {
+    record geometry {
+        srid: u32,
+        wkb: list<u8>,
+    }
+    variant column {
+        doubles(list<option<f64>>),
+        geometries(list<option<geometry>>),
+        booleans(list<option<bool>>),
+    }
+    enum call-error { unknown-function, invalid-arguments, batch-too-large }
+    manifest: func() -> string;
+    invoke: func(id: u32, rows: u32, arguments: list<column>) -> result<column, call-error>;
+}
+
+world plugin {
+    export scalar;
+}
+
+interface spatial-index {
+    record bounds { min-x: f64, max-x: f64, min-y: f64, max-y: f64 }
+    variant reference-system { geographic, projected(bounds) }
+    enum covering-kind { index, query, covered-by }
+    record cell-range { start: u64, end: u64 }
+    record mbr { extent: bounds, is-point: bool, geographic: bool }
+    record covering {
+        cells: list<u64>,
+        ancestors: list<u64>,
+        ranges: list<cell-range>,
+        rectangle: mbr,
+    }
+    enum covering-error { invalid-wkb, invalid-argument, unsupported, internal }
+    cover: func(wkb: list<u8>, srs: reference-system, kind: covering-kind, distance-radians: f64)
+        -> result<covering, covering-error>;
+}
+
+world gis-plugin {
+    include plugin;
+    export spatial-index;
+}

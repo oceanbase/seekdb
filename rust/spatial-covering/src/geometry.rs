@@ -136,7 +136,10 @@ pub struct Geometry {
 
 impl Geometry {
     pub fn from_swkb(input: &[u8]) -> Result<Self, Error> {
-        let wkb = strip_spatial_header(input)?;
+        Self::from_wkb(strip_spatial_header(input)?)
+    }
+
+    pub fn from_wkb(wkb: &[u8]) -> Result<Self, Error> {
         let mut parser = Parser {
             input: wkb,
             position: 0,
