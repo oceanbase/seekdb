@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE SEQUENCE demand_ticks;
+CREATE TABLE demand_l(id int PRIMARY KEY);
+CREATE TABLE demand_r(id int PRIMARY KEY, k int);
+INSERT INTO demand_l VALUES (1),(2),(3);
+INSERT INTO demand_r VALUES (1,1),(2,2),(3,3);
+CREATE INDEX demand_idx ON demand_r(k);
+SELECT i, row_number() OVER () AS rn FROM generate_series(1,3) i
+ WHERE 7/(2-i) <> 0 LIMIT 1;
+BEGIN;
+--delimiter //
+DO $$
+DECLARE c refcursor := 'win';
+BEGIN
+  OPEN c NO SCROLL FOR
+    SELECT i, row_number() OVER () AS rn FROM generate_series(1,3) i
+    WHERE 7/(2-i) <> 0 LIMIT 1;
+  c := 'ticks';
+  OPEN c NO SCROLL FOR
+    SELECT i, row_number() OVER () AS rn FROM generate_series(1,10) i
+    WHERE nextval('demand_ticks') > 0;
+  c := 'full_join';
+  OPEN c NO SCROLL FOR SELECT a.id FROM demand_l a FULL JOIN demand_r b
+    ON a.id=b.k AND 7/(2-a.id)<>0 LIMIT 1;
+  c := 'index_join';
+  OPEN c NO SCROLL FOR SELECT a.id FROM demand_l a JOIN demand_r b
+    ON a.id=b.k AND 7/(2-a.id)<>0 LIMIT 1;
+END $$//
+--delimiter ;
+FETCH NEXT FROM win;
+FETCH NEXT FROM ticks;
+SELECT currval('demand_ticks') AS calls;
+FETCH NEXT FROM ticks;
+CLOSE ticks;
+SELECT currval('demand_ticks') AS calls;
+FETCH NEXT FROM full_join;
+FETCH NEXT FROM index_join;
+COMMIT;
+DROP TABLE demand_l,demand_r;
+DROP SEQUENCE demand_ticks;
