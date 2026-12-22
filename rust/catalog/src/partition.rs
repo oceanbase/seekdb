@@ -20,6 +20,7 @@ mod conflict;
 mod tree;
 pub(crate) use tree::Dispatch;
 mod keys;
+mod array_hash;
 mod record;
 pub(crate) use record::RecordOrder;
 pub(crate) use attributes::AttributeMap;
@@ -300,6 +301,7 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
                 let key = (*n as u32) ^ if *n >= 0 { high } else { !high };
                 hash_bytes(&key.to_le_bytes())
             }
+            (KeyOrder::Array(order), Datum::Text(value)) => array_hash::hash(*order, value)?,
             (KeyOrder::BlankPadded, Datum::Text(value)) => hash_bytes(unpad(value)),
             (_, Datum::Text(value)) => hash_bytes(value),
         };
