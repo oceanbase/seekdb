@@ -220,6 +220,14 @@ pub(super) fn index_search_key(
     found.then_some(IndexSearch::SignedRange { lower, upper })
 }
 
+/// Recover the predicate responsible for a physical point lookup. Match
+/// both its base attribute and its actual encoded search value.
+pub fn point_condition(filters: &[Predicate], column: u64, value: &ScalarValue) -> Option<usize> {
+    filters.iter().position(|term| {
+        equality_key(&search_keys(std::slice::from_ref(term)), column).as_ref() == Some(value)
+    })
+}
+
 fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
     matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. }

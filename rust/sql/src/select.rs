@@ -386,15 +386,15 @@ impl<T, I> CompiledQuery<T, I> {
         }
     }
 
-    pub(crate) fn point_index(&self) -> Option<(&T, &I)> {
+    pub(crate) fn point_index(&self) -> Option<(&T, &I, &ScalarValue)> {
         let mut node = &self.plan.root;
         while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
             node = node.unary_input()?;
         }
         match node {
             PhysicalNode::Scan { table, access: ScanAccess::Secondary {
-                index, key: executor::plan::IndexSearch::Point(_),
-            }} => Some((table, index)),
+                index, key: executor::plan::IndexSearch::Point(value),
+            }} => Some((table, index, value)),
             _ => None,
         }
     }

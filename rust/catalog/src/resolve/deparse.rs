@@ -495,12 +495,12 @@ impl<'s> Resolver<'s, '_> {
         })
     }
 
-    /// Bind base column names or the projected expressions of a view by
-    /// their catalog identifiers. Only EXPLAIN exposes the expanded row.
+    /// Bind base columns or the projected expressions of an inline query.
+    /// Only EXPLAIN exposes the expanded row.
     pub fn plan_renderer<'q>(
-        self, query: &'q Query<'q>, relation: Oid, range: &str, view: Option<Vec<String>>,
+        self, query: &'q Query<'q>, relation: Oid, range: &str, projection: Option<Vec<String>>,
     ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s, 'q>> {
-        let fields = if let Some(outputs) = view {
+        let fields = if let Some(outputs) = projection {
             outputs.into_iter().enumerate().map(|(i, s)| (i as u64 + 1, s)).collect()
         } else {
             let mut fields = BTreeMap::new();

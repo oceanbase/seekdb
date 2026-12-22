@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE users (id int, age int);
+CREATE VIEW adults AS SELECT id FROM users WHERE age > 18;
+EXPLAIN (COSTS OFF) SELECT * FROM adults;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT id FROM users WHERE age > 18) t;
+EXPLAIN (COSTS OFF) WITH t AS (SELECT id FROM users WHERE age > 18) SELECT * FROM t;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT * FROM adults WHERE id = 1;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT id FROM users WHERE age > 18) t WHERE id = 1;
+EXPLAIN (COSTS OFF) WITH t AS (SELECT id FROM users WHERE age > 18) SELECT * FROM t WHERE id = 1;
+EXPLAIN (VERBOSE, COSTS OFF)
+  SELECT key_id FROM (SELECT age, id AS key_id FROM users WHERE age > 18) t WHERE key_id = 1;
+EXPLAIN (COSTS OFF)
+  WITH t AS (SELECT k FROM (SELECT id AS k FROM adults WHERE id > 2) s WHERE k < 10)
+  SELECT * FROM t WHERE k = 4;
+EXPLAIN (VERBOSE, COSTS OFF)
+  SELECT * FROM (SELECT age + 2 AS k FROM users u WHERE id > 0) t WHERE k > 20;
+DROP VIEW adults;
+DROP TABLE users;
