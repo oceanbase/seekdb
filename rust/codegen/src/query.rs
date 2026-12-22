@@ -2816,7 +2816,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                         condition:JoinCondition{reuse:InnerReuse::Scan,on_probes:Vec::new(),lateral:false,parent_width:0,
                             predicates:Vec::new(),output:JoinOutput::Semi,left_nulls:None},
                     };
-                    let root=PhysicalNode::Gather{input:Box::new(join),splits:scan.splits,leader_end:scan.leader_end,keys:Vec::new()};
+                    let root=PhysicalNode::Gather{single_copy: false,input:Box::new(join),splits:scan.splits,leader_end:scan.leader_end,keys:Vec::new()};
                     let mut plan=lower::project_query(spec,lowering,root,limit)?;
                     plan.parameter_types.extend(parameters);
                     return Ok((plan,ColumnOrigins::Relations(origins)));

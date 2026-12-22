@@ -214,6 +214,7 @@ pub(crate) trait ReadCatalog {
     fn sort_enabled(&self) -> bool { true }
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
+    fn debug_worker(&self, _root: &PhysicalNode<Self::Table, Self::Index>) -> bool { false }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
@@ -1144,6 +1145,13 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     plan.retained_ctes = init_plans;
     if index_scan && joins.nested_loop {
         catalog_paths::restrict(&catalog, plan.root_mut())?;
+    }
+    if !locks_rows && !requires_transaction && plan.retained_ctes.is_none() && catalog.debug_worker(plan.root()) {
+        let root = plan.root_mut();
+        let child = std::mem::replace(root, PhysicalNode::OneRow);
+        *root = PhysicalNode::Gather {
+            input: Box::new(child), single_copy: true, splits: vec![], leader_end: None, keys: vec![],
+        };
     }
     plan.requires_transaction = requires_transaction;
     plan.locks_rows = locks_rows;

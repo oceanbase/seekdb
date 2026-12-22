@@ -106,7 +106,7 @@ pub(super) fn describe(
     let mut page = None;
     let mut product = None;
     let mut pruned = None;
-    let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
+    let mut plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
         if joined || had_subqueries && expanded.subqueries.is_empty() {
             if let [query::RangeTableEntry::Table(table)] = expanded.relations.as_slice() {
                 alias = table.alias.as_ref().map(|s| String::from_utf8_lossy(s).into_owned());
@@ -146,24 +146,45 @@ pub(super) fn describe(
         }
         Ok(())
     })?;
+    // Render the worker's plan with the same relation labels and scan
+    // details as a local query. Only a physical single-copy Gather wraps it.
+    use executor::plan::PhysicalNode;
+    let single = matches!(plan.root(), PhysicalNode::Gather { single_copy: true, .. });
+    if single {
+        let root = plan.root_mut();
+        if let PhysicalNode::Gather { input, .. } = root {
+            *root = *std::mem::replace(input, Box::new(PhysicalNode::OneRow));
+        }
+    }
+    let finish = |mut lines: Vec<String>| -> error::Result<QueryRows> {
+        if single {
+            let mut tree = vec!["Gather".to_owned(), "  Workers Planned: 1".into(), "  Single Copy: true".into()];
+            for (i, line) in lines.into_iter().enumerate() {
+                let prefix = if i == 0 { "  ->  " } else { "      " };
+                tree.push(format!("{prefix}{line}"));
+            }
+            lines = tree;
+        }
+        Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()))
+    };
     if let Some(lines) = relational::joins::singleton::comparison(plan.root(), verbose)
         .or_else(|| relational::joins::singleton::filtered_product(plan.root(),verbose))
         .or_else(|| (!verbose).then(|| relational::joins::singleton::full_pair(resolver, plan.root())).flatten())
         .or_else(|| (!verbose).then(|| relational::joins::singleton::lateral_append(plan.root())).flatten())
     {
-        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+        return finish(lines);
     }
     if let Some(lines) = pruned.and_then(|p| p.render(access, &plan, verbose)) {
-        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+        return finish(lines);
     }
     if let Some(lines) = product.and_then(|p| p.render(access, plan.root(), verbose)) {
-        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+        return finish(lines);
     }
     if let Some(lines) = ordered.and_then(|labels| labels.render(access, plan.root(), None)) {
-        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+        return finish(lines);
     }
     if let Some(lines) = barrier {
-        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+        return finish(lines);
     }
     let alias = output.as_ref().and_then(|o| o.alias.clone()).or(alias);
     let mut lines = Vec::new();
@@ -431,13 +452,7 @@ pub(super) fn describe(
         );
         lines.extend(text.lines().map(str::to_owned));
     }
-    Ok((
-        columns(),
-        lines
-            .into_iter()
-            .map(|s| vec![system_view::text(s)])
-            .collect(),
-    ))
+    finish(lines)
 }
 
 // A non-leakproof predicate above a security barrier belongs to the

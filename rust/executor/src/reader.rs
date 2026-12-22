@@ -240,6 +240,10 @@ pub trait PartitionReader: Sync {
 
 pub trait PartitionedReader: IndexReader {
     fn worker_unavailable() -> Self::Error;
+    /// Construct a worker-local reader on the calling statement's snapshot.
+    fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> where Self: Sized {
+        None::<fn() -> Self>
+    }
     fn snapshot<'a>(
         &'a self, table: &'a Self::Storage,
         index: Option<(&'a Self::Probe, &'a crate::plan::TupleSearch)>,

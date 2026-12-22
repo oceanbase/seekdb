@@ -400,6 +400,7 @@ fn parallel<T, I>(
 ) -> Node<T, I> {
     let sorted = sort(input, columns, keys.clone());
     Node::Gather {
+        single_copy: false,
         input: Box::new(sorted),
         keys,
         // The leader merges sorted worker streams. Workers cover both unbounded tails.

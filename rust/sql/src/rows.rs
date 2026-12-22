@@ -25,6 +25,7 @@ use sql_types::postgres::acl::Privileges;
 
 mod exclusion;
 mod scan;
+mod single_copy;
 pub(crate) mod commands;
 pub(crate) use scan::{append_system_columns, command_word, heap_tid};
 mod tuple;
@@ -93,6 +94,7 @@ impl VirtualSource {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Binding {
     pub(crate) table: Relation,
     selected: Option<Vec<usize>>,
@@ -1353,6 +1355,10 @@ impl ReadCatalog for &Access<'_> {
 
     fn sort_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
+    }
+
+    fn debug_worker(&self, root: &executor::plan::PhysicalNode<BindingId, Oid>) -> bool {
+        single_copy::enabled(self, root)
     }
 
     fn memoize_enabled(&self) -> bool {

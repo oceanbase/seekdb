@@ -740,6 +740,21 @@ struct WorkerRead<'a> {
 }
 
 impl PartitionedReader for Access<'_> {
+    fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> {
+        let instance = self.instance;
+        let path = self.path;
+        let snapshot = self.snapshot.clone();
+        let bindings = self.bindings.borrow().clone();
+        // Keep session state on the leader. Only stored scans on the pinned
+        // read view are admitted by the single-copy safety check.
+        Some(move || Access {
+            instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
+            statement_settings: None, prepared: None, commands: None, cursors: None,
+            common: &[], transition_tables: &[], settings: None, owner: None,
+            statement: None, reads: None,
+        })
+    }
+
     fn worker_unavailable() -> error::Error {
         sql_error::unsupported()
     }

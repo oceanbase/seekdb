@@ -738,7 +738,7 @@ pub enum PhysicalNode<T, I> {
     OneRow,
     /// An optional inclusive split point divides the full signed key space.
     /// Empty keys concatenate streams, otherwise the worker runs are merged.
-    Gather { input: Box<Self>, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
+    Gather { input: Box<Self>, single_copy: bool, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
     Recursive {
         lookup: Option<(usize, usize)>,
         traversal: Option<Box<scalar::traversal::Traversal>>,
