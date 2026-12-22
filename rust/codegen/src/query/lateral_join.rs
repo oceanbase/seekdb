@@ -87,7 +87,7 @@ pub(super) fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> O
 
 pub(super) fn remap(
     e: &Arc<PhysicalExpr>,
-    map: &impl Fn(usize) -> Option<usize>,
+    map: &dyn Fn(usize) -> Option<usize>,
 ) -> Option<Arc<PhysicalExpr>> {
     let ty = e.result_type().clone();
     if let Some(slot) = e.input_slot() {
