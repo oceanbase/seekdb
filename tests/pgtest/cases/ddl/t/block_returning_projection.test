@@ -1,0 +1,80 @@
+--disable_query_log
+CREATE TABLE item(id int PRIMARY KEY, label text DEFAULT 'fresh', n int DEFAULT 4);
+INSERT INTO item(id,n) VALUES (1,7),(2,4);
+--delimiter //
+DO $$
+DECLARE r record; v int; suffix text := '!'; inc int := 10; affected bigint;
+BEGIN
+  INSERT INTO item(id) VALUES(3) RETURNING id INTO v;
+  RAISE NOTICE 'single % %',v,FOUND;
+  INSERT INTO item(id,label) VALUES(4,'four') RETURNING id,label INTO r;
+  RAISE NOTICE 'fields % %',r.id,r.label;
+  UPDATE item SET n=n+1 WHERE id=4 RETURNING label||suffix AS item, item.n+inc AS code INTO STRICT r;
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  RAISE NOTICE 'changed % % % %',r.item,r.code,affected,FOUND;
+  DELETE FROM item WHERE id=3 RETURNING label AS item, id AS code INTO r;
+  RAISE NOTICE 'old % %',r.item,r.code;
+  DELETE FROM item WHERE id=3 RETURNING label AS item, id AS code INTO r;
+  RAISE NOTICE 'missing % % %',r.item,r.code,FOUND;
+  BEGIN
+    DELETE FROM item WHERE id=3 RETURNING id INTO STRICT v;
+  EXCEPTION WHEN NO_DATA_FOUND THEN
+    RAISE NOTICE 'none %',SQLSTATE;
+  END;
+  BEGIN
+    UPDATE item SET label='bad' RETURNING id INTO v;
+  EXCEPTION WHEN TOO_MANY_ROWS THEN
+    RAISE NOTICE 'rolled back %',SQLSTATE;
+  END;
+  EXECUTE 'INSERT INTO item(id) VALUES($1),($2) RETURNING id+$3 AS code, label AS item' INTO r USING 5,6,100;
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  RAISE NOTICE 'dynamic % % % %',r.code,r.item,affected,FOUND;
+  BEGIN
+    EXECUTE 'DELETE FROM item RETURNING id' INTO STRICT v;
+  EXCEPTION WHEN TOO_MANY_ROWS THEN
+    RAISE NOTICE 'strict %',SQLSTATE;
+  END;
+END $$//
+--delimiter ;
+SELECT * FROM item ORDER BY id;
+--delimiter //
+--error 42702
+DO $$
+#variable_conflict error
+DECLARE id int := 55; v int;
+BEGIN INSERT INTO item(id) VALUES(7) RETURNING id INTO v; END $$//
+DO $$
+#variable_conflict use_variable
+DECLARE id int := 55; v int;
+BEGIN INSERT INTO item(id) VALUES(7) RETURNING id INTO v; RAISE NOTICE 'local %',v; END $$//
+DO $$
+#variable_conflict use_column
+DECLARE id int := 55; v int;
+BEGIN INSERT INTO item(id) VALUES(8) RETURNING id INTO v; RAISE NOTICE 'column %',v; END $$//
+--delimiter ;
+CREATE TABLE audit(val int);
+--delimiter //
+CREATE FUNCTION log_row(i int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE saved int;
+BEGIN
+  INSERT INTO audit VALUES(i) RETURNING val INTO saved;
+  RETURN saved+1;
+END $$//
+DO $$
+DECLARE v int; r record;
+BEGIN
+  INSERT INTO item(id) VALUES(9) RETURNING log_row(id) AS result, id AS orig INTO r;
+  RAISE NOTICE 'nested % %',r.result,r.orig;
+  BEGIN
+    INSERT INTO item(id) VALUES(10),(11) RETURNING log_row(id) INTO v;
+  EXCEPTION WHEN TOO_MANY_ROWS THEN
+    RAISE NOTICE 'nested rollback %', SQLSTATE;
+  END;
+  EXECUTE 'UPDATE item SET n=8 WHERE id=9 RETURNING log_row(n)';
+END $$//
+--delimiter ;
+SELECT * FROM audit ORDER BY val;
+SELECT * FROM item ORDER BY id;
+DROP FUNCTION log_row(int);
+DROP TABLE audit;
+DROP TABLE item;

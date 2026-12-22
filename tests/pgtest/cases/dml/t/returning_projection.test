@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE item(id int PRIMARY KEY, label text DEFAULT 'fresh', n int DEFAULT 4);
+INSERT INTO item(id) VALUES (1),(2) RETURNING label AS item,id AS code,n+id AS total;
+UPDATE item SET n=n+3 WHERE id=1 RETURNING item.n AS latest, id, label;
+DELETE FROM item WHERE id=2 RETURNING *;
+DELETE FROM item WHERE id=3 RETURNING id AS code, label;
+INSERT INTO item(id) SELECT 2 RETURNING n, id;
+--error 22012
+INSERT INTO item(id) VALUES(13),(14) RETURNING 1/(14-id) AS result;
+--error 42703
+INSERT INTO item(id) VALUES(15) RETURNING missing;
+--error 42803
+INSERT INTO item(id) VALUES(16) RETURNING count(*);
+--delimiter //
+--error 42601
+DO $$ BEGIN INSERT INTO item(id) VALUES(17) RETURNING id; END $$//
+--delimiter ;
+SELECT * FROM item ORDER BY id;
+DROP TABLE item;

@@ -149,7 +149,7 @@ fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
     -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>
 {
-    crate::prepare_write(access.resolver()?, source, parameters, |table, kind| access.write_target(table, kind, None))
+    crate::prepare_write(access.resolver()?, source, parameters, None, |table, kind| access.write_target(table, kind, None))
 }
 
 struct PlLocation {
@@ -394,12 +394,8 @@ impl Session {
             }
             Statement::Write(write) => {
                 let access = self.read_access()?;
-                (
-                    write::WritePlan::compile(&access, write, hints)
-                        .map_err(|err| parsed.locate(err))?
-                        .parameter_types(count),
-                    Vec::new(),
-                )
+                let plan = write::WritePlan::compile(&access, write, hints).map_err(|err| parsed.locate(err))?;
+                (plan.parameter_types(count), plan.columns().to_vec())
             }
             _ => return Err(sql_error::unsupported()),
         };
@@ -604,7 +600,7 @@ impl Session {
                     }
                     Statement::Write(write) => {
                         self.mode_fixed = true;
-                        self.write(write, Some((&statement.metadata, &values)))
+                        self.write(write, Some((&statement.metadata, &values)), &mut emit)
                             .map_err(|err| parsed.locate(err))
                     }
                     _ => Err(sql_error::unsupported()),
@@ -698,7 +694,7 @@ impl Session {
                 .map_err(|err| parsed.locate(err)),
             Statement::Write(write) => {
                 self.mode_fixed = true;
-                self.write(write, prepared)
+                self.write(write, prepared, &mut emit)
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),

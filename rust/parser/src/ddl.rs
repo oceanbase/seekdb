@@ -282,7 +282,7 @@ impl Node {
     pub fn prepared_types(&self) -> Option<&[Node]> {
         let (body, types) = self.children.split_last()?;
         (self.kind == Kind::Prepare && matches!(body.kind,
-            Kind::Select | Kind::Insert | Kind::Update | Kind::Delete)).then_some(types)
+            Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete)).then_some(types)
     }
 
     pub fn execution_arguments(&self) -> Option<&[Node]> {

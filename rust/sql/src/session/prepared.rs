@@ -198,9 +198,13 @@ impl PreparedStatement {
     }
 
     pub(super) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
-        if self
-            .metadata
-            .columns
+        self.metadata.validate_result(columns)
+    }
+}
+
+impl PreparedMetadata {
+    pub(super) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
+        if self.columns
             .iter()
             .map(|c| &c.descriptor.sql_type)
             .ne(columns.iter().map(|c| &c.descriptor.sql_type))

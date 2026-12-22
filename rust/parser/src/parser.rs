@@ -145,7 +145,7 @@ impl Parsed {
         let mut used = Vec::new();
         if matches!(
             self.root.kind,
-            Kind::Select | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
+            Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
         ) {
             bind(&mut self.root, mode, &lookup, &mut used, false)?;
         }

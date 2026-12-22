@@ -228,6 +228,30 @@ impl Node {
         WithClause(child(self, Kind::WithClause))
     }
 
+    pub(crate) fn with_returning(self, projection: Vec<Node>) -> Result<Self, &'static str> {
+        let table = match self.kind {
+            Kind::Insert => insert_target(&self),
+            Kind::Update | Kind::Delete => match list(&self, Kind::FromList) {
+                [table] => table,
+                _ => return Err("single RETURNING target"),
+            },
+            _ => return Err("RETURNING target"),
+        };
+        let targets = Node::select(Box::new(crate::node::Select {
+            from: vec![table.copy_subtree()],
+            projection,
+            ..Default::default()
+        }))?;
+        Ok(Node::new(Kind::Returning, vec![self, targets]))
+    }
+
+    pub fn returning(&self) -> Option<(&Node, &Node)> {
+        match (self.kind, self.children.as_slice()) {
+            (Kind::Returning, [write, targets]) => Some((write, targets)),
+            _ => None,
+        }
+    }
+
     pub fn as_delete(&self) -> Option<Delete<'_>> {
         if self.kind != Kind::Delete
             || !self.children.iter().all(|node| {

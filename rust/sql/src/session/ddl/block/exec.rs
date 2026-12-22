@@ -759,6 +759,12 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             .ok_or_else(sql_error::unsupported)?;
         match command {
             crate::Statement::Write(write) => {
+                if !dynamic && write.returning.is_some() {
+                    return Err(Diagnostic::error(
+                        SqlState::SYNTAX_ERROR,
+                        "query has no destination for result data",
+                    ).into());
+                }
                 self.session
                     .block_write(&access, pending, write, (mode, &parameters), None, self.settings)
                     .map_err(|error| {
@@ -813,21 +819,6 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         let crate::Statement::Write(write) = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
-        let target = binding::write_target(write.node)
-            .ok_or_else(sql_error::unsupported)?
-            .source;
-        let table = access.table(crate::TableReference {
-            name: target.name.as_text(),
-            schema: target.schema.map(|s| s.as_text()),
-        })?;
-        let columns = table.codec().columns();
-        if table.has_descendants()
-            || columns
-                .iter()
-                .any(|c| table.virtual_columns().contains(c.id))
-        {
-            return Err(sql_error::unsupported());
-        }
         let mode = if types.is_empty() {
             Parameters::Simple
         } else {
@@ -837,13 +828,13 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             .pending
             .as_deref_mut()
             .ok_or_else(sql_error::unsupported)?;
-        let mut first = None;
+        let mut output = Default::default();
         let count = self.session.block_write(
             &access,
             pending,
             write,
             (mode, &parameters),
-            Some(&mut first),
+            Some(&mut output),
             self.settings,
         ).map_err(|error| super::locate_body(error, source, parser::Span::default()))?;
         if dynamic {
@@ -864,23 +855,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             count,
         )
         .map_err(|err| super::diagnostics::strict_detail(err, &names, &types, &parameters))?;
-        let values = match first {
-            Some(values) if values.len() == columns.len() => values,
-            None if count == 0 => vec![ScalarValue::NULL; columns.len()],
-            _ => return Err(sql_error::invalid_row()),
-        };
-        let resolver = access.resolver()?;
-        let mut fields = Vec::new();
-        for (column, value) in columns.iter().zip(values) {
-            if column.visibility == catalog_types::ColumnVisibility::Visible {
-                fields.push(super::Field {
-                    name: std::str::from_utf8(&column.name)?.into(),
-                    value: Datum::read(resolver, column.column_type.sql_type.clone(), value)?,
-                    ty: column.column_type.sql_type.clone(),
-                });
-            }
-        }
-        self.assign_row(into, Datum::Row(Oid::RECORD, fields), count != 0)
+        let row = Datum::query_row(access.resolver()?, &output.0, output.1.pop())?;
+        self.assign_row(into, row, count != 0)
     }
 
     fn statement(&mut self, stmt: &Statement, run: Run<'_>) -> error::Result<Flow> {
