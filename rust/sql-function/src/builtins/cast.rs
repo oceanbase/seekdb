@@ -647,7 +647,7 @@ fn convert_representation(
             };
             Ok(ScalarValue::from_bytes(result, &[byte])?)
         }
-        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
+        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR | Oid::REFCURSOR => {
             let mut s = render(context, view, source)?;
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());

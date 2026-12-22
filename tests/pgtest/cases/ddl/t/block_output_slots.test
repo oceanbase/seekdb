@@ -1,0 +1,50 @@
+--disable_query_log
+--delimiter //
+--error 42804
+CREATE FUNCTION wrong_return(OUT a int) LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$//
+CREATE FUNCTION pour(OUT a int, IN x int, INOUT y int, OUT b text) LANGUAGE plpgsql AS $$
+BEGIN
+  $1 := $2 + $3;
+  $3 := $1 + 2;
+  b := 'latte';
+END $$//
+CREATE FUNCTION charge(IN i int, OUT j int) LANGUAGE plpgsql AS $$
+BEGIN
+  j := i+1;
+  RETURN;
+END $$//
+CREATE FUNCTION bill(eligible bool, OUT amount int, OUT item text) RETURNS record LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT eligible THEN RAISE EXCEPTION 'ineligible'; END IF;
+  amount := 10;
+  item := 'coffee';
+END $$//
+CREATE FUNCTION total(eligible bool) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x int;
+BEGIN
+  x := (bill(eligible)).amount;
+  RETURN x;
+EXCEPTION WHEN raise_exception THEN
+  RETURN 0;
+END $$//
+--delimiter ;
+SELECT pour(3,4);
+SELECT * FROM pour(3,4);
+SELECT charge(42);
+SELECT * FROM charge(42);
+--delimiter //
+CREATE OR REPLACE FUNCTION charge(INOUT i int) LANGUAGE plpgsql AS $$
+BEGIN
+  i := i+1;
+END $$//
+--delimiter ;
+SELECT * FROM charge(42);
+SELECT total(true);
+SELECT total(false);
+--error 42703
+SELECT (bill(true)).missing;
+DROP FUNCTION total(bool);
+DROP FUNCTION bill(bool);
+DROP FUNCTION charge(int);
+DROP FUNCTION pour(int,int);
+--enable_query_log

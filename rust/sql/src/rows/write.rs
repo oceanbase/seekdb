@@ -32,6 +32,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
+    pub(crate) returning: Option<&'a mut Option<Vec<ScalarValue>>>,
 }
 
 pub(crate) struct RowInsert<'a> {
@@ -68,6 +69,7 @@ impl Writer<'_> {
             references: Default::default(),
             row_actions: Vec::new(),
             transitions: Vec::new(),
+            returning: None,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),
@@ -102,6 +104,12 @@ impl Writer<'_> {
             index += 1;
         }
         Ok(())
+    }
+
+    fn capture_result(&mut self, row: &[ScalarValue]) {
+        if let Some(slot) = self.returning.as_deref_mut() {
+            slot.get_or_insert_with(|| row.to_vec());
+        }
     }
 
     fn capture_old(&mut self, row: &[ScalarValue]) -> error::Result<()> {
@@ -265,7 +273,9 @@ impl StatementWriter for StatementRows<'_, '_> {
         let row = normalized.as_ref();
         storage.check_row(row, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
-        self.writer.references.record(None, Some(&storage.parent_values(row)?))?;
+        let tuple = storage.parent_values(row)?;
+        self.writer.references.record(None, Some(&tuple))?;
+        self.writer.capture_result(&tuple);
         self.writer.rows
             .insert(storage.leaf()?, row)
             .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row))?;
@@ -279,6 +289,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             return Ok(false);
         }
         self.writer.capture_old(row)?;
+        self.writer.capture_result(row);
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
         self.writer.references.record(Some(row), None)?;
@@ -315,7 +326,9 @@ impl StatementWriter for StatementRows<'_, '_> {
         let after = normalized.as_ref();
         dest.check_row(after, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
-        self.writer.references.record(Some(old), Some(&dest.parent_values(after)?))?;
+        let tuple = dest.parent_values(after)?;
+        self.writer.references.record(Some(old), Some(&tuple))?;
+        self.writer.capture_result(&tuple);
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         // Temporary heaps have no concurrent readers in other sessions.

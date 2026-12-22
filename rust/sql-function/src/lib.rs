@@ -29,7 +29,7 @@ use info::ScalarFunction;
 use registry::FunctionRegistry;
 
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
-pub use context::{with_standalone_context, ExecutionControl, ExecutionServices, FunctionContext};
+pub use context::{with_standalone_context, ExecutionControl, ExecutionServices, FunctionContext, SetContext};
 pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
 pub use manager::{FunctionManager, PrepareError};

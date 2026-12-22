@@ -1,0 +1,57 @@
+--disable_query_log
+CREATE TABLE pl_parent(id int PRIMARY KEY);
+CREATE TABLE pl_child(id int PRIMARY KEY, ref int REFERENCES pl_parent DEFERRABLE INITIALLY DEFERRED);
+--delimiter //
+CREATE FUNCTION pl_add(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO pl_child VALUES(n,n);
+  RETURN n;
+END
+$$//
+--delimiter ;
+BEGIN;
+--delimiter //
+DO $$
+BEGIN
+  INSERT INTO pl_child VALUES(1,1);
+  INSERT INTO pl_parent VALUES(1);
+END
+$$//
+--delimiter ;
+COMMIT;
+SELECT * FROM pl_child;
+BEGIN;
+--delimiter //
+DO $$
+DECLARE v int;
+BEGIN
+  v := pl_add(2);
+  INSERT INTO pl_parent VALUES(v);
+END
+$$//
+--delimiter ;
+COMMIT;
+SELECT * FROM pl_child ORDER BY id;
+BEGIN;
+--delimiter //
+DO $$
+DECLARE v int;
+BEGIN
+  v := pl_add(3);
+END
+$$//
+--delimiter ;
+--error 23503
+COMMIT;
+--delimiter //
+--error 23505
+DO $$
+BEGIN
+  INSERT INTO pl_child VALUES(4,1);
+  INSERT INTO pl_child VALUES(4,1);
+END
+$$//
+--delimiter ;
+SELECT * FROM pl_child ORDER BY id;
+DROP FUNCTION pl_add(int);
+DROP TABLE pl_child, pl_parent;

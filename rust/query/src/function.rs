@@ -59,6 +59,7 @@ pub enum Function {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
+    pub plpgsql: bool,
     pub atomic: bool,
     pub strict: bool,
     pub notices: Vec<FunctionNotice>,
@@ -71,18 +72,54 @@ pub struct SqlFunction {
     pub body: FunctionBody,
 }
 
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlOutput {
+    pub position: usize,
+    pub inout: bool,
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
-    Block { result: Oid, outputs: Vec<(String, Oid)> },
+    Block {
+        result: Oid,
+        outputs: Vec<(String, Oid)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        bindings: Vec<PlOutput>,
+    },
 }
 
 impl FunctionBody {
+    pub fn valid_pl_outputs(&self, args: &[SqlType], returns_set: bool) -> bool {
+        let Self::Block { result, outputs, bindings } = self else { return false };
+        if !bindings.is_empty() {
+            if bindings.len() != outputs.len() || bindings.windows(2).any(|w| w[0].position >= w[1].position) {
+                return false;
+            }
+            let mut out_only = 0;
+            for (binding, (_, ty)) in bindings.iter().zip(outputs) {
+                let Some(index) = binding.position.checked_sub(out_only) else { return false };
+                if binding.inout {
+                    if args.get(index).map(SqlType::oid) != Some(*ty) { return false; }
+                } else {
+                    if index > args.len() { return false; }
+                    out_only += 1;
+                }
+            }
+        }
+        match outputs.as_slice() {
+            [] => !returns_set || *result != Oid::VOID,
+            [(_, ty)] => ty == result && !ty.pseudo(),
+            _ => *result == Oid::RECORD && outputs.iter().all(|(_, ty)| !ty.pseudo()),
+        }
+    }
+
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type)
+                .or_else(|| sql_types::SqlType::composite(*result)),
         }
     }
 }
@@ -94,6 +131,10 @@ pub struct FunctionNotice {
 }
 
 impl SqlFunction {
+    pub fn uses_block(&self) -> bool {
+        self.plpgsql && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
+    }
+
     /// Compare SQL types, as for explicit call operands. For example, the
     /// physical representation of a text literal carries a varchar width.
     pub fn valid_defaults(args: &[sql_types::SqlType], defaults: &[crate::Expr]) -> bool {
@@ -114,7 +155,7 @@ impl SqlFunction {
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
         let FunctionBody::Expression(expr) = &self.body else { return None };
-        if self.strict || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
+        if self.uses_block() || self.strict || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
             return None;
         }
         let mut used = vec![false; args.len()];

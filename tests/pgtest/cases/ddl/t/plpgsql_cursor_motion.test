@@ -1,0 +1,77 @@
+--disable_query_log
+--delimiter //
+DO $$
+DECLARE c refcursor; x int; n int; count_by int := 2;
+BEGIN
+  OPEN c SCROLL FOR EXECUTE 'SELECT * FROM generate_series(1,$1)' USING 5;
+  FETCH LAST FROM c INTO x;
+  WHILE found LOOP
+    RAISE NOTICE 'odd %', x;
+    FETCH RELATIVE -2 FROM c INTO x;
+  END LOOP;
+  RAISE NOTICE 'before %/%',x,found;
+  MOVE FORWARD count_by IN c;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  FETCH RELATIVE 0 FROM c INTO x;
+  RAISE NOTICE 'moved % to %',n,x;
+  FETCH ABSOLUTE -1 FROM c INTO x;
+  MOVE BACKWARD 2 FROM c;
+  FETCH PRIOR FROM c INTO x;
+  RAISE NOTICE 'prior %', x;
+  MOVE FORWARD ALL IN c;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  FETCH BACKWARD FROM c INTO x;
+  RAISE NOTICE 'rest % last %',n,x;
+  MOVE ABSOLUTE 0 FROM c;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'rewind %/%',n,found;
+  FETCH FIRST FROM c INTO x;
+  RAISE NOTICE 'first %', x;
+  CLOSE c;
+END $$//
+DO $$
+DECLARE c CURSOR FOR SELECT * FROM generate_series(1,10); x int;
+BEGIN
+  OPEN c;
+  LOOP
+    MOVE RELATIVE 2 IN c;
+    EXIT WHEN NOT found;
+    FETCH NEXT FROM c INTO x;
+    IF found THEN RAISE NOTICE 'third %',x; END IF;
+  END LOOP;
+  MOVE FORWARD ALL IN c;
+  FETCH BACKWARD FROM c INTO x;
+  RAISE NOTICE 'end %',x;
+  CLOSE c;
+END $$//
+DO $$
+DECLARE c NO SCROLL CURSOR FOR SELECT * FROM generate_series(1,5); x int;
+BEGIN
+  OPEN c;
+  FETCH ABSOLUTE 3 IN c INTO x;
+  RAISE NOTICE 'position %',x;
+  BEGIN
+    FETCH PRIOR IN c INTO x;
+  EXCEPTION WHEN object_not_in_prerequisite_state THEN
+    RAISE NOTICE 'failed % %',SQLSTATE,SQLERRM;
+  END;
+  BEGIN
+    FETCH c INTO x;
+  EXCEPTION WHEN object_not_in_prerequisite_state THEN
+    RAISE NOTICE 'inactive %', SQLSTATE;
+  END;
+  CLOSE c;
+END $$//
+--error 0A000
+DO $$ DECLARE c refcursor; x int; BEGIN FETCH ALL FROM c INTO x; END $$//
+--error 0A000
+DO $$ DECLARE c refcursor; x int; BEGIN FETCH FORWARD 1 FROM c INTO x; END $$//
+--error 55000
+DO $$ DECLARE c refcursor; x int; BEGIN OPEN c NO SCROLL FOR SELECT 1; FETCH LAST FROM c INTO x; END $$//
+--error 22004
+DO $$ DECLARE c refcursor; x int; BEGIN OPEN c FOR SELECT 1; FETCH RELATIVE NULL FROM c INTO x; END $$//
+--error 42804
+DO $$ DECLARE c int; BEGIN OPEN c FOR SELECT 1; END $$//
+--error 42P11
+DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'SELECT 1; SELECT 2'; END $$//
+--delimiter ;

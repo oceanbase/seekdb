@@ -178,9 +178,11 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
-    ) -> error::Result<()> {
+        returning: Option<&mut Option<Vec<ScalarValue>>>,
+    ) -> error::Result<u64> {
         let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
+        let resolver = access.resolver()?;
         let statement = engine.begin_statement(txn)?;
         let notice = |message| self.function_notice(message);
         let mut writer = Writer {
@@ -191,19 +193,22 @@ impl Session {
             references: Default::default(),
             row_actions: Vec::new(),
             transitions: Vec::new(),
+            returning,
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
             engine,
             tx: txn,
             snapshot: &access.snapshot,
-            resolver: access.resolver()?,
+            resolver,
             authorized_functions: Default::default(),
         };
-        let result = self.execute_write(access, &mut writer, ExecContext::default(), pending, write, params);
+        let probe = self.cancellation_probe();
+        let result = self.execute_write(access, &mut writer, self.read_control(&probe), pending, write, params)
+            .and_then(|outcome| match outcome {
+                (Reply::Command(_, Some(count)), None) => Ok(count),
+                _ => Err(sql_error::unsupported()),
+            });
         engine.end_statement(txn, &statement, result.is_err())?;
-        if result?.1.is_some() {
-            return Err(sql_error::unsupported());
-        }
-        Ok(())
+        result
     }
 
     fn execute_write(
@@ -361,6 +366,7 @@ impl Session {
                     references: Default::default(),
                     row_actions: Vec::new(),
                     transitions: Vec::new(),
+                    returning: None,
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     engine,
                     tx: &txn,

@@ -1,0 +1,39 @@
+exc_using
+26
+Warnings:
+NOTICE	00000	1
+NOTICE	00000	2
+NOTICE	00000	3
+NOTICE	00000	4
+NOTICE	00000	5
+NOTICE	00000	6
+Warnings:
+NOTICE	00000	inner 1 f
+NOTICE	00000	inner 2 f
+NOTICE	00000	inner 3 t
+NOTICE	00000	post 3 6 t 0
+NOTICE	00000	empty <NULL> f
+NOTICE	00000	pair 1 2
+NOTICE	00000	pair 3 4
+NOTICE	00000	short 5 <NULL>
+NOTICE	00000	wide 7
+hit	miss
+33	-1
+Warnings:
+NOTICE	00000	fixed 1
+NOTICE	00000	fixed 2
+NOTICE	00000	fixed 3
+NOTICE	00000	empty dynamic <NULL> f
+Warnings:
+NOTICE	00000	caught 12 22012
+NOTICE	00000	rolled back 0
+NOTICE	00000	after 2 t
+v
+1
+2
+Warnings:
+NOTICE	00000	limited -1 t
+Warnings:
+NOTICE	00000	literal 3
+writes
+0

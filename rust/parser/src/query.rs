@@ -118,9 +118,16 @@ pub struct GeneratorTable<'a> {
     pub function_source: bool,
     pub ordinality: bool,
     pub columns: &'a [Node],
+    definitions: &'a [Node],
     pub argument: &'a Node,
     pub alias: Option<&'a Node>,
     pub name: &'a [u8],
+}
+
+impl<'a> GeneratorTable<'a> {
+    pub fn column_definitions(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
+        self.definitions.iter().map(|arg| (&arg.children[1], &arg.children[0]))
+    }
 }
 
 pub struct HybridSearchTable<'a> {
@@ -381,6 +388,7 @@ impl Node {
             return Some(GeneratorTable {
                 function_source: true,
                 ordinality: self.value == 2,
+                definitions: child(self, Kind::ExprList).map_or(&[], |n| &n.children),
                 columns: child(self, Kind::DerivedColumns).map_or(&[], |n| &n.children),
                 argument: call,
                 alias: table_has_alias(self).then(|| table_alias(self)),
@@ -397,6 +405,7 @@ impl Node {
         Some(GeneratorTable {
             function_source: false,
             ordinality: false,
+            definitions: &[],
             columns: &[],
             argument,
             alias: table_has_alias(self).then(|| table_alias(self)),

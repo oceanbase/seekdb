@@ -1,0 +1,37 @@
+first_value
+1
+Warnings:
+NOTICE	00000	nested fetch 3
+NOTICE	00000	next 6
+early
+7
+handle
+kept
+n
+1
+second_value
+2
+handle
+gone
+Warnings:
+NOTICE	00000	rolled back 34000
+n
+3
+4
+n
+3
+n
+4
+n
+3
+2
+handle
+Mixed Case
+n
+1
+2
+handle
+Mixed Case
+Warnings:
+NOTICE	00000	alias 8 t
+NOTICE	00000	reused 10

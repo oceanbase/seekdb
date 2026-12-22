@@ -46,6 +46,10 @@ impl SqlType {
     /// Untyped NULL has no pg_type entry. Typed nulls carry their actual type.
     pub const NULL: Self = Self(Repr::catalog(Oid::INVALID, -1, Oid::INVALID));
 
+    pub fn supports_projection(&self) -> bool {
+        self.oid() == Oid::RECORD || self.supports_value()
+    }
+
     /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {
         self.is_null()
@@ -121,6 +125,7 @@ impl SqlType {
         matches!(
             self.oid(),
             Oid::TEXT
+                | Oid::REFCURSOR
                 | Oid::NAME
                 | Oid::VARCHAR
                 | Oid::CHAR

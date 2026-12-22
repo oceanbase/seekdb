@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE links (id int, gone text, slotlink text, nums int[]);
+ALTER TABLE links DROP COLUMN gone;
+--delimiter //
+DO $$
+DECLARE r links%ROWTYPE;
+BEGIN
+  r.id := 4;
+  IF r.slotlink ISNULL THEN r.slotlink := 'plug'; END IF;
+  r.nums[1] := 7;
+  IF r.slotlink NOTNULL THEN RAISE NOTICE 'linked % % %', r.id, r.slotlink, r.nums; END IF;
+END $$//
+DO $$ DECLARE r record; BEGIN SELECT 2 AS id, 'a'::text AS item INTO r; r.id := 1.6; r.item := 'b'; RAISE NOTICE 'row %', r; END $$//
+--error 55000
+DO $$ DECLARE r record; BEGIN r.id := 1; END $$//
+--error 42703
+DO $$ DECLARE r links; BEGIN r.ghost := 1; END $$//
+DO $$ DECLARE r links; BEGIN r.id := 42; RAISE NOTICE 'row %',r; END $$//
+--error 42601
+DO $$ DECLARE n int; BEGIN n.id := 1; END $$//
+DO $$ DECLARE v text; BEGIN IF v ISNULL THEN RAISE NOTICE 'empty'; END IF; END $$//
+DO $$ DECLARE r links; BEGIN RAISE NOTICE 'empty %', r.id; END $$//
+--error 55000
+DO $$ DECLARE r record; BEGIN RAISE NOTICE 'empty %', r.id; END $$//
+--error 42703
+DO $$ DECLARE r links; BEGIN RAISE NOTICE 'ghost %', r.ghost; END $$//
+--delimiter ;
+DROP TABLE links;
+--enable_query_log

@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE pair(label text, unused integer, cents int);
+ALTER TABLE pair DROP COLUMN unused;
+--delimiter //
+CREATE FUNCTION menu_row(x int) RETURNS pair LANGUAGE plpgsql AS $$
+DECLARE result pair%ROWTYPE;
+BEGIN
+  IF x < 0 THEN RETURN NULL; END IF;
+  SELECT 'latte'::text, x INTO result;
+  RETURN result;
+END $$//
+--delimiter ;
+SELECT menu_row(42);
+SELECT * FROM menu_row(42) AS t;
+SELECT label, cents FROM menu_row(42);
+SELECT * FROM menu_row(-1);
+SELECT * FROM menu_row(7) WITH ORDINALITY AS t(coffee, price, number);
+--delimiter //
+CREATE FUNCTION bad_pair() RETURNS pair LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN (1,2);
+END $$//
+--delimiter ;
+--error 42804
+SELECT * FROM bad_pair();
+DROP FUNCTION menu_row(int), bad_pair();
+DROP TABLE pair;
+--enable_query_log

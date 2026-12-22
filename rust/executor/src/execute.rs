@@ -367,7 +367,8 @@ fn instantiate<R: StatementReader>(
             })
         }
         PhysicalNode::FunctionScan { function, ordinality } => {
-            let mut rows = function_rows(function, *ordinality, params, eval)?;
+            let mut reserved = memory.reserve();
+            let mut rows = function_rows(function, *ordinality, params, eval, &mut reserved)?;
             send_rows(
                 Scan(|| {
                     check()?;
@@ -912,8 +913,9 @@ fn function_rows(
     ordinality: bool,
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
+    reserved: &mut crate::memory::Reservation<'_>,
 ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
-    let rows = function.evaluate_set(parameters, eval)?;
+    let rows = function.evaluate_set(parameters, eval, &mut |bytes| reserved.grow(bytes).is_ok())?;
     if !ordinality {
         return Ok(rows);
     }

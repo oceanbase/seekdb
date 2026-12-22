@@ -14,7 +14,7 @@
 
 use pgwire::api::{ClientInfo, ErrorHandler};
 use pgwire::error::{ErrorInfo, PgWireError};
-use sql_error::{Diagnostic, Severity, SqlState};
+use sql_error::{Diagnostic, SqlState};
 
 pub(super) struct ProtocolErrors;
 
@@ -57,11 +57,12 @@ pub(super) fn diagnostic(diagnostic: Diagnostic) -> PgWireError {
 }
 
 fn encode(diagnostic: &mut Diagnostic) -> PgWireError {
-    let severity = match diagnostic.severity {
-        Severity::Error => "ERROR",
-        Severity::Fatal => "FATAL",
-    };
-    report(diagnostic.state.code(), severity, diagnostic.log_detail());
+    report(diagnostic.state.code(), diagnostic.severity.as_str(), diagnostic.log_detail());
+    PgWireError::UserError(Box::new(take_info(diagnostic)))
+}
+
+pub(super) fn take_info(diagnostic: &mut Diagnostic) -> ErrorInfo {
+    let severity = diagnostic.severity.as_str();
     let mut info = ErrorInfo::new(
         severity.into(),
         diagnostic.state.code().into(),
@@ -71,13 +72,17 @@ fn encode(diagnostic: &mut Diagnostic) -> PgWireError {
     info.detail = diagnostic.detail.take();
     info.hint = diagnostic.hint.take();
     info.where_context = diagnostic.context.take();
+    if let Some((query, position)) = diagnostic.internal_query.take() {
+        info.internal_query = Some(query);
+        info.internal_position = Some(position.to_string());
+    }
     info.position = diagnostic.position.map(|offset| offset.to_string());
     info.schema = diagnostic.schema.take();
     info.table = diagnostic.table.take();
     info.column = diagnostic.column.take();
     info.datatype = diagnostic.datatype.take();
     info.constraint = diagnostic.constraint.take();
-    PgWireError::UserError(Box::new(info))
+    info
 }
 
 pub(super) fn error(state: SqlState, message: impl Into<String>) -> PgWireError {

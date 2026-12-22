@@ -68,6 +68,7 @@ impl ColumnKind {
         let width = match ty {
             Oid::CHAR => 1,
             Oid::NAME => 63,
+            Oid::REFCURSOR => u16::MAX.into(),
             Oid::POINT | Oid::INET | Oid::CIDR => 64,
             Oid::NUMERIC => 68,
             Oid::LSEG | Oid::BOX | Oid::INTERVAL => 160,

@@ -1,0 +1,10 @@
+pair
+(1,espresso)
+pair
+(2,mocha)
+pair
+(3,latte)
+pair
+(4,tea)
+Warnings:
+NOTICE	00000	read 4 tea

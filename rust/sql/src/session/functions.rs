@@ -124,6 +124,9 @@ fn size_pretty(bytes: i64) -> String {
     unreachable!()
 }
 
+pub(super) type CursorPull<'a> =
+    dyn Fn(u64, Option<&mut crate::rows::DeferredChecks>) -> error::Result<Option<Vec<ScalarValue>>> + 'a;
+
 // Each execution attempt owns its changes, including retries after a write
 // conflict. Only a successful statement publishes changes to the session.
 pub(super) struct Calls<'a> {
@@ -144,6 +147,7 @@ pub(super) struct Calls<'a> {
     label_loads: std::cell::Cell<usize>,
     pending: RefCell<Option<Box<SessionSettings>>>,
     checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
+    cursor_pull: Option<&'a CursorPull<'a>>,
     schema: RefCell<Option<ScalarValue>>,
     // Scoped to this execution attempt and its catalog snapshot.
     domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<catalog::Check>>>,
@@ -171,11 +175,17 @@ impl<'a> Calls<'a> {
             label_loads: Default::default(),
             pending: RefCell::default(),
             checks: None,
+            cursor_pull: None,
             schema: RefCell::default(),
             domain_checks: RefCell::default(),
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
+    }
+
+    pub(super) fn with_cursors(mut self, pull: Option<&'a CursorPull<'a>>) -> Self {
+        self.cursor_pull = pull;
+        self
     }
 
     pub(super) fn with_checks(mut self, checks: &'a RefCell<crate::rows::DeferredChecks>) -> Self {
@@ -353,8 +363,8 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(scalar::text_array(names.into_iter().map(Some).collect()))
 
             }
-            (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args,
-                self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),
+            (Block { oid, array_type, .. }, args) => self.session.call_block(self.access, oid, array_type, args,
+                self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(), self.cursor_pull),
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
             (TrimLeft | TrimRight | TrimBoth, [input, rest @ ..]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
@@ -691,10 +701,12 @@ impl Calls<'_> {
         &self,
         function: SessionFunction,
         arguments: &[ScalarValue],
+        set: sql_function::SetContext<'_>,
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
-            (SessionFunction::Block { oid, returns_set: true, .. }, args) => {
-                let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
+            (SessionFunction::Block { oid, array_type, .. }, args) => {
+                let rows = self.session.block_rows(self.access, oid, array_type, args, set,
+                    self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(), self.cursor_pull).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
             // This installation has no extension control files or loader.
@@ -767,9 +779,9 @@ impl ExecutionServices for Calls<'_> {
         self.invoke(function, arguments).map_err(|error| self.service_failure(error))
     }
 
-    fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])
+    fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue], set: sql_function::SetContext<'_>)
         -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, FunctionError> {
-        self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))
+        self.invoke_set(function, arguments, set).map_err(|error| self.service_failure(error.into()))
     }
 
     fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> {

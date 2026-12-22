@@ -30,7 +30,7 @@ pub fn row_expression(
     expr: &::query::Expr,
     columns: &[u64],
 ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
-    lower::Lowering::new(columns).expression(expr)
+    lower::Lowering::standalone(columns).expression(expr)
 }
 
 /// Use the same destination assignment as INSERT and UPDATE during a rewrite.
@@ -39,7 +39,7 @@ pub fn row_assignment(
     columns: &[u64],
     target: sql_types::SqlType,
 ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
-    lower::Lowering::new(columns).assignment(expr, target)
+    lower::Lowering::standalone(columns).assignment(expr, target)
 }
 
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {

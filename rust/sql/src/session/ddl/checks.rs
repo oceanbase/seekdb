@@ -161,6 +161,14 @@ impl Session {
                 format!("set-returning functions are not allowed in {location}"),
             ).into());
         }
+        fn requires_session(expr: &query::Expr) -> bool {
+            matches!(expr, query::Expr::Call { sql: Some(def), .. }
+                if matches!(def.body, query::FunctionBody::Block { .. }))
+                || expr.any_child(requires_session)
+        }
+        if requires_session(&value) {
+            return Err(sql_error::unsupported());
+        }
         if let ddl::ExpressionUse::Assignment(ty) = usage {
             return binding::assignment_expression(&lookup, value, ty);
         }

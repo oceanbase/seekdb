@@ -1,0 +1,26 @@
+array_count
+2
+Warnings:
+NOTICE	00000	element=[10]
+NOTICE	00000	element=[20]
+array_count
+3
+Warnings:
+NOTICE	00000	element=[abc]
+NOTICE	00000	element=[<NULL>]
+NOTICE	00000	element=[NULL]
+array_count
+0
+array_count
+1
+Warnings:
+NOTICE	00000	part=[4:5]={7,8}
+array_count
+2
+Warnings:
+NOTICE	00000	x=1, y=hi
+NOTICE	00000	x=3, y=yo
+first_sum
+11
+first_sum
+11

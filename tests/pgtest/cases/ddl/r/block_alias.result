@@ -1,0 +1,7 @@
+pl_alias	pl_alias	pl_alias_expr
+57	25	8
+Warnings:
+NOTICE	00000	inner=9, outer=4
+NOTICE	00000	x=5, y=5, init=3
+Warnings:
+NOTICE	00000	r=3, s=3, a={1,4}, ok=t

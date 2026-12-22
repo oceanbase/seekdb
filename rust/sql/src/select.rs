@@ -192,6 +192,18 @@ impl<T, I> CompiledQuery<T, I> {
         self.plan.streaming_scan()
     }
 
+    pub(crate) fn supports_backward_scan(&self) -> bool {
+        let mut node = &self.plan.root;
+        while let PhysicalNode::Projection { input, .. }
+            | PhysicalNode::Filter { input, .. }
+            | PhysicalNode::Limit { input, .. } = node
+        {
+            node = input;
+        }
+        matches!(node, PhysicalNode::Scan { .. } | PhysicalNode::FunctionScan { .. }
+            | PhysicalNode::Values { .. } | PhysicalNode::Sort { .. })
+    }
+
     pub fn primary_point_table(&self) -> Option<&T> {
         if self.expanded {
             return None;

@@ -2744,6 +2744,7 @@ impl Node {
 }
 
 pub struct FunctionSyntax<'a> {
+    parameters: &'a [Node],
     pub omitted_signature: bool,
     pub alter_strict: Option<bool>,
     pub set_schema: Option<&'a [u8]>,
@@ -2753,15 +2754,22 @@ pub struct FunctionSyntax<'a> {
     pub if_exists: bool,
 }
 
+impl<'a> FunctionSyntax<'a> {
+    pub fn parameter_types(&self) -> impl Iterator<Item = (&'a Node, bool, bool)> {
+        self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, arg.value != 0))
+    }
+}
+
 pub struct SqlBodySyntax<'a> {
     pub defaults: Vec<Option<&'a Node>>,
     pub standard: bool,
     pub atomic: bool,
-    pub outputs: Vec<(&'a [u8], &'a Node)>,
+    pub outputs: Vec<(usize, bool, &'a [u8], &'a Node)>,
     pub replace: bool,
     pub strict: bool,
     pub plpgsql: bool,
     pub source: &'a [u8],
+    pub source_span: crate::Span,
     pub result: &'a Node,
     pub returns_set: bool,
     pub volatility: FunctionVolatility,
@@ -2774,6 +2782,17 @@ pub enum FunctionVolatility {
 }
 
 impl Node {
+    pub fn column_type_reference(&self) -> Option<(Option<&str>, &str, &str)> {
+        if self.kind != Kind::ColumnTypeReference {
+            return None;
+        }
+        match self.children.as_slice() {
+            [table, column] => Some((None, table.text.as_str(), column.text.as_str())),
+            [schema, table, column] => Some((Some(schema.text.as_str()), table.text.as_str(), column.text.as_str())),
+            _ => None,
+        }
+    }
+
     pub fn sql_functions(&self) -> Option<Vec<FunctionSyntax<'_>>> {
         if self.kind == Kind::DropSqlFunction {
             self.children.iter().map(Self::sql_function).collect()
@@ -2787,22 +2806,24 @@ impl Node {
             return None;
         }
         Some(FunctionSyntax {
+            parameters: &self.children[1].children,
             omitted_signature: self.children[1].kind == Kind::Missing,
             alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
             set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3).then(|| self.children[2].as_text()),
             name: TableNameSyntax::from_relation(&self.children[0]),
-            args: self.children[1].children.iter().filter(|arg| arg.value == 0).map(|arg| {
+            args: self.children[1].children.iter().filter(|arg| arg.value != 1).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
-                defaults: self.children[1].children.iter().filter(|arg| arg.value == 0)
+                defaults: self.children[1].children.iter().filter(|arg| arg.value != 1)
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
-                outputs: self.children[1].children.iter().filter(|arg| arg.value == 1)
-                    .map(|arg| (arg.children[1].as_text(), &arg.children[0])).collect(),
+                outputs: self.children[1].children.iter().enumerate().filter(|(_,arg)| arg.value != 0)
+                    .map(|(index,arg)| (index, arg.value == 2, arg.children.get(1).map_or(&[][..], Node::as_text), &arg.children[0])).collect(),
                 replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
+                source_span: self.children[3].span(),
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
                 plpgsql: self.value & 16 != 0,

@@ -1,0 +1,65 @@
+--disable_query_log
+CREATE TABLE pl_guard(id int primary key);
+--delimiter //
+DO $$
+DECLARE
+  n int := 1;
+  state text;
+  msg text;
+  hint text;
+BEGIN
+  INSERT INTO pl_guard VALUES (0);
+  BEGIN
+    n := 7;
+    INSERT INTO pl_guard VALUES (1);
+    PERFORM 10 / (n-7);
+  EXCEPTION
+    WHEN SQLSTATE '22012' OR unique_violation THEN
+      GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE, msg = MESSAGE_TEXT, hint = PG_EXCEPTION_HINT;
+      RAISE NOTICE 'state %, message %, hint [%], n %', state, msg, hint, n;
+      BEGIN
+        RAISE EXCEPTION 'inner';
+      EXCEPTION WHEN raise_exception THEN
+        RAISE NOTICE 'inner % %', SQLSTATE, SQLERRM;
+      END;
+      RAISE NOTICE 'restored % %', SQLSTATE, SQLERRM;
+      INSERT INTO pl_guard VALUES (2);
+  END;
+  BEGIN
+    INSERT INTO pl_guard VALUES (3);
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'unexpected';
+  END;
+  BEGIN
+    PERFORM 1 / 0;
+  EXCEPTION WHEN data_exception THEN RAISE NOTICE 'class %', SQLSTATE;
+  END;
+END
+$$//
+--delimiter ;
+SELECT id FROM pl_guard ORDER BY id;
+--delimiter //
+--error 0Z002
+DO $$ DECLARE s text; BEGIN GET STACKED DIAGNOSTICS s = MESSAGE_TEXT; END $$//
+--delimiter ;
+--delimiter //
+--error 42704
+DO $$ BEGIN NULL; EXCEPTION WHEN not_a_condition THEN NULL; END $$//
+--delimiter ;
+--delimiter //
+--error 42601
+DO $$ BEGIN NULL; EXCEPTION WHEN SQLSTATE 'xyz' THEN NULL; END $$//
+--delimiter ;
+--delimiter //
+--error 42601
+DO $$ DECLARE s text; BEGIN GET DIAGNOSTICS s = MESSAGE_TEXT; END $$//
+--delimiter ;
+--delimiter //
+--error 42601
+DO $$ DECLARE s text; BEGIN GET STACKED DIAGNOSTICS s = ROW_COUNT; END $$//
+--delimiter ;
+--delimiter //
+--error 22005
+DO $$ BEGIN NULL; EXCEPTION WHEN OTHERS THEN SQLSTATE := 'hi'; END $$//
+--delimiter ;
+DROP TABLE pl_guard;

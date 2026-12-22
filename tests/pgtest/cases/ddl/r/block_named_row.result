@@ -1,0 +1,10 @@
+menu_row
+(latte,42)
+label	cents
+latte	42
+label	cents
+latte	42
+label	cents
+NULL	NULL
+coffee	price	number
+latte	7	1

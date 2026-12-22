@@ -564,6 +564,15 @@ impl Scanner<'_> {
 
     #[inline]
     fn scan_token(&mut self, start: usize) -> Result<bool, usize> {
+        if let Some(token) = crate::lex::postgres::string(&self.sql[start..], self.options.mode)
+            .map_err(|error| start + error.span.start)?
+        {
+            let content_start = self.result.literal_text.len();
+            self.result.literal_text.extend_from_slice(&token.text);
+            self.pos += token.len;
+            self.literal(start, Kind::String, i64::MAX as u64, content_start, None);
+            return Ok(false);
+        }
         let byte = self.byte(start);
         match byte {
             b'\'' | b'"' => self.string(start, Kind::String)?,
@@ -618,7 +627,7 @@ impl Scanner<'_> {
             }
             b'/' if self.byte(start + 1) == b'*' => {
                 self.pos = self.comment_end(start)?;
-                if self.byte(start + 2) == b'!'
+                if !self.options.mode.postgres && self.byte(start + 2) == b'!'
                     || !self.options.format && self.brace_depth > 0
                 {
                     self.normal(start, false);

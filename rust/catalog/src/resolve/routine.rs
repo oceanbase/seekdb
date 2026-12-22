@@ -58,17 +58,25 @@ impl Proc {
 }
 
 impl Resolver<'_, '_> {
-    pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
+    pub fn block_function(self, oid: Oid) -> Result<(String, String, Vec<String>, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
         let names = proc.argument_names()?;
         let function = self.load_function(proc.clone())?;
-        if !matches!(function.body, query::FunctionBody::Block { .. }) { return Err(Error::InvalidCatalog); }
-        Ok((proc.prosrc, names, function))
+        if !function.uses_block() { return Err(Error::InvalidCatalog); }
+        Ok((proc.proname, proc.prosrc, names, function))
     }
 
     pub(crate) fn load_function(self, p: Proc) -> Result<Arc<SqlFunction>> {
-        Ok(self.function_definition(p)?.0)
+        let mut function = self.function_definition(p)?.0;
+        if function.uses_block() && function.result.is_composite() {
+            let layout = self.composite_fields(function.result.oid())?;
+            let query::FunctionBody::Block { outputs, .. } = &mut Arc::make_mut(&mut function).body else {
+                return Err(Error::InvalidCatalog);
+            };
+            *outputs = layout.into_iter().map(|(name, ty)| (name, ty.oid())).collect();
+        }
+        Ok(function)
     }
 
     pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
@@ -123,8 +131,8 @@ impl Resolver<'_, '_> {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
             })?;
-        if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
-                p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != Volatility::Volatile || !notices.is_empty()))
+        if (matches!(&body, query::FunctionBody::Block { .. } if
+                p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty()))
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {
@@ -132,6 +140,7 @@ impl Resolver<'_, '_> {
         }
         let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
         Ok((Arc::new(SqlFunction {
+            plpgsql: p.prolang == Proc::PLPGSQL,
             notices, defaults, atomic,
             strict: p.proisstrict != 0,
             volatility: p.provolatile,

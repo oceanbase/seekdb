@@ -27,13 +27,26 @@ pub struct OutputError(#[source] pub io::Error);
 impl From<crate::statement::SyntaxError> for error::Error {
     fn from(error: crate::statement::SyntaxError) -> Self {
         let mut diagnostic = match error.kind {
-            parser::ParseErrorKind::Syntax => {
+            parser::ParseErrorKind::Syntax | parser::ParseErrorKind::InvalidStringLiteral => {
+                let reason = if error.kind == parser::ParseErrorKind::InvalidStringLiteral {
+                    error.detail.as_str()
+                } else {
+                    "syntax error"
+                };
                 let message = match error.token.as_deref() {
-                    Some("") => "syntax error at end of input".to_owned(),
-                    Some(token) => format!(r#"syntax error at or near "{token}""#),
-                    None => "syntax error".to_owned(),
+                    Some("") => format!("{reason} at end of input"),
+                    Some(token) => format!(r#"{reason} at or near "{token}""#),
+                    None => reason.to_owned(),
                 };
                 Diagnostic::error(SqlState::SYNTAX_ERROR, message)
+            }
+            parser::ParseErrorKind::InvalidEncoding => {
+                return Diagnostic::error(SqlState::CHARACTER_NOT_IN_REPERTOIRE, error.detail).into();
+            }
+            parser::ParseErrorKind::InvalidEscapeSequence => {
+                let mut diagnostic = Diagnostic::error(SqlState::INVALID_ESCAPE_SEQUENCE, error.detail);
+                diagnostic.hint = Some(r"Unicode escapes must be \uXXXX or \UXXXXXXXX.".into());
+                diagnostic
             }
             parser::ParseErrorKind::StackLimit => Diagnostic::error(
                 SqlState::PROGRAM_LIMIT_EXCEEDED,
@@ -280,6 +293,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),
+            Catalog::ChangedOutputColumns(signature) => {
+                let mut report = Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, catalog.to_string());
+                report.detail = Some("Row type defined by OUT parameters is different.".into());
+                report.hint = Some(format!("Use DROP FUNCTION {signature} first."));
+                return Ok(report);
+            }
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
             Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),
             Catalog::TypeExists(_) | Catalog::OperatorClassExists(..) => Some(SqlState::DUPLICATE_OBJECT),

@@ -61,48 +61,83 @@ impl Parsed {
 
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
-    pub fn bind_locals(&mut self, names: &[String]) -> Vec<usize> {
-        fn bind(node: &mut Node, names: &[String], used: &mut Vec<usize>) {
-            let Some(slot) = local_slot(node, names) else {
-                for child in &mut node.children {
-                    bind(child, names, used);
+    pub fn bind_locals<T: PartialEq>(
+        &mut self,
+        mode: crate::VariableConflict,
+        lookup: impl Fn(Option<&str>, &str) -> Option<T>,
+    ) -> Result<Vec<T>, (String, usize)> {
+        fn bind<T: PartialEq>(
+            node: &mut Node,
+            mode: crate::VariableConflict,
+            lookup: &impl Fn(Option<&str>, &str) -> Option<T>,
+            used: &mut Vec<T>,
+        ) -> Result<(), (String, usize)> {
+            let Some(slot) = local_slot(node, lookup) else {
+                if node.kind == Kind::Parameter {
+                    return Err((String::from_utf8_lossy(node.as_text()).into_owned(), node.start));
                 }
-                return;
+                for child in &mut node.children {
+                    bind(child, mode, lookup, used)?;
+                }
+                return Ok(());
             };
-            let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
+            let index = used.iter().position(|i| *i == slot).unwrap_or_else(|| {
                 used.push(slot);
                 used.len() - 1
             });
-            node.kind = Kind::Parameter;
-            node.children.clear();
-            node.value = index as u64;
-            node.text = format!("${}", index + 1).into();
+            let mut parameter = Node::new(Kind::Parameter, Vec::new()).value(index as u64);
+            parameter.text = format!("${}", index + 1).into();
+            parameter.start = node.start;
+            parameter.end = node.end;
+            if mode != crate::VariableConflict::UseVariable && node.column_path().is_some() {
+                let original = std::mem::replace(node, Node::new(Kind::PlVariable, Vec::new()));
+                node.start = original.start;
+                node.end = original.end;
+                node.children = vec![original, parameter];
+                node.value = u64::from(mode == crate::VariableConflict::UseColumn);
+            } else {
+                *node = parameter;
+            }
+            Ok(())
         }
-        fn local_slot(node: &Node, names: &[String]) -> Option<usize> {
-            if let Some([name]) = node.column_path() {
-                return names.iter().position(|s| s.as_bytes() == name.as_text());
+
+        fn local_slot<T>(
+            node: &Node,
+            lookup: &impl Fn(Option<&str>, &str) -> Option<T>,
+        ) -> Option<T> {
+            fn name(node: &Node) -> Option<&str> {
+                std::str::from_utf8(node.as_text()).ok()
+            }
+            if node.kind == Kind::Parameter && node.as_text().starts_with(b"$") {
+                return lookup(None, name(node)?);
+            }
+            if let Some(path) = node.column_path() {
+                return match path {
+                    [value] => lookup(None, name(value)?),
+                    [label, value] => lookup(Some(name(label)?), name(value)?),
+                    _ => None,
+                };
             }
             // A trigger argument is a zero-based PL/pgSQL array element.
-            // Resolve constant subscripts before descending into the array.
-            if node.kind != Kind::Function || !names.iter().any(|s| s.ends_with(']')) {
+            if node.kind != Kind::Function {
                 return None;
             }
             let [call, args] = node.children.as_slice() else { return None };
             let [function] = call.children.as_slice() else { return None };
             let [value, index] = args.children.as_slice() else { return None };
-            let [name] = value.column_path()? else { return None };
+            let [variable] = value.column_path()? else { return None };
             let index = index.literal()?;
             if function.as_text() != b"element_at" || index.kind != crate::ast::LiteralKind::Integer {
                 return None;
             }
-            let label = format!("{}[{}]", std::str::from_utf8(name.as_text()).ok()?, index.integer);
-            names.iter().position(|s| s == &label)
+            lookup(None, &format!("{}[{}]", name(variable)?, index.integer))
         }
+
         let mut used = Vec::new();
-        bind(&mut self.root, names, &mut used);
+        bind(&mut self.root, mode, &lookup, &mut used)?;
         self.parameters.count = used.len();
         self.parameters.ordinal = !used.is_empty();
-        used
+        Ok(used)
     }
 
     pub fn root(&self) -> &Node { &self.root }
@@ -114,6 +149,19 @@ impl Parsed {
         }
     }
     pub fn parameters(&self) -> usize { self.parameters.count }
+    pub fn first_unbound_parameter(&self, supplied: usize) -> Option<(usize, usize)> {
+        let mut pending = vec![&self.root];
+        let mut first = None;
+        while let Some(node) = pending.pop() {
+            if node.kind == Kind::Parameter && node.value as usize >= supplied
+                && first.is_none_or(|(_, offset)| node.start < offset)
+            {
+                first = Some((node.value as usize + 1, node.start));
+            }
+            pending.extend(&node.children);
+        }
+        first
+    }
     pub fn has_ordinal_parameters(&self) -> bool { self.parameters.ordinal }
     pub fn named_parameters(&self) -> bool { self.parameters.named }
     pub fn is_pl(&self) -> bool { self.pl }
@@ -126,6 +174,23 @@ impl Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pl_parameters_share_slots_and_reject_unknown_ordinals() {
+        let statement = |sql: &[u8]| parse(
+            sql, SqlMode { postgres: true, ..Default::default() },
+            ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let lookup = |label: Option<&str>, name: &str| match (label, name) {
+            (None, "$2" | "v") | (Some("f"), "v") => Some(7),
+            (Some("b"), "v") => Some(3),
+            _ => None,
+        };
+        let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v FROM t");
+        assert_eq!(query.bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [7, 3]);
+        assert_eq!(query.parameters(), 2);
+        assert_eq!(statement(b"SELECT v,$1").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap_err(), ("$1".into(), 9));
+    }
 
     #[test]
     fn expression_returns_operator_tree_or_diagnostic_span() {

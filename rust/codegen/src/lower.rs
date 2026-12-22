@@ -420,10 +420,20 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
 
 // Rewrites can change the expression tree. The bound target still defines
 // its output, including a typed NULL or a result with no rows.
+fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), LoweringError> {
+    if ty.oid() == Oid::RECORD
+        && matches!(expression, Expr::Call { sql: Some(def), .. }
+            if def.plpgsql && !def.returns_set && def.result.oid() == ty.oid())
+    {
+        return Ok(());
+    }
+    check_declaration(ty)
+}
+
 fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.sql_type {
-        check_declaration(declaration)?;
+        check_result_type(declaration, &item.expression)?;
         return Ok(ColumnDesc::new(declaration.clone(), item.expression.nullable()));
     }
     item.expression.projection_column().ok_or(LoweringError::Unsupported)

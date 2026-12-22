@@ -56,9 +56,19 @@ impl CatalogEdit<'_> {
             if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
+            if def.plpgsql && old.prorettype == Oid::RECORD {
+                let resolver = self.resolver();
+                let previous = resolver.function_definition(old.clone())?.0;
+                if let (query::FunctionBody::Block { outputs: before, .. },
+                        query::FunctionBody::Block { outputs: after, .. }) = (&previous.body, &def.body) {
+                    if before != after {
+                        return Err(Error::ChangedOutputColumns(resolver.object_name(Oid::REGPROCEDURE, old.oid)?));
+                    }
+                }
+            }
         }
-        if (matches!(&def.body, query::FunctionBody::Block { outputs, .. } if
-                !def.plpgsql || def.returns_set == outputs.is_empty() || def.volatility != Volatility::Volatile || !def.notices.is_empty()))
+        if (matches!(&def.body, query::FunctionBody::Block { .. } if
+                !def.plpgsql || !def.body.valid_pl_outputs(&def.args, def.returns_set) || !def.notices.is_empty()))
             || def.args.len() != def.names.len()
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
             || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
@@ -69,6 +79,7 @@ impl CatalogEdit<'_> {
         {
             return Err(Error::UnsupportedConstraint);
         }
+        let needs_session = matches!(&def.body, query::FunctionBody::Block { .. });
         let (body, mut refs) = query::codec::encode_body(
             query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
@@ -125,6 +136,12 @@ impl CatalogEdit<'_> {
         if let Some(old) = previous {
             if old.proargnames.is_some() && old.proargnames != row.proargnames {
                 return Err(Error::InvalidFunctionReplacement("name of input parameter"));
+            }
+            if needs_session && w.read.incoming(ObjectAddress::procedure(oid))?.iter().any(|dep| {
+                [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
+                    .contains(&dep.classid)
+            }) {
+                return Err(Error::UnsupportedConstraint);
             }
             // Calls stored with omitted arguments load the new defaults.
             // Refresh physical keys before publishing that change. Views

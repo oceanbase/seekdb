@@ -39,6 +39,7 @@ pub(crate) enum OperandInput<'sql> {
     InsertedColumn(&'sql [Node]),
     Constant(Expr),
     Parameter(usize),
+    PlVariable { path: &'sql [Node], index: usize, prefer_column: bool },
     ViewVariable,
     BinaryOperator {
         schema: Option<&'sql str>,
@@ -50,7 +51,7 @@ pub(crate) enum OperandInput<'sql> {
         value: Box<Self>,
         charset: &'sql [u8],
     },
-    Field(Box<Self>, &'sql str),
+    Field(Box<Self>, &'sql str, usize),
     Record(Box<[Self]>),
     Temporal(crate::TemporalKind, &'sql [u8]),
     StatementTimestamp { utc: bool, with_zone: bool, precision: sql_types::FractionalSecondsPrecision },
@@ -194,6 +195,10 @@ impl<'sql> OperandInput<'sql> {
             return crate::function::CallInput::read(call, context, depth);
         }
 
+        if let Some((index, path, prefer_column)) = node.pl_variable() {
+            return Some(Self::PlVariable { path, index, prefer_column });
+        }
+
         if let Some(literal) = node.literal() {
             if literal.kind == LiteralKind::Placeholder {
                 return Some(Self::Parameter(literal.integer as usize));
@@ -310,7 +315,7 @@ impl<'sql> OperandInput<'sql> {
             if let Some((input, name)) = node.record_field() {
                 return Some(Self::Field(
                     Box::new(Self::read_operand(input, context, depth + 1)?),
-                    name,
+                    name, input.unparenthesized().span().start,
                 ));
             }
             if let Some(values) = node.record_values() {
@@ -366,14 +371,14 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            Self::PlVariable { .. } | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
             Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
             Self::Record(values) => values.iter().any(Self::references_column),
             Self::StatementTimestamp { .. } | Self::Temporal(..) => false,
-            Self::ArraySubquery(value) | Self::Field(value, _) | Self::NamedCast(value, ..) | Self::UnaryOperator(_, value) | Self::ConvertCharset { value, .. }
+            Self::ArraySubquery(value) | Self::Field(value, ..) | Self::NamedCast(value, ..) | Self::UnaryOperator(_, value) | Self::ConvertCharset { value, .. }
             | Self::Collate { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Call(call) => call.references_column(),
@@ -512,6 +517,24 @@ impl<'sql> OperandInput<'sql> {
                 Expr::Literal(Box::new(query::Literal{bytes:value.to_le_bytes().into(),return_type:ty,form:query::LiteralForm::Temporal}))
             }
             Self::StatementTimestamp{utc,with_zone,precision}=>Expr::StatementTimestamp{utc:*utc,with_zone:*with_zone,precision:*precision},
+            Self::PlVariable { path, index, prefer_column } => {
+                match Self::Column(path).bind(scope, context, location, parameters) {
+                    Ok(Some(column)) if *prefer_column => return Ok(Some(column)),
+                    Ok(Some(_)) => {
+                        let name = path.iter().map(|n| String::from_utf8_lossy(n.as_text())).collect::<Vec<_>>().join(".");
+                        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::AMBIGUOUS_COLUMN,
+                            format!(r#"column reference "{name}" is ambiguous"#));
+                        report.detail = Some("It could refer to either a PL/pgSQL variable or a table column.".into());
+                        return Err(report.at_offset(path[0].span().start).into());
+                    }
+                    Ok(None) => return Ok(None),
+                    Err(error) if matches!(error.downcast_ref::<LookupError>(),
+                        Some(LookupError::UnknownColumn(..) | LookupError::MissingTable(..) | LookupError::MissingField(..)))
+                        || error.downcast_ref::<sql_error::LocatedDiagnostic>().is_some_and(|e| e.diagnostic.state == sql_error::SqlState::UNDEFINED_COLUMN) =>
+                        return Self::Parameter(*index).bind(scope, context, location, parameters),
+                    Err(error) => return Err(error),
+                }
+            }
             Self::Parameter(index) => {
                 let index = *index;
                 let parameter = match parameters.parameter(index) {
@@ -529,11 +552,20 @@ impl<'sql> OperandInput<'sql> {
                 Expr::Parameter(parameter)
             }
             Self::ViewVariable => return Err(sql_error::unsupported()),
-            Self::Field(value, name) => {
+            Self::Field(value, name, offset) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
                 let ty = value.sql_type().ok_or_else(sql_error::unsupported)?;
+                if ty.oid() == Oid::RECORD && matches!(&value, Expr::Call { sql: Some(f), .. } if f.plpgsql && !f.returns_set) {
+                    let (slot, (_, result)) = value.output_fields().into_iter().enumerate()
+                        .find(|(_, (field, _))| field == name)
+                        .ok_or_else(|| sql_error::Diagnostic::error(
+                            sql_error::SqlState::UNDEFINED_COLUMN,
+                            format!(r#"could not identify column "{name}" in record data type"#),
+                        ).at_offset(*offset))?;
+                    return crate::overload::call(query::Function::Field(slot), vec![value], result.sql_type()).map(Some);
+                }
                 if ty.builtin().is_some() {
                     return Err(sql_error::unsupported());
                 }

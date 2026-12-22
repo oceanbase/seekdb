@@ -52,6 +52,7 @@ struct GroupProjection {
 }
 
 pub(crate) struct Lowering<'a> {
+    standalone: bool,
     next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
@@ -65,8 +66,12 @@ impl<'a> Lowering<'a> {
         Self::join(vec![columns])
     }
 
+    pub(crate) fn standalone(columns: &'a [u64]) -> Self {
+        Self { standalone: true, ..Self::new(columns) }
+    }
+
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
+        Self { inputs, standalone: false, next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
@@ -189,7 +194,7 @@ impl<'a> Lowering<'a> {
                 let Some(sql_types::postgres::routines::Implementation::Session(function)) = function.implementation() else {
                     return Err(LoweringError::Unsupported);
                 };
-                return Ok(PhysicalExprKind::SessionCall { function, arguments: vec![self.expression(value)?] });
+                return Ok(PhysicalExprKind::SessionCall { function, arguments: vec![self.expression(value)?], fields: Box::default() });
             }
             (NullIf(operator), [left, right]) => {
                 let left = self.expression(left)?;
@@ -251,9 +256,12 @@ impl<'a> Lowering<'a> {
         has_output_fields: bool,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let result_type = match expression.try_return_type() {
-            Some(declaration) if has_output_fields && declaration.oid() == Oid::RECORD => declaration.clone(),
+            Some(declaration) if declaration.oid() == Oid::RECORD && (has_output_fields
+                || matches!(expression, Expr::Call { sql: Some(def), .. }
+                    if def.plpgsql && def.returns_set && !expression.output_fields().is_empty())) =>
+                declaration.clone(),
             Some(declaration) => {
-                super::check_declaration(declaration)?;
+                super::check_result_type(declaration, expression)?;
                 declaration.clone()
             }
             // The wire protocol decodes an unspecified parameter as text.
@@ -327,18 +335,30 @@ impl<'a> Lowering<'a> {
                     return self.expression(&inlined);
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
-                let query::FunctionBody::Expression(expr) = &def.body else {
+                if def.uses_block() && !self.standalone {
                     return Self::build(
                         PhysicalExprKind::SessionCall {
                             function: sql_types::postgres::routines::SessionFunction::Block {
                                 oid: def.oid,
                                 strict: def.strict,
                                 returns_set: def.returns_set,
+                                array_type: def.args.iter().zip(operands.iter())
+                                    .find(|(ty, _)| ty.oid() == Oid::ANYARRAY)
+                                    .and_then(|(_, arg)| arg.sql_type())
+                                    .map(|ty| ty.base_type().oid()),
+                            },
+                            fields: if has_output_fields {
+                                expression.output_fields().into_iter().map(|(name, oid)| (name.to_owned(), oid)).collect()
+                            } else {
+                                Box::default()
                             },
                             arguments,
                         },
                         result_type,
                     );
+                };
+                let query::FunctionBody::Expression(expr) = &def.body else {
+                    return Err(LoweringError::Unsupported);
                 };
                 let ids: Vec<_> = (1..=def.args.len() as u64).collect();
                 PhysicalExprKind::SqlCall {

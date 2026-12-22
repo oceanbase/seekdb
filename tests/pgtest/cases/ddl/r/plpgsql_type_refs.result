@@ -1,0 +1,37 @@
+Warnings:
+NOTICE	00000	type reference ref_source.id%TYPE converted to integer
+NOTICE	00000	type reference public.ref_source.id%TYPE converted to integer
+ref_echo
+21
+Warnings:
+NOTICE	00000	type reference public.ref_source.id%TYPE converted to integer
+k
+4
+5
+6
+Warnings:
+NOTICE	00000	type reference ref_source.nickname%TYPE converted to character varying
+NOTICE	00000	type reference ref_source.nickname%TYPE converted to character varying
+ref_name
+unbounded
+Warnings:
+NOTICE	00000	type reference ref_source.id%TYPE converted to integer
+NOTICE	00000	type reference ref_source.Ticket%TYPE converted to bigint
+NOTICE	00000	type reference ref_source.extra%TYPE converted to text
+NOTICE	00000	type reference ref_source.nickname%TYPE converted to character varying
+number	title
+5	five
+Warnings:
+NOTICE	00000	type reference public.ref_source.Ticket%TYPE converted to bigint
+ref_tick
+42
+Warnings:
+NOTICE	00000	type reference ref_source.id%TYPE converted to integer
+ref_after
+3
+ref_echo
+22
+k
+4
+5
+6
