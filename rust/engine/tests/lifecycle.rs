@@ -2092,10 +2092,20 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
     let mut p = SequencePosition::initial(1, true);
     p.revision = NonZeroU64::new(2).unwrap();
     p.log_cnt = 32;
+    let initial = db.snapshot(None).unwrap().version();
     assert!(edit.update_sequence(key, p, SequenceLog::ReserveThrough(33)).unwrap());
-    let io = || (db.current_wal_lsn().unwrap(), begins.load(Ordering::Relaxed), snapshots.load(Ordering::Relaxed));
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let io = || (
+        db.snapshot(None).unwrap().version(),
+        db.current_wal_lsn().unwrap(),
+        begins.load(Ordering::Relaxed),
+        snapshots.load(Ordering::Relaxed),
+    );
     let before = io();
+    assert!(before.0 > initial);
     for n in 2..=33 {
+        assert_eq!(writer.reserve_row_id(database_metadata(5)).unwrap(), n);
         assert_eq!(edit.reserve_oids(5, NonZeroU64::MIN, 1 << 32).unwrap(), Some(n..n+1));
         let mut p = edit.sequence_position(key).unwrap().unwrap();
         assert_eq!(p.value, n as i64 - 1);
@@ -2105,6 +2115,7 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
         assert!(edit.update_sequence(key, p, SequenceLog::Covered).unwrap());
     }
     assert_eq!(io(), before);
+    db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
     let tx = begin(&independent);
     assert_eq!(independent.catalog_transaction(&tx).sequence_position(key).unwrap().unwrap().value, 1);
