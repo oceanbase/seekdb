@@ -39,9 +39,6 @@ pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<Vec<Option<Type
             return Ok(None);
         }
         Oid(oid).as_builtin()
-            // Clock values have result encoders but no scalar Bind decoder.
-            // Reject explicit hints before the client sends any values.
-            .filter(|ty| !matches!(*ty, Oid::TIME | Oid::TIME_WITH_TIME_ZONE))
             .filter(|ty| !ty.pseudo() && ty.sql_type().supports_value())
             .and_then(|ty| wire_type(ty).ok())
             .map(Some)
@@ -963,7 +960,10 @@ mod tests {
     fn bind_decodes_data_and_nulls_using_prepared_declarations() {
         assert!(check_parameter_oids(&[0, Type::OID.oid()]).is_ok());
         assert!(check_parameter_oids(&[Type::DATE.oid(), Type::TIMESTAMP.oid()]).is_ok());
-        assert!(check_parameter_oids(&[Type::TIME.oid()]).is_err());
+        assert_eq!(
+            check_parameter_oids(&[Type::TIME.oid(), Type::TIMETZ.oid()]).unwrap(),
+            [Some(Type::TIME), Some(Type::TIMETZ)],
+        );
         assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
         assert!(check_parameter_oids(&[u32::MAX]).is_err());
         let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR, Oid::INTERVAL, Oid::INTERVAL].map(Oid::sql_type);
