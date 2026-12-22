@@ -19,7 +19,7 @@ mod lower;
 mod query;
 
 pub use access::key_comparison;
-pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
+pub use lower::{project_row, ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, RowProjection, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 
 use ::query::BoundWrite;

@@ -57,6 +57,7 @@ pub(crate) struct QuerySource<'sql> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct WriteSource<'sql> {
+    pub(crate) returning: Option<&'sql Node>,
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
     pub(crate) settings: CompileSettings,
@@ -247,7 +248,8 @@ impl ParsedStatement<'_> {
         if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
             return Ok(Statement::Ddl(command));
         }
-        Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
+        let (node, returning) = node.returning().map_or((node, None), |(write, targets)| (write, Some(targets)));
+        Ok(Statement::Write(WriteSource { node, returning, source: self.source, settings: self.settings }))
     }
 }
 

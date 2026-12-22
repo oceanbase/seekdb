@@ -1,0 +1,13 @@
+item	code	total
+fresh	1	5
+fresh	2	6
+latest	id	label
+7	1	fresh
+id	label	n
+2	fresh	4
+code	label
+n	id
+4	2
+id	label	n
+1	fresh	7
+2	fresh	4

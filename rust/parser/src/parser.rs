@@ -33,13 +33,18 @@ struct Parameters {
 
 impl Parsed {
     pub fn take_current_of(&mut self) -> Option<String> {
-        if !matches!(self.root.kind, Kind::Update | Kind::Delete) {
+        let write = if self.root.kind == Kind::Returning {
+            self.root.children.first_mut()?
+        } else {
+            &mut self.root
+        };
+        if !matches!(write.kind, Kind::Update | Kind::Delete) {
             return None;
         }
-        let index = self.root.children.iter().position(|node| {
+        let index = write.children.iter().position(|node| {
             node.kind == Kind::Where && matches!(node.children.as_slice(), [expr] if expr.kind == Kind::CurrentOf)
         })?;
-        let condition = self.root.children.remove(index);
+        let condition = write.children.remove(index);
         Some(String::from_utf8_lossy(condition.children[0].as_text()).into_owned())
     }
 
@@ -145,7 +150,7 @@ impl Parsed {
         let mut used = Vec::new();
         if matches!(
             self.root.kind,
-            Kind::Select | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
+            Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
         ) {
             bind(&mut self.root, mode, &lookup, &mut used, false)?;
         }

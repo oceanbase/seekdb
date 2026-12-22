@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE receipts(id int, net int) PARTITION BY RANGE(id);
+CREATE TABLE leaf(net int, id int);
+ALTER TABLE receipts ATTACH PARTITION leaf FOR VALUES FROM (0) TO (10);
+CREATE TABLE journal(id int, net int);
+--delimiter //
+CREATE FUNCTION adjust() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.net < 0 THEN RETURN NULL; END IF;
+  NEW.net := NEW.net + 10;
+  RETURN NEW;
+END $$//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION capture() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO journal SELECT id,net FROM saved; RETURN NULL; END $$//
+--delimiter ;
+CREATE TRIGGER price BEFORE INSERT OR UPDATE ON leaf FOR EACH ROW EXECUTE FUNCTION adjust();
+CREATE TRIGGER log AFTER INSERT ON receipts REFERENCING NEW TABLE AS saved FOR EACH STATEMENT EXECUTE FUNCTION capture();
+INSERT INTO receipts VALUES (1,5),(2,-1),(3,5) RETURNING net AS paid,id AS ticket;
+--delimiter //
+DO $$
+DECLARE c refcursor; r record; v int;
+BEGIN
+  INSERT INTO receipts VALUES (4,-1) RETURNING net INTO v;
+  RAISE NOTICE 'skipped % %', v, FOUND;
+  OPEN c FOR SELECT net FROM leaf WHERE id=3;
+  FETCH c INTO v;
+  UPDATE leaf SET net=net+1 WHERE CURRENT OF c RETURNING net AS paid,id AS ticket INTO r;
+  RAISE NOTICE 'sold % % %', v, r.ticket, r.paid;
+  CLOSE c;
+  OPEN c FOR SELECT net FROM leaf WHERE id=1;
+  FETCH c INTO v;
+  DELETE FROM leaf WHERE CURRENT OF c RETURNING id INTO v;
+  RAISE NOTICE 'deleted %', v;
+  CLOSE c;
+END $$//
+--delimiter ;
+SELECT * FROM receipts ORDER BY id;
+SELECT * FROM journal ORDER BY id;
+--enable_query_log

@@ -1,0 +1,35 @@
+Warnings:
+NOTICE	00000	single 3 t
+NOTICE	00000	fields 4 four
+NOTICE	00000	changed four! 15 1 t
+NOTICE	00000	old fresh 3
+NOTICE	00000	missing <NULL> <NULL> f
+NOTICE	00000	none P0002
+NOTICE	00000	rolled back P0003
+NOTICE	00000	dynamic 105 fresh 2 t
+NOTICE	00000	strict P0003
+id	label	n
+1	fresh	7
+2	fresh	4
+4	four	5
+5	fresh	4
+6	fresh	4
+Warnings:
+NOTICE	00000	local 55
+Warnings:
+NOTICE	00000	column 8
+Warnings:
+NOTICE	00000	nested 10 9
+NOTICE	00000	nested rollback P0003
+val
+8
+9
+id	label	n
+1	fresh	7
+2	fresh	4
+4	four	5
+5	fresh	4
+6	fresh	4
+7	fresh	4
+8	fresh	4
+9	fresh	8

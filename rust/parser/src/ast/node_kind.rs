@@ -265,6 +265,7 @@ pub enum NodeKind {
     SetType,
     StringList,
     BinaryAttribute,
+    Returning,
     Insert,
     Replace,
     SingleTableInsert,

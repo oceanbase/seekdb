@@ -722,36 +722,42 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 }
 
+pub(crate) fn output_column(
+    item: query::TargetEntry<'_>, descriptor: ColumnDesc, origins: &ColumnOrigins,
+) -> SelectColumn {
+    let ColumnOrigin { schema, alias, table, primary_key } =
+        origins.get(item.source_relation()).cloned().unwrap_or_default();
+    let catalog_id = match &item.expression {
+        Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
+        _ => None,
+    };
+    let display_length = match &item.expression {
+        Expr::Predicate(_) => u32::try_from(item.expression.precision()).ok(),
+        _ => None,
+    };
+    let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
+    let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
+    SelectColumn {
+        procedure_labels: None,
+        descriptor,
+        display_length,
+        computed,
+        primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),
+        schema,
+        table: alias,
+        original_table: table,
+        name: item.display_name.into_owned(),
+        original_name,
+    }
+}
+
 fn make_plan<T, I>(
     codegen::LoweredQuery { plan, parameter_types, output_columns }: codegen::LoweredQuery<'_, T, I>,
     origins: ColumnOrigins,
 ) -> error::Result<CompiledQuery<T, I>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
         let descriptor = plan.output.column(slot).ok_or_else(sql_error::unsupported)?;
-        let ColumnOrigin { schema, alias, table, primary_key } =
-            origins.get(item.source_relation()).cloned().unwrap_or_default();
-        let catalog_id = match &item.expression {
-            Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
-            _ => None,
-        };
-        let display_length = match &item.expression {
-            Expr::Predicate(_) => u32::try_from(item.expression.precision()).ok(),
-            _ => None,
-        };
-        let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
-        let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
-        Ok(SelectColumn {
-            procedure_labels: None,
-            descriptor: descriptor.clone(),
-            display_length,
-            computed,
-            primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),
-            schema,
-            table: alias,
-            original_table: table,
-            name: item.display_name.into_owned(),
-            original_name,
-        })
+        Ok(output_column(item, descriptor.clone(), &origins))
     }).collect::<error::Result<_>>()?;
     Ok(CompiledQuery { requires_transaction: false, scalar_safety: None, expanded: false, plan, parameter_types, columns, timeout_hint_us: None })
 }

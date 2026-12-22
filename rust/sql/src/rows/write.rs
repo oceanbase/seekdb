@@ -32,7 +32,6 @@ pub(crate) struct Writer<'a> {
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) triggers: super::Triggers<'a>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
-    pub(crate) returning: Option<&'a mut Option<Vec<ScalarValue>>>,
 }
 
 pub(crate) struct RowInsert<'a> {
@@ -56,16 +55,9 @@ impl Writer<'_> {
             references: Default::default(),
             triggers: self.triggers.nested(),
             row_actions: Vec::new(),
-            returning: None,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),
-        }
-    }
-
-    fn capture_result(&mut self, row: &[ScalarValue]) {
-        if let Some(slot) = self.returning.as_deref_mut() {
-            slot.get_or_insert_with(|| row.to_vec());
         }
     }
 
@@ -108,6 +100,7 @@ impl Writer<'_> {
 pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) current_row: Option<&'w ScalarValue>,
     writer: &'w mut Writer<'a>,
+    output: Option<crate::write::RowOutput<'w>>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
 
@@ -116,16 +109,24 @@ impl<'a> Writer<'a> {
         &'w mut self,
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
+        output: Option<crate::write::RowOutput<'w>>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, current_row: None, view: (!checks.is_empty()).then_some((checks, eval)) }
+        StatementRows { writer: self, current_row: None, output, view: (!checks.is_empty()).then_some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, current_row: None, view: None }
+        StatementRows { writer: self, current_row: None, output: None, view: None }
     }
 }
 
 impl StatementRows<'_, '_> {
+    fn returning(&mut self, row: &[ScalarValue]) -> error::Result<()> {
+        if let Some(output) = &mut self.output {
+            output.project(row)?;
+        }
+        Ok(())
+    }
+
     fn check_view(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         let Some((checks, context)) = self.view else { return Ok(()) };
         let parent = leaf.parent_values(row)?;
@@ -199,8 +200,8 @@ impl StatementWriter for StatementRows<'_, '_> {
         if !self.delete_leaf(root, leaf, &leaf.leaf_values(row)?)? {
             return Ok(false);
         }
-        self.writer.capture_result(row);
         self.writer.references.record(Some(row), None)?;
+        self.returning(row)?;
         Ok(true)
     }
 
@@ -249,7 +250,6 @@ impl StatementWriter for StatementRows<'_, '_> {
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
         let tuple = dest.parent_values(after)?;
         self.writer.references.record(Some(old), Some(&tuple))?;
-        self.writer.capture_result(&tuple);
         // A committed locator can still be targeted by a concurrent writer.
         // Only private heap tuples can move without a forwarding chain.
         let heap = source.codec().columns()[source.codec().primary_slot()].visibility
@@ -270,6 +270,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.check_view(dest, after)?;
         self.writer.triggers.capture(source, TriggerEvent::Update, Some(before), Some(after))?;
         self.update_actions(&tuple)?;
+        self.returning(&tuple)?;
         Ok(true)
     }
 }
@@ -294,7 +295,6 @@ impl StatementRows<'_, '_> {
         leaf.check_row(row, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, leaf, row))?;
         self.writer.references.record(moved, Some(&tuple))?;
-        self.writer.capture_result(&tuple);
         self.writer.rows.insert(leaf.leaf()?, row)
             .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, leaf, row))?;
         self.check_view(leaf, row)?;
@@ -302,6 +302,7 @@ impl StatementRows<'_, '_> {
         if moved.is_some() {
             self.update_actions(&tuple)?;
         }
+        self.returning(&tuple)?;
         Ok(true)
     }
 
