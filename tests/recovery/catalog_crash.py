@@ -2,6 +2,7 @@
 
 Use --timed-only with a normal binary. For deterministic crash points build
 with cargo build --release --locked --bin seekdb --features server/catalog-test.
+Use --primary-keys-only --all-ddl to interrupt every step of changing a key.
 """
 
 from collections import Counter
@@ -354,7 +355,16 @@ def check_actions(binary, root):
           "INSERT INTO part_a VALUES(1,-2)"), attach),
         ((expr_parent, expr_leaf, "INSERT INTO parts(k) VALUES(-2)"), "ALTER TABLE parts DETACH PARTITION part_a"),
     ]
-    cases = view_cases + partition_cases + [
+    # A secondary lookup must use the same locator layout as the recovered
+    # primary root, including when a rewrite is interrupted before publication.
+    composite = drop_key + ", ADD PRIMARY KEY(v,id)"
+    primary_cases = [
+        (base, drop_key),
+        (base + (drop_key,), "ALTER TABLE events ADD PRIMARY KEY(v)"),
+        (base, drop_key + ", ADD PRIMARY KEY(v)"),
+        (base + ("CREATE INDEX lookup_v ON events(v)",), composite),
+    ]
+    cases = view_cases + partition_cases + primary_cases + [
         ((*base, "CREATE TABLE issuer(id bigint GENERATED ALWAYS AS IDENTITY)"), sequenced),
         (base, checks),
         ((*base, add_unique), indexed_cast),
@@ -438,9 +448,6 @@ def check_actions(binary, root):
         (base + (add_unique, "CREATE INDEX lookup_id ON events(id)"),
          "ALTER TABLE events DROP COLUMN id"),
         ((base[0],), "ALTER TABLE events ADD COLUMN value INT NOT NULL"),
-        (base, drop_key),
-        (base + (drop_key,), "ALTER TABLE events ADD PRIMARY KEY(v)"),
-        (base, drop_key + ", ADD PRIMARY KEY(v)"),
         (base, "TRUNCATE TABLE events"),
         (base, "DROP TABLE events"),
         (base + ("CREATE TABLE aux(k INT)",), "DROP TABLE events, aux"),
@@ -504,6 +511,12 @@ def check_actions(binary, root):
                     assert snapshot(db) == expected
                     if "TO payload" not in sql and "events" in expected and expected["events"] == [(1,33),(2,44)]:
                         assert db.execute("SELECT id FROM events WHERE v=44").fetchall() == [(2,)]
+                    if sql == composite:
+                        db.execute("SET enable_seqscan=off")
+                        assert db.execute("SELECT id FROM events WHERE v=33").fetchall() == [(1,)]
+                        db.execute("UPDATE events SET v=55 WHERE v=33")
+                        assert db.execute("SELECT id FROM events WHERE v=33").fetchall() == []
+                        assert db.execute("SELECT id FROM events WHERE v=55").fetchall() == [(1,)]
                     if sql.startswith("REINDEX INDEX"):
                         assert db.execute("SELECT id FROM events WHERE v=22").fetchall() == [(1,)]
                         db.execute("INSERT INTO events VALUES(2,33)")
@@ -585,7 +598,9 @@ def check_actions(binary, root):
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         selected = cases
-        if "--views-only" in sys.argv:
+        if "--primary-keys-only" in sys.argv:
+            selected = primary_cases
+        elif "--views-only" in sys.argv:
             selected = view_cases
         elif "--partitions-only" in sys.argv:
             selected = partition_cases
@@ -667,7 +682,7 @@ def check(binary, root):
 
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
-        if "--views-only" in sys.argv or "--partitions-only" in sys.argv:
+        if any(flag in sys.argv for flag in ("--views-only", "--partitions-only", "--primary-keys-only")):
             run = check_actions
         else:
             run = timed_startup if "--timed-only" in sys.argv else check
