@@ -4,7 +4,7 @@ Use --timed-only with a normal binary. For deterministic crash points build
 with cargo build --release --locked --bin seekdb --features server/catalog-test.
 Use --primary-keys-only --all-ddl to interrupt every step of changing a key.
 Use --databases-only to exercise WAL replay, bootstrap and database lifecycle.
-Use --sequence-decisions-only for sequence reset and persistence commit points.
+Use --sequence-decisions-only for serial, identity and sequence DDL commit points.
 """
 
 from collections import Counter
@@ -262,18 +262,28 @@ def check_actions(binary, root):
                       "ADD CONSTRAINT bounded CHECK(v<100)")
     view_fields = "current_schema() AS visible_schema, pg_typeof(v) AS value_type"
     view = f"CREATE VIEW readings AS SELECT id, v+1 AS amount, {view_fields} FROM events WHERE v>0"
-    view_cases = [
-        (base, view),
+    sequence_cases = [
         (base, serial),
         (counters, switch),
         (counters, switch_sequence),
-        ((*base, "CREATE TABLE parts(k int) PARTITION BY RANGE(k)",
-          "CREATE TABLE part_a PARTITION OF parts FOR VALUES FROM(0) TO(10)",
-          "INSERT INTO parts VALUES(1)"), switch_partition),
         (base, "CREATE TABLE auto_ids(id serial PRIMARY KEY)"),
         (base, "CREATE SEQUENCE counter AS int START WITH 8 INCREMENT BY 2"),
         ((*base, "CREATE SEQUENCE counter", "ALTER TABLE events ALTER v SET DEFAULT nextval('counter')"),
          "DROP SEQUENCE counter CASCADE"),
+    ]
+    identity_cases = [
+        ((*base, "CREATE TABLE issuer(id bigint GENERATED ALWAYS AS IDENTITY)"), sequenced),
+        (base, identity),
+        (base, promote),
+        ((*base, identity), demote),
+        ((*base, identity), restart),
+    ]
+    view_cases = [
+        (base, view),
+        *sequence_cases,
+        ((*base, "CREATE TABLE parts(k int) PARTITION BY RANGE(k)",
+          "CREATE TABLE part_a PARTITION OF parts FOR VALUES FROM(0) TO(10)",
+          "INSERT INTO parts VALUES(1)"), switch_partition),
         ((*base, "CREATE TABLE source_obj(k int)"),
          "ALTER TABLE events ADD ref regclass DEFAULT 'source_obj'"),
         ((*base, "CREATE TABLE source_obj(k int)",
@@ -372,8 +382,7 @@ def check_actions(binary, root):
         (base, drop_key + ", ADD PRIMARY KEY(v)"),
         (base + ("CREATE INDEX lookup_v ON events(v)",), composite),
     ]
-    cases = view_cases + partition_cases + primary_cases + [
-        ((*base, "CREATE TABLE issuer(id bigint GENERATED ALWAYS AS IDENTITY)"), sequenced),
+    cases = view_cases + partition_cases + primary_cases + identity_cases + [
         (base, checks),
         ((*base, add_unique), indexed_cast),
         (base, using_batch),
@@ -385,10 +394,6 @@ def check_actions(binary, root):
         (base + (drop_key,), generated_key),
         (base + (virtual,), retype),
         (base + (generated,), retype),
-        (base, identity),
-        (base, promote),
-        ((*base, identity), demote),
-        ((*base, identity), restart),
         ((*base, generated), regenerate),
         ((*base, generated), materialized),
         (base, "ALTER TABLE events ADD loc tid DEFAULT '(1,2)', "
@@ -622,7 +627,7 @@ def check_actions(binary, root):
     with ThreadPoolExecutor(max_workers=3) as pool:
         selected = cases
         if sequence_decisions:
-            selected = [case for case in cases if case[1] in (restart, switch, switch_sequence)]
+            selected = sequence_cases + identity_cases
         elif "--primary-keys-only" in sys.argv:
             selected = primary_cases
         elif "--views-only" in sys.argv:
