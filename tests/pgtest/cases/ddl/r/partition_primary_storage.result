@@ -1,0 +1,12 @@
+tableoid	v	code	tenant
+pk_us	1	a	1
+pk_eu	20	a	11
+pk_eu	3	b	11
+shared_primary
+2
+tableoid	v	code	tenant
+pk_us	1	a	1
+pk_eu	25	a	11
+pk_eu	3	b	11
+v	code	tenant
+25	a	11

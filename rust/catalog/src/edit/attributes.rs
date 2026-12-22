@@ -224,6 +224,12 @@ impl CatalogEdit<'_> {
         for (index, (old, column)) in previous.iter().zip(columns).enumerate() {
             let mut next = Attribute::table_column(class, index + 1, column, Some(old))?;
             next.attnotnull = old.attnotnull;
+            // Storage organization is local to the leaf. ATTACH may promote
+            // columns that already match the inherited logical declaration.
+            if next._key_position != old._key_position {
+                next._key_position = old._key_position;
+                next._added = old._added;
+            }
             // A new generation expression is bound after this layout is
             // staged. Its pg_attrdef row is temporarily absent.
             if !old.attgenerated.is_empty() && next.atthasdef == 0 {
