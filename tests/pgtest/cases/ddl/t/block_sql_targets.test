@@ -1,0 +1,90 @@
+--disable_query_log
+CREATE TABLE dest(x int);
+INSERT INTO dest VALUES (5);
+--delimiter //
+DO $$
+#variable_conflict error
+DECLARE x int := 41; msg text; detail text;
+BEGIN
+  BEGIN
+    UPDATE dest SET x=x+1;
+  EXCEPTION WHEN ambiguous_column THEN
+    GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, detail = PG_EXCEPTION_DETAIL;
+    RAISE NOTICE '% % %', SQLSTATE, msg, detail;
+  END;
+  INSERT INTO dest(x) VALUES (x);
+END $$//
+--delimiter ;
+SELECT x FROM dest ORDER BY x;
+DELETE FROM dest WHERE x=41;
+--delimiter //
+DO $$
+#variable_conflict use_column
+DECLARE x int := 41;
+BEGIN
+  UPDATE dest SET x=x+1;
+  INSERT INTO dest(x) VALUES (x);
+END $$//
+--delimiter ;
+SELECT x FROM dest ORDER BY x;
+DELETE FROM dest WHERE x=41;
+--delimiter //
+DO $$
+#variable_conflict use_variable
+DECLARE x int := 41;
+BEGIN
+  UPDATE dest SET x=x+1;
+  INSERT INTO dest(x) VALUES (x);
+END $$//
+--delimiter ;
+SELECT x FROM dest ORDER BY x;
+--delimiter //
+DO $$
+#variable_conflict error
+DECLARE x int := 7; delta int := 3;
+BEGIN
+  UPDATE dest SET x=dest.x+delta WHERE dest.x=41;
+  INSERT INTO dest(x) SELECT x+delta;
+END $$//
+--error 42702
+DO $$ DECLARE x int; r record;
+BEGIN UPDATE dest SET x=x+1 RETURNING * INTO r; END $$//
+--error 42703
+DO $$ DECLARE missing int;
+BEGIN INSERT INTO dest(missing) VALUES (1); END $$//
+--delimiter ;
+SELECT x FROM dest ORDER BY x;
+DROP TABLE dest;
+CREATE TABLE dest(a int[], id int);
+INSERT INTO dest VALUES (ARRAY[4,5], 1);
+--delimiter //
+DO $$
+DECLARE a int := 9; idx int := 2; v int := 17;
+BEGIN
+  UPDATE dest SET a[idx]=v+1;
+  INSERT INTO dest(a[idx],id) VALUES(v,idx);
+END $$//
+--error 42702
+DO $$ DECLARE a int; id int := 2;
+BEGIN UPDATE dest SET a[id]=9; END $$//
+--delimiter ;
+SELECT * FROM dest ORDER BY id;
+DROP TABLE dest;
+CREATE TABLE dest(x int, y int, z int, u int);
+--delimiter //
+DO $$
+#variable_conflict use_variable
+DECLARE x int; y int; z int; u int := 8;
+BEGIN
+  ALTER TABLE dest ALTER COLUMN x SET DEFAULT 77;
+  ALTER TABLE dest RENAME COLUMN y TO label;
+  ALTER TABLE dest DROP COLUMN z;
+  INSERT INTO dest(u) VALUES (3);
+  ALTER TABLE dest ALTER COLUMN u TYPE bigint USING u+3;
+END $$//
+--error 0A000
+DO $$ DECLARE x int := 8;
+BEGIN ALTER TABLE dest ALTER COLUMN x SET DEFAULT x; END $$//
+--delimiter ;
+SELECT * FROM dest;
+DROP TABLE dest;

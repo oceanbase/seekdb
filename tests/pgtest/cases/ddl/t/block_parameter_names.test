@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE empty_params(v int);
+--delimiter //
+CREATE FUNCTION named_arg(p int) RETURNS text LANGUAGE plpgsql AS $$
+#print_strict_params on
+DECLARE q ALIAS FOR $1; z int; detail text;
+BEGIN
+  SELECT v INTO STRICT z FROM empty_params WHERE v=q+$1+p;
+EXCEPTION WHEN no_data_found THEN
+  GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+  RETURN detail;
+END $$//
+CREATE FUNCTION unnamed_arg(int) RETURNS text LANGUAGE plpgsql AS $$
+#print_strict_params on
+DECLARE q ALIAS FOR $1; z int; detail text;
+BEGIN
+  SELECT v INTO STRICT z FROM empty_params WHERE v=q+$1;
+EXCEPTION WHEN no_data_found THEN
+  GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+  RETURN detail;
+END $$//
+CREATE FUNCTION mixed_args(OUT a int, IN x int, INOUT y int) LANGUAGE plpgsql AS $$
+#print_strict_params on
+DECLARE detail text;
+BEGIN
+  $1 := 13;
+  BEGIN
+    SELECT v INTO STRICT a FROM empty_params WHERE v=y+$2+a;
+  EXCEPTION WHEN no_data_found THEN
+    GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+    RAISE NOTICE '%', detail;
+  END;
+  $3 := a+x;
+END $$//
+--delimiter ;
+SELECT named_arg(37), unnamed_arg(41);
+SELECT * FROM mixed_args(4,5);
+DROP FUNCTION mixed_args(int,int);
+DROP FUNCTION unnamed_arg(int);
+DROP FUNCTION named_arg(int);
+DROP TABLE empty_params;

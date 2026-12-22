@@ -844,7 +844,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             }
             crate::Statement::Ddl(super::super::DdlStatement::AlterTable { table, actions }) => {
                 self.session
-                    .alter_table(self.ddl, table, actions, self.notices, self.settings)?;
+                    .alter_table(self.ddl, table, actions, self.notices, self.settings)
+                    .map_err(|error| parsed.locate(error))?;
                 Ok(0)
             }
             _ => Err(sql_error::unsupported()),

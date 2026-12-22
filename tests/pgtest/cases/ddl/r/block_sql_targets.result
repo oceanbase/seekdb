@@ -1,0 +1,20 @@
+Warnings:
+NOTICE	00000	42702 column reference "x" is ambiguous It could refer to either a PL/pgSQL variable or a table column.
+x
+5
+41
+x
+6
+41
+x
+41
+42
+x
+10
+42
+44
+a	id
+{4,18}	1
+[2:2]={17}	2
+x	label	u
+77	NULL	6
