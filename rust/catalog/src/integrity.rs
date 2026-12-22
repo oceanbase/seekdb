@@ -800,11 +800,16 @@ impl Reader<'_> {
                 }
             }
         }
+        let mut creation = BTreeMap::<Oid, BTreeSet<i64>>::new();
         for label in self.all::<EnumMember>()? {
+            ensure(label._created > 0 && creation.entry(label.enumtypid).or_default().insert(label._created))?;
             let position = label.enumsortorder.value();
             ensure(label.oid >= first && label.enumlabel.len() <= 63
                 && position.is_finite()
                 && self.require::<TypeDefinition>(label.enumtypid)?.typtype == "e")?;
+        }
+        for positions in creation.values() {
+            ensure(positions.last().copied() == Some(positions.len().try_into()?))?;
         }
         for range in self.all::<RangeDefinition>()? {
             let main = self.require::<TypeDefinition>(range.rngtypid)?;

@@ -45,8 +45,11 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
-        for &(label, order) in members {
+        // The immutable insertion order lets the key codec reconstruct the
+        // same index order after a FLOAT4 rank renumber or an OID range swap.
+        for (slot, &(label, order)) in members.iter().enumerate() {
             writer.insert(&EnumMember {
+                _created: (slot + 1).try_into()?,
                 oid: writer.oid()?,
                 enumtypid: oid,
                 enumsortorder: order.into(),
@@ -122,6 +125,7 @@ impl CatalogEdit<'_> {
         };
         let id = writer.oid()?;
         writer.insert(&EnumMember {
+            _created: (members.len() + 1).try_into()?,
             oid: id,
             enumtypid: oid,
             enumsortorder: order.into(),

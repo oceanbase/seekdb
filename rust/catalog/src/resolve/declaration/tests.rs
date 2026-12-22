@@ -204,6 +204,7 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
         assert!(running > done);
         writer.insert(&EnumMember {
             oid: running,
+            _created: 3,
             enumtypid: oid,
             enumsortorder: 1.5.into(),
             enumlabel: "running".into(),
@@ -213,6 +214,8 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
         let members = local.enum_members().unwrap();
         assert_eq!(members.rank(running), Some(1));
         assert_eq!(members.rank(done), Some(2));
+        assert_eq!(members.order_key(done), old.enum_members().unwrap().order_key(done));
+        assert!(members.order_key(running).unwrap() < members.order_key(done).unwrap());
         if commit {
             engine.commit(&tx)?;
         } else {
@@ -250,6 +253,7 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
     let now = engine.snapshot(None)?;
     let fresh = db.resolver(&now).resolve_type(oid, -1, Oid::INVALID)?;
     assert_eq!(fresh.enum_members().unwrap().label(done), Some("finished"));
+    assert_eq!(fresh.enum_members().unwrap().order_key(done), old.enum_members().unwrap().order_key(done));
     assert_eq!(current.enum_members().unwrap().label(done), Some("done"));
     assert_eq!(resolver.resolve_type(oid, -1, Oid::INVALID)?, current);
     cluster.validate_storage_references(&engine)?;

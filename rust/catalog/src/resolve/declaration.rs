@@ -244,7 +244,7 @@ impl Reader<'_> {
     fn named_enum(self, oid: Oid) -> Result<SqlType> {
         let load = || {
             let members = self.enum_members(oid)?;
-            SqlType::named_enum(oid, members.into_iter().map(|m| (m.oid, m.enumlabel)))
+            SqlType::ordered_enum(oid, members.into_iter().map(|m| (m.oid, m.enumlabel, m._created as u64)))
                 .ok_or(Error::InvalidCatalog)
         };
         let Some(cache) = self.cache else {
