@@ -16,6 +16,7 @@ pub(crate) mod aggregate;
 mod integer_state;
 pub(crate) use integer_state::{integer_step, integer_state};
 mod moments;
+pub use moments::Moments;
 pub(crate) use moments::statistics;
 pub(crate) mod cast;
 mod interval_input;

@@ -93,7 +93,11 @@ impl RowStore {
         &self.engine
     }
 }
-pub use sql_function::bytea_output;
+
+/// Encode a PostgreSQL bytea protocol value with the SQL output rules.
+pub fn bytea_output(bytes: &[u8], escape: bool) -> String {
+    sql_function::bytea_output(bytes, escape)
+}
 
 /// Parse a PostgreSQL protocol value using the same input conversion as SQL literals.
 pub fn postgres_input(raw: String, ty: sql_types::Oid, modifier: i32) -> error::Result<values::ScalarValue> {
