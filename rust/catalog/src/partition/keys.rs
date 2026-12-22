@@ -145,6 +145,9 @@ impl Datum {
         if let Ok(Some(n)) = value.as_i64() {
             return Ok(Self::Number(n));
         }
+        if let Ok(Some(float)) = value.as_float() {
+            return Ok(Self::Float(values::float_key(float)));
+        }
         if let Ok(Some(bytes)) = value.as_bytes() {
             return Ok(Self::Text(bytes.to_vec()));
         }

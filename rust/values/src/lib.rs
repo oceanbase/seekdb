@@ -31,6 +31,14 @@ pub use row::{Row, RowAccess};
 pub use scalar_value::ScalarValue;
 pub use scalar_value_view::{ByteStorage, NullOrder, ScalarValueView, Truth};
 
+/// PostgreSQL equality merges both signed zeros and all NaN payloads.
+/// Widen real values before comparison with double precision.
+pub fn float_key(value: f64) -> i64 {
+    if value == 0.0 { 0 }
+    else if value.is_nan() { f64::NAN.to_bits() as i64 }
+    else { value.to_bits() as i64 }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InvalidRow,

@@ -365,6 +365,7 @@ fn literal(value: &Datum, ty: Oid, cast: Option<&str>, style: DateStyle) -> Resu
             .replace('\'', "''"),
         Datum::Numeric(n) if !n.is_negative() && n.scale() > 0 => return Ok(n.to_sql_text()),
         Datum::Numeric(n) => n.to_sql_text(),
+        Datum::Float(bits) => crate::partition::float_text(*bits, ty),
         Datum::Number(n) => match ty {
             Oid::BOOL => return Ok((*n != 0).to_string()),
             Oid::MONEY => sql_types::postgres::Money(*n).to_string(),

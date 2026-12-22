@@ -124,7 +124,7 @@ impl CatalogEdit<'_> {
                     | Oid::TEXT
                     | Oid::BPCHAR
                     | Oid::VARCHAR
-            ) && !(matches!(ty, Oid::NUMERIC | Oid::TIMESTAMP | Oid::MONEY | Oid::RECORD | Oid::INT4_RANGE | Oid::INT2_ARRAY | Oid::INT4_ARRAY
+            ) && !(matches!(ty, Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8 | Oid::TIMESTAMP | Oid::MONEY | Oid::RECORD | Oid::INT4_RANGE | Oid::INT2_ARRAY | Oid::INT4_ARRAY
                 | Oid::OID_ARRAY | Oid::TEXT_ARRAY) && strategy != Strategy::Hash)
             {
                 return Err(Error::UnsupportedConstraint);

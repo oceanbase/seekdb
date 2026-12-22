@@ -64,7 +64,7 @@ pub(in super::super) fn variables(p: &Predicate) -> Option<[&Var; 2]> {
         return None;
     }
     let (a, b) = (left.sql_type()?, right.sql_type()?);
-    if !(a.is_signed_integer() && a == b)
+    if !((a.is_signed_integer() || matches!(a.oid(), Oid::FLOAT4 | Oid::FLOAT8)) && a == b)
         && ![a, b].iter().all(|t| {
             matches!(t.oid(), Oid::VARCHAR | Oid::TEXT)
                 && t.text_collation() == Some(charset::TextCollation::C)

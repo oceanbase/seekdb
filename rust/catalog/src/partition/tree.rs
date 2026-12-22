@@ -53,6 +53,7 @@ impl PartitionMap {
             .map(|(datum, ty)| {
                 let mut text = match datum {
                     Datum::Null => "null".into(),
+                    Datum::Float(bits) => float_text(*bits, *ty),
                     Datum::Numeric(n) => n.to_sql_text(),
                     Datum::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
                     Datum::Number(n) => match *ty {

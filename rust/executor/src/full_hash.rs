@@ -99,12 +99,19 @@ fn key(row: &[ScalarValue], slots: &[(InputSlot, InputSlot)], left: bool) -> Res
                 let high = (n >> 32) as i32;
                 (n as i32) ^ if n >= 0 { high } else { !high }
             }
-            // Code generation permits byte equality only for binary
-            // collations. The fingerprint never substitutes for equality.
-            Err(_) => {
-                let Some(bytes) = value.as_bytes()? else { return Ok(None) };
-                sql_types::postgres::hash_bytes_extended(bytes, 0) as i32
-            }
+            Err(_) => match value.as_float() {
+                Ok(None) => return Ok(None),
+                Ok(Some(f)) => {
+                    let bits = values::float_key(f);
+                    (bits ^ (bits >> 32)) as i32
+                }
+                // Only binary collations permit byte equality. A hash
+                // match still requires a comparison of every key field.
+                Err(_) => {
+                    let Some(bytes) = value.as_bytes()? else { return Ok(None) };
+                    sql_types::postgres::hash_bytes_extended(bytes, 0) as i32
+                }
+            },
         };
         if slots.len() == 1 { return Ok(Some(folded)); }
         hash = hash.rotate_left(1) ^ sql_types::postgres::hash_int4(folded);
@@ -119,7 +126,11 @@ fn equal_keys(left: &Row, right: &Row, slots: &[(InputSlot, InputSlot)]) -> Resu
         let same = match a.as_i64() {
             Ok(None) => false,
             Ok(Some(n)) => b.as_i64()? == Some(n),
-            Err(_) => a.as_bytes()? == b.as_bytes()?,
+            Err(_) => match a.as_float() {
+                Ok(Some(f)) => b.as_float()?.map(values::float_key) == Some(values::float_key(f)),
+                Ok(None) => false,
+                Err(_) => a.as_bytes()? == b.as_bytes()?,
+            },
         };
         if !same { return Ok(false); }
     }

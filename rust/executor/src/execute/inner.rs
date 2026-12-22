@@ -293,13 +293,7 @@ pub(super) struct TextKeys<'a> {
     _memory: Reservation<'a>,
 }
 
-// PostgreSQL equality merges both signed zeros and all NaN payloads.
-// Widen real values before comparison with double precision.
-pub(super) fn float_key(value: f64) -> i64 {
-    if value == 0.0 { 0 }
-    else if value.is_nan() { f64::NAN.to_bits() as i64 }
-    else { value.to_bits() as i64 }
-}
+pub(super) use values::float_key;
 
 fn insert_key(keys: &mut std::collections::HashSet<i64>, reservation: &mut Reservation<'_>, value: i64) -> bool {
     if keys.len() == keys.capacity() {

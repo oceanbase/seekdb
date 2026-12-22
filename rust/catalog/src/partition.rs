@@ -101,6 +101,8 @@ impl KeyOrder {
                 n.cmp(&0)
             }
             (Self::Unsigned, Datum::Number(a), Datum::Number(b)) => (*a as u32).cmp(&(*b as u32)),
+            (_, Datum::Float(a), Datum::Float(b)) =>
+                f64::from_bits(*a as u64).total_cmp(&f64::from_bits(*b as u64)),
             (_, Datum::Numeric(a), Datum::Numeric(b)) => a.compare(b),
             (_, Datum::Number(a), Datum::Number(b)) => a.cmp(b),
             (_, Datum::Text(a), Datum::Text(b)) => a.cmp(b),
@@ -155,6 +157,8 @@ pub enum Datum {
     Min,
     Null,
     Number(i64),
+    /// Widened, canonical bits keep infinities and NaN lossless in JSON bounds.
+    Float(i64),
     Numeric(#[serde(with = "numeric")] values::Decimal),
     Text(Vec<u8>),
     Max,
@@ -184,6 +188,12 @@ pub enum Bound {
     Default,
 }
 
+pub(crate) fn float_text(bits: i64, ty: Oid) -> String {
+    use sql_types::postgres::FloatText;
+    let value = f64::from_bits(bits as u64);
+    if ty == Oid::FLOAT4 { FloatText(value as f32).to_string() } else { FloatText(value).to_string() }
+}
+
 impl Bound {
     pub(crate) fn decode(class: &Class) -> Result<Self> {
         serde_json::from_str(class.relpartbound.as_deref().ok_or(Error::InvalidCatalog)?)
@@ -193,6 +203,7 @@ impl Bound {
     pub(crate) fn validate(&self, strategy: Strategy, types: &[Oid]) -> Result<()> {
         let valid = |d: &Datum, t: Oid| match d {
             Datum::Min | Datum::Max | Datum::Null => true,
+            Datum::Float(_) => matches!(t, Oid::FLOAT4 | Oid::FLOAT8),
             Datum::Numeric(_) => t == Oid::NUMERIC,
             Datum::Number(n) => match t {
                 Oid::BOOL => matches!(*n, 0 | 1),
@@ -277,7 +288,7 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
                 let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
                 n as u64
             }
-            (_, Datum::Numeric(_)) => return Err(Error::InvalidPartition),
+            (_, Datum::Numeric(_) | Datum::Float(_)) => return Err(Error::InvalidPartition),
             (_, Datum::Number(n)) => {
                 let high = (n >> 32) as u32;
                 let key = (*n as u32) ^ if *n >= 0 { high } else { !high };
