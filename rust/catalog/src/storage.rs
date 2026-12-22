@@ -18,6 +18,8 @@ use storage_row::TabletId;
 use row_store::key;
 use std::num::NonZeroU64;
 
+mod locks;
+pub(crate) use locks::{lock_or_retry, with_lock_retry};
 mod lookup;
 mod records;
 pub(crate) use records::Records;

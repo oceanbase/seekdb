@@ -114,7 +114,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
+        self.catalog.lock_role_creation(&self.storage, &definition)?;
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))
     }
 

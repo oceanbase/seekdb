@@ -360,6 +360,24 @@ impl MembershipWrites {
 }
 
 impl LockedMemberships {
+    // GRANT and REVOKE wait for existing rows before pinning new references.
+    // A pending revoke must finish before a reverse grant decides a cycle.
+    // Options and no-ops leave the set of membership paths unchanged.
+    fn protect_grants(&self, tx: &dyn Edit) -> error::Result<()> {
+        let changes = &self.0;
+        if changes.inserts.is_empty() && changes.existing.values().all(|(_, after)| after.is_some()) {
+            return Ok(());
+        }
+        let endpoints = changes.inserts.iter()
+            .flat_map(|row| [row.member, row.grantor])
+            .filter(|&id| id != SUPERUSER)
+            .collect::<BTreeSet<_>>();
+        for id in endpoints {
+            lock_or_retry(tx, role::role_object(id)?, ObjectLockMode::AccessShare)?;
+        }
+        lock_membership_graph(tx)
+    }
+
     pub(super) fn apply(self, writer: Writer<'_>) -> Result<(), Error> {
         for (before, after) in self.0.existing.into_values() {
             match after {
@@ -370,6 +388,11 @@ impl LockedMemberships {
         // Only decide cycles after serialization. A pending grant can close
         // a path across databases, and a pending revoke can break one.
         for row in self.0.inserts {
+            // A member or grantor may have disappeared while other rows
+            // were being locked. Never resolve a replacement by name.
+            for id in [row.member, row.grantor] {
+                writer.read.get::<Role>(id)?.ok_or(Error::ConcurrentRoleDrop(id))?;
+            }
             if writer.read.reaches(row.roleid, row.member, Path::Member)? {
                 let role = writer.read.require::<Role>(row.roleid)?;
                 let member = writer.read.require::<Role>(row.member)?;
@@ -448,12 +471,12 @@ impl Reader<'_> {
     }
 }
 
-/// The same role may occur as target, member and grantor. Acquire its
-/// strongest required lock once, in OID order across the statement.
+/// Bind identities and check grantors before waiting, as in AddRoleMems
+/// and DelRoleMems. Only targets serialize changes to their ADMIN paths.
 struct BoundMemberships<'a> {
     targets: Vec<(Role, Oid)>,
     members: Vec<(&'a str, Oid)>,
-    locks: BTreeMap<Oid, ObjectLockMode>,
+    target_ids: BTreeSet<Oid>,
     change: MembershipChange,
 }
 
@@ -462,39 +485,63 @@ impl<'a> MembershipRequest<'a> {
         let members = self.members.iter().map(|&name| Ok((name, read.role_id(name)?)))
             .collect::<Result<Vec<_>, Error>>()?;
         let mut targets = Vec::new();
-        let mut locks = BTreeMap::new();
+        let mut target_ids = BTreeSet::new();
         let granting = matches!(self.change, MembershipChange::Grant(_));
-        // AddRoleMems and DelRoleMems resolve the grantor before waiting.
         for &name in self.roles {
             let id = read.role_id(name)?;
-            if locks.insert(id, ObjectLockMode::ShareUpdateExclusive).is_none() {
+            if target_ids.insert(id) {
                 let role = read.require::<Role>(id)?;
                 let grantor = read.grantor(actor, &role, self.grantor, granting, self.group)?;
                 targets.push((role, grantor));
             }
         }
-        for id in members.iter().map(|&(_, id)| id).chain(targets.iter().map(|&(_, grantor)| grantor)) {
-            locks.entry(id).or_insert(ObjectLockMode::AccessShare);
-        }
-        Ok(BoundMemberships { targets, members, locks, change: self.change })
+        Ok(BoundMemberships { targets, members, target_ids, change: self.change })
     }
 }
 
+// Use one self-conflicting mode for topology changes. Allowing concurrent
+// revokes and upgrading on a later GRANT would deadlock two such transactions.
+// pg_auth_members has a global lock key even for sessions in different databases.
+fn lock_membership_graph(tx: &dyn Edit) -> error::Result<()> {
+    let graph = catalog_storage::LockObject {
+        kind: catalog_storage::ObjectLockKind::Table,
+        id: GLOBAL.relation_lock(Membership::DEF.oid)?,
+    };
+    lock_or_retry(tx, graph, ObjectLockMode::ShareUpdateExclusive)
+}
+
 impl DatabaseCatalog<'_> {
+    pub fn lock_role_creation(
+        &self, tx: &impl catalog_storage::SchemaChange, definition: &RoleDefinition<'_>,
+    ) -> error::Result<()> {
+        // Only a new role with both parents and members can connect two
+        // existing paths. Serialize that bridge before taking its snapshot.
+        if definition.parents.is_empty() || (definition.members.is_empty() && definition.admins.is_empty()) {
+            return Ok(self.lock_settings(tx)?);
+        }
+        with_lock_retry(tx, || {
+            self.lock_settings(tx)?;
+            lock_membership_graph(tx)
+        })
+    }
+
     pub fn change_memberships(
         &self, tx: &impl catalog_storage::SchemaChange, actor: Oid, request: MembershipRequest<'_>,
     ) -> error::Result<Vec<MembershipNotice>> {
         let initial = tx.view()?;
         let bound = request.bind(ClusterCatalog.shared(initial.as_ref()), actor)?;
-        let (locked, notices) = self.lock_drop_targets(tx, || {
+        let (locked, notices) = with_lock_retry(tx, || {
             let edit = ClusterCatalog.edit(tx, initial.as_ref());
-            for (&id, &mode) in &bound.locks {
-                edit.lock_role(id, mode)?;
+            for &id in &bound.target_ids {
+                edit.lock_role(id, ObjectLockMode::ShareUpdateExclusive)?;
             }
             let current = tx.view()?;
             let edit = ClusterCatalog.edit(tx, current.as_ref());
             let writer = edit.shared();
-            for &id in bound.locks.keys() {
+            for id in bound.target_ids.iter().copied()
+                .chain(bound.members.iter().map(|&(_, id)| id))
+                .chain(bound.targets.iter().map(|&(_, grantor)| grantor))
+            {
                 writer.read.get::<Role>(id)?.ok_or(Error::ConcurrentRoleDrop(id))?;
             }
             let mut changes = MembershipWrites::default();
@@ -502,7 +549,9 @@ impl DatabaseCatalog<'_> {
             for (role, grantor) in &bound.targets {
                 writer.plan_memberships(role, *grantor, &bound.members, bound.change, &mut changes, &mut notices)?;
             }
-            Ok((changes.lock(writer)?, notices))
+            let locked = changes.lock(writer)?;
+            locked.protect_grants(tx)?;
+            Ok((locked, notices))
         })?;
 
         let current = tx.view()?;

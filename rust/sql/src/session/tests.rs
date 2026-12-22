@@ -259,6 +259,99 @@ fn membership_waiters_leave_unrelated_ddl_unblocked() {
 }
 
 #[test]
+fn membership_row_waiters_do_not_pin_the_member_or_grantor() {
+    for statement in [
+        "REVOKE recipient FROM spare GRANTED BY donor",
+        "GRANT recipient TO spare WITH SET FALSE GRANTED BY donor",
+        "GRANT recipient TO spare, fresh WITH SET FALSE GRANTED BY donor",
+    ] {
+        for dropped in ["spare", "donor"] {
+            with_role_waiter(
+                &["CREATE ROLE fresh", "GRANT recipient TO donor WITH ADMIN OPTION",
+                  "GRANT recipient TO spare GRANTED BY donor", "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+                &[statement],
+                &[&format!("DROP ROLE {dropped}")],
+                Some(sql_error::SqlState::INTERNAL_ERROR),
+                |s| {
+                    assert!(query(s, &format!("SELECT oid FROM pg_roles WHERE rolname='{dropped}'")).unwrap().is_empty());
+                    assert_eq!(query(s, "SELECT pg_has_role('fresh','recipient','MEMBER')").unwrap(),
+                        query(s, "SELECT false").unwrap());
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn earlier_membership_statement_does_not_block_unrelated_ddl() {
+    for prior in [
+        "GRANT x TO z",
+        "GRANT x TO y",
+        "GRANT x TO y WITH SET FALSE",
+        "REVOKE x FROM y",
+        "REVOKE x FROM z",
+    ] {
+        with_role_waiter(
+            &["CREATE ROLE x", "CREATE ROLE y", "CREATE ROLE z", "GRANT x TO y",
+              "GRANT recipient TO donor WITH ADMIN OPTION", "GRANT recipient TO spare GRANTED BY donor",
+              "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+            &["BEGIN", prior, "REVOKE recipient FROM spare GRANTED BY donor"],
+            &["CREATE TABLE unrelated(i int)"],
+            Some(sql_error::SqlState::INTERNAL_ERROR),
+            |s| {
+                assert_eq!(query(s, "SELECT pg_has_role('y','x','SET'), pg_has_role('z','x','MEMBER')").unwrap(),
+                    query(s, "SELECT true, false").unwrap());
+                query(s, "DROP ROLE donor").unwrap();
+            },
+        );
+    }
+}
+
+#[test]
+fn membership_revoke_then_grant_avoids_lock_upgrade() {
+    with_role_waiter(
+        &["CREATE ROLE x", "CREATE ROLE y", "CREATE ROLE z", "GRANT x TO y",
+          "GRANT recipient TO spare", "COMMIT", "BEGIN", "REVOKE x FROM y"],
+        &["BEGIN", "REVOKE recipient FROM spare", "GRANT recipient TO donor"],
+        &["GRANT x TO z"],
+        None,
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('y','x','MEMBER'), pg_has_role('z','x','MEMBER')").unwrap(),
+                query(s, "SELECT false, true").unwrap());
+        },
+    );
+}
+
+#[test]
+fn initial_members_cannot_bridge_a_concurrent_grant_into_a_cycle() {
+    with_role_waiter(
+        &["GRANT donor TO recipient"],
+        &["CREATE ROLE bridge IN ROLE recipient ROLE donor"],
+        &["CREATE TABLE unrelated(i int)"],
+        Some(sql_error::SqlState::INVALID_GRANT_OPERATION),
+        |s| assert!(query(s, "SELECT oid FROM pg_roles WHERE rolname='bridge'").unwrap().is_empty()),
+    );
+}
+
+#[test]
+fn mixed_membership_batch_rolls_back_options_and_new_dependencies() {
+    with_role_waiter(
+        &["CREATE ROLE fresh", "CREATE ROLE bad", "GRANT recipient TO donor WITH ADMIN OPTION",
+          "GRANT recipient TO spare GRANTED BY donor", "COMMIT", "BEGIN", "GRANT bad TO recipient"],
+        &["GRANT recipient TO spare, fresh, bad WITH SET FALSE GRANTED BY donor"],
+        &[],
+        Some(sql_error::SqlState::INVALID_GRANT_OPERATION),
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('spare','recipient','SET'), pg_has_role('fresh','recipient','MEMBER')").unwrap(),
+                query(s, "SELECT true, false").unwrap());
+            query(s, "REVOKE recipient FROM spare GRANTED BY donor").unwrap();
+            query(s, "DROP OWNED BY donor").unwrap();
+            query(s, "DROP ROLE donor").unwrap();
+        },
+    );
+}
+
+#[test]
 fn concurrent_opposite_grants_cannot_close_a_cycle() {
     with_role_waiter(
         &["GRANT donor TO recipient"],

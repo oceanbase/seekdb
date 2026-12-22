@@ -77,13 +77,16 @@ pub struct RoleDefinition<'a> {
     pub parents: Vec<&'a str>,
 }
 
+pub(super) fn role_object(id: Oid) -> Result<catalog_storage::LockObject, Error> {
+    Ok(catalog_storage::LockObject {
+        kind: catalog_storage::ObjectLockKind::Role,
+        id: GLOBAL.lock_key(id)?,
+    })
+}
+
 impl ClusterEdit<'_> {
     pub(super) fn lock_role(&self, id: Oid, mode: catalog_storage::ObjectLockMode) -> Result<(), Error> {
-        let object = catalog_storage::LockObject {
-            kind: catalog_storage::ObjectLockKind::Role,
-            id: GLOBAL.lock_key(id)?,
-        };
-        self.tx.lock(object, mode, false)?;
+        self.tx.lock(role_object(id)?, mode, false)?;
         Ok(())
     }
 
