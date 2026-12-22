@@ -514,6 +514,7 @@ fn extended_explain_describes_the_physical_operators() {
     let access = plan.explain(|_| b"the_index").unwrap();
     assert_eq!((access.access, access.key), (b"PRIMARY KEY LOOKUP".as_slice(), Some(b"PRIMARY".as_slice())));
     let description = plan.explain_extended(|_| b"sample", |_| b"the_index");
+    assert!(!description.contains("0x") && !description.contains("PhysicalExpr"), "{description}");
     let lines = description.lines().collect::<Vec<_>>();
     let addition = format!("function_oid: {:?}", procedure::INT4PL);
     assert!(matches!(lines.as_slice(), [projection, filter, scan]

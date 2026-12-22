@@ -24,24 +24,9 @@ pub(super) mod mutation;
 pub(super) use json_plan::{Analysis, physical_lines, json_columns, json_plan};
 
 use super::{Access, Oid, Parameters, QueryRows};
+use crate::select::hash_pair_type;
 use crate::{select, system_view};
 use query::{Expr, Function, Predicate};
-
-// HashPairs describes logical left/right rows. EXPLAIN presents the
-// probe input first, so building the left input reverses the labels.
-fn hash_pair_type(output: executor::plan::JoinOutput, right_preserved: bool, build_left: bool) -> &'static str {
-    use executor::plan::JoinOutput::*;
-    match (output, right_preserved, build_left) {
-        (Matches, false, _) => "Inner",
-        (PreserveLeft { .. }, true, _) => "Full",
-        (PreserveLeft { .. }, false, false) | (Matches, true, true) => "Left",
-        (PreserveLeft { .. }, false, true) | (Matches, true, false) => "Right",
-        (Semi, _, false) => "Semi",
-        (Semi, _, true) => "Right Semi",
-        (Anti, _, false) => "Anti",
-        (Anti, _, true) => "Right Anti",
-    }
-}
 
 struct Barrier {
     name: String,
@@ -197,7 +182,15 @@ pub(super) fn describe(
         if let Some(scan) = nested_scan(resolver, expanded, filters.len(), verbose)? {
             // A transparent view keeps exposed labels on a sequential scan.
             // Index keys always refer to the rewritten base attributes.
-            let base_terms = scan.filters.iter().map(|p| filter(resolver, scan.base, &scan.range, p)).collect();
+            let base_terms = scan.filters.iter().map(|p| {
+                // A barrier keeps its child in a separate query scope. Render a
+                // comparison as a unit so each operand retains its peer's type.
+                if !scan.barriers.is_empty() && matches!(p, Predicate::Compare { .. }) {
+                    let expr = Expr::Predicate(Box::new(p.clone()));
+                    return Ok(resolver.plan_term(None, scan.base, &expr, verbose)?);
+                }
+                filter(resolver, scan.base, &scan.range, p)
+            }).collect();
             let original = std::mem::replace(&mut terms, base_terms);
             if scan.barriers.is_empty() && scan.filters.len() == filters.len() {
                 exposed_terms = Some(original);

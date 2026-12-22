@@ -505,6 +505,61 @@ fn scan_explanation<'a, I>(
     }
 }
 
+// HashPairs describes logical left/right rows. EXPLAIN presents the
+// probe input first, so building the left input reverses the labels.
+pub(crate) fn hash_pair_type(output: executor::plan::JoinOutput, right_preserved: bool, build_left: bool) -> &'static str {
+    use executor::plan::JoinOutput::*;
+    match (output, right_preserved, build_left) {
+        (Matches, false, _) => "Inner",
+        (PreserveLeft { .. }, true, _) => "Full",
+        (PreserveLeft { .. }, false, false) | (Matches, true, true) => "Left",
+        (PreserveLeft { .. }, false, true) | (Matches, true, false) => "Right",
+        (Semi, _, false) => "Semi",
+        (Semi, _, true) => "Right Semi",
+        (Anti, _, false) => "Anti",
+        (Anti, _, true) => "Right Anti",
+    }
+}
+
+// The physical fallback also reaches clients via EXPLAIN. Debug-printing a
+// compiled expression exposes addresses and can expand cached execution state.
+fn describe_routines(description: &mut String, expr: &scalar::PhysicalExpr) {
+    expr.visit_functions(&mut |oid| {
+        write!(description, " function_oid: {oid:?}").expect("writing to a String cannot fail");
+    });
+}
+
+fn describe_keys(description: &mut String, keys: &[executor::plan::SortKey]) -> std::fmt::Result {
+    use sql_types::query::SortComparison;
+    for key in keys {
+        let comparison = match key.comparison {
+            SortComparison::Default => "",
+            SortComparison::TextPattern => " text pattern",
+            SortComparison::RecordImage => " record image",
+        };
+        let direction = if key.descending { "DESC" } else { "ASC" };
+        let nulls = if key.nulls_first { "FIRST" } else { "LAST" };
+        write!(description, " (slot {}{comparison} {direction} NULLS {nulls})", key.slot.0)?;
+    }
+    Ok(())
+}
+
+fn describe_window(
+    description: &mut String,
+    partition: &[executor::plan::SortKey],
+    peers: &[executor::plan::SortKey],
+) -> std::fmt::Result {
+    if !partition.is_empty() {
+        description.push_str(" PARTITION BY");
+        describe_keys(description, partition)?;
+    }
+    if !peers.is_empty() {
+        description.push_str(" ORDER BY");
+        describe_keys(description, peers)?;
+    }
+    Ok(())
+}
+
 fn describe_node<'a, T, I>(
     description: &mut String, node: &'a PhysicalNode<T, I>, indent: usize,
     table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],
@@ -533,16 +588,18 @@ fn describe_node<'a, T, I>(
         PhysicalNode::FunctionScan { .. } => write!(description, "Function scan"),
         PhysicalNode::ProjectSet { .. } => write!(description, "ProjectSet"),
         PhysicalNode::MergeAppend { children, .. } => {
-            writeln!(description, "Merge Append")?;
+            description.push_str("Merge Append");
             for child in children.iter() {
+                description.push('\n');
                 describe_node(description, child, indent + 2, table_name, index_name)?;
             }
             Ok(())
         }
         PhysicalNode::Append { children } | PhysicalNode::ValueRows { children } => {
             let label = if matches!(node, PhysicalNode::ValueRows { .. }) { "Values Scan" } else { "Append" };
-            writeln!(description, "{label}")?;
+            description.push_str(label);
             for child in children {
+                description.push('\n');
                 describe_node(description, child, indent + 2, table_name, index_name)?;
             }
             Ok(())
@@ -551,6 +608,7 @@ fn describe_node<'a, T, I>(
             writeln!(description, "Scalar subqueries")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             for probe in probes {
+                description.push('\n');
                 describe_node(description, &probe.input, indent + 2, table_name, index_name)?;
             }
             Ok(())
@@ -564,23 +622,52 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::Filter { predicates, .. } => write!(description, "Filter {predicates:?}"),
-        PhysicalNode::Projection { expressions: Projection::Expressions { items, .. }, .. } =>
-            write!(description, "Projection {items:?}"),
+        PhysicalNode::Filter { predicates, .. } => {
+            write!(description, "Filter ({} predicates)", predicates.len())?;
+            for predicate in predicates {
+                describe_routines(description, predicate);
+            }
+            Ok(())
+        }
+        PhysicalNode::Projection { expressions: Projection::Expressions { items, .. }, .. } => {
+            write!(description, "Projection ({} columns)", items.len())?;
+            for item in items {
+                if let executor::plan::ProjectionItem::Compute { expr, .. } = item {
+                    describe_routines(description, expr);
+                }
+            }
+            Ok(())
+        }
         PhysicalNode::Projection { expressions: Projection::Prefix(width), .. } =>
             write!(description, "Projection (first {width} columns)"),
-        PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
-        PhysicalNode::SetOp { operator, hashed, .. } => write!(description, "{}SetOp {}", if *hashed { "Hash" } else { "" }, operator.command()),
-        PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
-        PhysicalNode::Aggregate { keys, expressions, hashed, .. } => {
-            let strategy = if *hashed { "HashAggregate" } else { "Aggregate" };
-            write!(description, "{strategy} {expressions:?} by {keys:?}")
+        PhysicalNode::Sort { keys, .. } => {
+            description.push_str("Sort");
+            describe_keys(description, keys)
         }
-        PhysicalNode::WindowAggregates { partition, expressions, outputs, .. } => write!(description, "Window aggregates {expressions:?} into {outputs:?} by {partition:?}"),
-        PhysicalNode::WindowRows { partition, outputs, .. } => match outputs.as_slice() {
-            [(slot, executor::plan::WindowValue::RowNumber)] => write!(description, "Row number into slot {} by {partition:?}", slot.0),
-            _ => write!(description, "Window rows {outputs:?} by {partition:?}"),
-        },
+        PhysicalNode::SetOp { operator, hashed, .. } => write!(description, "{}SetOp {}", if *hashed { "Hash" } else { "" }, operator.command()),
+        PhysicalNode::Distinct { keys, .. } => {
+            description.push_str("Distinct");
+            describe_keys(description, keys)
+        }
+        PhysicalNode::Aggregate { keys, expressions, hashed, sets, .. } => {
+            let strategy = if *hashed { "HashAggregate" } else { "Aggregate" };
+            write!(description, "{strategy} ({} expressions)", expressions.len())?;
+            if !sets.is_empty() {
+                write!(description, " ({} grouping sets)", sets.len())?;
+            }
+            describe_keys(description, keys)
+        }
+        PhysicalNode::WindowAggregates { partition, peers, outputs, .. } => {
+            write!(description, "Window aggregates ({} outputs)", outputs.len())?;
+            describe_window(description, partition, peers)
+        }
+        PhysicalNode::WindowRows { partition, peers, outputs, .. } => {
+            match outputs.as_slice() {
+                [(slot, executor::plan::WindowValue::RowNumber)] => write!(description, "Row number into slot {}", slot.0)?,
+                _ => write!(description, "Window rows ({} outputs)", outputs.len())?,
+            }
+            describe_window(description, partition, peers)
+        }
         PhysicalNode::LockRows { .. } => write!(description, "LockRows"),
         PhysicalNode::Page { count, offset, .. } => match offset {
             Some(offset) => write!(description, "Limit {count} Offset {offset}"),
@@ -598,20 +685,35 @@ fn describe_node<'a, T, I>(
         }
         PhysicalNode::Join { outer, inner, method, condition } => {
             use executor::plan::JoinMethod;
+            let hash_label;
             let (label, probe) = match method {
                 JoinMethod::NestedLoop { probe } => ("Nested loop join", probe.is_some()),
                 JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. } => ("Hash Join", false),
-                JoinMethod::HashPairs { .. } if matches!(condition.output, executor::plan::JoinOutput::Matches) => ("Hash Join", false),
-                JoinMethod::HashPairs { .. } => (if condition.left_nulls.is_some() { "Hash Full Join" } else { "Hash Right Join" }, false),
+                JoinMethod::HashPairs { build_left, .. } => {
+                    let kind = hash_pair_type(condition.output, condition.left_nulls.is_some(), *build_left);
+                    if kind == "Inner" {
+                        ("Hash Join", false)
+                    } else {
+                        hash_label = format!("Hash {kind} Join");
+                        (hash_label.as_str(), false)
+                    }
+                }
                 JoinMethod::CountedHash { .. } => ("Hash Join",false),
                 JoinMethod::HashRightSemi { .. } => ("Hash Right Semi Join",false),
                 JoinMethod::MergeRightAnti { .. } => ("Merge Right Anti Join", false),
                 JoinMethod::ConstantFull { .. } => ("Merge Full Join", false),
                 JoinMethod::Merge { .. } | JoinMethod::RecordMerge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::MergeDescending { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
             };
-            writeln!(description, "{label}")?;
-            describe_node(description, outer, indent + 2, table_name, index_name)?;
-            inner_plan(description, inner, probe)
+            write!(description, "{label}")?;
+            if matches!(method, JoinMethod::HashPairs { build_left: true, .. }) {
+                inner_plan(description, inner, false)?;
+                writeln!(description)?;
+                describe_node(description, outer, indent + 2, table_name, index_name)
+            } else {
+                writeln!(description)?;
+                describe_node(description, outer, indent + 2, table_name, index_name)?;
+                inner_plan(description, inner, probe)
+            }
         }
         PhysicalNode::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;

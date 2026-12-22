@@ -1147,6 +1147,16 @@ impl PhysicalExpr {
         bytes
     }
 
+    /// Report the bound scalar routines, without exposing runtime function
+    /// pointers, parameter values or the contents of evaluation caches.
+    pub fn visit_functions(&self, visit: &mut impl FnMut(Oid)) {
+        if let PhysicalExprKind::Call { function, .. }
+        | PhysicalExprKind::ArrayComparison { function, .. } = &self.kind {
+            visit(function.oid());
+        }
+        self.kind.visit_children(|child| child.visit_functions(visit));
+    }
+
     pub fn visit_inputs(&self, visit: &mut impl FnMut(InputSlot)) {
         if let Some(slot) = self.input_slot() { visit(slot); }
         self.kind.visit_children(|child| child.visit_inputs(visit));
