@@ -189,7 +189,8 @@ def footprint(pid, directory):
     for path in (directory / "store").rglob("*"):
         try:
             if path.is_file():
-                group = path.parent.name
+                # The tablet store is a single file, and WAL uses a directory.
+                group = "sstables" if path.name == "sstables" else path.parent.name
                 files[group if group in files else "other"] += path.stat().st_blocks * 512
         except FileNotFoundError:
             pass  # A background compaction reclaimed this file.
