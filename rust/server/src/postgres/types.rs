@@ -39,6 +39,9 @@ pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<Vec<Option<Type
             return Ok(None);
         }
         Oid(oid).as_builtin()
+            // Clock values have result encoders but no scalar Bind decoder.
+            // Reject explicit hints before the client sends any values.
+            .filter(|ty| !matches!(*ty, Oid::TIME | Oid::TIME_WITH_TIME_ZONE))
             .filter(|ty| !ty.pseudo() && ty.sql_type().supports_value())
             .and_then(|ty| wire_type(ty).ok())
             .map(Some)
