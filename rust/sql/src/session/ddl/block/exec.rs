@@ -183,18 +183,7 @@ pub(super) struct Execution<'a, 'tx> {
     pub read_only: bool,
 }
 
-pub(super) fn annotate(error: error::Error, update: impl FnOnce(&mut Diagnostic)) -> error::Error {
-    if engine::transaction_failure(&error).is_some() {
-        return error;
-    }
-    match crate::into_diagnostic(error) {
-        Ok(mut report) => {
-            update(&mut report);
-            report.into()
-        }
-        Err(cause) => crate::OutputError(cause).into(),
-    }
-}
+pub(super) use crate::session::spi::annotate;
 
 pub(super) fn sql_context(error: error::Error, source: &[u8], start: usize) -> error::Error {
     annotate(error, |report| {
@@ -783,7 +772,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         } = command
         {
             let plan =
-                super::compile_read(&access, query, mode).map_err(|error| parsed.locate(error))?;
+                crate::session::spi::prepare_select(&access, query, mode).map_err(|error| parsed.locate(error))?;
             let rows = super::read::execute(
                 self.session,
                 &access,
@@ -808,8 +797,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                         "query has no destination for result data",
                     ).into());
                 }
-                self.session
-                    .block_write(&access, pending, (write, cursor.as_deref()), (mode, &parameters), None, self.settings)
+                run.write(self.session, &access, pending, (write, cursor.as_deref()), (mode, &parameters), None)
                     .map_err(|error| {
                         if dynamic {
                             super::locate_body(error, source, parser::Span::default())
@@ -861,6 +849,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         using: Option<Vec<(SqlType, ScalarValue)>>,
         scope: Scope,
         into: &IntoTarget,
+        run: Run<'_>,
     ) -> error::Result<()> {
         let env = self.environment();
         let access = env.access()?;
@@ -892,13 +881,12 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             .as_deref_mut()
             .ok_or_else(sql_error::unsupported)?;
         let mut output = Default::default();
-        let count = self.session.block_write(
-            &access,
+        let count = run.write(
+            self.session, &access,
             pending,
             (write, cursor.as_deref()),
             (mode, &parameters),
             Some(&mut output),
-            self.settings,
         ).map_err(|error| super::locate_body(error, source, parser::Span::default()))?;
         if dynamic {
             self.frame.processed = count;
@@ -1043,7 +1031,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             Action::Assert { condition, message } => {
                 self.check_assertion(condition, message.as_ref(), scope, run)?;
             }
-            Action::Returning { source, into } => self.returning(source, None, scope, into)?,
+            Action::Returning { source, into } => self.returning(source, None, scope, into, run)?,
             Action::Write(source) | Action::Utility(source) => {
                 let n = self.command(source, None, scope, run)
                     .map_err(|error| sql_context(error, source, 0))?;
@@ -1058,7 +1046,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     if let Some(write) =
                         parser::block_returning(sql.as_bytes(), super::stack_bounds())
                     {
-                        self.returning(write, Some(parameters), scope, into)?;
+                        self.returning(write, Some(parameters), scope, into, run)?;
                         return Ok(Flow::Next);
                     }
                     let env = self.environment();

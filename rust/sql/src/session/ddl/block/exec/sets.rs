@@ -19,7 +19,7 @@ use super::{
     Scope, Session,
 };
 use crate::rows::{Access, DeferredChecks};
-use crate::session::{compile_read, spi::Spi, output_batch_size};
+use crate::session::{spi::{prepare_select, Spi}, output_batch_size};
 use executor::MemoryLimit;
 use sql_error::{Diagnostic, SqlState};
 use sql_function::SetContext;
@@ -286,7 +286,7 @@ impl Execution<'_, '_> {
                         explain: None,
                     } => {
                         let plan =
-                            compile_read(&access, query, mode).map_err(|err| parsed.locate(err))?;
+                            prepare_select(&access, query, mode).map_err(|err| parsed.locate(err))?;
                         Ok((plan, parameters))
                     }
                     crate::Statement::Ddl(crate::DdlStatement::CreateAs { .. }) => {

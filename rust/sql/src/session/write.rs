@@ -28,7 +28,7 @@ use crate::write::{Returning, RowOutput};
 
 enum Destination<'a> {
     All(&'a mut QueryRows, Option<&'a super::PreparedMetadata>),
-    Block(Option<&'a mut QueryRows>),
+    First(Option<&'a mut QueryRows>),
 }
 
 impl Destination<'_> {
@@ -40,8 +40,8 @@ impl Destination<'_> {
                 }
                 output.0 = columns.to_vec();
             }
-            Self::Block(Some(output)) => output.0 = columns.to_vec(),
-            Self::Block(None) => {}
+            Self::First(Some(output)) => output.0 = columns.to_vec(),
+            Self::First(None) => {}
         }
         Ok(())
     }
@@ -49,7 +49,7 @@ impl Destination<'_> {
     fn bind<'a>(&'a mut self, plan: &'a Returning, params: &'a [ScalarValue], eval: scalar::EvalContext<'a>) -> RowOutput<'a> {
         let (rows, first) = match self {
             Self::All(output, _) => (Some(&mut output.1), false),
-            Self::Block(returning) => (returning.as_mut().map(|output| &mut output.1), true),
+            Self::First(returning) => (returning.as_mut().map(|output| &mut output.1), true),
         };
         RowOutput { plan, params, eval, rows, first }
     }
@@ -227,46 +227,6 @@ impl Session {
             emit(&columns, rows, super::ObjectNames(Some(&access)))?;
         }
         Ok(reply)
-    }
-
-    pub(super) fn block_write(
-        &self,
-        access: &Access<'_>,
-        pending: &mut crate::rows::DeferredChecks,
-        write: (crate::WriteSource<'_>, Option<&str>),
-        params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
-        returning: Option<&mut QueryRows>,
-        settings: &super::functions::AttemptSettings,
-    ) -> error::Result<u64> {
-        let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
-        let current = access.settings.map(|(_, s)| s).unwrap_or(&self.settings);
-        let engine = self.instance.engine();
-        let resolver = access.resolver()?;
-        let statement = engine.begin_statement(txn)?;
-        let notice = |message| self.function_notice(message);
-        let mut writer = Writer {
-            details: Default::default(),
-            date_style: sql_types::postgres::DateStyle::parse(Self::date_style_for(current)),
-            sequences: &self.sequences,
-            notice: &notice,
-            references: Default::default(),
-            row_actions: Vec::new(),
-            triggers: crate::rows::Triggers::new(self, txn, access.memory, settings),
-            rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
-            engine,
-            tx: txn,
-            snapshot: &access.snapshot,
-            resolver,
-            authorized_functions: Default::default(),
-        };
-        let probe = self.cancellation_probe();
-        let result = self.execute_write(access, &mut writer, self.read_control(&probe), pending, write, params, Destination::Block(returning))
-            .and_then(|outcome| match outcome {
-                Reply::Command(_, Some(count)) => Ok(count),
-                _ => Err(sql_error::unsupported()),
-            });
-        engine.end_statement(txn, &statement, result.is_err())?;
-        result
     }
 
     fn execute_write(
@@ -607,4 +567,46 @@ impl Session {
         }
         Ok(earliest)
     }
+}
+
+impl super::spi::Run<'_> {
+    pub(super) fn write(
+        self,
+        session: &Session,
+        access: &Access<'_>,
+        pending: &mut crate::rows::DeferredChecks,
+        write: (crate::WriteSource<'_>, Option<&str>),
+        params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
+        returning: Option<&mut QueryRows>,
+    ) -> error::Result<u64> {
+        let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
+        let current = access.settings.map(|(_, s)| s).unwrap_or(&session.settings);
+        let engine = session.instance.engine();
+        let resolver = access.resolver()?;
+        let statement = engine.begin_statement(txn)?;
+        let notice = |message| session.function_notice(message);
+        let mut writer = Writer {
+            details: Default::default(),
+            date_style: sql_types::postgres::DateStyle::parse(Session::date_style_for(current)),
+            sequences: &session.sequences,
+            notice: &notice,
+            references: Default::default(),
+            row_actions: Vec::new(),
+            triggers: crate::rows::Triggers::new(session, txn, access.memory, self.settings),
+            rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
+            engine,
+            tx: txn,
+            snapshot: &access.snapshot,
+            resolver,
+            authorized_functions: Default::default(),
+        };
+        let result = session.execute_write(access, &mut writer, self.control, pending, write, params, Destination::First(returning))
+            .and_then(|outcome| match outcome {
+                Reply::Command(_, Some(count)) => Ok(count),
+                _ => Err(sql_error::unsupported()),
+            });
+        engine.end_statement(txn, &statement, result.is_err())?;
+        result
+    }
+
 }

@@ -14,35 +14,11 @@
 
 use super::super::{compile::Query, ReadPurpose};
 use super::{
-    annotate, sql_context, Access, Bindings, Execution, Parameters, Run, ScalarValue, Scope,
+    sql_context, Access, Bindings, Execution, Run, ScalarValue, Scope,
 };
 use crate::session::ReadPlan;
 use sql_error::{Diagnostic, SqlState};
 use std::borrow::Cow;
-
-pub(in crate::session::ddl::block) fn validate_cursor_write(
-    access: &Access<'_>,
-    write: crate::WriteSource<'_>,
-    mode: Parameters<'_>,
-    parsed: &crate::ParsedStatement<'_>,
-) -> error::Result<()> {
-    crate::session::write::WritePlan::compile(access, write, mode).map_err(|error| {
-        annotate(parsed.locate(error), |report| {
-            if report.state != SqlState::UNDEFINED_TABLE || report.position.is_some() {
-                return;
-            }
-            if let Some(target) = binding::write_target(write.node) {
-                let table = target.source;
-                let start = table.schema.unwrap_or(table.name).span().start;
-                report.position = write
-                    .source
-                    .get(..start)
-                    .map(|prefix| String::from_utf8_lossy(prefix).chars().count() + 1);
-            }
-        })
-    })?;
-    Ok(())
-}
 
 pub(super) struct Prepared<'q> {
     pub source: Cow<'q, [u8]>,

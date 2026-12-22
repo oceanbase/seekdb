@@ -14,7 +14,10 @@
 
 use super::{Motion, Portals, Rows};
 use crate::rows::{Access, Binding, BindingId, DeferredChecks};
-use crate::session::{spi::{Run, Spi}, ReadPlan, Session};
+use crate::session::{
+    spi::{Run, Spi},
+    ReadPlan, Session,
+};
 use executor::{ExecContext, QueryExecution};
 use std::cell::RefCell;
 use values::ScalarValue;
@@ -39,9 +42,8 @@ impl Portals {
     ) -> error::Result<u64> {
         let scroll = scroll.unwrap_or_else(|| plan.supports_backward_scan());
         let bindings = access.bindings.into_inner();
-        let bytes = size_of::<Query>()
-            + super::row_bytes(&parameters)
-            + bindings.capacity() * size_of::<Binding>();
+        let bytes =
+            size_of::<Query>() + super::row_bytes(&parameters) + bindings.capacity() * size_of::<Binding>();
         let id = self.open(name, plan.columns(), locator, scroll, pinned, control)?;
         // A failed OPEN must not reserve a name or leak the entry's charge.
         let result = self.with_rows(name, id, |rows| {
@@ -74,9 +76,13 @@ impl Rows {
         let control = run.control;
         let portals = &session.portals;
         let Some(mut query) = self.query.take() else {
-            return self.advance(portals, control, motion, is_move, || {
-                Err(sql_error::invalid_row())
-            });
+            return self.advance(
+                portals,
+                control,
+                motion,
+                is_move,
+                || Err(sql_error::invalid_row()),
+            );
         };
         let current = run.settings.snapshot();
         let settings = current.as_deref().unwrap_or(&session.settings);

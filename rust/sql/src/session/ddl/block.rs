@@ -23,7 +23,7 @@ mod trigger;
 use read::Destination;
 
 use super::{Ddl, Notices, Session};
-use crate::session::{compile_read, functions, parse, Access, Parameters};
+use crate::session::{functions, parse, spi, Access, Parameters};
 use catalog::{Oid, Resolver};
 use compile::Scope;
 pub(super) use compile::{Program, ReturnSpec};
@@ -236,16 +236,7 @@ impl Datum {
             }
             return self.cast(target);
         }
-        let input = query::Expr::Parameter(query::BoundParameter::Value {
-            index: 0,
-            parameter_type: source.sql_type(),
-        });
-        let assigned = binding::assignment_expression(&catalog, input, target.sql_type())?;
-        let program = codegen::row_assignment(&assigned, &[], target.sql_type())?;
-        let functions = functions::Calls::new(session, access);
-        let result = functions.evaluate(|ctx| {
-            Ok(program.evaluate_with_values(&[], std::slice::from_ref(value), ctx)?)
-        }).map_err(|error| {
+        let result = spi::assignment(session, access, source, target, value).map_err(|error| {
             let function = resolver.cast(source, target).ok().flatten().and_then(|cast| cast.sql_function());
             let Some(name) = function.and_then(|oid| resolver.function_label(oid).ok()) else {
                 return error;
@@ -254,9 +245,6 @@ impl Datum {
                 exec::add_context(report, format!(r#"SQL function "{name}" statement 1"#));
             })
         })?;
-        if functions.changes().is_some() {
-            return Err(sql_error::unsupported());
-        }
         Self::read(resolver, target.sql_type(), result)
     }
 
@@ -482,10 +470,10 @@ impl Session {
             Vec<ScalarValue>,
         )>,
     > {
-        let (cursor, names, constant) = match purpose {
-            ReadPurpose::Query(names) => (None, names, None),
-            ReadPurpose::Cursor(locator) => (Some(locator), None, None),
-            ReadPurpose::Expression(constant) => (None, None, Some(constant)),
+        let (purpose, names) = match purpose {
+            ReadPurpose::Query(names) => (spi::Purpose::Query, names),
+            ReadPurpose::Cursor(locator) => (spi::Purpose::Cursor(locator), None),
+            ReadPurpose::Expression(constant) => (spi::Purpose::Expression(constant), None),
         };
         let (parsed, types, parameters) = self.bind_parameters(access, source, locals, names)?;
         let mode = if types.is_empty() {
@@ -493,43 +481,8 @@ impl Session {
         } else {
             Parameters::Prepared(&types)
         };
-        let query = match parsed.classify()? {
-            crate::Statement::Select {
-                query,
-                explain: None,
-            } => query,
-            crate::Statement::Select {
-                query,
-                explain: Some(parser::query::ExplainFormat::CostsOff { verbose }),
-            } => {
-                let (columns, rows) = crate::session::explain::describe(access, query, mode, verbose)
-                    .map_err(|err| parsed.locate(err))?;
-                let plan = crate::session::ReadPlan::materialized(columns, rows)?;
-                return Ok(Some((plan, types, parameters)));
-            }
-            crate::Statement::Write(write) if cursor.is_some() => {
-                exec::query::validate_cursor_write(access, write, mode, &parsed)?;
-                return Ok(None);
-            }
-            _ => return Ok(None),
-        };
-        crate::session::check_parallel_read(access, query)?;
-        let resolver = access.resolver()?;
-        let mut analyzed = crate::select::analyze_select(
-            resolver, b"", query, crate::select::SelectPurpose::Execute(mode), || Ok(access),
-        ).map_err(|err| parsed.locate(err))?;
-        if let Some(Some(locator)) = cursor {
-            *locator = analyzed.cursor_locator()?;
-        }
-        if let Some(constant) = constant {
-            // Only a constant can fail during PG's planning-time expression evaluation.
-            *constant = parameters.is_empty() && analyzed.query.relations.is_empty()
-                && analyzed.query.subqueries.is_empty()
-                && analyzed.query.projection.iter().all(|target|
-                    !target.expression.exceeds_volatility(Volatility::Immutable));
-        }
-        let plan = analyzed.plan(resolver).map_err(|err| parsed.locate(err))?;
-        Ok(Some((plan, types, parameters)))
+        let plan = spi::prepare(access, &parsed, mode, purpose)?;
+        Ok(plan.map(|plan| (plan, types, parameters)))
     }
 
     fn block_query(
@@ -621,7 +574,7 @@ impl Session {
             return Err(sql_error::unsupported());
         };
         let types = args.iter().cloned().map(Some).collect::<Vec<_>>();
-        let plan = compile_read(access, query, Parameters::Prepared(&types)).map_err(|error| {
+        let plan = spi::prepare_select(access, query, Parameters::Prepared(&types)).map_err(|error| {
             match error.downcast::<sql_error::LocatedDiagnostic>() {
                 Ok(located) => {
                     let leading = source.len() - source.trim_ascii_start().len();
