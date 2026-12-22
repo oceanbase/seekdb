@@ -128,12 +128,18 @@ pub(crate) fn unique_rule_key(table: &catalog::Relation, id: u64) -> bool {
 }
 
 fn rule_index(table: &catalog::Relation, id: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
+    let leaf = table.leaf().ok()?;
+    if let Some(name) = &table.primary_name {
+        if let Ok(probe) = leaf.unique_probe(None, &[id]) {
+            return Some((name.as_bytes(), probe));
+        }
+    }
     table.indexes().iter().find_map(|index| {
         if index.exclusion || index.partial || index.timing != catalog::ConstraintTiming::Immediate {
             return None;
         }
         let target = table.index_target(index.oid).ok().filter(|target| target.unique)?;
-        let probe = table.leaf().ok()?.unique_probe(Some(target), &[id]).ok()?;
+        let probe = leaf.unique_probe(Some(target), &[id]).ok()?;
         Some((index.name.as_slice(), probe))
     })
 }
