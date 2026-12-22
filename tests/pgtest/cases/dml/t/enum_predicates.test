@@ -17,6 +17,11 @@ SELECT 'high'::severity < 'medium'::severity AS before_medium;
 SELECT id FROM jobs WHERE v BETWEEN 'low' AND 'medium' ORDER BY id;
 SELECT id FROM jobs WHERE v IN ('high','low') ORDER BY id;
 SELECT id FROM jobs WHERE v NOT IN ('low',NULL) ORDER BY id;
+SELECT id FROM jobs WHERE v IS DISTINCT FROM 'low' ORDER BY id;
+SELECT id FROM jobs WHERE v = NULL;
+SELECT id FROM jobs WHERE v < NULL::severity;
+SELECT a.id,b.id FROM jobs a JOIN jobs b ON a.v < b.v ORDER BY 1,2;
+SELECT a.id,b.id FROM jobs a JOIN jobs b USING (v) ORDER BY 1,2;
 SELECT id FROM jobs ORDER BY v;
 SELECT min(v),max(v) FROM jobs;
 
@@ -34,7 +39,22 @@ SELECT id FROM jobs WHERE v = 'bad'::severity;
 SELECT id FROM jobs WHERE v = 'low'::other_severity;
 --error 42883
 SELECT id FROM jobs WHERE v = 'low'::text;
+--error 22P02
+SELECT id FROM jobs WHERE v BETWEEN 'low' AND 'bad';
+--error 22P02
+SELECT id FROM jobs WHERE v = 'bad' AND id=9;
 SELECT id,hit FROM jobs ORDER BY id;
+
+-- Stored comparisons must use the same order without a session lookup.
+CREATE VIEW low_jobs AS SELECT id FROM jobs WHERE v < 'medium';
+SELECT * FROM low_jobs;
+CREATE TABLE low_only (v severity CHECK (v < 'medium'));
+INSERT INTO low_only VALUES ('low');
+--error 23514
+INSERT INTO low_only VALUES ('high');
+SELECT * FROM low_only;
+DROP TABLE low_only;
+DROP VIEW low_jobs;
 DROP TABLE jobs;
 DROP TYPE other_severity;
 DROP TYPE severity;
