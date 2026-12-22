@@ -136,6 +136,9 @@ impl ClusterEdit<'_> {
             after.rolbypassrls = value.into();
         }
         if before != after {
+            // ALTER updates pg_authid, without excluding dependency publishers
+            // that only take an AccessShare lock on the role OID.
+            w.lock_catalog_row(Role::DEF.tablet(GLOBAL), before.oid)?;
             w.change(Some(&before), Some(&after))?;
         }
         Ok(())
@@ -185,9 +188,14 @@ impl DatabaseCatalog<'_> {
             let edit = ClusterCatalog.edit(tx, initial.as_ref());
             for &id in &dropping {
                 edit.lock_role(id, catalog_storage::ObjectLockMode::AccessExclusive)?;
+                // Serialize DELETE with ALTER on this tuple before cleanup.
+                match edit.shared().lock_catalog_row(Role::DEF.tablet(GLOBAL), id) {
+                    Err(Error::TupleDeleted) => return Err(Error::ConcurrentRoleDrop(id)),
+                    result => result?,
+                }
             }
             Ok(())
-        })?;
+        }).map_err(|err| err.downcast::<Error>().unwrap_or_else(Error::from))?;
         let database = self.database_oid();
         let snapshot = tx.view()?;
         let edit = ClusterCatalog.edit(tx, snapshot.as_ref());
@@ -396,9 +404,9 @@ impl CatalogEdit<'_> {
             return Err(Error::CannotSetRole(to.into()));
         }
         let sequences = self.lock_owned_sequences(std::iter::once(before.oid))?;
-        w.transfer_relation(before, owner)?;
+        self.reassign_relation(&before, owner)?;
         for sequence in sequences {
-            w.transfer_relation(sequence, owner)?;
+            self.reassign_relation(&sequence, owner)?;
         }
         Ok(())
     }

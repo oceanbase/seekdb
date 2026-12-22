@@ -1,0 +1,51 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE recipient;
+CREATE TABLE moved(i int);
+ALTER TABLE moved OWNER TO donor;
+INSERT INTO moved VALUES (42);
+--source include/ddl_sessions.inc
+
+BEGIN;
+REASSIGN OWNED BY donor TO recipient;
+--switch waiter
+--send
+DROP OWNED BY donor;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='moved';
+SELECT i FROM moved;
+
+-- A new dependency with the same owner must not be deleted either.
+BEGIN;
+REASSIGN OWNED BY recipient TO donor;
+--switch waiter
+--send
+DROP OWNED BY recipient;
+--source include/wait_for_ddl_lock.inc
+REASSIGN OWNED BY donor TO recipient;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT relowner::regrole AS restored_owner FROM pg_class WHERE relname='moved';
+
+-- A rolled back transfer leaves the original dependency in place.
+BEGIN;
+REASSIGN OWNED BY recipient TO donor;
+--switch waiter
+--send
+DROP OWNED BY recipient;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT count(*) AS remaining FROM pg_class WHERE relname='moved';
+DROP TABLE unrelated;
+DROP ROLE donor, recipient;

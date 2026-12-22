@@ -264,6 +264,7 @@ impl Writer<'_> {
     }
 
     pub(super) fn remove_membership(self, row: &Membership) -> Result<(), Error> {
+        self.lock_catalog_row(Membership::DEF.tablet(GLOBAL), row.oid)?;
         if let Some(edge) = row.grant_dependency() {
             self.remove(&edge)?;
         }
@@ -285,6 +286,7 @@ impl Writer<'_> {
         for (key, row) in new {
             if let Some(before) = old.remove(&key) {
                 if before != row {
+                    self.lock_catalog_row(Membership::DEF.tablet(GLOBAL), before.oid)?;
                     self.change(Some(&before), Some(&row))?;
                 }
             } else {

@@ -119,7 +119,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.alter_role(self.actor, name, options)?))
     }
 
@@ -149,8 +148,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    // These operations pin each new dependency by role OID when publishing
-    // it. Do not hold the general role barrier while waiting for the object.
+    // Ownership and database ACL edits lock the objects they change and pin
+    // new role dependencies by OID. Never wait for them under the role barrier.
     fn execute_with_role_dependencies<T>(
         &self, stage: impl FnOnce(catalog::CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
@@ -176,14 +175,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn drop_owned(
         &self, roles: &[&str], behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<String>> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| {
-            let roots = catalog.prepare_drop_owned(roles)?;
-            // A CASCADE may remove a relation whose ACL was just rewritten.
-            // Read the staged ACL and its dependencies in the same savepoint.
-            self.with_catalog(|catalog| {
-                self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
-            })
+        self.storage.with_savepoint(|| {
+            let roots = self.catalog.prepare_drop_owned(&self.storage, self.actor, self.path, roles)?;
+            // CASCADE must see the staged ACL changes. Do not acquire the
+            // general role barrier after taking the deletion locks.
+            let snapshot = self.storage.view()?;
+            let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
+                .with_search_path(self.path).as_role(self.actor)?;
+            self.delete_with_notices(&edit, &roots, behavior, &mut [], path)
         })
     }
 
@@ -254,8 +253,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.change_owner(name, expected, to)?))
+        self.execute_with_role_dependencies(|catalog| Ok(catalog.change_owner(name, expected, to)?))
     }
 
     pub fn create_database(&self, name: &str) -> error::Result<()> {

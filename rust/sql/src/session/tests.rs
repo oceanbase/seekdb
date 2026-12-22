@@ -133,7 +133,7 @@ fn createdb_pins_the_owner_until_the_dependency_commits() {
 }
 
 fn with_role_waiter(
-    before: &[&str], waiting: &'static str, during: &[&str], expected: Option<sql_error::SqlState>,
+    before: &[&str], waiting: &[&'static str], during: &[&str], expected: Option<sql_error::SqlState>,
     check: impl FnOnce(&mut Session),
 ) {
     use std::time::{Duration, Instant};
@@ -144,19 +144,29 @@ fn with_role_waiter(
     let engine = instance.main.engine().clone();
     let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
     for sql in ["SET lock_timeout='5s'", "CREATE ROLE donor", "CREATE ROLE recipient",
-        "CREATE ROLE spare", "CREATE TABLE moved(i int)", "ALTER TABLE moved OWNER TO donor", "BEGIN"]
+        "CREATE ROLE spare", "CREATE TABLE moved(i int)", "ALTER TABLE moved OWNER TO donor",
+        "GRANT CREATE ON DATABASE test TO donor", "BEGIN"]
         .into_iter().chain(before.iter().copied())
     {
         query(&mut holder, sql).unwrap();
     }
+    let statements = waiting.to_vec();
     let waiter = std::thread::spawn(move || {
         let mut session = Session::new(instance.main, config, || false, 2);
         query(&mut session, "SET lock_timeout='10s'").unwrap();
-        query(&mut session, waiting).err().map(|err| crate::into_diagnostic(err).unwrap().state)
+        let (statement, setup) = statements.split_last().unwrap();
+        for sql in setup {
+            query(&mut session, sql).unwrap();
+        }
+        let state = query(&mut session, statement).err().map(|err| crate::into_diagnostic(err).unwrap().state);
+        if !setup.is_empty() {
+            query(&mut session, "ROLLBACK").unwrap();
+        }
+        state
     });
     let deadline = Instant::now() + Duration::from_secs(5);
     while !engine.client_is_blocked_by(2, &[1]) {
-        assert!(Instant::now() < deadline, "{waiting} did not block");
+        assert!(Instant::now() < deadline, "{waiting:?} did not block");
         std::thread::sleep(Duration::from_millis(5));
     }
     for sql in during {
@@ -164,9 +174,13 @@ fn with_role_waiter(
     }
     query(&mut holder, "COMMIT").unwrap();
     assert_eq!(waiter.join().unwrap(), expected);
-    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='moved'").unwrap(),
-        query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='recipient'").unwrap());
     check(&mut holder);
+}
+
+fn assert_moved_owner(session: &mut Session, owner: &str) {
+    let roles = query(session, &format!("SELECT oid FROM pg_roles WHERE rolname='{owner}'")).unwrap();
+    assert_eq!(roles.len(), 1);
+    assert_eq!(query(session, "SELECT relowner FROM pg_class WHERE relname='moved'").unwrap(), roles);
 }
 
 #[test]
@@ -174,8 +188,8 @@ fn role_drop_never_waits_with_the_other_cleanup_lock_held() {
     let transfer = "REASSIGN OWNED BY donor TO recipient";
     let unrelated = "CREATE TABLE unrelated(i int)";
     for (first, next) in [(transfer, unrelated), (unrelated, transfer)] {
-        with_role_waiter(&[first], "DROP ROLE recipient", &[next],
-            Some(sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST), |_| {});
+        with_role_waiter(&[first], &["DROP ROLE recipient"], &[next],
+            Some(sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST), |s| assert_moved_owner(s, "recipient"));
     }
 }
 
@@ -183,14 +197,74 @@ fn role_drop_never_waits_with_the_other_cleanup_lock_held() {
 fn reassign_keeps_the_original_source_oids_after_waiting() {
     with_role_waiter(
         &["LOCK TABLE moved IN ACCESS EXCLUSIVE MODE"],
-        "REASSIGN OWNED BY donor, spare TO recipient",
+        &["REASSIGN OWNED BY donor, spare TO recipient"],
         &["DROP ROLE spare", "CREATE ROLE spare", "CREATE TABLE later(i int)", "ALTER TABLE later OWNER TO spare"],
         None,
         |session| {
+            assert_moved_owner(session, "recipient");
             assert_eq!(query(session, "SELECT relowner FROM pg_class WHERE relname='later'").unwrap(),
                 query(session, "SELECT oid FROM pg_roles WHERE rolname='spare'").unwrap());
         },
     );
+}
+
+#[test]
+fn ownership_waiters_leave_unrelated_ddl_unblocked() {
+    for (statement, owner) in [
+        ("DROP OWNED BY donor", "recipient"),
+        ("ALTER TABLE moved OWNER TO spare", "spare"),
+    ] {
+        with_role_waiter(
+            &["REASSIGN OWNED BY donor TO recipient"],
+            &[statement],
+            &["CREATE TABLE unrelated(i int)"],
+            None,
+            |s| assert_moved_owner(s, owner),
+        );
+    }
+}
+
+#[test]
+fn drop_owned_rechecks_the_selected_dependency_even_if_the_owner_returns() {
+    with_role_waiter(
+        &["REASSIGN OWNED BY donor TO recipient"],
+        &["DROP OWNED BY donor"],
+        &["REASSIGN OWNED BY recipient TO donor"],
+        None,
+        |s| assert_moved_owner(s, "donor"),
+    );
+}
+
+#[test]
+fn drop_owned_does_not_overwrite_a_concurrent_database_grant() {
+    with_role_waiter(
+        &["GRANT CREATE ON DATABASE test TO recipient"],
+        &["DROP OWNED BY donor"],
+        &["CREATE TABLE unrelated(i int)"],
+        Some(sql_error::SqlState::INTERNAL_ERROR),
+        |s| {
+            for role in ["donor", "recipient"] {
+                let sql = format!("SELECT has_database_privilege('{role}','test','CREATE')");
+                assert_eq!(query(s, &sql).unwrap(), query(s, "SELECT true").unwrap());
+            }
+        },
+    );
+}
+
+#[test]
+fn alter_role_does_not_hold_the_settings_lock_while_dropping_another_role() {
+    for statement in ["REASSIGN OWNED BY donor TO recipient", "GRANT CREATE ON DATABASE test TO recipient"] {
+        with_role_waiter(
+            &[statement],
+            &["BEGIN", "ALTER ROLE spare LOGIN", "DROP ROLE recipient"],
+            &["CREATE TABLE unrelated(i int)"],
+            Some(sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
+            |s| {
+                assert_eq!(query(s, "SELECT rolcanlogin FROM pg_roles WHERE rolname='spare'").unwrap(),
+                    query(s, "SELECT false").unwrap());
+            },
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE guest;
+CREATE ROLE reader_role;
+CREATE DATABASE grant_db;
+GRANT CREATE ON DATABASE grant_db TO guest;
+--source include/ddl_sessions.inc
+
+BEGIN;
+GRANT CREATE ON DATABASE grant_db TO reader_role;
+--switch waiter
+--send
+DROP OWNED BY guest;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+SELECT has_database_privilege('guest','grant_db','CREATE') AS original_grant,
+       has_database_privilege('reader_role','grant_db','CREATE') AS new_grant;
+DROP TABLE unrelated;
+DROP DATABASE grant_db;
+DROP ROLE guest, reader_role;

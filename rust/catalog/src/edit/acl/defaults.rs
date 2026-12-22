@@ -170,6 +170,9 @@ impl Writer<'_> {
         rights: Privileges,
         change: PrivilegeChange,
     ) -> Result<(), Error> {
+        if let Some(row) = old {
+            self.lock_catalog_row(DefaultAcl::DEF.tablet(self.read.db), row.oid)?;
+        }
         let initial = self.read.initial_acl(owner, kind, namespace)?;
         let mut acl = match old {
             Some(row) => Acl::load(self.read, row)?,

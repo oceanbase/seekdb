@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE recipient;
+CREATE ROLE spare;
+CREATE TABLE moved(i int);
+ALTER TABLE moved OWNER TO donor;
+--source include/ddl_sessions.inc
+
+BEGIN;
+REASSIGN OWNED BY donor TO recipient;
+--switch waiter
+BEGIN;
+ALTER ROLE spare LOGIN;
+--send
+DROP ROLE recipient;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+COMMIT;
+--switch waiter
+--error 2BP01
+--reap
+ROLLBACK;
+--switch default
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='moved';
+SELECT rolcanlogin AS spare_login FROM pg_roles WHERE rolname='spare';
+DROP TABLE moved, unrelated;
+DROP ROLE donor, recipient, spare;
