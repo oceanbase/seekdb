@@ -52,3 +52,12 @@ pub(super) fn handler(language: RoutineLanguage) -> error::Result<&'static dyn L
         .find_map(|&(id, handler)| (id == language).then_some(handler))
         .ok_or_else(sql_error::unsupported)
 }
+
+pub(super) fn resolve(resolver: catalog::Resolver<'_, '_>, name: &[u8]) -> error::Result<&'static dyn Language> {
+    let name = std::str::from_utf8(name)?;
+    let oid = resolver.procedural_language(name)?.ok_or_else(|| {
+        sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT,
+            format!(r#"language "{name}" does not exist"#))
+    })?;
+    handler(RoutineLanguage::Procedural(oid))
+}

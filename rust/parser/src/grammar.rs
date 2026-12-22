@@ -2762,9 +2762,10 @@ peg::parser! {
         rule function_strictness() -> bool
             = (kw("strict") / kw("returns") kw("null") kw("on") kw("null") kw("input")) { true }
             / kw("called") kw("on") kw("null") kw("input") { false }
+        rule language_clause() -> Node
+            = kw("language") name:qualified_ident() { Node::name(name) }
         rule sql_function_option() -> (u8, Option<Node>)
-            = kw("language") kw("sql") { (0,None) }
-            / kw("language") kw("plpgsql") { (5,None) }
+            = language:language_clause() { (0,Some(language)) }
             / kw("as") body:sql_body() { (1,Some(body)) }
             / kw("immutable") { (2,None) }
             / kw("parallel") code:(kw("unsafe") {8} / kw("restricted") {9} / kw("safe") {10}) { (code,None) }
@@ -3189,15 +3190,20 @@ peg::parser! {
             / enabled(mode.postgres) kw("drop") kw("rule") name:ident() kw("on") view:relation_name() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text))
             }
-            / enabled(mode.postgres) kw("do") (kw("language") kw("plpgsql"))? body:sql_body() {
+            / enabled(mode.postgres) kw("do") spec:(
+                lang:language_clause() body:sql_body() { (body, Some(lang)) }
+                / body:sql_body() lang:language_clause()? { (body, lang) }
+            ) {
+                let (mut body, language) = spec;
+                body.children.extend(language);
                 body.with_kind(Kind::PgDo)
             }
             / view_definition()
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function")
                 name:relation_name() "(" _ ")" _ kw("returns") kw("trigger")
-                body:(kw("language") kw("plpgsql") kw("as") source:sql_body() { source }
-                    / kw("as") source:sql_body() kw("language") kw("plpgsql") { source }) {?
-                Ok(Node::new(Kind::CreateTriggerFunction,vec![Node::relation(name)?,body]).value(replace.is_some() as u64))
+                spec:(lang:language_clause() kw("as") source:sql_body() { (source,lang) }
+                    / kw("as") source:sql_body() lang:language_clause() { (source,lang) }) {?
+                Ok(Node::new(Kind::CreateTriggerFunction,vec![Node::relation(name)?,spec.0,spec.1]).value(replace.is_some() as u64))
             }
             / enabled(mode.postgres) kw("create") kw("trigger") name:ident()
                 timing:(kw("before") {2} / kw("after") {0})
@@ -3347,7 +3353,7 @@ peg::parser! {
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
                     match key {
-                        0 | 5 if language.is_none() => language = Some(key),
+                        0 if language.is_none() => language = value,
                         1 if body.is_none() => body = value,
                         2..=4 if volatility.is_none() => volatility = Some(key),
                         6 | 7 if strict.is_none() => strict = Some(key == 6),
@@ -3356,14 +3362,14 @@ peg::parser! {
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
-                let plpgsql = language == Some(5);
+                let procedural = language.as_ref().is_some_and(|name| name.as_text() != b"sql");
                 let body = match (body, standard) {
                     (Some(source), None) if language.is_some() => source.value(0),
-                    (None, Some(source)) if !plpgsql => source,
+                    (None, Some(source)) if !procedural => source,
                     _ => return Err("function body"),
                 };
                 let (set, result, outputs) = result;
-                if !plpgsql {
+                if !procedural {
                     if let Some(reference) = args.iter().map(|a| &a.children[0]).chain([&result])
                         .find(|ty| ty.kind == Kind::ColumnTypeReference) {
                         let span = match reference.children.as_slice() {
@@ -3373,20 +3379,20 @@ peg::parser! {
                                 crate::Span { start, end:start+1 }
                             }
                         };
-                        return Err(diagnostics.record("PL/pgSQL type reference", span, finish));
+                        return Err(diagnostics.record("procedural type reference", span, finish));
                     }
                 }
-                if !plpgsql && (result.kind == Kind::Missing || args.iter().any(|a| a.value == 2)) {
-                    return Err("PL/pgSQL function with output parameters");
+                if !procedural && (result.kind == Kind::Missing || args.iter().any(|a| a.value == 2)) {
+                    return Err("procedural function with output parameters");
                 }
                 if !outputs.is_empty() && args.iter().any(|a| matches!(a.value, 1 | 2)) {
                     return Err("RETURNS TABLE without OUT parameters");
                 }
                 let mut args = args;
                 args.extend(outputs);
-                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set);
+                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set);
                 let mode = mode | (u64::from(parallel.unwrap_or(0)) << 7) | (u64::from(leakproof.unwrap_or(false)) << 9);
-                Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body]).value(mode))
+                Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body,Node::optional(language.filter(|_| procedural))]).value(mode))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
                 "(" _ args:(signature_parameter() ** ("," _)) ")" _
@@ -3637,7 +3643,7 @@ peg::parser! {
                 Node::new(Kind::TransactionCharacteristics,vec![Node::optional(access),isolation])
             }
         rule parameter_identifier() -> String
-            = namespace:qualified_ident() enabled(namespace.text == "plpgsql") "." _ name:qualified_ident() {
+            = namespace:qualified_ident() "." _ name:qualified_ident() {
                 format!("{}.{}", namespace.text, name.text)
             }
             / name:qualified_ident() { name.text }

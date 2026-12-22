@@ -367,11 +367,11 @@ impl Statements for Invocation<'_, '_> {
                     }
                 })
             }
-            crate::Statement::Ddl(crate::DdlStatement::Block(body, span)) => {
+            crate::Statement::Ddl(crate::DdlStatement::Block(language, body, span)) => {
                 self.session
                     .with_block_depth(|| {
                         self.session
-                            .run_inline(self.ddl, body, notices, self.run.settings, pending)
+                            .run_inline(self.ddl, language, body, notices, self.run.settings, pending)
                     })
                     .map_err(|error| spi::locate_body(error, body, span))?;
                 Ok(0)

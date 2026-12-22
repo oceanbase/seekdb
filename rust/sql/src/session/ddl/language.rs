@@ -146,12 +146,19 @@ impl Session {
     pub(super) fn run_inline(
         &self,
         ddl: &Ddl<'_>,
+        language: Option<&[u8]>,
         source: &[u8],
         notices: &mut Notices,
         settings: &functions::AttemptSettings,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        let handler = crate::languages::default_handler()?;
+        let handler = match language {
+            Some(name) => {
+                let env = self.environment(ddl.storage().transaction(), settings);
+                crate::languages::resolve(env.access()?.resolver()?, name)?
+            }
+            None => crate::languages::default_handler()?,
+        };
         let probe = self.cancellation_probe();
         let host = Invocation {
             session: self,

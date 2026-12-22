@@ -39,3 +39,17 @@ COMMIT;
 SELECT k,n FROM handler_log ORDER BY k;
 DROP TABLE handler_log;
 DROP FUNCTION handler_adjust(), handler_sql(int), handler_next(int);
+
+--error 42704
+DO LANGUAGE missing_language $$ this is not a PL body $$;
+--error 42704
+CREATE FUNCTION missing_fn() RETURNS int AS $$ invalid $$ LANGUAGE missing_language;
+--error 42704
+CREATE FUNCTION missing_trg() RETURNS trigger LANGUAGE missing_language AS $$ invalid $$;
+CREATE TABLE inline_log (v int);
+--delimiter //
+DO LANGUAGE "plpgsql" $$ BEGIN INSERT INTO inline_log VALUES (1); END $$//
+DO $$ BEGIN INSERT INTO inline_log VALUES (2); END $$ LANGUAGE PLPGSQL//
+--delimiter ;
+SELECT v FROM inline_log ORDER BY v;
+DROP TABLE inline_log;

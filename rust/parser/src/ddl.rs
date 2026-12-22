@@ -2727,17 +2727,23 @@ pub enum PartitionAction<'a> {
 }
 
 pub enum StatementTrigger<'a> {
-    Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
+    Function { name: TableNameSyntax<'a>, language: &'a [u8], source: &'a [u8], replace: bool },
     Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, transitions: Vec<(bool, &'a [u8])>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
 impl Node {
+    pub fn inline_language(&self) -> Option<&[u8]> {
+        debug_assert!(self.kind == Kind::PgDo);
+        self.children.first().map(Node::as_text)
+    }
+
     pub fn statement_trigger(&self) -> Option<StatementTrigger<'_>> {
         let relation = |i: usize| TableNameSyntax::from_relation(&self.children[i]);
         Some(match self.kind {
             Kind::CreateTriggerFunction => StatementTrigger::Function {
-                name: relation(0), source: self.children[1].as_text(), replace: self.value != 0,
+                name: relation(0), language: self.children[2].as_text(),
+                source: self.children[1].as_text(), replace: self.value != 0,
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2), event: self.value as i64,
@@ -2779,7 +2785,8 @@ pub struct SqlBodySyntax<'a> {
     pub outputs: Vec<(usize, bool, &'a [u8], &'a Node)>,
     pub replace: bool,
     pub strict: bool,
-    pub plpgsql: bool,
+    /// SQL bodies are native. Other names are resolved against pg_language.
+    pub language: Option<&'a [u8]>,
     pub source: &'a [u8],
     pub source_span: crate::Span,
     pub result: &'a Node,
@@ -2842,7 +2849,7 @@ impl Node {
                 source_span: self.children[3].span(),
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
-                plpgsql: self.value & 16 != 0,
+                language: (self.children[4].kind != Kind::Missing).then(|| self.children[4].as_text()),
                 strict: self.value & 32 != 0,
                 volatility: match (self.value >> 1) & 7 {
                     2 => FunctionVolatility::Immutable,

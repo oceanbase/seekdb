@@ -149,7 +149,9 @@ impl Session {
             schema: syntax.name.schema.map(parser::Node::as_text),
             name: syntax.name.table.as_text(),
         })?;
-        let allow_polymorphic = syntax.body.as_ref().is_none_or(|body| body.plpgsql);
+        let handler = syntax.body.as_ref().and_then(|body| body.language)
+            .map(|name| crate::languages::resolve(resolver, name)).transpose()?;
+        let allow_polymorphic = syntax.body.is_none() || handler.is_some();
         let mut args = Vec::with_capacity(syntax.args.len());
         let mut output_types = Vec::new();
         for (node, input, output) in syntax.parameter_types() {
@@ -219,16 +221,16 @@ impl Session {
         let reference = referenced_column_type(resolver, body.result, false, notices)?;
         let declared = crate::ddl::declared_type_oid(resolver, body.result)?;
         let result = match declared {
-            _ if body.plpgsql && body.result.kind() == parser::NodeKind::Missing => {
+            _ if handler.is_some() && body.result.kind() == parser::NodeKind::Missing => {
                 match outputs.as_slice() {
                     [(_, ty)] => ty.sql_type(),
                     _ => Oid::RECORD.sql_type(),
                 }
             }
-            Some(Oid::RECORD) if body.plpgsql && !body.returns_set && outputs.is_empty() => Oid::RECORD.sql_type(),
-            Some(Oid::VOID) if body.plpgsql && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
-            Some(Oid::RECORD) if body.plpgsql && outputs.len() != 1 => Oid::RECORD.sql_type(),
-            _ if body.plpgsql && (outputs.len() == 1 || reference.is_some()) => {
+            Some(Oid::RECORD) if handler.is_some() && !body.returns_set && outputs.is_empty() => Oid::RECORD.sql_type(),
+            Some(Oid::VOID) if handler.is_some() && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
+            Some(Oid::RECORD) if handler.is_some() && outputs.len() != 1 => Oid::RECORD.sql_type(),
+            _ if handler.is_some() && (outputs.len() == 1 || reference.is_some()) => {
                 let ty = match reference {
                     Some(ty) => ty,
                     None => argument_type(resolver, body.result, true)?,
@@ -247,14 +249,14 @@ impl Session {
                 ty
             }
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
-            Some(oid) if body.plpgsql && oid.family().is_some() => oid.sql_type(),
+            Some(oid) if handler.is_some() && oid.family().is_some() => oid.sql_type(),
             _ => {
                 let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
                     .map_err(crate::ddl::column_error)?;
                 crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
                 let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
                 if result.builtin().is_some_and(|t| t.pseudo())
-                    || (result.is_domain() && (!body.plpgsql || body.returns_set))
+                    || (result.is_domain() && (handler.is_none() || body.returns_set))
                 {
                     return Err(sql_error::unsupported());
                 }
@@ -338,9 +340,8 @@ impl Session {
             parser::FunctionVolatility::Stable => Volatility::Stable,
             parser::FunctionVolatility::Volatile => Volatility::Volatile,
         };
-        let composite = body.plpgsql && result.is_composite();
-        let validated = if body.plpgsql {
-            let handler = crate::languages::default_handler()?;
+        let composite = handler.is_some() && result.is_composite();
+        let validated = if let Some(handler) = handler {
             Some(handler.validate(&super::language::Schema(resolver), sql_spi::Definition {
                 name: name.table, source: body.source, names: &names, args: &args, result: &result,
                 returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
@@ -359,7 +360,7 @@ impl Session {
                 ddl::ExpressionUse::Assignment(result.clone())).map(Some)
         };
         let mut notices = Vec::new();
-        let value = if body.plpgsql && !matches!(validated, Some(sql_spi::Validated::Record(_))) {
+        let value = if matches!(validated, Some(sql_spi::Validated::Body | sql_spi::Validated::Expression(..))) {
             let mut stored = None;
             if let Some(sql_spi::Validated::Expression(sql, messages)) = validated.filter(|_| {
                 outputs.is_empty() && !body.returns_set && !polymorphic
@@ -431,11 +432,7 @@ impl Session {
                 defaults,
                 standard: body.standard,
                 atomic: body.atomic,
-                language: if body.plpgsql {
-                    crate::languages::default_handler()?.language()
-                } else {
-                    sql_types::postgres::routines::RoutineLanguage::Sql
-                },
+                language: handler.map_or(sql_types::postgres::routines::RoutineLanguage::Sql, |h| h.language()),
                 strict: body.strict,
                 parallel: body.parallel,
                 leakproof: body.leakproof,

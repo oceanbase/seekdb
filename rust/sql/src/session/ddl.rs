@@ -679,8 +679,8 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 opclass::execute(&ddl, resolver, syntax, behavior, notices)?
             }
-            Block(source, span) => {
-                self.run_inline(&ddl, source, notices, settings, pending)
+            Block(language, source, span) => {
+                self.run_inline(&ddl, language, source, notices, settings, pending)
                     .map_err(|error| super::spi::locate_body(error, source, span))?;
                 "DO"
             }

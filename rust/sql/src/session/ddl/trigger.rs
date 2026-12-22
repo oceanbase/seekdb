@@ -94,12 +94,13 @@ pub(super) fn execute(
     match syntax {
         StatementTrigger::Function {
             name,
+            language,
             source,
             replace,
         } => {
             let target = resolver.creation_target(object(name)?)?;
             let source = text(source)?;
-            let handler = crate::languages::default_handler()?;
+            let handler = crate::languages::resolve(resolver, language)?;
             let sql_types::postgres::routines::RoutineLanguage::Procedural(language) = handler.language() else {
                 return Err(sql_error::unsupported());
             };

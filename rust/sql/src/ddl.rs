@@ -101,7 +101,7 @@ pub(crate) enum DdlStatement<'sql> {
     Cast(parser::CastSyntax<'sql>, DropBehavior),
     BinaryOperator(parser::OperatorSyntax<'sql>, DropBehavior),
     OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
-    Block(&'sql [u8], parser::Span),
+    Block(Option<&'sql [u8]>, &'sql [u8], parser::Span),
     Trigger(parser::StatementTrigger<'sql>),
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     CreateRange(TableReference<'sql>, &'sql [Node]),
@@ -385,7 +385,7 @@ pub(crate) fn prepare_ddl<'a>(
             let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
             DdlStatement::Maintenance { table, vacuum, analyze, columns }
         }
-        NodeKind::PgDo => DdlStatement::Block(node.as_text(), node.span()),
+        NodeKind::PgDo => DdlStatement::Block(node.inline_language(), node.as_text(), node.span()),
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>
             DdlStatement::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
         NodeKind::CreateSqlFunction | NodeKind::AlterSqlFunction | NodeKind::DropSqlFunction => {
