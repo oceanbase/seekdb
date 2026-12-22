@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE t(id int PRIMARY KEY, code char(3));
+CREATE INDEX idx ON t(code);
+INSERT INTO t VALUES (1,'a  ');
+SELECT x.id FROM t x JOIN t y ON x.code=y.code;
+DROP INDEX idx;
+SELECT x.id FROM t x JOIN t y ON x.code=y.code;
+CREATE UNIQUE INDEX idx ON t(code);
+SELECT y.id FROM (SELECT 'a  '::char(3) AS code) x JOIN t y ON x.code=y.code;
+--error 23505
+INSERT INTO t VALUES (2,'a ');
+CREATE TABLE child(code char(3) REFERENCES t(code));
+INSERT INTO child VALUES ('a  ');
+DROP TABLE child;
+UPDATE t SET code='中  ' WHERE id=1;
+INSERT INTO t VALUES (3,'   '),(4,NULL);
+SELECT x.id FROM t x JOIN t y ON x.code=y.code ORDER BY x.id;
+--error 23505
+INSERT INTO t VALUES (5,'');
+DROP TABLE t;
+
+CREATE TABLE varying_codes(id int PRIMARY KEY, code varchar(3));
+CREATE UNIQUE INDEX idx ON varying_codes(code);
+INSERT INTO varying_codes VALUES (1,'a'),(2,'a  ');
+SELECT x.id, y.id FROM varying_codes x JOIN varying_codes y ON x.code=y.code ORDER BY x.id, y.id;
+DROP TABLE varying_codes;
+
+CREATE TABLE t(id int PRIMARY KEY, code char(3) UNIQUE);
+INSERT INTO t VALUES (1,'a');
+--error 23505
+INSERT INTO t VALUES (2,'a  ');
+SELECT code,count(*) FROM t GROUP BY code;
+DROP TABLE t;
