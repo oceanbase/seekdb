@@ -142,7 +142,8 @@ impl Execution<'_, '_> {
         scope: Scope,
         run: Run<'_>,
     ) -> error::Result<()> {
-        let settings = self.settings.as_deref().unwrap_or(&self.session.settings);
+        let env = self.environment();
+        let settings = env.settings();
         if !settings.boolean(variables::Key::PlpgsqlCheckAsserts) {
             return Ok(());
         }
@@ -155,7 +156,7 @@ impl Execution<'_, '_> {
             .transpose()?
         {
             None | Some(Datum::Null) => "assertion failed".into(),
-            Some(value) => value.display(self.access()?.resolver()?)?,
+            Some(value) => value.display(self.environment().access()?.resolver()?)?,
         };
         Err(Diagnostic::error(SqlState::ASSERT_FAILURE, message).into())
     }
@@ -174,7 +175,7 @@ impl Execution<'_, '_> {
                 let mut text = parts[0].clone();
                 for (argument, suffix) in arguments.iter().zip(&parts[1..]) {
                     let value = self.evaluate(argument, stmt.scope, run)?;
-                    text.push_str(&value.display(self.access()?.resolver()?)?);
+                    text.push_str(&value.display(self.environment().access()?.resolver()?)?);
                     text.push_str(suffix);
                 }
                 message = Some(text);
@@ -194,7 +195,7 @@ impl Execution<'_, '_> {
                 )
                 .into());
             }
-            let text = value.display(self.access()?.resolver()?)?;
+            let text = value.display(self.environment().access()?.resolver()?)?;
             let (target, label) = match field {
                 Field::Errcode => {
                     if report.state != SqlState::SUCCESSFUL_COMPLETION {

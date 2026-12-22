@@ -107,17 +107,19 @@ impl Session {
         &self,
         tx: &engine::Transaction,
         call: TriggerCall<'_>,
+        settings: &crate::session::AttemptSettings,
         pending: &mut DeferredChecks,
     ) -> error::Result<Option<Vec<ScalarValue>>> {
         self.with_block_depth(|| {
             let action = call.action;
             let table = call.table;
+            let current = settings.snapshot();
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let resolver = self
                 .instance
                 .catalog()?
                 .resolver(&snapshot)
-                .with_search_path(self.search_path());
+                .with_search_path(self.path_for(current.as_deref().unwrap_or(&self.settings)));
             let row_oid = resolver
                 .type_oid(Some(&table.schema_name), &table.name)?
                 .ok_or(catalog::Error::InvalidCatalog)?;
@@ -194,7 +196,7 @@ impl Session {
             let result = Execution {
                 session: self,
                 ddl: &ddl,
-                settings: &mut None,
+                settings,
                 notices: &mut notices,
                 pending: Some(pending),
                 frame,

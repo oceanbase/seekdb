@@ -44,7 +44,7 @@ impl Execution<'_, '_> {
         let control = run.control;
         match &spec.kind {
             LoopKind::Cursor(target, open) => {
-                self.with_cursor(open, stmt, run, Some((spec, target)), &[])
+                self.with_cursor(open, stmt, run, Some((spec, target)))
             }
             LoopKind::Query(target, query) => {
                 stacker::maybe_grow(1024 * 1024, 2 * 1024 * 1024, || {

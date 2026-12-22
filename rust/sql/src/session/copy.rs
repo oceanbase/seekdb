@@ -225,31 +225,28 @@ impl Session {
         copy: CopyRequest,
         source: &mut (impl BufRead + Seek),
     ) -> error::Result<u64> {
-        let (count, changes) =
-            self.with_statement(copy.implicit, |session, access, writer, control, pending| {
-                source.rewind()?;
-                let plan = copy.insert.as_ref().ok_or_else(sql_error::invalid_row)?;
-                let table = &copy.table;
-                writer.details.clone_from(&copy.details);
-                let functions = super::functions::Calls::new(session, access);
-                let catalog = session.instance.catalog()?;
-                writer.prepare_references(catalog, table)?;
-                writer.triggers.transitions.bind(table, table, TriggerEvent::Insert)?;
-                session.fire_triggers(writer, table, TriggerEvent::Insert, true, pending)?;
-                let mut count = 0;
-                functions.evaluate(|eval| {
-                    text::read_rows(&copy, source, |values| {
-                        executor::execute_write(plan, values, &mut writer.direct(), table, eval, control)
-                            .map(|(_, written)| count += written)
-                            .map_err(|e| crate::diagnostic::with_assignment_target(e, table))
-                    })
-                })?;
-                session.finish_writes(access, writer, pending)?;
-                session.fire_triggers(writer, table, TriggerEvent::Insert, false, pending)?;
-                Ok((count, functions.changes()))
+        self.with_statement(copy.implicit, |session, access, writer, control, pending| {
+            source.rewind()?;
+            let plan = copy.insert.as_ref().ok_or_else(sql_error::invalid_row)?;
+            let table = &copy.table;
+            writer.details.clone_from(&copy.details);
+            let functions = super::functions::Calls::new(session, access).with_settings(writer.triggers.settings);
+            let catalog = session.instance.catalog()?;
+            writer.prepare_references(catalog, table)?;
+            writer.triggers.transitions.bind(table, table, TriggerEvent::Insert)?;
+            session.fire_triggers(writer, table, TriggerEvent::Insert, true, pending)?;
+            let mut count = 0;
+            functions.evaluate(|eval| {
+                text::read_rows(&copy, source, |values| {
+                    executor::execute_write(plan, values, &mut writer.direct(), table, eval, control)
+                        .map(|(_, written)| count += written)
+                        .map_err(|e| crate::diagnostic::with_assignment_target(e, table))
+                })
             })?;
-        self.publish_settings(changes);
-        Ok(count)
+            session.finish_writes(access, writer, pending)?;
+            session.fire_triggers(writer, table, TriggerEvent::Insert, false, pending)?;
+            Ok(count)
+        })
     }
 
     pub fn copy_to(&mut self, copy: CopyRequest, output: &mut impl Write) -> error::Result<()> {

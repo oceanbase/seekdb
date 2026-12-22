@@ -196,6 +196,10 @@ impl<T, I> CompiledQuery<T, I> {
         (condition.predicates.len() == 1).then_some(((left, a.0), (right, b.0)))
     }
 
+    pub(crate) fn into_physical(self) -> PhysicalPlan<T, I> {
+        self.plan
+    }
+
     pub fn timeout_hint_us(&self) -> Option<u64> {
         self.timeout_hint_us
     }

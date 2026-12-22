@@ -39,6 +39,7 @@ struct AfterRow {
 pub(crate) struct Triggers<'a> {
     session: &'a crate::Session,
     tx: &'a engine::Transaction,
+    pub settings: &'a crate::session::AttemptSettings,
     pending: DeferredChecks,
     budget: &'a executor::MemoryBudget,
     reserved: executor::Reservation<'a>,
@@ -51,10 +52,12 @@ impl<'a> Triggers<'a> {
         session: &'a crate::Session,
         tx: &'a engine::Transaction,
         budget: &'a executor::MemoryBudget,
+        settings: &'a crate::session::AttemptSettings,
     ) -> Self {
         Self {
             session,
             tx,
+            settings,
             pending: Default::default(),
             budget,
             reserved: budget.reserve(),
@@ -64,7 +67,7 @@ impl<'a> Triggers<'a> {
     }
 
     pub fn nested(&self) -> Self {
-        Self::new(self.session, self.tx, self.budget)
+        Self::new(self.session, self.tx, self.budget, self.settings)
     }
 
     pub fn before<'r>(
@@ -86,7 +89,7 @@ impl<'a> Triggers<'a> {
                 old,
                 new: (!delete).then_some(&tuple),
             };
-            let Some(result) = self.session.run_trigger(self.tx, call, &mut self.pending)? else {
+            let Some(result) = self.session.run_trigger(self.tx, call, self.settings, &mut self.pending)? else {
                 return Ok(None);
             };
             if matches!(event, TriggerEvent::Insert)
@@ -155,7 +158,7 @@ impl<'a> Triggers<'a> {
                     old: old.as_deref(),
                     new: new.as_deref(),
                 };
-                self.session.run_trigger(self.tx, call, pending)?;
+                self.session.run_trigger(self.tx, call, self.settings, pending)?;
             }
         }
         Ok(())

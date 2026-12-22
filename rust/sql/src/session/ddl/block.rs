@@ -360,6 +360,7 @@ enum ReadPurpose<'a> {
 impl Session {
     fn bind_block_sql<'a>(
         &self,
+        access: &Access<'_>,
         source: &'a [u8],
         locals: Bindings<'_, '_>,
     ) -> error::Result<(
@@ -367,11 +368,12 @@ impl Session {
         Vec<Option<SqlType>>,
         Vec<ScalarValue>,
     )> {
-        self.bind_parameters(source, locals, None)
+        self.bind_parameters(access, source, locals, None)
     }
 
     fn bind_parameters<'a>(
         &self,
+        access: &Access<'_>,
         source: &'a [u8],
         locals: Bindings<'_, '_>,
         mut names: Option<&mut Vec<(usize, String)>>,
@@ -380,7 +382,8 @@ impl Session {
         Vec<Option<SqlType>>,
         Vec<ScalarValue>,
     )> {
-        let mut parsed = parse(source, self.compile_settings())?;
+        let settings = access.settings.map(|(_, settings)| settings).unwrap_or(&self.settings);
+        let mut parsed = parse(source, Self::compile_settings_for(settings))?;
         let mut parameters = Vec::new();
         let mut types = Vec::new();
         match locals {
@@ -388,7 +391,7 @@ impl Session {
                 let ns = &frame.program.namespace;
                 let mode = frame.program.variable_conflict.unwrap_or_else(|| {
                     use parser::VariableConflict;
-                    match self.settings.get(variables::Key::PlpgsqlVariableConflict) {
+                    match settings.get(variables::Key::PlpgsqlVariableConflict) {
                         Some(variables::Value::Text(s)) if s == "use_variable" => {
                             VariableConflict::UseVariable
                         }
@@ -486,7 +489,7 @@ impl Session {
             ReadPurpose::Cursor(locator) => (Some(locator), None, None),
             ReadPurpose::Expression(constant) => (None, None, Some(constant)),
         };
-        let (parsed, types, parameters) = self.bind_parameters(source, locals, names)?;
+        let (parsed, types, parameters) = self.bind_parameters(access, source, locals, names)?;
         let mode = if types.is_empty() {
             Parameters::Simple
         } else {
@@ -610,29 +613,11 @@ impl Session {
         })
     }
 
-    fn routine_access<'a>(&'a self, ddl: &Ddl<'a>) -> error::Result<Access<'a>> {
-        let tx = ddl.storage().transaction();
-        Ok(Access {
-            memory: &self.memory,
-            parallel_worker: self.worker.is_some(),
-            path: self.search_path(),
-            settings: Some((self.config.as_ref(), &self.settings)),
-            bindings: Default::default(),
-            transitions: None,
-            owner: Some(tx),
-            reads: None,
-            instance: &self.instance,
-            snapshot: match &self.worker {
-                Some(worker) => worker.snapshot.clone(),
-                None => self.instance.engine().catalog_snapshot(tx)?,
-            },
-        })
-    }
-
     fn sql_source_plan(
         &self, access: &Access<'_>, source: &[u8], args: &[SqlType], result: Oid,
     ) -> error::Result<crate::session::ReadPlan> {
-        let parsed = parse(source, self.compile_settings())?;
+        let current = access.settings.map(|(_, s)| s).unwrap_or(&self.settings);
+        let parsed = parse(source, Self::compile_settings_for(current))?;
         parsed.check_block_parameters(args.len())?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
@@ -657,13 +642,14 @@ impl Session {
     pub(super) fn validate_sql_source(
         &self, ddl: &Ddl<'_>, source: &[u8], args: &[SqlType], result: Oid,
     ) -> error::Result<()> {
-        self.sql_source_plan(&self.routine_access(ddl)?, source, args, result)?;
+        let env = self.environment(ddl.storage().transaction(), &Default::default());
+        self.sql_source_plan(&env.access()?, source, args, result)?;
         Ok(())
     }
 
     pub(in crate::session) fn call_sql_source(
         &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue],
-        pending: Option<&mut crate::rows::DeferredChecks>, pull: Option<&functions::CursorPull<'_>>,
+        pending: Option<&mut crate::rows::DeferredChecks>, settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
         Self::with_routine_depth(&self.sql_source_depth, || {
             let (name, source, def) = access.resolver()?.sql_source(oid)?;
@@ -675,7 +661,7 @@ impl Session {
                     })
                 })?;
             let probe = self.cancellation_probe();
-            let run = exec::Run { control: self.read_control(&probe), pull };
+            let run = exec::Run { control: self.read_control(&probe), settings };
             let destination = Destination::Into { strict: false, print: false, fetch: read::Fetch::First };
             let rows = read::execute(self, access, &plan, args, destination, pending, run)
                 .map_err(|error| exec::annotate(error, |report| {
@@ -718,9 +704,9 @@ impl Session {
         polymorphic: sql_types::postgres::polymorphic::PolymorphicTypes,
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
-        pull: Option<&functions::CursorPull<'_>>,
+        settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
-        self.invoke_block(access, oid, polymorphic, args, pending, None, pull)
+        self.invoke_block(access, oid, polymorphic, args, pending, None, settings)
     }
 
     fn invoke_block(
@@ -731,11 +717,13 @@ impl Session {
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
         mut set: Option<(sql_function::SetContext<'_>, &mut Vec<Vec<ScalarValue>>)>,
-        pull: Option<&functions::CursorPull<'_>>,
+        settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
         self.with_block_depth(|| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
-            let resolver = access.resolver()?;
+            let current = settings.snapshot();
+            let path = self.path_for(current.as_deref().unwrap_or(&self.settings));
+            let resolver = access.resolver()?.with_search_path(path);
             let (name, source, names, mut def) = resolver.block_function(oid)?;
             let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
             if polymorphic != Default::default() {
@@ -768,14 +756,14 @@ impl Session {
             let result = Execution {
                 session: self,
                 ddl: &ddl,
-                settings: &mut None,
+                settings,
                 notices: &mut notices,
                 pending,
                 frame,
                 signature: &signature,
                 read_only: def.volatility != Volatility::Volatile,
             }
-            .run_with_cursors(pull);
+            .run();
             self.notices.borrow_mut().extend(notices.0);
             match (result?, def.result.oid()) {
                 _ if def.returns_set => Ok(ScalarValue::NULL),
@@ -824,16 +812,14 @@ impl Session {
         ddl: &Ddl<'_>,
         source: &[u8],
         notices: &mut Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &functions::AttemptSettings,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let resolver = self
-            .instance
-            .catalog()?
-            .resolver(&snapshot)
-            .with_search_path(self.search_path());
+        let current = settings.snapshot();
+        let resolver = self.instance.catalog()?.resolver(&snapshot)
+            .with_search_path(self.path_for(current.as_deref().unwrap_or(&self.settings)));
         let name = "inline_code_block";
         let program = Program::compile(resolver, source, name, &[], &[], Oid::VOID, false)?;
         let frame = Frame::new(&program, resolver, &[], &[])?;

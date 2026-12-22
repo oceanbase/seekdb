@@ -39,6 +39,7 @@ mod prepared;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
+pub(crate) use functions::AttemptSettings;
 mod parallel;
 mod explain;
 mod write;
@@ -309,18 +310,26 @@ impl Session {
     }
 
     pub fn date_style(&self) -> &str {
-        let Some(Setting::Text(style)) = self.settings.get(Key::DateStyle) else { unreachable!() };
+        Self::date_style_for(&self.settings)
+    }
+
+    fn date_style_for(current: &SessionSettings) -> &str {
+        let Some(Setting::Text(style)) = current.get(Key::DateStyle) else { unreachable!() };
         style
     }
 
     fn compile_settings(&self) -> crate::CompileSettings {
+        Self::compile_settings_for(&self.settings)
+    }
+
+    fn compile_settings_for(current: &SessionSettings) -> crate::CompileSettings {
         let mut settings = crate::CompileSettings::default();
         settings.sql_mode = settings.sql_mode.with_pipes_as_concat();
-        if let Some(Setting::Collation(rule)) = self.settings.get(Key::CollationConnection) {
+        if let Some(Setting::Collation(rule)) = current.get(Key::CollationConnection) {
             settings.connection_collation = *rule;
         }
-        settings.date_order = crate::temporal::DateOrder::from_style(self.date_style());
-        if self.settings.boolean(Key::StandardStrings) {
+        settings.date_order = crate::temporal::DateOrder::from_style(Self::date_style_for(current));
+        if current.boolean(Key::StandardStrings) {
             settings.sql_mode = settings.sql_mode.with_standard_strings();
         }
         settings
@@ -471,7 +480,6 @@ impl Session {
         failed_transaction: bool,
         emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        self.pl_portals.implicit = self.active.is_none() && self.autocommit();
         let result = self.query_inner(query, prepared, failed_transaction, emit);
         if self.active.is_none() {
             self.pl_portals.clear();

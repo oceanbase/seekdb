@@ -187,7 +187,7 @@ impl Session {
                 new: None,
                 transitions: Some(&writer.triggers.transitions),
             };
-            self.run_trigger(tx, call, pending)?;
+            self.run_trigger(tx, call, writer.triggers.settings, pending)?;
         }
         Ok(())
     }
@@ -197,6 +197,7 @@ impl Session {
         tx: &engine::Transaction,
         oid: catalog::Oid,
         before: bool,
+        settings: &crate::session::AttemptSettings,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
@@ -215,7 +216,7 @@ impl Session {
                 new: None,
                 transitions: None,
             };
-            self.run_trigger(tx, call, pending)?;
+            self.run_trigger(tx, call, settings, pending)?;
         }
         Ok(())
     }

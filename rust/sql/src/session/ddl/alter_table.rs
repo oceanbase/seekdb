@@ -25,23 +25,13 @@ impl Session {
         table: TableReference<'_>,
         mut actions: AlterTable<'_>,
         notices: &mut super::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::super::functions::AttemptSettings,
     ) -> error::Result<()> {
         // Trigger utilities can run with the transaction owned by the
         // enclosing statement rather than the session's active slot.
         let tx = ddl.storage().transaction();
-        let access = crate::rows::Access {
-            memory: &self.memory,
-            parallel_worker: false,
-            path: self.search_path(),
-            settings: Some((self.config.as_ref(), &self.settings)),
-            bindings: Default::default(),
-            transitions: None,
-            owner: Some(tx),
-            reads: None,
-            instance: &self.instance,
-            snapshot: self.instance.engine().catalog_snapshot(tx)?,
-        };
+        let env = self.environment(tx, settings);
+        let access = env.access()?;
         let resolver = access.resolver()?;
         let Some(relation) = resolver.relation(crate::rows::table_name(table)?)? else {
             if actions.if_exists {
@@ -175,8 +165,7 @@ impl Session {
                 return ddl.rename_column(owner, expected, text(from)?, text(to)?, actions.only);
             }
             [Cmd::Column(ColumnChange::Default(column, value))] => {
-                let context = self
-                    .compile_settings()
+                let context = Self::compile_settings_for(env.settings())
                     .binding(owner.schema.as_bytes(), false);
                 return ddl.alter_default(owner, expected, text(column)?, |def| {
                     change_default(def, resolver, context, owner.table, *value)

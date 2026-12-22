@@ -22,7 +22,7 @@ use super::compile::{
 };
 use super::{read::Fetch, Bindings, Destination, QueryResult};
 use super::{Access, Datum, Ddl, Notices, Oid, Parameters, Resolver, Session, SqlState, SqlType};
-pub(super) use cursor::Run;
+use crate::session::functions::AttemptSettings;
 use executor::ExecContext;
 pub(super) use sets::SetResult;
 use sql_error::Diagnostic;
@@ -127,22 +127,8 @@ impl<'p> Frame<'p> {
 
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         let mut value = value.cast(self.program.namespace.types[slot])?;
-        let length = self
-            .program
-            .namespace
-            .declared
-            .get(&slot)
-            .and_then(|ty| Some((ty.max_chars()?, ty.typmod())));
-        if let (Datum::Scalar(oid, scalar), Some((width, modifier))) = (&mut value, length) {
-            let text = scalar::postgres_text(scalar, *oid)?;
-            if text.chars().skip(width as usize).any(|c| c != ' ') {
-                return Err(Diagnostic::error(
-                    SqlState::STRING_DATA_RIGHT_TRUNCATION,
-                    format!("value too long for type {}({width})", oid.display_name()),
-                )
-                .into());
-            }
-            *scalar = scalar::postgres_input(text, *oid, modifier)?;
+        if let Some(target) = self.program.namespace.declared.get(&slot) {
+            value = value.apply_character_typmod(target)?;
         }
         if matches!(value, Datum::Null) {
             if let Some(name) = self.program.namespace.not_null.get(&slot) {
@@ -160,17 +146,43 @@ impl<'p> Frame<'p> {
     }
 }
 
+impl Datum {
+    fn apply_character_typmod(self, target: &SqlType) -> error::Result<Self> {
+        let (Self::Scalar(oid, value), Some(width)) = (&self, target.max_chars()) else {
+            return Ok(self);
+        };
+        let text = scalar::postgres_text(value, *oid)?;
+        if text.chars().skip(width as usize).any(|c| c != ' ') {
+            return Err(Diagnostic::error(
+                SqlState::STRING_DATA_RIGHT_TRUNCATION,
+                format!("value too long for type {}({width})", oid.display_name()),
+            )
+            .into());
+        }
+        Ok(Self::Scalar(
+            *oid,
+            scalar::postgres_input(text, *oid, target.typmod())?,
+        ))
+    }
+}
+
 struct Evaluated {
     ty: Oid,
     value: Datum,
     parameterized: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Run<'a> {
+    pub control: ExecContext<'a>,
+    pub settings: &'a AttemptSettings,
+}
+
 pub(super) struct Execution<'a, 'tx> {
     pub session: &'a Session,
     pub ddl: &'a Ddl<'tx>,
     pub notices: &'a mut Notices,
-    pub settings: &'a mut Option<Box<variables::SessionSettings>>,
+    pub settings: &'a AttemptSettings,
     pub pending: Option<&'a mut crate::rows::DeferredChecks>,
     pub frame: Frame<'a>,
     pub signature: &'a str,
@@ -285,14 +297,7 @@ impl Drop for StackEntry<'_> {
 }
 
 impl<'a, 'tx> Execution<'a, 'tx> {
-    pub(super) fn run(self) -> error::Result<Option<Datum>> {
-        self.run_with_cursors(None)
-    }
-
-    pub(super) fn run_with_cursors(
-        mut self,
-        pull: Option<&super::functions::CursorPull<'_>>,
-    ) -> error::Result<Option<Datum>> {
+    pub(super) fn run(mut self) -> error::Result<Option<Datum>> {
         let probe = self.session.cancellation_probe();
         let control = self.session.read_control(&probe);
         self.session
@@ -304,7 +309,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 label: "statement block",
             });
         let _entry = StackEntry(self.session);
-        match self.block(&self.frame.program.root, Run { control, pull })? {
+        match self.block(&self.frame.program.root, Run { control, settings: self.settings })? {
             Flow::Next | Flow::Return(_)
                 if self.frame.set.is_none() && !self.frame.program.outputs.is_empty() =>
             {
@@ -334,10 +339,10 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         }
     }
 
-    pub(super) fn access(&self) -> error::Result<Access<'a>> {
-        let mut access = self.session.routine_access(self.ddl)?;
-        access.transitions = self.frame.transitions.clone();
-        Ok(access)
+    pub(super) fn environment(&self) -> crate::session::environment::Environment<'a> {
+        let mut env = self.session.environment(self.ddl.storage().transaction(), self.settings);
+        env.transitions = self.frame.transitions.clone();
+        env
     }
 
     fn block(&mut self, block: &Block, run: Run<'_>) -> error::Result<Flow> {
@@ -370,7 +375,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         }
         let engine = self.session.instance.engine();
         let tx = self.ddl.storage().transaction();
-        let saved_settings = self.settings.clone();
+        let saved_settings = self.settings.snapshot();
         if let Some(pending) = self.pending.as_deref_mut() {
             pending.savepoint(b"");
         }
@@ -387,7 +392,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             Err(error) => error,
         };
         self.session.pl_portals.rollback(mark);
-        *self.settings = saved_settings;
+        self.settings.restore(saved_settings);
         if engine::transaction_failure(&error).is_some() {
             return Err(error);
         }
@@ -408,10 +413,9 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         result
     }
 
-    fn statements(&mut self, mut body: &[Statement], run: Run<'_>) -> error::Result<Flow> {
+    fn statements(&mut self, body: &[Statement], run: Run<'_>) -> error::Result<Flow> {
         let control = run.control;
-        while let Some((stmt, rest)) = body.split_first() {
-            body = rest;
+        for stmt in body {
             control.check()?;
             if let Some(current) = self.session.pl_stack.borrow_mut().last_mut() {
                 current.line = stmt.line;
@@ -420,11 +424,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             let result = match &stmt.action {
                 Action::Block(block) => self.block(block, run)?,
                 Action::Cursor(cursor) => match cursor.as_ref() {
-                    Cursor::Open(open) => {
-                        let (inside, remaining) = cursor::until_close(rest, open.slot);
-                        body = remaining;
-                        self.with_cursor(open, stmt, run, None, inside)?
-                    }
+                    Cursor::Open(open) => self.with_cursor(open, stmt, run, None)?,
                     _ => {
                         self.cursor_command(cursor, stmt, run)
                             .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
@@ -550,7 +550,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 parameterized: true,
             });
         }
-        let access = self.access()?;
+        let env = self.environment();
+        let access = env.access()?;
         self.session
             .block_query(
                 &access,
@@ -620,7 +621,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             )
             .into());
         }
-        let sql = value.display(self.access()?.resolver()?)?;
+        let sql = value.display(self.environment().access()?.resolver()?)?;
         let mut parameters = Vec::with_capacity(using.len());
         for arg in using {
             let Evaluated { ty, value, .. } = self.evaluate_typed(arg, scope, run)?;
@@ -632,7 +633,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
 
     fn extra_check(&self, name: &str) -> Option<sql_error::Severity> {
         super::extra::level(
-            self.settings.as_deref().unwrap_or(&self.session.settings),
+            self.environment().settings(),
             name,
         )
     }
@@ -640,13 +641,13 @@ impl<'a, 'tx> Execution<'a, 'tx> {
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         let namespace = &self.frame.program.namespace;
         if let Some(domain) = namespace.declared.get(&slot).filter(|ty| ty.is_domain()) {
-            let value = value.into_domain(self.session, &self.access()?, domain)?;
+            let value = value.into_domain(self.session, &self.environment().access()?, domain)?;
             return self.frame.assign(slot, value);
         }
         let ty = namespace.types[slot];
         let value = match value {
             Datum::Named(oid, values) if ty == Oid::RECORD => {
-                let layout = self.access()?.resolver()?.composite_slots(oid)?;
+                let layout = self.environment().access()?.resolver()?.composite_slots(oid)?;
                 if layout.len() != values.len() {
                     return Err(sql_error::invalid_row());
                 }
@@ -660,11 +661,17 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 Datum::Row(oid, fields)
             }
             Datum::Scalar(from, _) if from != ty => {
-                value.assignment(self.session, &self.access()?, ty)?
+                value.assignment(self.session, &self.environment().access()?, ty)?
             }
             _ => value,
         };
         self.frame.assign(slot, value)
+    }
+
+    fn assign_field(&self, value: Datum, target: &SqlType) -> error::Result<Datum> {
+        value
+            .assignment(self.session, &self.environment().access()?, target.oid())?
+            .apply_character_typmod(target)
     }
 
     fn assign_row(&mut self, target: &IntoTarget, row: Datum, present: bool) -> error::Result<()> {
@@ -675,7 +682,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 return self.frame.assign(*slot, row);
             }
             if self.frame.program.namespace.layouts.contains_key(&ty) {
-                Some((*slot, ty, self.access()?.resolver()?.composite_fields(ty)?))
+                Some((*slot, ty, self.environment().access()?.resolver()?.composite_fields(ty)?))
             } else {
                 None
             }
@@ -697,11 +704,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         if let Some((slot, ty, layout)) = named {
             let mut columns = Vec::with_capacity(layout.len());
             for (name, field_ty) in layout {
-                let value = values.next().unwrap_or(Datum::Null).assignment(
-                    self.session,
-                    &self.access()?,
-                    field_ty.oid(),
-                )?;
+                let value = values.next().unwrap_or(Datum::Null);
+                let value = self.assign_field(value, &field_ty)?;
                 columns.push(super::Field {
                     name,
                     ty: field_ty,
@@ -718,9 +722,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
 
     fn print_strict_params(&self) -> bool {
         self.frame.program.print_strict_params.unwrap_or_else(|| {
-            self.settings
-                .as_deref()
-                .unwrap_or(&self.session.settings)
+            self.environment().settings()
                 .boolean(variables::Key::PlpgsqlPrintStrictParams)
         })
     }
@@ -766,13 +768,14 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         scope: Scope,
         run: Run<'_>,
     ) -> error::Result<u64> {
-        let access = self.access()?;
+        let env = self.environment();
+        let access = env.access()?;
         let dynamic = using.is_some();
         let bindings = match using {
             Some(args) => Bindings::Using(args),
             None => Bindings::Locals(&self.frame, scope),
         };
-        let (mut parsed, types, parameters) = self.session.bind_block_sql(source, bindings)?;
+        let (mut parsed, types, parameters) = self.session.bind_block_sql(&access, source, bindings)?;
         let cursor = self.current_of(&mut parsed, scope, dynamic)?;
         let mode = if types.is_empty() {
             Parameters::Simple
@@ -806,7 +809,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         match command {
             crate::Statement::Write(write) => {
                 self.session
-                    .block_write(&access, pending, (write, cursor.as_deref()), (mode, &parameters), None)
+                    .block_write(&access, pending, (write, cursor.as_deref()), (mode, &parameters), None, self.settings)
                     .map_err(|error| {
                         if dynamic {
                             super::locate_body(error, source, parser::Span::default())
@@ -859,7 +862,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         scope: Scope,
         into: &IntoTarget,
     ) -> error::Result<()> {
-        let access = self.access()?;
+        let env = self.environment();
+        let access = env.access()?;
         let dynamic = using.is_some();
         let bindings = match using {
             Some(args) => Bindings::Using(args),
@@ -867,6 +871,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         };
         let mut names = Vec::new();
         let (mut parsed, types, parameters) = self.session.bind_parameters(
+            &access,
             source,
             bindings,
             self.print_strict_params().then_some(&mut names),
@@ -908,6 +913,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             (write, cursor.as_deref()),
             (mode, &parameters),
             Some(&mut first),
+            self.settings,
         ).map_err(|error| super::locate_body(error, source, parser::Span::default()))?;
         if dynamic {
             self.frame.processed = count;
@@ -992,7 +998,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 }
             }
             Action::Read { into, query } => {
-                let access = self.access()?;
+                let env = self.environment();
+                let access = env.access()?;
                 let QueryResult {
                     row, processed: n, ..
                 } = self.session.block_query(
@@ -1020,7 +1027,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 self.assign_row(into, row, n != 0)?;
             }
             Action::Perform(query) => {
-                let access = self.access()?;
+                let env = self.environment();
+                let access = env.access()?;
                 let result = self.session.block_query(
                     &access,
                     query,
@@ -1083,7 +1091,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                         self.returning(write, Some(parameters), scope, into)?;
                         return Ok(Flow::Next);
                     }
-                    let access = self.access()?;
+                    let env = self.environment();
+                    let access = env.access()?;
                     let QueryResult {
                         row, processed: n, ..
                     } = self.session.block_query(

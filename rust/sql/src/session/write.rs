@@ -165,11 +165,9 @@ impl Session {
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<Reply> {
         let implicit = self.autocommit() && self.active.is_none();
-        let (reply, changes) = self.with_statement(implicit, |session, access, writer, control, pending| {
+        self.with_statement(implicit, |session, access, writer, control, pending| {
             session.execute_write(access, writer, control, pending, (write, None), super::execution_parameters(prepared))
-        })?;
-        self.publish_settings(changes);
-        Ok(reply)
+        })
     }
 
     pub(super) fn block_write(
@@ -179,20 +177,22 @@ impl Session {
         write: (crate::WriteSource<'_>, Option<&str>),
         params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
         returning: Option<&mut Option<Vec<ScalarValue>>>,
+        settings: &super::functions::AttemptSettings,
     ) -> error::Result<u64> {
         let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
+        let current = access.settings.map(|(_, s)| s).unwrap_or(&self.settings);
         let engine = self.instance.engine();
         let resolver = access.resolver()?;
         let statement = engine.begin_statement(txn)?;
         let notice = |message| self.function_notice(message);
         let mut writer = Writer {
             details: Default::default(),
-            date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
+            date_style: sql_types::postgres::DateStyle::parse(Self::date_style_for(current)),
             sequences: &self.sequences,
             notice: &notice,
             references: Default::default(),
             row_actions: Vec::new(),
-            triggers: crate::rows::Triggers::new(self, txn, access.memory),
+            triggers: crate::rows::Triggers::new(self, txn, access.memory, settings),
             returning,
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
             engine,
@@ -204,7 +204,7 @@ impl Session {
         let probe = self.cancellation_probe();
         let result = self.execute_write(access, &mut writer, self.read_control(&probe), pending, write, params)
             .and_then(|outcome| match outcome {
-                (Reply::Command(_, Some(count)), None) => Ok(count),
+                Reply::Command(_, Some(count)) => Ok(count),
                 _ => Err(sql_error::unsupported()),
             });
         engine.end_statement(txn, &statement, result.is_err())?;
@@ -219,9 +219,9 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         (write, cursor): (crate::WriteSource<'_>, Option<&str>),
         (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
-    ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
+    ) -> error::Result<Reply> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
-        let functions = super::functions::Calls::new(self, access).with_checks(&checks);
+        let functions = super::functions::Calls::new(self, access).with_checks(&checks).with_settings(writer.triggers.settings);
         let plan = WritePlan::compile(access, write, types);
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
         if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
@@ -285,9 +285,8 @@ impl Session {
             self.finish_writes(access, writer, pending)?;
         }
         self.fire_triggers(writer, &table, event, false, pending)?;
-        let settings = functions.changes();
         pending.append(checks.into_inner());
-        Ok((Reply::Command(tag, Some(changed)), settings))
+        Ok(Reply::Command(tag, Some(changed)))
     }
 
     /// Drain referential actions breadth first. All effects belong to the
@@ -359,6 +358,7 @@ impl Session {
             }.with_cancellation_probe(&probe);
             let statement = engine.begin_statement(&txn)?;
             let mut pending = crate::rows::DeferredChecks::default();
+            let settings = super::functions::AttemptSettings::default();
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
@@ -381,7 +381,7 @@ impl Session {
                     notice: &notice,
                     references: Default::default(),
                     row_actions: Vec::new(),
-                    triggers: crate::rows::Triggers::new(self, &txn, access.memory),
+                    triggers: crate::rows::Triggers::new(self, &txn, access.memory, &settings),
                     returning: None,
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     engine,
@@ -393,7 +393,7 @@ impl Session {
                 let value = operation(self, &access, &mut writer, control, &mut pending)?;
                 control.check()?;
                 Ok::<_, error::Error>(value)
-            })();
+            })().map(|value| (value, settings.changes()));
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
@@ -503,7 +503,9 @@ impl Session {
         } else {
             self.active = Some(txn);
         }
-        result
+        let (value, changes) = result?;
+        self.publish_settings(changes);
+        Ok(value)
     }
 
     pub(super) fn timeout(&self, key: Key) -> Option<Duration> {
