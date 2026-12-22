@@ -1309,14 +1309,10 @@ fn append_relation<'sql>(
         index_hints,
         sampling,
     } = source;
-    // A non-returning data-modifying CTE is legal until referenced as
-    // a table. Locate unsupported source errors at the actual reference.
-    let table = match lookup.map_err(|error| {
-        if error.downcast_ref::<sql_error::Diagnostic>()
-            .is_some_and(|d| d.state == sql_error::SqlState::FEATURE_NOT_SUPPORTED)
-        {
-            diagnostic::locate(error, offset)
-        } else { error }
+    // Dependency errors can share a SQLSTATE with reference errors but have no cursor.
+    let table = match lookup.map_err(|error| match error.downcast::<catalog::SourceReferenceError>() {
+        Ok(report) => diagnostic::locate(report.0.into(), offset),
+        Err(error) => error,
     })? {
         RelationLookup::Table(table) => table,
         RelationLookup::Missing => return Err(LookupError::MissingTable(name, offset).into()),

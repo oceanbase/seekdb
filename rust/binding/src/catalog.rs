@@ -18,6 +18,19 @@ use ::sql_types::postgres::Oid;
 use sql_function::resolve::FunctionCatalog;
 use sql_error::{Diagnostic, SqlState};
 
+/// An error at the reference to a FROM item, whose position the binder owns.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub(crate) struct SourceReferenceError(pub(crate) Diagnostic);
+
+/// Mark a modifying CTE with no output at the reference to its name.
+pub fn missing_cte_returning(name: &[u8]) -> error::Error {
+    SourceReferenceError(Diagnostic::error(
+        SqlState::FEATURE_NOT_SUPPORTED,
+        format!("WITH query \"{}\" does not have a RETURNING clause", String::from_utf8_lossy(name)),
+    )).into()
+}
+
 /// Parse external array syntax before resolving each non-null element
 /// through the same search path and snapshot as its scalar object identifier.
 pub fn object_array_input(

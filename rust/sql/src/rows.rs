@@ -1637,8 +1637,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
 
 fn common_table(slot: usize, entry: &CommonRows) -> error::Result<ReadTable<Source>> {
     if entry.columns.is_empty() {
-        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-            format!("WITH query \"{}\" does not have a RETURNING clause", String::from_utf8_lossy(&entry.name))).into());
+        return Err(binding::catalog::missing_cte_returning(&entry.name));
     }
     let columns: Vec<_> = entry.columns.iter().enumerate().map(|(i, output)| catalog_types::Column {
         width: catalog_types::ColumnWidth::Default,
