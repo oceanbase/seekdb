@@ -56,11 +56,12 @@ cargo test --locked --offline -p engine --test lifecycle idle_tablets_do_not_gro
 CARGO_PROFILE_RELEASE_DEBUG=0 cargo test --release --locked --offline -p engine --test lifecycle benchmark_hidden_ids -- --ignored --nocapture
 ```
 
-- 引擎、事务与存储行测试共 76 项通过。分配器测试在 1、3、16 个分片下各用 12 个线程，
+- 引擎、事务与存储行测试共 77 项通过。分配器测试在 1、3、16 个分片下各用 12 个线程，
   每线程混合请求 8,000 个区间，排序后验证互不重叠。另覆盖失败重试、不回退、缓存作废、
   签名整数末尾的超大请求失败后仍可消费最后两个号码，以及元数据校验。
 - 生命周期用例覆盖私有 DDL 回滚、命中缓存时 WAL 不增长、checkpoint 后重开、
-  独立 WAL 重放及导入上界。隔离的分配器源码副本删除分片的 `fetch_max` 后，
+  独立 WAL 重放及导入上界。另起子进程取 70,000 个号码再取一个单号，保持语句打开，
+  直接退出进程。重开时验证只读事务不能取号，写事务跳过未用尾段。隔离的分配器源码副本删除分片的 `fetch_max` 后，
   `advance_skips_cached_ranges_and_cannot_rewind` 如期失败，原版三个分配测试均通过。
 - `idle_tablets_do_not_grow_the_hidden_id_allocator` 在创建 4,096 个空 Tablet 前后各取
   16,384 个号码。两批连续，第二批没有增加 WAL。16 个分片的分配器结构及其堆上分片

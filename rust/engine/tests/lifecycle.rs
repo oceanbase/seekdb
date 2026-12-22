@@ -1905,3 +1905,43 @@ fn idle_tablets_do_not_grow_the_hidden_id_allocator() {
     assert_eq!(test_support::hidden_id_footprint(&db), footprint);
     eprintln!("4096 idle tablets, {} shards, {} bytes before and after", footprint.0, footprint.1);
 }
+
+#[test]
+fn hidden_leases_survive_process_exit_with_an_open_statement() {
+    use storage_row::StatementWrite;
+    const ROOT: &str = "STORAGE_HIDDEN_LEASE_TEST_DIR";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let db = open(Path::new(&root), true);
+        let tx = begin(&db);
+        let stmt = db.begin_statement(&tx).unwrap();
+        let writer = db.statement_writes(&tx, &stmt);
+        let batch = writer.reserve_row_ids(NonZeroU64::new(70_000).unwrap()).unwrap();
+        let last = writer.reserve_row_id().unwrap();
+        assert!(last >= batch.end);
+        fs::write(Path::new(&root).join("issued"), last.to_be_bytes()).unwrap();
+        // No statement completion, transaction decision, checkpoint or destructor.
+        std::process::exit(42);
+    }
+
+    let dir = tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "hidden_leases_survive_process_exit_with_an_open_statement"])
+        .env(ROOT, dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(42), "{}", String::from_utf8_lossy(&output.stderr));
+    let last = u64::from_be_bytes(fs::read(dir.path().join("issued")).unwrap().try_into().unwrap());
+    let db = open(dir.path(), false);
+    let readonly = db.begin(Isolation::ReadCommitted, true).unwrap();
+    let stmt = db.begin_statement(&readonly).unwrap();
+    assert!(db.statement_writes(&readonly, &stmt).reserve_row_id().is_err());
+    db.end_statement(&readonly, &stmt, false).unwrap();
+    db.abort(&readonly).unwrap();
+
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let fresh = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
+    assert!(fresh > last + 1);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
