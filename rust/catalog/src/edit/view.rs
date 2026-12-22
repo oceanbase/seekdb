@@ -124,7 +124,9 @@ impl CatalogEdit<'_> {
                 let width = columns.len();
                 let mut projection: Vec<_> = (0..width).map(Some).collect();
                 projection.resize(attributes.len(), None);
-                change = Some(self.plan_records(old, width, projection, false)?);
+                let fields = attributes.iter().map(|a| a.type_ref(w.read))
+                    .collect::<Result<Vec<_>, _>>()?;
+                change = Some(self.plan_records(old, width, projection, false, &fields)?);
             }
             w.change(Some(old), Some(&class))?;
             Some(w.read.select_rule(old)?)

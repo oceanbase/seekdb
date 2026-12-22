@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod record;
 mod alteration;
 pub use alteration::visit_altered_rows;
 mod heap;
