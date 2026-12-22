@@ -136,7 +136,7 @@ impl Resolver<'_, '_> {
 
     /// Internal support procedures and ordinary functions used as transitions
     /// share the same signature checks, independent of the execution protocol.
-    pub(super) fn aggregate_support_signature(self, oid: Oid) -> Result<&'static ProcedureSignature> {
+    pub fn aggregate_support_signature(self, oid: Oid) -> Result<&'static ProcedureSignature> {
         let signature = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
         let row = self.reader.require::<Proc>(oid)?;
         self.check_signature(&row, signature)?;

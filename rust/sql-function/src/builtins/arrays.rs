@@ -273,7 +273,6 @@ pub(crate) fn array_sort(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
         && !matches!(
             element,
             Oid::NUMERIC
-                | Oid::BOOL
                 | Oid::VARCHAR
                 | Oid::BPCHAR
                 | Oid::NAME

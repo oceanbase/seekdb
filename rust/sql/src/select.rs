@@ -1207,6 +1207,32 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         };
         let binder = Binder::new(self.resolver, Parameters::Simple);
         let program = |oid, types: &[sql_types::SqlType]| -> error::Result<_> {
+            use sql_types::postgres::builtins::procedure;
+            if procedure::signature(oid).is_some_and(|s| s.support_only) {
+                // Support-only functions have pg_proc rows but no scalar SQL routine.
+                let sig = self.resolver.aggregate_support_signature(oid)?;
+                self.resolver.require_execute(oid)?;
+                let [state, input] = types else { return Err(sql_error::unsupported()) };
+                if sig.args != [Oid::ANYARRAY, Oid::ANYARRAY] || sig.result != Oid::ANYARRAY
+                    || !sig.null_behavior.is_strict() || state.oid() != input.oid()
+                {
+                    return Err(sql_error::unsupported());
+                }
+                let greatest = procedure::extremum(oid).ok_or_else(sql_error::unsupported)?;
+                if !sql_types::postgres::Array::supports_order(state.oid()) && state.oid() != Oid::RECORD_ARRAY {
+                    return Err(sql_error::unsupported());
+                }
+                // Strict transition processing already excluded NULLs. PostgreSQL
+                // chooses the second argument on ties, MinMax retains its first.
+                use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind};
+                let inputs = vec![
+                    PhysicalExpr::input(InputSlot(1), input.clone()),
+                    PhysicalExpr::input(InputSlot(0), state.clone()),
+                ];
+                return Ok(PhysicalExpr::try_new(
+                    PhysicalExprKind::MinMax { inputs, greatest, collation: None }, state.clone(),
+                )?);
+            }
             let callback = self.resolver.aggregate_callback(oid)?;
             let expr = binding::aggregate_callback(&binder, callback, types)?;
             let ids = (1..=types.len() as u64).collect::<Vec<_>>();
@@ -1225,6 +1251,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             inverse: (def.inverse != Oid::INVALID).then(|| program(def.inverse, &args)).transpose()?,
             finish: (def.finish != Oid::INVALID).then(|| program(def.finish, &args[..1])).transpose()?,
             initial: match def.initial {
+                Some(s) if state.oid() == Oid::RECORD_ARRAY => scalar::record::anonymous_array_input(&s)?,
                 Some(s) if state.record_element().is_some() || state.is_composite() => {
                     let expr = binding::aggregate_seed(&binder, s, state)?;
                     codegen::row_expression(&expr, &[])?.evaluate(&[])?

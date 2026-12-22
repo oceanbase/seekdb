@@ -1058,6 +1058,20 @@ impl EvalValue<'_> {
         })
     }
 
+    fn record_array_key(&self) -> Result<(&ScalarValue, &[SqlType]), Error> {
+        let value = match self {
+            Self::Owned(value, _) => Some(value),
+            Self::Shared(value, _) => Some(*value),
+            Self::Borrowed(_) => None,
+        };
+        value.and_then(|v| Some((v, v.record_array_types()?))).ok_or_else(|| {
+            Error::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "record array comparison requires element descriptors",
+            )))
+        })
+    }
+
     fn into_owned(self) -> ScalarValue {
         match self {
             Self::Borrowed(value) => value.into_owned(),
@@ -1541,7 +1555,19 @@ impl PhysicalExpr {
                         continue;
                     }
                     if let Some(prior) = &best {
-                        if compare_choice(value, prior.view()?, *collation)? != prefer {
+                        let order = if self.result_type().oid() == Oid::RECORD_ARRAY {
+                            record::array_order(current.record_array_key()?, prior.record_array_key()?)
+                                .map_err(|e| match e {
+                                    Error::TypeMismatch => Error::Function(Box::new(sql_error::Diagnostic::error(
+                                        sql_error::SqlState::DATATYPE_MISMATCH,
+                                        "cannot compare record arrays with incompatible element types",
+                                    ))),
+                                    other => other,
+                                })?
+                        } else {
+                            compare_choice(value, prior.view()?, *collation)?
+                        };
+                        if order != prefer {
                             continue;
                         }
                     }

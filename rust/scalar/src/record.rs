@@ -382,6 +382,26 @@ pub fn image_order(
     Ok(Ordering::Equal)
 }
 
+/// Anonymous composite input requires a descriptor, but empty arrays
+/// and arrays containing only NULLs require no record input calls.
+pub fn anonymous_array_input(text: &str) -> Result<ScalarValue, Error> {
+    let array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidText)?;
+    if array.elements.iter().any(Option::is_some) {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "input of anonymous composite types is not implemented",
+        ))));
+    }
+    if array.dimensions.len() > 1 || array.lower() != 1 {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "anonymous record arrays require one dimension starting at 1",
+        ))));
+    }
+    let layouts = vec![Oid::RECORD.sql_type(); array.elements.len()];
+    Ok(ScalarValue::record_array(array.to_string().into_bytes().into(), layouts))
+}
+
 /// Compare one-dimensional arrays of anonymous records with element
 /// descriptors. A path sorts before all of its proper extensions.
 pub fn array_order(

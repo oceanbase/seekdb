@@ -116,7 +116,7 @@ impl Array {
     pub fn supports_order(ty: Oid) -> bool {
         matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY
             | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::BYTEA_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY
-            | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY)
+            | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY | Oid::BOOL_ARRAY)
     }
 
     /// Compare arrays element by element. A NULL element
@@ -130,6 +130,7 @@ impl Array {
                 (None, _) => Ordering::Greater,
                 (_, None) => Ordering::Less,
                 (Some(a), Some(b)) => match element {
+                    Oid::BOOL => super::parse_boolean(a)?.cmp(&super::parse_boolean(b)?),
                     Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS | Oid::REGTYPE =>
                         a.parse::<i64>().ok()?.cmp(&b.parse::<i64>().ok()?),
                     Oid::FLOAT4 | Oid::FLOAT8 => {
