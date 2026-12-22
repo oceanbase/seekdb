@@ -640,58 +640,60 @@ impl Execution<'_> {
         })
     }
 
-    fn command(
+    fn execute_sql(
         &mut self,
         source: &[u8],
         using: Option<Vec<(SqlType, ScalarValue)>>,
         scope: Scope,
-    ) -> error::Result<u64> {
-        let params = using.map_or(Bindings::Locals(&self.frame, scope), Bindings::Using);
-        params.bind(self.host, |bind| self.host.command(source, bind))
-    }
-
-    fn returning(
-        &mut self,
-        source: &[u8],
-        using: Option<Vec<(SqlType, ScalarValue)>>,
-        scope: Scope,
-        into: &IntoTarget,
+        into: Option<&IntoTarget>,
     ) -> error::Result<()> {
+        use sql_spi::{CommandKind, Demand};
         let dynamic = using.is_some();
         let params = using.map_or(Bindings::Locals(&self.frame, scope), Bindings::Using);
+        let fetch = if dynamic {
+            Fetch::Dynamic
+        } else if into.is_some() && self.extra_check("too_many_rows").is_some() {
+            Fetch::CheckMany
+        } else {
+            Fetch::First
+        };
+        let demand = into.map_or(Demand::Discard, |target| {
+            Destination::Into { strict: target.strict, fetch }.demand()
+        });
+        let names = into.is_some() && self.print_strict_params();
         let output = params.bind(self.host, |bind| {
-            self.host
-                .returning(source, bind, self.print_strict_params())
+            self.host.execute(source, bind, demand, names)
+        }).map_err(|error| {
+            if !dynamic && into.is_none() { sql_context(self.host, error, source) } else { error }
         })?;
         let count = output.processed;
-        let args = output.arguments;
-        if dynamic {
+        let Some(into) = into else {
             self.frame.processed = count;
-        } else {
-            self.frame.processed(count);
+            if !dynamic && output.kind != CommandKind::Utility {
+                self.frame.set_found(count != 0);
+            }
+            return Ok(());
+        };
+        let write = output.kind == CommandKind::Write;
+        if write {
+            if dynamic { self.frame.processed = count; } else { self.frame.processed(count); }
         }
-        super::read::check_cardinality(
-            Destination::Into {
-                strict: into.strict || (!dynamic && count > 1),
-                fetch: if dynamic {
-                    Fetch::Dynamic
-                } else {
-                    Fetch::First
-                },
-                print: self.print_strict_params(),
-            },
-            count,
-        )
-        .map_err(|err| {
-            super::diagnostics::strict_detail(
-                self.host.types(),
-                err,
-                &args.names,
-                &args.types,
-                &args.values,
-            )
-        })?;
+        // A static DML RETURNING must not silently choose between affected rows.
+        let strict = into.strict || (write && !dynamic && count > 1);
+        let args = output.arguments;
+        super::read::check_cardinality(Destination::Into { strict, fetch }, count)
+            .map_err(|err| super::diagnostics::strict_detail(
+                self.host.types(), err, &args.names, &args.types, &args.values,
+            ))?;
         let row = Datum::query_row(self.host.types(), &output.columns, output.row)?;
+        if !write {
+            if dynamic { self.frame.processed = count; } else { self.frame.processed(count); }
+            if !dynamic && count > 1 {
+                if let Some(severity) = self.extra_check("too_many_rows") {
+                    super::extra::report(self.host, super::read::too_many_rows(), severity)?;
+                }
+            }
+        }
         self.assign_row(into, row, count != 0)
     }
 
@@ -740,38 +742,8 @@ impl Execution<'_> {
                     })?;
                 }
             }
-            Action::Read { into, query } => {
-                let QueryResult {
-                    row, processed: n, ..
-                } = self.block_query(
-                    query,
-                    Destination::Into {
-                        fetch: if self.extra_check("too_many_rows").is_some() {
-                            Fetch::CheckMany
-                        } else {
-                            Fetch::First
-                        },
-                        strict: into.strict,
-                        print: self.print_strict_params(),
-                    },
-                    Bindings::Locals(&self.frame, scope),
-                )?;
-                self.frame.processed(n);
-                if n > 1 {
-                    if let Some(severity) = self.extra_check("too_many_rows") {
-                        super::extra::report(self.host, super::read::too_many_rows(), severity)?;
-                    }
-                }
-                self.assign_row(into, row, n != 0)?;
-            }
-            Action::Perform(query) => {
-                let result = self.block_query(
-                    query,
-                    Destination::Perform,
-                    Bindings::Locals(&self.frame, scope),
-                )?;
-                self.frame.processed(result.processed);
-            }
+            Action::Perform(source) => self.execute_sql(source, None, scope, None)?,
+            Action::Sql { source, into } => self.execute_sql(source, None, scope, into.as_ref())?,
             Action::Diagnostics { stacked, items } => {
                 use super::diagnostics::{text, Item};
                 if *stacked && self.frame.current_error.is_none() {
@@ -806,42 +778,9 @@ impl Execution<'_> {
             Action::Assert { condition, message } => {
                 self.check_assertion(condition, message.as_ref(), scope)?;
             }
-            Action::Returning { source, into } => self.returning(source, None, scope, into)?,
-            Action::Write(source) | Action::Utility(source) => {
-                let n = self
-                    .command(source, None, scope)
-                    .map_err(|error| sql_context(self.host, error, source))?;
-                self.frame.processed = n;
-                if matches!(&stmt.action, Action::Write(_)) {
-                    self.frame.set_found(n != 0);
-                }
-            }
             Action::Execute { query, into, using } => {
                 let (sql, parameters) = self.dynamic_query(query, using, scope)?;
-                if let Some(into) = into {
-                    if let Some(write) =
-                        parser::returning_write(sql.as_bytes(), super::stack_bounds())
-                    {
-                        self.returning(write, Some(parameters), scope, into)?;
-                        return Ok(Flow::Next);
-                    }
-
-                    let QueryResult {
-                        row, processed: n, ..
-                    } = self.block_query(
-                        sql.as_bytes(),
-                        Destination::Into {
-                            strict: into.strict,
-                            fetch: Fetch::Dynamic,
-                            print: self.print_strict_params(),
-                        },
-                        Bindings::Using(parameters),
-                    )?;
-                    self.frame.processed = n;
-                    self.assign_row(into, row, n != 0)?;
-                } else {
-                    self.frame.processed = self.command(sql.as_bytes(), Some(parameters), scope)?;
-                }
+                self.execute_sql(sql.as_bytes(), Some(parameters), scope, into.as_ref())?;
             }
             Action::Return(value) => {
                 let result = match value {

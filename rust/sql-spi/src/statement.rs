@@ -80,7 +80,15 @@ pub trait Plan {
     fn open(self: Box<Self>, name: &str, scroll: Option<bool>, pinned: bool) -> Result<u64>;
 }
 
-pub struct Returning {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommandKind {
+    Query,
+    Write,
+    Utility,
+}
+
+pub struct Executed {
+    pub kind: CommandKind,
     pub columns: Vec<Column>,
     pub row: Option<Row>,
     pub arguments: Arguments,
@@ -93,10 +101,10 @@ pub trait Statements {
         source: &[u8],
         bind: Bind<'_>,
         purpose: Purpose,
-        names: bool,
     ) -> Result<Box<dyn Plan + '_>>;
-    fn command(&self, source: &[u8], bind: Bind<'_>) -> Result<u64>;
-    fn returning(&self, source: &[u8], bind: Bind<'_>, names: bool) -> Result<Returning>;
+    /// The session classifies and binds SQL once. Read demand never limits
+    /// the number of rows modified by a write.
+    fn execute(&self, source: &[u8], bind: Bind<'_>, demand: Demand, names: bool) -> Result<Executed>;
 }
 
 pub trait Cursors {

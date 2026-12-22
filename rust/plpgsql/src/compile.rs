@@ -179,7 +179,6 @@ pub(super) enum Action {
         jump: Jump,
         condition: Option<Expression>,
     },
-    Perform(Vec<u8>),
     Diagnostics {
         stacked: bool,
         items: Vec<(usize, super::diagnostics::Item)>,
@@ -195,9 +194,10 @@ pub(super) enum Action {
         path: Option<Box<AssignmentPath>>,
         value: Expression,
     },
-    Read {
-        into: IntoTarget,
-        query: Vec<u8>,
+    Perform(Vec<u8>),
+    Sql {
+        into: Option<IntoTarget>,
+        source: Vec<u8>,
     },
     Raise(Box<super::raise::Raise>),
     Rethrow,
@@ -205,16 +205,10 @@ pub(super) enum Action {
         condition: Expression,
         message: Option<Expression>,
     },
-    Utility(Vec<u8>),
     Execute {
         query: Expression,
         into: Option<IntoTarget>,
         using: Vec<Expression>,
-    },
-    Write(Vec<u8>),
-    Returning {
-        source: Vec<u8>,
-        into: IntoTarget,
     },
     ReturnNext(Option<Expression>),
     ReturnQuery(Query),
@@ -566,7 +560,6 @@ impl Compiler<'_, '_> {
                         items: fields,
                     }
                 }
-                BlockAction::Perform(sql) => Action::Perform(sql),
                 BlockAction::Loop(spec) => self.compile_loop(*spec, offset, scope)?,
                 BlockAction::Exit {
                     is_exit,
@@ -626,9 +619,9 @@ impl Compiler<'_, '_> {
                     value.assignment = Some(lhs.into());
                     Action::Assign { slot, path, value }
                 }
-                BlockAction::Read { into, query } => Action::Read {
-                    into: destination(into)?,
-                    query,
+                BlockAction::Read { into, query: source } | BlockAction::Returning { source, into } => Action::Sql {
+                    into: Some(destination(into)?),
+                    source,
                 },
                 BlockAction::Raise {
                     level,
@@ -658,7 +651,9 @@ impl Compiler<'_, '_> {
                     condition: self.expression(condition, scope),
                     message: message.map(|expr| self.expression(expr, scope)),
                 },
-                BlockAction::Utility(sql) => Action::Utility(sql),
+                BlockAction::Perform(source) => Action::Perform(source),
+                BlockAction::Utility(source) | BlockAction::Write(source) =>
+                    Action::Sql { source, into: None },
                 BlockAction::Execute { query, into, using } => Action::Execute {
                     query: self.expression(query, scope),
                     into: into.map(destination).transpose()?,
@@ -666,11 +661,6 @@ impl Compiler<'_, '_> {
                         .into_iter()
                         .map(|v| self.expression(v, scope))
                         .collect(),
-                },
-                BlockAction::Write(sql) => Action::Write(sql),
-                BlockAction::Returning { source, into } => Action::Returning {
-                    source,
-                    into: destination(into)?,
                 },
                 BlockAction::ReturnNext(value) => {
                     if !self.returns_set {

@@ -29,10 +29,8 @@ pub(super) enum Destination<'a> {
     Row(&'a [bool]),
     Into {
         strict: bool,
-        print: bool,
         fetch: Fetch,
     },
-    Perform,
 }
 
 pub(super) fn check_subscript(resolver: Resolver<'_>, ty: sql_types::Oid) -> error::Result<()> {
@@ -51,7 +49,6 @@ impl Destination<'_> {
     pub(super) fn demand(self) -> sql_spi::Demand {
         use sql_spi::Demand;
         match self {
-            Self::Perform => Demand::Discard,
             Self::Into {
                 fetch: Fetch::Dynamic,
                 ..

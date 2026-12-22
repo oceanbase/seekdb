@@ -239,7 +239,7 @@ impl Execution<'_> {
 
         let plan = bindings
             .bind(self.host, |bind| {
-                self.host.prepare(source, bind, Purpose::ReturnQuery, false)
+                self.host.prepare(source, bind, Purpose::ReturnQuery)
             })
             .map_err(|e| sql_context(self.host, e, source))?;
         let set = self.frame.set.as_mut().ok_or_else(sql_error::invalid_row)?;

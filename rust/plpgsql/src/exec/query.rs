@@ -40,7 +40,7 @@ impl<'a> Execution<'a> {
             }
         };
         let plan = bindings.bind(self.host, |bind| {
-            self.host.prepare(&source, bind, Purpose::Cursor { positioned }, false)
+            self.host.prepare(&source, bind, Purpose::Cursor { positioned })
         })?;
         Ok(Prepared { source, plan })
     }

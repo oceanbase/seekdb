@@ -17,7 +17,7 @@
 //! loop bodies. Only OPEN transfers ownership to the session's portal table.
 use super::*;
 use crate::session::{environment::Environment, output_batch_size, ReadPlan};
-use sql_spi::{Arguments, Bind, Column, Demand, Output, Plan, Purpose, Returning, Row, Statements};
+use sql_spi::{Arguments, Bind, Column, Demand, Output, Plan, Purpose, CommandKind, Executed, Row, Statements};
 use std::num::NonZeroUsize;
 
 pub(super) fn columns(columns: &[crate::SelectColumn]) -> error::Result<Vec<Column>> {
@@ -283,7 +283,6 @@ impl Statements for Invocation<'_, '_> {
         source: &[u8],
         bind: Bind<'_>,
         purpose: Purpose,
-        names: bool,
     ) -> error::Result<Box<dyn Plan + '_>> {
         let env = self.environment();
         let access = env.access()?;
@@ -311,7 +310,7 @@ impl Statements for Invocation<'_, '_> {
         let context = |err| {
             if cursor { sql_context(shift_position(err, prefix), source) } else { err }
         };
-        let (parsed, args, _) = self.bind(&access, input, bind, names, false).map_err(context)?;
+        let (parsed, args, _) = self.bind(&access, input, bind, false, false).map_err(context)?;
         let mode = mode(&args);
         let mut constant = false;
         let mut locator = None;
@@ -349,63 +348,76 @@ impl Statements for Invocation<'_, '_> {
         }))
     }
 
-    fn command(&self, source: &[u8], bind: Bind<'_>) -> error::Result<u64> {
+    fn execute(
+        &self,
+        source: &[u8],
+        bind: Bind<'_>,
+        demand: Demand,
+        names: bool,
+    ) -> error::Result<Executed> {
         let env = self.environment();
         let access = env.access()?;
         let dynamic = matches!(bind, Bind::Positional(_));
-        let (parsed, args, cursor) = self.bind(&access, source, bind, false, true)?;
+        let capture = !matches!(demand, Demand::Discard);
+        let (parsed, args, cursor) = self.bind(&access, source, bind, names, true)
+            .map_err(|error| if capture { sql_context(error, source) } else { error })?;
         let mode = mode(&args);
-        let parameters = &args.values;
-        let run = self.run;
         let command = parsed.classify()?;
-        if let crate::Statement::Select {
-            query,
-            explain: None,
-        } = command
-        {
-            let plan =
-                spi::prepare_select(&access, query, mode).map_err(|error| parsed.locate(error))?;
+        if let crate::Statement::Select { query, explain } = command {
+            let plan = if dynamic && !capture && explain.is_none() {
+                spi::prepare_select(&access, query, mode).map_err(|error| parsed.locate(error))?
+            } else {
+                spi::prepare(&access, &parsed, mode, spi::Purpose::Query)
+                    .map_err(|error| sql_context(error, source))?
+                    .ok_or_else(sql_error::unsupported)?
+            };
             let rows = spi::read(
-                self.session,
-                &access,
-                &plan,
-                parameters,
-                spi::Demand::Discard,
-                self.pending.borrow_mut().as_deref_mut(),
-                run,
-            )?;
-            return Ok(rows.processed);
+                self.session, &access, &plan, &args.values, demand,
+                self.pending.borrow_mut().as_deref_mut(), self.run,
+            ).map_err(|error| if capture { sql_context(error, source) } else { error })?;
+            return Ok(Executed {
+                kind: CommandKind::Query,
+                columns: if capture { columns(plan.columns())? } else { Vec::new() },
+                row: rows.first,
+                arguments: args,
+                processed: rows.processed,
+            });
         }
-        self.writable(&command)?;
+        if capture && !matches!(&command, crate::Statement::Write(write) if write.returning.is_some()) {
+            return Err(sql_error::unsupported());
+        }
+        self.writable(&command)
+            .map_err(|error| if capture { sql_context(error, source) } else { error })?;
         let mut checks = self.pending.borrow_mut();
         let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
+        if let crate::Statement::Write(write) = command {
+            if !capture && !dynamic && write.returning.is_some() {
+                return Err(Diagnostic::error(
+                    SqlState::SYNTAX_ERROR, "query has no destination for result data",
+                ).into());
+            }
+            let mut output = Default::default();
+            let count = self.run.write(
+                self.session, &access, pending, (write, cursor.as_deref()),
+                (mode, &args.values), capture.then_some(&mut output),
+            ).map_err(|error| {
+                if dynamic || capture {
+                    spi::locate_body(error, source, parser::Span::default())
+                } else {
+                    parsed.locate(error)
+                }
+            })?;
+            return Ok(Executed {
+                kind: CommandKind::Write,
+                columns: columns(&output.0)?,
+                row: output.1.pop(),
+                arguments: args,
+                processed: count,
+            });
+        }
         let mut notices = self.notices.borrow_mut();
         let notices = &mut **notices;
-        match command {
-            crate::Statement::Write(write) => {
-                if !dynamic && write.returning.is_some() {
-                    return Err(Diagnostic::error(
-                        SqlState::SYNTAX_ERROR,
-                        "query has no destination for result data",
-                    )
-                    .into());
-                }
-                run.write(
-                    self.session,
-                    &access,
-                    pending,
-                    (write, cursor.as_deref()),
-                    (mode, parameters),
-                    None,
-                )
-                .map_err(|error| {
-                    if dynamic {
-                        spi::locate_body(error, source, parser::Span::default())
-                    } else {
-                        parsed.locate(error)
-                    }
-                })
-            }
+        let processed = match command {
             crate::Statement::Ddl(crate::DdlStatement::Block(language, body, span)) => {
                 self.session
                     .with_block_depth(|| {
@@ -451,39 +463,13 @@ impl Statements for Invocation<'_, '_> {
                 Ok(0)
             }
             _ => Err(sql_error::unsupported()),
-        }
-    }
-
-    fn returning(&self, source: &[u8], bind: Bind<'_>, names: bool) -> error::Result<Returning> {
-        let env = self.environment();
-        let access = env.access()?;
-        let (parsed, args, cursor) = self.bind(&access, source, bind, names, true)?;
-        let command = parsed.classify()?;
-        self.writable(&command)
-            .map_err(|error| sql_context(error, source))?;
-        let crate::Statement::Write(write) = command else {
-            return Err(sql_error::unsupported());
-        };
-        let mut checks = self.pending.borrow_mut();
-        let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
-        let mut output = Default::default();
-        let count = self
-            .run
-            .write(
-                self.session,
-                &access,
-                pending,
-                (write, cursor.as_deref()),
-                (mode(&args), &args.values),
-                Some(&mut output),
-            )
-            .map_err(|error| spi::locate_body(error, source, parser::Span::default()))?;
-
-        Ok(Returning {
-            columns: columns(&output.0)?,
-            row: output.1.pop(),
+        }?;
+        Ok(Executed {
+            kind: CommandKind::Utility,
+            columns: Vec::new(),
+            row: None,
             arguments: args,
-            processed: count,
+            processed,
         })
     }
 }

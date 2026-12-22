@@ -226,20 +226,6 @@ impl Execution<'_> {
         destination: Destination<'_>,
         locals: Bindings<'_, '_>,
     ) -> error::Result<QueryResult> {
-        let print = matches!(
-            destination,
-            Destination::Into {
-                strict: true,
-                print: true,
-                ..
-            }
-        );
-        let sql_error_context = |err| match destination {
-            Destination::Expression(_) | Destination::Row(_) | Destination::Subscript => err,
-            Destination::Perform | Destination::Into { .. } => {
-                exec::sql_context(self.host, err, source)
-            }
-        };
         let purpose = if matches!(destination, Destination::Expression(_)) {
             sql_spi::Purpose::Expression
         } else {
@@ -247,9 +233,8 @@ impl Execution<'_> {
         };
         let plan = locals
             .bind(self.host, |bind| {
-                self.host.prepare(source, bind, purpose, print)
-            })
-            .map_err(sql_error_context)?;
+                self.host.prepare(source, bind, purpose)
+            })?;
         let args = plan.arguments();
         if matches!(destination, Destination::Subscript) {
             if let [column] = plan.columns() {
@@ -258,7 +243,7 @@ impl Execution<'_> {
         }
         let rows = plan.read(destination.demand()).map_err(|err| {
             let Destination::Expression(prefix) = destination else {
-                return sql_error_context(err);
+                return err;
             };
             if !plan.constant() {
                 return err;
@@ -282,11 +267,7 @@ impl Execution<'_> {
                 &args.values,
             )
         })?;
-        let mut row = if matches!(destination, Destination::Perform) {
-            Datum::Null
-        } else {
-            Datum::query_row(self.host.types(), plan.columns(), rows.first)?
-        };
+        let mut row = Datum::query_row(self.host.types(), plan.columns(), rows.first)?;
         if let (Destination::Row(flags), Datum::Row(_, fields)) = (destination, &mut row) {
             if flags.len() != fields.len() {
                 return Err(sql_error::invalid_row());
