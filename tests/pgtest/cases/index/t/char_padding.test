@@ -29,7 +29,7 @@ CREATE TABLE t(id int PRIMARY KEY, code char(3) UNIQUE);
 INSERT INTO t VALUES (1,'a');
 --error 23505
 INSERT INTO t VALUES (2,'a  ');
-SELECT code,count(*) FROM t GROUP BY code;
+SELECT count(*) FROM t GROUP BY code;
 DROP TABLE t;
 
 CREATE TABLE parts(id int PRIMARY KEY, kind int, code char(3), suffix varchar(3));
