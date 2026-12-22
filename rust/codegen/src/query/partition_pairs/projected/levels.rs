@@ -458,9 +458,7 @@ impl Request {
         };
         spec.filter.clear();
         if self.kind == JoinKind::Inner {
-            for pair in self.routes {
-                dedup_keys(spec, &[pair]);
-            }
+            dedup_keys(spec, &self.routes);
         }
         Ok(true)
     }

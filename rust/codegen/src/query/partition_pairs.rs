@@ -524,25 +524,32 @@ impl Path {
 }
 
 fn dedup_keys(spec: &mut ProjectionSpec<'_>, equalities: &[[u64; 2]]) {
-    let mut seen = false;
-    spec.order.retain(|term| {
-        let expr = match &term.expression {
-            Expr::OutputRef { index, .. } => {
-                spec.projection.get(index.0).map(|t| &t.expression)
+    dedup_join_order(spec, equalities, 1);
+}
+
+fn dedup_join_order(spec: &mut ProjectionSpec<'_>, equalities: &[[u64; 2]], right: usize) {
+    // Equalities hold for matched input rows. A grouping set can
+    // replace just one of the equal keys with NULL before ORDER BY.
+    if spec.distinct || !spec.group_sets.is_empty() {
+        return;
+    }
+    for &[lhs, rhs] in equalities {
+        let mut seen = false;
+        spec.order.retain(|term| {
+            let expr = match &term.expression {
+                Expr::OutputRef { index, .. } => spec.projection.get(index.0).map(|t| &t.expression),
+                e => Some(e),
+            };
+            if let Some(Expr::Column(ColumnRef::Column(v))) = expr {
+                if v.catalog_id().is_some_and(|id| {
+                    (v.relation.0 == 0 && id.0 == lhs) || (v.relation.0 == right && id.0 == rhs)
+                }) {
+                    return !std::mem::replace(&mut seen, true);
+                }
             }
-            e => Some(e),
-        };
-        if let Some(Expr::Column(ColumnRef::Column(v))) = expr {
-            if v.catalog_id().is_some_and(|id| {
-                equalities
-                    .iter()
-                    .any(|pair| pair.get(v.relation.0) == Some(&id.0))
-            }) {
-                return !std::mem::replace(&mut seen, true);
-            }
-        }
-        true
-    });
+            true
+        });
+    }
 }
 
 fn probe<T, I>(

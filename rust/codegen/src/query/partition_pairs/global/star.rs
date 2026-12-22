@@ -293,27 +293,7 @@ impl Path {
             children.push(plan);
         }
         if self.inner {
-            for [left, right] in &self.edges[1] {
-                let mut seen = false;
-                spec.order.retain(|term| {
-                    let e = match &term.expression {
-                        Expr::OutputRef { index, .. } => {
-                            spec.projection.get(index.0).map(|v| &v.expression)
-                        }
-                        e => Some(e),
-                    };
-                    if let Some(Expr::Column(ColumnRef::Column(v))) = e {
-                        if v.catalog_id().is_some_and(|id| match v.relation.0 {
-                            0 => id.0 == *left,
-                            2 => id.0 == *right,
-                            _ => false,
-                        }) {
-                            return !std::mem::replace(&mut seen, true);
-                        }
-                    }
-                    true
-                });
-            }
+            super::super::dedup_join_order(spec, &self.edges[1], 2);
         }
         spec.filter.clear();
         Ok(Some(Node::Append { children }))
