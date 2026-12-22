@@ -460,6 +460,27 @@ impl RowCodec {
             let integer;
             let float;
             let sql_type = column.sql_type.base_type();
+            if self.primary_slots.contains(&slot) && !self.compact_primary {
+                if value.is_null() { return Err(Error::NotNull { slot }); }
+                let format = KeyFormat::new(sql_type, KeyOrder::default());
+                if format.compact_image() {
+                    value.validate_type(sql_type).map_err(|_| Error::InvalidRow)?;
+                    let id = self.columns[slot].id;
+                    if assigned.is_none_or(|ids| ids.contains(&id)) {
+                        let mut image = [0; 8];
+                        let mut len = 0;
+                        format.save(value, |bytes| {
+                            len = bytes.len();
+                            image[..len].copy_from_slice(bytes);
+                        })?;
+                        encoded.push(u32::try_from(id).map_err(|_| Error::InvalidRow)?, Some(&image[..len]))
+                            .ok_or(Error::InvalidRow)?;
+                        size += storage_row::field_size(Some(&image[..len]));
+                        if size > storage_row::MAX_ROW_BYTES { return Err(Error::RowTooLarge); }
+                    }
+                    continue;
+                }
+            }
             let decimal;
             let bytes: Option<&[u8]> = match (
                 storage_type_for(sql_type).ok_or(Error::Unsupported)?,
@@ -548,14 +569,26 @@ impl RowCodec {
     ) -> Result<(Row, Option<u32>), Error> {
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
         self.restore_primary(key, &mut values)?;
-        let writer = self.visit_values(row, selected, |slot, column, bytes| {
+        let writer = self.decode_fields(row, selected, &mut values)?;
+        Ok((Row::from_values(values), writer))
+    }
+
+    pub(crate) fn decode_fields(&self, row: &[u8], selected: Option<&[u32]>, values: &mut [ScalarValue])
+        -> Result<Option<u32>, Error>
+    {
+        self.visit_values(row, selected, |slot, column, bytes| {
+            if !self.compact_primary && self.primary_slots.contains(&slot)
+                && KeyFormat::new(&column.sql_type, KeyOrder::default()).compact_image() {
+                let mut residue = bytes?;
+                crate::keys::complete(&column.sql_type, &mut values[slot], &mut residue).ok()?;
+                return residue.is_empty().then_some(());
+            }
             values[slot] = match bytes.filter(|_| self.toast.applies(slot)) {
                 Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw)?,
                 None => decode_value(bytes, column)?,
             };
             Some(())
-        })?;
-        Ok((Row::from_values(values), writer))
+        })
     }
 
     /// PostgreSQL tuple width for the visible row image. The primary key
@@ -657,7 +690,12 @@ impl RowCodec {
                 if !column.lifetime.contains(schema.generation) { return Err(Error::Unsupported); }
                 if !Self::primary_image(&descriptor.sql_type) { continue; }
             }
-            let storage_type = storage_type_for(&descriptor.sql_type).ok_or(Error::Unsupported)?;
+            let storage_type = if column.definition.key_position > 0
+                && KeyFormat::new(&descriptor.sql_type, KeyOrder::default()).compact_image() {
+                StorageType::Bytes
+            } else {
+                storage_type_for(&descriptor.sql_type).ok_or(Error::Unsupported)?
+            };
             let storage = &column.definition.storage;
             let missing = if column.lifetime.added == 0 || !storage.has_original_default {
                 None
@@ -993,5 +1031,40 @@ mod tests {
         let mut bad = columns;
         bad.columns[1].definition.key_position = 3;
         assert!(matches!(RowCodec::new(bad), Err(Error::Unsupported)));
+    }
+
+    #[test]
+    fn normalized_primary_restores_only_the_representational_difference() {
+        let definitions = vec![
+            ColumnDefinition::for_create(16, b"code".to_vec(), ColumnKind::Char(charset::TextCollation::C), 12, 2, false),
+            ColumnDefinition::for_create(17, b"value".to_vec(), ColumnKind::CatalogScalar(sql_types::Oid::NUMERIC), 8, 1, false),
+            ColumnDefinition::for_create(18, b"ratio".to_vec(), ColumnKind::Float8, 8, 3, false),
+            ColumnDefinition::for_create(19, b"tag".to_vec(), ColumnKind::Signed(IntegerWidth::I32), 4, 0, true),
+        ];
+        let codec = RowCodec::new(VersionedColumns::initial(definitions)).unwrap();
+        let check = |code: &[u8], n: &str, ratio: f64| {
+            let row = [
+                ScalarValue::binary(code.into()),
+                ScalarValue::decimal(values::Decimal::from_sql_text(n.as_bytes()).unwrap()).unwrap(),
+                ScalarValue::double(ratio), ScalarValue::integer(8),
+            ];
+            let key = row_key(&codec, &row).unwrap();
+            let image = codec.encode(&row, None, 8).unwrap();
+            let decoded = codec.decode(&key, &image, None).unwrap();
+            let values = decoded.values();
+            assert_eq!(values[0].as_bytes().unwrap().unwrap(), code);
+            assert_eq!(values[1].as_decimal().unwrap().unwrap().to_sql_text(), n);
+            assert_eq!(values[2].as_float().unwrap().unwrap().to_bits(), ratio.to_bits());
+            assert_eq!(values[3].as_i64().unwrap(), Some(8));
+            let delta = codec.encode(&row, Some(&[16, 17]), 9).unwrap();
+            let updated = storage_row::merge(&image, &delta).unwrap();
+            assert_eq!(codec.decode_with_writer(&key, &updated, None).unwrap().1, Some(9));
+            key
+        };
+        assert_eq!(check(b"abc  ", "-0.00300", -0.0), check(b"abc", "-0.003", 0.0));
+        for n in ["-100.00", "0.00", "1.200", "NaN", "Infinity", "-Infinity"] {
+            check(b"x", n, 1.5);
+            check(b"x", n, f64::from_bits(0x7ff8_0000_0000_0001));
+        }
     }
 }

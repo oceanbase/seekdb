@@ -21,7 +21,7 @@ mod component;
 mod record;
 pub use component::{append, decode_signed, integer_array, key, KeyFormat};
 use component::{append_bytes, decimal_key};
-pub(crate) use component::restore;
+pub(crate) use component::{complete, restore};
 pub use record::RecordKey;
 
 /// Ordering of one B-tree key, independent of the row locator and payload.
@@ -300,7 +300,7 @@ impl IndexTarget {
                     key, value: codec.index_payload(primary, !self.unique),
                 }).into_iter().collect());
         }
-        let mut key = Vec::new();
+        let mut key = Vec::with_capacity(16 + if self.unique { 0 } else { primary.len() });
         if self.encoding == super::IndexEncoding::TextRange {
             // Order the members of each 64-locator block by value. MVCC
             // then selects exactly the visible extrema for a given snapshot.
@@ -312,6 +312,7 @@ impl IndexTarget {
         }
         let mut included = Vec::new();
         let mut has_null = false;
+        let mut residue = crate::RowKey::new();
         // Consecutive trailing index columns can already contain a leading
         // portion of the primary key. Keep a contiguous locator for reads.
         let mut overlap = 0;
@@ -334,10 +335,17 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Column(slot, format) => {
+                    let field = row.get(*slot).ok_or(Error::InvalidRow)?;
                     if !checking && format.needs_image() {
-                        included.push(codec.columns().get(*slot).ok_or(Error::InvalidRow)?.id);
+                        if format.compact_image() {
+                            if !field.is_null() {
+                                format.save(field, |bytes| residue.extend_from_slice(bytes))?;
+                            }
+                        } else {
+                            included.push(codec.columns().get(*slot).ok_or(Error::InvalidRow)?.id);
+                        }
                     }
-                    (row.get(*slot).ok_or(Error::InvalidRow)?, format)
+                    (field, format)
                 }
                 KeyPart::RecordImage(slot, order) => {
                     // Image equality compares the stored fields. Discard
@@ -390,6 +398,14 @@ impl IndexTarget {
             key.extend_from_slice(&primary[skip..]);
         }
         let mut value = codec.index_payload(primary, append_locator || overlap == codec.primary_slots().len());
+        if !residue.is_empty() {
+            let body = value.get_or_insert_with(|| {
+                let mut payload = Vec::with_capacity(primary.len() + residue.len());
+                payload.extend_from_slice(primary);
+                payload
+            });
+            body.extend_from_slice(&residue);
+        }
         if !checking && !included.is_empty() {
             value.get_or_insert_with(|| primary.to_vec()).extend(codec.encode_projection(row, &included)?);
         }
@@ -559,7 +575,9 @@ impl IndexTarget {
                     }
                     let ty = codec.layout().column(*slot)?.sql_type.base_type();
                     if format.needs_image() {
-                        included.push(u32::try_from(codec.columns()[*slot].id).ok()?);
+                        if !format.compact_image() {
+                            included.push(u32::try_from(codec.columns()[*slot].id).ok()?);
+                        }
                     } else if !ty.is_signed_integer() && !matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT | sql_types::Oid::VARCHAR | sql_types::Oid::BYTEA | sql_types::Oid::UUID)) {
                         return None;
                     }
@@ -586,17 +604,18 @@ impl CoveringKey {
     pub fn slots(&self) -> &[usize] { &self.keys }
 
     pub fn decode(&self, codec: &RowCodec, mut key: &[u8], payload: &[u8]) -> Result<Vec<ScalarValue>, Error> {
-        let (locator, image) = split_locator(codec.compact_primary(), key, payload)?;
-        let mut values = if self.included.is_empty() {
-            let mut row = vec![ScalarValue::NULL; codec.layout().len()];
-            codec.restore_primary(locator, &mut row)?;
-            row
-        } else {
-            codec.decode(locator, image, Some(&self.included))?.into_values()
-        };
+        let (locator, mut image) = split_locator(codec.compact_primary(), key, payload)?;
+        let mut values = vec![ScalarValue::NULL; codec.layout().len()];
+        codec.restore_primary(locator, &mut values)?;
         for &slot in &self.keys {
             let ty = &codec.layout().column(slot).ok_or(Error::InvalidRow)?.sql_type;
             component::restore(&mut key, ty, &mut values[slot])?;
+            component::complete(ty, &mut values[slot], &mut image)?;
+        }
+        if self.included.is_empty() {
+            if !image.is_empty() { return Err(Error::InvalidRow); }
+        } else {
+            codec.decode_fields(image, Some(&self.included), &mut values)?;
         }
         Ok(values)
     }
