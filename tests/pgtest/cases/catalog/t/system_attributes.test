@@ -5,6 +5,10 @@ CREATE TABLE attr_plain(i int,dead int);
 CREATE INDEX attr_idx ON attr_plain(i);
 CREATE VIEW attr_view AS SELECT i FROM attr_plain;
 CREATE TYPE attr_row AS (i int);
+CREATE TABLE grants_check(id int NOT NULL);
+INSERT INTO grants_check VALUES (5);
+CREATE ROLE rowid_reader;
+GRANT SELECT (_rowid) ON grants_check TO rowid_reader;
 INSERT INTO attr_root VALUES (2);
 ALTER TABLE attr_root ADD j int DEFAULT 7;
 ALTER TABLE attr_plain DROP dead;
@@ -31,6 +35,19 @@ SELECT c.relname,a.attnum,a.attname,a.atttypid,a.attnotnull,a.attisdropped,a.att
 SELECT * FROM attr_root;
 SELECT c.relname,c.relnatts,count(*) AS system_attrs FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relname IN ('attr_root','attr_leaf','attr_plain','attr_row','attr_view','attr_idx') AND a.attnum<0 GROUP BY c.relname,c.relnatts ORDER BY c.relname;
 SELECT count(*) AS system_attrs FROM pg_attribute WHERE attrelid=1249 AND attnum<0;
+SET ROLE rowid_reader;
+SELECT _rowid > 0 AS allocated FROM grants_check;
+--error 42501
+SELECT id FROM grants_check;
+RESET ROLE;
+ALTER TABLE grants_check ADD PRIMARY KEY (id);
+ALTER TABLE grants_check DROP CONSTRAINT grants_check_pkey;
+SET ROLE rowid_reader;
+--error 42501
+SELECT _rowid FROM grants_check;
+RESET ROLE;
+DROP ROLE rowid_reader;
+DROP TABLE grants_check;
 DROP VIEW attr_view;
 DROP TABLE attr_root,attr_plain;
 DROP TYPE attr_row;
