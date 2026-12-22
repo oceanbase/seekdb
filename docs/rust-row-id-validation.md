@@ -56,13 +56,18 @@ cargo test --locked --offline -p engine --test lifecycle idle_tablets_do_not_gro
 CARGO_PROFILE_RELEASE_DEBUG=0 cargo test --release --locked --offline -p engine --test lifecycle benchmark_hidden_ids -- --ignored --nocapture
 ```
 
-- 引擎、事务与存储行测试共 77 项通过。分配器测试在 1、3、16 个分片下各用 12 个线程，
+- 引擎、事务与存储行测试共 79 项通过。分配器测试在 1、3、16 个分片下各用 12 个线程，
   每线程混合请求 8,000 个区间，排序后验证互不重叠。另覆盖失败重试、不回退、缓存作废、
   签名整数末尾的超大请求失败后仍可消费最后两个号码，以及元数据校验。
 - 生命周期用例覆盖私有 DDL 回滚、命中缓存时 WAL 不增长、checkpoint 后重开、
   独立 WAL 重放及导入上界。另起子进程取 70,000 个号码再取一个单号，保持语句打开，
   直接退出进程。重开时验证只读事务不能取号，写事务跳过未用尾段。隔离的分配器源码副本删除分片的 `fetch_max` 后，
   `advance_skips_cached_ranges_and_cannot_rewind` 如期失败，原版三个分配测试均通过。
+- 8 个同时打开语句的写入者先领取分片号码，等待导入将下界推进到 1,000,001，
+  再各自申请 1、4,096、70,000、1 个号码。所有批次均高于导入值且不重叠，重开后不会重复发号。
+  另在首次取号后连续取 4,095 个号码，跨过三个子号段边界。主 WAL、KV 事务和 KV 快照计数均无增长。
+- 先取号再写入跨 WAL 段的大行，在 checkpoint 回收日志后强制退出进程。
+  连续重开两次均跳过已持久化的剩余号段。
 - `idle_tablets_do_not_grow_the_hidden_id_allocator` 在创建 4,096 个空 Tablet 前后各取
   16,384 个号码。两批连续，第二批没有增加 WAL。16 个分片的分配器结构及其堆上分片
   合计均为 2,088 字节。测量范围不含内存分配器元数据、线程 TLS、Tablet 的目录或其他引擎内存。
@@ -178,3 +183,16 @@ TEXT 为 1291 和 1802 毫秒，无主键为 1466 和 2146 毫秒。期间共享
 交替测试未复现顺序测量中的插入变慢，三组插入进程 CPU 均下降。
 无主键表的删除 CPU 中位数仍高 10 毫秒，恰为本机进程 CPU 计时的一个刻度。
 前述测量使用共享机器的调试构建，不能给出稳定的上线吞吐承诺。
+
+## SQL 身份和行锁
+
+以下用例在本次测量的 debug 服务上用 `go -C tools/sqltest run .` 指定
+`--test-root ../../tests/pgtest`、`--seekdb` 及独立的 `--run-dir` 运行，五项均通过。
+
+| pgtest | 主要断言 |
+| --- | --- |
+| `recovery.hidden_identity` | 添加、删除主键以及 TRUNCATE 后不复用之前捕获的隐藏行定位符。未提交写入时杀进程，重启后保留已提交定位符并分配新号。 |
+| `concurrency.composite_row_lock` | SELECT 只投影普通列时，仍按非连续且逆序声明的 TEXT、INT 复合主键加锁。排序、连接、NOWAIT、SKIP LOCKED 和 UPDATE 冲突定位到同一行。 |
+| `concurrency.partition_lock_identity` | 经父表与叶表直接加锁的结果一致。覆盖复合主键分区以及隐藏键分区与重排列的 TEXT 主键分区并存。 |
+| `concurrency.join_row_lock` | 连接的指定加锁目标独立，保留现有 FOR UPDATE OF 和超时处理。 |
+| `concurrency.lock_projection` | 相关子查询和投影不会把行锁误加到明细表。 |

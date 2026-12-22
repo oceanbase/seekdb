@@ -169,12 +169,23 @@ fn startup_preserves_missing_storage_until_restored() {
 
 #[test]
 fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
+    use storage_row::StatementWrite;
+    let reserve = |db: &StorageEngine| {
+        let tx = begin(db);
+        let stmt = db.begin_statement(&tx).unwrap();
+        let result = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
+        db.end_statement(&tx, &stmt, true).unwrap();
+        db.abort(&tx).unwrap();
+        result
+    };
     const ROOT: &str = "STORAGE_LARGE_ROW_TEST_DIR";
     // Leave room for row metadata while spanning a standard WAL segment.
     let payload = [0, 0xff].repeat(((16 << 20) - 512) / 2);
     if let Some(root) = std::env::var_os(ROOT) {
         let db = open(Path::new(&root), true);
         let id = create(&db);
+        // Write the lease into the first segment so recovery needs the checkpoint.
+        assert_eq!(reserve(&db), 1);
         put(&db, id, &payload);
         let tx = begin(&db);
         db.write(&tx, id, Mutation::put(b"tail", b"B")).unwrap();
@@ -210,8 +221,12 @@ fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
     );
     reject_missing(dir.path(), "sstables");
 
+    let mut last_id = 1;
     for after_reinsert in [false, true] {
         let db = open(dir.path(), false);
+        let fresh = reserve(&db);
+        assert!(fresh > last_id + 1, "recycling must preserve the entire lease");
+        last_id = fresh;
         let id = test_support::tablet_ids(&db)
             .into_iter()
             .find(|&id| id != METADATA_TABLET)
@@ -1942,6 +1957,90 @@ fn hidden_leases_survive_process_exit_with_an_open_statement() {
     let stmt = db.begin_statement(&tx).unwrap();
     let fresh = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
     assert!(fresh > last + 1);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn cached_hidden_ids_need_no_kv_reads_or_writes_even_across_block_boundaries() {
+    use storage_row::StatementWrite;
+    let dir = tempdir().unwrap();
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let begins = Arc::new(AtomicUsize::new(0));
+    let metadata = CountingMetadata {
+        begins: begins.clone(),
+        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
+        snapshots: snapshots.clone(),
+    };
+    let db = open_with_metadata(
+        StorageDirectory::open(dir.path(), true).unwrap(),
+        kv_api::Store::new(metadata),
+    ).unwrap();
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let first = writer.reserve_row_id().unwrap();
+    let io = || (db.current_wal_lsn().unwrap(), begins.load(Ordering::Relaxed), snapshots.load(Ordering::Relaxed));
+    let after_lease = io();
+    for offset in 1..4096 {
+        assert_eq!(writer.reserve_row_id().unwrap(), first + offset);
+    }
+    assert_eq!(io(), after_lease);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn import_fences_every_writer_and_refills_from_current_metadata() {
+    use std::sync::Barrier;
+    use storage_row::StatementWrite;
+    const WRITERS: usize = 8;
+    const IMPORTED: u64 = 1_000_000;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let ready = Barrier::new(WRITERS + 1);
+    let published = Barrier::new(WRITERS + 1);
+    let mut ranges = thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for _ in 0..WRITERS {
+            threads.push(scope.spawn(|| {
+                let tx = begin(&db);
+                let stmt = db.begin_statement(&tx).unwrap();
+                let writer = db.statement_writes(&tx, &stmt);
+                let first = writer.reserve_row_id();
+                ready.wait();
+                published.wait();
+                assert!(first.unwrap() < IMPORTED);
+                // A previously opened statement still needs the current
+                // durable lease, including a refill after sibling commits.
+                let mut ids = Vec::new();
+                for width in [1, 4096, 70_000, 1] {
+                    let batch = writer.reserve_row_ids(NonZeroU64::new(width).unwrap()).unwrap();
+                    assert!(batch.start > IMPORTED);
+                    assert_eq!(batch.end - batch.start, width);
+                    ids.push(batch);
+                }
+                db.end_statement(&tx, &stmt, false).unwrap();
+                db.abort(&tx).unwrap();
+                ids
+            }));
+        }
+        ready.wait();
+        let advance = db.advance_hidden_row_ids(IMPORTED, None);
+        published.wait();
+        advance.unwrap();
+        threads.into_iter().flat_map(|worker| worker.join().unwrap()).collect::<Vec<_>>()
+    });
+    ranges.sort_by_key(|r| r.start);
+    assert!(ranges.windows(2).all(|pair| pair[0].end <= pair[1].start));
+    let end = ranges.last().unwrap().end;
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    assert!(db.statement_writes(&tx, &stmt).reserve_row_id().unwrap() >= end);
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
 }
