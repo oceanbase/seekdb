@@ -36,7 +36,11 @@ pub(super) fn batch(
     if columns.iter().any(|column| column.len() != rows) {
         return Err(Error::InvalidArguments);
     }
-    if columns.iter().flat_map(|c| c.iter().flatten()).any(|v| !v.is_finite()) {
+    if columns
+        .iter()
+        .flat_map(|c| c.iter().flatten())
+        .any(|v| !v.is_finite())
+    {
         return Err(Error::InvalidArguments);
     }
     match (id, columns) {

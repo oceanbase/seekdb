@@ -32,7 +32,8 @@ mod component {
 
         fn invoke(id: u32, rows: u32, arguments: Vec<Column>) -> Result<Column, CallError> {
             if id == 5 {
-                let [Column::Geometries(left), Column::Geometries(right)] = arguments.as_slice() else {
+                let [Column::Geometries(left), Column::Geometries(right)] = arguments.as_slice()
+                else {
                     return Err(CallError::InvalidArguments);
                 };
                 if rows > 4096 {
@@ -41,12 +42,21 @@ mod component {
                 if left.len() != rows as usize || right.len() != left.len() {
                     return Err(CallError::InvalidArguments);
                 }
-                let values = left.iter().zip(right).map(|(a,b)| {
-                    let (Some(a), Some(b)) = (a,b) else { return Ok(None) };
-                    if a.srid != b.srid { return Err(CallError::InvalidArguments); }
-                    super::predicate::intersects(&a.wkb, &b.wkb)
-                        .map(Some).ok_or(CallError::InvalidArguments)
-                }).collect::<Result<_, _>>()?;
+                let values = left
+                    .iter()
+                    .zip(right)
+                    .map(|(a, b)| {
+                        let (Some(a), Some(b)) = (a, b) else {
+                            return Ok(None);
+                        };
+                        if a.srid != b.srid {
+                            return Err(CallError::InvalidArguments);
+                        }
+                        super::predicate::intersects(&a.wkb, &b.wkb)
+                            .map(Some)
+                            .ok_or(CallError::InvalidArguments)
+                    })
+                    .collect::<Result<_, _>>()?;
                 return Ok(Column::Booleans(values));
             }
             let columns = arguments

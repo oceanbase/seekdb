@@ -23,7 +23,9 @@ fn extent(wkb: &[u8]) -> Option<Envelope> {
     match geometry.primitives.as_slice() {
         [Primitive::Point(_)] if geometry.is_point => Some(e),
         [Primitive::Polygon(rings)] if rings.len() == 1 => {
-            let [a,b,c,d,end] = rings[0].as_slice() else {return None};
+            let [a, b, c, d, end] = rings[0].as_slice() else {
+                return None;
+            };
             let vertical = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y;
             let horizontal = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x;
             (*a == *end && (vertical || horizontal)).then_some(e)
