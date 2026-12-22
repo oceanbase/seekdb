@@ -31,6 +31,11 @@ pub fn database_metadata(database: u32) -> TabletId {
 /// Layout records are ordered by the big-endian local tablet ID after this prefix.
 pub const LAYOUT_PREFIX: u8 = 3;
 
+/// Exclusive frontiers, stored as one big-endian u64 each. A new namespace
+/// explicitly stores 1 so that losing a row cannot silently restart allocation.
+pub const OID_BOUND: &[u8] = &[5];
+pub const ROW_ID_BOUND: &[u8] = &[6];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectLockKind {
     Table,
@@ -113,7 +118,7 @@ pub struct SequencePosition {
     pub called: bool,
     /// Number of additional steps covered by the durable WAL reservation.
     pub log_cnt: u8,
-    /// WAL record that established the reservation, zero before publication.
+    /// Durable WAL frontier observed before the refill, zero before the first refill.
     pub page_lsn: u64,
 }
 

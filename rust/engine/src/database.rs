@@ -22,7 +22,7 @@ use crate::{
     Error, Mutation, Snapshot, StorageDirectory, StorageEngine, TabletError, TabletId, Transaction,
     TransactionError,
 };
-use catalog_storage::{database_metadata, SequenceKey};
+use catalog_storage::{database_metadata, SequenceKey, OID_BOUND, ROW_ID_BOUND};
 use ranges::{OidAllocator, RangeAllocator};
 use std::{
     collections::BTreeMap,
@@ -32,8 +32,6 @@ use std::{
     time::Instant,
 };
 
-const OID: &[u8] = &[5];
-const ROW: &[u8] = &[6];
 const ROW_END: u64 = i64::MAX as u64 + 1;
 
 struct Database {
@@ -227,7 +225,7 @@ impl DatabaseStore {
             return Ok(1);
         };
         let n = u64::from_be_bytes(value.try_into().map_err(|_| TabletError::Corrupt)?);
-        if !(2..=max).contains(&n) {
+        if !(1..=max).contains(&n) {
             return Err(TabletError::Corrupt);
         }
         Ok(n)
@@ -292,13 +290,13 @@ impl DatabaseStore {
             .map_err(TransactionError::classify)?;
         let reserve = |db: &Database| {
             db.oids.reserve(count, limit, |size, next, cached| {
-                let high = Self::bound(&self.fresh()?, id, OID, 1u64 << 32)?;
+                let high = Self::bound(&self.fresh()?, id, OID_BOUND, limit)?;
                 let start = if high == cached { next } else { high };
                 let Some(end) = start.checked_add(size).filter(|&end| end <= limit) else {
                     return Ok(None);
                 };
                 let through = (high + 8192).min(limit).max(end);
-                self.persist(id, OID, &through.to_be_bytes(), tx.deadline())?;
+                self.persist(id, OID_BOUND, &through.to_be_bytes(), tx.deadline())?;
                 Ok(Some(start..through))
             })
         };
@@ -309,11 +307,11 @@ impl DatabaseStore {
                 .owns_unpublished_tablet(id)
                 .map_err(TransactionError::classify)?
             {
-                let start = Self::bound(&view, id, OID, limit)?;
+                let start = Self::bound(&view, id, OID_BOUND, limit)?;
                 let Some(end) = start.checked_add(count.get()).filter(|&end| end <= limit) else {
                     return Ok(None);
                 };
-                self.stage_state(tx, id, Mutation::put(OID, &end.to_be_bytes()))?;
+                self.stage_state(tx, id, Mutation::put(OID_BOUND, &end.to_be_bytes()))?;
                 return Ok(Some(start..end));
             }
         }
@@ -331,12 +329,12 @@ impl DatabaseStore {
             db.rows
                 .get_or_init(RangeAllocator::new)
                 .reserve(count, |minimum| {
-                    let start = Self::bound(&self.fresh()?, id, ROW, ROW_END)?;
+                    let start = Self::bound(&self.fresh()?, id, ROW_ID_BOUND, ROW_END)?;
                     if minimum > ROW_END - start {
                         return Err(TabletError::RowIdExhausted);
                     }
                     let end = start + minimum.max(65536).min(ROW_END - start);
-                    self.persist(id, ROW, &end.to_be_bytes(), deadline)?;
+                    self.persist(id, ROW_ID_BOUND, &end.to_be_bytes(), deadline)?;
                     Ok(start..end)
                 })
         })
@@ -361,8 +359,8 @@ impl DatabaseStore {
             .rows
             .get_or_init(RangeAllocator::new)
             .advance(floor, || {
-                if floor > Self::bound(&self.fresh()?, id, ROW, ROW_END)? {
-                    self.persist(id, ROW, &floor.to_be_bytes(), deadline)?;
+                if floor > Self::bound(&self.fresh()?, id, ROW_ID_BOUND, ROW_END)? {
+                    self.persist(id, ROW_ID_BOUND, &floor.to_be_bytes(), deadline)?;
                 }
                 Ok(())
             })

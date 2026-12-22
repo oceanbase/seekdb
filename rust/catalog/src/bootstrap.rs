@@ -21,7 +21,7 @@ use ::sql_types::postgres::{
     COLLATIONS,
 };
 use crate::*;
-use catalog_storage::{database_metadata, Bootstrap, LAYOUT_PREFIX, METADATA_TABLET, SEQUENCE_PREFIX};
+use catalog_storage::{database_metadata, Bootstrap, LAYOUT_PREFIX, METADATA_TABLET, OID_BOUND, ROW_ID_BOUND, SEQUENCE_PREFIX};
 use storage_row::ScanRange;
 #[cfg(test)]
 use engine::Isolation;
@@ -209,6 +209,14 @@ impl Reader<'_> {
             }
             engine.validate_tablet(root)?;
         }
+        let metadata = Records { snapshot: self.snapshot, tablet: database_metadata(self.db.0) };
+        for (key, limit) in allocation_bounds(self.db) {
+            let raw = metadata.get(key)?.ok_or(Error::InvalidCatalog)?;
+            let high = u64::from_be_bytes(raw.try_into().map_err(|_| Error::InvalidCatalog)?);
+            if !(1..=limit).contains(&high) {
+                return Err(Error::InvalidCatalog);
+            }
+        }
         let mut layouts = BTreeSet::new();
         for d in native_tables(self.db) {
             let root = d.tablet(self.db);
@@ -280,10 +288,22 @@ impl Reader<'_> {
     }
 }
 
+// Global catalog objects share an OID space. Only user databases issue
+// hidden row keys. Both frontiers are part of the creating WAL decision.
+fn allocation_bounds(db: DatabaseId) -> impl Iterator<Item = (&'static [u8], u64)> {
+    let oid_limit = (1u64 << 32) - u64::from(FIRST - 1);
+    std::iter::once((OID_BOUND, oid_limit))
+        .chain((db != GLOBAL).then_some((ROW_ID_BOUND, 1u64 << 63)))
+}
+
 impl Writer<'_> {
     fn create_roots(self) -> Result<()> {
         let db = self.read.db;
         self.tx.stage_roots(&roots(db))?;
+        let metadata = Records { snapshot: self.read.snapshot, tablet: database_metadata(db.0) };
+        for (key, _) in allocation_bounds(db) {
+            metadata.change(self.tx, key, None, Some(&1u64.to_be_bytes()))?;
+        }
         for d in native_tables(db) {
             let layout = row_store::RowCodec::physical_layout(&(d.schema)())
                 .map_err(|_| Error::InvalidCatalog)?;
@@ -782,6 +802,8 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
         "layout",
         "global_layout",
         "orphan_sequence",
+        "missing_oid",
+        "invalid_row_id",
         "root",
         "owner",
         "orphan",
@@ -969,6 +991,16 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 let value = local.get(&key).unwrap().unwrap();
                 Records { snapshot: &snapshot, tablet: METADATA_TABLET }
                     .change(&engine.catalog_transaction(&tx), &key, None, Some(&value)).unwrap();
+            }
+            "missing_oid" | "invalid_row_id" => {
+                let records = Records { snapshot: &snapshot, tablet: database_metadata(TEST_DB.0) };
+                let (key, after) = if damage == "missing_oid" {
+                    (OID_BOUND, None)
+                } else {
+                    (ROW_ID_BOUND, Some(&[255u8; 8][..]))
+                };
+                let old = records.get(key).unwrap().unwrap();
+                records.change(&engine.catalog_transaction(&tx), key, Some(&old), after).unwrap();
             }
             "orphan_sequence" => {
                 let mut key = vec![SEQUENCE_PREFIX];
