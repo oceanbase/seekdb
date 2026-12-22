@@ -345,7 +345,14 @@ impl<'m, S> Prepared<'m, S> {
                 let row = row.into_row_values(&layout).map_err(scalar::Error::from)?;
                 if !keep(&row)? { continue; }
                 retained = retained.saturating_add(row_bytes(&row));
-                if retained > control.memory_budget_bytes() / 4 || reservation.resize(retained).is_err() {
+                // Each row owns a scalar allocation, and the outer Vec
+                // also retains a (possibly spare) row header per slot.
+                if values.try_reserve(1).is_err() {
+                    complete = false;
+                    break;
+                }
+                let bytes = retained.saturating_add(values.capacity().saturating_mul(size_of::<Vec<ScalarValue>>()));
+                if bytes > control.memory_budget_bytes() / 4 || reservation.resize(bytes).is_err() {
                     complete = false;
                     break;
                 }
