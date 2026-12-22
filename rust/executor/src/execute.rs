@@ -44,8 +44,9 @@ impl<'a> Inputs<'a> {
         Ok(Some(Self { worker, ..self }))
     }
 
-    fn primary_bounds(self, path: &PrimaryScan) -> Result<Option<ScanBounds<'static>>, Error> {
+    fn primary_bounds<'key>(self, path: &PrimaryScan, values: &'key mut Vec<ScalarValue>) -> Result<Option<ScanBounds<'key>>, Error> {
         match path {
+            PrimaryScan::Point(args) => crate::access::point(args, self.parameters, values),
             PrimaryScan::Serial(selection) => crate::access::resolve(*selection, self.parameters),
             PrimaryScan::ParallelRanges(ranges) => {
                 let (id, _) = self.worker.ok_or(Error::InvalidProgram)?;
@@ -330,7 +331,8 @@ fn append_scans<R: StatementReader>(
         let PhysicalNode::Scan { table, access: ScanAccess::Table(path) } = child else {
             return Err(Error::InvalidProgram.into());
         };
-        let Some(bounds) = branch.primary_bounds(path)? else {
+        let mut key = Vec::new();
+        let Some(bounds) = branch.primary_bounds(path, &mut key)? else {
             if let Some(metrics) = control.metrics { metrics.record(child, 0); }
             continue;
         };
@@ -1525,9 +1527,10 @@ fn scan<R: StatementReader>(
             let (candidates, source) = reader.ann(table, search)?;
             retrieval_rows(AnnScan::new(candidates, source, control), run)
         }
-        ScanAccess::Table(path) if matches!(path,PrimaryScan::Serial(_)) || inputs.worker.is_some() => {
+        ScanAccess::Table(path) if matches!(path,PrimaryScan::Serial(_) | PrimaryScan::Point(_)) || inputs.worker.is_some() => {
             let storage = prepare()?;
-            let Some(selection) = inputs.primary_bounds(path)? else {
+            let mut key = Vec::new();
+            let Some(selection) = inputs.primary_bounds(path, &mut key)? else {
                 return run(&mut |_| Ok(None));
             };
             let layout = R::layout(&storage);
@@ -1746,7 +1749,7 @@ fn scan<R: StatementReader>(
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
         }
-        ScanAccess::Table(PrimaryScan::Serial(_)) => unreachable!(),
+        ScanAccess::Table(PrimaryScan::Serial(_) | PrimaryScan::Point(_)) => unreachable!(),
         ScanAccess::Table(PrimaryScan::ParallelRanges(partitions)) => {
             let storage = reader.prepare(table)?;
             let layout = R::layout(&storage);

@@ -337,7 +337,7 @@ fn scan(access: &Access<'_>, table: &BindingId, source: ScanSource<'_>) -> error
         ScanSource::Access(ScanAccess::Table(PrimaryScan::ParallelRanges(_))) => "Parallel Seq Scan",
         ScanSource::Access(ScanAccess::BitmapOr(_) | ScanAccess::BitmapProbes { .. }) => "Bitmap Heap Scan",
         ScanSource::Access(ScanAccess::Secondary { key, .. }) => super::relational::index_kind(key),
-        ScanSource::Probe(_) | ScanSource::Access(ScanAccess::Table(PrimaryScan::Serial(_))
+        ScanSource::Probe(_) | ScanSource::Access(ScanAccess::Table(PrimaryScan::Point(_) | PrimaryScan::Serial(_))
             | ScanAccess::Ann(_) | ScanAccess::Fulltext(_)) => "Index Scan",
     };
     let mut plan = json!({"Node Type": kind, "Relation Name": relation.name.as_str()});

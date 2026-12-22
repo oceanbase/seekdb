@@ -683,7 +683,7 @@ impl Access<'_> {
             ModifyTarget::View(target) => {
                 let columns = target.metadata.columns.iter().zip(target.defaults.iter().cloned()).map(|(column, expr)| {
                     WriteColumn {
-                        primary: false,
+                        key_position: None,
                         id: column.id,
                         sql_type: column.column_type.sql_type.clone(),
                         default: match expr {
@@ -753,7 +753,9 @@ pub(crate) fn write_columns(table: &Relation) -> Vec<WriteColumn> {
         .iter()
         .enumerate()
         .map(|(slot, column)| WriteColumn {
-            primary: table.codec().compact_primary() && slot == table.codec().primary_slot(),
+            key_position: if table.is_partitioned() || table.has_descendants() { None } else {
+                table.codec().primary_slots().iter().position(|&key| key == slot)
+            },
             id: column.id,
             sql_type:column.column_type.sql_type.clone(),
             default: match table.default_expression(slot) {
@@ -1532,7 +1534,7 @@ impl ReadCatalog for &Access<'_> {
 // Only heap leaves have an independent physical locator. Never expose
 // user-supplied clustered keys as tuple identifiers.
 pub(crate) fn has_heap_locator(table: &Relation) -> bool {
-    !table.has_descendants() && table.codec().columns().first().is_some_and(|column| {
+    !table.is_partitioned() && !table.has_descendants() && table.codec().columns().first().is_some_and(|column| {
         column.id == 1 && column.visibility == catalog_types::ColumnVisibility::Hidden
     })
 }
@@ -1542,7 +1544,10 @@ pub(crate) fn has_heap_locator(table: &Relation) -> bool {
 pub(crate) const HEAP_LOCATOR: &str = "\0heap_locator";
 
 pub(crate) fn heap_locator(table: &Relation) -> Option<catalog_types::Column> {
-    if !has_heap_locator(table) && !table.is_system() { return None; }
+    // Joined writes on a heap family project tableoid alongside the local ID.
+    // A leaf with its own key has no hidden ID to project.
+    let family = table.is_partitioned() && table.leaves().iter().all(has_heap_locator);
+    if !family && !has_heap_locator(table) && !table.is_system() { return None; }
     if table.codec().primary_slot() != 0 { return None; }
     let mut column = table.codec().columns().first()?.clone();
     if column.visibility != catalog_types::ColumnVisibility::Hidden { return None; }
@@ -1627,6 +1632,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     let policy = relation.policy_actor(actor, via)?;
     let temporary = relation.is_temporary();
     let system_table = relation.is_system();
+    let partitioned = relation.is_partitioned_table();
     let catalog::ScanDefinition {
         mut columns, mut slots, virtuals, primary_key, row_key, mut hidden_columns, source,
     } = relation.scan_definition()?;
@@ -1639,7 +1645,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
             && (column.id == 1 || system_table)
         {
             column.name = HEAP_LOCATOR.as_bytes().to_vec();
-            has_tid = column.id == 1;
+            has_tid = column.id == 1 && !partitioned;
         } else {
             column.name = format!("\0storage_{}", column.id).into_bytes();
         }

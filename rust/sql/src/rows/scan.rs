@@ -182,6 +182,10 @@ pub(super) fn scan<'a>(
 ) -> error::Result<LeafCursor<'a>> {
     let (first, last) = match selection {
         ScanBounds::Full => (None, None),
+        ScanBounds::Point(values) => {
+            let key = table.codec().encode_primary(values)?;
+            return scan(parent, table, read, ScanBounds::Encoded(&key));
+        }
         ScanBounds::Encoded(key) => return Ok(LeafCursor {
             parent, table,
             rows: row_store::scan_bytes(table.codec(), read, read.columns(), Included(key), Included(key))?,

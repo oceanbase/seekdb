@@ -31,6 +31,7 @@ pub struct Assignment {
 }
 
 pub struct WriteRows {
+    pub point: Option<Vec<super::KeyArgument>>,
     pub selection: PrimaryKeySelection,
     pub condition: Vec<Arc<PhysicalExpr>>,
 }

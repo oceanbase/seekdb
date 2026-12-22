@@ -3985,6 +3985,17 @@ fn scan<C: PlanCatalog>(
         }
     }
     if hint.is_none() && !spec.filter.is_empty() {
+        if input.origin.primary_key.is_none() && !input.origin.row_key.is_empty()
+            && spec.lock.is_none() && spec.filter.iter().any(|p| p.uses_parameter())
+            && catalog.index_scans_enabled()
+        {
+            let columns = input.origin.row_key.iter().map(|(id, ty)| (*id, ty));
+            if let Some(args) = access::point_arguments(&spec.filter, columns) {
+                if args.iter().any(|arg| matches!(arg, executor::plan::KeyArgument::Parameter(_))) {
+                    return Ok(AccessStrategy::Point(args));
+                }
+            }
+        }
         if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
             return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
         }

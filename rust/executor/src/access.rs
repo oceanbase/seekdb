@@ -19,6 +19,8 @@ use crate::plan::{PrimaryKeySelection, PrimaryKeyOperand};
 pub enum ScanBounds<'key> {
     /// A secondary lookup has already encoded the complete base key.
     Encoded(&'key [u8]),
+    /// Complete primary key, in declaration order, before storage encoding.
+    Point(&'key [scalar::ScalarValue]),
     Full,
     PrimaryKey(i64),
     PrimaryRange { first: i64, last: i64 },
@@ -64,4 +66,22 @@ pub(super) fn resolve(
             Ok((first <= last).then_some(ScanBounds::PrimaryRange { first, last }))
         }
     }
+}
+
+pub(super) fn point<'a>(
+    arguments: &[crate::plan::KeyArgument],
+    parameters: &[scalar::ScalarValue],
+    values: &'a mut Vec<scalar::ScalarValue>,
+) -> Result<Option<ScanBounds<'a>>, scalar::Error> {
+    use crate::plan::KeyArgument;
+    values.reserve(arguments.len());
+    for arg in arguments {
+        let value = match arg {
+            KeyArgument::Value(v) => v,
+            KeyArgument::Parameter(index) => parameters.get(*index).ok_or(scalar::Error::MissingInput)?,
+        };
+        if value.is_null() { return Ok(None); }
+        values.push(value.clone());
+    }
+    Ok(Some(ScanBounds::Point(values)))
 }

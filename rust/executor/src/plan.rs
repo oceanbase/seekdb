@@ -148,10 +148,16 @@ pub enum ScanAccess<I> {
     Fulltext(FulltextSearch),
 }
 
-/// Each range is assigned to one worker. The planner supplies disjoint
-/// ranges for the full signed primary-key space when parallel scan is enabled.
+/// A component of a typed equality probe, in declared key order.
+pub enum KeyArgument {
+    Value(scalar::ScalarValue),
+    Parameter(usize),
+}
+
 pub enum PrimaryScan {
+    Point(Vec<KeyArgument>),
     Serial(PrimaryKeySelection),
+    /// Disjoint worker ranges covering the signed primary-key space.
     ParallelRanges(Box<[RangeInclusive<i64>]>),
 }
 

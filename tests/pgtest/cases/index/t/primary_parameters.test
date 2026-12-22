@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE primary_args(i int, payload text, k text, PRIMARY KEY (k,i));
+INSERT INTO primary_args VALUES (1,'one','A'),(2,'two','A'),(1,'third','B');
+PREPARE pick(int,text) AS SELECT payload FROM primary_args WHERE i=$1 AND k=$2;
+PREPARE change_key(text,int,text) AS UPDATE primary_args SET k=$1 WHERE i=$2 AND k=$3 RETURNING payload;
+PREPARE remove_key(int,text) AS DELETE FROM primary_args WHERE k=$2 AND i=$1 RETURNING payload;
+EXECUTE pick(1,'A');
+EXECUTE pick(2,'A');
+EXECUTE pick(1,'B');
+EXECUTE pick(NULL,'B');
+EXECUTE pick(1,NULL);
+EXECUTE pick(3,'A');
+EXECUTE change_key('Z',1,'B');
+EXECUTE pick(1,'Z');
+EXECUTE remove_key(1,'A');
+EXECUTE remove_key(1,NULL);
+SELECT k,i,payload FROM primary_args ORDER BY k,i;
+DEALLOCATE pick;
+DEALLOCATE change_key;
+DEALLOCATE remove_key;
+DROP TABLE primary_args;

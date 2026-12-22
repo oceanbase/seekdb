@@ -29,6 +29,7 @@ use values::ScalarValue;
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
+    Point(Vec<executor::plan::KeyArgument>),
     Index { storage: I, value: IndexSearch },
     ParallelScan,
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
@@ -180,6 +181,31 @@ fn matching_keys<'a>(
     keys.iter()
         .filter(move |key| key.strategy == strategy && key.column.catalog_id() == Some(query::CatalogColumnId(id)))
         .map(|key| (key.column, key.value))
+}
+
+/// Bind a complete equality key once per execution. The original clauses
+/// still run against the fetched row. Never evaluate volatile or row-dependent
+/// expressions while planning, even for missing keys.
+pub(super) fn point_arguments<'a>(
+    filter: &[Predicate], columns: impl IntoIterator<Item = (u64, &'a sql_types::SqlType)>,
+) -> Option<Vec<executor::plan::KeyArgument>> {
+    use executor::plan::KeyArgument;
+    let keys = search_keys(filter);
+    let args = columns.into_iter().map(|(id, ty)| {
+        matching_keys(&keys, id, Comparison::Eq).find_map(|(_, value)| {
+            let other = value.sql_type()?;
+            if other.oid() != ty.oid() && !signed_key_pair(ty, &other) { return None; }
+            match value {
+                Expr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
+                    Some(KeyArgument::Parameter(*index)),
+                _ if !value.depends_on_row() && !value.uses_parameter()
+                    && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) =>
+                    crate::row_expression(value, &[]).ok()?.evaluate(&[]).ok().map(KeyArgument::Value),
+                _ => None,
+            }
+        })
+    }).collect::<Option<Vec<_>>>()?;
+    (!args.is_empty()).then_some(args)
 }
 
 fn key_operand(expression: &Expr) -> Option<PrimaryKeyOperand> {

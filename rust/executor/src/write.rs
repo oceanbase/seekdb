@@ -234,7 +234,12 @@ pub fn read_images<W: StatementWriter>(
     let condition = scalar::bind_filter_constants(&input.condition, parameters, eval)?;
     // Release the cursor before applying changes to its source.
     let mut rows = Vec::new();
-    let Some(selection) = crate::access::resolve(input.selection, parameters)? else {
+    let mut key = Vec::new();
+    let bounds = match &input.point {
+        Some(arguments) => crate::access::point(arguments, parameters, &mut key)?,
+        None => crate::access::resolve(input.selection, parameters)?,
+    };
+    let Some(selection) = bounds else {
         return Ok(rows);
     };
     writer.visit(storage, selection, |row| {

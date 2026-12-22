@@ -220,7 +220,7 @@ impl ScanReader for PointReader {
         let keys = match selection {
             ScanBounds::PrimaryKey(key) => key..=key,
             ScanBounds::PrimaryRange { first, last } => first..=last,
-            ScanBounds::Encoded(_) | ScanBounds::Full => panic!("expected a signed primary key access"),
+            ScanBounds::Point(_) | ScanBounds::Encoded(_) | ScanBounds::Full => panic!("expected a signed primary key access"),
         };
         Ok(PointCursor { layout, keys, reader: self })
     }
