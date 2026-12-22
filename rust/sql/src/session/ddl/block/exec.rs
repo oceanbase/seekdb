@@ -728,6 +728,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         run: Run<'_>,
     ) -> error::Result<u64> {
         let access = self.access()?;
+        let dynamic = using.is_some();
         let bindings = match using {
             Some(args) => Bindings::Using(args),
             None => Bindings::Locals(&self.frame, scope),
@@ -766,6 +767,13 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             crate::Statement::Write(write) => {
                 self.session
                     .block_write(&access, pending, write, (mode, &parameters), None)
+                    .map_err(|error| {
+                        if dynamic {
+                            super::locate_body(error, source, parser::Span::default())
+                        } else {
+                            parsed.locate(error)
+                        }
+                    })
             }
             crate::Statement::Ddl(super::super::DdlStatement::Block(body, span)) => {
                 self.session
@@ -778,7 +786,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             }
             crate::Statement::Ddl(super::super::DdlStatement::AlterTable { table, actions }) => {
                 self.session
-                    .alter_table(self.ddl, table, actions, self.notices, self.settings)?;
+                    .alter_table(self.ddl, table, actions, self.notices, self.settings)
+                    .map_err(|error| parsed.locate(error))?;
                 Ok(0)
             }
             _ => Err(sql_error::unsupported()),
@@ -839,7 +848,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             write,
             (mode, &parameters),
             Some(&mut first),
-        )?;
+        ).map_err(|error| super::locate_body(error, source, parser::Span::default()))?;
         if dynamic {
             self.frame.processed = count;
         } else {
@@ -998,17 +1007,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             }
             Action::Returning { source, into } => self.returning(source, None, scope, into)?,
             Action::Write(source) | Action::Utility(source) => {
-                let n = self.command(source, None, scope, run).map_err(|error| {
-                    annotate(error, |report| {
-                        add_context(
-                            report,
-                            format!(
-                                r#"SQL statement "{}""#,
-                                String::from_utf8_lossy(source.trim_ascii_end())
-                            ),
-                        )
-                    })
-                })?;
+                let n = self.command(source, None, scope, run)
+                    .map_err(|error| sql_context(error, source, 0))?;
                 self.frame.processed = n;
                 if matches!(&stmt.action, Action::Write(_)) {
                     self.frame.set_found(n != 0);

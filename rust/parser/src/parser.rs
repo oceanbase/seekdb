@@ -76,7 +76,13 @@ impl Parsed {
                 if node.kind == Kind::Parameter {
                     return Err((String::from_utf8_lossy(node.as_text()).into_owned(), node.start));
                 }
-                for child in &mut node.children {
+                for (index, child) in node.children.iter_mut().enumerate() {
+                    match (node.kind, index) {
+                        (Kind::InsertColumns, _) | (Kind::Assignment, 0)
+                            if child.kind != Kind::ArrayTarget => continue,
+                        (Kind::ArrayTarget, 0) => continue,
+                        _ => {}
+                    }
                     bind(child, mode, lookup, used)?;
                 }
                 return Ok(());
@@ -134,7 +140,12 @@ impl Parsed {
         }
 
         let mut used = Vec::new();
-        bind(&mut self.root, mode, &lookup, &mut used)?;
+        if matches!(
+            self.root.kind,
+            Kind::Select | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
+        ) {
+            bind(&mut self.root, mode, &lookup, &mut used)?;
+        }
         self.parameters.count = used.len();
         self.parameters.ordinal = !used.is_empty();
         Ok(used)
