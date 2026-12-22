@@ -505,7 +505,7 @@ fn check_extension(s: &mut Session, sql: &str, optimizer: &optimizer::Optimizer)
 #[test]
 fn scan_and_order_are_decided_before_codegen() {
     use optimizer::access::{IndexSearch, PrimaryKeySelection};
-    use optimizer::{path::AccessStrategy, plan::Source};
+    use optimizer::plan::{AccessStrategy, Source};
     with_tables(|s| {
         inspect(
             s,
@@ -584,7 +584,7 @@ fn join_access_and_filter_placement_are_decided_before_codegen() {
 
 #[test]
 fn scan_extensions_compete_before_codegen_without_changing_the_default() {
-    use optimizer::{path::AccessStrategy, plan::Source};
+    use optimizer::plan::{AccessStrategy, Source};
     with_tables(|s| {
         query(s, "CREATE INDEX orders_region ON orders(region)").unwrap();
         query(s, "ANALYZE orders").unwrap();
@@ -641,7 +641,7 @@ fn only_the_winning_scan_can_remove_the_sort() {
 
 #[test]
 fn join_extensions_change_only_legal_alternatives() {
-    use optimizer::{path::ProbeKind, plan::{JoinMethod, Source}};
+    use optimizer::{cost::ProbeKind, plan::{JoinMethod, Source}};
     with_tables(|s| {
         let sql = "SELECT o.id FROM buyers b JOIN orders o ON b.id=o.buyer";
         let mut config = crate::select::default_optimizer();
@@ -792,7 +792,7 @@ fn pushdown_preserves_join_boundaries_and_cross_table_filters() {
 #[test]
 fn rule_can_place_stacked_filters_on_a_join_input_before_search() {
     use optimizer::access::PrimaryKeySelection;
-    use optimizer::{LogicalPlan, Unsupported, plan::Source, prep::PlanRule};
+    use optimizer::{logical_optimizer::PlanRule, plan::Source, LogicalPlan, Unsupported};
     struct FilterOrders;
     impl PlanRule for FilterOrders {
         fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
@@ -825,7 +825,7 @@ fn rule_can_place_stacked_filters_on_a_join_input_before_search() {
 
 #[test]
 fn join_order_and_method_share_one_probe_estimate() {
-    use optimizer::{path::ProbeKind, plan::{JoinMethod, Source}};
+    use optimizer::{cost::ProbeKind, plan::{JoinMethod, Source}};
     with_tables(|s| {
         query(s, "ANALYZE buyers").unwrap();
         query(s, "ANALYZE orders").unwrap();
@@ -855,7 +855,7 @@ fn join_order_and_method_share_one_probe_estimate() {
 #[test]
 fn index_rules_cannot_drop_columns_needed_by_the_query() {
     use optimizer::access::IndexSearch;
-    use optimizer::{path::AccessStrategy, plan::Source};
+    use optimizer::plan::{AccessStrategy, Source};
     with_tables(|s| {
         let mut config = crate::select::default_optimizer();
         config.index_rules.insert(0, |filter, column| {
@@ -884,7 +884,7 @@ fn index_rules_cannot_drop_columns_needed_by_the_query() {
 #[test]
 fn secondary_ranges_compete_even_with_primary_bounds() {
     use optimizer::access::IndexSearch;
-    use optimizer::{access::Rank, path::AccessStrategy, plan::Source};
+    use optimizer::{access::Rank, plan::{AccessStrategy, Source}};
     with_tables(|s| {
         query(s, "ANALYZE orders").unwrap();
         let mut config = crate::select::default_optimizer();
@@ -911,7 +911,7 @@ fn secondary_ranges_compete_even_with_primary_bounds() {
 #[test]
 fn pushdown_policy_controls_driver_estimates_and_probe_choice() {
     use optimizer::access::PrimaryKeySelection;
-    use optimizer::{path::ProbeKind, plan::{JoinMethod, Source}};
+    use optimizer::{cost::ProbeKind, plan::{JoinMethod, Source}};
     with_tables(|s| {
         query(s, "ANALYZE buyers").unwrap();
         query(s, "ANALYZE orders").unwrap();

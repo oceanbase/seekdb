@@ -27,7 +27,7 @@ use executor::plan::{
 use sql_types::postgres::routines::AggregateDefinition;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 use query::{Expr, TargetEntry};
-use optimizer::{path::AccessStrategy, plan::ProjectionSpec};
+use optimizer::plan::{AccessStrategy, ProjectionSpec};
 mod projection;
 use projection::share_projection;
 use sql_types::SqlType;
@@ -531,7 +531,7 @@ mod tests {
     #[test]
     fn tuple_scan_keeps_the_selected_index_and_typed_prefix() {
         use executor::plan::{IndexSearch, ScanAccess};
-        use optimizer::{access::{self, IndexKey}, path::AccessStrategy};
+        use optimizer::{access::{self, IndexKey}, plan::AccessStrategy};
 
         let name = IndexKey::name(&Oid::NAME.sql_type(), "订单".as_bytes()).unwrap();
         let access = AccessStrategy::Index {
