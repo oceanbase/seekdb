@@ -2,6 +2,7 @@
 
 Run the same arguments with each release binary, or pass --baseline to interleave
 two builds. Output is JSON Lines. SQL time includes network and result transfer.
+On Linux cpu_ms counts CPU time across all server threads, including background work.
 WAL bytes are main-log LSN deltas. Client statement counts exclude checks and
 setup and do not measure internal commits. Every workload is checked after SIGKILL.
 """
@@ -16,23 +17,25 @@ from threading import Barrier
 from time import perf_counter_ns
 
 from native_server import connect, server
-from row_key_dml import lsn
+from row_key_dml import lsn, timed_server
 
 
 def report(**fields):
     print(json.dumps(fields), flush=True)
 
 
-def timed(db, statements, rows, run):
+def timed(db, clock, statements, rows, run):
     before = lsn(db)
+    initial_cpu = clock() if clock else 0
     start = perf_counter_ns()
     result = run()
     elapsed = perf_counter_ns() - start
-    return result, dict(rows=rows, statements=statements, ms=elapsed / 1e6,
+    cpu_ms = (clock() - initial_cpu) / 1e6 if clock else None
+    return result, dict(rows=rows, statements=statements, ms=elapsed / 1e6, cpu_ms=cpu_ms,
                         rows_per_sec=round(rows * 1e9 / elapsed), wal_bytes=lsn(db) - before)
 
 
-def sequence(db, port, name, cache, hot, args):
+def sequence(db, port, name, cache, hot, args, clock):
     """Each worker issues the same number of nextval calls and statements."""
     per_worker = args.sequences // args.clients
     count = 1 if hot else args.sequences
@@ -57,7 +60,7 @@ def sequence(db, port, name, cache, hot, args):
                 i = 0 if hot else worker_id * per_worker + j
                 queries.append((i, f"SELECT nextval('{name}_{i}') FROM generate_series(1,{args.batch})"))
             futures.append(pool.submit(worker, client, queries))
-        results, stats = timed(db, args.sequences, args.sequences * args.batch, release)
+        results, stats = timed(db, clock, args.sequences, args.sequences * args.batch, release)
 
     values = [[] for _ in range(count)]
     for worker_results in results:
@@ -95,7 +98,7 @@ def verify_identity(db, table, rows, upsert):
     return actual[-1][1]
 
 
-def identity(db, table, kind, cache, args):
+def identity(db, table, kind, cache, args, clock):
     db.execute(f"CREATE TABLE {table}(id bigint GENERATED ALWAYS AS IDENTITY (CACHE {cache}) "
                "PRIMARY KEY, k bigint UNIQUE, hits bigint DEFAULT 1)")
     upsert = kind == "upsert"
@@ -111,7 +114,7 @@ def identity(db, table, kind, cache, args):
             with db.cursor().copy(f"COPY {table}(k) FROM STDIN") as stream:
                 stream.write(payload)
 
-        _, stats = timed(db, 1, args.rows, copy)
+        _, stats = timed(db, clock, 1, args.rows, copy)
     else:
         suffix = f" ON CONFLICT(k) DO UPDATE SET hits={table}.hits+1" if upsert else ""
         width = 1 if kind == "insert" else args.batch
@@ -122,7 +125,7 @@ def identity(db, table, kind, cache, args):
             for sql in statements:
                 db.execute(sql)
 
-        _, stats = timed(db, len(statements), args.rows, insert)
+        _, stats = timed(db, clock, len(statements), args.rows, insert)
     maximum = verify_identity(db, table, args.rows, upsert)
     last, = db.execute(f"SELECT last_value FROM {table}_id_seq").fetchone()
     if last != ((maximum + cache - 1) // cache) * cache:
@@ -136,15 +139,15 @@ def throughput(builds, root, args):
     with ExitStack() as stack:
         clients = []
         for label, binary in builds:
-            port = stack.enter_context(server(binary, root / label, "", root / f"{label}.log"))
-            clients.append((label, port, stack.enter_context(connect(port, ""))))
+            port, clock = stack.enter_context(timed_server(binary, root / label, root / f"{label}.log"))
+            clients.append((label, port, stack.enter_context(connect(port, "")), clock))
         for trial in range(args.trials):
             for cache in args.cache:
                 if args.case in ("throughput", "sequence"):
                     for kind in ("hot", "independent"):
                         name = f"s_{trial}_{cache}_{kind}"
-                        for label, port, db in clients:
-                            ends, stats = sequence(db, port, name, cache, kind == "hot", args)
+                        for label, port, db, clock in clients:
+                            ends, stats = sequence(db, port, name, cache, kind == "hot", args, clock)
                             sequences[label].update(ends)
                             report(build=label, trial=trial, workload=kind, **stats)
                         clients.reverse()
@@ -152,8 +155,8 @@ def throughput(builds, root, args):
                     for kind in ("insert", "batch", "copy", "upsert"):
                         table = f"t_{trial}_{cache}_{kind}"
                         tables[table] = (kind == "upsert", cache)
-                        for label, _, db in clients:
-                            stats = identity(db, table, kind, cache, args)
+                        for label, _, db, clock in clients:
+                            stats = identity(db, table, kind, cache, args, clock)
                             report(build=label, trial=trial, workload=kind, **stats)
                         clients.reverse()
             clients.reverse()

@@ -6,9 +6,10 @@ and checks. WAL is the difference between two main-log positions.
 """
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
@@ -92,10 +93,15 @@ def run(servers, root, rows, trials):
             print(json.dumps(dict(build=label, recovered=len(tables))), flush=True)
 
 
-def delete_cpu(servers, root, rows, trials):
-    """Time only DELETE using the Linux process clock, including all server threads."""
+@contextmanager
+def timed_server(binary, directory, log):
+    """Expose the server's process CPU clock (all threads) on Linux."""
+    if sys.platform != "linux":
+        with server(binary, directory, "", log) as port:
+            yield port, None
+        return
+
     import ctypes
-    from statistics import median
     from time import clock_gettime_ns
 
     def children():
@@ -104,17 +110,27 @@ def delete_cpu(servers, root, rows, trials):
     clock_id = ctypes.CDLL(None).clock_getcpuclockid
     clock_id.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
     clock_id.restype = ctypes.c_int
+    before = children()
+    with server(binary, directory, "", log) as port:
+        pid, = children() - before
+        clock = ctypes.c_int()
+        error = clock_id(pid, ctypes.byref(clock))
+        if error:
+            raise OSError(error, "cannot access server CPU clock")
+        yield port, lambda: clock_gettime_ns(clock.value)
+
+
+def delete_cpu(servers, root, rows, trials):
+    """Time only DELETE using the Linux process clock, including all server threads."""
+    from statistics import median
+
     with ExitStack() as stack:
         clients = []
         for label, binary in servers:
-            before = children()
-            port = stack.enter_context(server(binary, root / label, "", root / f"{label}.log"))
-            pid, = children() - before
-            clock = ctypes.c_int()
-            error = clock_id(pid, ctypes.byref(clock))
-            if error:
-                raise OSError(error, "cannot access server CPU clock")
-            clients.append((label, stack.enter_context(connect(port, "")), clock.value))
+            port, clock = stack.enter_context(timed_server(binary, root / label, root / f"{label}.log"))
+            if clock is None:
+                raise RuntimeError("--delete-cpu requires Linux")
+            clients.append((label, stack.enter_context(connect(port, "")), clock))
         for kind in ("bigint", "text", "hidden"):
             table = f"delete_{kind}"
             samples = {}
@@ -124,9 +140,9 @@ def delete_cpu(servers, root, rows, trials):
             for trial in range(trials + 2):
                 for label, db, clock in clients:
                     db.execute("BEGIN")
-                    start = clock_gettime_ns(clock)
+                    start = clock()
                     deleted = db.execute(f"DELETE FROM {table} WHERE bucket < 16")
-                    elapsed = clock_gettime_ns(clock) - start
+                    elapsed = clock() - start
                     db.execute("ROLLBACK")
                     if deleted.rowcount != rows // 2:
                         raise AssertionError((table, deleted.rowcount))
