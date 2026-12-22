@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TABLE nkeys (k numeric[] PRIMARY KEY, id int UNIQUE);
+INSERT INTO nkeys VALUES ('{10,NULL}',1),('{2.00,NULL}',2),('[0:1]={2.0,NULL}',3);
+--error 23505
+INSERT INTO nkeys VALUES ('{2,NULL}',4);
+CREATE TABLE ncopy (id int PRIMARY KEY, k numeric[]);
+INSERT INTO ncopy SELECT id,k FROM nkeys;
+CREATE UNIQUE INDEX ncopy_key ON ncopy (k) INCLUDE(id);
+--error 23505
+INSERT INTO ncopy VALUES (4,'{2.0,NULL}');
+CREATE TABLE ikeys (k interval[] PRIMARY KEY, id int UNIQUE);
+INSERT INTO ikeys VALUES ('{"1 mon"}',1);
+--error 23505
+INSERT INTO ikeys VALUES ('{"30 days"}',2);
+CREATE TABLE jkeys (k jsonb[] PRIMARY KEY, id int UNIQUE);
+INSERT INTO jkeys VALUES ('{[2.00]}',1);
+--error 23505
+INSERT INTO jkeys VALUES ('{[2]}',2);
+--kill
+--start
+SET enable_indexscan=off;
+SET enable_indexonlyscan=off;
+SET enable_bitmapscan=off;
+SELECT id,k FROM ncopy WHERE k='{2.000,NULL}'::numeric[];
+RESET enable_indexscan;
+RESET enable_indexonlyscan;
+RESET enable_bitmapscan;
+SET enable_seqscan=off;
+SELECT id,k FROM ncopy WHERE k='{2.000,NULL}'::numeric[];
+SELECT id,k FROM nkeys ORDER BY k;
+SELECT id FROM nkeys WHERE k='{2.000,NULL}'::numeric[];
+SELECT k FROM ikeys WHERE id=1;
+SELECT k FROM jkeys WHERE id=1;
+DROP TABLE ncopy,nkeys,ikeys,jkeys;
