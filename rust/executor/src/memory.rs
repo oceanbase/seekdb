@@ -16,7 +16,7 @@ use std::{cell::Cell, mem::size_of};
 
 use values::ScalarValue;
 
-pub(super) const DEFAULT_MEMORY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+pub(super) use sql_function::DEFAULT_MEMORY_BUDGET_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryLimit;

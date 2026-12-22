@@ -147,7 +147,7 @@ pub fn normalize(input: &str) -> Result<String, Error> {
     };
     Ok(if lax { text } else { format!("strict {text}") })
 }
-pub use evaluate::evaluate;
+pub use evaluate::{evaluate, EvaluationError};
 
 /// Extract a necessary scalar equality for a lossy GIN probe. The document
 /// is only used to build index keys. Neither opclass indexes array positions.

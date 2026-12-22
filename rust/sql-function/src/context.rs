@@ -120,7 +120,14 @@ pub trait ExecutionServices {
     fn pl_return_context(&self, _oid: Oid) -> Option<String> { None }
 }
 
+/// Shared statement limit when no session override is available.
+pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+
 pub trait ExecutionControl {
+    fn memory_budget_bytes(&self) -> usize {
+        DEFAULT_MEMORY_BUDGET_BYTES
+    }
+
     fn sleep(&self, duration: std::time::Duration) -> Result<(), FunctionError> {
         let start = std::time::Instant::now();
         loop {

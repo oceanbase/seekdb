@@ -21,7 +21,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use values::{RowAccess, ScalarValue};
 
-use crate::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds, memory::DEFAULT_MEMORY_BUDGET_BYTES};
+use crate::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds};
+use sql_function::ExecutionControl;
 
 pub use scalar::ExecutionInterruption as ReadInterruption;
 
@@ -30,7 +31,6 @@ pub use scalar::ExecutionInterruption as ReadInterruption;
 #[derive(Clone, Copy, Default)]
 pub struct ExecContext<'a> {
     execution: scalar::ExecControl<'a>,
-    memory_budget_bytes: Option<usize>,
     pub(crate) sort_target: Option<usize>,
     pub(crate) sort_bound: Option<usize>,
     spill_limit: Option<u64>,
@@ -107,7 +107,7 @@ impl<'a> ExecContext<'a> {
     }
 
     pub fn with_memory_budget_bytes(self, bytes: usize) -> Self {
-        Self { memory_budget_bytes: Some(bytes), ..self }
+        Self { execution: self.execution.with_memory_budget_bytes(bytes), ..self }
     }
 
     /// Each sort has its own soft target. The statement memory limit
@@ -125,7 +125,7 @@ impl<'a> ExecContext<'a> {
     }
 
     pub(crate) fn memory_budget_bytes(self) -> usize {
-        self.memory_budget_bytes.unwrap_or(DEFAULT_MEMORY_BUDGET_BYTES)
+        self.execution.memory_budget_bytes()
     }
 
     pub fn account_bytes(self, used: &mut usize, bytes: usize) -> Result<(), MemoryLimit> {

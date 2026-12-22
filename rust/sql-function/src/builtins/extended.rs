@@ -905,9 +905,18 @@ pub(crate) fn jsonb_path_operator(call: &FunctionCall<'_>) -> Result<ScalarValue
     let exists = call.info.description.function_oid == sql_types::postgres::builtins::procedure::JSONB_PATH_EXISTS_OPR;
     let document = json_input(call.value(0)?)?;
     let path = json_input(call.value(1)?)?;
-    json::postgres::jsonpath::evaluate(document, path, exists)
+    use json::postgres::jsonpath::{evaluate, EvaluationError};
+    let control = call.context().control;
+    evaluate(document, path, exists, control.memory_budget_bytes(), || control.check())
         .map(|value| value.map_or(ScalarValue::NULL, ScalarValue::boolean))
-        .map_err(|_| Error::InvalidText)
+        .map_err(|error| match error {
+            EvaluationError::InvalidPath => Error::InvalidText,
+            EvaluationError::Input(error) => super::cast::json_error(document, error),
+            EvaluationError::MemoryLimit => Error::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::OUT_OF_MEMORY, "query memory limit exceeded",
+            ))),
+            EvaluationError::Interrupted(error) => error,
+        })
 }
 
 pub(crate) fn jsonb_contains(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

@@ -55,6 +55,74 @@ fn text(value: &str) -> ScalarValue {
 }
 
 #[test]
+fn jsonpath_preserves_cardinality_and_strict_errors_under_a_small_budget() {
+    struct Control;
+    impl ExecutionControl for Control {
+        fn memory_budget_bytes(&self) -> usize {
+            512
+        }
+        fn check(&self) -> Result<(), FunctionError> {
+            Ok(())
+        }
+    }
+    let exists = prepare(procedure::JSONB_PATH_EXISTS_OPR);
+    let matches = prepare(procedure::JSONB_PATH_MATCH_OPR);
+    with_context(|context| {
+        let context = FunctionContext { control: &Control, ..context };
+        let repeated = [text("true"), text(&format!("${}", "[0,0]".repeat(10)))];
+        assert_eq!(exists.invoke(&repeated, &context), Ok(ScalarValue::boolean(true)));
+        assert_eq!(matches.invoke(&repeated, &context), Ok(ScalarValue::NULL));
+        let singleton = [text("[true]"), text("$[*]")];
+        assert_eq!(matches.invoke(&singleton, &context), Ok(ScalarValue::boolean(true)));
+        let missing = [text(r#"[{"key":true},{}]"#), text("strict $[*].key")];
+        assert_eq!(exists.invoke(&missing, &context), Ok(ScalarValue::NULL));
+
+        // A terminal wildcard only observes cardinality. A nested comparison
+        // must retain its input and propagate limits through the filter.
+        let numbers = format!("[{}]", vec!["1"; 64].join(","));
+        assert_eq!(
+            exists.invoke(&[text(&numbers), text("$[*]")], &context),
+            Ok(ScalarValue::boolean(true))
+        );
+        assert!(matches!(
+            exists.invoke(&[text(&numbers), text("$[0] ? ($[*] == 1)")], &context),
+            Err(FunctionError::Function(error)) if error.state == sql_error::SqlState::OUT_OF_MEMORY
+        ));
+    });
+}
+
+#[test]
+fn jsonpath_comparison_propagates_cancellation_during_pair_search() {
+    use std::cell::Cell;
+    struct Control(Cell<usize>);
+    impl ExecutionControl for Control {
+        fn check(&self) -> Result<(), FunctionError> {
+            self.0.set(self.0.get() + 1);
+            if self.0.get() > 4 {
+                return Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled));
+            }
+            Ok(())
+        }
+    }
+    let document = format!(
+        r#"{{"a":[{}],"b":[{}]}}"#,
+        vec!["1"; 32].join(","),
+        vec!["2"; 32].join(",")
+    );
+    let args = [text(&document), text("$.a[*] == $.b[*]")];
+    let matches = prepare(procedure::JSONB_PATH_MATCH_OPR);
+    with_context(|context| {
+        assert_eq!(matches.invoke(&args, &context), Ok(ScalarValue::boolean(false)));
+        let control = Control(Cell::new(0));
+        let interrupted = FunctionContext { control: &control, ..context };
+        assert_eq!(
+            matches.invoke(&args, &interrupted),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+        );
+    });
+}
+
+#[test]
 fn jsonb_path_operators_take_an_array_and_named_calls_take_text_keys() {
     for oid in [
         procedure::JSONB_EXTRACT_PATH,
