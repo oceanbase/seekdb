@@ -631,7 +631,12 @@ impl Group {
                     State::Ordered(data) => data,
                     _ => return Err(Error::InvalidProgram.into()),
                 };
-                *state = State::Value(ordered_set::finish(call, data, &self.key, layout, params, eval, memory, check)?);
+                let direct_inputs = call.group_slots.iter()
+                    .map(|&slot| group_value(keys, &self.key, slot))
+                    .collect::<Result<Vec<_>, _>>()?;
+                *state = State::Value(ordered_set::finish(
+                    call, data, &direct_inputs, layout, params, eval, memory, check,
+                )?);
             }
             if let (AggregateExpr::ArrayAgg { order, distinct, .. }, State::Array { array, .. }) = (expr, &mut *state) {
                 array.sort(order, *distinct, layout, check)?;
@@ -744,11 +749,7 @@ impl Group {
                 | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. }
                 | AggregateExpr::NumericSum(_) | AggregateExpr::JsonAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
                 AggregateExpr::Dependent(_) => return Err(Error::InvalidProgram),
-                // Reuse the comparison key, including repeated or reordered projections.
-                AggregateExpr::GroupKey(input) => {
-                    keys.iter().position(|key| key.slot == *input)
-                        .map_or(ScalarValue::NULL, |index| self.key[index].clone())
-                }
+                AggregateExpr::GroupKey(input) => group_value(keys, &self.key, *input)?,
                 AggregateExpr::Grouping(inputs) => {
                     // Omitted keys set a bit even if the input value itself was NULL.
                     let mask = inputs.iter().fold(0i64, |bits, input| {
@@ -761,6 +762,15 @@ impl Group {
             row.push(value);
         }
         Ok(row)
+    }
+}
+
+// A grouping set stores only its active keys, in comparison order. Both
+// output expressions and ordered-set direct arguments see NULL for omitted keys.
+fn group_value(keys: &[SortKey], values: &[ScalarValue], input: scalar::InputSlot) -> Result<ScalarValue, Error> {
+    match keys.iter().position(|key| key.slot == input) {
+        Some(index) => values.get(index).cloned().ok_or(Error::InvalidRow),
+        None => Ok(ScalarValue::NULL),
     }
 }
 

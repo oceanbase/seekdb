@@ -239,7 +239,8 @@ pub struct Transition {
 pub struct OrderedSetCall {
     pub kind: sql_types::postgres::builtins::procedure::OrderedSet,
     pub direct: Vec<Arc<PhysicalExpr>>,
-    pub group_slots: Vec<usize>,
+    /// Input slots of the grouping expressions used by the direct arguments.
+    pub group_slots: Vec<InputSlot>,
     pub element: sql_types::Oid,
     pub multiple: bool,
     pub start: InputSlot,

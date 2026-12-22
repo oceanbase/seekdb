@@ -23,22 +23,17 @@ use sql_types::postgres::{builtins::procedure::OrderedSet, Array, Oid};
 pub(super) fn finish<E: From<Error> + From<MemoryLimit>>(
     call: &OrderedSetCall,
     mut data: Ordered,
-    group: &[ScalarValue],
+    direct_inputs: &[ScalarValue],
     layout: &RowLayout,
     params: &[ScalarValue],
     eval: scalar::EvalContext<'_>,
     memory: &mut Reservation<'_>,
     check: &dyn Fn() -> Result<(), E>,
 ) -> Result<ScalarValue, E> {
-    let row = call
-        .group_slots
-        .iter()
-        .map(|&i| group.get(i).cloned().ok_or(Error::InvalidRow))
-        .collect::<Result<Vec<_>, _>>()?;
     let direct = call
         .direct
         .iter()
-        .map(|e| e.evaluate_with_values(&row, params, eval))
+        .map(|e| e.evaluate_with_values(direct_inputs, params, eval))
         .collect::<Result<Vec<_>, _>>()?;
     let mut order = SortKey::bind_all(&call.order, layout)?;
     for (i, key) in order.iter_mut().enumerate() {

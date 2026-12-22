@@ -572,8 +572,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     let (inputs, direct, _) = lowering.group_projection(
                         keys.iter().map(|e| (*e).clone()).collect(), aggregate.arguments.iter(), &[], &[],
                     )?;
-                    let group_slots = inputs.iter().map(|arg| keys.iter().position(|k| *k == arg)
-                        .ok_or(LoweringError::Unsupported)).collect::<Result<_,_>>()?;
+                    let group_slots = inputs.iter().map(|arg| {
+                        keys.iter().zip(&group_keys)
+                            .find_map(|(expr, key)| (*expr == arg).then_some(key.slot))
+                            .ok_or(LoweringError::Unsupported)
+                    }).collect::<Result<_, _>>()?;
                     let filter = if let Some(test) = &aggregate.filter {
                         let slot = scalar::InputSlot(slots.len());
                         let expr = lowering.expression(test)?;
