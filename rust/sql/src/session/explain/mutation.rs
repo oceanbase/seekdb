@@ -220,7 +220,7 @@ impl Scan {
         predicates: &[Predicate],
     ) -> Result<Self> {
         let names = fields(table, range)?;
-        let index = table.indexes().iter().filter(|i| !i.partial).find(|index| {
+        let index = table.logical_indexes().filter(|i| !i.partial).find(|index| {
             predicates
                 .iter()
                 .filter_map(key_clause)
@@ -229,7 +229,7 @@ impl Scan {
         let mut scan = Self {
             label,
             output: vec![],
-            index: index.map(|i| ident(&i.name)).transpose()?,
+            index: index.as_ref().map(|i| ident(i.name)).transpose()?,
             equal: false,
             keys: vec![],
             filters: vec![],
@@ -237,7 +237,7 @@ impl Scan {
         for p in predicates {
             let term = render(resolver, &names, &[], p)?;
             if let Some((_, op, _)) =
-                key_clause(p).filter(|(id, _, _)| index.is_some_and(|i| *id == i.column))
+                key_clause(p).filter(|(id, _, _)| index.as_ref().is_some_and(|i| *id == i.column))
             {
                 scan.keys.push(term);
                 scan.equal |= op == Comparison::Eq;
@@ -419,8 +419,8 @@ fn exists_plan(
     }
     let (mut scan, property) = match &exists.path {
         Path::Prefix { index, .. } => {
-            let key = inner.indexes().iter().find(|key| key.oid == *index).ok_or_else(sql_error::invalid_row)?;
-            (Tree::node(format!("Index Only Scan using {} on {label}", ident(&key.name)?)), "Index Cond")
+            let key = inner.logical_indexes().find(|key| key.oid == *index).ok_or_else(sql_error::invalid_row)?;
+            (Tree::node(format!("Index Only Scan using {} on {label}", ident(key.name)?)), "Index Cond")
         }
         Path::Query(_) => (Tree::node(format!("Seq Scan on {label}")), "Filter"),
     };
@@ -454,14 +454,9 @@ fn conflict(
         }));
     };
     let arbiters = table
-        .indexes()
-        .iter()
-        .filter(|i| {
-            table
-                .index_target(i.oid)
-                .is_ok_and(|index| indexes.contains(&index.tablet))
-        })
-        .map(|i| Ok(std::str::from_utf8(&i.name)?.to_owned()))
+        .logical_indexes()
+        .filter(|i| indexes.contains(&i.tablet))
+        .map(|i| Ok(std::str::from_utf8(i.name)?.to_owned()))
         .collect::<Result<Vec<_>>>()?;
     let info = |filter| Ok(Some(ConflictInfo { action, arbiters, filter }));
     if plan.conflict_exists().is_some() {
@@ -794,11 +789,10 @@ fn render_write(
                 .ok_or_else(sql_error::unsupported)?;
             let alias = quote(rule.exists_alias.ok_or_else(sql_error::invalid_row)?);
             let index = table
-                .indexes()
-                .iter()
+                .logical_indexes()
                 .find(|i| i.primary && i.column == id)
                 .ok_or_else(sql_error::unsupported)?;
-            let index = ident(&index.name)?;
+            let index = ident(index.name)?;
             let value = resolver.write_term(range, &attrs, &[], &key.1)?;
             let field = attrs.get(&id).ok_or_else(sql_error::invalid_row)?;
             let condition = format!("Index Cond: ({field} = {value})");
@@ -909,12 +903,11 @@ fn render_write(
         if let Some(value) = &join.value {
             let mut scan = Scan::bind(resolver, &table, label, range, &filters)?;
             let index = table
-                .indexes()
-                .iter()
+                .logical_indexes()
                 .find(|idx| !idx.partial && idx.column == join.key);
             let term = format!("({} = {value})", join.left);
             if let Some(index) = index {
-                scan.index = Some(ident(&index.name)?);
+                scan.index = Some(ident(index.name)?);
                 scan.equal = true;
                 scan.keys.push(term);
             } else {
@@ -1373,13 +1366,12 @@ impl Join {
                 if probe.suffix.is_none() && probe.inner.table.version.oid == table.oid() =>
             {
                 let index = table
-                    .indexes()
-                    .iter()
+                    .logical_indexes()
                     .find(|idx| idx.oid == probe.inner.index)?;
                 let field = self.right.strip_prefix(src)?.strip_prefix('.')?;
                 let mut right = Tree::node(format!(
                     "Index Scan using {} on {}",
-                    ident(&index.name).ok()?,
+                    ident(index.name).ok()?,
                     label(src)
                 ));
                 right.detail(format!("Index Cond: ({field} = {left})"));

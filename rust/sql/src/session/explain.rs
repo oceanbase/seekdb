@@ -315,7 +315,7 @@ pub(super) fn describe(
     });
     let heap_scan = if let Some((scan, oid, value)) = plan.point_index().filter(|(s, _, _)| !s.is_virtual()) {
         let table = access.resolve(scan)?;
-        let index = table.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
+        let index = table.logical_indexes().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
         codegen::point_condition(&filters[..base_count], index.column, value)
             .map(|slot| (scan, oid, slot))
     } else {
@@ -411,8 +411,8 @@ pub(super) fn describe(
             relation.push(' ');
             relation.push_str(&sql_types::postgres::identifier::quote(alias.clone().unwrap_or_else(|| root.name.clone())));
         }
-        let index = leaf.indexes().iter().find(|i| i.oid == *index).ok_or_else(sql_error::invalid_row)?;
-        let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
+        let name = index_name(leaf, *index).ok_or_else(sql_error::invalid_row)?;
+        let name = sql_types::postgres::identifier::quote(std::str::from_utf8(name)?.to_owned());
         let terms = terms?;
         let (bounds, outer) = terms.split_at(base_count);
         let filters = &filters[..base_count];
@@ -445,27 +445,7 @@ pub(super) fn describe(
             lines.push(format!("Bitmap Heap Scan on {relation}"));
             let mut condition = condition;
             let mut residual = residual;
-            let encoding = leaf.index_target(index.oid)?.encoding;
-            if matches!(encoding, row_store::IndexEncoding::IntArray | row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange) {
-                let probe = filters.first().and_then(crate::rows::bitmap_probe).ok_or_else(sql_error::invalid_row)?;
-                let field = resolver.render_expressions(root.oid(), std::slice::from_ref(probe.field))?
-                    .pop().ok_or_else(sql_error::invalid_row)?;
-                let (operator, ty) = if probe.array { ("@>", "integer[]") } else { ("=", "text") };
-                let value = probe.literal.replace(char::from(39), "''");
-                condition = format!("({field} {operator} '{value}'::{ty})");
-                lines.push(format!("{indent}Recheck Cond: {condition}"));
-            } else if encoding == row_store::IndexEncoding::Trigram {
-                let (slot, _) = crate::rows::trigram_probe(resolver, index, filters)?
-                    .ok_or_else(sql_error::invalid_row)?;
-                condition.clone_from(&terms[slot]);
-                lines.push(format!("{indent}Recheck Cond: {condition}"));
-                residual = &[];
-                let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
-                    .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
-                if !other.is_empty() {
-                    lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
-                }
-            } else if matches!(key.heap, Some(executor::plan::HeapFetch::BitmapPoints)) {
+            if matches!(key.heap, Some(executor::plan::HeapFetch::BitmapPoints)) {
                 let slot = filters.iter().position(|p| matches!(p, Predicate::Truth(Expr::Call {
                     function: query::Function::ArrayComparison { all: false, .. }, ..
                 }))).ok_or_else(sql_error::invalid_row)?;
@@ -479,38 +459,62 @@ pub(super) fn describe(
                     [test] => lines.push(format!("{indent}Filter: {test}")),
                     _ => lines.push(format!("{indent}Filter: ({})", other.join(" AND "))),
                 }
-            } else if encoding == row_store::IndexEncoding::Signed {
-                let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
-                let value = bound.as_i64().map_err(|_| sql_error::invalid_row())?.ok_or_else(sql_error::invalid_row)?;
-                let slot = filters.iter().position(|p| crate::rows::signed_bound(p)
-                    == Some((index.column, key.comparison, value)))
+            } else {
+                let index = leaf.indexes().iter().find(|i| i.oid == *index)
                     .ok_or_else(sql_error::invalid_row)?;
-                condition = terms.get(slot).ok_or_else(sql_error::invalid_row)?.clone();
-                lines.push(format!("{indent}Recheck Cond: {condition}"));
-                residual = &[];
-                let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
-                    .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
-                if !other.is_empty() {
-                    lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
-                }
-            } else if matches!(encoding, row_store::IndexEncoding::JsonbPath | row_store::IndexEncoding::JsonbOps) {
-                if let Some((slot, probe, _)) = crate::rows::jsonb_probe(resolver, index, encoding, filters)?
-                {
-                    let column = resolver.render_expressions(root.oid(), std::slice::from_ref(probe.field))?
+                let encoding = leaf.index_target(index.oid)?.encoding;
+                if matches!(encoding, row_store::IndexEncoding::IntArray | row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange) {
+                    let probe = filters.first().and_then(crate::rows::bitmap_probe).ok_or_else(sql_error::invalid_row)?;
+                    let field = resolver.render_expressions(root.oid(), std::slice::from_ref(probe.field))?
                         .pop().ok_or_else(sql_error::invalid_row)?;
-                    let document = format!("'{}'::{}", probe.document.replace('\'', "''"), probe.ty);
-                    condition = format!("({column} {} {document})", probe.operator);
-                    let recheck = if probe.reversed {
-                        format!("({document} <@ {column})")
-                    } else {
-                        condition.clone()
-                    };
-                    lines.push(format!("{indent}Recheck Cond: {recheck}"));
+                    let (operator, ty) = if probe.array { ("@>", "integer[]") } else { ("=", "text") };
+                    let value = probe.literal.replace(char::from(39), "''");
+                    condition = format!("({field} {operator} '{value}'::{ty})");
+                    lines.push(format!("{indent}Recheck Cond: {condition}"));
+                } else if encoding == row_store::IndexEncoding::Trigram {
+                    let (slot, _) = crate::rows::trigram_probe(resolver, index, filters)?
+                        .ok_or_else(sql_error::invalid_row)?;
+                    condition.clone_from(&terms[slot]);
+                    lines.push(format!("{indent}Recheck Cond: {condition}"));
                     residual = &[];
                     let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
                         .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
                     if !other.is_empty() {
                         lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
+                    }
+                } else if encoding == row_store::IndexEncoding::Signed {
+                    let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+                    let value = bound.as_i64().map_err(|_| sql_error::invalid_row())?.ok_or_else(sql_error::invalid_row)?;
+                    let slot = filters.iter().position(|p| crate::rows::signed_bound(p)
+                        == Some((index.column, key.comparison, value)))
+                        .ok_or_else(sql_error::invalid_row)?;
+                    condition = terms.get(slot).ok_or_else(sql_error::invalid_row)?.clone();
+                    lines.push(format!("{indent}Recheck Cond: {condition}"));
+                    residual = &[];
+                    let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
+                        .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+                    if !other.is_empty() {
+                        lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
+                    }
+                } else if matches!(encoding, row_store::IndexEncoding::JsonbPath | row_store::IndexEncoding::JsonbOps) {
+                    if let Some((slot, probe, _)) = crate::rows::jsonb_probe(resolver, index, encoding, filters)?
+                    {
+                        let column = resolver.render_expressions(root.oid(), std::slice::from_ref(probe.field))?
+                            .pop().ok_or_else(sql_error::invalid_row)?;
+                        let document = format!("'{}'::{}", probe.document.replace('\'', "''"), probe.ty);
+                        condition = format!("({column} {} {document})", probe.operator);
+                        let recheck = if probe.reversed {
+                            format!("({document} <@ {column})")
+                        } else {
+                            condition.clone()
+                        };
+                        lines.push(format!("{indent}Recheck Cond: {recheck}"));
+                        residual = &[];
+                        let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
+                            .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+                        if !other.is_empty() {
+                            lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
+                        }
                     }
                 }
             }
