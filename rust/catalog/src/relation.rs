@@ -285,6 +285,9 @@ impl Table {
             }
         }
         codec.bind_record_columns(&records);
+        // Array elements use the same member ordering, but SQL normalizes
+        // only direct records here. An array has its own outer text syntax.
+        records.retain(|(slot, _)| codec.columns()[*slot].column_type.sql_type.base_type().is_composite());
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
         for index in self.indexes.into_iter().filter(|i| i.ready) {
