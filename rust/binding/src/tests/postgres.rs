@@ -719,15 +719,28 @@ fn aggregate_and_window_names_need_a_visible_signature() {
         let sql = format!("SELECT {expression} FROM db.tab");
         assert_eq!(declarations(&sql).unwrap(), [Oid::NUMERIC.sql_type()], "{sql}");
     }
+    for (expression, result) in [
+        ("bit_or(secret)", Oid::INT8),
+        ("bit_and(secret)", Oid::INT8),
+        ("bit_xor(secret) OVER (ORDER BY secret)", Oid::INT8),
+        ("dense_rank() OVER ()", Oid::INT8),
+        ("ntile(2) OVER (ORDER BY secret)", Oid::INT4),
+        ("nth_value(secret, 2) OVER (ORDER BY secret)", Oid::INT8),
+    ] {
+        let sql = format!("SELECT {expression} FROM db.tab");
+        assert_eq!(declarations(&sql).unwrap(), [result.sql_type()], "{sql}");
+    }
     for expression in [
-        "bit_or(secret)", "bit_and(secret)", "bit_xor(secret) OVER (ORDER BY secret)",
-        "var_pop(secret::text)", "stddev_samp(secret::text) OVER ()", "dense_rank() OVER ()",
-        "ntile(2) OVER (ORDER BY secret)", "nth_value(secret, 2) OVER (ORDER BY secret)",
+        "bit_or(secret::text)", "bit_and(secret::text)", "bit_xor(secret::text) OVER (ORDER BY secret)",
+        "var_pop(secret::text)", "stddev_samp(secret::text) OVER ()",
+        "ntile(secret::text) OVER (ORDER BY secret)", "nth_value(secret, secret::text) OVER (ORDER BY secret)",
     ] {
         let sql = format!("SELECT {expression} FROM db.tab");
         let error = declarations(&sql).unwrap_err();
         assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_FUNCTION, "{sql}");
     }
+    let ordered = declarations("SELECT dense_rank(secret) OVER () FROM db.tab").unwrap_err();
+    assert_eq!(diagnostic(&ordered).state, SqlState::WRONG_OBJECT_TYPE);
     // Bind arguments before deciding whether a call is an aggregate.
     for expression in [
         "stddev(DISTINCT absent)", "variance(DISTINCT absent) OVER ()",
