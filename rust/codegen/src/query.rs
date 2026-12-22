@@ -400,12 +400,10 @@ fn input<C: PlanCatalog>(
             let table = catalog.take_table(&table, &[])?;
             if !table.ordinary { return Err(Unsupported.into()); }
             catalog.require_base(&table.handle)?;
-            let tid = table.slots.iter().position(|&id| id == catalog_types::CTID_COLUMN)
-                .map(InputSlot);
             let output = table.slots.iter().map(|id| table.columns.iter().find(|c| c.id == *id)
                 .map(|c|c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
             let root = PhysicalNode::Sample {
-                input: Box::new(outer_node(Inner::Table(table.handle))), tid, block, percent, seed,
+                input: Box::new(outer_node(Inner::Table(table.handle))), block, percent, seed,
             };
             Ok(Input { columns: table.columns, slots: table.slots, origin: table.origin,
                 source: Inner::Query(Box::new(executor::plan::PhysicalPlan {

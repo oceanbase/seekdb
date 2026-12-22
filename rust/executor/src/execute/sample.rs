@@ -13,12 +13,12 @@
 // limitations under the License.
 
 //! Evaluate TABLESAMPLE parameters once per scan. SYSTEM shares the
-//! decision across a block, BERNOULLI samples individual rows. Clustered
-//! scans have no heap TID and enumerate visible keys in storage order.
+//! decision across a block, BERNOULLI samples individual rows. Enumerate
+//! visible keys in storage order so allocation gaps do not affect sampling.
 use super::*;
 use scalar::PhysicalExpr;
 use sql_error::{Diagnostic, SqlState};
-use sql_types::postgres::{hash_bytes_extended, TupleId};
+use sql_types::postgres::hash_bytes_extended;
 use std::hash::{BuildHasher, RandomState};
 
 pub(super) struct Sample {
@@ -86,33 +86,16 @@ impl Sample {
         self.threshold == 0
     }
 
-    pub(super) fn keep(&mut self, value: Option<&ScalarValue>) -> Result<bool, Error> {
+    pub(super) fn keep(&mut self) -> Result<bool, Error> {
         if self.threshold == 1_u64 << 32 {
             return Ok(true);
         }
-        let Some(value) = value else {
-            // Keep a fixed group size across executor batch boundaries and
-            // LSM rewrites. The ordinal is private to this sample scan.
-            const ROWS_PER_BLOCK: u64 = 128;
-            let position = if self.block { self.ordinal / ROWS_PER_BLOCK } else { self.ordinal };
-            self.ordinal = self.ordinal.checked_add(1).ok_or(Error::InvalidRow)?;
-            let hash = hash_bytes_extended(&position.to_le_bytes(), u64::from(self.seed)) as u32;
-            return Ok(u64::from(hash) < self.threshold);
-        };
-        let tid = value
-            .as_i64()?
-            .and_then(TupleId::unpack)
-            .ok_or(Error::InvalidRow)?;
-        let mut bytes = [0; 12];
-        bytes[..4].copy_from_slice(&tid.block().to_le_bytes());
-        let end = if self.block {
-            8
-        } else {
-            bytes[4..8].copy_from_slice(&u32::from(tid.offset()).to_le_bytes());
-            12
-        };
-        bytes[end - 4..end].copy_from_slice(&self.seed.to_le_bytes());
-        let hash = hash_bytes_extended(&bytes[..end], 0) as u32;
+        // Keep a fixed group size across executor batch boundaries and
+        // LSM rewrites. The ordinal is private to this sample scan.
+        const ROWS_PER_BLOCK: u64 = 128;
+        let position = if self.block { self.ordinal / ROWS_PER_BLOCK } else { self.ordinal };
+        self.ordinal = self.ordinal.checked_add(1).ok_or(Error::InvalidRow)?;
+        let hash = hash_bytes_extended(&position.to_le_bytes(), u64::from(self.seed)) as u32;
         Ok(u64::from(hash) < self.threshold)
     }
 }

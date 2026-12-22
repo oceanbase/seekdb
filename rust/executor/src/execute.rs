@@ -631,7 +631,7 @@ fn instantiate_node<R: StatementReader>(
                 recursive::iterate(child, reader, *lookup, traversal.as_deref(), joined.as_ref(), *distinct, predicates, expressions, params, eval, memory, &check, run)
             })
         }
-        PhysicalNode::Sample { input, tid, block, percent, seed } => {
+        PhysicalNode::Sample { input, block, percent, seed } => {
             let mut sample = sample::Sample::new(*block,percent,seed.as_deref(),params,eval)?;
             if sample.empty() {return run(&mut |_| Ok(None));}
             instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
@@ -640,8 +640,7 @@ fn instantiate_node<R: StatementReader>(
                     let mut kept = Vec::new();
                     for row in batch {
                         check()?;
-                        let value = tid.map(|slot| row.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
-                        if sample.keep(value)? { kept.push(row); }
+                        if sample.keep()? { kept.push(row); }
                     }
                     Ok(Some(kept))
                 }))
