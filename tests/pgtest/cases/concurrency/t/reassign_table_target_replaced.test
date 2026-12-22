@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE dest;
+CREATE TABLE moving(i int);
+ALTER TABLE moving OWNER TO donor;
+CREATE ROLE reader_role;
+GRANT SELECT(i) ON moving TO reader_role;
+--source include/ddl_sessions.inc
+BEGIN;
+LOCK TABLE moving IN ACCESS EXCLUSIVE MODE;
+--switch waiter
+--send
+REASSIGN OWNED BY donor TO dest;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+DROP ROLE dest;
+CREATE ROLE dest;
+COMMIT;
+--switch waiter
+--error 42704
+--reap
+--switch default
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='moving';
+DROP TABLE moving;
+DROP ROLE donor, dest, reader_role;

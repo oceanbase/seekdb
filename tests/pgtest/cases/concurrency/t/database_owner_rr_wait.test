@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE ROLE initial_owner;
+CREATE ROLE winner;
+CREATE ROLE waiter_owner;
+CREATE DATABASE moving OWNER initial_owner;
+--source include/ddl_sessions.inc
+--switch waiter
+SET default_transaction_isolation='repeatable read';
+BEGIN;
+SELECT datdba::regrole AS initial_owner FROM pg_database WHERE datname='moving';
+--switch default
+BEGIN;
+ALTER DATABASE moving OWNER TO winner;
+--switch waiter
+--send
+ALTER DATABASE moving OWNER TO waiter_owner;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+ROLLBACK;
+--switch default
+SELECT datdba::regrole AS final_owner FROM pg_database WHERE datname='moving';
+DROP DATABASE moving;
+DROP ROLE initial_owner, winner, waiter_owner;

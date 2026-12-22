@@ -2266,6 +2266,13 @@ peg::parser! {
                 / (kw("dynamic") / kw("default")) { 3 } / kw("compressed") { 4 } / kw("condensed") { 5 }) {
                     Node::new(Kind::StoreFormat,vec![Node::new(Kind::HiddenInt,vec![]).value(value)])
                 }
+        rule pg_database_owner() -> Node
+            = enabled(mode.postgres) kw("with")? kw("owner") ("=" _)? owner:(
+                kw("default") { Node::missing() }
+                / !(kw("current_user") / kw("current_role") / kw("session_user"))
+                  role:account_name() { role.with_kind(Kind::PgOwner) }
+            ) { owner }
+
         rule database_option() -> Node
             = kw("default")? charset_keyword() ("=" _)? !kw("default") value:charset_name() { value.with_kind(Kind::Charset) }
             / kw("default")? kw("collate") ("=" _)? value:collation_name() { value.with_kind(Kind::Collation) }
@@ -3162,8 +3169,14 @@ peg::parser! {
             / kw("alter") kw("schema") name:ident() kw("rename") kw("to") dest:ident() {
                 Node::new(Kind::RenameSchema, vec![Node::name(name),Node::name(dest)])
             }
-            / kw("create") kw("database") absent:if_not_exists()? name:ident() options:database_option()* {
-                Node::new(Kind::CreateDatabase, vec![Node::optional(absent), Node::name(name), Node::list(Kind::DatabaseOptions,options)])
+            / kw("create") kw("database") absent:if_not_exists()? name:ident()
+                owner:pg_database_owner()? options:database_option()* {
+                let mut children = vec![Node::optional(absent), Node::name(name), Node::list(Kind::DatabaseOptions,options)];
+                children.extend(owner);
+                Node::new(Kind::CreateDatabase, children)
+            }
+            / enabled(mode.postgres) kw("alter") kw("database") name:ident() kw("owner") kw("to") role:pg_role_spec() {
+                Node::new(Kind::AlterDatabase, vec![Node::name(name), Node::new(Kind::PgOwner, vec![role])])
             }
             / keyword("alter") hint_slot() (kw("database") / kw("schema"))
                 name:(!(kw("default") / kw("charset") / kw("character") / kw("collate") / kw("read") / kw("set")) name:ident() { Node::name(name) })?
@@ -4269,6 +4282,7 @@ peg::parser! {
         rule pg_role_attribute() -> Node
             = pair:(kw("login") { ("login", true) } / kw("nologin") { ("login", false) }
                 / kw("inherit") { ("inherit", true) } / kw("noinherit") { ("inherit", false) }
+                / kw("createdb") { ("createdb", true) } / kw("nocreatedb") { ("createdb", false) }
                 / kw("superuser") { ("superuser", true) } / kw("nosuperuser") { ("superuser", false) }) {
                 Node::new(Kind::Privilege,vec![]).text(pair.0.into()).value(pair.1.into())
             }

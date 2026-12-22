@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE ROLE db_old CREATEDB;
+CREATE ROLE db_dest;
+GRANT db_dest TO db_old WITH INHERIT FALSE, SET TRUE;
+GRANT CREATE ON SCHEMA public TO db_old;
+SET ROLE db_old;
+CREATE TABLE before_transfer(i int);
+CREATE DATABASE db_one;
+CREATE DATABASE db_two;
+RESET ROLE;
+ALTER ROLE db_old NOCREATEDB;
+SET ROLE db_old;
+--error 42501
+REASSIGN OWNED BY db_old TO db_dest;
+RESET ROLE;
+SELECT relowner::regrole AS table_owner FROM pg_class WHERE relname='before_transfer';
+SELECT datname,datdba::regrole AS db_owner FROM pg_database WHERE datname IN ('db_one','db_two') ORDER BY datname;
+ALTER ROLE db_old CREATEDB;
+SET ROLE db_old;
+REASSIGN OWNED BY db_old TO db_dest;
+RESET ROLE;
+SELECT relowner::regrole AS table_owner FROM pg_class WHERE relname='before_transfer';
+SELECT d.datname,d.datdba::regrole AS db_owner,s.refobjid::regrole AS dependency
+FROM pg_database d JOIN pg_shdepend s ON s.objid=d.oid
+WHERE s.dbid=0 AND s.classid=1262 AND s.refclassid=1260 AND s.deptype='o'
+AND d.datname IN ('db_one','db_two') ORDER BY d.datname;
+DROP OWNED BY db_old;
+DROP ROLE db_old;
+DROP OWNED BY db_dest;
+SELECT count(*) AS remaining FROM pg_database WHERE datname IN ('db_one','db_two');
+--error 2BP01
+DROP ROLE db_dest;
+DROP DATABASE db_one;
+DROP DATABASE db_two;
+DROP ROLE db_dest;

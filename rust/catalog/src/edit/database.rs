@@ -25,21 +25,107 @@ impl DatabaseDrop {
     }
 }
 
+impl Reader<'_> {
+    fn check_createdb(self, actor: Oid, action: &'static str) -> Result<(), Error> {
+        if self.get::<Role>(actor)?.is_some_and(|r| r.rolsuper != 0 || r.rolcreatedb != 0) {
+            Ok(())
+        } else {
+            Err(Error::PermissionDenied(action))
+        }
+    }
+
+    fn check_database_owner(self, actor: Oid, db: &Database) -> Result<(), Error> {
+        if !self.superuser(actor)? && !self.inherits(actor, db.datdba)? {
+            return Err(Error::NotOwner("database", db.datname.clone()));
+        }
+        Ok(())
+    }
+
+    fn check_set_owner(self, actor: Oid, owner: Oid, name: &str) -> Result<(), Error> {
+        if !self.role_privilege(actor, owner, "SET")? {
+            return Err(Error::CannotSetRole(name.into()));
+        }
+        Ok(())
+    }
+
+    fn database_for_drop(self, actor: Oid, name: &str) -> Result<Option<Database>, Error> {
+        let db = self.database_by_name(name)?;
+        if let Some(db) = &db {
+            self.check_database_owner(actor, db)?;
+        }
+        Ok(db)
+    }
+}
+
+impl Writer<'_> {
+    // A concurrent owner or ACL update must not be overwritten with a stale
+    // copy of pg_database. Check the selected tuple's version after waiting,
+    // even if a second update restored its original values.
+    pub(super) fn lock_database_row(self, oid: Oid) -> Result<(), Error> {
+        self.lock_catalog_row(Database::DEF.tablet(GLOBAL), oid)
+    }
+
+    // Both ALTER DATABASE and REASSIGN OWNED check the executor's CREATEDB
+    // attribute, even when the new owner is a NOLOGIN / NOCREATEDB role.
+    pub(super) fn transfer_database(self, actor: Oid, db: Database, owner: Oid) -> Result<(), Error> {
+        self.read.check_createdb(actor, "change owner of database")?;
+        self.lock_database_row(db.oid)?;
+        let mut after = db.clone();
+        after.datdba = owner;
+        self.transfer_acl(&db, &mut after)?;
+        self.change(Some(&db), Some(&after))?;
+        self.pin_owner(owner)?;
+        let edge = self.read.require::<SharedDependency>(i64::from(db.oid))?;
+        let next = SharedDependency { refobjid: owner, ..edge.clone() };
+        self.change(Some(&edge), Some(&next))
+    }
+}
+
+impl ClusterCatalog {
+    // Check access before session admission. The locked lookup below handles
+    // missing databases (including IF EXISTS) and rechecks ownership.
+    pub fn check_drop_database(&self, snapshot: &dyn View, actor: Oid, name: &str) -> Result<(), Error> {
+        self.shared(snapshot).database_for_drop(actor, name).map(|_| ())
+    }
+}
+
 impl ClusterEdit<'_> {
-    pub fn stage_create_database(&self, name: &str) -> Result<(), Error> {
+    pub fn stage_create_database(&self, actor: Oid, name: &str, owner: Option<&str>) -> Result<(), Error> {
+        let w = self.shared();
+        let id = match owner {
+            Some(name) => w.read.role_id(name)?,
+            None => actor,
+        };
+        w.read.check_createdb(actor, "create database")?;
+        if let Some(name) = owner {
+            w.read.check_set_owner(actor, id, name)?;
+        }
         if self.catalog.database_exists(self.snapshot, name)? {
             return Err(Error::DatabaseExists);
         }
-        let w = self.shared();
-        w.create_database(DatabaseId(w.oid()?.0), name)
+        w.create_database(DatabaseId(w.oid()?.0), name, id)
     }
 
-    pub fn prepare_drop_database(&self, name: &str) -> Result<DatabaseDrop, Error> {
+    pub fn alter_database_owner(&self, actor: Oid, name: &str, to: &str) -> Result<(), Error> {
+        let w = self.shared();
+        let owner = w.read.role_id(to)?;
+        let db = w.read.database_by_name(name)?.ok_or(Error::DatabaseNotFound)?;
+        // ALTER DATABASE accepts a redundant assignment before checking rights.
+        if db.datdba == owner {
+            return Ok(());
+        }
+        w.read.check_database_owner(actor, &db)?;
+        w.read.check_set_owner(actor, owner, to)?;
+        w.transfer_database(actor, db, owner)
+    }
+
+    pub fn prepare_drop_database(&self, actor: Oid, name: &str) -> Result<DatabaseDrop, Error> {
         if name == DEFAULT_DATABASE {
             return Err(Error::InvalidCatalog);
         }
         let shared = self.shared().read;
-        let db = shared.database_by_name(name)?.ok_or(Error::DatabaseNotFound)?;
+        let db = shared.database_for_drop(actor, name)?.ok_or(Error::DatabaseNotFound)?;
+        self.shared().lock_database_row(db.oid)?;
         let reader = shared.open_database(&db)?;
         let mut tablets = bootstrap::roots(reader.db);
         for class in reader

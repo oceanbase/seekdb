@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE table_owner;
+CREATE ROLE db_owner;
+CREATE ROLE dest;
+CREATE ROLE third_owner;
+CREATE TABLE moving(i int);
+ALTER TABLE moving OWNER TO table_owner;
+--source include/ddl_sessions.inc
+BEGIN;
+LOCK TABLE moving IN ACCESS EXCLUSIVE MODE;
+--switch waiter
+--send
+REASSIGN OWNED BY table_owner TO dest;
+--source include/wait_for_ddl_lock.inc
+ALTER TABLE moving OWNER TO third_owner;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='moving';
+DROP TABLE moving;
+DROP ROLE table_owner, db_owner, dest, third_owner;

@@ -1,0 +1,8 @@
+rolname	rolsuper	rolcreatedb	rolcanlogin
+db_admin	t	f	f
+db_creator	f	t	t
+db_member	f	f	f
+rolcreatedb
+f
+datname	owner_name
+db_admin_owned	db_admin

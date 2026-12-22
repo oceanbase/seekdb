@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE old;
+CREATE ROLE middle;
+CREATE ROLE dest;
+CREATE ROLE guest;
+CREATE DATABASE moving OWNER old;
+GRANT CONNECT ON DATABASE moving TO guest;
+--connect writer
+--switch default
+SET default_transaction_isolation='repeatable read';
+BEGIN;
+SELECT datdba::regrole AS initial_owner FROM pg_database WHERE datname='moving';
+--switch writer
+ALTER DATABASE moving OWNER TO middle;
+GRANT CREATE ON DATABASE moving TO guest;
+--switch default
+ALTER DATABASE moving OWNER TO dest;
+COMMIT;
+SELECT datdba::regrole AS owner_name, has_database_privilege('guest','moving','CREATE') AS kept_acl
+FROM pg_database WHERE datname='moving';
+DROP DATABASE moving;
+DROP ROLE old, middle, dest, guest;

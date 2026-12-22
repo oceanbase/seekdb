@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE USER db_creator;
+CREATE ROLE db_member;
+CREATE ROLE db_admin SUPERUSER;
+GRANT CREATE ON DATABASE test TO db_creator;
+SET ROLE db_creator;
+--error 42501
+CREATE DATABASE db_denied;
+--error 42501
+ALTER USER db_creator CREATEDB;
+RESET ROLE;
+ALTER USER db_creator CREATEDB;
+GRANT db_creator TO db_member WITH INHERIT TRUE, SET TRUE;
+SELECT rolname,rolsuper,rolcreatedb,rolcanlogin FROM pg_roles
+WHERE rolname IN ('db_creator','db_member','db_admin') ORDER BY rolname;
+SET SESSION AUTHORIZATION db_member;
+--error 42501
+CREATE DATABASE db_denied;
+SET ROLE db_creator;
+CREATE DATABASE db_authorized;
+RESET SESSION AUTHORIZATION;
+ALTER ROLE db_creator NOCREATEDB;
+SELECT rolcreatedb FROM pg_roles WHERE rolname='db_creator';
+SET ROLE db_creator;
+--error 42501
+CREATE DATABASE db_denied;
+DROP DATABASE db_authorized;
+RESET ROLE;
+SET ROLE db_admin;
+CREATE DATABASE db_admin_owned;
+RESET ROLE;
+SELECT datname,datdba::regrole AS owner_name FROM pg_database
+WHERE datname IN ('db_denied','db_admin_owned','db_authorized') ORDER BY datname;
+DROP DATABASE db_admin_owned;
+REVOKE CREATE ON DATABASE test FROM db_creator;
+DROP ROLE db_creator, db_member, db_admin;

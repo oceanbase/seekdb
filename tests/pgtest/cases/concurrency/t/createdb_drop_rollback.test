@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE maker CREATEDB;
+--source include/ddl_sessions.inc
+--switch waiter
+SET ROLE maker;
+--switch default
+BEGIN;
+DROP ROLE maker;
+--switch waiter
+--send
+CREATE DATABASE fresh;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT datname,datdba::regrole AS owner_name FROM pg_database WHERE datname='fresh';
+DROP DATABASE fresh;
+DROP ROLE maker;

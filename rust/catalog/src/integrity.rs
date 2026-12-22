@@ -26,20 +26,24 @@ impl Reader<'_> {
         let mut owners = self.all::<SharedDependency>()?;
         let root = self.require::<Role>(Oid(10))?;
         ensure(root.rolname == "root" && root.rolsuper == 1 && root.rolinherit == 1 && root.rolcanlogin == 1)?;
+        ensure(root.rolcreatedb == 1)?;
         for &(id, name) in Role::BUILTINS {
             let role = self.require::<Role>(id)?;
             ensure(role.rolname == name && role.rolsuper == 0 && role.rolinherit == 1 && role.rolcanlogin == 0)?;
+            ensure(role.rolcreatedb == 0)?;
         }
         for role in self.all::<Role>()? {
             if role.oid != root.oid && !Role::BUILTINS.iter().any(|(id, _)| role.oid == *id) {
                 ensure(role.oid >= Oid(crate::FIRST) && matches!(role.rolsuper, 0 | 1))?;
+                ensure(matches!(role.rolcreatedb, 0 | 1))?;
                 crate::check_name(&role.rolname)?;
             }
         }
         self.verify_memberships(&mut owners)?;
         for db in self.all::<Database>()? {
             self.verify_acl(&db)?;
-            ensure(db.datdba == Oid(10) && db.datallowconn == 1)?;
+            self.require::<Role>(db.datdba)?;
+            ensure(db.datallowconn == 1)?;
             let slot = owners
                 .iter()
                 .position(|d| d._key == i64::from(db.oid))

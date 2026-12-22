@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE db_dest;
+--source include/ddl_sessions.inc
+BEGIN;
+DROP ROLE db_dest;
+CREATE ROLE db_dest;
+--switch waiter
+--send
+CREATE DATABASE reserved_target OWNER db_dest;
+--source include/wait_for_ddl_lock.inc
+--switch observer
+SET lock_timeout='500ms';
+--error 55P03
+CREATE DATABASE reserved_target;
+--switch default
+COMMIT;
+--switch waiter
+--error 42704
+--reap
+--switch default
+SELECT count(*) AS leftover FROM pg_database WHERE datname='reserved_target';
+CREATE DATABASE reserved_target OWNER db_dest;
+SELECT datdba::regrole AS owner_name FROM pg_database WHERE datname='reserved_target';
+DROP DATABASE reserved_target;
+DROP ROLE db_dest;

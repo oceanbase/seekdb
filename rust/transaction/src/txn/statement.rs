@@ -22,12 +22,33 @@ use super::{
 
 impl Engine {
     pub fn begin_statement(&self, tx: &Transaction) -> Result<Statement> {
+        self.begin_statement_at(tx, None)
+    }
+
+    /// Catalog readers pin a committed view independently of the SQL data snapshot.
+    /// Validate the ensuing catalog writes against the same observed version.
+    pub fn begin_catalog_statement(&self, tx: &Transaction, observed: u64) -> Result<Statement> {
+        self.begin_statement_at(tx, Some(observed))
+    }
+
+    fn begin_statement_at(&self, tx: &Transaction, catalog_version: Option<u64>) -> Result<Statement> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
         let state = self.reader.state.read().unwrap();
         state.running()?;
         self.pin_repeatable_read(&state, tx)?;
-        let mut snapshot = self.snapshot_locked(&state, Some(tx))?;
+        let mut snapshot = if let Some(version) = catalog_version {
+            let entry = &state.transactions[&tx.id];
+            if entry.outcome() != Outcome::Active || version > state.latest_version {
+                return Err(Error::InvalidSnapshot);
+            }
+            let view = super::ReadView { version, transaction: Some(OwnWrites {
+                tx: tx.id, sequence: entry.current_sequence(), view_clock: entry.view_clock(),
+            }) };
+            self.reader.make_snapshot(&state, view, Some(entry))
+        } else {
+            self.snapshot_locked(&state, Some(tx))?
+        };
         let boundary = self.create_savepoint(&state, tx, None)?;
         snapshot.statement = Some(boundary.index);
         Ok(Statement { snapshot, boundary })

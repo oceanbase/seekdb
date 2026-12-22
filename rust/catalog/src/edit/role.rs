@@ -45,6 +45,7 @@ pub struct RoleOptions {
     pub login: Option<bool>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
+    pub createdb: Option<bool>,
 }
 
 pub struct RoleDefinition<'a> {
@@ -56,6 +57,17 @@ pub struct RoleDefinition<'a> {
 }
 
 impl ClusterEdit<'_> {
+    // Database ownership is shared across databases. ALTER ROLE need not
+    // exclude a creator, but DROP ROLE must serialize with owner publication.
+    pub(super) fn lock_role(&self, id: Oid, mode: catalog_storage::ObjectLockMode) -> Result<(), Error> {
+        let object = catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Role,
+            id: GLOBAL.lock_key(id)?,
+        };
+        self.tx.lock(object, mode, false)?;
+        Ok(())
+    }
+
     pub fn create_role(&self, actor: Oid, definition: RoleDefinition<'_>) -> Result<(), Error> {
         let RoleDefinition {
             name,
@@ -77,6 +89,7 @@ impl ClusterEdit<'_> {
             rolname: name.into(),
             rolsuper: options.superuser.unwrap_or(false).into(),
             rolinherit: options.inherit.unwrap_or(true).into(),
+            rolcreatedb: options.createdb.unwrap_or(false).into(),
             rolcanlogin: options.login.unwrap_or(false).into(),
         };
         w.insert(&role)?;
@@ -89,6 +102,10 @@ impl ClusterEdit<'_> {
         if before.oid < Oid(FIRST) || !w.read.superuser(actor)? {
             return Err(Error::PermissionDenied("alter role"));
         }
+        // Protect this role against DROP while updating its attributes. An
+        // unrelated role or database catalog writer need not finish first.
+        self.lock_role(before.oid, catalog_storage::ObjectLockMode::AccessShare)?;
+        w.lock_catalog_row(Role::DEF.tablet(GLOBAL), before.oid)?;
         let mut after = before.clone();
         if let Some(value) = options.login {
             after.rolcanlogin = value.into();
@@ -98,6 +115,9 @@ impl ClusterEdit<'_> {
         }
         if let Some(value) = options.superuser {
             after.rolsuper = value.into();
+        }
+        if let Some(value) = options.createdb {
+            after.rolcreatedb = value.into();
         }
         if before != after {
             w.change(Some(&before), Some(&after))?;
@@ -140,6 +160,17 @@ impl ClusterEdit<'_> {
                 roles.push(role);
             }
         }
+        if dropping.is_empty() {
+            return Ok(missing);
+        }
+        for &id in &dropping {
+            self.lock_role(id, catalog_storage::ObjectLockMode::AccessExclusive)?;
+        }
+        // A database may have committed while we waited on its owner.
+        let snapshot = self.tx.view()?;
+        let edit = self.catalog.edit(self.tx, snapshot.as_ref());
+        let w = edit.shared();
+        let read = w.read;
         // A role or a member can disappear with its memberships. A grantor
         // can disappear only if all of its grants are removed in this command.
         let mut removing = std::collections::BTreeMap::new();
@@ -218,10 +249,8 @@ impl Reader<'_> {
             ));
         }
         if edge.classid == Database::DEF.oid {
-            return Ok(format!(
-                "privileges for database {}",
-                self.require::<Database>(edge.objid)?.datname
-            ));
+            let relation = if edge.deptype == "o" { "owner of" } else { "privileges for" };
+            return Ok(format!("{relation} database {}", self.require::<Database>(edge.objid)?.datname));
         }
         let db = self.require::<Database>(edge.dbid)?;
         let local = self.database(&db.datname)?;
@@ -350,6 +379,18 @@ impl CatalogEdit<'_> {
 }
 
 impl Writer<'_> {
+    // As in shdepLockAndCheckObject, recheck the original OID after waiting,
+    // never a replacement with the same name. The bootstrap owner is pinned.
+    pub(crate) fn pin_owner(self, owner: Oid) -> Result<(), Error> {
+        if owner != role::SUPERUSER {
+            ClusterCatalog.edit(self.tx, self.read.snapshot)
+                .lock_role(owner, catalog_storage::ObjectLockMode::AccessShare)?;
+            let snapshot = self.tx.view()?;
+            ClusterCatalog.shared(snapshot.as_ref()).get::<Role>(owner)?.ok_or(Error::RoleNotFound)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn transfer_type(self, id: Oid, owner: Oid) -> Result<(), Error> {
         let row = self.read.require::<TypeDefinition>(id)?;
         if row.typtype == "r" {

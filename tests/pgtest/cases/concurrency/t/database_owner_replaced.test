@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE ROLE db_old;
+CREATE ROLE db_dest;
+CREATE DATABASE db_change OWNER db_old;
+--source include/ddl_sessions.inc
+BEGIN;
+DROP ROLE db_dest;
+CREATE ROLE db_dest;
+--switch waiter
+--send
+ALTER DATABASE db_change OWNER TO db_dest;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 42704
+--reap
+--switch default
+SELECT datdba::regrole AS owner_name FROM pg_database WHERE datname='db_change';
+DROP DATABASE db_change;
+DROP ROLE db_dest, db_old;
