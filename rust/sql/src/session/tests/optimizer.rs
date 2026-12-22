@@ -658,6 +658,13 @@ fn join_extensions_change_only_legal_alternatives() {
             assert!(positions.is_none());
             assert!(matches!(plan.steps[0].method, JoinMethod::Lookup {..}));
         });
+        check_extension(s, &format!("{sql} ORDER BY o.id"), &config);
+
+        // An additional non-equality edge makes the entire graph ineligible.
+        config.join_search = |_, _, _| panic!("unsafe join reached the search hook");
+        let residual = format!("{sql} AND o.id>b.id ORDER BY o.id");
+        check(s, &residual, &[2, 3, 4, 5]);
+        check_extension(s, &residual, &config);
     });
 }
 

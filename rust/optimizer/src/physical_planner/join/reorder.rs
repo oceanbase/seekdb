@@ -57,57 +57,174 @@ impl Layout {
 
 pub(super) fn apply<E>(
     optimizer: &Optimizer,
-    mut node: &mut LogicalPlan<'_>,
+    node: &mut LogicalPlan<'_>,
     filters: &mut Vec<Predicate>,
     local: &mut [Predicate],
     lookup: impl Fn(&query::RelationRef<'_>) -> Result<Option<JoinStats>, E>,
 ) -> Result<SearchResult, E> {
-    let mut scans = Vec::new();
-    let mut clauses = Vec::new();
-    while let LogicalPlan::Join {
-        left,
-        right,
-        kind: JoinKind::Inner,
-        conditions,
-    } = node
-    {
-        if scans.len() + 1 == MAX {
-            return Ok(SearchResult::default());
-        }
-        scans.push(&mut **right);
-        clauses.push(conditions);
-        node = left;
-    }
-    if scans.is_empty() {
+    let Some(mut join) = InnerJoin::collect(node) else {
         return Ok(SearchResult::default());
-    }
-    scans.push(node);
-    scans.reverse();
-    clauses.reverse();
-
-    for clause in &mut clauses {
+    };
+    for clause in &mut join.clauses {
         optimizer.predicates.run(clause);
     }
-    let mut stats = Vec::with_capacity(scans.len());
-    for (id, scan) in scans.iter().enumerate() {
-        let LogicalPlan::Scan { relation, table } = &**scan else {
-            return Ok(SearchResult::default());
-        };
-        if relation.0 != id || table.index_hints.is_some() {
-            return Ok(SearchResult::default());
-        }
-        // StorageCatalog consumes equal table IDs in binding order.
-        if scans[..id]
-            .iter()
-            .any(|prior| matches!(&**prior, LogicalPlan::Scan { table: other, .. } if other.id == table.id))
+    let Some(stats) = join.stats(lookup)? else {
+        return Ok(SearchResult::default());
+    };
+    let predicates = join
+        .clauses
+        .iter()
+        .flat_map(|c| c.iter())
+        .chain(filters.iter())
+        .chain(local.iter());
+    let Some((mut inputs, edges)) = build_graph(optimizer, &stats, predicates) else {
+        return Ok(SearchResult::default());
+    };
+
+    // Only validated inner joins may move ON filters and infer new points.
+    join.extract_constants(filters);
+    super::equality::infer_points(
+        optimizer,
+        &mut inputs,
+        &stats,
+        &join.clauses,
+        filters,
+        local,
+    );
+    let Some(order) = (optimizer.join_search)(&inputs, &edges, optimizer.probe_cost)
+        .filter(|order| valid_order(order, inputs.len()))
+    else {
+        return Ok(SearchResult {
+            layout: None,
+            inputs,
+        });
+    };
+    let inputs = order.iter().map(|&i| inputs[i]).collect();
+    let layout = join.reorder(order, filters, local);
+    Ok(SearchResult {
+        layout: Some(layout),
+        inputs,
+    })
+}
+
+/// Borrow the left-deep spine. No scan moves until the search returns a permutation.
+struct InnerJoin<'a, 'sql> {
+    scans: Vec<&'a mut LogicalPlan<'sql>>,
+    clauses: Vec<&'a mut Vec<Predicate>>,
+}
+
+impl<'a, 'sql> InnerJoin<'a, 'sql> {
+    fn collect(mut node: &'a mut LogicalPlan<'sql>) -> Option<Self> {
+        let mut scans = Vec::new();
+        let mut clauses = Vec::new();
+        while let LogicalPlan::Join {
+            left,
+            right,
+            kind: JoinKind::Inner,
+            conditions,
+        } = node
         {
-            return Ok(SearchResult::default());
+            if scans.len() + 1 == MAX {
+                return None;
+            }
+            scans.push(&mut **right);
+            clauses.push(conditions);
+            node = left;
         }
-        let Some(info) = lookup(table)? else {
-            return Ok(SearchResult::default());
-        };
-        stats.push(info);
+        if scans.is_empty() {
+            return None;
+        }
+        scans.push(node);
+        scans.reverse();
+        clauses.reverse();
+
+        Some(Self { scans, clauses })
     }
+
+    fn stats<E>(
+        &self,
+        lookup: impl Fn(&query::RelationRef<'_>) -> Result<Option<JoinStats>, E>,
+    ) -> Result<Option<Vec<JoinStats>>, E> {
+        let mut stats = Vec::with_capacity(self.scans.len());
+        for (id, scan) in self.scans.iter().enumerate() {
+            let LogicalPlan::Scan { relation, table } = &**scan else {
+                return Ok(None);
+            };
+            if relation.0 != id || table.index_hints.is_some() {
+                return Ok(None);
+            }
+            // StorageCatalog consumes equal table IDs in binding order.
+            if self.scans[..id].iter().any(|prior| {
+                matches!(&**prior, LogicalPlan::Scan { table: other, .. } if other.id == table.id)
+            }) {
+                return Ok(None);
+            }
+            let Some(info) = lookup(table)? else {
+                return Ok(None);
+            };
+            stats.push(info);
+        }
+        Ok(Some(stats))
+    }
+
+    fn extract_constants(&mut self, filters: &mut Vec<Predicate>) {
+        for clause in &mut self.clauses {
+            filters.extend(clause.extract_if(.., |p| {
+                matches!(
+                    p,
+                    Predicate::Compare {
+                        right: Expr::SignedInteger { .. },
+                        ..
+                    }
+                )
+            }));
+        }
+    }
+
+    fn reorder(
+        self,
+        order: Vec<usize>,
+        filters: &mut Vec<Predicate>,
+        local: &mut [Predicate],
+    ) -> Layout {
+        let Self {
+            mut scans,
+            mut clauses,
+        } = self;
+        let mut positions = vec![0; order.len()];
+        let mut tables: Vec<_> = scans
+            .iter_mut()
+            .map(|scan| std::mem::replace(*scan, LogicalPlan::OneRow))
+            .collect();
+        for (pos, &id) in order.iter().enumerate() {
+            positions[id] = pos;
+            std::mem::swap(scans[pos], &mut tables[id]);
+            if let LogicalPlan::Scan { relation, .. } = &mut *scans[pos] {
+                *relation = RelationIndex(pos);
+            }
+        }
+        // An inner ON comparison can run as soon as both operands exist.
+        for p in filters.iter_mut().chain(local) {
+            remap(p, &positions);
+        }
+        let start = filters.len();
+        for clause in &mut clauses {
+            filters.append(clause);
+        }
+        for mut p in filters.drain(start..) {
+            let last = remap(&mut p, &positions);
+            clauses[last - 1].push(p);
+        }
+        Layout { order, positions }
+    }
+}
+
+/// Reject the entire search if any predicate cannot be mapped to this graph.
+fn build_graph<'a>(
+    optimizer: &Optimizer,
+    stats: &[JoinStats],
+    predicates: impl Iterator<Item = &'a Predicate>,
+) -> Option<(Vec<Input>, Vec<Edge>)> {
     let mut inputs: Vec<_> = stats
         .iter()
         .map(|s| Input {
@@ -116,104 +233,52 @@ pub(super) fn apply<E>(
         })
         .collect();
     let mut edges = Vec::new();
-    for p in clauses.iter().flat_map(|c| c.iter()).chain(filters.iter()).chain(local.iter()) {
+    for p in predicates {
         let Predicate::Compare {
-            left,
+            left: Expr::Column(ColumnRef::Column(a)),
             right,
             operator,
             comparison_type: ComparisonType::Value,
         } = p
         else {
-            return Ok(SearchResult::default());
+            return None;
         };
-        let Expr::Column(ColumnRef::Column(a)) = left else {
-            return Ok(SearchResult::default());
-        };
-        let Some(aid) = a.catalog_id() else {
-            return Ok(SearchResult::default());
-        };
-        let i = a.relation.0;
-        if i >= stats.len() || !a.column_type.sql_type.is_signed_integer() {
-            return Ok(SearchResult::default());
+        if !a.column_type.sql_type.is_signed_integer() {
+            return None;
         }
-        let Some(operator) = crate::access::key_comparison(*operator) else {
-            return Ok(SearchResult::default());
-        };
-        let a_primary = stats[i].primary == aid.0;
+        let i = a.relation.0;
+        let left = stats.get(i)?;
+        let aid = a.catalog_id()?.0;
+        let operator = crate::access::key_comparison(*operator)?;
+        let a_primary = left.primary == aid;
         match right {
             Expr::SignedInteger { .. } => {
-                inputs[i].point |= a_primary && operator == Comparison::Eq && optimizer.can_drive(p);
+                inputs[i].point |=
+                    a_primary && operator == Comparison::Eq && optimizer.can_drive(p);
             }
             Expr::Column(ColumnRef::Column(b))
-                if operator == Comparison::Eq && a.column_type.sql_type == b.column_type.sql_type =>
+                if operator == Comparison::Eq
+                    && a.column_type.sql_type == b.column_type.sql_type =>
             {
-                let Some(bid) = b.catalog_id() else {
-                    return Ok(SearchResult::default());
-                };
                 let j = b.relation.0;
-                if j == i || j >= stats.len() {
-                    return Ok(SearchResult::default());
+                if j == i {
+                    return None;
                 }
+                let right = stats.get(j)?;
+                let bid = b.catalog_id()?.0;
                 edges.push(Edge {
                     left: i,
                     right: j,
                     left_primary: a_primary,
-                    right_primary: stats[j].primary == bid.0,
-                    left_index: stats[i].index_keys(aid.0),
-                    right_index: stats[j].index_keys(bid.0),
+                    right_primary: right.primary == bid,
+                    left_index: left.index_keys(aid),
+                    right_index: right.index_keys(bid),
                 });
             }
-            _ => return Ok(SearchResult::default()),
+            _ => return None,
         }
     }
-    // These comparisons are safe after validating the whole inner join.
-    // A driving point read is useful even when SQL order already wins.
-    for clause in &mut clauses {
-        filters.extend(clause.extract_if(.., |p| {
-            matches!(
-                p,
-                Predicate::Compare {
-                    right: Expr::SignedInteger { .. },
-                    ..
-                }
-            )
-        }));
-    }
-    super::equality::infer_points(optimizer, &mut inputs, &stats, &clauses, filters, local);
-    let Some(order) = (optimizer.join_search)(&inputs, &edges, optimizer.probe_cost)
-        .filter(|order| valid_order(order, scans.len()))
-    else {
-        return Ok(SearchResult { layout: None, inputs });
-    };
-    let inputs = order.iter().map(|&i| inputs[i]).collect();
-    let mut positions = vec![0; order.len()];
-    let mut tables: Vec<_> = scans
-        .iter_mut()
-        .map(|scan| std::mem::replace(*scan, LogicalPlan::OneRow))
-        .collect();
-    for (pos, &id) in order.iter().enumerate() {
-        positions[id] = pos;
-        std::mem::swap(scans[pos], &mut tables[id]);
-        if let LogicalPlan::Scan { relation, .. } = &mut *scans[pos] {
-            *relation = RelationIndex(pos);
-        }
-    }
-    // An inner ON comparison can run as soon as both operands exist.
-    for p in filters.iter_mut().chain(local) {
-        remap(p, &positions);
-    }
-    let start = filters.len();
-    for clause in &mut clauses {
-        filters.append(clause);
-    }
-    for mut p in filters.drain(start..) {
-        let last = remap(&mut p, &positions);
-        clauses[last - 1].push(p);
-    }
-    Ok(SearchResult {
-        layout: Some(Layout { order, positions }),
-        inputs,
-    })
+    Some((inputs, edges))
 }
 
 fn valid_order(order: &[usize], count: usize) -> bool {
