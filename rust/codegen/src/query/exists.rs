@@ -22,6 +22,7 @@ use query::{ColumnRef, Comparison, Expr, Predicate};
 
 #[derive(Clone, Copy)]
 pub(super) struct Choice {
+    probe: usize,
     key: u64,
     bitmap: Option<(u64, i64)>,
     point: bool,
@@ -42,7 +43,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     else {
         return Ok(None);
     };
-    let [(_, optimizer::ScalarProbe::Rows(probe))] = probes else {
+    let [(id, optimizer::ScalarProbe::Rows(probe))] = probes else {
         return Ok(None);
     };
     let LogicalPlan::Scan {
@@ -117,6 +118,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     let build = heap.min(covering) + rows * 0.0125;
     let point = calls * (4. + 0.0025 * rows.max(1.).log2()) < build;
     Ok(Some(Choice {
+        probe: *id,
         key,
         bitmap,
         point,
@@ -131,6 +133,7 @@ fn required_columns(
     filters: &[Predicate],
     slots: &[Vec<u64>],
     correlation: usize,
+    probe: usize,
 ) -> Option<Vec<u64>> {
     use super::covering::supported;
     if !spec.order.is_empty()
@@ -150,7 +153,7 @@ fn required_columns(
         target.expression.read_columns(&mut required);
     }
     for filter in filters {
-        if filter.any_child(|expr| !supported(expr)) {
+        if filter.any_child(|expr| !super::covering::supported_with_probe(expr, Some(probe))) {
             return None;
         }
         filter.for_each_child(|expr| expr.read_columns(&mut required));
@@ -192,7 +195,7 @@ impl Choice {
             return Ok(());
         };
         if let Some((id, value)) = self.bitmap {
-            let required = required_columns(spec, filters, slots, outer.0);
+            let required = required_columns(spec, filters, slots, outer.0, self.probe);
             let covering = if let Some(keys) = required {
                 catalog
                     .covering_index(lhs, &[id], &keys)?

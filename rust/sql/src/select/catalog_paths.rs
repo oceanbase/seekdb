@@ -114,7 +114,10 @@ pub(super) fn restrict<C: ReadCatalog>(
         outer,
         inner: Inner::Table(table),
         condition,
-        method: JoinMethod::NestedLoop { probe: None },
+        // A preserving merge retains the same ON qualification. The
+        // strict name filter and both physical keys below must still
+        // justify replacing the join with a parameterized index loop.
+        method: JoinMethod::NestedLoop { probe: None } | JoinMethod::Merge { .. },
     } = input.as_mut()
     else {
         return Ok(());

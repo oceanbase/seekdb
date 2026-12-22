@@ -104,15 +104,25 @@ pub(super) fn ordered_index(
             storage, positions: Vec::new(), fetch_heap: false,
         }));
     }
+    // Prefer the longest usable prefix, then coverage. On a tie keep
+    // the requested key order instead of paying for a permutation.
+    let rank = |path: &codegen::OrderedIndex<Oid>| (
+        path.positions.len(),
+        !path.fetch_heap,
+        path.positions.iter().copied().eq(0..path.positions.len()),
+    );
     let mut partial = None;
     for index in relation.indexes().iter().filter(|index| !index.partial) {
         let target = relation.index_target(index.oid)?;
         if prefer_index && !target.unique && target.encoding == row_store::IndexEncoding::Signed
-            && keys.first() == Some(&target.column) && partial.is_none()
+            && keys.first() == Some(&target.column)
         {
-            partial = Some(codegen::OrderedIndex {
+            let path = codegen::OrderedIndex {
                 storage: index.oid, positions: vec![0], fetch_heap: true,
-            });
+            };
+            if partial.as_ref().is_none_or(|prev| rank(prev) < rank(&path)) {
+                partial = Some(path);
+            }
         }
         if !enabled(variables::Key::EnableIndexonlyscan) { continue; }
         if !matches!(usage, IndexUse::Tuple) && target.encoding == row_store::IndexEncoding::Signed
@@ -145,7 +155,7 @@ pub(super) fn ordered_index(
         let path = codegen::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap };
         if !fetch_heap && path.positions.len() == keys.len() { return Ok(Some(path)); }
         if prefer_index && !path.positions.is_empty() && partial.as_ref()
-            .is_none_or(|prev| (prev.positions.len(), !prev.fetch_heap) < (path.positions.len(), !path.fetch_heap))
+            .is_none_or(|prev| rank(prev) < rank(&path))
         {
             partial = Some(path);
         }

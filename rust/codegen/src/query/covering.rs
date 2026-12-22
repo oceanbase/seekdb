@@ -18,8 +18,15 @@ use super::{scan_cost, AccessStrategy, PlanCatalog, ProjectionSpec, ScanTable};
 use query::{ColumnRef, Expr, RelationRef};
 
 pub(super) fn supported(expr: &Expr) -> bool {
+    supported_with_probe(expr, None)
+}
+
+// An IntegerExists probe accounts for its correlation key separately.
+// Never infer that an arbitrary subplan needs no columns from its parent.
+pub(super) fn supported_with_probe(expr: &Expr, probe: Option<usize>) -> bool {
     match expr {
         Expr::Column(ColumnRef::Column(v)) => v.catalog_id().is_some(),
+        Expr::Subquery { index, kind: query::SubqueryKind::Set, .. } => Some(*index) == probe,
         Expr::Column(_)
         | Expr::Subquery { .. }
         | Expr::OuterColumn { .. }
@@ -27,7 +34,7 @@ pub(super) fn supported(expr: &Expr) -> bool {
             function: query::Function::WholeRow(..),
             ..
         } => false,
-        _ => !expr.any_child(|child| !supported(child)),
+        _ => !expr.any_child(|child| !supported_with_probe(child, probe)),
     }
 }
 
