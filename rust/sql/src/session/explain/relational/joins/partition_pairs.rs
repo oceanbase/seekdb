@@ -291,6 +291,13 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        if let Node::Limit { input, .. } = project(root) {
+            if let Some(rows) = star::limited(access, &self.ranges, project(input)) {
+                let mut lines = vec!["Limit".into()];
+                child(&mut lines, rows);
+                return Some(lines);
+            }
+        }
         if let Some(lines)=grouped::hashed(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines)=grouped::joined(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines) = record::render(access,&self.ranges,project(root)){return Some(lines)}

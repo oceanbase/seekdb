@@ -72,7 +72,15 @@ impl<'m> Cache<'m> {
     ) -> Result<Rows<'m>, E> {
         let read = |slot: scalar::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
         let key = match self.strategy {
-            InnerReuse::Memoize { slot, .. } => [read(slot)?, Key::Null],
+            InnerReuse::Memoize { slot, .. } => {
+                // Lookup results depend on equality of the search values.
+                // Only projected lateral parameters need the original storage metadata.
+                let logical = match read(slot)? {
+                    Key::Text(bytes, ..) => Key::Text(bytes, None, false),
+                    key => key,
+                };
+                [logical, Key::Null]
+            }
             InnerReuse::MemoizeBinary { first, second } => [
                 read(first)?, second.map(read).transpose()?.unwrap_or(Key::Null)
             ],

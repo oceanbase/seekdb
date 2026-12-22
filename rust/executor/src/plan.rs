@@ -323,7 +323,7 @@ pub enum JoinOutput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InnerReuse {
     Scan,
-    /// Exact integer parameter of a lateral scan, including SQL NULL.
+    /// Exact integer or binary-collated text lookup parameter, including SQL NULL.
     Memoize { slot: InputSlot, column: u64 },
     /// A filtered scalar result depends on both the comparison value
     /// and the parameter of the underlying scan.

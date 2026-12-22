@@ -22,6 +22,7 @@ use scalar::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) mod projected;
+pub(super) mod fractional;
 pub(super) mod global;
 pub(super) mod membership;
 pub(super) mod grouped;

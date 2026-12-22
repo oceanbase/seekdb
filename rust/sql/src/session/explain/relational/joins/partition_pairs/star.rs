@@ -117,11 +117,7 @@ fn edge(
                     access:
                         ScanAccess::Secondary {
                             index,
-                            key:
-                                IndexSearch::OuterTuple {
-                                    slots,
-                                    covered: false,
-                                },
+                            key: IndexSearch::OuterTuple { slots, covered },
                         },
                 } = target
                 else {
@@ -138,13 +134,36 @@ fn edge(
                     .index_definition(*index, 1, true)
                     .ok()??;
                 let relation = nested::numbered(b, j).relation(access, table, false)?;
-                let lines = vec![
-                    format!("Index Scan using {name} on {relation}"),
-                    format!("  Index Cond: ({term} = {})", lhs(s.0)?),
+                let method = if *covered {
+                    "Index Only Scan"
+                } else {
+                    "Index Scan"
+                };
+                let key = lhs(s.0)?;
+                let mut lines = vec![
+                    format!("{method} using {name} on {relation}"),
+                    format!("  Index Cond: ({term} = {key})"),
                 ];
+                if let InnerReuse::Memoize { slot: first, .. } = c.reuse {
+                    if first != *s {
+                        return None;
+                    }
+                    let mut memo = vec![
+                        "Memoize".into(),
+                        format!("  Cache Key: {key}"),
+                        "  Cache Mode: logical".into(),
+                    ];
+                    child(&mut memo, lines);
+                    lines = memo;
+                } else if c.reuse != InnerReuse::Scan {
+                    return None;
+                }
                 return Some(scope::join(title, None, left, lines));
             }
-            if c.lateral || c.predicates.is_empty() || c.reuse != InnerReuse::Scan {
+            if c.lateral
+                || c.predicates.is_empty()
+                || !matches!(c.reuse, InnerReuse::Scan | InnerReuse::Materialize)
+            {
                 return None;
             }
             let key = |s: usize| if s < width { lhs(s) } else { rhs(s - width) };
@@ -153,11 +172,17 @@ fn edge(
                 .iter()
                 .map(|p| predicate(p, &key))
                 .collect::<Option<Vec<_>>>()?;
+            let mut right = leaf(access, b, j, target, 0)?.0;
+            if c.reuse == InnerReuse::Materialize {
+                let mut buffer = vec!["Materialize".into()];
+                child(&mut buffer, right);
+                right = buffer;
+            }
             Some(scope::join(
                 title,
                 Some(format!("  Join Filter: {}", conjunction(&tests))),
                 left,
-                leaf(access, b, j, target, 0)?.0,
+                right,
             ))
         }
         _ => None,
@@ -288,4 +313,60 @@ pub(super) fn small(
         n,
         width,
     )
+}
+
+/// Binary merge nodes with the same pathkeys form one ordered stream.
+pub(super) fn limited(access: &Access<'_>, ranges: &[Range], node: &Node) -> Option<Vec<String>> {
+    let [a, b] = ranges else { return None };
+    let mut joins = Vec::new();
+    let mut lines = match node {
+        Node::Append { children } => {
+            joins.extend(children);
+            vec!["Append".into()]
+        }
+        Node::MergeAppend { keys, .. } => {
+            let [key] = keys.as_slice() else { return None };
+            let mut stack = vec![node];
+            while let Some(n) = stack.pop() {
+                if let Node::MergeAppend {
+                    children,
+                    keys: other,
+                    ..
+                } = n
+                {
+                    if !matches!(other.as_slice(), [k] if k.slot == key.slot && k.descending == key.descending &&
+                        k.nulls_first == key.nulls_first && k.comparison == key.comparison)
+                    {
+                        return None;
+                    }
+                    stack.extend(children.iter().rev());
+                } else {
+                    joins.push(n)
+                }
+            }
+            let Node::Join { outer, .. } = *joins.first()? else {
+                return None;
+            };
+            let direction = if key.descending { " DESC" } else { "" };
+            let col = ordered::input_name(access, outer, key.slot.0)?;
+            vec![
+                "Merge Append".into(),
+                format!("  Sort Key: {}.{col}{direction}", quote(a.alias.clone())),
+            ]
+        }
+        _ => return None,
+    };
+    for (i, join) in joins.into_iter().enumerate() {
+        let Node::Join { outer, .. } = join else {
+            return None;
+        };
+        let (_, width) = slot(access, outer)?;
+        let n = i + 1;
+        let outer_scan = leaf(access, a, n, outer, 0)?.0;
+        child(
+            &mut lines,
+            edge(access, join, outer_scan, outer, a, n, b, n, width)?,
+        );
+    }
+    Some(lines)
 }

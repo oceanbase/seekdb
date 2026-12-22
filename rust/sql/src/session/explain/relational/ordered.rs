@@ -62,7 +62,7 @@ impl Range {
                 let method = if matches!(key, IndexSearch::Outer { covered: false, .. } | IndexSearch::OuterCoalesce(_) | IndexSearch::OuterTuple { covered: false, .. } | IndexSearch::Point(_) | IndexSearch::SignedRange { .. })
                     || matches!(key,IndexSearch::Tuple(t) if t.heap.is_some()
                     && !matches!(t.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }
-                        | executor::plan::HeapFetch::CoveredBackward))) { "Index Scan" } else { "Index Only Scan" };
+                        | executor::plan::HeapFetch::CoveredPrefix | executor::plan::HeapFetch::CoveredBackward))) { "Index Scan" } else { "Index Only Scan" };
                 let direction = if matches!(key, IndexSearch::Tuple(t)
                     if matches!(t.heap, Some(executor::plan::HeapFetch::CoveredBackward))) {
                     " Backward"
