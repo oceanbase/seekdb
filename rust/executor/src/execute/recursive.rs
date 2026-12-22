@@ -24,6 +24,33 @@ struct WorkRow {
     probe: Option<i64>,
 }
 
+type Lookup = std::collections::BTreeMap<i64, Vec<Vec<ScalarValue>>>;
+
+// Keep the cursor loan and its borrowed rows local. Only owned values
+// outlive the scan and can be read by later recursive pulls.
+fn build_lookup<C: Cursor>(
+    mut scan: C,
+    layout: &RowLayout,
+    key: usize,
+    check: &dyn Fn() -> Result<(), C::Error>,
+    indexed: &mut crate::memory::Reservation<'_>,
+) -> Result<Lookup, C::Error>
+where
+    C::Error: From<Error> + From<crate::MemoryLimit>,
+{
+    let mut index = Lookup::new();
+    while let Some(row) = scan.advance()? {
+        check()?;
+        let row = row.into_row_values(layout).map_err(Error::from)?;
+        let value = row.get(key).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)?;
+        if let Some(k) = value {
+            indexed.grow(row_bytes(&row) + size_of::<i64>() + size_of::<Vec<Vec<ScalarValue>>>())?;
+            index.entry(k).or_default().push(row);
+        }
+    }
+    Ok(index)
+}
+
 pub(super) fn iterate<R: StatementReader>(
     anchor: &mut Pull<'_, R::Error>,
     reader: &R,
@@ -41,9 +68,8 @@ pub(super) fn iterate<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let base = joined.map(|(_, table)| reader.prepare(table)).transpose()?;
     let mut cursor = None;
-    let mut index = std::collections::BTreeMap::<i64, Vec<Vec<ScalarValue>>>::new();
+    let mut index = None;
     let mut indexed = memory.reserve();
-    let mut built = false;
     let mut matches = None;
     let mut next_match = 0;
     let mut ordered_level = None;
@@ -76,17 +102,9 @@ pub(super) fn iterate<R: StatementReader>(
                 if current.is_empty() {
                     let Some(front) = work.front() else { return Ok(None) };
                     if let Some((key, _)) = lookup {
-                        if !built {
-                            let mut scan = reader.scan(table, ScanBounds::Full)?;
-                            while let Some(row) = scan.advance()? {
-                                check()?;
-                                let row = row.into_row_values(R::layout(table)).map_err(Error::from)?;
-                                if let Some(k) = row.get(key).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)? {
-                                    indexed.grow(row_bytes(&row) + size_of::<i64>() + size_of::<Vec<Vec<ScalarValue>>>())?;
-                                    index.entry(k).or_default().push(row);
-                                }
-                            }
-                            built = true;
+                        if index.is_none() {
+                            let scan = reader.scan(table, ScanBounds::Full)?;
+                            index = Some(build_lookup(scan, R::layout(table), key, check, &mut indexed)?);
                         }
                         if ordered_level != Some(front.level) {
                             // At a level boundary no successors of this level
@@ -104,7 +122,8 @@ pub(super) fn iterate<R: StatementReader>(
                     current = row;
                 }
                 let values = if lookup.is_some() {
-                    let item = matches.and_then(|k| index.get(&k)) .and_then(|rows| rows.get(next_match));
+                    let index = index.as_ref().ok_or(Error::MissingInput)?;
+                    let item = matches.and_then(|k| index.get(&k)).and_then(|rows| rows.get(next_match));
                     next_match += 1;
                     item.cloned()
                 } else {
