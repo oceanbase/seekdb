@@ -129,7 +129,9 @@ pub fn prepare_write<T>(
             }
         }
     }
-    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
+    let primary = table.columns.iter().find(|column| column.primary).map(|column| column.id);
+    let planned = optimizer::access::optimize_write(bound, primary);
+    let codegen::LoweredWrite { operation, parameter_types } = codegen::generate_write(planned, &table.columns)?;
     // Lowering instantiates only defaults that a VALUES row or an explicit
     // DEFAULT assignment actually uses. An overridden default needs no grant.
     for column in &table.columns {

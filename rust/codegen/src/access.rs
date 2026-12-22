@@ -20,9 +20,11 @@ pub(super) use fulltext::{fulltext_search, match_predicate};
 use catalog_types::FulltextIndex;
 #[cfg(test)]
 use charset::TextCollation;
+#[cfg(test)]
+use query::ComparisonOperator;
 use executor::plan::IndexSearch;
 use executor::plan::{PrimaryKeyOperand, PrimaryKeySelection};
-use query::{BoundParameter, ColumnRef, Comparison, ComparisonOperator, Expr, Predicate, RelationIndex, Var};
+use query::{BoundParameter, ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
 use values::ScalarValue;
 
 pub(super) enum AccessStrategy<I> {
@@ -70,19 +72,7 @@ pub(super) struct SearchKey<'a> {
     value: &'a Expr,
 }
 
-/// Native key probes rely on the comparison's original ordering. A remapped
-/// operator must still execute as a filter, even if its SQL spelling is unchanged.
-pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
-    match operator {
-        ComparisonOperator::Native(comparison) => Some(comparison),
-        ComparisonOperator::Catalog(procedure) => {
-            use sql_types::postgres::builtins::{operator, OperatorName};
-            let original = operator(procedure.operator?)?;
-            let OperatorName::Comparison(operation) = original.name else { return None };
-            (original.procedure.oid == procedure.oid).then_some(operation)
-        }
-    }
-}
+pub use optimizer::access::key_comparison;
 
 /// Keep the original predicates on the plan for rechecking.
 pub(super) fn search_keys(filter: &[Predicate]) -> Vec<SearchKey<'_>> {

@@ -57,6 +57,23 @@ pub struct LoweredQuery<'sql, T, I> {
     pub output_columns: Vec<query::TargetEntry<'sql>>,
 }
 
+pub(super) fn primary_selection(selection: optimizer::access::PrimaryKeySelection) -> executor::plan::PrimaryKeySelection {
+    use executor::plan::{PrimaryKeyOperand as Key, PrimaryKeySelection as Selection};
+    use optimizer::access::{PrimaryKeyOperand, PrimaryKeySelection};
+    let operand = |key| match key {
+        PrimaryKeyOperand::Signed(n) => Key::Signed(n),
+        PrimaryKeyOperand::Parameter(index) => Key::Parameter(index),
+    };
+    match selection {
+        PrimaryKeySelection::Full => Selection::Full,
+        PrimaryKeySelection::Point(key) => Selection::Point(operand(key)),
+        PrimaryKeySelection::Range { lower, upper } => Selection::Range {
+            lower: operand(lower),
+            upper: operand(upper),
+        },
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ProjectionSpec<'sql> {
     pub projection: Vec<TargetEntry<'sql>>,

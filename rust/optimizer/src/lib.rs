@@ -15,6 +15,9 @@
 //! Construct the initial logical operator tree from a rewritten bound query.
 
 mod logical_plan;
+mod planner;
+
+pub use planner::scan::access;
 
 pub use logical_plan::{LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
 
