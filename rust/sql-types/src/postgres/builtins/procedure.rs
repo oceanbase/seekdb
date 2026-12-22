@@ -1104,16 +1104,16 @@ macro_rules! builtin_procedures {
             DENSE_RANK = 3102: dense_rank() -> INT8, kind Window, null CalledOnNullInput, Immutable, Never, window;
             PERCENT_RANK = 3103: percent_rank() -> FLOAT8, kind Window, null CalledOnNullInput, Immutable, Never, window;
             CUME_DIST = 3104: cume_dist() -> FLOAT8, kind Window, null CalledOnNullInput, Immutable, Never, window;
-            NTILE = 3105: ntile(INT4) -> INT4, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            LAG_OFFSET = 3107: lag(ANYELEMENT, INT4) -> ANYELEMENT, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            LAG_DEFAULT = 3108: lag(ANYCOMPATIBLE, INT4, ANYCOMPATIBLE) -> ANYCOMPATIBLE, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            LEAD = 3109: lead(ANYELEMENT) -> ANYELEMENT, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            LEAD_OFFSET = 3110: lead(ANYELEMENT, INT4) -> ANYELEMENT, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            LEAD_DEFAULT = 3111: lead(ANYCOMPATIBLE, INT4, ANYCOMPATIBLE) -> ANYCOMPATIBLE, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            FIRST_VALUE = 3112: first_value(ANYELEMENT) -> ANYELEMENT, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            LAST_VALUE = 3113: last_value(ANYELEMENT) -> ANYELEMENT, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            NTH_VALUE = 3114: nth_value(ANYELEMENT, INT4) -> ANYELEMENT, kind Window, null CalledOnNullInput, Immutable, Always, window;
-            LAG = 3106: lag(ANYELEMENT) -> ANYELEMENT, kind Window, null CalledOnNullInput, Immutable, Always, window;
+            NTILE = 3105: ntile(INT4) -> INT4, kind Window, null Strict, Immutable, Always, window;
+            LAG_OFFSET = 3107: lag(ANYELEMENT, INT4) -> ANYELEMENT, kind Window, null Strict, Immutable, Always, window;
+            LAG_DEFAULT = 3108: lag(ANYCOMPATIBLE, INT4, ANYCOMPATIBLE) -> ANYCOMPATIBLE, kind Window, null Strict, Immutable, Always, window;
+            LEAD = 3109: lead(ANYELEMENT) -> ANYELEMENT, kind Window, null Strict, Immutable, Always, window;
+            LEAD_OFFSET = 3110: lead(ANYELEMENT, INT4) -> ANYELEMENT, kind Window, null Strict, Immutable, Always, window;
+            LEAD_DEFAULT = 3111: lead(ANYCOMPATIBLE, INT4, ANYCOMPATIBLE) -> ANYCOMPATIBLE, kind Window, null Strict, Immutable, Always, window;
+            FIRST_VALUE = 3112: first_value(ANYELEMENT) -> ANYELEMENT, kind Window, null Strict, Immutable, Always, window;
+            LAST_VALUE = 3113: last_value(ANYELEMENT) -> ANYELEMENT, kind Window, null Strict, Immutable, Always, window;
+            NTH_VALUE = 3114: nth_value(ANYELEMENT, INT4) -> ANYELEMENT, kind Window, null Strict, Immutable, Always, window;
+            LAG = 3106: lag(ANYELEMENT) -> ANYELEMENT, kind Window, null Strict, Immutable, Always, window;
             RANK = 3101: rank() -> INT8, kind Window, null CalledOnNullInput, Immutable, Never, window;
             ROW_NUMBER = 3100: row_number() -> INT8, kind Window, null CalledOnNullInput, Immutable, Never, window(row_number);
 
