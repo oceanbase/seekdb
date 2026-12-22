@@ -32,7 +32,20 @@ pub(super) struct Origins(Vec<Relation>);
 
 impl Origins {
     pub fn capture(&mut self, scan: &codegen::ScanTable<BindingId>) {
-        if let Some(relation) = Relation::capture(scan) {
+        if self.0.iter().any(|r| r.id == scan.handle) {
+            return;
+        }
+        if let Some(mut relation) = Relation::capture(scan) {
+            // Flattening a subquery may expose the same range name twice.
+            // The display name belongs to the binding, including its slots.
+            let mut suffix = 0;
+            let alias = &relation.alias;
+            let mut name = alias.clone();
+            while self.0.iter().any(|r| r.alias == name) {
+                suffix += 1;
+                name = format!("{alias}_{suffix}");
+            }
+            relation.alias = name;
             self.0.push(relation);
         }
     }

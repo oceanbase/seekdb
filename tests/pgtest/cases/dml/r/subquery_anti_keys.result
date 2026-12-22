@@ -28,10 +28,10 @@ x	y
 QUERY PLAN
 Hash Anti Join
   Hash Cond: (lhs.x = may_null.a)
+  Join Filter: (may_null.a IS NOT NULL)
   ->  Seq Scan on lhs
   ->  Hash
         ->  Seq Scan on may_null
-              Filter: (a IS NOT NULL)
 x	y
 3	4
 4	3
@@ -47,6 +47,10 @@ Hash Anti Join
   ->  Seq Scan on lhs
   ->  Hash
         ->  Seq Scan on lhs lhs_1
+QUERY PLAN
+[{"Plan":{"Hash Cond":"(lhs.x = lhs_1.x)","Join Type":"Anti","Node Type":"Hash Join","Plans":[{"Alias":"lhs","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"lhs"},{"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Alias":"lhs_1","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"lhs"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Hash Cond":"(lhs.x = may_null.a)","Join Filter":"(may_null.a IS NOT NULL)","Join Type":"Anti","Node Type":"Hash Join","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"lhs","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"lhs"},{"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"may_null","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"may_null"}]}]}}]
 QUERY PLAN
 Seq Scan on lhs
   Filter: (NOT (ANY (x = (hashed SubPlan any_1).col1)))
