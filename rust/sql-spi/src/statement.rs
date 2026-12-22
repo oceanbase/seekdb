@@ -18,19 +18,19 @@ use values::ScalarValue;
 
 pub type Row = Vec<ScalarValue>;
 pub type Column = (String, SqlType);
-pub type SlotRef = (usize, Option<usize>);
 
-/// Name resolution is synchronous. Only referenced values are copied.
+/// Ids belong to one binding operation. SQL only knows the spelling of a
+/// reference and the conflict decision supplied by its owner.
 pub trait Parameters {
-    fn conflict(&self) -> sql_types::query::NameConflict<'_>;
-    fn lookup(&self, label: Option<&str>, name: &str, field: Option<&str>) -> Option<SlotRef>;
-    fn value(&self, slot: SlotRef) -> Result<(SqlType, ScalarValue)>;
-    fn name(&self, slot: SlotRef) -> Result<(usize, String)>;
+    fn conflict(&self) -> sql_types::query::NameConflict<'static>;
+    fn resolve(&mut self, path: &[&str]) -> Option<usize>;
+    fn value(&self, id: usize) -> Result<(SqlType, ScalarValue)>;
+    fn name(&self, id: usize) -> Result<(usize, String)>;
     fn current_of(&self, name: &str) -> Result<Option<String>>;
 }
 
 pub enum Bind<'a> {
-    Named(&'a dyn Parameters),
+    Named(&'a mut dyn Parameters),
     Positional(&'a [(SqlType, ScalarValue)]),
 }
 

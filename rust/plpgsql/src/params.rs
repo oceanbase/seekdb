@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use super::*;
-use sql_spi::{Bind, Parameters, SlotRef};
+use sql_spi::{Bind, Parameters};
+use sql_types::query::NameConflict;
+
+type SlotRef = (usize, Option<usize>);
 
 pub(crate) enum Bindings<'a, 'p> {
     Locals(&'a Frame<'p>, Scope),
@@ -24,23 +27,25 @@ struct Locals<'a, 'p> {
     host: &'a dyn Host,
     frame: &'a Frame<'p>,
     scope: Scope,
+    parameters: Vec<SlotRef>,
 }
 
 impl Bindings<'_, '_> {
     pub fn bind<T>(&self, host: &dyn Host, f: impl FnOnce(Bind<'_>) -> T) -> T {
         match self {
             Self::Using(values) => f(Bind::Positional(values)),
-            Self::Locals(frame, scope) => f(Bind::Named(&Locals {
+            Self::Locals(frame, scope) => f(Bind::Named(&mut Locals {
                 host,
                 frame,
                 scope: *scope,
+                parameters: Vec::new(),
             })),
         }
     }
 }
 
 impl Parameters for Locals<'_, '_> {
-    fn conflict(&self) -> parser::NameConflict<'_> {
+    fn conflict(&self) -> NameConflict<'static> {
         let frame = self.frame;
         let mode = frame.program.variable_conflict.unwrap_or_else(|| {
             use crate::syntax::VariableConflict;
@@ -58,39 +63,29 @@ impl Parameters for Locals<'_, '_> {
             }
         });
         match mode {
-            crate::syntax::VariableConflict::UseVariable => parser::NameConflict::PreferParameter,
-            crate::syntax::VariableConflict::UseColumn => parser::NameConflict::PreferColumn,
-            crate::syntax::VariableConflict::Error => parser::NameConflict::Error(
+            crate::syntax::VariableConflict::UseVariable => NameConflict::PreferParameter,
+            crate::syntax::VariableConflict::UseColumn => NameConflict::PreferColumn,
+            crate::syntax::VariableConflict::Error => NameConflict::Error(
                 "It could refer to either a PL/pgSQL variable or a table column.",
             ),
         }
     }
-    fn lookup(&self, label: Option<&str>, name: &str, field: Option<&str>) -> Option<SlotRef> {
-        let frame = self.frame;
-        let scope = self.scope;
-        let ns = &frame.program.namespace;
-        if let Some(field) = field {
-            let slot = ns.lookup(scope, label, name)?;
-            return Some((slot, Some(frame.field_index(slot, field)?)));
+    fn resolve(&mut self, path: &[&str]) -> Option<usize> {
+        let slot = match path {
+            [name] => self.lookup(None, name, None),
+            [label, name] => self.lookup(Some(label), name, None),
+            [label, name, field] => self.lookup(Some(label), name, Some(field)),
+            _ => None,
+        }?;
+        if let Some(id) = self.parameters.iter().position(|s| *s == slot) {
+            return Some(id);
         }
-        if let Some(slot) = ns.lookup(scope, label, name) {
-            if frame.program.result.oid() == Oid::TRIGGER
-                && slot < frame.program.inputs
-                && ns.layouts.contains_key(&ns.types[slot])
-            {
-                return Some((slot, None));
-            }
-            return (ns.types[slot].as_builtin().is_some_and(|ty| !ty.pseudo())
-                || ns
-                    .declared
-                    .get(&slot)
-                    .is_some_and(|ty| ty.range_subtype().is_some()))
-            .then_some((slot, None));
-        }
-        let slot = ns.lookup(scope, None, label?)?;
-        Some((slot, Some(frame.field_index(slot, name)?)))
+        let id = self.parameters.len();
+        self.parameters.push(slot);
+        Some(id)
     }
-    fn value(&self, (slot, field): SlotRef) -> error::Result<(SqlType, ScalarValue)> {
+    fn value(&self, id: usize) -> error::Result<(SqlType, ScalarValue)> {
+        let &(slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
         let frame = self.frame;
         let ns = &frame.program.namespace;
         let value = &frame.slots[slot];
@@ -120,7 +115,8 @@ impl Parameters for Locals<'_, '_> {
         };
         Ok((ty, value))
     }
-    fn name(&self, (slot, field): SlotRef) -> error::Result<(usize, String)> {
+    fn name(&self, id: usize) -> error::Result<(usize, String)> {
+        let &(slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
         let (order, name) = self
             .frame
             .program
@@ -143,5 +139,33 @@ impl Parameters for Locals<'_, '_> {
             }
         }
         Ok(None)
+    }
+}
+
+impl Locals<'_, '_> {
+    fn lookup(&self, label: Option<&str>, name: &str, field: Option<&str>) -> Option<SlotRef> {
+        let frame = self.frame;
+        let scope = self.scope;
+        let ns = &frame.program.namespace;
+        if let Some(field) = field {
+            let slot = ns.lookup(scope, label, name)?;
+            return Some((slot, Some(frame.field_index(slot, field)?)));
+        }
+        if let Some(slot) = ns.lookup(scope, label, name) {
+            if frame.program.result.oid() == Oid::TRIGGER
+                && slot < frame.program.inputs
+                && ns.layouts.contains_key(&ns.types[slot])
+            {
+                return Some((slot, None));
+            }
+            return (ns.types[slot].as_builtin().is_some_and(|ty| !ty.pseudo())
+                || ns
+                    .declared
+                    .get(&slot)
+                    .is_some_and(|ty| ty.range_subtype().is_some()))
+            .then_some((slot, None));
+        }
+        let slot = ns.lookup(scope, None, label?)?;
+        Some((slot, Some(frame.field_index(slot, name)?)))
     }
 }

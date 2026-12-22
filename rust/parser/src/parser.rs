@@ -75,21 +75,21 @@ impl Parsed {
         Some(crate::query::projection_expression(item))
     }
 
-    /// Turn references to local variables into bind slots. Values never
+    /// Turn external references into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
     pub fn bind_external_parameters<T: PartialEq>(
         &mut self,
         mode: crate::NameConflict<'_>,
-        lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+        mut lookup: impl FnMut(&[&str]) -> Option<T>,
     ) -> Result<Vec<T>, (String, usize)> {
         fn bind<T: PartialEq>(
             node: &mut Node,
             mode: crate::NameConflict<'_>,
-            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+            lookup: &mut impl FnMut(&[&str]) -> Option<T>,
             used: &mut Vec<T>,
             sort_key: bool,
         ) -> Result<(), (String, usize)> {
-            let Some(slot) = local_slot(node, lookup) else {
+            let Some(slot) = external(node, lookup) else {
                 if node.kind == Kind::Parameter {
                     return Err((String::from_utf8_lossy(node.as_text()).into_owned(), node.start));
                 }
@@ -123,25 +123,20 @@ impl Parsed {
             Ok(())
         }
 
-        fn local_slot<T>(
+        fn external<T>(
             node: &Node,
-            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+            lookup: &mut impl FnMut(&[&str]) -> Option<T>,
         ) -> Option<T> {
-            fn name(node: &Node) -> Option<&str> {
-                std::str::from_utf8(node.as_text()).ok()
-            }
             if node.kind == Kind::Parameter && node.as_text().starts_with(b"$") {
-                return lookup(None, name(node)?, None);
+                return lookup(&[std::str::from_utf8(node.as_text()).ok()?]);
             }
-            if let Some(path) = node.column_path() {
-                return match path {
-                    [value] => lookup(None, name(value)?, None),
-                    [label, value] => lookup(Some(name(label)?), name(value)?, None),
-                    [label, record, field] => lookup(Some(name(label)?), name(record)?, Some(name(field)?)),
-                    _ => None,
-                };
+            let path = node.column_path()?;
+            let mut parts = [""; 3];
+            let parts = parts.get_mut(..path.len())?;
+            for (part, node) in parts.iter_mut().zip(path) {
+                *part = std::str::from_utf8(node.as_text()).ok()?;
             }
-            None
+            lookup(parts)
         }
 
         let mut used = Vec::new();
@@ -149,7 +144,7 @@ impl Parsed {
             self.root.kind,
             Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
         ) {
-            bind(&mut self.root, mode, &lookup, &mut used, false)?;
+            bind(&mut self.root, mode, &mut lookup, &mut used, false)?;
         }
         self.parameters.count = used.len();
         self.parameters.ordinal = !used.is_empty();
@@ -197,10 +192,10 @@ mod tests {
             sql, SqlMode { postgres: true, ..Default::default() },
             ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
         ).unwrap();
-        let lookup = |label: Option<&str>, name: &str, field: Option<&str>| match (label, name, field) {
-            (None, "$2" | "v", None) | (Some("f"), "v", None) => Some(7),
-            (Some("b"), "v", None) => Some(3),
-            (Some("b"), "r", Some("v")) => Some(8),
+        let lookup = |path: &[&str]| match path {
+            ["$2" | "v"] | ["f", "v"] => Some(7),
+            ["b", "v"] => Some(3),
+            ["b", "r", "v"] => Some(8),
             _ => None,
         };
         let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v, b.r.v FROM t");

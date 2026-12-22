@@ -183,7 +183,7 @@ impl ParsedStatement<'_> {
     }
 
     pub(crate) fn bind_external_parameters<T: PartialEq>(
-        &mut self, mode: parser::NameConflict<'_>, lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+        &mut self, mode: parser::NameConflict<'_>, lookup: impl FnMut(&[&str]) -> Option<T>,
     ) -> error::Result<Vec<T>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
         parsed.bind_external_parameters(mode, lookup).map_err(|(name, offset)| {

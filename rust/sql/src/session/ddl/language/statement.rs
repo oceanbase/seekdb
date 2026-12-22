@@ -193,14 +193,12 @@ impl Invocation<'_, '_> {
         let mut cursor = None;
         match bind {
             Bind::Named(locals) => {
-                let slots = parsed
-                    .bind_external_parameters(locals.conflict(), |label, name, field| {
-                        locals.lookup(label, name, field)
-                    })?;
-                for slot in slots {
-                    let (ty, value) = locals.value(slot)?;
+                let policy = locals.conflict();
+                let ids = parsed.bind_external_parameters(policy, |path| locals.resolve(path))?;
+                for id in ids {
+                    let (ty, value) = locals.value(id)?;
                     if names {
-                        args.names.push(locals.name(slot)?);
+                        args.names.push(locals.name(id)?);
                     }
                     args.types.push(Some(ty));
                     args.values.push(value);
