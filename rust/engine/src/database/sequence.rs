@@ -48,6 +48,14 @@ pub(crate) fn snapshot_position(
     view: &Snapshot,
     key: SequenceKey,
 ) -> Result<Option<SequencePosition>, TabletError> {
+    Ok(snapshot_record(view, key)?
+        .and_then(|(stored, position)| (stored == key).then_some(position)))
+}
+
+fn snapshot_record(
+    view: &Snapshot,
+    mut key: SequenceKey,
+) -> Result<Option<(SequenceKey, SequencePosition)>, TabletError> {
     let id = database_metadata(key.database);
     let Some(b) = DatabaseStore::read_state(view, id, &row_key(key))? else {
         return Ok(None);
@@ -55,17 +63,21 @@ pub(crate) fn snapshot_position(
     if b.len() != 33 || b[24] > 1 {
         return Err(TabletError::Corrupt);
     }
-    if b[..8] != key.generation.to_be_bytes() {
-        return Ok(None);
+    key.generation = u64::from_be_bytes(b[..8].try_into().unwrap());
+    if key.generation == 0 {
+        return Err(TabletError::Corrupt);
     }
-    Ok(Some(SequencePosition {
-        revision: NonZeroU64::new(u64::from_be_bytes(b[8..16].try_into().unwrap()))
-            .ok_or(TabletError::Corrupt)?,
-        value: i64::from_be_bytes(b[16..24].try_into().unwrap()),
-        called: b[24] == 1,
-        log_cnt: 0,
-        page_lsn: u64::from_be_bytes(b[25..].try_into().unwrap()),
-    }))
+    Ok(Some((
+        key,
+        SequencePosition {
+            revision: NonZeroU64::new(u64::from_be_bytes(b[8..16].try_into().unwrap()))
+                .ok_or(TabletError::Corrupt)?,
+            value: i64::from_be_bytes(b[16..24].try_into().unwrap()),
+            called: b[24] == 1,
+            log_cnt: 0,
+            page_lsn: u64::from_be_bytes(b[25..].try_into().unwrap()),
+        },
+    )))
 }
 
 // Zero revision excludes writers during publication. A refill does I/O
@@ -327,9 +339,13 @@ impl DatabaseStore {
     }
 }
 
-impl catalog_storage::SequenceRead for DatabaseStore {
-    fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>> {
-        let live = || {
+impl DatabaseStore {
+    pub(crate) fn visible_position(
+        &self,
+        tx: Option<&Transaction>,
+        key: SequenceKey,
+    ) -> error::Result<Option<SequencePosition>> {
+        let live = |key: SequenceKey| {
             self.with_database(key.database, |db| {
                 db.sequences
                     .get()?
@@ -340,12 +356,29 @@ impl catalog_storage::SequenceRead for DatabaseStore {
                     .cloned()
             })
         };
-        if let Some(counter) = live() {
+        if let Some(counter) = live(key) {
             return Ok(Some(counter.read()));
         }
-        // A concurrent first writer publishes its handle before logging
-        // a frontier. Recheck after the snapshot to avoid leaking that bound.
-        let stored = snapshot_position(&self.fresh()?, key)?;
-        Ok(live().map(|counter| counter.read()).or(stored))
+        // An old pg_sequences snapshot can name a replaced generation. The
+        // definition is snapshot-visible, but last_value follows the OID.
+        let view = match tx {
+            Some(tx) => self.storage.catalog_snapshot(tx)?,
+            None => self.fresh()?,
+        };
+        let Some((current, stored)) = snapshot_record(&view, key)? else {
+            return Ok(None);
+        };
+        if let Some(private) = tx.and_then(|t| t.private_position(current)) {
+            return Ok(Some(private));
+        }
+        // The first writer installs the counter before logging a frontier.
+        // Recheck after the read so a racing refill cannot expose the bound.
+        Ok(Some(live(current).map_or(stored, |counter| counter.read())))
+    }
+}
+
+impl catalog_storage::SequenceRead for DatabaseStore {
+    fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>> {
+        self.visible_position(None, key)
     }
 }

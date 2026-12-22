@@ -2118,7 +2118,7 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
     let tx = begin(&independent);
-    assert_eq!(independent.catalog_transaction(&tx).sequence_position(key).unwrap().unwrap().value, 1);
+    assert_eq!(independent.catalog_transaction(&tx).allocation_position(key).unwrap().unwrap().value, 1);
     independent.abort(&tx).unwrap();
     assert_eq!(main.runtime_counts(), (2, 1));
     let tx = begin(&db);

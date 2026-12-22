@@ -154,7 +154,8 @@ pub trait View: Sync {
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<ScannedRow>>>>;
 }
 
-/// SQL reads the live position even when a scan has no transaction owner.
+/// SQL reports the live position by OID, even for a catalog snapshot that
+/// still describes an earlier generation. A dropped sequence has no value.
 pub trait SequenceRead {
     fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>>;
 }
@@ -167,6 +168,9 @@ pub trait Edit: SequenceRead {
     fn wait_for_relation_holders(&self, relation: NonZeroU64, mode: ObjectLockMode) -> error::Result<()>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
+    /// Allocation and DDL require the exact locked generation. Never apply
+    /// options from an old descriptor to the counter that replaced it.
+    fn allocation_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>>;
     /// Install the next revision only if the preceding one is still current.
     fn update_sequence(&self, key: SequenceKey, next: SequencePosition, log: SequenceLog) -> error::Result<bool>;
     fn initialize_sequence(&self, key: SequenceKey, value: i64, called: bool) -> error::Result<bool> {

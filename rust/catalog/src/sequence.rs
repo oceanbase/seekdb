@@ -270,7 +270,7 @@ impl SequenceCounter {
         compute: impl Fn(SequencePosition) -> Result<(SequencePosition, SequenceLog, T)>,
     ) -> Result<T> {
         loop {
-            let old = tx.sequence_position(self.key)?.ok_or(Error::InvalidCatalog)?;
+            let old = tx.allocation_position(self.key)?.ok_or(Error::InvalidCatalog)?;
             let (mut next, log, result) = compute(old)?;
             next.revision = old.revision.checked_add(1).ok_or(Error::IdExhausted)?;
             if tx.update_sequence(self.key, next, log)? {

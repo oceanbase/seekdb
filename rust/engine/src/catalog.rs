@@ -213,11 +213,14 @@ impl<'a> CatalogTransaction<'a> {
 
 impl catalog_storage::SequenceRead for CatalogTransaction<'_> {
     fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>> {
-        self.engine.position(self.tx, key)
+        self.engine.visible_position(Some(self.tx), key)
     }
 }
 
 impl Edit for CatalogTransaction<'_> {
+    fn allocation_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>> {
+        self.engine.position(self.tx, key)
+    }
     fn writer_xid(&self) -> u32 {
         self.tx.0.writer_id().0 as u32
     }

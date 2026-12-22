@@ -105,7 +105,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         let w = self.writer();
         let mut options = before.specification();
-        let position = self.tx.sequence_position(class.sequence_key(w.read.db)?)?
+        let position = self.tx.allocation_position(class.sequence_key(w.read.db)?)?
             .ok_or(Error::InvalidCatalog)?;
         options.first = position.value;
         let mut called = position.called;
@@ -183,7 +183,7 @@ impl CatalogEdit<'_> {
 
     fn copy_counter(&self, class: Class, persistence: &str) -> Result<(), Error> {
         let w = self.writer();
-        let position = self.tx.sequence_position(class.sequence_key(w.read.db)?)?
+        let position = self.tx.allocation_position(class.sequence_key(w.read.db)?)?
             .ok_or(Error::InvalidCatalog)?;
         let before = w.read.require::<Sequence>(class.oid)?;
         let after = Sequence {
