@@ -2142,3 +2142,34 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
     assert_eq!(main.runtime_counts(), (1, 0));
     assert_eq!(independent.runtime_counts(), (2, 1));
 }
+
+#[test]
+fn only_the_surviving_sequence_generation_publishes_its_private_lease() {
+    use catalog_storage::{database_metadata, Edit, SequenceKey, SequenceLog, SequencePosition, SequenceRead};
+    let root = tempdir().unwrap();
+    let key = SequenceKey { database: 5, oid: 16385, generation: 16385 };
+    let replacement = SequenceKey { generation: 16386, ..key };
+    {
+        let db = open(root.path(), true).bind(5);
+        let tx = begin(&db);
+        db.stage_roots(&tx, &[database_metadata(5)]).unwrap();
+        let edit = db.catalog_transaction(&tx);
+        edit.initialize_sequence(key, 1, false).unwrap();
+        db.savepoint_named(&tx, b"keep").unwrap();
+        let reserve = |key, value| {
+            let mut p = SequencePosition::initial(value, true);
+            p.revision = NonZeroU64::new(2).unwrap();
+            assert!(edit.update_sequence(key, p, SequenceLog::ReserveThrough(value + 32)).unwrap());
+        };
+        reserve(key, 3);
+        edit.remove_sequence(key).unwrap();
+        edit.initialize_sequence(replacement, 50, false).unwrap();
+        reserve(replacement, 52);
+        db.rollback_to_named(&tx, b"keep").unwrap();
+        assert_eq!(edit.sequence_position(key).unwrap().unwrap().value, 3);
+        db.commit_grouped(&tx).unwrap();
+    }
+    let db = open(root.path(), false).bind(5);
+    let position = db.sequence_position(key).unwrap().unwrap();
+    assert_eq!((position.value, position.called, position.log_cnt), (3, true, 0));
+}

@@ -47,13 +47,13 @@ fn encode(key: SequenceKey, p: SequencePosition) -> [u8; 33] {
 pub(crate) fn snapshot_position(
     view: &Snapshot,
     key: SequenceKey,
-) -> error::Result<Option<SequencePosition>> {
+) -> Result<Option<SequencePosition>, TabletError> {
     let id = database_metadata(key.database);
     let Some(b) = DatabaseStore::read_state(view, id, &row_key(key))? else {
         return Ok(None);
     };
     if b.len() != 33 || b[24] > 1 {
-        return Err(TabletError::Corrupt.into());
+        return Err(TabletError::Corrupt);
     }
     if b[..8] != key.generation.to_be_bytes() {
         return Ok(None);
@@ -179,6 +179,16 @@ impl Sequences {
     }
 }
 
+// Private generations are transactional, but an allocation on a surviving
+// generation must not rewind when an inner statement or savepoint rolls back.
+pub(super) type PrivatePositions = Mutex<HashMap<SequenceKey, SequencePosition>>;
+
+impl Transaction {
+    fn private_position(&self, key: SequenceKey) -> Option<SequencePosition> {
+        self.1.private.get()?.lock().unwrap().get(&key).copied()
+    }
+}
+
 enum Position {
     Live(Arc<Counter>),
     Private(Option<SequencePosition>),
@@ -194,7 +204,9 @@ impl DatabaseStore {
             }
             let view = self.storage.catalog_snapshot(tx)?;
             if view.written_by_owner(id, &row_key(key))? {
-                return Ok(Position::Private(snapshot_position(&view, key)?));
+                let position = snapshot_position(&view, key)?
+                    .map(|initial| tx.private_position(key).unwrap_or(initial));
+                return Ok(Position::Private(position));
             }
             let Some(p) = snapshot_position(&self.fresh()?, key)? else {
                 return Err(TabletError::Corrupt.into());
@@ -233,9 +245,15 @@ impl DatabaseStore {
             return Ok(true);
         }
         match self.counter(tx, key)? {
-            Position::Private(Some(old)) if old.revision.get() == next.revision.get() - 1 => {
+            Position::Private(Some(old)) => {
+                let positions = tx.1.private.get_or_init(Default::default);
+                let mut positions = positions.lock().unwrap();
+                let current = positions.entry(key).or_insert(old);
+                if current.revision.get() != next.revision.get() - 1 {
+                    return Ok(false);
+                }
                 next.log_cnt = 0;
-                self.stage_state(tx, id, Mutation::put(&row, &encode(key, next)))?;
+                *current = next;
                 Ok(true)
             }
             Position::Private(_) => Err(TabletError::Corrupt.into()),
@@ -254,11 +272,40 @@ impl DatabaseStore {
         }
     }
 
+    // Publish the last session lease (including unused values) in the same
+    // WAL decision as CREATE/RESTART. Never resurrect a discarded generation.
+    pub(super) fn stage_private_positions(&self, tx: &Transaction) -> Result<(), crate::Error> {
+        let Some(positions) = tx.1.private.get() else {
+            return Ok(());
+        };
+        let view = self
+            .storage
+            .catalog_snapshot(tx)
+            .map_err(crate::Error::Transaction)?;
+        for (&key, &position) in positions.lock().unwrap().iter() {
+            if snapshot_position(&view, key)
+                .map_err(crate::Error::Tablet)?
+                .is_some()
+            {
+                let row = row_key(key);
+                self.stage_state(
+                    tx,
+                    database_metadata(key.database),
+                    Mutation::put(&row, &encode(key, position)),
+                )
+                .map_err(crate::Error::Tablet)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn remove_sequence(&self, tx: &Transaction, key: SequenceKey) -> error::Result<()> {
         // The DDL lock excludes refills until the transaction is decided.
         // Refuse to retire a replacement using a stale catalog descriptor.
         if snapshot_position(&self.storage.catalog_snapshot(tx)?, key)?.is_none() {
-            return Err(crate::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
+            return Err(
+                crate::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into(),
+            );
         }
         self.stage_state(
             tx,

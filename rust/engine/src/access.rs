@@ -104,7 +104,7 @@ pub enum LockWaitKind {
 }
 
 /// A client transaction. Only Engine can modify its state or end it.
-pub struct Transaction(pub(super) transaction::Transaction, pub(crate) crate::database::Retirements);
+pub struct Transaction(pub(super) transaction::Transaction, pub(crate) crate::database::DatabaseTransaction);
 
 impl Transaction {
     pub fn id_is_exposed(&self) -> bool {

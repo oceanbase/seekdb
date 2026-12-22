@@ -82,10 +82,11 @@ impl std::ops::Deref for DatabaseStore {
     }
 }
 
-/// Cleanup candidates are rechecked against committed state because a
-/// savepoint may have undone the catalog edit that queued them.
+/// Both sets are lazy. Savepoint rollback can undo a generation or
+/// retirement, so only act on entries that survive in the metadata view.
 #[derive(Default)]
-pub(crate) struct Retirements {
+pub(crate) struct DatabaseTransaction {
+    private: OnceLock<Box<sequence::PrivatePositions>>,
     dropped: OnceLock<Mutex<Vec<Retired>>>,
 }
 
@@ -94,7 +95,7 @@ enum Retired {
     Sequence(SequenceKey),
 }
 
-impl Retirements {
+impl DatabaseTransaction {
     fn push(&self, item: Retired) {
         self.dropped
             .get_or_init(Default::default)
@@ -196,12 +197,14 @@ impl DatabaseStore {
     }
 
     pub fn commit(&self, tx: &Transaction) -> Result<u64, Error> {
+        self.stage_private_positions(tx)?;
         let version = self.storage.commit(tx)?;
         self.cleanup(tx);
         Ok(version)
     }
 
     pub fn commit_grouped(&self, tx: &Transaction) -> Result<u64, Error> {
+        self.stage_private_positions(tx)?;
         let version = self.storage.commit_grouped(tx)?;
         self.cleanup(tx);
         Ok(version)

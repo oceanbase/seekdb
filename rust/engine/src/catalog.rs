@@ -28,7 +28,7 @@ use storage_row::{Layout, RowRead, ScannedRow, StatementWrite};
 
 impl View for Snapshot {
     fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>> {
-        crate::database::snapshot_position(self, key)
+        Ok(crate::database::snapshot_position(self, key)?)
     }
 
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64> {
