@@ -350,8 +350,10 @@ impl<T, I> CompiledQuery<T, I> {
         match selection {
             PrimaryKeySelection::Point(key) => specialize(key),
             PrimaryKeySelection::Range { lower, upper } => {
-                specialize(lower);
-                specialize(upper);
+                use std::ops::Bound::{Excluded, Included};
+                for bound in [lower, upper] {
+                    if let Included(key) | Excluded(key) = bound { specialize(key); }
+                }
             }
             PrimaryKeySelection::Full => {}
         }
@@ -366,8 +368,13 @@ impl<T, I> CompiledQuery<T, I> {
             .then_some(table)
     }
 
-    pub(crate) fn sequential_scan(&self) -> Option<&T> {
+    pub(crate) fn table_scan(&self) -> Option<(&T, &PrimaryScan)> {
         Self::plain_scan(&self.plan.root)
+    }
+
+    pub(crate) fn sequential_scan(&self) -> Option<&T> {
+        let (table, PrimaryScan::Serial(PrimaryKeySelection::Full)) = self.table_scan()? else { return None };
+        Some(table)
     }
 
     pub(crate) fn locked_sequential_scan(&self) -> Option<&T> {
@@ -375,16 +382,16 @@ impl<T, I> CompiledQuery<T, I> {
         while let PhysicalNode::Projection { input, .. } = node { node = input; }
         let PhysicalNode::LockRows { input, marks, .. } = node else { return None };
         if marks.len() != 1 { return None; }
-        Self::plain_scan(input)
+        let (table, PrimaryScan::Serial(PrimaryKeySelection::Full)) = Self::plain_scan(input)? else { return None };
+        Some(table)
     }
 
-    fn plain_scan(mut node: &PhysicalNode<T, I>) -> Option<&T> {
+    fn plain_scan(mut node: &PhysicalNode<T, I>) -> Option<(&T, &PrimaryScan)> {
         while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
             node = node.unary_input()?;
         }
         match node {
-            PhysicalNode::Scan { table, access: ScanAccess::Table(
-                PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some(table),
+            PhysicalNode::Scan { table, access: ScanAccess::Table(scan) } => Some((table, scan)),
             _ => None,
         }
     }

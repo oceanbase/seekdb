@@ -371,6 +371,29 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
 }
 
 #[test]
+fn signed_key_bounds_keep_the_residual_predicate() {
+    let run = |sql: &[u8], params: &[ScalarValue]| {
+        let plan = postgres_select(sql, params.len() as u16);
+        assert_eq!(plan.explain(|_| b"unused").unwrap().access, b"PRIMARY KEY RANGE SCAN");
+        let mut rows = Vec::new();
+        plan.execute_test(params, &PointReader::default(), ExecContext::default(), None, |mut batches| {
+            while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                rows.extend(batch);
+            }
+            Ok(())
+        }).unwrap();
+        rows
+    };
+    let n = ScalarValue::integer;
+    assert_eq!(run(b"SELECT id FROM sample WHERE id >= $1 AND id < $2 AND id <> 3", &[n(2), n(5)]),
+        [vec![n(2)], vec![n(4)]]);
+    assert_eq!(run(b"SELECT id FROM sample WHERE $1 < id LIMIT 2", &[n(2)]),
+        [vec![n(3)], vec![n(4)]]);
+    assert!(run(b"SELECT id FROM sample WHERE id > $1 AND id < $2", &[n(3), n(4)]).is_empty());
+    assert!(run(b"SELECT id FROM sample WHERE id < $1", &[ScalarValue::NULL]).is_empty());
+}
+
+#[test]
 fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let compile = |source: Vec<u8>| postgres_select(&source, 2);
     let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [ScalarValue; 2]| {

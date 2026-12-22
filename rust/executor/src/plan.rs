@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlType, ScalarValue};
-use std::ops::RangeInclusive;
+use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -26,7 +26,7 @@ pub enum PrimaryKeyOperand {
 pub enum PrimaryKeySelection {
     Full,
     Point(PrimaryKeyOperand),
-    Range { lower: PrimaryKeyOperand, upper: PrimaryKeyOperand },
+    Range { lower: Bound<PrimaryKeyOperand>, upper: Bound<PrimaryKeyOperand> },
 }
 
 /// Search a ready HNSW L2 index on the statement snapshot.

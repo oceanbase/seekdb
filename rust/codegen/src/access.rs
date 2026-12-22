@@ -218,14 +218,21 @@ fn key_operand(expression: &Expr) -> Option<PrimaryKeyOperand> {
 }
 
 pub(super) fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySelection {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
     let Some(id) = key_id else { return PrimaryKeySelection::Full };
     let operand = |strategy| matching_keys(keys, id, strategy).find_map(|(_, value)| key_operand(value));
     if let Some(key) = operand(Comparison::Eq) {
-        PrimaryKeySelection::Point(key)
-    } else if let (Some(lower), Some(upper)) = (operand(Comparison::Ge), operand(Comparison::Le)) {
-        PrimaryKeySelection::Range { lower, upper }
-    } else {
-        PrimaryKeySelection::Full
+        return PrimaryKeySelection::Point(key);
+    }
+    // One candidate per side suffices. All predicates, including competing
+    // bounds that depend on parameters, remain on the filter.
+    let bound = |strict, inclusive| operand(strict).map(Excluded)
+        .or_else(|| operand(inclusive).map(Included)).unwrap_or(Unbounded);
+    let lower = bound(Comparison::Gt, Comparison::Ge);
+    let upper = bound(Comparison::Lt, Comparison::Le);
+    match (lower, upper) {
+        (Unbounded, Unbounded) => PrimaryKeySelection::Full,
+        (lower, upper) => PrimaryKeySelection::Range { lower, upper },
     }
 }
 

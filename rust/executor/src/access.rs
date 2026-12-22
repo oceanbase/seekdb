@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::plan::{PrimaryKeySelection, PrimaryKeyOperand};
+use crate::plan::{PrimaryKeyOperand, PrimaryKeySelection};
+use std::ops::Bound;
 
 /// Bounds resolved for one parameter set on a statement snapshot.
 #[derive(Clone, Copy)]
@@ -29,15 +30,13 @@ pub enum ScanBounds<'key> {
 fn resolve_key(
     key: PrimaryKeyOperand,
     parameters: &[scalar::ScalarValue],
-) -> Result<Option<i128>, scalar::Error> {
-    use scalar::Error;
+) -> Result<Option<i64>, scalar::Error> {
     match key {
-        PrimaryKeyOperand::Signed(value) => Ok(Some(i128::from(value))),
+        PrimaryKeyOperand::Signed(value) => Ok(Some(value)),
         PrimaryKeyOperand::Parameter(slot) => Ok(parameters
             .get(slot)
-            .ok_or(Error::MissingInput)?
-            .as_i64()?
-            .map(i128::from)),
+            .ok_or(scalar::Error::MissingInput)?
+            .as_i64()?),
     }
 }
 
@@ -47,19 +46,19 @@ pub(super) fn resolve(
 ) -> Result<Option<ScanBounds<'static>>, scalar::Error> {
     match access {
         PrimaryKeySelection::Full => Ok(Some(ScanBounds::Full)),
-        PrimaryKeySelection::Point(key) => Ok(resolve_key(key, parameters)?
-            .and_then(|key| i64::try_from(key).ok())
-            .map(ScanBounds::PrimaryKey)),
+        PrimaryKeySelection::Point(key) => Ok(resolve_key(key, parameters)?.map(ScanBounds::PrimaryKey)),
         PrimaryKeySelection::Range { lower, upper } => {
-            let (Some(lower), Some(upper)) = (
-                resolve_key(lower, parameters)?,
-                resolve_key(upper, parameters)?,
-            ) else {
-                return Ok(None);
+            // Storage ranges are inclusive. NULL and open bounds beyond
+            // the signed domain cannot match any row.
+            let endpoint = |bound, default, step| match bound {
+                Bound::Unbounded => Ok(Some(default)),
+                Bound::Included(key) => resolve_key(key, parameters),
+                Bound::Excluded(key) => resolve_key(key, parameters)
+                    .map(|value| value.and_then(|n| n.checked_add(step))),
             };
-            let (Ok(first), Ok(last)) = (
-                i64::try_from(lower.max(i128::from(i64::MIN))),
-                i64::try_from(upper.min(i128::from(i64::MAX))),
+            let (Some(first), Some(last)) = (
+                endpoint(lower, i64::MIN, 1)?,
+                endpoint(upper, i64::MAX, -1)?,
             ) else {
                 return Ok(None);
             };
@@ -84,4 +83,28 @@ pub(super) fn point<'a>(
         values.push(value.clone());
     }
     Ok(Some(ScanBounds::Point(values)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    use PrimaryKeyOperand::{Parameter, Signed};
+
+    #[test]
+    fn signed_ranges_intersect_the_representable_domain() {
+        let range = |lower, upper, params: &[scalar::ScalarValue]| {
+            resolve(PrimaryKeySelection::Range { lower, upper }, params).unwrap().map(|bounds| {
+                let ScanBounds::PrimaryRange { first, last } = bounds else { panic!("expected range") };
+                first..=last
+            })
+        };
+        assert_eq!(range(Excluded(Signed(i64::MAX)), Unbounded, &[]), None);
+        assert_eq!(range(Unbounded, Excluded(Signed(i64::MIN)), &[]), None);
+        assert_eq!(range(Included(Signed(i64::MAX)), Unbounded, &[]), Some(i64::MAX..=i64::MAX));
+        assert_eq!(range(Unbounded, Included(Signed(i64::MIN)), &[]), Some(i64::MIN..=i64::MIN));
+        assert_eq!(range(Excluded(Parameter(0)), Unbounded, &[scalar::ScalarValue::NULL]), None);
+        let params = [scalar::ScalarValue::bigint(-3), scalar::ScalarValue::bigint(4)];
+        assert_eq!(range(Excluded(Parameter(0)), Excluded(Parameter(1)), &params), Some(-2..=3));
+    }
 }
