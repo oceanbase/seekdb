@@ -129,16 +129,38 @@ pub(super) struct Sorted {
     spill: Option<Spill>,
 }
 
+impl Sorted {
+    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+        &mut self, layout: &RowLayout, check: Check<'_, E>, max_rows: NonZeroUsize,
+    ) -> crate::execute::Batch<E> {
+        check()?;
+        let count = self.rows.len().min(max_rows.get());
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(count);
+        for row in self.rows.by_ref().take(count) {
+            check()?;
+            self.memory.release(row.retained_bytes());
+            out.push(row.into_values(self.spill.as_mut(), layout)?);
+        }
+        if self.rows.len() == 0 {
+            self.rows = Vec::new().into_iter();
+            self.memory.resize(0)?;
+            self.spill = None;
+        }
+        Ok(Some(out))
+    }
+}
+
 pub(super) struct Sort<'a, E> {
     loaded: bool,
     keys: Vec<BoundSortKey<'a>>,
     layout: &'a RowLayout,
     signed: bool,
     check: Check<'a, E>,
-    sorted: IntoIter<SortRow>,
-    memory: Reservation,
+    pub(super) output: Sorted,
     spill_budget: Option<&'a SpillBudget>,
-    spill: Option<Spill>,
 }
 
 impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
@@ -154,30 +176,9 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             layout,
             signed: layout.columns().iter().all(|column| column.sql_type.is_signed_integer()),
             check,
-            sorted: Vec::new().into_iter(),
-            memory: memory.reserve(),
+            output: Sorted { rows: Vec::new().into_iter(), memory: memory.reserve(), spill: None },
             spill_budget: memory.spill.as_ref(),
-            spill: None,
         })
-    }
-
-    pub(super) fn run(
-        mut self,
-        state: &mut Option<Sorted>,
-        child: &mut Pull<'_, E>,
-        run: &mut crate::execute::Run<'_, E>,
-    ) -> Result<(), E> {
-        if let Some(saved) = state.take() {
-            self.loaded = true;
-            self.sorted = saved.rows;
-            self.memory = saved.memory;
-            self.spill = saved.spill;
-        }
-        run(&mut |max| self.next_batch(child, max))?;
-        if self.loaded {
-            *state = Some(Sorted { rows: self.sorted, memory: self.memory, spill: self.spill });
-        }
-        Ok(())
     }
 
     fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
@@ -188,17 +189,17 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             capacity
         };
         let added_slots = (target - capacity).saturating_mul(size_of::<SortRow>());
-        if let Some(spill) = &mut self.spill {
+        if let Some(spill) = &mut self.output.spill {
             row.spill(spill, &self.keys)?;
         }
         if self
-            .memory
+            .output.memory
             .grow(added_slots.saturating_add(row.retained_bytes()))
             .is_err()
         {
             let budget = self
                 .spill_budget
-                .filter(|_| self.spill.is_none())
+                .filter(|_| self.output.spill.is_none())
                 .ok_or(MemoryLimit)?;
             if !row.can_spill(&self.keys) && !rows.iter().any(|row| row.can_spill(&self.keys)) {
                 return Err(MemoryLimit.into());
@@ -210,20 +211,20 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                 buffered.spill(&mut file, &self.keys)?;
                 let after = buffered.retained_bytes();
                 if after < before {
-                    self.memory.release(before - after);
+                    self.output.memory.release(before - after);
                 } else {
-                    self.memory.grow(after - before)?;
+                    self.output.memory.grow(after - before)?;
                 }
             }
             row.spill(&mut file, &self.keys)?;
-            self.memory
+            self.output.memory
                 .grow(added_slots.saturating_add(row.retained_bytes()))?;
-            self.spill = Some(file);
+            self.output.spill = Some(file);
         }
         if target > capacity {
             rows.try_reserve_exact(target - rows.len())
                 .map_err(|_| MemoryLimit)?;
-            self.memory
+            self.output.memory
                 .grow((rows.capacity() - target).saturating_mul(size_of::<SortRow>()))?;
         }
         rows.push(row);
@@ -249,25 +250,9 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                 }
             }
             sort(&mut rows, &self.keys, self.check)?;
-            self.sorted = rows.into_iter();
+            self.output.rows = rows.into_iter();
         }
-        (self.check)()?;
-        let count = self.sorted.len().min(max_rows.get());
-        if count == 0 {
-            return Ok(None);
-        }
-        let mut out = Vec::with_capacity(count);
-        for row in self.sorted.by_ref().take(count) {
-            (self.check)()?;
-            self.memory.release(row.retained_bytes());
-            out.push(row.into_values(self.spill.as_mut(), self.layout)?);
-        }
-        if self.sorted.len() == 0 {
-            self.sorted = Vec::new().into_iter();
-            self.memory.resize(0)?;
-            self.spill = None;
-        }
-        Ok(Some(out))
+        self.output.next(self.layout, self.check, max_rows)
     }
 }
 

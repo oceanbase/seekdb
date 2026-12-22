@@ -180,11 +180,11 @@ impl storage_row::RowRead for Resumable {
     }
 }
 
-impl executor::PortalReader for Access<'_> {
-    fn portal_index(
+impl executor::ResumableReader for Access<'_> {
+    fn resume_index(
         &self, base: &BaseRead, probe: &Probe, key: &executor::plan::IndexSearch,
         check: &mut dyn FnMut() -> error::Result<()>,
-    ) -> error::Result<executor::PortalScan<error::Error>> {
+    ) -> error::Result<executor::OwnedScan<error::Error>> {
         if let executor::plan::IndexSearch::Tuple(bounds) = key {
             return Ok(Box::new(tuple_stream(base, probe, bounds, check, &|r,t| Resumable::new(self,r,t))?));
         }
@@ -216,9 +216,9 @@ impl executor::PortalReader for Access<'_> {
         })))
     }
 
-    fn portal_scan(
+    fn resume_scan(
         &self, version: &BindingId, slots: Option<&[usize]>, bounds: ScanBounds,
-    ) -> error::Result<executor::PortalScan<error::Error>> {
+    ) -> error::Result<executor::OwnedScan<error::Error>> {
         match self.open_base(version, slots)? {
             BaseRead::Virtual { rows, .. } if matches!(bounds, ScanBounds::Full) =>
                 Ok(Box::new((0..rows.len()).map(move |index| Ok(rows[index].clone())))),

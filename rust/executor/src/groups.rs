@@ -15,7 +15,8 @@
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
 use sql_types::RowLayout;
 use sql_function::{AggregateState, WindowInfo};
-use crate::execute::{Pull, Run};
+use crate::execute::{Pull, Batch};
+use std::num::NonZeroUsize;
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
 use crate::MemoryLimit;
@@ -57,12 +58,12 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     keys: &[SortKey],
     layout: &RowLayout,
     budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
+    max: NonZeroUsize,
+) -> Batch<E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
     let PartitionState { previous, number: _, memory } = state;
     let memory = memory.get_or_insert_with(|| budget.reserve());
-    run(&mut |max| loop {
+    loop {
         let Some(rows) = child(max)? else {
             return Ok(None);
         };
@@ -81,7 +82,7 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
         if !keep.is_empty() {
             return Ok(Some(keep));
         }
-    })
+    }
 }
 
 pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
@@ -92,12 +93,12 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     output: InputSlot,
     function: WindowInfo,
     budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
+    max: NonZeroUsize,
+) -> Batch<E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
     let PartitionState { previous, number, memory } = state;
     let memory = memory.get_or_insert_with(|| budget.reserve());
-    run(&mut |max| {
+    {
         let Some(mut rows) = child(max)? else {
             return Ok(None);
         };
@@ -121,7 +122,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
                 function.invoke(*number).map_err(Error::from)?;
         }
         Ok(Some(rows))
-    })
+    }
 }
 
 mod array;
@@ -272,12 +273,12 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     exprs: &[AggregateExpr],
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
+    max: NonZeroUsize,
+) -> Batch<E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
     let Grouping { pending, group, end, memory } = state;
     let memory = memory.get_or_insert_with(|| budget.reserve());
-    run(&mut |max| {
+    {
         if *end {
             return Ok(None);
         }
@@ -315,7 +316,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
             group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,memory)?;
         }
         Ok((!out.is_empty()).then_some(out))
-    })
+    }
 }
 
 #[test]

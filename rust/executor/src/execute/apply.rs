@@ -21,10 +21,14 @@ pub(super) struct Apply<'a, T, I> {
     probes: &'a [ScalarProbe<T, I>],
     filters: &'a [std::sync::Arc<scalar::PhysicalExpr>],
     projection: Option<Project<'a>>,
+    memory: &'a MemoryBudget,
+}
+
+pub(super) struct Cache {
+    constants: Vec<OnceCell<ScalarValue>>,
     memberships: Vec<OnceCell<Option<inner::IntegerKeys>>>,
     lookups: Vec<OnceCell<Option<inner::FirstRows>>>,
     retained: RefCell<crate::memory::Reservation>,
-    memory: &'a MemoryBudget,
 }
 
 impl<'a, T, I> Apply<'a, T, I> {
@@ -45,21 +49,25 @@ impl<'a, T, I> Apply<'a, T, I> {
             probes,
             filters,
             projection: projection.map(Project::new),
-            memberships: probes.iter().map(|_| OnceCell::new()).collect(),
-            lookups: probes.iter().map(|_| OnceCell::new()).collect(),
-            retained: RefCell::new(memory.reserve()),
             memory,
         })
     }
 
-    pub fn constants(&self) -> Vec<OnceCell<ScalarValue>> {
-        self.probes.iter().map(|_| OnceCell::new()).collect()
+    pub fn cache(&self) -> Box<Cache> {
+        let probes = self.probes;
+        let memory = self.memory;
+        Box::new(Cache {
+            constants: probes.iter().map(|_| OnceCell::new()).collect(),
+            memberships: probes.iter().map(|_| OnceCell::new()).collect(),
+            lookups: probes.iter().map(|_| OnceCell::new()).collect(),
+            retained: RefCell::new(memory.reserve()),
+        })
     }
 
     pub fn evaluate<R: StatementReader<Table = T, Index = I>>(
         &self,
         left: &[ScalarValue],
-        constants: &[OnceCell<ScalarValue>],
+        cache: &Cache,
         params: &[ScalarValue],
         reader: &R,
         control: ExecContext<'_>,
@@ -76,21 +84,19 @@ impl<'a, T, I> Apply<'a, T, I> {
             }
             let index = slot - left.len();
             let cell = slots.get(index).ok_or(scalar::Error::MissingInput)?;
-            if let Some(value) = constants[index].get() {
+            if let Some(value) = cache.constants[index].get() {
                 return Ok(value);
             }
             let value = cell.get_or_init(|| {
                 let parent = left
                     .get(probes[index].outer_skip..)
                     .ok_or(scalar::Error::MissingInput)?;
-                if let crate::plan::ProbeKind::FirstInteger { key, inner, output } =
-                    &probes[index].kind
-                {
+                if let crate::plan::ProbeKind::FirstInteger { key, inner, output } = &probes[index].kind {
                     let PhysicalNode::Scan { table, .. } = &probes[index].input else {
                         return Err(R::invalid_row());
                     };
                     return inner::first_integer(
-                        &self.lookups[index],
+                        &cache.lookups[index],
                         reader,
                         table,
                         || key.evaluate_with_values(parent, params, eval),
@@ -105,7 +111,7 @@ impl<'a, T, I> Apply<'a, T, I> {
                         return Err(R::invalid_row());
                     };
                     return inner::exists(
-                        &self.memberships[index],
+                        &cache.memberships[index],
                         reader,
                         table,
                         parent.get(outer.0),
@@ -118,12 +124,11 @@ impl<'a, T, I> Apply<'a, T, I> {
                     outer: Some(parent),
                     ..eval
                 };
-                let value =
-                    evaluate_probe(&probes[index], params, reader, control, context, memory)?;
+                let value = evaluate_probe(&probes[index], params, reader, control, context, memory)?;
                 if probes[index].independent {
-                    let mut reservation = self.retained.borrow_mut();
+                    let mut reservation = cache.retained.borrow_mut();
                     reservation.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
-                    constants[index].get_or_init(|| value.clone());
+                    cache.constants[index].get_or_init(|| value.clone());
                 }
                 Ok(value)
             });

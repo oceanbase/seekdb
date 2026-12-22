@@ -15,16 +15,14 @@
 use super::{Motion, Portals, Rows};
 use crate::rows::{Access, Binding, BindingId, DeferredChecks};
 use crate::session::{functions::Calls, ReadPlan, Session};
-use executor::{plan::PhysicalPlan, ExecContext, Portal};
+use executor::{ExecContext, QueryExecution};
 use std::cell::RefCell;
 use values::ScalarValue;
 
 pub(super) struct Query {
-    plan: PhysicalPlan<BindingId, catalog::Oid>,
-    parameters: Vec<ScalarValue>,
+    execution: QueryExecution<BindingId, catalog::Oid, error::Error>,
     bindings: Vec<Binding>,
     snapshot: engine::Snapshot,
-    cursor: Portal<error::Error>,
 }
 
 impl Rows {
@@ -44,9 +42,7 @@ impl Rows {
         self.bytes += bytes;
         let plan = plan.into_physical();
         self.query = Some(Box::new(Query {
-            cursor: Portal::new(&plan),
-            plan,
-            parameters,
+            execution: QueryExecution::start(plan, parameters, access.memory),
             bindings,
             snapshot: access.snapshot,
         }));
@@ -91,8 +87,7 @@ impl Rows {
         let n = calls.evaluate(|eval| {
             self.advance(portals, control, motion, is_move, || {
                 query
-                    .cursor
-                    .next(&query.plan, &query.parameters, &access, control, eval)
+                    .execution.next(&access, control, eval)
             })
         })?;
         drop(calls);

@@ -167,9 +167,9 @@ pub trait PartitionedReader: ScanReader {
 }
 
 /// The SQL dispatcher can instantiate any access path supported by a plan.
-pub trait StatementReader: crate::PortalReader<Error: Send + 'static> + AnnReader + FulltextReader + PartitionedReader {}
+pub trait StatementReader: crate::ResumableReader<Error: Send + 'static> + AnnReader + FulltextReader + PartitionedReader {}
 
 impl<R> StatementReader for R
 where
-    R: crate::PortalReader<Error: Send + 'static> + AnnReader + FulltextReader + PartitionedReader,
+    R: crate::ResumableReader<Error: Send + 'static> + AnnReader + FulltextReader + PartitionedReader,
 {}
