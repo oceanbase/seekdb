@@ -53,7 +53,7 @@ use storage::*;
 pub use edit::{
     ForeignObject, DomainCheck, DomainValidation, SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, FamilyChange, OperatorClassDefinition, OperatorOptions, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
-    ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
+    take_clustered_primary, ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     FunctionChange, FunctionDefinition, AggregateSpec, TransitionSpec, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
     PersistenceChange, RecordChange, RecordIndexes, SequenceReplacement, TruncateTargets, MaintenanceTarget, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
@@ -621,6 +621,7 @@ pub struct Table {
     compiler: Option<RowExpressionCompiler>,
     name: String,
     primary_name: Option<String>,
+    primary_index_oid: Option<Oid>,
     pub oid: Oid,
     pub tablet: TabletId,
     pub revision: NonZeroU64,

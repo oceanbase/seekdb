@@ -72,6 +72,10 @@ impl ColumnTarget<'_> {
         self.class.oid
     }
 
+    pub fn has_storage(self) -> bool {
+        self.class.relkind == "r"
+    }
+
     pub fn is_partition(self) -> bool {
         self.class.relispartition != 0
     }

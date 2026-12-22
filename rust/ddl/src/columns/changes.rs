@@ -255,12 +255,12 @@ impl<'a> Alteration<'a> {
     pub fn drop_column(&mut self, id: u64, behavior: catalog::DropBehavior) -> error::Result<()> {
         let generation = self.schema.generation;
         let column = self.live_column(id)?;
-        column.lifetime.dropped = Some(generation);
         if column.definition.key_position != 0 {
             self.schema
                 .use_row_id()
                 .map_err(|_| catalog::Error::InvalidCatalog)?;
         }
+        self.live_column(id)?.lifetime.dropped = Some(generation);
         if behavior == catalog::DropBehavior::Cascade {
             self.cascade.insert(id);
         }
@@ -278,17 +278,7 @@ impl<'a> Alteration<'a> {
         relation: &str,
         name: &[u8],
         constraint: Option<&str>,
-        secondary: impl FnOnce() -> catalog::InlineIndex,
     ) -> error::Result<()> {
-        // A non-native primary key keeps the hidden locator.
-        if self
-            .column(name)
-            .is_some_and(|c| !c.data_type.supports_native_index_key())
-        {
-            self.unique.push(secondary());
-            self.layout_changed = true;
-            return Ok(());
-        }
         self.replace_row_id(constraint)?;
         let id = self
             .column(name)

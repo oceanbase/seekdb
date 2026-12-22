@@ -415,7 +415,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> error::Result<(
     engine.stage_tablet_write_revision(&tx, roots[0], table.table().revision)?;
     let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
     engine.stage_layout(&tx, roots[0], Some(&layout))?;
-    edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None })?;
+    edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None, primary_include: &[] })?;
     engine.commit(&tx)?;
     let after = engine.snapshot(None)?;
     let table = db.find_table(&after, "items")?.unwrap();

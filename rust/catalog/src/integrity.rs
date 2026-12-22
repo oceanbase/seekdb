@@ -335,7 +335,7 @@ impl Reader<'_> {
         }
         let mut parent_required: BTreeMap<Oid, BTreeSet<String>> = BTreeMap::new();
         let mut defaults = BTreeSet::new();
-        let mut primary = BTreeSet::new();
+        let mut primary = BTreeMap::new();
         let mut indexes = BTreeSet::new();
         let mut attributes = 0;
         let mut views = 0;
@@ -590,14 +590,12 @@ impl Reader<'_> {
                 }
                 if a._key_position != 0 {
                     key_count += 1;
-                    ensure(a._key_position == 1 && a.attnotnull == 1)?;
-                    primary.insert((c.oid, a.attnum));
+                    ensure(a._key_position > 0 && a.attnotnull == 1)?;
+                    ensure(primary.insert((c.oid, a._key_position), a.attnum).is_none())?;
                 }
             }
             ensure(
-                key_count <= 1
-                    && c.relhasindex
-                        == i64::from(key_count == 1 || !self.index_entries(c.oid)?.is_empty()),
+                c.relhasindex == i64::from(key_count > 0 || !self.index_entries(c.oid)?.is_empty()),
             )?;
         }
         ensure(classes.values().filter(|c| c.relkind == "f").count() == self.all::<ForeignTable>()?.len())?;
@@ -1206,8 +1204,18 @@ impl Reader<'_> {
                 ensure(edges.remove(&edge(Address::relation(idx.oid), Address::relation(link.inhparent), DependencyKind::PartitionPrimary)))?;
                 ensure(edges.remove(&edge(Address::relation(idx.oid), Address::relation(rel), DependencyKind::PartitionSecondary)))?;
             }
+            let clustered = entry.is_clustered_key(idx);
+            if clustered {
+                ensure(base.relkind == "r" && entry.indisunique == 1 && entry.indimmediate == 1
+                    && entry.indnkeyatts > 0 && entry.indexprs.is_none() && entry.indpred.is_none())?;
+                let mut numbers = entry.indkey.split_ascii_whitespace();
+                for position in 1..=entry.indnkeyatts {
+                    let number = numbers.next().and_then(|n| n.parse::<i64>().ok()).ok_or(Error::InvalidCatalog)?;
+                    ensure(primary.remove(&(rel, position)) == Some(number))?;
+                }
+            }
             if entry.is_tuple() {
-                ensure((idx.relkind == "I") == (idx.relfilenode.0 == 0))?;
+                ensure((idx.relkind == "I" || clustered) == (idx.relfilenode.0 == 0))?;
                 ensure(
                     idx.relnatts == parts.len() as i64
                         && idx.relnamespace == base.relnamespace
@@ -1262,10 +1270,7 @@ impl Reader<'_> {
             let attr = self.require::<Attribute>((i64::from(rel) << 16) | num)?;
             ensure(attr.attisdropped == 0 && attr._id == entry._column)?;
             ensure(attributes == [attr.into_index(id, 1)?])?;
-            let clustered = entry.is_clustered_key(idx);
-            if clustered {
-                ensure(primary.remove(&(rel, num)))?;
-            } else {
+            if !clustered {
                 ensure(idx.relfilenode.0 != 0)?;
             }
             let owner = if let Some((c, slot)) = owned.remove(&id) {

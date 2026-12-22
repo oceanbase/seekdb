@@ -1019,6 +1019,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             compiler: reader.compiler,
             name: d.name.into(),
             primary_name: None,
+            primary_index_oid: None,
             oid: d.oid,
             tablet,
             revision: NonZeroU64::MIN,

@@ -66,13 +66,22 @@ impl VersionedColumns {
             .map(|(slot, column)| (slot + 1, column))
     }
 
+    /// Live SQL columns in primary key order, retaining SQL attribute numbers.
+    pub fn primary_columns(&self) -> Vec<(usize, &VersionedColumn)> {
+        let mut columns: Vec<_> = self.columns.iter().filter(|c| c.definition.visible)
+            .enumerate().filter(|(_, c)| c.lifetime.contains(self.generation) && c.definition.key_position > 0)
+            .map(|(slot, column)| (slot + 1, column)).collect();
+        columns.sort_unstable_by_key(|(_, c)| c.definition.key_position);
+        columns
+    }
+
     /// Replace the declared key with a physical locator without changing
     /// the attribute numbers or nullability of surviving SQL columns.
     pub fn use_row_id(&mut self) -> Result<(), InvalidDefinition> {
-        let key = self.columns.iter_mut()
-            .find(|c| c.definition.visible && c.definition.key_position == 1)
-            .ok_or(InvalidDefinition)?;
-        key.definition.key_position = 0;
+        self.primary_key().ok_or(InvalidDefinition)?;
+        for column in &mut self.columns {
+            column.definition.key_position = 0;
+        }
         self.columns.insert(0, VersionedColumn {
             definition: row_id(),
             lifetime: ColumnLifetime { added: 0, dropped: None },

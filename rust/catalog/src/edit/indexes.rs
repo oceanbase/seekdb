@@ -15,6 +15,43 @@
 use super::*;
 use crate::IndexPart;
 
+/// Promote an immediate primary key to the table's storage layout. A deferred
+/// constraint must allow duplicate user keys until its constraint check, so it
+/// still requires an independent unique index and a hidden row locator.
+pub fn take_clustered_primary(
+    schema: &mut VersionedColumns,
+    indexes: &mut Vec<InlineIndex>,
+) -> Result<Option<InlineIndex>, Error> {
+    let Some(position) = indexes.iter().position(|i|
+        i.primary && i.timing == crate::ConstraintTiming::Immediate
+    ) else {
+        return Ok(None);
+    };
+    if schema.primary_key().is_some() {
+        return Err(Error::MultiplePrimaryKeys);
+    }
+    if schema.columns.first().is_none_or(|c| c.definition.visible) {
+        return Err(Error::InvalidCatalog);
+    }
+    schema.columns.remove(0);
+    let key = indexes.remove(position);
+    for (slot, name) in key.columns.iter().enumerate() {
+        let column = schema.columns.iter_mut().find(|c| c.definition.visible
+            && c.lifetime.contains(schema.generation) && c.definition.name == *name)
+            .ok_or_else(|| Error::MissingKeyColumn(String::from_utf8_lossy(name).into_owned()))?;
+        if column.definition.key_position != 0 {
+            return Err(Error::DuplicateColumn);
+        }
+        if column.definition.storage.virtual_only {
+            return Err(Error::VirtualPrimary);
+        }
+        column.definition.nullable = false;
+        column.definition.key_position = (slot + 1).try_into()?;
+        column.lifetime.added = 0;
+    }
+    Ok(Some(key))
+}
+
 pub enum ConstraintTarget {
     NotNull(Vec<u8>, bool),
     Primary(ObjectAddress),
@@ -24,31 +61,13 @@ pub enum ConstraintTarget {
 }
 
 impl CatalogEdit<'_> {
-    /// Preserve the logical primary index and constraint, while giving
-    /// the index its own tablet for the rewritten rows.
-    pub fn separate_primary(&self, edit: &mut TableEdit, column: u64, tablet: TabletId) -> Result<(), Error> {
-        let read = self.writer().read;
-        let entry = read.children::<IndexEntry>(Oid(2678), edit.table.oid)?.into_iter()
-            .find(|entry| entry.indisprimary != 0 && entry._column as u64 == column)
-            .ok_or(Error::InvalidCatalog)?;
-        let class = read.require::<Class>(entry.indexrelid)?;
-        edit.table.primary_name = None;
-        edit.add_index(Index {
-            timing: Default::default(),
-            access: crate::IndexAccess::Btree,
-            exclusion: false,
-            oid: class.oid, name: class.relname.into_bytes(), column, tablet,
-            parts: vec![IndexPart::Column(column, Default::default())], primary: true, unique: true, nulls_not_distinct: false,
-            predicate: None, ready: true, catalog_encoding: None,
-        })
-    }
-
     /// Look up the final, possibly disambiguated index name after staging.
     pub fn refresh_primary_name(&self, table: &mut crate::Table) -> Result<(), Error> {
         let read = self.writer().read;
         let entry = read.children::<IndexEntry>(Oid(2678), table.oid)?.into_iter()
             .find(|entry| entry.indisprimary != 0).ok_or(Error::InvalidCatalog)?;
         table.primary_name = Some(read.require::<Class>(entry.indexrelid)?.relname);
+        table.primary_index_oid = Some(entry.indexrelid);
         Ok(())
     }
 
@@ -272,12 +291,28 @@ impl Writer<'_> {
         class: &Class,
         schema: &VersionedColumns,
         requested: Option<&str>,
+        include: &[Vec<u8>],
     ) -> Result<(), Error> {
         let base = requested
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{}_pkey", class.relname));
         let name = self.object_name(class, &base, requested.is_none(), NameScope::Both)?;
-        let (attnum, column) = schema.primary_key().ok_or(Error::InvalidCatalog)?;
+        let mut keys = schema.primary_columns();
+        let key_count = keys.len();
+        if key_count == 0 || keys.iter().enumerate().any(|(position, (_, c))| {
+            c.definition.key_position != (position + 1) as i64
+        }) {
+            return Err(Error::InvalidCatalog);
+        }
+        for name in include {
+            let (slot, column) = schema.columns.iter().filter(|c| c.definition.visible).enumerate()
+                .find(|(_, c)| c.lifetime.contains(schema.generation) && c.definition.name == *name)
+                .ok_or_else(|| Error::MissingKeyColumn(String::from_utf8_lossy(name).into_owned()))?;
+            if keys.iter().any(|(number, _)| *number == slot + 1) {
+                return Err(Error::DuplicateColumn);
+            }
+            keys.push((slot + 1, column));
+        }
         let index = Class::relation(
             self.oid()?,
             &name,
@@ -285,9 +320,9 @@ impl Writer<'_> {
             LocalTabletId(0),
             "i",
             Oid::INVALID,
-            1,
+            keys.len(),
         );
-        self.add_index(class, index, IndexRole::Primary, Default::default(), false, 1, &[(attnum, column)])
+        self.add_index(class, index, IndexRole::Primary, Default::default(), false, key_count, &keys)
     }
 
     pub(super) fn add_index(

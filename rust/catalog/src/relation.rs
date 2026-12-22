@@ -80,6 +80,7 @@ pub(crate) struct RowPolicy {
 pub struct RelationDescriptor {
     pub name: String,
     pub primary_name: Option<String>,
+    primary_index_oid: Option<Oid>,
     oid: Oid,
     revision: NonZeroU64,
     checks: Vec<Check>,
@@ -328,6 +329,7 @@ impl Table {
                 revision: self.revision,
                 name: self.name,
                 primary_name: self.primary_name,
+                primary_index_oid: self.primary_index_oid,
                 indexes,
                 storage: Storage::Leaf(LeafStorage {
                     base,
@@ -513,6 +515,11 @@ impl Relation {
         Ok(())
     }
 
+    /// A clustered primary index has a catalog identity but shares the base tablet.
+    pub fn primary_index_oid(&self) -> Option<Oid> {
+        self.primary_index_oid
+    }
+
     pub fn is_temporary(&self) -> bool {
         crate::temporary_schema(&self.schema_name)
     }
@@ -619,6 +626,7 @@ impl Relation {
                 records: Vec::new(),
                 oid: class.oid,
                 primary_name: None,
+                primary_index_oid: None,
                 indexes: Vec::new(),
                 revision: NonZeroU64::new(class._revision.try_into()?)
                     .ok_or(Error::InvalidCatalog)?,
@@ -684,7 +692,7 @@ impl Relation {
     /// describes the attempted write (including an unpublished rewrite).
     pub fn unique_key(&self, tablet: TabletId) -> Option<(String, Option<Vec<usize>>)> {
         if tablet == self.leaf().ok()?.base.tablet {
-            return Some((self.primary_name.clone()?, Some(vec![self.codec().primary_slot()])));
+            return Some((self.primary_name.clone()?, Some(self.codec().primary_slots().to_vec())));
         }
         let index = self.index_for_tablet(tablet)?;
         let slots = match self.index_target(index.oid) {

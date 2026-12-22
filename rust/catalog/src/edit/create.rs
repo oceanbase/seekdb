@@ -77,6 +77,7 @@ impl CatalogEdit<'_> {
             unlogged,
             schema,
             primary_name,
+            primary_include,
             indexes,
             not_null,
         } = definition;
@@ -128,7 +129,7 @@ impl CatalogEdit<'_> {
         w.insert_relation(&class)?;
         self.write_attributes(&class, schema, not_null, parent.map(|(_, _, names)| names))?;
         if primary {
-            w.add_primary(&class, schema, primary_name)?;
+            w.add_primary(&class, schema, primary_name, primary_include)?;
         }
         for (index, tablet) in indexes.iter().zip(roots) {
             let index = w.define_inline_index(&class, schema, index, *tablet)?;

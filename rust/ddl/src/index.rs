@@ -298,15 +298,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<()> {
         let column = codec.index_column(column_name)?;
         let unique = kind != IndexKind::Ordinary;
-        self.create_index_with(
-            name,
-            expected,
-            index_name,
-            column,
-            kind,
-            concurrently,
-            |primary, row| Ok(codec.backfill_key(column, unique, primary, row)?),
-        )
+        let (encoding, parts) = codec.column_key(column)?;
+        let target = row_store::IndexTarget {
+            tablet: storage_row::TabletId(0),
+            encoding, parts, column, unique, predicate: None,
+            nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
+        };
+        self.create_projected_index(
+            name, expected, index_name, kind, concurrently, catalog::IndexAccess::Btree,
+            Vec::new(), None, &target, codec,
+        ).map(drop)
     }
 
     /// Execute a projection against the locked source revision.

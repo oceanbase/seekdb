@@ -56,13 +56,23 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let PartitionOptions {
                 generated,
                 not_null,
-                indexes,
+                mut indexes,
                 mut checks,
                 partition,
             } = configure(&mut schema, &edit.schema)?;
             if indexes.iter().any(|key| key.primary) {
                 catalog.check_partition_primary(&edit, name.table)?;
             }
+            let primary = if partition.is_none() {
+                if let Some(key) = catalog.leaf_primary(&edit)? {
+                    indexes.push(key);
+                }
+                catalog::take_clustered_primary(&mut schema, &mut indexes)?
+            } else {
+                None
+            };
+            let primary_name = primary.as_ref().filter(|key| !key.generated)
+                .map(|key| std::str::from_utf8(&key.name)).transpose()?;
             checks.extend(
                 catalog.parent_checks(&edit)?.into_iter()
                     .map(|check| super::CheckChange::Inherit(check.into())),
@@ -75,6 +85,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     options,
                     not_null: &not_null,
                     indexes: &indexes,
+                    primary_name,
+                    primary_include: primary.as_ref().map_or(&[], |key| &key.include),
                     ..(&schema).into()
                 },
                 partition,

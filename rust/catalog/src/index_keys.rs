@@ -265,8 +265,8 @@ impl IndexEntry {
     }
 
 
-    /// A single-column primary index can own its own tablet after USING
-    /// INDEX. Only a primary index sharing the base root is the row key.
+    /// A deferred primary constraint has an independent index tablet.
+    /// Only a primary index sharing the base root is the row key.
     pub(crate) fn is_clustered_key(&self, class: &Class) -> bool {
         self.indisprimary != 0 && class.relkind == "i" && class.relfilenode.0 == 0
     }

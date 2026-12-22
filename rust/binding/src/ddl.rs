@@ -692,9 +692,8 @@ fn bind_column_definitions<'a>(
                 if !case_sensitive {
                     return Err(ColumnError::Unsupported);
                 }
-                // PostgreSQL resolves named types before checking index support.
-                // Keys that do not fit the integer locator use a separate
-                // unique index, just like multi-column primary keys.
+                // Keep unresolved PostgreSQL types in the constraint until
+                // CREATE has bound their types and selected the table key.
                 column.key_position = 0;
                 constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?
                     .composite_primary.push(column.name.clone());

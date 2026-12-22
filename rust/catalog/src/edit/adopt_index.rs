@@ -120,9 +120,12 @@ impl CatalogEdit<'_> {
                 NameScope::Constraint
             },
         )?;
-        if rename {
+        if rename || key.primary {
             let old = class.clone();
             class.relname = name.into();
+            if key.primary {
+                class.relfilenode = LocalTabletId(0);
+            }
             w.change(Some(&old), Some(&class))?;
         }
         if key.primary {

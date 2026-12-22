@@ -101,7 +101,7 @@ fn stage(
             schema.columns[0].definition.name = b"changed".to_vec();
             table.revise(&schema)?;
             engine.stage_tablet_write_revision(tx, table.table().tablet, table.table().revision).map_err(error::Error::from)?;
-            edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None })
+            edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None, primary_include: &[] })
         }
         Change::Drop | Change::Recreate => {
             let table = edit.table(name)?;

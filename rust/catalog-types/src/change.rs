@@ -83,6 +83,7 @@ pub struct TableDefinition<'a> {
     pub unlogged: bool,
     pub schema: &'a VersionedColumns,
     pub primary_name: Option<&'a str>,
+    pub primary_include: &'a [Vec<u8>],
     pub indexes: &'a [InlineIndex],
     pub not_null: &'a [NotNullName],
 }
@@ -94,6 +95,7 @@ impl<'a> From<&'a VersionedColumns> for TableDefinition<'a> {
             options: &[],
             unlogged: false,
             primary_name: None,
+            primary_include: &[],
             indexes: &[],
             not_null: &[],
         }

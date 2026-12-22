@@ -35,6 +35,15 @@ impl TableEdit {
         Ok(())
     }
 
+    /// Preserve the adopted index identity but retire its storage together
+    /// with the old base tablet when the table is rewritten.
+    pub fn cluster_existing_index(&mut self, oid: Oid) -> Result<TabletId, Error> {
+        let slot = self.table.indexes.iter().position(|i| i.oid == oid && i.unique)
+            .ok_or(Error::IndexNotFound)?;
+        self.table.primary_index_oid = Some(oid);
+        Ok(self.table.indexes.remove(slot).tablet)
+    }
+
     pub fn replace_tablets(&mut self, tablets: &[TabletId]) -> Result<(), Error> {
         let [base, indexes @ ..] = tablets else {
             return Err(Error::InvalidCatalog);

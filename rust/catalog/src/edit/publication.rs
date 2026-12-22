@@ -20,6 +20,7 @@ pub enum TableChange<'a> {
     Columns {
         not_null: &'a [NotNullName],
         primary_name: Option<&'a str>,
+        primary_include: &'a [Vec<u8>],
     },
     Index {
         constraint: bool,
@@ -119,10 +120,10 @@ impl CatalogEdit<'_> {
     }
 
     pub fn stage_table(&self, edit: TableEdit, change: TableChange<'_>) -> Result<(), Error> {
-        let (unique_constraint, primary_name) = match change {
-            TableChange::Storage => (false, None),
-            TableChange::Columns { primary_name, .. } => (true, primary_name),
-            TableChange::Index { constraint } => (constraint, None),
+        let (unique_constraint, primary_name, primary_include) = match change {
+            TableChange::Storage => (false, None, &[][..]),
+            TableChange::Columns { primary_name, primary_include, .. } => (true, primary_name, primary_include),
+            TableChange::Index { constraint } => (constraint, None, &[][..]),
         };
         let table = &edit.table;
         let w = self.writer();
@@ -148,23 +149,21 @@ impl CatalogEdit<'_> {
             // Deletions have already been staged by the dependency plan.
             let secondary = table.indexes.iter().find(|i| i.oid == idx.indexrelid);
             let old = w.read.require::<Class>(idx.indexrelid)?;
-            let clustered = idx.is_clustered_key(&old);
-            let idx = if clustered && !declared {
-                if !secondary.is_some_and(|index| index.primary) {
-                    continue;
-                }
-                let next = IndexEntry { _column: 0, ..idx.clone() };
-                w.change(Some(&idx), Some(&next))?;
-                next
-            } else {
-                idx
-            };
+            // USING INDEX keeps the catalog OID. Its constraint and shared
+            // root are published together by adopt_constraint_index.
+            let clustered = idx.is_clustered_key(&old) || table.primary_index_oid == Some(idx.indexrelid);
+            if clustered && !declared {
+                continue;
+            }
             if !clustered && secondary.is_none() {
                 continue;
             }
             if idx.is_tuple() {
                 if let Some(index) = secondary {
                     w.refresh_index_attributes(&idx, &index.parts, &table.schema)?;
+                } else if clustered {
+                    let parts = w.read.index_parts(&idx)?.parts;
+                    w.refresh_index_attributes(&idx, &parts, &table.schema)?;
                 }
             } else if let Some(column) = table.schema.columns.iter().find(|c| {
                 c.lifetime.dropped.is_none() && c.definition.storage.id == idx._column as u64
@@ -209,7 +208,7 @@ impl CatalogEdit<'_> {
             w.insert_column_index(&class, &table.schema, index, unique_constraint)?;
         }
         if declared && !primary {
-            w.add_primary(&class, &table.schema, primary_name)?;
+            w.add_primary(&class, &table.schema, primary_name, primary_include)?;
         }
         if let TableChange::Columns { not_null, .. } = change {
             if edit.inherited && class.relispartition != 0 {

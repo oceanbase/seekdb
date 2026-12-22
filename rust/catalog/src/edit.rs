@@ -121,7 +121,7 @@ pub(crate) mod toast;
 pub use transfer::SchemaObject;
 pub use database::DatabaseDrop;
 pub use dependencies::{DependencyClosure, DropBehavior};
-pub use indexes::ConstraintTarget;
+pub use indexes::{take_clustered_primary, ConstraintTarget};
 
 pub enum ValidationTarget {
     NotNull(Oid),
