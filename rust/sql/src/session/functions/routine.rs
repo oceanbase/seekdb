@@ -17,6 +17,19 @@
 use super::{Calls, ScalarValue};
 use sql_types::postgres::routines::{RoutineCall, RoutineLanguage};
 
+impl crate::session::Session {
+    pub(crate) fn unresolved_routine_argument(
+        call: RoutineCall,
+        name: &str,
+        ty: sql_types::Oid,
+    ) -> error::Error {
+        match call.language {
+            RoutineLanguage::PlPgSql => Self::unresolved_block_argument(name, ty),
+            RoutineLanguage::Sql => sql_error::unsupported(),
+        }
+    }
+}
+
 impl Calls<'_> {
     pub(super) fn invoke_routine(
         &self,

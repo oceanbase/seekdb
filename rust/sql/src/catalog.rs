@@ -136,6 +136,15 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
     fn require_execute(&self, oid: Oid) -> error::Result<()> {
         Ok(self.resolver.require_execute(oid)?)
     }
+    fn unresolved_routine_argument(
+        &self,
+        call: sql_types::postgres::routines::RoutineCall,
+        name: &str,
+        ty: Oid,
+    ) -> error::Error {
+        crate::session::Session::unresolved_routine_argument(call, name, ty)
+    }
+
     fn function_candidates(
         &self,
         schema: Option<&str>,

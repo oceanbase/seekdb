@@ -172,14 +172,8 @@ pub(super) fn specialize(
             )
             .into());
         }
-        let mut error = Diagnostic::error(
-            SqlState::FEATURE_NOT_SUPPORTED,
-            "PL/pgSQL functions cannot accept type anyarray",
-        );
-        error.context = Some(format!(
-            r#"compilation of PL/pgSQL function "{name}" near line 1"#
-        ));
-        return Err(error.into());
+        let call = def.routine_call().ok_or_else(sql_error::unsupported)?;
+        return Err(catalog.unresolved_routine_argument(call, name, types.exact.array));
     }
     for oid in def
         .args

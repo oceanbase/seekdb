@@ -67,6 +67,15 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
         left: Oid, right: Oid,
     ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>>;
     fn require_execute(&self, oid: Oid) -> error::Result<()>;
+    /// The language handler diagnoses pseudo-types left after SQL type resolution.
+    fn unresolved_routine_argument(
+        &self,
+        _call: sql_types::postgres::routines::RoutineCall,
+        _name: &str,
+        _ty: Oid,
+    ) -> error::Error {
+        sql_error::unsupported()
+    }
     fn function_candidates(
         &self,
         schema: Option<&str>,

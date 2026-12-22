@@ -15,6 +15,19 @@
 use super::{Datum, Oid};
 use sql_error::{Diagnostic, SqlState};
 
+impl super::Session {
+    pub(in crate::session) fn unresolved_block_argument(name: &str, ty: Oid) -> error::Error {
+        let mut report = Diagnostic::error(
+            SqlState::FEATURE_NOT_SUPPORTED,
+            format!("PL/pgSQL functions cannot accept type {}", ty.name()),
+        );
+        report.context = Some(format!(
+            r#"compilation of PL/pgSQL function "{name}" near line 1"#
+        ));
+        report.into()
+    }
+}
+
 pub(super) fn strict_detail(
     error: error::Error,
     names: &[(usize, String)],
