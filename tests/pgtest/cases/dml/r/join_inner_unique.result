@@ -24,6 +24,13 @@ Nested Loop Left Join
         Filter: (t.id = 7)
   ->  Seq Scan on pg_temp.checks c
         Output: c.batch, c.id
+batch	id	batch	id
+1	7	1	7
+1	8	1	7
+batch	id	batch	id
+1	7	1	7
+batch	id	batch	id
+1	7	1	7
 QUERY PLAN
 Nested Loop
   Output: t.batch, t.id, c.batch, c.id
@@ -32,6 +39,8 @@ Nested Loop
         Output: c.batch, c.id
   ->  Seq Scan on pg_temp.tickets t
         Output: t.batch, t.id
+batch	id	batch	id
+1	7	1	7
 QUERY PLAN
 Hash Join
   Output: p.id, o.pid
@@ -67,3 +76,11 @@ Nested Loop
                     Output: orders.pid
   ->  Seq Scan on pg_temp.products p
         Output: p.id
+id	pid
+1	1
+1	1
+id	pid
+1	1
+1	1
+id	pid
+1	1

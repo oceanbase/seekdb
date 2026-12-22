@@ -21,7 +21,8 @@ select * from
     cross join
     lateral (select p, coalesce(ss1.x,v) as y from pairs d) ss2
   ) on c.v = ss2.p,
-  lateral (select ss2.y offset 0) ss3;
+  lateral (select ss2.y offset 0) ss3
+order by 1,2,3,4,5,6,7,8,9;
 explain (verbose, costs off)
 select c.*,a.*,ss1.p,ss2.p,ss3.* from
   pairs c left join (
@@ -42,4 +43,5 @@ select c.*,a.*,ss1.p,ss2.p,ss3.* from
     cross join
     lateral (select p, coalesce(ss1.x,v) as y from pairs d) ss2
   ) on c.v = ss2.p,
-  lateral (select * from bounds i where ss2.y > c) ss3;
+  lateral (select * from bounds i where ss2.y > c) ss3
+order by 1,2,3,4,5,6,7;

@@ -24,6 +24,25 @@ Nested Loop Left Join
                                 One-Time Filter: (z.n = z.k)
                           ->  Result
                                 One-Time Filter: (z.n = (y.k + z.k))
+k	n	k	n	a
+1	1	1	1	1
+1	1	1	2	1
+k	n	k	n	k	n	a
+1	1	1	1	1	1	1
+1	1	1	1	1	2	2
+1	1	1	2	1	1	1
+1	1	1	2	1	2	2
+1	1	NULL	NULL	NULL	NULL	NULL
+1	2	1	1	1	1	1
+1	2	1	1	1	2	2
+1	2	1	2	1	1	1
+1	2	1	2	1	2	2
+1	2	NULL	NULL	NULL	NULL	NULL
+NULL	NULL	1	1	1	1	1
+NULL	NULL	1	1	1	2	2
+NULL	NULL	1	2	1	1	1
+NULL	NULL	1	2	1	2	2
+NULL	NULL	NULL	NULL	NULL	NULL	NULL
 QUERY PLAN
 Nested Loop
   Join Filter: (x.k = (coords.n + x.k))
@@ -36,3 +55,21 @@ Nested Loop
                           Filter: (k < x.k)
                     ->  Seq Scan on coords coords_1
                           Filter: (k < x.k)
+k	n	k	n	a
+k	n	k	n	a
+1	1	0	0	0
+1	1	0	0	0
+1	1	1	1	0
+1	1	1	1	0
+1	1	1	2	0
+1	1	1	2	0
+1	1	NULL	NULL	0
+1	1	NULL	NULL	0
+1	2	0	0	0
+1	2	0	0	0
+1	2	1	1	0
+1	2	1	1	0
+1	2	1	2	0
+1	2	1	2	0
+1	2	NULL	NULL	0
+1	2	NULL	NULL	0

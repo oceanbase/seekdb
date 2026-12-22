@@ -3,6 +3,9 @@ begin;
 create table pieces(k int, i int, t text, b bytea, d text);
 insert into pieces select i%3, i, case when i%4=0 then null else 'ab' end, decode('00ff','hex'), case when i%4=0 then null else ':' end from generate_series(1,1800) as i;
 analyze pieces;
+-- Unpack the partial arrays before checking membership so worker order is immaterial.
+create temp view collected_ids as
+  select k, unnest(ids) as id from (select k, array_agg(i) as ids from pieces group by k) grouped;
 set parallel_tuple_cost=0;
 set parallel_setup_cost=0;
 set min_parallel_table_scan_size=0;
@@ -11,14 +14,26 @@ set parallel_leader_participation=on;
 select k, length(string_agg(t,'|')), octet_length(string_agg(b,decode('00','hex'))), array_dims(array_agg(array[i,i])), cardinality(array_agg(t)) from pieces group by k order by k;
 select cardinality(array_agg(i)), length(string_agg(t, null)), array_dims(array_agg(array[i])) from pieces;
 select k, length(string_agg(t,d)) from pieces group by k order by k;
+select k, count(*) as items, count(distinct id) as distinct_ids, min(id), max(id),
+       bool_and(id%3=k) as correct_group from collected_ids group by k order by k;
+select k, string_agg(b,decode('00','hex')) = decode(repeat('00ff00',599)||'00ff','hex') as correct_bytes
+  from pieces group by k order by k;
 set parallel_leader_participation=off;
 select k, length(string_agg(t,'|')), octet_length(string_agg(b,decode('00','hex'))), array_dims(array_agg(array[i,i])), cardinality(array_agg(t)) from pieces group by k order by k;
 select cardinality(array_agg(i)), length(string_agg(t, null)), array_dims(array_agg(array[i])) from pieces;
 select k, length(string_agg(t,d)) from pieces group by k order by k;
+select k, count(*) as items, count(distinct id) as distinct_ids, min(id), max(id),
+       bool_and(id%3=k) as correct_group from collected_ids group by k order by k;
+select k, string_agg(b,decode('00','hex')) = decode(repeat('00ff00',599)||'00ff','hex') as correct_bytes
+  from pieces group by k order by k;
 set max_parallel_workers_per_gather=0;
 select k, length(string_agg(t,'|')), octet_length(string_agg(b,decode('00','hex'))), array_dims(array_agg(array[i,i])), cardinality(array_agg(t)) from pieces group by k order by k;
 select cardinality(array_agg(i)), length(string_agg(t, null)), array_dims(array_agg(array[i])) from pieces;
 select k, length(string_agg(t,d)) from pieces group by k order by k;
+select k, count(*) as items, count(distinct id) as distinct_ids, min(id), max(id),
+       bool_and(id%3=k) as correct_group from collected_ids group by k order by k;
+select k, string_agg(b,decode('00','hex')) = decode(repeat('00ff00',599)||'00ff','hex') as correct_bytes
+  from pieces group by k order by k;
 set max_parallel_workers_per_gather=2;
 set parallel_leader_participation=on;
 truncate pieces;
