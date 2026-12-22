@@ -78,6 +78,29 @@ impl Resolver<'_, '_> {
         Ok(Some((groups + null_group).min(rows).round()))
     }
 
+    /// Exact frequency estimates are usable for a low-cardinality join
+    /// when the common-value list covers all non-null sample keys.
+    pub fn integer_frequencies(self, relation: Oid, column: u64) -> Result<Vec<(i64, f32)>> {
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(vec![]) };
+        let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(vec![]) };
+        if stats.stakind1 != 1 { return Ok(vec![]) }
+        let Some(keys) = stats.stavalues1.as_deref().and_then(|raw|
+            sql_types::postgres::Array::parse(raw, Oid::INT8_ARRAY)) else { return Ok(vec![]) };
+        let Some(freq) = stats.stanumbers1.as_deref().and_then(|raw|
+            sql_types::postgres::Array::parse(raw, Oid::FLOAT4_ARRAY)) else { return Ok(vec![]) };
+        let mut pairs = Vec::new();
+        for (key, probability) in keys.elements.iter().zip(&freq.elements) {
+            let Some(k) = key.as_ref().and_then(|s| s.parse().ok()) else { return Ok(vec![]) };
+            let Some(p) = probability.as_ref().and_then(|s| s.parse::<f32>().ok()) else { return Ok(vec![]) };
+            pairs.push((k,p));
+        }
+        if (pairs.iter().map(|(_,p)|p).sum::<f32>() + stats.stanullfrac.value() - 1.0).abs() > 0.0001 {
+            pairs.clear();
+        }
+        Ok(pairs)
+    }
+
     /// Selectivity of IS NOT NULL on an analyzed base column.
     pub fn nonnull_fraction(self, relation: Oid, column: u64) -> Result<Option<f32>> {
         let Some(attr) = self.reader.attributes(relation)?.into_iter()

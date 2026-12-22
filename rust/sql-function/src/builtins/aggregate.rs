@@ -72,14 +72,14 @@ impl WindowInfo {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AggregateInfo {
     pub initial: AggregateState,
     strict: bool,
     program: Program,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Program {
     Unary(Transition, Finalize),
     Exact(Transition, Finalize),
@@ -236,8 +236,9 @@ impl FunctionManager {
         };
         let step = FunctionRegistry::transition(definition.transition)?;
         let program = if state == Oid::INTERNAL && definition.transition != procedure::INTERVAL_AVG_ACCUM
-            || definition.transition == procedure::INT8INC && initial == Some(0)
-                && definition.final_function == Oid::INVALID
+            || state == Oid::INT8 && definition.final_function == Oid::INVALID
+                && (matches!(definition.transition, procedure::INT8INC | procedure::INT8INC_ANY) && initial == Some(0)
+                    || matches!(definition.transition, procedure::INT2_SUM | procedure::INT4_SUM) && initial.is_none())
         {
             // The validated exact accumulators and zero-seeded row counts
             // combine by adding their intermediate totals.

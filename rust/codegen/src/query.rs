@@ -220,6 +220,8 @@ pub trait PlanCatalog {
     /// Corresponding leaf scans with matching key types and bounds.
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
+    fn leaf_frequencies(&self, _: &Self::Table, _: u64)
+        -> Result<Vec<(i64, f32)>, Self::Error> { Ok(vec![]) }
     fn leaf_fraction(&self, _: &Self::Table, _: u64, _: &[(i64,i64)])
         -> Result<Option<f32>, Self::Error> { Ok(None) }
     /// Position of a single selected leaf in its parent's partition map.
@@ -248,6 +250,8 @@ pub trait PlanCatalog {
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
     fn presorted_aggregate_enabled(&self) -> bool { true }
+    fn incremental_sort_enabled(&self) -> bool { true }
+    fn eager_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn full_bitmap_index(&self, _: &Self::Table) -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
@@ -3440,7 +3444,12 @@ fn generate_input<'sql, C: PlanCatalog>(
                 request.apply(catalog, &mut plan.plan.root)?;
             }
             if unlocked && parents.is_empty() && methods.merge && !methods.nested_loop && !methods.hash {
-                merge_group::count_runs(catalog, &mut plan.plan.root, &slots)?;
+                if catalog.eager_aggregate_enabled() {
+                    merge_group::count_runs(catalog, &mut plan.plan.root, &slots)?;
+                }
+            }
+            if unlocked && parents.is_empty() && methods.partitionwise && catalog.partition_aggregation_enabled() {
+                partition_pairs::grouped::local::apply(&mut plan.plan.root, catalog.hash_aggregation_enabled());
             }
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             if unlocked {

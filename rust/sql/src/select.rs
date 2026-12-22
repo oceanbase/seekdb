@@ -186,6 +186,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
+    fn leaf_frequencies(&self, _: &Self::Table, _: u64)
+        -> error::Result<Vec<(i64, f32)>> { Ok(vec![]) }
     fn leaf_fraction(&self, _: &Self::Table, _: u64, _: &[(i64,i64)])
         -> error::Result<Option<f32>> { Ok(None) }
     fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
@@ -216,6 +218,8 @@ pub(crate) trait ReadCatalog {
     fn memoize_enabled(&self) -> bool { true }
     fn debug_worker(&self, _root: &PhysicalNode<Self::Table, Self::Index>) -> bool { false }
     fn presorted_aggregate_enabled(&self) -> bool { true }
+    fn incremental_sort_enabled(&self) -> bool { true }
+    fn eager_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
         &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
@@ -1392,6 +1396,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         -> error::Result<Vec<[(Self::Table, f32); 2]>> {
         self.catalog.expression_partitions(tables, expressions)
     }
+    fn leaf_frequencies(&self, table: &Self::Table, column: u64) -> error::Result<Vec<(i64, f32)>> {
+        self.catalog.leaf_frequencies(table, column)
+    }
     fn leaf_fraction(&self, table: &Self::Table, key: u64, ranges: &[(i64,i64)])
         -> error::Result<Option<f32>> {
         self.catalog.leaf_fraction(table, key, ranges)
@@ -1463,6 +1470,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn presorted_aggregate_enabled(&self) -> bool {
         self.catalog.presorted_aggregate_enabled()
     }
+    fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }
+    fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }
     fn hash_aggregation_enabled(&self) -> bool {
         self.catalog.hash_aggregation_enabled()
     }

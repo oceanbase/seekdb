@@ -287,31 +287,13 @@ impl Request {
         *root = if let Some(mut sort) = self.order {
             sort.slot = key;
             spec.order.clear();
-            merge(children, sort, &RowLayout::new(columns.to_vec()))
+            merge(children, sort, &RowLayout::new(columns.to_vec()).into())
         } else {
             Node::Append { children }
         };
         spec.filter.clear();
         Ok(true)
     }
-}
-
-fn merge<T, I>(mut children: Vec<Node<T, I>>, sort: SortKey, layout: &RowLayout) -> Node<T, I> {
-    while children.len() > 1 {
-        let mut iter = children.into_iter();
-        children = vec![];
-        while let Some(a) = iter.next() {
-            children.push(match iter.next() {
-                None => a,
-                Some(b) => Node::MergeAppend {
-                    children: Box::new([a, b]),
-                    keys: vec![sort],
-                    input_layout: layout.clone().into(),
-                },
-            })
-        }
-    }
-    children.pop().unwrap()
 }
 
 #[derive(Default)]

@@ -394,7 +394,10 @@ impl Path {
         for [(left, n), (right, m)] in leaves {
             let n = Self::filtered_rows(catalog, &left, &self.local[0], n)?;
             let m = Self::filtered_rows(catalog, &right, &self.local[1], m)?;
-            let build_left = n < m;
+            let build_left = if !parent_join && self.chain.is_empty() && !spec.group_keys.is_empty()
+                && self.local.iter().all(Vec::is_empty) && self.equalities.len()==1 {
+                grouped::local::build_left(catalog,[&left,&right],[a,b],[n,m])?
+            } else { n < m };
             // A single expected preserved row can probe the other leaf
             // without first reading and hashing it in full.
             if !parent_join
@@ -578,4 +581,23 @@ fn probe<T, I>(
             memo_slots: 0,
         },
     }
+}
+
+/// Balance presorted partition streams so execution stack usage grows logarithmically.
+fn merge<T, I>(mut children: Vec<Node<T, I>>, sort: executor::plan::SortKey, layout: &std::sync::Arc<RowLayout>) -> Node<T, I> {
+    while children.len() > 1 {
+        let mut iter = children.into_iter();
+        children = vec![];
+        while let Some(a) = iter.next() {
+            children.push(match iter.next() {
+                None => a,
+                Some(b) => Node::MergeAppend {
+                    children: Box::new([a, b]),
+                    keys: vec![sort],
+                    input_layout: layout.clone(),
+                },
+            })
+        }
+    }
+    children.pop().unwrap()
 }

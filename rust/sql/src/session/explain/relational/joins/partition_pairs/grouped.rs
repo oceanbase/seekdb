@@ -15,6 +15,7 @@
 //! Display local and final grouping with each child's USING aliases.
 use super::*;
 use executor::plan::SortKey;
+pub(super) mod local;
 
 pub(super) fn collect<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
     if let Node::MergeAppend { children, .. } = node {

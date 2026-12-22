@@ -310,7 +310,7 @@ impl Request {
             if let ([(l, _)], Some(ProjectionItem::Forward(s))) =
                 (keys.as_slice(), items.get(first.slot.0))
             {
-                if l == s {
+                if l == s && catalog.incremental_sort_enabled() {
                     *presorted = 1
                 }
             }

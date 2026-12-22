@@ -36,6 +36,7 @@ pub(in crate::session::explain) struct Labels {
     ranges: Vec<Range>,
     using: Vec<String>,
     targets: Vec<String>,
+    having: Vec<String>,
     independent: Option<independent::Terms>,
     empty_fields: Vec<String>,
 }
@@ -173,7 +174,7 @@ impl Labels {
         q: &Query<'_>,
     ) -> Option<Self> {
         if let Some(ranges)=driver::ranges(q) {
-            return Some(Self{ ranges, using:vec![],targets:vec![],independent:None,empty_fields:vec![] });
+            return Some(Self{ ranges, using:vec![],targets:vec![],having:vec![],independent:None,empty_fields:vec![] });
         }
         let child = if q.relations.len() == 1 || q.relations.len() == 2 && q.subqueries.len() == 1 {
             let [query] = q.subqueries.as_slice() else {
@@ -202,7 +203,16 @@ impl Labels {
             .projection
             .iter()
             .map(|t| {
-                let text = r.expanded_plan_term(q, &t.expression, true).ok()?;
+                let mut text = r.expanded_plan_term(q, &t.expression, true).ok()?;
+                if let Expr::Aggregate(agg) = &t.expression {
+                    if let [Expr::Call { function: query::Function::WholeRow(rel,0), .. }] = agg.arguments.as_slice() {
+                        if let RangeTableEntry::Table(table) = q.relations.get(rel.0)? {
+                            let name = quote(String::from_utf8(table.name.clone()).ok()?);
+                            let row = format!("{}.*",quote(ranges.get(rel.0)?.alias.clone()));
+                            text = text.replace(&row,&format!("(({row})::{name})"));
+                        }
+                    }
+                }
                 Some(match &t.expression {
                     Expr::Call { function: query::Function::Procedure(p), .. } if p.operator.is_some() =>
                         format!("({text})"),
@@ -235,6 +245,7 @@ impl Labels {
             using,
             ranges,
             targets,
+            having: q.having.iter().map(|p| r.expanded_plan_term(q, &Expr::Predicate(Box::new(p.clone())), true).ok()).collect::<Option<_>>().unwrap_or_default(),
             independent,
             empty_fields,
         })
@@ -297,6 +308,9 @@ impl Labels {
                 child(&mut lines, rows);
                 return Some(lines);
             }
+        }
+        if let Some(lines) = grouped::local::render(access, &self, project(root)) {
+            return Some(lines);
         }
         if let Some(lines)=grouped::hashed(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines)=grouped::joined(access,&self.ranges,project(root)){return Some(lines)}

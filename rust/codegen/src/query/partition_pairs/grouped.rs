@@ -23,6 +23,7 @@ use scalar::PhysicalExprKind;
 use std::sync::Arc;
 
 pub(in super::super) mod reduced;
+pub(in super::super) mod local;
 
 fn scan<T, I>(node: &Node<T, I>) -> Option<&T> {
     let Node::Scan {

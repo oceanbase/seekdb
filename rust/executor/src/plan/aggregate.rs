@@ -20,7 +20,7 @@ use sql_function::{AggregateInfo, AggregateState, FunctionManager};
 use sql_types::postgres::routines::AggregateDefinition;
 use values::ScalarValue;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AggregateCall {
     input: Option<InputSlot>,
     second: Option<InputSlot>,

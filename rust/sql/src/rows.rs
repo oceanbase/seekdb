@@ -1071,6 +1071,14 @@ impl ReadCatalog for &Access<'_> {
         Ok((distinct, None))
     }
 
+    fn leaf_frequencies(&self, table: &BindingId, column: u64) -> error::Result<Vec<(i64, f32)>> {
+        let binding = self.binding(table)?;
+        let mut leaves = binding.leaves();
+        let Some((_, leaf)) = leaves.next() else { return Ok(vec![]) };
+        if leaves.next().is_some() {return Ok(vec![])}
+        Ok(self.resolver()?.integer_frequencies(leaf.oid(), leaf.leaf_ids(&[column])?[0])?)
+    }
+
     fn leaf_fraction(&self, table: &BindingId, column: u64, ranges: &[(i64,i64)])
         -> error::Result<Option<f32>> {
         use sql_types::postgres::Comparison;
@@ -1369,6 +1377,12 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnablePresortedAggregate))
     }
 
+    fn incremental_sort_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableIncrementalSort))
+    }
+    fn eager_aggregate_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableEagerAggregate))
+    }
     fn hash_aggregation_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableHashagg))
     }
