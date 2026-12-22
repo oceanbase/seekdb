@@ -309,7 +309,10 @@ impl<'a> Description<'a> {
         let relation = origins.0.iter().find(|r| r.id == *id)?;
         let binding = access.binding(id).ok()?;
         let table = &binding.table;
-        if table.is_partitioned()
+        // The scan renderer needs a physical input. If constraints or a
+        // constant filter removed it, let the empty-plan renderer describe it.
+        if binding.leaves().next().is_none()
+            || table.is_partitioned()
             || table.has_descendants()
             || table.has_row_security()
             || table.name != relation.name
