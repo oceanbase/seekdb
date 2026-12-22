@@ -116,6 +116,16 @@ impl<'a> ExecContext<'a> {
         Self { sort_target: Some(bytes), spill_limit: self.spill_limit.or(Some(u64::MAX)), ..self }
     }
 
+    /// Give local operators and SQL functions the same share of statement
+    /// limits. Keep the original deadlines, metrics and interruption flags.
+    pub(crate) fn participant(self, participants: usize) -> Self {
+        let participants = participants.max(1);
+        Self {
+            spill_limit: self.spill_limit.map(|n| n / participants as u64),
+            ..self.with_memory_budget_bytes(self.memory_budget_bytes() / participants)
+        }
+    }
+
     pub fn with_spill_limit(self, bytes: u64) -> Self {
         Self { spill_limit: Some(bytes), ..self }
     }

@@ -15,7 +15,7 @@
 //! Instantiation of resolved physical plans on one statement snapshot.
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
 use scalar::{Error, EvalContext};
@@ -1739,6 +1739,17 @@ fn join_rows<R: StatementReader>(
         )
     })
 }
+// Dropping a receiver wakes a blocked sender, but a worker can still
+// be evaluating a blocking operator before producing its first batch.
+// Signal it before thread::scope waits, including on partial startup.
+pub(super) struct StopWorkers<'a>(pub(super) &'a AtomicBool);
+
+impl Drop for StopWorkers<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 mod inner;
 mod partition_workers;
 mod single_copy;

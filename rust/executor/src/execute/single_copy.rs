@@ -25,22 +25,25 @@ pub(super) fn gather<R: StatementReader>(
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
+    let stop = AtomicBool::new(false);
+    let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
+    let worker_control = control.with_cancellation_probe(&interrupted);
     std::thread::scope(|scope| {
+        let _stop = StopWorkers(&stop);
         let (request, requests) = sync_channel::<NonZeroUsize>(1);
         let (reply, replies) = sync_channel(1);
         std::thread::Builder::new()
             .name("sql-gather".into())
             .stack_size(4 << 20)
             .spawn_scoped(scope, move || {
+                let control = worker_control;
                 let reader = open();
                 let mut memory =
                     MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
                 memory.sort_target = control.sort_target;
                 let result = scalar::with_standalone_context(|eval| {
-                    let eval = EvalContext {
-                        control: control.execution(),
-                        ..eval
-                    };
+                    let execution = control.execution();
+                    let eval = eval.with_control(&execution);
                     let slots = crate::projection::scan_slots(input);
                     let inputs = Inputs {
                         worker: None,

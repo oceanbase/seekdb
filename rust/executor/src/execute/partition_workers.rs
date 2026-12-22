@@ -36,7 +36,11 @@ pub(super) fn gather<R: StatementReader>(
         _ if keys.is_empty() => vec![],
         _ => return Err(Error::InvalidProgram.into()),
     };
+    let stop = AtomicBool::new(false);
+    let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
+    let worker_control = control.participant(workers + 1).with_cancellation_probe(&interrupted);
     std::thread::scope(|scope| {
+        let _stop = StopWorkers(&stop);
         let mut streams = Vec::with_capacity(workers);
         for id in 0..workers {
             let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
@@ -45,15 +49,14 @@ pub(super) fn gather<R: StatementReader>(
                 .name("sql-partition".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
+                    let control = worker_control;
                     let reader = open();
                     let mut memory =
                         MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
                     memory.sort_target = control.sort_target;
                     let result = scalar::with_standalone_context(|eval| {
-                        let eval = EvalContext {
-                            control: control.execution(),
-                            ..eval
-                        };
+                        let execution = control.execution();
+                        let eval = eval.with_control(&execution);
                         let slots = crate::projection::scan_slots(input);
                         let inputs = Inputs {
                             parameters,
@@ -95,7 +98,24 @@ fn combine<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    let (first, rest) = streams.split_first().ok_or(Error::InvalidProgram)?;
+    // A linear chain of pull closures grows the stack once per worker.
+    // Merge adjacent halves to preserve stream order and bound the depth.
+    if streams.len() > 1 {
+        let (left, right) = streams.split_at(streams.len() / 2);
+        return combine::<R>(left, keys, control, memory, &mut |head| {
+            combine::<R>(right, keys, control, memory, &mut |tail| {
+                if keys.is_empty() {
+                    run(&mut |n| match head(n)? {
+                        Some(batch) => Ok(Some(batch)),
+                        None => tail(n),
+                    })
+                } else {
+                    crate::operators::merge(head, tail, keys, memory, &|| Ok(control.check()?), run)
+                }
+            })
+        });
+    }
+    let first = streams.first().ok_or(Error::InvalidProgram)?;
     let mut rows = Vec::new().into_iter();
     let mut done = false;
     let mut pull = |n: NonZeroUsize| {
@@ -112,17 +132,5 @@ fn combine<R: StatementReader>(
         }
         Ok(Some(rows.by_ref().take(n.get()).collect()))
     };
-    if rest.is_empty() {
-        return run(&mut pull);
-    }
-    combine::<R>(rest, keys, control, memory, &mut |tail| {
-        if keys.is_empty() {
-            run(&mut |n| match pull(n)? {
-                Some(batch) => Ok(Some(batch)),
-                None => tail(n),
-            })
-        } else {
-            crate::operators::merge(&mut pull, tail, keys, memory, &|| Ok(control.check()?), run)
-        }
-    })
+    run(&mut pull)
 }

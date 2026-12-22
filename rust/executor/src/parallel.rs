@@ -192,6 +192,8 @@ pub(super) fn gather<R: StatementReader>(
     ranges.push(start..=i64::MAX);
     let count = ranges.len();
     let stop = AtomicBool::new(false);
+    let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
+    let participant = control.participant(count + 1).with_cancellation_probe(&interrupted);
     // Each participant visits its slice of every branch using the
     // statement's pinned snapshots. Keep at most one heap cursor open.
     let semi = semi.as_ref();
@@ -225,6 +227,7 @@ pub(super) fn gather<R: StatementReader>(
         })
     };
     std::thread::scope(|scope| {
+        let _stop = crate::execute::StopWorkers(&stop);
         let mut streams = Vec::new();
         for range in ranges {
             let (send, channel) = sync_channel(0);
@@ -233,11 +236,10 @@ pub(super) fn gather<R: StatementReader>(
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
                     let result: Result<(), R::Error> = scalar::with_standalone_context(|eval| {
-                        let eval = EvalContext { control: control.execution(), ..eval };
-                        let mut memory = MemoryBudget::new(
-                            control.memory_budget_bytes() / (count + 1),
-                            control.spill_limit().map(|n| n / (count as u64 + 1)),
-                        );
+                        let control = participant;
+                        let execution = control.execution();
+                        let eval = eval.with_control(&execution);
+                        let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
                         memory.sort_target = control.sort_target;
                         let mut source = open(range)?;
                         partial(input, &mut source, params, eval, &memory, control, semi, &mut |pull| {
@@ -268,14 +270,13 @@ pub(super) fn gather<R: StatementReader>(
             let Some((slot, _)) = best else { return Ok(None); };
             Ok(streams[slot].batch.next())
         };
-        let result = if let Some(end) = leader_end {
+        if let Some(end) = leader_end {
             let mut source = open(i64::MIN..=end)?;
             scalar::with_standalone_context(|eval| {
-                let eval = EvalContext { control: control.execution(), ..eval };
-                let mut memory = MemoryBudget::new(
-                    control.memory_budget_bytes() / (count + 1),
-                    control.spill_limit().map(|n| n / (count as u64 + 1)),
-                );
+                let control = participant;
+                let execution = control.execution();
+                let eval = eval.with_control(&execution);
+                let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
                 memory.sort_target = control.sort_target;
                 partial(input, &mut source, params, eval, &memory, control, semi, &mut |local| {
                     let mut done = false;
@@ -295,9 +296,7 @@ pub(super) fn gather<R: StatementReader>(
             })
         } else {
             send_rows(Scan(next), run)
-        };
-        stop.store(true, Ordering::Release);
-        result
+        }
     })
 }
 
