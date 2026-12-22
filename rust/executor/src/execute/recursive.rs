@@ -18,6 +18,12 @@ use scalar::PhysicalExpr;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
+struct WorkRow {
+    values: Vec<ScalarValue>,
+    level: i64,
+    probe: Option<i64>,
+}
+
 pub(super) fn iterate<R: StatementReader>(
     anchor: &mut Pull<'_, R::Error>,
     reader: &R,
@@ -44,13 +50,12 @@ pub(super) fn iterate<R: StatementReader>(
     let mut current = Vec::new();
     // One invocation per rescan. Queue the anchor before expanding any
     // row, and put each successor behind all remaining rows of its level.
-    let mut work = VecDeque::<(Vec<ScalarValue>, i64)>::new();
+    let mut work = VecDeque::<WorkRow>::new();
     let mut depth = 0i64;
     let width = expressions.len();
     let mut seen = HashSet::new();
     let mut retained = memory.reserve();
     let mut queued = memory.reserve();
-    let mut size = 0usize;
     let mut key = Vec::new();
     let mut seeding = true;
     let outer = eval.outer.unwrap_or_default();
@@ -69,8 +74,8 @@ pub(super) fn iterate<R: StatementReader>(
                 // Resume the same scan across pulls. The current work
                 // row stays charged until every match has been consumed.
                 if current.is_empty() {
-                    let Some((_, level)) = work.front() else { return Ok(None) };
-                    if let Some((key, probe)) = lookup {
+                    let Some(front) = work.front() else { return Ok(None) };
+                    if let Some((key, _)) = lookup {
                         if !built {
                             let mut scan = reader.scan(table, ScanBounds::Full)?;
                             while let Some(row) = scan.advance()? {
@@ -83,18 +88,18 @@ pub(super) fn iterate<R: StatementReader>(
                             }
                             built = true;
                         }
-                        if ordered_level != Some(*level) {
+                        if ordered_level != Some(front.level) {
                             // At a level boundary no successors of this level
                             // have been queued yet. Keep equal-key peers stable.
-                            ordered_level = Some(*level);
-                            work.make_contiguous().sort_by_key(|(r, _)| r[probe].as_i64().ok().flatten());
+                            ordered_level = Some(front.level);
+                            work.make_contiguous().sort_by_key(|row| row.probe);
                         }
-                        matches = work.front().ok_or(Error::MissingInput)?.0[probe].as_i64().map_err(Error::from)?;
+                        matches = work.front().ok_or(Error::MissingInput)?.probe;
                         next_match = 0;
                     } else {
                         cursor = Some(reader.scan(table, ScanBounds::Full)?);
                     }
-                    let (row, level) = work.pop_front().ok_or(Error::MissingInput)?;
+                    let WorkRow { values: row, level, .. } = work.pop_front().ok_or(Error::MissingInput)?;
                     depth = level.checked_add(1).ok_or(Error::ProgramLimit)?;
                     current = row;
                 }
@@ -108,9 +113,8 @@ pub(super) fn iterate<R: StatementReader>(
                 };
                 let Some(values) = values else {
                     cursor = None;
-                    size -= row_bytes(&current);
+                    queued.release(row_bytes(&current) + size_of::<WorkRow>());
                     current.clear();
-                    queued.resize(size)?;
                     continue;
                 };
                 if *position == 0 {
@@ -121,10 +125,9 @@ pub(super) fn iterate<R: StatementReader>(
                     inputs.extend(values);
                 }
             } else {
-                let Some((row, level)) = work.pop_front() else { return Ok(None) };
+                let Some(WorkRow { values: row, level, .. }) = work.pop_front() else { return Ok(None) };
                 depth = level.checked_add(1).ok_or(Error::ProgramLimit)?;
-                size -= row_bytes(&row);
-                queued.resize(size)?;
+                queued.release(row_bytes(&row) + size_of::<WorkRow>());
                 current = row;
                 inputs.extend_from_slice(&current[..width]);
             }
@@ -164,10 +167,16 @@ pub(super) fn iterate<R: StatementReader>(
                 seen.insert(key.clone());
             }
             if traversal.is_none_or(|t| t.expandable(&row)) {
-                let copy = row.clone();
-                queued.grow(row_bytes(&copy))?;
-                size += row_bytes(&copy);
-                work.push_back((copy, depth));
+                // Validate the probe once, before sorting. A conversion
+                // failure must never turn into a NULL comparison key.
+                let probe = match lookup {
+                    Some((_, slot)) => row.get(slot).ok_or(Error::MissingInput)?
+                        .as_i64().map_err(Error::from)?,
+                    None => None,
+                };
+                let values = row.clone();
+                queued.grow(row_bytes(&values) + size_of::<WorkRow>())?;
+                work.push_back(WorkRow { values, level: depth, probe });
             }
             output.push(row);
         }
