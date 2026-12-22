@@ -54,16 +54,20 @@ pub(super) fn prefer_covering(rows: f32, payload: i64, columns: &[Column], keys:
     heap_pages(rows, payload.max(fixed)) > index_pages_cost(rows, key_bytes) + 0.005 * rows
 }
 
-// The executor buffers a Vec<ScalarValue> per row. Include the payload
-// as an allowance for indirect data. The statement budget still applies
-// to actual allocations when the statistics underestimate the input.
-pub(super) fn fits_buffer(rows: f32, payload: i64, slots: usize, limit: usize) -> bool {
+// Keep the planner's work_mem estimate in tuple bytes, as for
+// cost_material in PostgreSQL. Separately check the actual decoded row
+// layout against the executor's share of the statement budget. At run
+// time reservations enforce the latter even with stale statistics.
+pub(super) fn fits_buffer(rows: f32, payload: i64, slots: usize, work_mem: usize) -> bool {
     use std::mem::size_of;
     use values::ScalarValue;
 
     let inline =
         size_of::<Vec<ScalarValue>>() as f64 + slots as f64 * size_of::<ScalarValue>() as f64;
-    f64::from(rows) * (inline + payload.max(0) as f64) <= limit as f64
+    let limit = executor::plan::InnerReuse::buffer_limit(sql_function::DEFAULT_MEMORY_BUDGET_BYTES);
+    let rows = f64::from(rows);
+    heap_pages(rows, payload) * PAGE <= work_mem as f64
+        && rows * (inline + payload.max(0) as f64) <= limit as f64
 }
 
 // For a cached inner input, compare testing every row against a

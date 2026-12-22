@@ -352,7 +352,7 @@ impl<'m, S> Prepared<'m, S> {
                     break;
                 }
                 let bytes = retained.saturating_add(values.capacity().saturating_mul(size_of::<Vec<ScalarValue>>()));
-                if bytes > control.memory_budget_bytes() / 4 || reservation.resize(bytes).is_err() {
+                if bytes > InnerReuse::buffer_limit(control.memory_budget_bytes()) || reservation.resize(bytes).is_err() {
                     complete = false;
                     break;
                 }

@@ -337,6 +337,14 @@ pub enum InnerReuse {
     Empty,
 }
 
+impl InnerReuse {
+    /// The rest of the statement must still be able to build and
+    /// consume the outer relation and produce the join result.
+    pub const fn buffer_limit(statement_bytes: usize) -> usize {
+        statement_bytes / 4
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct RecordKey {
     pub input: InputSlot,
