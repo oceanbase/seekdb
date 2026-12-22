@@ -137,11 +137,12 @@ def throughput(builds, root, args):
     sequences = {label: {} for label, _ in builds}
     tables = {}
     with ExitStack() as stack:
-        clients = []
+        connections = []
         for label, binary in builds:
             port, clock = stack.enter_context(timed_server(binary, root / label, root / f"{label}.log"))
-            clients.append((label, port, stack.enter_context(connect(port, "")), clock))
+            connections.append((label, port, stack.enter_context(connect(port, "")), clock))
         for trial in range(args.trials):
+            clients = connections[::-1] if trial % 2 else connections.copy()
             for cache in args.cache:
                 if args.case in ("throughput", "sequence"):
                     for kind in ("hot", "independent"):
@@ -151,15 +152,15 @@ def throughput(builds, root, args):
                             sequences[label].update(ends)
                             report(build=label, trial=trial, workload=kind, **stats)
                         clients.reverse()
-                if args.case in ("throughput", "identity"):
-                    for kind in ("insert", "batch", "copy", "upsert"):
+                if args.case in ("throughput", "identity", "upsert"):
+                    kinds = ("upsert",) if args.case == "upsert" else ("insert", "batch", "copy", "upsert")
+                    for kind in kinds:
                         table = f"t_{trial}_{cache}_{kind}"
                         tables[table] = (kind == "upsert", cache)
                         for label, _, db, clock in clients:
                             stats = identity(db, table, kind, cache, args, clock)
                             report(build=label, trial=trial, workload=kind, **stats)
                         clients.reverse()
-            clients.reverse()
 
     for label, binary in builds:
         with server(binary, root / label, "", root / f"{label}.log") as port, connect(port, "") as db:
@@ -256,7 +257,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--baseline", type=Path)
-    parser.add_argument("--case", choices=("throughput", "sequence", "identity", "lifecycle"),
+    parser.add_argument("--case", choices=("throughput", "sequence", "identity", "upsert", "lifecycle"),
                         default="throughput", help="throughput runs sequence and identity, lifecycle requires Linux")
     parser.add_argument("--databases", type=int, default=32, help="Linux lifecycle mode only")
     parser.add_argument("--objects", type=int, default=256, help="Linux lifecycle mode only")
@@ -269,7 +270,7 @@ def main():
     args = parser.parse_args()
     if min(args.databases, args.objects, args.rows, args.clients, args.sequences, args.batch, args.trials, *args.cache) <= 0:
         parser.error("all counts must be positive")
-    if args.case in ("throughput", "identity") and args.rows % 2:
+    if args.case in ("throughput", "identity", "upsert") and args.rows % 2:
         parser.error("rows must be even for a 50% UPSERT conflict rate")
     if args.case in ("throughput", "sequence") and args.sequences % args.clients:
         parser.error("sequences must be a multiple of clients")
