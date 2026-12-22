@@ -30,6 +30,7 @@ mod json;
 mod privilege;
 mod range;
 mod sequence;
+mod routine;
 
 fn text_arg(value: &ScalarValue) -> error::Result<&str> {
     let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
@@ -387,10 +388,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(scalar::text_array(names.into_iter().map(Some).collect()))
 
             }
-            (SqlSource { oid, .. }, args) => self.session.call_sql_source(self.access, oid, args,
-                self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(), self.attempt()),
-            (Block { oid, types, .. }, args) => self.session.call_block(self.access, oid, types, args,
-                self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(), self.attempt()),
+            (Stored(call), args) => self.invoke_routine(call, args),
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
             (TrimLeft | TrimRight | TrimBoth, [input, rest @ ..]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
@@ -742,9 +740,8 @@ impl Calls<'_> {
         set: sql_function::SetContext<'_>,
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, scalar::Error> {
         match (function, arguments) {
-            (SessionFunction::Block { oid, types, .. }, args) => {
-                let rows = self.session.block_rows(self.access, oid, types, args, set,
-                    self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(), self.attempt()).map_err(function_error)?;
+            (SessionFunction::Stored(call), args) => {
+                let rows = self.invoke_routine_set(call, args, set).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
             // This installation has no extension control files or loader.

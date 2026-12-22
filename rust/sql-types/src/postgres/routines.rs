@@ -99,6 +99,23 @@ impl NullBehavior {
     }
 }
 
+/// Catalog routines share the session calling convention, including
+/// strictness and the concrete types selected during overload resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoutineCall {
+    pub oid: Oid,
+    pub language: RoutineLanguage,
+    pub strict: bool,
+    pub returns_set: bool,
+    pub types: super::polymorphic::PolymorphicTypes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineLanguage {
+    Sql,
+    PlPgSql,
+}
+
 /// Resolved at bind time, evaluated against the executing session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionFunction {
@@ -116,8 +133,7 @@ pub enum SessionFunction {
     AvailableExtensions,
     Unnest(Oid),
     CurrentSchemas,
-    SqlSource { oid: Oid, strict: bool },
-    Block { oid: Oid, strict: bool, returns_set: bool, types: super::polymorphic::PolymorphicTypes },
+    Stored(RoutineCall),
     ToJson(Option<Oid>),
     TrimBoth,
     TrimLeft,
@@ -231,11 +247,11 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
+        matches!(self, Self::Stored(RoutineCall { returns_set: true, .. }) | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::RangeConstructor(_) | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::SqlSource { strict: false, .. })
+        !matches!(self, Self::RangeConstructor(_) | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Stored(RoutineCall { strict: false, .. }))
     }
 }
 

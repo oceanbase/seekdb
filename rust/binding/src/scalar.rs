@@ -591,7 +591,7 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 let ty = value.sql_type().ok_or_else(sql_error::unsupported)?;
-                if ty.oid() == Oid::RECORD && matches!(&value, Expr::Call { sql: Some(f), .. } if f.plpgsql && !f.returns_set) {
+                if ty.oid() == Oid::RECORD && matches!(&value, Expr::Call { sql: Some(f), .. } if f.routine_call().is_some() && !f.returns_set) {
                     let (slot, (_, result)) = value.output_fields().into_iter().enumerate()
                         .find(|(_, (field, _))| field == name)
                         .ok_or_else(|| sql_error::Diagnostic::error(

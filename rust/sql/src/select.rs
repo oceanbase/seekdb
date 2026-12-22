@@ -551,7 +551,7 @@ impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
     }
 }
 
-// Only a single, uncorrelated PL projection can use the debug worker.
+// Only a single, uncorrelated routine projection can use the debug worker.
 // Unclassified expressions stay on the ordinary execution path.
 pub(crate) fn scalar_function_safety(query: &query::Query<'_>) -> Option<query::ParallelSafety> {
     use query::{Function, ParallelSafety};
@@ -561,7 +561,7 @@ pub(crate) fn scalar_function_safety(query: &query::Query<'_>) -> Option<query::
             Expr::Null | Expr::Boolean(_) | Expr::Literal(_) | Expr::Parameter(_)
                 | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } => return Some(()),
             Expr::Call { function: Function::Sql { .. }, sql: Some(def), operands, .. }
-                if def.plpgsql && !def.returns_set && !def.result.is_composite()
+                if def.uses_block() && !def.returns_set && !def.result.is_composite()
                     && !def.result.is_domain() && def.result.oid() != sql_types::Oid::RECORD => {
                 *safety = Some(safety.map_or(def.parallel, |other| other.max(def.parallel)));
                 operands

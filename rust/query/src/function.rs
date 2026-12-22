@@ -166,6 +166,26 @@ impl SqlFunction {
         Ok(())
     }
 
+    /// Expression bodies can run in a standalone evaluator. Source bodies
+    /// need the session's language handler and the caller's transaction.
+    pub fn routine_call(&self) -> Option<sql_types::postgres::routines::RoutineCall> {
+        use sql_types::postgres::routines::{RoutineCall, RoutineLanguage};
+        let language = if matches!(self.body, FunctionBody::SqlSource(_)) {
+            RoutineLanguage::Sql
+        } else if self.uses_block() {
+            RoutineLanguage::PlPgSql
+        } else {
+            return None;
+        };
+        Some(RoutineCall {
+            oid: self.oid,
+            language,
+            strict: self.strict,
+            returns_set: self.returns_set,
+            types: self.polymorphic,
+        })
+    }
+
     pub fn uses_block(&self) -> bool {
         self.plpgsql && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
     }

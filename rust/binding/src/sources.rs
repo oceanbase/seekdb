@@ -956,7 +956,7 @@ fn bind_record_columns(
         error::Error::from(Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(node.span().start))
     };
     let anonymous = matches!(argument, Expr::Call { sql: Some(f), .. }
-        if f.plpgsql && f.result.oid() == Oid::RECORD && matches!(&f.body, FunctionBody::Block { outputs, .. } if outputs.is_empty()));
+        if f.routine_call().is_some() && f.result.oid() == Oid::RECORD && matches!(&f.body, FunctionBody::Block { outputs, .. } if outputs.is_empty()));
     let Some((first, _)) = table.column_definitions().next() else {
         if anonymous {
             return Err(syntax(r#"a column definition list is required for functions returning "record""#, table.argument));

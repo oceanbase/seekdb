@@ -276,7 +276,7 @@ impl<'a> Lowering<'a> {
         let result_type = match expression.try_return_type() {
             Some(declaration) if declaration.oid() == Oid::RECORD && (has_output_fields
                 || matches!(expression, Expr::Call { sql: Some(def), .. }
-                    if def.plpgsql && def.returns_set && !expression.output_fields().is_empty())) =>
+                    if def.routine_call().is_some() && def.returns_set && !expression.output_fields().is_empty())) =>
                 declaration.clone(),
             Some(declaration) => {
                 super::check_result_type(declaration, expression)?;
@@ -353,27 +353,10 @@ impl<'a> Lowering<'a> {
                     return self.expression(&inlined);
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
-                if matches!(def.body, query::FunctionBody::SqlSource(_)) && !self.standalone {
+                if let Some(call) = def.routine_call().filter(|_| !self.standalone) {
                     return Self::build(
                         PhysicalExprKind::SessionCall {
-                            function: sql_types::postgres::routines::SessionFunction::SqlSource {
-                                oid: def.oid, strict: def.strict,
-                            },
-                            fields: Box::default(),
-                            arguments,
-                        },
-                        result_type,
-                    );
-                }
-                if def.uses_block() && !self.standalone {
-                    return Self::build(
-                        PhysicalExprKind::SessionCall {
-                            function: sql_types::postgres::routines::SessionFunction::Block {
-                                oid: def.oid,
-                                strict: def.strict,
-                                returns_set: def.returns_set,
-                                types: def.polymorphic,
-                            },
+                            function: sql_types::postgres::routines::SessionFunction::Stored(call),
                             fields: if has_output_fields {
                                 expression.output_fields().into_iter().map(|(name, oid)| (name.to_owned(), oid)).collect()
                             } else {
