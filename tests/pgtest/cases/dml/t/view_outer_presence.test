@@ -1,0 +1,6 @@
+--disable_query_log
+CREATE TEMP TABLE p(k int);
+INSERT INTO p VALUES(1),(2);
+CREATE TEMP VIEW pv AS SELECT k FROM p WHERE k=1;
+SELECT a.k,row_to_json(v) FROM p a LEFT JOIN pv v ON a.k=v.k ORDER BY 1;
+SELECT a.k,count(v) FROM p a LEFT JOIN pv v ON a.k=v.k GROUP BY a.k ORDER BY 1;

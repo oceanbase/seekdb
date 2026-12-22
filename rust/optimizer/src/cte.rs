@@ -53,7 +53,7 @@ fn localize_ctes<'sql>(
                 let (origin, entries) = scopes.iter_mut().rev().nth(reference.levels).ok_or(Unsupported)?;
                 let mut table = entries.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
                 if depth > *origin {
-                    rebase(&mut table.query, 0, depth - *origin);
+                    rebase(&mut table.query, depth - *origin);
                 }
                 reference.levels = 0;
                 reference.index = block.common_tables.len();
@@ -179,8 +179,8 @@ pub fn prune_scalar_outputs<'sql>(
 /// CTE definitions inherit the defining SELECT's parents. Moving a
 /// definition into a nested reader inserts additional parameter frames.
 /// References bound wholly inside the definition retain their depth.
-fn rebase(q: &mut Query<'_>, local: usize, added: usize) {
-    use query::{Expr, Source};
+fn rebase(q: &mut Query<'_>, added: usize) {
+    use query::Expr;
     fn lift(expr: &mut Expr, local: usize, added: usize) {
         match expr {
             Expr::OuterColumn { levels, .. } | Expr::OuterOutput { levels, .. } => {
@@ -189,50 +189,5 @@ fn rebase(q: &mut Query<'_>, local: usize, added: usize) {
             _ => expr.for_each_child_mut(|e| lift(e, local, added)),
         }
     }
-    let adjust = |expr: &mut Expr| lift(expr, local, added);
-    for entry in &mut q.projection { adjust(&mut entry.expression); }
-    for pred in q.filter.iter_mut().chain(&mut q.having) { pred.for_each_child_mut(adjust); }
-    for (_, source) in &mut q.sources.nodes {
-        if let Source::Join { conditions, .. } = source {
-            for pred in conditions { pred.for_each_child_mut(adjust); }
-        }
-    }
-    for key in q.order.iter_mut().chain(q.grouping.iter_mut().flat_map(|g| &mut g.keys)) {
-        adjust(&mut key.expression);
-    }
-    if let Some(limit) = &mut q.limit {
-        for bound in limit.count.iter_mut().chain(&mut limit.offset) { adjust(&mut bound.expression); }
-    }
-    for entry in &mut q.relations {
-        match entry {
-            RangeTableEntry::Table(table) => {
-                if let Some(snapshot) = &mut table.snapshot { adjust(snapshot); }
-                if let Some(query::SampleClause::Table { percent, seed, .. }) = &mut table.sampling {
-                    adjust(percent);
-                    if let Some(seed) = seed { adjust(seed); }
-                }
-            }
-            RangeTableEntry::Derived { query, lateral, snapshot, .. } => {
-                if let Some(snapshot) = snapshot { adjust(snapshot); }
-                rebase(query, local + usize::from(*lateral), added);
-            }
-            RangeTableEntry::Values { cells, .. } => cells.iter_mut().for_each(adjust),
-            RangeTableEntry::Generator { argument, .. } => adjust(argument),
-            RangeTableEntry::JsonTable(table) => adjust(&mut table.document),
-            _ => {}
-        }
-    }
-    for sub in &mut q.subqueries { rebase(sub, local + 1, added); }
-    for def in &mut q.common_tables { rebase(&mut def.query, local, added); }
-    if let Some(set) = &mut q.set {
-        match &mut set.input {
-            SetInput::Compound(branches) => {
-                for branch in branches { rebase(&mut branch.query, local, added); }
-            }
-            SetInput::Recursive(branches, _) => {
-                for branch in branches.iter_mut() { rebase(branch, local, added); }
-            }
-            SetInput::Values { rows, .. } => rows.iter_mut().for_each(adjust),
-        }
-    }
+    super::visit_scoped_expressions(q, 0, |expr, depth| lift(expr, depth, added));
 }

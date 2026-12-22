@@ -116,7 +116,9 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
                         c.column_type.sql_type.clone(),
                     )
                 }
-                RangeTableEntry::Derived { query, .. } => (
+                // Views and derived tables both finalize their visible row
+                // before the join. The extra slot belongs only to that plan.
+                RangeTableEntry::Derived { query, .. } | RangeTableEntry::View { query, .. } => (
                     ColumnIdentity::Output(query::OutputOrdinal(query.projection.len())),
                     Oid::BOOL.sql_type(),
                 ),
@@ -211,7 +213,7 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
     }
     let scope = scopes.pop().unwrap();
     for (entry, witness) in q.relations.iter_mut().zip(scope) {
-        let RangeTableEntry::Derived { query, .. } = entry else {
+        let (RangeTableEntry::Derived { query, .. } | RangeTableEntry::View { query, .. }) = entry else {
             continue;
         };
         let Some(witness) = witness.filter(|w| w.used) else {

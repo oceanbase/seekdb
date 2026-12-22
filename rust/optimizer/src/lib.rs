@@ -894,6 +894,9 @@ fn plan_probes<'sql>(
         let independent = (child.subqueries.is_empty() || policy.is_some() || cache_array)
             && independent_probe(&child, 0);
         let nested = probe_kinds(&mut child);
+        // The source expands merged USING keys in all consumers. Keep
+        // targets, sort keys and nested subqueries attached until then.
+        let mut input = source(&mut child)?;
         let children = plan_probes(&mut child, nested, Default::default())?;
         let order = std::mem::take(&mut child.order);
         child.limit = None;
@@ -915,7 +918,6 @@ fn plan_probes<'sql>(
             target.expression = Expr::Boolean(true);
             target.sql_type = target.expression.try_return_type().cloned();
         }
-        let mut input = source(&mut child)?;
         let children = attach_source_probes(&mut input, children)?;
         if policy.is_some() {
             let LogicalPlan::Scan { lock, .. } = &mut input else { return Err(Unsupported) };
@@ -1174,23 +1176,14 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                                     test.for_each_child_mut(|e| expand(e, 0));
                                 }
                             }
+                            // A non-lateral sibling cannot see this join. Its
+                            // local USING keys may reuse the same indexes.
                             for relation in relations.as_mut_slice() {
-                                if let RangeTableEntry::Generator { argument, .. } = relation {
-                                    expand(argument, 0);
+                                if !matches!(relation, RangeTableEntry::Derived { lateral: false, .. }) {
+                                    visit_relation_expressions(relation, 0, expand);
                                 }
                             }
-                            for target in &mut query.projection { expand(&mut target.expression, 0); }
-                            if let Some(group) = &mut query.grouping {
-                                for k in &mut group.keys { expand(&mut k.expression, 0); }
-                            }
-                            for k in &mut query.order { expand(&mut k.expression, 0); }
-                            for test in query.filter.iter_mut().chain(&mut query.having) {
-                                test.for_each_child_mut(|e| expand(e, 0));
-                            }
-                            for child in &mut query.subqueries {
-                                for t in &mut child.projection { expand(&mut t.expression, 1); }
-                                for p in &mut child.filter { p.for_each_child_mut(|e| expand(e, 1)); }
-                            }
+                            visit_scoped_expressions(query, 0, expand);
                         }
                         stack.push(Err((kind, conditions)));
                         stack.push(Ok(right));
@@ -1243,7 +1236,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::View { table, query } if table.snapshot.is_none() && table.sampling.is_none()
             && table.partitions.is_none() && table.index_hints.is_none() => {
             return Ok(LogicalPlan::Inline {
-                row_presence: false,
+                row_presence: query.options.row_presence,
                 lateral: false,
                 input: Box::new(optimize_block(*query, false)?),
                 alias: table.alias.map_or_else(|| table.name.clone(), |name| name.into_owned()),
@@ -1262,6 +1255,69 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         return Ok(LogicalPlan::Sample { table, block, percent: *percent, seed: seed.map(|s| *s) });
     }
     Ok(LogicalPlan::Scan { relation: id, table, lock: None })
+}
+
+/// Visit each expression root with its parameter-frame depth. Only
+/// scalar subqueries and lateral inputs add a frame. Set branches,
+/// WITH definitions and ordinary derived tables inherit the parent scope.
+fn visit_scoped_expressions(
+    q: &mut Query<'_>,
+    depth: usize,
+    visit: impl Fn(&mut Expr, usize) + Copy,
+) {
+    let adjust = |expr: &mut Expr| visit(expr, depth);
+    for entry in &mut q.projection { adjust(&mut entry.expression); }
+    for pred in q.filter.iter_mut().chain(&mut q.having) { pred.for_each_child_mut(adjust); }
+    for (_, source) in &mut q.sources.nodes {
+        if let Source::Join { conditions, .. } = source {
+            for pred in conditions { pred.for_each_child_mut(adjust); }
+        }
+    }
+    for key in q.order.iter_mut().chain(q.grouping.iter_mut().flat_map(|g| &mut g.keys)) {
+        adjust(&mut key.expression);
+    }
+    if let Some(limit) = &mut q.limit {
+        for bound in limit.count.iter_mut().chain(&mut limit.offset) { adjust(&mut bound.expression); }
+    }
+    for entry in &mut q.relations { visit_relation_expressions(entry, depth, visit); }
+    for sub in &mut q.subqueries { visit_scoped_expressions(sub, depth + 1, visit); }
+    for def in &mut q.common_tables { visit_scoped_expressions(&mut def.query, depth, visit); }
+    if let Some(set) = &mut q.set {
+        match &mut set.input {
+            SetInput::Compound(branches) => {
+                for branch in branches { visit_scoped_expressions(&mut branch.query, depth, visit); }
+            }
+            SetInput::Recursive(branches, _) => {
+                for branch in branches.iter_mut() { visit_scoped_expressions(branch, depth, visit); }
+            }
+            SetInput::Values { rows, .. } => rows.iter_mut().for_each(adjust),
+        }
+    }
+}
+
+fn visit_relation_expressions(
+    entry: &mut RangeTableEntry<'_>,
+    depth: usize,
+    visit: impl Fn(&mut Expr, usize) + Copy,
+) {
+    let adjust = |expr: &mut Expr| visit(expr, depth);
+    match entry {
+        RangeTableEntry::Table(table) => {
+            if let Some(snapshot) = &mut table.snapshot { adjust(snapshot); }
+            if let Some(query::SampleClause::Table { percent, seed, .. }) = &mut table.sampling {
+                adjust(percent);
+                if let Some(seed) = seed { adjust(seed); }
+            }
+        }
+        RangeTableEntry::Derived { query, lateral, snapshot, .. } => {
+            if let Some(snapshot) = snapshot { adjust(snapshot); }
+            visit_scoped_expressions(query, depth + usize::from(*lateral), visit);
+        }
+        RangeTableEntry::Values { cells, .. } => cells.iter_mut().for_each(adjust),
+        RangeTableEntry::Generator { argument, .. } => adjust(argument),
+        RangeTableEntry::JsonTable(table) => adjust(&mut table.document),
+        _ => {}
+    }
 }
 
 /// Group keys and correlated references to a USING column must use the
