@@ -68,10 +68,18 @@ pub struct ProbeRows {
     pub output: f64,
 }
 
-pub type ProbeCost = fn(crate::path::ProbeKind, Option<ProbeRows>) -> f64;
+/// Primary points bypass enumeration. Equal scores use declaration order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProbeKind {
+    Index(Rank),
+    Lookup,
+    NestedLoop,
+}
 
-pub fn probe(kind: crate::path::ProbeKind, rows: Option<ProbeRows>) -> f64 {
-    use crate::path::ProbeKind::*;
+pub type ProbeCost = fn(ProbeKind, Option<ProbeRows>) -> f64;
+
+pub fn probe(kind: ProbeKind, rows: Option<ProbeRows>) -> f64 {
+    use ProbeKind::*;
     // Equal scores retain the deterministic preference for an index, then lookup.
     let Some(ProbeRows { outer, inner, output }) = rows else {
         return 0.;

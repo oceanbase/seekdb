@@ -16,7 +16,7 @@
 
 use crate::{
     cost, join, path,
-    prep::{
+    logical_optimizer::{
         ColumnOnLeft, FoldIntegerKeys, Pipeline, PlanRule, PredicatePushDown, PredicateRule,
         PruneRanges,
     },

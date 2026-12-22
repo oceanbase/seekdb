@@ -14,7 +14,7 @@
 
 //! Collect the unary output operators belonging to a single query block.
 
-use crate::{plan::ProjectionSpec, prep::pushdown::local_relation, LogicalPlan, RowLimit, Unsupported};
+use crate::{plan::ProjectionSpec, access::local_relation, LogicalPlan, RowLimit, Unsupported};
 use query::{JoinKind, Predicate};
 
 pub(super) struct Block<'sql> {

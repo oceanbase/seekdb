@@ -14,17 +14,9 @@
 
 //! Bounded left-deep search for reorderable inner equijoins.
 
-use super::method::ProbeKind;
 use crate::access::Rank;
-use crate::cost::{ProbeCost, ProbeRows};
-use crate::planner::best::valid_cost;
-
-pub struct JoinStats {
-    pub primary: u64,
-    pub rows: Option<f64>,
-    /// Column ID and whether a single-column equality is unique.
-    pub indexes: Vec<(u64, bool)>,
-}
+use crate::cost::{ProbeCost, ProbeKind, ProbeRows};
+use crate::physical_planner::best::valid_cost;
 
 /// A strategy proposes a full permutation, or None to keep the input order.
 pub type Search = fn(&[Input], &[Edge], ProbeCost) -> Option<Vec<usize>>;

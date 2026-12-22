@@ -15,7 +15,7 @@
 //! Structural and predicate rewrites over bound plans.
 
 mod predicate;
-pub(crate) mod pushdown;
+mod pushdown;
 mod rules;
 mod tree;
 
@@ -24,9 +24,23 @@ pub use pushdown::PredicatePushDown;
 pub use rules::{ColumnOnLeft, FoldIntegerKeys, PruneRanges};
 pub use tree::{PlanRule, Traversal};
 
+use crate::{LogicalPlan, Unsupported};
+
+pub(crate) fn rewrite(
+    plan: &mut LogicalPlan<'_>,
+    predicates: &Pipeline,
+    rules: &[&dyn PlanRule],
+) -> Result<(), Unsupported> {
+    plan.apply_rule(predicates)?;
+    for &rule in rules {
+        plan.apply_rule(rule)?;
+    }
+    Ok(())
+}
+
 impl PlanRule for Pipeline {
-    fn rewrite(&self, node: &mut crate::LogicalPlan<'_>) -> Result<(), crate::Unsupported> {
-        if let crate::LogicalPlan::Filter { predicates, .. } = node {
+    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
+        if let LogicalPlan::Filter { predicates, .. } = node {
             self.run(predicates);
         }
         Ok(())

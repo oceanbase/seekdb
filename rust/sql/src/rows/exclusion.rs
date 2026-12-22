@@ -56,14 +56,14 @@ fn bounds<'a>(table: &'a Relation, predicate: &Predicate, out: &mut Vec<Range<'a
             operators: [start, end],
             ..
         } if start.cast.is_none() && end.cast.is_none()
-            && codegen::key_comparison(start.operator) == Some(Ge)
-            && codegen::key_comparison(end.operator) == Some(Le) => (subject, Some((lower, false)), Some((upper, false))),
+            && optimizer::access::key_comparison(start.operator) == Some(Ge)
+            && optimizer::access::key_comparison(end.operator) == Some(Le) => (subject, Some((lower, false)), Some((upper, false))),
         Predicate::Compare {
             left,
             right,
             operator,
             ..
-        } => match codegen::key_comparison(*operator) {
+        } => match optimizer::access::key_comparison(*operator) {
             Some(Eq) => (left, Some((right, false)), Some((right, false))),
             Some(operation @ (Gt | Ge)) => (left, Some((right, operation == Gt)), None),
             Some(operation @ (Lt | Le)) => (left, None, Some((right, operation == Lt))),

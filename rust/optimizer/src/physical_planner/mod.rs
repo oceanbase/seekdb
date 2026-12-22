@@ -25,17 +25,12 @@ mod subquery;
 use self::block::Block;
 use crate::{plan::OptimizedPlan, LogicalPlan, Optimizer, PlanCatalog};
 
-pub fn optimize<'sql, C: PlanCatalog>(
-    query: query::Query<'sql>,
+pub(super) fn plan<'sql, C: PlanCatalog>(
+    logical: LogicalPlan<'sql>,
     catalog: &mut C,
     parallel: bool,
     optimizer: &Optimizer,
 ) -> Result<OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
-    let mut logical = crate::logical_plan(query)?;
-    logical.apply_rule(&optimizer.predicates)?;
-    for &rule in &optimizer.plan_rules {
-        logical.apply_rule(rule)?;
-    }
     Planner { catalog, optimizer }.block(logical, parallel, false)
 }
 

@@ -15,8 +15,10 @@
 //! The handoff to codegen. Expressions retain bound column identities.
 //! All storage handles are already authorized and access choices are final.
 
-use crate::{path::AccessStrategy, RowLimit, SubqueryTest};
-use crate::access::PrimaryKeySelection;
+pub use crate::catalog::ColumnOrigin;
+use crate::access::{IndexSearch, PrimaryKeySelection};
+use crate::catalog::FulltextIndex;
+use crate::{RowLimit, SubqueryTest};
 use query::{Expr, JoinKind, Predicate, SortKey, TargetEntry, Var};
 
 #[derive(Default)]
@@ -36,6 +38,20 @@ pub struct OptimizedPlan<'sql, T, I> {
     pub spec: ProjectionSpec<'sql>,
     pub input: Source<'sql, T, I>,
     pub limit: RowLimit,
+}
+
+pub enum AccessStrategy<I> {
+    Base(PrimaryKeySelection),
+    Index {
+        storage: I,
+        value: IndexSearch,
+    },
+    ParallelScan,
+    Fulltext {
+        index: FulltextIndex,
+        matched: query::FulltextMatch,
+        output: u64,
+    },
 }
 
 pub enum Source<'sql, T, I> {
@@ -132,13 +148,6 @@ pub enum ProbeStrategy<'sql, T, I> {
         spec: ProjectionSpec<'sql>,
         children: Vec<Probe<'sql, T, I>>,
     },
-}
-#[derive(Clone, Default)]
-pub struct ColumnOrigin {
-    pub schema: Vec<u8>,
-    pub alias: Vec<u8>,
-    pub table: Vec<u8>,
-    pub primary_key: Option<u64>,
 }
 
 pub enum ColumnOrigins {

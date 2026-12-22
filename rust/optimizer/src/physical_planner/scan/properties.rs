@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Column coverage, output layout and ordering guarantees for scans.
-use super::AccessStrategy;
+use crate::plan::AccessStrategy;
 use crate::{plan::ProjectionSpec, ScanTable, Unsupported};
 use crate::access::{IndexSearch, PrimaryKeySelection};
 use query::{ColumnRef, Comparison, Expr, Predicate};

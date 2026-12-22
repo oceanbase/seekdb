@@ -14,8 +14,23 @@
 
 //! Statement-local metadata and binding ownership. Search only borrows statistics.
 
-use crate::{access::IndexColumn, join::JoinStats, plan::ColumnOrigin, Unsupported};
+use crate::{access::IndexColumn, Unsupported};
 use query::RelationRef;
+
+#[derive(Clone, Default)]
+pub struct ColumnOrigin {
+    pub schema: Vec<u8>,
+    pub alias: Vec<u8>,
+    pub table: Vec<u8>,
+    pub primary_key: Option<u64>,
+}
+
+pub struct JoinStats {
+    pub primary: u64,
+    pub rows: Option<f64>,
+    /// Column ID and whether a single-column equality is unique.
+    pub indexes: Vec<(u64, bool)>,
+}
 
 /// Metadata needed to select a fulltext access path.
 pub struct FulltextIndex {

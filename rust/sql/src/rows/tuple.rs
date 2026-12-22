@@ -42,7 +42,7 @@ pub(super) fn choose(
                 },
             operator,
             ..
-        }] if fields.len() == values.len() => match codegen::key_comparison(*operator) {
+        }] if fields.len() == values.len() => match optimizer::access::key_comparison(*operator) {
             Some(operation @ (Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge)) =>
                 Some((fields, values, operation)),
             _ => None,
@@ -55,7 +55,7 @@ pub(super) fn choose(
                 matches!(
                     p,
                     Predicate::Compare { operator, .. }
-                        if codegen::key_comparison(*operator) == Some(Comparison::Eq)
+                        if optimizer::access::key_comparison(*operator) == Some(Comparison::Eq)
                 )
             }))
     {

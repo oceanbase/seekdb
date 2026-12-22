@@ -607,7 +607,7 @@ impl ReadCatalog for &Access<'_> {
             let query::Predicate::Compare {
                 operator, left, right, ..
             } = predicate else { continue; };
-            if codegen::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) {
+            if optimizer::access::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) {
                 continue;
             }
             let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };

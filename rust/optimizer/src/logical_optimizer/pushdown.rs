@@ -14,24 +14,12 @@
 
 //! Move safe comparisons to their owning scan within a plain inner join.
 use super::{PlanRule, Traversal};
-use crate::{LogicalPlan, Unsupported};
-use query::{ColumnRef, ComparisonType, Expr, JoinKind, Predicate, RelationIndex};
+use crate::{access::local_relation, LogicalPlan, Unsupported};
+use query::{JoinKind, Predicate};
 
 /// Split local WHERE comparisons from the residual above a left-deep inner join.
 /// Keep ON conditions in their original scope for join validation and search.
 pub struct PredicatePushDown;
-
-pub(crate) fn local_relation(predicate: &Predicate) -> Option<RelationIndex> {
-    match predicate {
-        Predicate::Compare {
-            comparison_type: ComparisonType::Value,
-            left: Expr::Column(ColumnRef::Column(v)),
-            right: Expr::SignedInteger { .. },
-            ..
-        } if v.column_type.sql_type.is_signed_integer() => Some(v.relation),
-        _ => None,
-    }
-}
 
 impl PlanRule for PredicatePushDown {
     fn traversal(&self) -> Traversal {

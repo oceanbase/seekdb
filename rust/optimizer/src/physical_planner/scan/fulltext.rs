@@ -19,7 +19,7 @@ use query::{
 };
 
 use crate::Unsupported;
-use super::AccessStrategy;
+use crate::plan::AccessStrategy;
 
 pub(crate) fn fulltext_search<I>(
     matched: FulltextMatch, projection: &[TargetEntry<'_>], relation: RelationIndex,

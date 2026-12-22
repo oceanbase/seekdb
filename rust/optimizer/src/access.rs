@@ -14,7 +14,7 @@
 
 //! Derive inclusive storage bounds without discarding residual filters.
 
-use query::{BoundParameter, BoundWrite, ColumnRef, Comparison, ComparisonOperator, Expr, Predicate, Var};
+use query::{BoundParameter, BoundWrite, ColumnRef, Comparison, ComparisonOperator, ComparisonType, Expr, Predicate, RelationIndex, Var};
 
 #[derive(Clone, Copy)]
 pub enum PrimaryKeyOperand {
@@ -80,6 +80,19 @@ impl IndexColumn {
         } else {
             Rank::Equality
         }
+    }
+}
+
+/// Recognize a scan-local comparison while preserving the original relation ID.
+pub(crate) fn local_relation(predicate: &Predicate) -> Option<RelationIndex> {
+    match predicate {
+        Predicate::Compare {
+            comparison_type: ComparisonType::Value,
+            left: Expr::Column(ColumnRef::Column(v)),
+            right: Expr::SignedInteger { .. },
+            ..
+        } if v.column_type.sql_type.is_signed_integer() => Some(v.relation),
+        _ => None,
     }
 }
 

@@ -14,7 +14,6 @@
 
 //! Choose a scan and its output layout from the query block's requirements.
 
-pub mod access;
 mod fulltext;
 mod index;
 mod properties;
@@ -22,29 +21,14 @@ mod properties;
 pub(super) use fulltext::match_predicate;
 pub use index::{equality, range, IndexRule};
 
-use self::access::{read_primary, IndexSearch, PrimaryKeyOperand, PrimaryKeySelection, Rank};
+use crate::access::{read_primary, IndexSearch, PrimaryKeyOperand, PrimaryKeySelection, Rank};
 use self::fulltext::fulltext_search;
 use self::properties::ScanGoal;
 use super::{best::Best, cost::ScanEstimate};
-use crate::catalog::FulltextIndex;
-use crate::plan::{ProjectionSpec, Source};
+use crate::plan::{AccessStrategy, ProjectionSpec, Source};
 use crate::{Optimizer, PlanCatalog, ScanTable, Unsupported};
 use catalog_types::name_matches;
 use query::{ColumnRef, Expr, FulltextMatch, Predicate, RelationIndex, RelationRef};
-
-pub enum AccessStrategy<I> {
-    Base(PrimaryKeySelection),
-    Index {
-        storage: I,
-        value: IndexSearch,
-    },
-    ParallelScan,
-    Fulltext {
-        index: FulltextIndex,
-        matched: query::FulltextMatch,
-        output: u64,
-    },
-}
 
 /// A primary-only range needs no secondary metadata. Leave the choice of
 /// operators on other columns to the registered rules, including range rules.

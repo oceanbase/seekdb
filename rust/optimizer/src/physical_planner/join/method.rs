@@ -13,25 +13,17 @@
 // limitations under the License.
 
 //! Choose how to probe an inner relation after join order is known.
-use crate::planner::best::Best;
+use crate::cost::{ProbeCost, ProbeKind, ProbeRows};
+use crate::physical_planner::best::Best;
 use crate::{
-    access::Rank,
     plan::{Input, JoinMethod},
     PlanCatalog,
 };
 
-/// Primary points bypass enumeration. Equal scores use declaration order.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ProbeKind {
-    Index(Rank),
-    Lookup,
-    NestedLoop,
-}
-
 pub(super) fn join_method<C: PlanCatalog>(
     catalog: &mut C,
-    estimate: crate::cost::ProbeCost,
-    rows: Option<crate::cost::ProbeRows>,
+    estimate: ProbeCost,
+    rows: Option<ProbeRows>,
     inner: &Input<'_, C::Table, C::Index>,
     kind: query::JoinKind,
     keys: impl Iterator<Item = (Vec<query::Var>, u64)>,

@@ -16,16 +16,17 @@
 
 mod equality;
 mod keys;
-pub(crate) mod method;
+mod method;
 mod reorder;
 mod search;
 
-pub use search::{order, Edge, IndexKeys, Input, JoinStats, Search};
+pub use crate::catalog::JoinStats;
+pub use search::{order, Edge, IndexKeys, Input, Search};
 
 use super::{scan, Planner};
-use crate::access::{read_primary, PrimaryKeySelection};
+use crate::access::{local_relation, read_primary, PrimaryKeySelection};
 use crate::plan::{self, JoinMethod, JoinPlan, JoinStep, Source};
-use crate::{prep::pushdown, LogicalPlan, PlanCatalog, Unsupported};
+use crate::{LogicalPlan, PlanCatalog, Unsupported};
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 
 impl<C: PlanCatalog> Planner<'_, C> {
@@ -71,7 +72,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 break;
             };
             conditions.extend(local.extract_if(.., |p| {
-                pushdown::local_relation(p) == Some(*relation) && self.optimizer.can_push(p, relation.0 + 1)
+                local_relation(p) == Some(*relation) && self.optimizer.can_push(p, relation.0 + 1)
             }));
             node = left;
         }

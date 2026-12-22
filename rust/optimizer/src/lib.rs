@@ -12,22 +12,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Query -> logic -> prep -> path selection -> plan. Only codegen binds execution slots.
+//! Build a logical tree, apply logical rules, then select physical paths.
+//! SQL supplies bound metadata. Codegen consumes the selected plan.
 
+pub mod access;
 pub mod catalog;
 mod config;
-mod logic;
+pub mod logical_optimizer;
+mod logical_plan;
+mod physical_planner;
 pub mod plan;
-mod planner;
-pub mod prep;
 
 pub use catalog::{PlanCatalog, ScanTable};
 pub use config::Optimizer;
-pub use logic::{key_output, logical_plan, LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
-pub use planner::{cost, join, optimize, scan::access};
+pub use logical_optimizer as prep;
+pub use logical_plan::{
+    key_output, logical_plan, LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported,
+};
+pub use physical_planner::{cost, join};
 
 /// Public path types and index rules shared with SQL and codegen.
 pub mod path {
-    pub use crate::planner::join::method::ProbeKind;
-    pub use crate::planner::scan::{equality, range, AccessStrategy, IndexRule};
+    pub use crate::cost::ProbeKind;
+    pub use crate::physical_planner::scan::{equality, range, IndexRule};
+    pub use crate::plan::AccessStrategy;
+}
+
+pub fn optimize<'sql, C: PlanCatalog>(
+    query: query::Query<'sql>,
+    catalog: &mut C,
+    parallel: bool,
+    optimizer: &Optimizer,
+) -> Result<plan::OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
+    let mut logical = logical_plan(query)?;
+    logical_optimizer::rewrite(&mut logical, &optimizer.predicates, &optimizer.plan_rules)?;
+    physical_planner::plan(logical, catalog, parallel, optimizer)
 }

@@ -19,7 +19,7 @@ pub use executor::QueryBatches;
 use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use optimizer::{plan::{ColumnOrigin, ColumnOrigins}, PlanCatalog, ScanTable};
-use optimizer::prep::FoldIntegerKeys;
+use optimizer::logical_optimizer::FoldIntegerKeys;
 
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
