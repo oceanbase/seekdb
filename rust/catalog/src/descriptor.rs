@@ -506,8 +506,19 @@ impl Reader<'_> {
                 });
             }
         }
+        let mut record_types = Vec::new();
+        for column in &schema.columns {
+            if !column.lifetime.contains(schema.generation) { continue; }
+            let Some(ty) = column.definition.sql_type.as_ref().map(SqlType::base_type)
+                .filter(|ty| ty.is_composite()) else { continue };
+            if !record_types.iter().any(|(oid, _)| *oid == ty.oid()) {
+                let fields = self.resolver().composite_fields(ty.oid())?;
+                record_types.push((ty.oid(), fields.into_iter().map(|(_, ty)| ty).collect()));
+            }
+        }
         Ok(Table {
             compiler: self.compiler,
+            record_types,
             name: c.relname.clone(),
             primary_name,
             primary_index_oid,

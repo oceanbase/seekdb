@@ -1017,6 +1017,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
         }
         Ok(Table {
             compiler: reader.compiler,
+            record_types: Vec::new(),
             name: d.name.into(),
             primary_name: None,
             primary_index_oid: None,

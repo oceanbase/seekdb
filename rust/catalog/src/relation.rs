@@ -261,10 +261,12 @@ impl Table {
                     &expr,
                 )?);
             }
+        }
+        if !self.record_types.is_empty() {
             for (slot, column) in codec.columns().iter().enumerate() {
-                if let Some(ty) = Some(column.column_type.sql_type.base_type()).filter(|ty| ty.is_composite()) {
-                    let fields = resolver.composite_fields(ty.oid())?;
-                    records.push((slot, fields.into_iter().map(|(_, ty)| ty).collect()));
+                let ty = column.column_type.sql_type.base_type();
+                if let Some((_, fields)) = self.record_types.iter().find(|(oid, _)| *oid == ty.oid()) {
+                    records.push((slot, fields.clone()));
                 }
             }
         }
