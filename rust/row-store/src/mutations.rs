@@ -160,6 +160,7 @@ fn index_keys<'a>(
     after: Option<&'a [ScalarValue]>,
     notice: Option<&'a dyn Fn(String)>,
     arbiters: &'a [TabletId],
+    assigned: Option<&'a [u64]>,
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
     // ON CONFLICT must decide its nominated constraint before an unrelated
     // duplicate can abort the statement. Keep catalog order within each
@@ -167,7 +168,22 @@ fn index_keys<'a>(
     let preferred = table.indexes.iter().take(if arbiters.is_empty() { 0 } else { table.indexes.len() })
         .filter(move |index| arbiters.contains(&index.tablet));
     let others = table.indexes.iter().filter(move |index| !arbiters.contains(&index.tablet));
-    preferred.chain(others).map(move |index| {
+    // Stable primary bytes mean that unassigned ordinary columns have
+    // identical postings, including any covering image. Expressions and
+    // partial indexes may depend on columns outside their visible key.
+    preferred.chain(others).filter(move |index| {
+        let Some(ids) = assigned else { return true };
+        if table.codec.has_virtual_columns() || index.predicate.is_some() { return true; }
+        if index.parts.is_empty() {
+            return index.column == 0 || ids.contains(&index.column);
+        }
+        index.parts.iter().any(|part| match part {
+            crate::KeyPart::Column(slot, _) | crate::KeyPart::RecordImage(slot, _) =>
+                ids.contains(&table.codec.columns()[*slot].id),
+            crate::KeyPart::Included(id) => ids.contains(id),
+            crate::KeyPart::Expression(..) | crate::KeyPart::Record(..) => true,
+        })
+    }).map(move |index| {
         let encode = |row| {
             index.entries_with_notice(&table.codec, primary, row, notice)
         };
@@ -276,7 +292,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(table, &key, None, Some(row), notice, arbiters),
+            index_keys(table, &key, None, Some(row), notice, arbiters, None),
         )?;
         Ok(key)
     }
@@ -290,7 +306,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(table, &key, Some(row), None, None, &[]),
+            index_keys(table, &key, Some(row), None, None, &[], None),
         )
     }
 
@@ -351,7 +367,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(table, &key, Some(before), Some(after), None, &[]),
+            index_keys(table, &key, Some(before), Some(after), None, &[], Some(assigned)),
         )?;
         Ok(key)
     }

@@ -351,10 +351,15 @@ fn only_the_selected_index_must_be_readable() {
         run("SELECT b FROM items WHERE a=2").unwrap(),
         [vec![ScalarValue::integer(3)]]
     );
-    // A heap update assigns a new locator and must replace even the
-    // posting for unchanged b. The missing index cannot be repaired by
-    // replaying on the same snapshot. Undo both the row and items_a.
-    let error = run("UPDATE items SET a=4 WHERE id=1").unwrap_err();
+    // A stable locator keeps the unmodified b posting valid. Changing b
+    // must still fail atomically, including the staged change to items_a.
+    run("UPDATE items SET a=4 WHERE id=1").unwrap();
+    assert_eq!(
+        run("SELECT a,b FROM items WHERE a=4").unwrap(),
+        [vec![ScalarValue::integer(4), ScalarValue::integer(3)]]
+    );
+    run("UPDATE items SET a=2 WHERE id=1").unwrap();
+    let error = run("UPDATE items SET a=4,b=5 WHERE id=1").unwrap_err();
     assert_eq!(
         crate::into_diagnostic(error).unwrap().state,
         sql_error::SqlState::SERIALIZATION_FAILURE
