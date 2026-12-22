@@ -143,6 +143,7 @@ mod function_group;
 mod extrema;
 pub(super) mod joins;
 mod ordered;
+pub(super) use ordered::index_kind;
 mod lateral_join;
 mod whole_row;
 mod unique_pairs;

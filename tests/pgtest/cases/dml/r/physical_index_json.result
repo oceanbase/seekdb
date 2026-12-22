@@ -1,0 +1,10 @@
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Merge Join","Plans":[{"Index Name":"li9","Node Type":"Index Only Scan","Relation Name":"l9"},{"Index Name":"ri9","Node Type":"Index Only Scan","Relation Name":"r9"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Nested Loop","Plans":[{"Node Type":"Seq Scan","Relation Name":"l9"},{"Index Name":"ri9","Node Type":"Index Only Scan","Relation Name":"r9"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Result","Plans":[{"Node Type":"Nested Loop","Plans":[{"Node Type":"Seq Scan","Relation Name":"b9"},{"Node Type":"Bitmap Heap Scan","Plans":[{"Node Type":"BitmapOr","Plans":[{"Index Name":"a9_k","Node Type":"Bitmap Index Scan"},{"Index Name":"a9_v","Node Type":"Bitmap Index Scan"}]}],"Relation Name":"a9"}]}]}]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Filter":"k<3","Node Type":"Bitmap Heap Scan","Plans":[{"Index Name":"a9_k","Node Type":"Bitmap Index Scan"}],"Relation Name":"a9"}]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Filter":"k=4","Index Name":"a9_k","Node Type":"Index Scan","Relation Name":"a9"}]}}]

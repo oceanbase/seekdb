@@ -20,7 +20,7 @@ use crate::{
     QuerySource,
 };
 use executor::plan::{
-    IndexSearch, Inner, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    Inner, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use executor::{ExecContext, PlanMetrics};
 use serde_json::{json, Value};
@@ -282,7 +282,15 @@ fn annotate(
     Some(columns)
 }
 
-fn scan(access: &Access<'_>, table: &BindingId, kind: &str) -> error::Result<Value> {
+// A join can have an implicit table or index-probe input in place of
+// a separate Scan node. Preserve its access method and physical index.
+enum ScanSource<'a> {
+    Access(&'a ScanAccess<catalog::Oid>),
+    Table,
+    Probe(catalog::Oid),
+}
+
+fn scan(access: &Access<'_>, table: &BindingId, source: ScanSource<'_>) -> error::Result<Value> {
     if let Some(slot) = table.common_slot() {
         let name = &access
             .common
@@ -300,7 +308,52 @@ fn scan(access: &Access<'_>, table: &BindingId, kind: &str) -> error::Result<Val
         (Some((_, leaf)), None) => leaf,
         _ => &binding.table,
     };
-    Ok(json!({"Node Type": kind, "Relation Name": relation.name.as_str()}))
+    let kind = match source {
+        ScanSource::Table
+        | ScanSource::Access(ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))) => "Seq Scan",
+        ScanSource::Access(ScanAccess::Table(PrimaryScan::ParallelRanges(_))) => "Parallel Seq Scan",
+        ScanSource::Access(ScanAccess::BitmapOr(_) | ScanAccess::BitmapProbes { .. }) => "Bitmap Heap Scan",
+        ScanSource::Access(ScanAccess::Secondary { key, .. }) => super::relational::index_kind(key),
+        ScanSource::Probe(_) | ScanSource::Access(ScanAccess::Table(PrimaryScan::Serial(_))
+            | ScanAccess::Ann(_) | ScanAccess::Fulltext(_)) => "Index Scan",
+    };
+    let mut plan = json!({"Node Type": kind, "Relation Name": relation.name.as_str()});
+    let name_index = |plan: &mut Value, oid| -> error::Result<()> {
+        if let Some(index) = relation.indexes().iter().find(|index| index.oid == oid) {
+            plan["Index Name"] = json!(std::str::from_utf8(&index.name)?);
+        }
+        Ok(())
+    };
+    // One bitmap path can hold several equality keys. Only distinct
+    // physical paths are separate bitmap scans, with no invented counters.
+    let mut probes = Vec::new();
+    let mut bitmap = |oid| -> error::Result<()> {
+        let mut probe = json!({"Node Type": "Bitmap Index Scan"});
+        name_index(&mut probe, oid)?;
+        probes.push(probe);
+        Ok(())
+    };
+    let mut intersection = false;
+    match source {
+        ScanSource::Access(ScanAccess::BitmapOr(paths)) => {
+            for (index, _) in paths { bitmap(*index)?; }
+        }
+        ScanSource::Access(ScanAccess::BitmapProbes { paths, intersection: intersect }) => {
+            intersection = *intersect;
+            for (index, _) in paths { bitmap(*index)?; }
+        }
+        ScanSource::Access(ScanAccess::Secondary { index, .. }) if kind == "Bitmap Heap Scan" => bitmap(*index)?,
+        ScanSource::Access(ScanAccess::Secondary { index, .. }) => name_index(&mut plan, *index)?,
+        ScanSource::Probe(index) => name_index(&mut plan, index)?,
+        _ => {}
+    }
+    if probes.len() > 1 {
+        let method = if intersection { "BitmapAnd" } else { "BitmapOr" };
+        plan["Plans"] = json!([{"Node Type": method, "Plans": probes}]);
+    } else if !probes.is_empty() {
+        plan["Plans"] = Value::Array(probes);
+    }
+    Ok(plan)
 }
 
 // PostgreSQL reports the rows that passed a scan filter as Actual Rows.
@@ -339,14 +392,18 @@ pub(in crate::session) fn physical_lines(
         let mut line = if depth == 0 { String::new() } else {
             format!("{}->  ", " ".repeat(depth * 6 - 4))
         };
-        line.push_str(node["Node Type"].as_str().ok_or_else(sql_error::invalid_row)?);
+        let kind = node["Node Type"].as_str().ok_or_else(sql_error::invalid_row)?;
+        line.push_str(kind);
         if let Some(index) = node["Index Name"].as_str() {
-            line.push_str(&format!(" using {index}"));
+            let link = if kind == "Bitmap Index Scan" { "on" } else { "using" };
+            line.push_str(&format!(" {link} {index}"));
         }
         if let Some(relation) = node["Relation Name"].as_str() {
             line.push_str(&format!(" on {relation}"));
         }
-        if analyze {
+        // Bitmap operations and hash builds execute inside the owning
+        // scan or join and do not have independent node counters.
+        if analyze && !matches!(kind, "Bitmap Index Scan" | "BitmapOr" | "BitmapAnd" | "Hash") {
             match (node["Actual Rows"].as_f64(), node["Actual Loops"].as_u64()) {
                 (Some(rows), Some(loops)) => line.push_str(&format!(" (actual rows={rows:.2} loops={loops})")),
                 _ => line.push_str(" (never executed)"),
@@ -420,40 +477,11 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
             }
             "Subquery Scan"
         }
-        Scan {
-            table,
-            access: path,
-        } => {
-            let kind = match path {
-                ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => "Seq Scan",
-                ScanAccess::Table(PrimaryScan::ParallelRanges(_)) => "Parallel Seq Scan",
-                ScanAccess::Secondary {
-                    key: IndexSearch::Tuple(key),
-                    ..
-                } => {
-                    if key.bitmap {
-                        "Bitmap Heap Scan"
-                    } else if key.heap.is_some() {
-                        "Index Scan"
-                    } else {
-                        "Index Only Scan"
-                    }
-                }
-                _ => "Index Scan",
-            };
-            let mut out = scan(access, table, kind)?;
-            if let ScanAccess::Secondary { index, .. } = path {
-                let relation = access.resolve(table)?;
-                if let Some(meta) = relation.indexes().iter().find(|meta| meta.oid == *index) {
-                    out["Index Name"] = json!(std::str::from_utf8(&meta.name)?);
-                }
-            }
-            return measured(out);
-        }
+        Scan { table, access: path } => return measured(scan(access, table, ScanSource::Access(path))?),
         SubqueryFilter { outer, inner, .. } | Join { outer, inner, .. } => {
             children.push(render(access, metrics, outer)?);
             children.push(match inner {
-                Inner::Table(table) => scan(access, table, "Seq Scan")?,
+                Inner::Table(table) => scan(access, table, ScanSource::Table)?,
                 Inner::Query(plan) => render(access, metrics, &plan.root)?,
             });
             use executor::plan::JoinMethod;
@@ -474,7 +502,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         }
         IndexNestedLoopJoin(join) => {
             children.push(render(access, metrics, &join.outer)?);
-            children.push(scan(access, &join.inner.table, "Index Scan")?);
+            children.push(scan(access, &join.inner.table, ScanSource::Probe(join.inner.index))?);
             "Nested Loop"
         }
     };

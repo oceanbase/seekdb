@@ -17,6 +17,27 @@
 use super::{Access, Expr, Node, Query, Range, quote};
 use executor::plan::{IndexSearch, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey};
 
+// The executor binds parameterized probes to tuple keys before it opens
+// the reader. A nonempty HeapFetch can still request only index values.
+pub(in super::super) fn index_kind(key: &IndexSearch) -> &'static str {
+    use executor::plan::HeapFetch;
+    match key {
+        IndexSearch::Tuple(t) if t.bitmap => "Bitmap Heap Scan",
+        IndexSearch::Tuple(t) => match t.heap {
+            None | Some(HeapFetch::Member { covered: true, .. }
+                | HeapFetch::CoveredPrefix | HeapFetch::CoveredBackward) => "Index Only Scan",
+            Some(_) => "Index Scan",
+        },
+        IndexSearch::OuterBitmap(_) | IndexSearch::OuterBitmapKeys(_) => "Bitmap Heap Scan",
+        IndexSearch::Endpoint(_) | IndexSearch::OuterRange { .. } | IndexSearch::OuterAny(_)
+        | IndexSearch::Outer { covered: true, .. }
+        | IndexSearch::OuterTuple { covered: true, .. } => "Index Only Scan",
+        IndexSearch::Outer { covered: false, .. } | IndexSearch::OuterTuple { covered: false, .. }
+        | IndexSearch::OuterCoalesce(_) | IndexSearch::OuterSigned { .. }
+        | IndexSearch::Point(_) | IndexSearch::SignedRange { .. } => "Index Scan",
+    }
+}
+
 pub(in super::super) struct Labels {
     range: Range,
     targets: Vec<String>,
@@ -59,10 +80,7 @@ impl Range {
                 let (_, leaf) = binding.leaves().next()?;
                 let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
                 let name = quote(String::from_utf8(index.name.clone()).ok()?);
-                let method = if matches!(key, IndexSearch::Outer { covered: false, .. } | IndexSearch::OuterCoalesce(_) | IndexSearch::OuterTuple { covered: false, .. } | IndexSearch::Point(_) | IndexSearch::SignedRange { .. })
-                    || matches!(key,IndexSearch::Tuple(t) if t.heap.is_some()
-                    && !matches!(t.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }
-                        | executor::plan::HeapFetch::CoveredPrefix | executor::plan::HeapFetch::CoveredBackward))) { "Index Scan" } else { "Index Only Scan" };
+                let method = index_kind(key);
                 let direction = if matches!(key, IndexSearch::Tuple(t)
                     if matches!(t.heap, Some(executor::plan::HeapFetch::CoveredBackward))) {
                     " Backward"
