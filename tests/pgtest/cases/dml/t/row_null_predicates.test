@@ -24,14 +24,18 @@ SELECT id, p IS NULL AS is_null, p IS NOT NULL AS is_not_null, NOT (p IS NULL) A
 FROM null_pairs ORDER BY id;
 SELECT id FROM null_pairs WHERE p IS NOT NULL ORDER BY id;
 SELECT id FROM null_pairs WHERE p IS NULL ORDER BY id;
+SELECT id FROM null_pairs r WHERE r IS NOT NULL ORDER BY id;
 DROP TABLE null_pairs;
 DROP TYPE null_pair;
 
 -- Both stored records print as (), but only the first has no fields.
 CREATE TYPE empty_row AS ();
 CREATE TYPE one_field AS (v int);
-CREATE TABLE row_widths (id int PRIMARY KEY, e empty_row, s one_field);
+CREATE TABLE row_widths (id int PRIMARY KEY, e empty_row, s one_field,
+                         CHECK (NOT (s IS NOT NULL)));
 INSERT INTO row_widths VALUES (1,'()','()'), (2,NULL,NULL);
+CREATE INDEX empty_present_idx ON row_widths (id) WHERE e IS NOT NULL;
+SELECT id FROM row_widths WHERE e IS NOT NULL ORDER BY id;
 SELECT id, e IS NULL AS empty_null, e IS NOT NULL AS empty_present,
        s IS NULL AS single_null, s IS NOT NULL AS single_present
 FROM row_widths ORDER BY id;
