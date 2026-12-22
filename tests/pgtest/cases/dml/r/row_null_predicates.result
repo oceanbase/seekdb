@@ -1,0 +1,25 @@
+all_null	mixed_present
+t	f
+id
+3
+id	is_null	is_not_null	negated
+1	f	f	t
+2	t	f	f
+3	f	t	t
+nested	outer_null
+t	f
+empty_null	empty_present	single_null	single_present
+t	t	t	f
+scalar_null	scalar_present	plain_text
+t	t	f
+id	is_null	is_not_null	negated
+1	t	f	f
+2	t	f	f
+3	f	f	t
+4	f	f	t
+5	f	t	t
+id
+5
+id
+1
+2
