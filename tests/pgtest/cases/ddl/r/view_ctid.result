@@ -1,5 +1,5 @@
-ctid	a	b
-(0,1)	-2	a
-(0,2)	1	b
-a	b
-1	new
+same_tid	a	b
+t	-2	a
+t	1	b
+same_tid	a	b
+t	1	new
