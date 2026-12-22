@@ -1107,8 +1107,7 @@ impl DependencyClosure<'_> {
                         let ns = read.require::<Namespace>(relation.relnamespace)?;
                         tables.push((ns.nspname, relation.relname, relation.oid));
                     }
-                    "S" => retired.push(relation.root(read.db)?),
-                    "v" | "c" | "p" | "I" | "t" | "f" => {}
+                    "S" | "v" | "c" | "p" | "I" | "t" | "f" => {}
                     "i" => {
                         // Standalone secondary indexes must have a locked owner.
                         // A schema cascade also covers the owner in this plan.
@@ -1258,6 +1257,7 @@ impl Writer<'_> {
                     self.remove(&self.read.require::<ForeignTable>(oid)?)?;
                 }
                 if class.relkind == "S" {
+                    self.tx.remove_sequence(class.sequence_key(self.read.db)?)?;
                     self.remove(&self.read.require::<Sequence>(oid)?)?;
                 }
                 if class.relkind == "p" {

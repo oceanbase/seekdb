@@ -14,7 +14,7 @@ SELECT extra FROM ids.records ORDER BY extra;
 --kill
 --start
 INSERT INTO ids.records(label) VALUES('three');
-SELECT * FROM ids.records WHERE id=3;
+SELECT * FROM ids.records WHERE label='three';
 ALTER TABLE ids.records ALTER small DROP DEFAULT;
 SELECT nextval('ids.records_small_seq') AS n;
 ALTER TABLE ids.records DROP COLUMN small;
@@ -23,7 +23,7 @@ ALTER TABLE ids.records RENAME TO archive;
 SELECT seqrelid::regclass AS name FROM pg_sequence ORDER BY 1;
 DROP SEQUENCE ids.records_big_seq CASCADE;
 INSERT INTO ids.archive(big,label) VALUES(80,'four');
-SELECT rid,big,label,extra FROM ids.archive WHERE rid=4;
+SELECT rid,big,label,extra FROM ids.archive WHERE label='four';
 DROP TABLE ids.archive;
 SELECT count(*) FROM pg_sequence;
 CREATE TABLE ids.aliases(a serial2,b serial4,c serial8);

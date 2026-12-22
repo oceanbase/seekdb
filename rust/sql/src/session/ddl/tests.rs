@@ -15,11 +15,11 @@
 use super::{Ddl, TxFailure};
 use crate::session::tests::{database, run_in, run_ddl, Instance};
 use catalog::ClusterCatalog;
-use engine::{test_support, Isolation, Mutation, StorageEngine, TabletId};
+use engine::{test_support, Isolation, Mutation, DatabaseStore, TabletId};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-fn base_tablet(engine: &engine::StorageEngine, catalog: catalog::DatabaseCatalog<'_>, name: &str) -> engine::TabletId {
+fn base_tablet(engine: &engine::DatabaseStore, catalog: catalog::DatabaseCatalog<'_>, name: &str) -> engine::TabletId {
     let snapshot = engine.snapshot(None).unwrap();
     catalog.find_table(&snapshot, name).unwrap().unwrap().tablet
 }
@@ -66,7 +66,7 @@ fn payload(image: &[u8]) -> Vec<u8> {
     result.unwrap()
 }
 
-fn insert(instance: &StorageEngine, tablet: TabletId, key: &[u8], value: &[u8], commit: bool) {
+fn insert(instance: &DatabaseStore, tablet: TabletId, key: &[u8], value: &[u8], commit: bool) {
     let engine = instance;
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let statement = engine.begin_statement(&tx).unwrap();
@@ -624,7 +624,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
     use engine::TransactionError as TxError;
 
     let dir = tempfile::tempdir().unwrap();
-    let verify_stale = |instance: &StorageEngine, old_target| {
+    let verify_stale = |instance: &DatabaseStore, old_target| {
         let engine = instance;
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let statement = engine.begin_statement(&tx).unwrap();
@@ -1160,12 +1160,13 @@ fn scoped_allocator_keeps_its_last_range_across_restart() {
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let snapshot = engine.catalog_snapshot(&tx).unwrap();
         let catalog = database(engine);
-        let root = catalog.find_table(&snapshot, catalog::TableName {
-            schema: "pg_catalog", table: "pg_class",
-        }).unwrap().unwrap().tablet;
-        let remaining = u64::from(u32::MAX) - 16384;
-        engine.reserve_row_ids(&tx, root, NonZeroU64::new(remaining).unwrap(), None).unwrap();
+        use catalog_storage::Edit;
         let transaction = engine.catalog_transaction(&tx);
+        let last = (1u64 << 32) - u64::from(catalog::Oid::FIRST_USER.0);
+        let reserved = transaction.reserve_oids(
+            catalog.database_oid().0, NonZeroU64::new(last - 1).unwrap(), last + 1,
+        ).unwrap();
+        assert_eq!(reserved, Some(1..last));
         let edit = catalog.edit(&transaction, &snapshot);
         assert!(matches!(edit.new_tablets(2), Err(catalog::Error::IdExhausted)));
         engine.abort(&tx).unwrap();

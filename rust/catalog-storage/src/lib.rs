@@ -28,7 +28,7 @@ pub fn database_metadata(database: u32) -> TabletId {
     TabletId((u64::from(database) << 32) | METADATA_TABLET.0)
 }
 
-/// Layout records are ordered by the big-endian tablet ID after this prefix.
+/// Layout records are ordered by the big-endian local tablet ID after this prefix.
 pub const LAYOUT_PREFIX: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +94,16 @@ pub struct LockSnapshot {
     pub objects: Vec<RelationLock>,
 }
 
+/// Key in the database metadata tablet. A new generation invalidates local leases.
+pub const SEQUENCE_PREFIX: u8 = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SequenceKey {
+    pub database: u32,
+    pub oid: u32,
+    pub generation: u64,
+}
+
 /// A sequence's last reserved value. The revision advances even on a backward
 /// setval, so concurrent reservations can detect an intervening reset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +132,7 @@ pub enum SequenceLog {
 
 /// The records, schema and cache epochs must all come from the same pinned view.
 pub trait View: Sync {
-    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
+    fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>>;
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
@@ -139,25 +149,28 @@ pub trait View: Sync {
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<ScannedRow>>>>;
 }
 
+/// SQL reads the live position even when a scan has no transaction owner.
+pub trait SequenceRead {
+    fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>>;
+}
+
 /// Catalog edits can refresh their view after locking, but cannot finish the transaction.
-pub trait Edit {
+pub trait Edit: SequenceRead {
     fn writer_xid(&self) -> u32;
     fn is_read_only(&self) -> bool;
     fn view(&self) -> error::Result<Box<dyn View>>;
     fn wait_for_relation_holders(&self, relation: NonZeroU64, mode: ObjectLockMode) -> error::Result<()>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
-    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
     /// Install the next revision only if the preceding one is still current.
-    fn update_sequence(&self, tablet: TabletId, next: SequencePosition, log: SequenceLog) -> error::Result<bool>;
-    fn initialize_sequence(&self, tablet: TabletId, value: i64, called: bool) -> error::Result<bool> {
-        self.update_sequence(tablet, SequencePosition::initial(value, called), SequenceLog::ReserveThrough(value))
+    fn update_sequence(&self, key: SequenceKey, next: SequencePosition, log: SequenceLog) -> error::Result<bool>;
+    fn initialize_sequence(&self, key: SequenceKey, value: i64, called: bool) -> error::Result<bool> {
+        self.update_sequence(key, SequencePosition::initial(value, called), SequenceLog::ReserveThrough(value))
     }
-    fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64>;
-    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>>;
-    fn reserve(
+    fn remove_sequence(&self, key: SequenceKey) -> error::Result<()>;
+    fn reserve_oids(
         &self,
-        tablet: TabletId,
+        database: u32,
         count: NonZeroU64,
         end: u64,
     ) -> error::Result<Option<Range<u64>>>;

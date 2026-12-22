@@ -22,7 +22,7 @@ use values::ScalarValue;
 pub struct RowWriter<W> {
     writes: W,
     // An unconsumed suffix belongs to this statement. Never clone a lease.
-    reserved: std::cell::Cell<(u64, u64)>,
+    reserved: std::cell::Cell<(u64, u64, u64)>,
 }
 
 enum RowWrite<'a> {
@@ -54,19 +54,19 @@ impl<W: StatementWrite> RowWriter<W> {
         Self { writes, reserved: std::cell::Cell::default() }
     }
 
-    pub fn reserve_hidden_ids(&mut self, rows: usize) -> Result<(), Error> {
+    pub fn reserve_hidden_ids(&mut self, tablet: TabletId, rows: usize) -> Result<(), Error> {
         if rows > 1 {
             let count = std::num::NonZeroU64::new(rows as u64).ok_or(Error::InvalidRow)?;
-            let ids = self.writes.reserve_row_ids(count).map_err(Error::Engine)?;
-            self.reserved.set((ids.start, ids.end));
+            let ids = self.writes.reserve_row_ids(tablet, count).map_err(Error::Engine)?;
+            self.reserved.set((tablet.0, ids.start, ids.end));
         }
         Ok(())
     }
 
-    fn next_hidden_id(&self) -> error::Result<u64> {
-        let (next, end) = self.reserved.get();
-        if next == end { return self.writes.reserve_row_id(); }
-        self.reserved.set((next + 1, end));
+    fn next_hidden_id(&self, tablet: TabletId) -> error::Result<u64> {
+        let (target, next, end) = self.reserved.get();
+        if next == end || target != tablet.0 { return self.writes.reserve_row_id(tablet); }
+        self.reserved.set((target, next + 1, end));
         Ok(next)
     }
 
@@ -262,7 +262,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 let id = if place.is_some() {
                     self.writes.reserve_temporary_row_id(table.base.tablet)
                 } else {
-                    self.next_hidden_id()
+                    self.next_hidden_id(table.base.tablet)
                 }.map_err(Error::Engine)?;
                 let mut values = row.to_vec();
                 *values.first_mut().ok_or(Error::InvalidRow)? =

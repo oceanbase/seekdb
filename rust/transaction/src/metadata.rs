@@ -32,13 +32,11 @@ const RESERVATION: u8 = 5;
 const LOCK: u8 = 6;
 const BOUND: u8 = 7;
 // 8..=127 are reserved for external installers.
-const INSTANCE_BOUND: u8 = 128;
 
 #[derive(Clone, Copy, Debug)]
 pub enum MetadataKey {
     Tablet(TabletId),
     RowIdBound(TabletId),
-    InstanceRowIdBound,
     WriteSchema(TabletId),
     CatalogVersion,
     Snapshot(u64),
@@ -54,7 +52,6 @@ impl MetadataKey {
         let (kind, id) = match self {
             Self::Tablet(id) => (TABLET, id.0),
             Self::RowIdBound(id) => (BOUND, id.0),
-            Self::InstanceRowIdBound => (INSTANCE_BOUND, 0),
             Self::WriteSchema(id) => (SCHEMA, id.0),
             Self::CatalogVersion => (CATALOG, 0),
             Self::Snapshot(id) => (SNAPSHOT, id),
@@ -129,7 +126,6 @@ pub(crate) fn project(batch: &EffectBatch) -> Vec<MetadataRow> {
                     write(WriteSchema(id), Some(&bytes[..8]));
                 }
             }
-            EffectKind::InstanceRowIdBound => write(InstanceRowIdBound, Some(bytes)),
             EffectKind::RowIdBound => {
                 let id = TabletId(u64::from_be_bytes(bytes[..8].try_into().unwrap()));
                 write(RowIdBound(id), Some(&bytes[8..]));
@@ -190,7 +186,6 @@ pub(crate) fn decode(row: &Mutation<'_>) -> Result<Option<Install>> {
         }
         // DROP clears the write fence and allocation bound together.
         (SCHEMA | BOUND, None) if id != 0 => return Ok(None),
-        (INSTANCE_BOUND, Some(bytes)) if id == 0 => (EffectKind::InstanceRowIdBound, bytes.to_vec()),
         (BOUND, Some(bytes)) => (EffectKind::RowIdBound, [key, bytes].concat()),
         (CATALOG, Some(bytes)) if id == 0 => (EffectKind::DdlSignal, bytes.to_vec()),
         (SNAPSHOT, bytes) => (
@@ -231,27 +226,4 @@ pub(crate) fn catalog_version(row: &Mutation<'_>) -> Result<Option<std::num::Non
         .and_then(|effect| effect.schema_version())
         .map(Some)
         .ok_or(Error::InvalidLog)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instance_bound_is_separate_from_tablet_bounds_and_never_wraps() {
-        let key = MetadataKey::InstanceRowIdBound.encode();
-        assert_ne!(key, MetadataKey::RowIdBound(METADATA_TABLET).encode());
-        assert_ne!(key, MetadataKey::RowIdBound(TabletId(0)).encode());
-        let max = i64::MAX as u64 + 1;
-        for n in [2, max] {
-            let bytes = n.to_be_bytes();
-            let effect = decode(&Mutation::put(&key, &bytes)).unwrap().unwrap();
-            assert_eq!(effect.kind, EffectKind::InstanceRowIdBound);
-            assert_eq!(effect.payload, bytes);
-        }
-        for n in [0, 1, max + 1] {
-            assert!(decode(&Mutation::put(&key, &n.to_be_bytes())).is_err());
-        }
-        assert!(decode(&Mutation::delete_storage_key(&key)).is_err());
-    }
 }

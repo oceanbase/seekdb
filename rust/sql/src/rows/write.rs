@@ -32,7 +32,7 @@ pub(crate) struct Writer<'a> {
     pub sequences: &'a std::cell::RefCell<catalog::SequenceSession>,
     pub notice: &'a dyn Fn(String),
     pub rows: row_store::RowWriter<engine::StatementWrites<'a>>,
-    pub engine: &'a engine::StorageEngine,
+    pub engine: &'a engine::DatabaseStore,
     pub tx: &'a engine::Transaction,
     pub statement: &'a engine::Statement,
     pub(crate) references: super::references::References,
@@ -662,7 +662,7 @@ impl StatementWriter for StatementRows<'_, '_> {
 
     fn prepare_insert(&mut self, storage: &Relation, rows: usize) -> error::Result<()> {
         if !storage.is_temporary() && !storage.is_partitioned() && super::has_heap_locator(storage) {
-            self.writer.rows.reserve_hidden_ids(rows)?;
+            self.writer.rows.reserve_hidden_ids(storage.leaf()?.base.tablet, rows)?;
         }
         Ok(())
     }

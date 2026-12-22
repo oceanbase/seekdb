@@ -168,7 +168,7 @@ impl TabletStore {
         ids: &[TabletId],
         budget: NonZeroUsize,
     ) -> Result<Vec<TabletId>, Error> {
-        let guards = self.lock_publishers(ids.iter().copied())?;
+        let _guards = self.lock_publishers(ids.iter().copied())?;
         let roots = self.tables.pin_batch(ids)?;
         let mut changes = Vec::new();
         let mut cleanup = Vec::new();
@@ -205,7 +205,7 @@ impl TabletStore {
                         continue 'tablet;
                     }
                 }
-                for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
+                for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::InitialBound, Key::MajorBaseline] {
                     keys.push(key.for_tablet(id).to_vec());
                 }
             }
@@ -217,12 +217,6 @@ impl TabletStore {
                 write.delete(&key)?;
             }
             write.commit()?;
-        }
-        // Retirement still excludes reuse. Release publisher locks before
-        // waiting for a sequence reservation, which may itself need a commit.
-        drop(guards);
-        for &id in ids {
-            self.lock_sequence(id)?.remove(&id);
         }
         Ok(finished)
     }

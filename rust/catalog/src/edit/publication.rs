@@ -31,7 +31,6 @@ pub enum TableChange<'a> {
 #[derive(Default)]
 pub struct PersistenceChange {
     pub table: Option<(TabletId, std::num::NonZeroU64)>,
-    pub sequences: Vec<SequenceReplacement>,
 }
 
 impl CatalogEdit<'_> {
@@ -72,7 +71,7 @@ impl CatalogEdit<'_> {
             return Ok(PersistenceChange::default());
         }
         self.check_foreign_persistence(&before, unlogged)?;
-        let sequences = self.change_owned_persistence(
+        self.change_owned_persistence(
             before.oid, persistence, original_columns.unwrap_or(before.relnatts),
         )?;
         let table = self.publish_table_revision(&before, persistence)?;
@@ -84,10 +83,7 @@ impl CatalogEdit<'_> {
             };
             w.change(Some(&old), Some(&index))?;
         }
-        Ok(PersistenceChange {
-            table: Some(table),
-            sequences,
-        })
+        Ok(PersistenceChange { table: Some(table) })
     }
 
     pub(super) fn persistence_target(&self, name: TableName<'_>) -> Result<Class, Error> {

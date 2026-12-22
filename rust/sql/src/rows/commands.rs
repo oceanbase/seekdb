@@ -74,7 +74,7 @@ impl crate::Session {
     // A pending tablet can rewind its sequence at a savepoint. Keep
     // identifiers returned by a rolled-back statement out of circulation.
     pub(crate) fn heap_placement<'a>(
-        &'a self, engine: &'a engine::StorageEngine, tx: &'a engine::Transaction, table: &Relation,
+        &'a self, engine: &'a engine::DatabaseStore, tx: &'a engine::Transaction, table: &Relation,
     ) -> error::Result<Option<impl Fn(u64, usize) -> error::Result<u64> + 'a>> {
         if !table.is_temporary() || !super::has_heap_locator(table) {
             return Ok(None);

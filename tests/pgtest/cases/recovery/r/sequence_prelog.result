@@ -15,12 +15,22 @@ last_value	log_cnt	is_called
 8	28	t
 same_record
 t
-last_value	log_cnt	is_called
-8	28	t
 nextval
-9
+10
 last_value	log_cnt	is_called
-12	24	t
+10	10	t
+last_value	log_cnt	is_called
+36	0	t
+restored_record
+t
+last_value	log_cnt	is_called
+-20	0	t
+nextval
+10
+nextval
+37
+last_value	log_cnt	is_called
+40	32	t
 setval
 8
 last_value	log_cnt	is_called

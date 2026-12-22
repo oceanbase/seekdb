@@ -407,6 +407,9 @@ impl Reader<'_> {
             ensure(edges.remove(&edge(c.declared_address(), Address::namespace(c.relnamespace), Normal)))?;
             if c.relkind == "S" {
                 let sequence = self.require::<Sequence>(c.oid)?;
+                let position = self.snapshot.sequence_position(c.sequence_key(self.db)?)?
+                    .ok_or(Error::InvalidCatalog)?;
+                ensure(sequence.accepts_position(position))?;
                 let mut owned = false;
                 for dep in self.outgoing(relation)?.iter().filter(|d| d.deptype == "a") {
                     let dep = dep.edge()?;

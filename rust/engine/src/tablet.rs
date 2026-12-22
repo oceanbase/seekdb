@@ -33,8 +33,7 @@ use pinned_table::PinnedTable;
 mod publication;
 mod verification;
 pub use verification::IndexColumn;
-mod sequence;
-mod ranges;
+mod counter;
 mod disk_rows;
 use storage::sstable::PhysicalRow;
 pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
@@ -71,6 +70,8 @@ pub enum Error {
     Transaction(#[source] crate::TransactionError),
     #[error("tablet commit outcome unknown: {0}")]
     CommitUnknown(#[source] Box<Error>),
+    #[error("failed to persist allocation: {0}")]
+    Reservation(#[source] Box<crate::Error>),
     #[error("invalid tablet")]
     InvalidTablet,
     #[error("unregistered tablet {0:?}")]
@@ -164,9 +165,10 @@ impl Default for TableLayout {
     }
 }
 
-pub(crate) fn layout_key(tablet: TabletId) -> [u8; 9] {
-    let mut key = [catalog_storage::LAYOUT_PREFIX; 9];
-    key[1..].copy_from_slice(&tablet.0.to_be_bytes());
+pub(crate) fn layout_key(tablet: TabletId) -> [u8; 5] {
+    // The metadata tablet already identifies the database.
+    let mut key = [catalog_storage::LAYOUT_PREFIX; 5];
+    key[1..].copy_from_slice(&(tablet.0 as u32).to_be_bytes());
     key
 }
 
@@ -187,8 +189,7 @@ pub(crate) struct TabletStore {
     tables: sstable_manifest::Store,
     layout: TableLayout,
     publishers: [Mutex<()>; 64],
-    sequence_reservations: [Mutex<sequence::OidRanges>; 64],
-    hidden_ids: ranges::RangeAllocator,
+    id_reservations: [Mutex<()>; 64],
     backfill_writers: Mutex<BTreeSet<TabletId>>,
     major_sum_build: Mutex<Option<MajorSumBuild>>,
 }
@@ -883,8 +884,7 @@ impl TabletStore {
             layout,
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
-            sequence_reservations: std::array::from_fn(|_| Mutex::default()),
-            hidden_ids: ranges::RangeAllocator::new(),
+            id_reservations: std::array::from_fn(|_| Mutex::default()),
             backfill_writers: Mutex::new(BTreeSet::new()),
             major_sum_build: Mutex::new(None),
         })

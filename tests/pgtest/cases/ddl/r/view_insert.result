@@ -2,7 +2,7 @@ id	name	quantity
 1	base	2
 2	automatic	2
 3	inner	2
-4	outer	2
-5	inner	2
-6	input	2
 10	explicit	2
+34	outer	2
+35	inner	2
+36	input	2

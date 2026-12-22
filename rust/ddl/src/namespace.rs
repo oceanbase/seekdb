@@ -278,7 +278,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| {
             let drop = catalog.prepare_drop_database(name)?;
-            self.retire(drop.tablets())?;
+            // Retire the entire database, including its private metadata.
+            // Its layout and sequence records need no individual tombstones.
+            self.storage.retire(drop.tablets())?;
             catalog
                 .stage_drop_database(drop)
                 .map_err(error::Error::from)

@@ -14,13 +14,13 @@
 
 use super::*;
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
-use engine::{Isolation, StorageEngine};
+use engine::{Isolation, DatabaseStore};
 use std::sync::{Arc, Barrier};
 
-pub(super) fn store(path: &std::path::Path) -> StorageEngine {
+pub(super) fn store(path: &std::path::Path) -> DatabaseStore {
     let directory = engine::StorageDirectory::open(path, true).unwrap();
     let kv = kv::KVStore::open(path.join("kv")).unwrap();
-    let rows = engine::StorageEngine::open_rows(directory, kv_api::Store::new(kv)).unwrap();
+    let rows = engine::DatabaseStore::open_rows(directory, kv_api::Store::new(kv)).unwrap();
     ClusterCatalog.initialize(&rows).unwrap();
     rows
 }
@@ -63,7 +63,7 @@ enum Change {
 }
 
 fn stage(
-    engine: &StorageEngine,
+    engine: &DatabaseStore,
     catalog: DatabaseCatalog<'_>,
     tx: &engine::Transaction,
     name: TableName<'_>,
@@ -413,7 +413,7 @@ fn catalog_oid_batches_span_transactions_and_skip_unused_ids_on_restart() -> err
     let tmp = tempfile::tempdir().unwrap();
     let first = u64::from(Oid::FIRST_USER.0);
     let batch = 8192;
-    let allocate = |engine: &StorageEngine, count| -> error::Result<_> {
+    let allocate = |engine: &DatabaseStore, count| -> error::Result<_> {
         let tx = engine.begin(Isolation::ReadCommitted, false)?;
         let view = engine.catalog_snapshot(&tx)?;
         let read = ClusterCatalog

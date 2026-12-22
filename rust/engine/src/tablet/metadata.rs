@@ -20,7 +20,7 @@ pub(super) enum Key {
     HistoryFloor = 3,
     Retired = 5,
     BackfillAttempt = 6,
-    Sequence = 7,
+    InitialBound = 7,
     MajorSum = 8,
     MajorBaseline = 9,
     Manifest = 10,

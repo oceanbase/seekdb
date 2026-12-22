@@ -44,7 +44,7 @@ impl RowStore {
     ) -> Result<Self, engine::Error> {
         Ok(Self {
             cache: Default::default(),
-            engine: std::sync::Arc::new(engine::StorageEngine::open_rows(directory, metadata)?),
+            engine: std::sync::Arc::new(engine::DatabaseStore::open_rows(directory, metadata)?),
             directory: Default::default(),
             backends: Default::default(),
             connection: None,

@@ -18,6 +18,8 @@ pub mod test_support;
 use storage_row::catalog_step;
 
 mod access;
+mod database;
+pub use database::DatabaseStore;
 mod catalog;
 pub use catalog::CatalogTransaction;
 pub use access::{

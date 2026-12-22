@@ -29,11 +29,11 @@ pub trait StatementWrite {
         &self, tablet: TabletId, conflict: &mut dyn FnMut(&[u8]) -> error::Result<bool>,
     ) -> Result<(), WriteFailure>;
 
-    /// Permanent hidden keys share a durable instance lease, even for private DDL.
-    fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<Range<u64>>;
+    /// Permanent hidden keys share a durable database lease, even for private DDL.
+    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>>;
 
-    fn reserve_row_id(&self) -> error::Result<u64> {
-        Ok(self.reserve_row_ids(NonZeroU64::MIN)?.start)
+    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
+        Ok(self.reserve_row_ids(tablet, NonZeroU64::MIN)?.start)
     }
 
     /// Temporary tables use a private sequence.
@@ -63,8 +63,8 @@ impl<W: StatementWrite + ?Sized> StatementWrite for &W {
         (**self).check_index(tablet, conflict)
     }
 
-    fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<Range<u64>> {
-        (**self).reserve_row_ids(count)
+    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>> {
+        (**self).reserve_row_ids(tablet, count)
     }
 
     fn reserve_temporary_row_id(&self, tablet: TabletId) -> error::Result<u64> {

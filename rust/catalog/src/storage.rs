@@ -244,14 +244,9 @@ impl Writer<'_> {
     }
 
     pub fn ids(self, count: usize) -> Result<std::ops::Range<u64>> {
-        let root = if self.read.db == GLOBAL {
-            Database::DEF.oid
-        } else {
-            Class::DEF.oid
-        };
         let count = NonZeroU64::new(count as u64).ok_or(Error::InvalidCatalog)?;
         let offset = u64::from(FIRST - 1);
-        let range = self.tx.reserve(self.read.db.root(root), count, (1u64 << 32) - offset)?
+        let range = self.tx.reserve_oids(self.read.db.0, count, (1u64 << 32) - offset)?
             .ok_or(Error::IdExhausted)?;
         Ok((range.start + offset)..(range.end + offset))
     }

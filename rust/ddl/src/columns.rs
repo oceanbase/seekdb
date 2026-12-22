@@ -629,11 +629,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         if target.is_partition() {
             return Ok(());
         }
-        let (released, replacements) =
-            catalog.revise_identities(target, &plan.schema, &plan.identity_changes)?;
-        for change in replacements {
-            self.install_counter(change)?;
-        }
+        let released = catalog.revise_identities(target, &plan.schema, &plan.identity_changes)?;
         if !released.is_empty() {
             self.with_catalog(|catalog| {
                 self.delete_objects(&catalog, &released, DropBehavior::Restrict, &mut [])

@@ -28,18 +28,18 @@ use std::{
     time::{Duration, Instant},
 };
 use engine::{
-    DirectoryDurability, SegmentSize, StorageDirectory, StorageEngine, StorageOptions,
+    DirectoryDurability, SegmentSize, StorageDirectory, DatabaseStore, StorageOptions,
     METADATA_TABLET,
 };
 use engine::TableLayout;
 use tempfile::tempdir;
 use engine::{test_support, Isolation, Mutation, ScanRange, Snapshot, TabletId, Transaction};
 
-fn open(root: &Path, create: bool) -> StorageEngine {
+fn open(root: &Path, create: bool) -> DatabaseStore {
     try_open(root, create).unwrap()
 }
 
-fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
+fn try_open(root: &Path, create: bool) -> Result<DatabaseStore, engine::Error> {
     let dir = StorageDirectory::open(root, create)?;
     let metadata = if dir.can_create_metadata() {
         KVStore::open(root.join("kv"))
@@ -53,13 +53,13 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
 fn open_with_metadata(
     dir: StorageDirectory,
     metadata: kv_api::Store,
-) -> Result<StorageEngine, engine::Error> {
+) -> Result<DatabaseStore, engine::Error> {
     let options = StorageOptions {
         wal_segment_size: SegmentSize::Standard,
         table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
         directory_durability: DirectoryDurability::Required,
     };
-    StorageEngine::open_directory(
+    DatabaseStore::open_directory(
         dir,
         options,
         metadata,
@@ -67,29 +67,29 @@ fn open_with_metadata(
     )
 }
 
-fn begin(db: &StorageEngine) -> Transaction {
+fn begin(db: &DatabaseStore) -> Transaction {
     db.begin(Isolation::ReadCommitted, false)
         .unwrap()
 }
 
-fn create(db: &StorageEngine) -> TabletId {
+fn create(db: &DatabaseStore) -> TabletId {
     let tx = begin(db);
     let id = db.stage_create_tablet(&tx).unwrap().id();
     db.commit(&tx).unwrap();
     id
 }
 
-fn write(db: &StorageEngine, tx: &Transaction, id: TabletId, rows: &[Mutation<'_>]) {
+fn write(db: &DatabaseStore, tx: &Transaction, id: TabletId, rows: &[Mutation<'_>]) {
     test_support::write_batch(db, tx, id.into(), rows);
 }
 
-fn put(db: &StorageEngine, id: TabletId, value: &[u8]) -> u64 {
+fn put(db: &DatabaseStore, id: TabletId, value: &[u8]) -> u64 {
     let tx = begin(db);
     db.write(&tx, id, Mutation::put(b"k", value)).unwrap();
     db.commit(&tx).unwrap()
 }
 
-fn read(db: &StorageEngine, id: TabletId, snapshot: &Snapshot) -> Option<Vec<u8>> {
+fn read(db: &DatabaseStore, id: TabletId, snapshot: &Snapshot) -> Option<Vec<u8>> {
     db.read(id, snapshot, None)
         .unwrap()
         .get_many(&[b"k"])
@@ -99,11 +99,11 @@ fn read(db: &StorageEngine, id: TabletId, snapshot: &Snapshot) -> Option<Vec<u8>
         .map(|v| v.value.to_vec())
 }
 
-fn latest(db: &StorageEngine, id: TabletId) -> Option<Vec<u8>> {
+fn latest(db: &DatabaseStore, id: TabletId) -> Option<Vec<u8>> {
     read(db, id, &db.snapshot(None).unwrap())
 }
 
-fn flush(db: &StorageEngine, id: TabletId) {
+fn flush(db: &DatabaseStore, id: TabletId) {
     test_support::flush(db, id, Some(NonZeroUsize::MAX));
 }
 
@@ -170,10 +170,10 @@ fn startup_preserves_missing_storage_until_restored() {
 #[test]
 fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
     use storage_row::StatementWrite;
-    let reserve = |db: &StorageEngine| {
+    let reserve = |db: &DatabaseStore| {
         let tx = begin(db);
         let stmt = db.begin_statement(&tx).unwrap();
-        let result = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
+        let result = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
         db.end_statement(&tx, &stmt, true).unwrap();
         db.abort(&tx).unwrap();
         result
@@ -369,7 +369,7 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     let mut current = original.clone();
     current.remove(b"a".as_slice());
     current.insert(b"k".to_vec(), b"later".to_vec());
-    let check = |db: &StorageEngine,
+    let check = |db: &DatabaseStore,
                  view: &Snapshot,
                  expected: &std::collections::BTreeMap<Vec<u8>, Vec<u8>>| {
         let reader = db.read(id, view, None).unwrap();
@@ -436,7 +436,7 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
         &[Mutation::patch_columns(b"k", &delta, &initial)],
     );
     db.commit(&tx).unwrap();
-    let verify = |db: &StorageEngine| {
+    let verify = |db: &DatabaseStore| {
         assert_eq!(latest(db, id).unwrap(), expected);
         let view = db.snapshot(None).unwrap();
         let projected = db.read(id, &view, Some(&[1, 3])).unwrap();
@@ -560,7 +560,7 @@ fn a_failed_manifest_publication_keeps_the_original_pending_run() {
         store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
         fail: Arc::clone(&fail),
     });
-    let db = StorageEngine::open_rows(directory, metadata).unwrap();
+    let db = DatabaseStore::open_rows(directory, metadata).unwrap();
     let id = create(&db);
     test_support::set_memory_budget(&db, 0);
     let tx = begin(&db);
@@ -603,7 +603,7 @@ fn history_resolves_across_runs_without_flushing_new_writes() {
         write(&db, &later, id, &[Mutation::put(b"z", b"resident")]);
         db.commit(&later).unwrap();
 
-        let check = |db: &StorageEngine, snapshot: &Snapshot, has_later: bool| {
+        let check = |db: &DatabaseStore, snapshot: &Snapshot, has_later: bool| {
             assert_eq!(read(db, id, snapshot).unwrap(), b"winner");
             let reader = db.read(id, snapshot, None).unwrap();
             for reverse in [false, true] {
@@ -1174,10 +1174,13 @@ fn catalog_reservations_skip_wal_on_hits_and_expire_with_the_root() {
 
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
-    let id = create(&db);
+    let id = catalog_storage::database_metadata(5);
+    let tx = begin(&db);
+    db.stage_roots(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
     let tx = begin(&db);
     let edit = db.catalog_transaction(&tx);
-    let reserve = || edit.reserve(id, NonZeroU64::MIN, 100);
+    let reserve = || edit.reserve_oids(5, NonZeroU64::MIN, 100);
     let before = test_support::wal_position(&db);
     assert_eq!(reserve().unwrap(), Some(1..2));
     let reserved = test_support::wal_position(&db);
@@ -1195,7 +1198,7 @@ fn catalog_reservations_skip_wal_on_hits_and_expire_with_the_root() {
     assert!(!test_support::retirement_pending(&db));
 
     let tx = begin(&db);
-    assert!(db.catalog_transaction(&tx).reserve(id, NonZeroU64::MIN, 100).is_err());
+    assert!(db.catalog_transaction(&tx).reserve_oids(5, NonZeroU64::MIN, 100).is_err());
     db.abort(&tx).unwrap();
 }
 
@@ -1621,7 +1624,7 @@ fn lifecycle_and_schema_rows_follow_snapshot_commit_and_recovery() {
     let id = db.stage_create_tablet(&tx).unwrap().id();
     db.write(&tx, id, Mutation::put(b"k", b"inserted")).unwrap();
     let keys = [MetadataKey::Tablet(id).encode(), MetadataKey::WriteSchema(id).encode()];
-    let lookup = |db: &StorageEngine, snapshot: &Snapshot| {
+    let lookup = |db: &DatabaseStore, snapshot: &Snapshot| {
         db.read(METADATA_TABLET, snapshot, None).unwrap().get_many(&[&keys[0], &keys[1]])
             .unwrap().into_iter().map(|value| value.map(|row| row.value.to_vec())).collect::<Vec<_>>()
     };
@@ -1743,11 +1746,11 @@ fn hidden_row_leases_are_independent_of_tablets_and_rollback() {
     let staged = db.stage_create_tablet(&tx).unwrap().id();
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
-    let first = writer.reserve_row_id().unwrap();
+    let first = writer.reserve_row_id(METADATA_TABLET).unwrap();
     let after_lease = db.current_wal_lsn().unwrap();
-    let second = writer.reserve_row_id().unwrap();
+    let second = writer.reserve_row_id(METADATA_TABLET).unwrap();
     assert_eq!(second, first + 1);
-    let batch = writer.reserve_row_ids(NonZeroU64::new(4096).unwrap()).unwrap();
+    let batch = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(4096).unwrap()).unwrap();
     assert!(batch.start > second);
     assert_eq!(batch.end - batch.start, 4096);
     assert_eq!(after_lease, db.current_wal_lsn().unwrap());
@@ -1756,7 +1759,7 @@ fn hidden_row_leases_are_independent_of_tablets_and_rollback() {
     assert!(!db.live_tablets().unwrap().contains(&staged));
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
-    let next = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
+    let next = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
     assert!(next > second && !batch.contains(&next));
     // Permanent writes must leave the tablet-scoped namespace untouched.
     assert_eq!(db.allocated_row_ids(&tx, a).unwrap(), 0);
@@ -1768,7 +1771,7 @@ fn hidden_row_leases_are_independent_of_tablets_and_rollback() {
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
-    let fresh = writer.reserve_row_id().unwrap();
+    let fresh = writer.reserve_row_id(METADATA_TABLET).unwrap();
     assert!(fresh >= batch.end && fresh > next);
     assert_eq!(writer.reserve_temporary_row_id(a).unwrap(), 1);
     db.end_statement(&tx, &stmt, false).unwrap();
@@ -1785,8 +1788,8 @@ fn hidden_row_lease_replays_to_an_independent_store_before_promotion() {
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
-    let consumed = writer.reserve_row_ids(NonZeroU64::new(70_000).unwrap()).unwrap();
-    let last = writer.reserve_row_id().unwrap();
+    let consumed = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(70_000).unwrap()).unwrap();
+    let last = writer.reserve_row_id(METADATA_TABLET).unwrap();
     assert!(last >= consumed.end);
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
@@ -1797,7 +1800,7 @@ fn hidden_row_lease_replays_to_an_independent_store_before_promotion() {
     let db = open(dest.path(), false);
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
-    let first = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
+    let first = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
     assert!(first > last + 1, "promotion must skip the unused lease tail");
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
@@ -1811,13 +1814,13 @@ fn imported_row_ids_fence_cached_ranges_and_recover_to_the_signed_limit() {
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
-    assert_eq!(writer.reserve_row_id().unwrap(), 1);
+    assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), 1);
     let after_lease = db.current_wal_lsn().unwrap();
     db.advance_hidden_row_ids(50, None).unwrap();
-    assert_eq!(writer.reserve_row_id().unwrap(), 51);
+    assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), 51);
     db.advance_hidden_row_ids(10_000, None).unwrap();
     db.advance_hidden_row_ids(1, None).unwrap();
-    assert_eq!(writer.reserve_row_id().unwrap(), 10_001);
+    assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), 10_001);
     assert_eq!(after_lease, db.current_wal_lsn().unwrap());
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
@@ -1830,10 +1833,10 @@ fn imported_row_ids_fence_cached_ranges_and_recover_to_the_signed_limit() {
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
-    assert!(writer.reserve_row_ids(NonZeroU64::new(3).unwrap()).is_err());
-    let last = writer.reserve_row_ids(NonZeroU64::new(2).unwrap()).unwrap();
+    assert!(writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(3).unwrap()).is_err());
+    let last = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(2).unwrap()).unwrap();
     assert_eq!(last, max - 1..max + 1);
-    assert!(writer.reserve_row_id().is_err());
+    assert!(writer.reserve_row_id(METADATA_TABLET).is_err());
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
 }
@@ -1862,7 +1865,7 @@ fn benchmark_hidden_ids() {
                 let batch = if exact {
                     db.reserve_row_ids(&tx, id, count, None).unwrap()
                 } else {
-                    writer.reserve_row_ids(count).unwrap()
+                    writer.reserve_row_ids(METADATA_TABLET, count).unwrap()
                 };
                 let batch = black_box(batch);
                 consumed += batch.end - batch.start;
@@ -1890,20 +1893,21 @@ fn idle_tablets_do_not_grow_the_hidden_id_allocator() {
     use storage_row::StatementWrite;
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
-    let footprint = test_support::hidden_id_footprint(&db);
-    assert!(footprint.0 > 0 && footprint.1 <= 17 * 1024);
+    assert_eq!(test_support::hidden_id_footprint(&db), (0, 0));
     let reserve = || {
         let tx = begin(&db);
         let stmt = db.begin_statement(&tx).unwrap();
         let writer = db.statement_writes(&tx, &stmt);
         let start = db.current_wal_lsn().unwrap();
-        let ids = writer.reserve_row_ids(NonZeroU64::new(16_384).unwrap()).unwrap();
+        let ids = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(16_384).unwrap()).unwrap();
         let wal = db.current_wal_lsn().unwrap() - start;
         db.end_statement(&tx, &stmt, false).unwrap();
         db.abort(&tx).unwrap();
         (ids, wal)
     };
     let (before, cold_wal) = reserve();
+    let footprint = test_support::hidden_id_footprint(&db);
+    assert!(footprint.0 > 0 && footprint.1 <= 17 * 1024);
     assert!(cold_wal > 0);
     let baseline = db.live_tablets().unwrap().len();
     for _ in 0..16 {
@@ -1930,8 +1934,8 @@ fn hidden_leases_survive_process_exit_with_an_open_statement() {
         let tx = begin(&db);
         let stmt = db.begin_statement(&tx).unwrap();
         let writer = db.statement_writes(&tx, &stmt);
-        let batch = writer.reserve_row_ids(NonZeroU64::new(70_000).unwrap()).unwrap();
-        let last = writer.reserve_row_id().unwrap();
+        let batch = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(70_000).unwrap()).unwrap();
+        let last = writer.reserve_row_id(METADATA_TABLET).unwrap();
         assert!(last >= batch.end);
         fs::write(Path::new(&root).join("issued"), last.to_be_bytes()).unwrap();
         // No statement completion, transaction decision, checkpoint or destructor.
@@ -1949,13 +1953,13 @@ fn hidden_leases_survive_process_exit_with_an_open_statement() {
     let db = open(dir.path(), false);
     let readonly = db.begin(Isolation::ReadCommitted, true).unwrap();
     let stmt = db.begin_statement(&readonly).unwrap();
-    assert!(db.statement_writes(&readonly, &stmt).reserve_row_id().is_err());
+    assert!(db.statement_writes(&readonly, &stmt).reserve_row_id(METADATA_TABLET).is_err());
     db.end_statement(&readonly, &stmt, false).unwrap();
     db.abort(&readonly).unwrap();
 
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
-    let fresh = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
+    let fresh = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
     assert!(fresh > last + 1);
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
@@ -1979,11 +1983,11 @@ fn cached_hidden_ids_need_no_kv_reads_or_writes_even_across_block_boundaries() {
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
-    let first = writer.reserve_row_id().unwrap();
+    let first = writer.reserve_row_id(METADATA_TABLET).unwrap();
     let io = || (db.current_wal_lsn().unwrap(), begins.load(Ordering::Relaxed), snapshots.load(Ordering::Relaxed));
     let after_lease = io();
     for offset in 1..4096 {
-        assert_eq!(writer.reserve_row_id().unwrap(), first + offset);
+        assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), first + offset);
     }
     assert_eq!(io(), after_lease);
     db.end_statement(&tx, &stmt, false).unwrap();
@@ -2007,7 +2011,7 @@ fn import_fences_every_writer_and_refills_from_current_metadata() {
                 let tx = begin(&db);
                 let stmt = db.begin_statement(&tx).unwrap();
                 let writer = db.statement_writes(&tx, &stmt);
-                let first = writer.reserve_row_id();
+                let first = writer.reserve_row_id(METADATA_TABLET);
                 ready.wait();
                 published.wait();
                 assert!(first.unwrap() < IMPORTED);
@@ -2015,7 +2019,7 @@ fn import_fences_every_writer_and_refills_from_current_metadata() {
                 // durable lease, including a refill after sibling commits.
                 let mut ids = Vec::new();
                 for width in [1, 4096, 70_000, 1] {
-                    let batch = writer.reserve_row_ids(NonZeroU64::new(width).unwrap()).unwrap();
+                    let batch = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(width).unwrap()).unwrap();
                     assert!(batch.start > IMPORTED);
                     assert_eq!(batch.end - batch.start, width);
                     ids.push(batch);
@@ -2040,7 +2044,90 @@ fn import_fences_every_writer_and_refills_from_current_metadata() {
     let db = open(dir.path(), false);
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
-    assert!(db.statement_writes(&tx, &stmt).reserve_row_id().unwrap() >= end);
+    assert!(db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap() >= end);
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
+}
+
+#[test]
+fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
+    use catalog_storage::{database_metadata, Edit, SequenceKey, SequenceLog, SequencePosition, SequenceRead};
+    use storage_row::StatementWrite;
+    let root = tempdir().unwrap();
+    let other = tempdir().unwrap();
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let begins = Arc::new(AtomicUsize::new(0));
+    let metadata = CountingMetadata {
+        begins: begins.clone(),
+        store: kv_api::Store::new(KVStore::open(root.path().join("kv")).unwrap()),
+        snapshots: snapshots.clone(),
+    };
+    let main = open_with_metadata(
+        StorageDirectory::open(root.path(), true).unwrap(),
+        kv_api::Store::new(metadata),
+    ).unwrap();
+    let independent = open(other.path(), true);
+    let key = SequenceKey { database: 5, oid: 16385, generation: 16385 };
+    for engine in [&main, &independent] {
+        let tx = begin(engine);
+        engine.stage_roots(&tx, &[database_metadata(5), database_metadata(6)]).unwrap();
+        engine.catalog_transaction(&tx).initialize_sequence(key, 1, false).unwrap();
+        engine.commit(&tx).unwrap();
+        for number in [5, 6] {
+            let db = engine.bind(number);
+            let tx = begin(&db);
+            let edit = db.catalog_transaction(&tx);
+            let id = database_metadata(number);
+            assert_eq!(edit.reserve_oids(number, NonZeroU64::MIN, 1 << 32).unwrap(), Some(1..2));
+            let stmt = db.begin_statement(&tx).unwrap();
+            let writer = db.statement_writes(&tx, &stmt);
+            assert_eq!(writer.reserve_row_id(id).unwrap(), 1);
+            db.end_statement(&tx, &stmt, false).unwrap();
+            db.abort(&tx).unwrap();
+        }
+    }
+    let db = main.bind(5);
+    let tx = begin(&db);
+    let edit = db.catalog_transaction(&tx);
+    let mut p = SequencePosition::initial(1, true);
+    p.revision = NonZeroU64::new(2).unwrap();
+    p.log_cnt = 32;
+    assert!(edit.update_sequence(key, p, SequenceLog::ReserveThrough(33)).unwrap());
+    let io = || (db.current_wal_lsn().unwrap(), begins.load(Ordering::Relaxed), snapshots.load(Ordering::Relaxed));
+    let before = io();
+    for n in 2..=33 {
+        assert_eq!(edit.reserve_oids(5, NonZeroU64::MIN, 1 << 32).unwrap(), Some(n..n+1));
+        let mut p = edit.sequence_position(key).unwrap().unwrap();
+        assert_eq!(p.value, n as i64 - 1);
+        p.value += 1;
+        p.revision = p.revision.checked_add(1).unwrap();
+        p.log_cnt -= 1;
+        assert!(edit.update_sequence(key, p, SequenceLog::Covered).unwrap());
+    }
+    assert_eq!(io(), before);
+    db.abort(&tx).unwrap();
+    let tx = begin(&independent);
+    assert_eq!(independent.catalog_transaction(&tx).sequence_position(key).unwrap().unwrap().value, 1);
+    independent.abort(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (2, 1));
+    let tx = begin(&db);
+    db.savepoint_named(&tx, b"keep").unwrap();
+    db.catalog_transaction(&tx).remove_sequence(key).unwrap();
+    db.rollback_to_named(&tx, b"keep").unwrap();
+    db.commit(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (2, 1));
+    assert_eq!(main.sequence_position(key).unwrap().unwrap().value, 33);
+    let tx = begin(&db);
+    db.catalog_transaction(&tx).remove_sequence(key).unwrap();
+    db.commit(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (2, 0));
+    let tx = begin(&main);
+    main.stage_retire_tablets(&tx, &[database_metadata(5)]).unwrap();
+    main.abort(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (2, 0));
+    let tx = begin(&main);
+    main.stage_retire_tablets(&tx, &[database_metadata(5)]).unwrap();
+    main.commit(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (1, 0));
+    assert_eq!(independent.runtime_counts(), (2, 1));
 }

@@ -189,7 +189,7 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
             EffectKind::External(_) => tablets
                 .install_tablet_effect(effect, version, lsn, &mut source_rows)
                 .map_err(Error::Tablet)?,
-            EffectKind::InstanceRowIdBound | EffectKind::RowIdBound | EffectKind::WriteSchema | EffectKind::DdlSignal | EffectKind::SnapshotRetention
+            EffectKind::RowIdBound | EffectKind::WriteSchema | EffectKind::DdlSignal | EffectKind::SnapshotRetention
                 | EffectKind::WriteReservation | EffectKind::ObjectLocks => {}
         }
     }

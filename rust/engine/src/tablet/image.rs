@@ -64,19 +64,12 @@ impl PhysicalTablet {
             return Err(Error::InvalidExport);
         }
         writer.write_all(if physical { &PHYSICAL_MAGIC } else { &MAGIC })?;
-        let sequence = super::sequence::Counter::read(&self.snapshot, self.tablet)?;
+        let sequence = super::counter::initial_bound(&self.snapshot, self.tablet)?;
         let major_baseline = self.major_baseline()?.filter(|&version| version <= through).unwrap_or(0);
         for field in [point.tablet.0, through, lsn, point.history_floor] {
             writer.write_all(&field.to_be_bytes())?;
         }
-        // Zero is not a valid row ID bound and introduces a sequence position.
-        match sequence {
-            super::sequence::Counter::RowIds(bound) => writer.write_all(&bound.to_be_bytes())?,
-            super::sequence::Counter::Position(position) => {
-                writer.write_all(&0u64.to_be_bytes())?;
-                writer.write_all(&super::sequence::encode_position(position))?;
-            }
-        }
+        writer.write_all(&sequence.to_be_bytes())?;
         writer.write_all(&major_baseline.to_be_bytes())?;
         writer.write_all(&point.backfill.map_or([0; 16], Backfill::encode))?;
         writer.write_all(&point.attempt.map_or([0; 32], BackfillAttempt::encode))?;
@@ -150,14 +143,7 @@ impl TabletStore {
         let through = read_u64(&mut reader)?;
         let replay_lsn = read_u64(&mut reader)?;
         let history_floor = read_u64(&mut reader)?;
-        let sequence = match read_u64(&mut reader)? {
-            0 => {
-                let mut bytes = [0; super::sequence::POSITION_LEN];
-                reader.read_exact(&mut bytes)?;
-                super::sequence::Counter::Position(super::sequence::decode_position(&bytes)?)
-            }
-            bound => super::sequence::Counter::RowIds(bound),
-        };
+        let sequence = read_u64(&mut reader)?;
         let major_baseline = std::num::NonZeroU64::new(read_u64(&mut reader)?).map(std::num::NonZeroU64::get);
         let coverage = match (through, replay_lsn) {
             (0, 0) => None,

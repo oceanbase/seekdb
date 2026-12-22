@@ -455,6 +455,8 @@ impl Session {
                     self.settings.apply_default(source, key, value);
                 }
             }
+            let database = connection.catalog().database_oid().0;
+            self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
             self.publish_backend();
         }

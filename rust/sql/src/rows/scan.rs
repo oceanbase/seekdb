@@ -89,7 +89,10 @@ impl Access<'_> {
                 VirtualSource::System(SystemView::FileSettings) => crate::system_view::file_settings(config)?,
                 _ => {
                     let tx = self.owner.map(|owner| self.instance.engine().catalog_transaction(owner));
-                    let tx = tx.as_ref().map(|tx| tx as &dyn catalog_storage::Edit);
+                    let tx: &dyn catalog_storage::SequenceRead = match &tx {
+                        Some(edit) => edit,
+                        None => self.instance.engine().as_ref(),
+                    };
                     let role = Oid(settings.current_role());
                     let resolver = self.resolver()?;
                     match source {

@@ -56,18 +56,18 @@ impl Instance {
 }
 
 pub(super) fn run_ddl<T>(
-    engine: &engine::StorageEngine,
+    engine: &engine::DatabaseStore,
     statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
     run_in(engine, database(engine), statement)
 }
 
-pub(super) fn database(engine: &engine::StorageEngine) -> catalog::DatabaseCatalog<'_> {
+pub(super) fn database(engine: &engine::DatabaseStore) -> catalog::DatabaseCatalog<'_> {
     catalog::ClusterCatalog.database(&engine.snapshot(None).unwrap(), catalog::DEFAULT_DATABASE).unwrap()
 }
 
 pub(super) fn run_in<T>(
-    engine: &engine::StorageEngine,
+    engine: &engine::DatabaseStore,
     catalog: catalog::DatabaseCatalog<'_>,
     statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
@@ -214,7 +214,7 @@ fn hidden_rowid_keeps_all_signed_bits_across_updates_and_restart() {
     let expected = [vec![ScalarValue::bigint(i64::MAX)]];
     {
         let instance = Instance::open(dir.path()).unwrap();
-        instance.main.engine().advance_hidden_row_ids(i64::MAX as u64 - 1, None).unwrap();
+        instance.main.engine().bind(database(instance.main.engine()).database_oid().0).advance_hidden_row_ids(i64::MAX as u64 - 1, None).unwrap();
         let mut session = Session::new(instance.main, config.clone(), || false, 1);
         let mut run = |sql: &str| query(&mut session, sql).unwrap();
         run("CREATE TABLE events(v bigint UNIQUE)");

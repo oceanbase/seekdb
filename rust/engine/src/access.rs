@@ -104,7 +104,7 @@ pub enum LockWaitKind {
 }
 
 /// A client transaction. Only Engine can modify its state or end it.
-pub struct Transaction(pub(super) transaction::Transaction);
+pub struct Transaction(pub(super) transaction::Transaction, pub(crate) crate::database::Retirements);
 
 impl Transaction {
     pub fn id_is_exposed(&self) -> bool {
@@ -287,7 +287,7 @@ pub enum WriteError {
 /// Borrows a single statement without exposing the transaction or its lifecycle.
 #[derive(Clone, Copy)]
 pub struct StatementWrites<'a> {
-    storage: &'a StorageEngine,
+    storage: &'a crate::DatabaseStore,
     tx: &'a Transaction,
     statement: &'a Statement,
 }
@@ -343,12 +343,12 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
         Ok(())
     }
 
-    fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<std::ops::Range<u64>> {
+    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<std::ops::Range<u64>> {
         if self.tx.is_read_only() {
             return Err(TransactionError::Outcome(TxFailure::ReadOnly).into());
         }
         self.storage.stream.check_local_append_enabled().map_err(crate::Error::wal)?;
-        Ok(self.storage.tablets.reserve_hidden_ids(&self.storage.engine, count, self.tx.deadline())?)
+        Ok(self.storage.reserve_hidden_ids(tablet, count, self.tx.deadline())?)
     }
 
     fn reserve_temporary_row_id(&self, tablet: TabletId) -> error::Result<u64> {
@@ -377,7 +377,7 @@ pub(crate) fn transaction_lock_mode(mode: ObjectLockMode) -> transaction::Object
     }
 }
 
-impl StorageEngine {
+impl crate::DatabaseStore {
     pub fn statement_writes<'a>(
         &'a self,
         tx: &'a Transaction,
@@ -386,6 +386,9 @@ impl StorageEngine {
         StatementWrites { storage: self, tx, statement }
     }
 
+}
+
+impl StorageEngine {
     pub fn begin(
         &self,
         isolation: Isolation,
@@ -393,7 +396,7 @@ impl StorageEngine {
     ) -> Result<Transaction, TransactionError> {
         self.engine
             .begin(isolation.policy(), read_only)
-            .map(Transaction)
+            .map(|tx| Transaction(tx, Default::default()))
             .map_err(TransactionError::classify)
     }
 
@@ -415,7 +418,7 @@ impl StorageEngine {
             ),
             None => self.engine.begin(isolation.policy(), read_only),
         }
-        .map(Transaction)
+        .map(|tx| Transaction(tx, Default::default()))
         .map_err(TransactionError::classify)
     }
 
@@ -768,42 +771,16 @@ impl StorageEngine {
 }
 
 impl StorageEngine {
-    /// Allocate from an installed root. A rejected batch leaves the final
-    /// partial range available for a smaller request, including after restart.
-    pub fn reserve_bounded_ids(
-        &self,
-        tablet: TabletId,
-        count: std::num::NonZeroU64,
-        exclusive_end: u64,
-        deadline: Option<Instant>,
-    ) -> Result<Option<std::ops::Range<u64>>, TabletError> {
-        self.tablets
-            .reserve_bounded_sequence(&self.engine, tablet, count, exclusive_end, deadline)
-    }
-
-    /// Before publishing a foreign physical tablet carrying hidden IDs, fence
-    /// its writers, drain any outstanding batches and advance past every ID in
-    /// the image (including historical versions). Logical imports use new IDs.
-    /// The bound survives failed imports. Whole-instance restores instead
-    /// restore the bootstrap tablet and matching WAL before enabling writes.
-    pub fn advance_hidden_row_ids(
-        &self, imported_max: u64, deadline: Option<Instant>,
-    ) -> Result<(), crate::Error> {
-        self.stream.check_local_append_enabled().map_err(crate::Error::wal)?;
-        self.tablets.advance_hidden_ids(&self.engine, imported_max, deadline)
-            .map_err(crate::Error::Tablet)
-    }
-
-    /// Exact tablet counter for catalog roots and temporary heaps. A caller
+    /// Exact tablet counter for temporary heaps. A caller
     /// copying it to a new root must exclude concurrent allocators until commit.
     pub fn allocated_row_ids(
         &self,
         tx: &Transaction,
         tablet: TabletId,
     ) -> Result<u64, TabletError> {
-        let bound = match self.tablets.sequence_upper_bound(&self.engine, tablet) {
+        let bound = match self.tablets.tablet_id_bound(&self.engine, tablet) {
             Err(error @ TabletError::UnregisteredTablet(_)) => self.engine
-                .pending_sequence_bound(&tx.0, tablet, crate::tablet::effects::RESERVE_SEQUENCE)
+                .pending_sequence_bound(&tx.0, tablet, crate::tablet::effects::RESERVE_TABLET_IDS)
                 .map_err(TabletError::transaction)?
                 .ok_or(error)?,
             result => result?,
@@ -811,7 +788,7 @@ impl StorageEngine {
         Ok(bound - 1)
     }
 
-    /// Exact tablet reservations for catalog roots and temporary heaps.
+    /// Exact tablet reservations for temporary heaps.
     /// Permanent hidden keys are assigned through StatementWrite.
     pub fn reserve_row_ids(
         &self,
@@ -822,7 +799,7 @@ impl StorageEngine {
     ) -> Result<std::ops::Range<u64>, TabletError> {
         match self
             .tablets
-            .reserve_sequence(&self.engine, tablet, count, deadline)
+            .reserve_tablet_ids(&self.engine, tablet, count, deadline)
         {
             Err(error @ TabletError::UnregisteredTablet(_)) => self
                 .engine
@@ -830,7 +807,7 @@ impl StorageEngine {
                     &tx.0,
                     tablet,
                     count,
-                    crate::tablet::effects::RESERVE_SEQUENCE,
+                    crate::tablet::effects::RESERVE_TABLET_IDS,
                 )
                 .map_err(TabletError::transaction)?
                 .ok_or(error),

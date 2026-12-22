@@ -105,7 +105,7 @@ impl IndexRecheck {
     /// An uncontested key still needs the final concurrent-writer check.
     pub(crate) fn conflict(
         &self,
-        engine: &engine::StorageEngine,
+        engine: &engine::DatabaseStore,
         snapshot: &engine::Snapshot,
     ) -> error::Result<bool> {
         self.conflict_on(engine, snapshot, self.plan.tablet)
@@ -113,7 +113,7 @@ impl IndexRecheck {
 
     fn conflict_on(
         &self,
-        engine: &engine::StorageEngine,
+        engine: &engine::DatabaseStore,
         snapshot: &engine::Snapshot,
         tablet: engine::TabletId,
     ) -> error::Result<bool> {
