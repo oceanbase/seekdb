@@ -36,7 +36,10 @@ pub(super) fn append<C: PlanCatalog>(
 use executor::plan::{IndexSearch, Projection, ProjectionItem, ScanAccess};
 use scalar::Comparison;
 
+mod star;
+
 pub(in super::super) enum Request {
+    Outer(star::Path),
     Range {
         ids: [u64; 2],
         op: Comparison,
@@ -120,6 +123,11 @@ impl Request {
                 inner: columns(catalog, right)?,
             });
         }
+        if catalog.join_methods().hash && plain_scan(right)==Some(2) {
+            if let Some(path)=star::Path::choose(catalog,left,right,*kind,conditions,spec) {
+                return Some(Self::Outer(path));
+            }
+        }
         if !catalog.join_methods().hash || *kind != JoinKind::Inner || plain_scan(right) != Some(2)
         {
             return None;
@@ -171,6 +179,15 @@ impl Request {
             return Ok(());
         };
         match self {
+            Self::Outer(path) => {
+                let Some((input, middle))=computed::chain::split(prefix) else {return Ok(())};
+                let mut scan=input;
+                while let Node::Filter{input,..}=scan {scan=input}
+                let Some(left)=probe::scan(scan) else {return Ok(())};
+                if let Some(plan)=path.build(catalog,[left,middle,right],slots,spec)? {
+                    *root=plan;
+                }
+            }
             Self::Range {
                 ids: [a, b],
                 op,

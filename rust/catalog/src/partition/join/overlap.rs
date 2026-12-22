@@ -30,17 +30,56 @@ impl Partners {
         *self.left[i].get_or_insert(j) == j && *self.right[j].get_or_insert(i) == i
     }
 
-    fn lists(&mut self, a: &PartitionMap, b: &PartitionMap) -> Result<bool> {
-        // Probe both maps: values declared on just one side can match
-        // the other side's default partition.
-        for (_, bound) in a.items.iter().chain(&b.items) {
-            let Bound::List(values) = bound else { continue };
-            for datum in values {
-                let key = std::slice::from_ref(datum);
-                if let (Some(i), Some(j)) = (a.route_index(key)?, b.route_index(key)?) {
-                    if !self.link(i, j) {
-                        return Ok(false);
+    fn lists(&mut self, a: &PartitionMap, b: &PartitionMap, preserve: [bool; 2]) -> Result<bool> {
+        // A strict comparison never matches NULL. Use the non-null
+        // values to prove partners even when both lists also accept NULL.
+        let mut events = Vec::new();
+        let mut nulls = [None, None];
+        for (side, map) in [a, b].into_iter().enumerate() {
+            for (i, (_, bound)) in map.items.iter().enumerate() {
+                let Bound::List(values) = bound else { continue };
+                for value in values {
+                    if *value == Datum::Null {
+                        nulls[side] = Some(i);
+                    } else {
+                        events.push((value, side, i));
                     }
+                }
+            }
+        }
+        let mut error = None;
+        events.sort_unstable_by(|x, y| {
+            a.orders[0].compare(x.0, y.0).unwrap_or_else(|e| {
+                error = Some(e);
+                Ordering::Equal
+            })
+        });
+        if let Some(e) = error {
+            return Err(e);
+        }
+        let defaults = [default(a), default(b)];
+        let mut iter = events.into_iter().peekable();
+        while let Some((value, side, i)) = iter.next() {
+            let mut owners = defaults;
+            owners[side] = Some(i);
+            if let Some(&(next, other, j)) = iter.peek() {
+                if a.orders[0].compare(value, next)?.is_eq() {
+                    owners[other] = Some(j);
+                    iter.next();
+                }
+            }
+            if let [Some(i), Some(j)] = owners {
+                if !self.link(i, j) {
+                    return Ok(false);
+                }
+            }
+        }
+        // For outer joins a pair of as-yet unassigned NULL partitions
+        // can emit their unmatched rows together.
+        if preserve != [false, false] {
+            if let [Some(i), Some(j)] = nulls {
+                if self.left[i].is_none() && self.right[j].is_none() {
+                    self.link(i, j);
                 }
             }
         }
@@ -157,7 +196,7 @@ pub(super) fn pairs(
     };
     let unique = match a.strategy {
         Strategy::Range => pairs.ranges(a, b, interval)?,
-        Strategy::List => pairs.lists(a, b)?,
+        Strategy::List => pairs.lists(a, b, preserve)?,
         Strategy::Hash => false,
     };
     // The common default can own a prefix before the first range,

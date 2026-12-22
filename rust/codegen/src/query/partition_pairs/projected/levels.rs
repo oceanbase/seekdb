@@ -81,6 +81,7 @@ pub(in super::super::super) struct Request {
     keys: Vec<[u64; 2]>,
     local: [Vec<Predicate>; 2],
     post: Vec<Predicate>,
+    tests: Vec<Predicate>,
     kind: JoinKind,
     pub(in super::super::super) columns: Vec<ColumnDesc>,
 }
@@ -119,6 +120,7 @@ impl Request {
         };
         let mut local = [vec![], vec![]];
         let mut post = vec![];
+        let mut equalities = vec![];
         let mut routes = vec![];
         let mut keys = vec![];
         let mut seen = Vec::<(u64, Var)>::new();
@@ -171,6 +173,9 @@ impl Request {
                     seen.push((pair[0], r.clone()));
                 }
                 keys.push(pair);
+                if *kind == JoinKind::Left {
+                    equalities.push(p.clone());
+                }
             }
         }
         keys.first()?;
@@ -180,6 +185,7 @@ impl Request {
             keys,
             local,
             post,
+            tests: equalities,
             kind: *kind,
             columns: vec![],
         })
@@ -336,15 +342,44 @@ impl Request {
             let fewer_scans = a.len() < b.len();
             let (outer, n) = branch(0, a)?;
             let (inner, m) = branch(1, b)?;
-            let join = computed::chain::keyed_hash(
-                outer,
-                inner,
-                columns.clone(),
-                x,
-                keys.clone(),
-                n < m || n == m && fewer_scans,
-                self.kind,
-            );
+            let join = if self.kind == JoinKind::Left
+                && n.round() <= 1.
+                && m.round() <= 1.
+                && catalog.join_methods().nested_loop
+                && self.projected.is_none()
+            {
+                Node::Join {
+                    outer: Box::new(outer),
+                    inner: Inner::Query(Box::new(PhysicalPlan {
+                        root: inner,
+                        output: RowLayout::new(columns.clone()),
+                    })),
+                    method: JoinMethod::NestedLoop { probe: None },
+                    condition: JoinCondition {
+                        output: JoinOutput::PreserveLeft { null_width: y },
+                        left_nulls: None,
+                        predicates: self
+                            .tests
+                            .iter()
+                            .map(|p| lower.predicate(p))
+                            .collect::<Result<Vec<_>, _>>()?,
+                        lateral: false,
+                        parent_width: 0,
+                        on_probes: vec![],
+                        reuse: InnerReuse::Scan,
+                    },
+                }
+            } else {
+                computed::chain::keyed_hash(
+                    outer,
+                    inner,
+                    columns.clone(),
+                    x,
+                    keys.clone(),
+                    n < m || n == m && fewer_scans,
+                    self.kind,
+                )
+            };
             children.push(if post.is_empty() {
                 join
             } else {

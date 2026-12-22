@@ -171,6 +171,11 @@ pub(super) fn render(
     number: usize,
     next: &mut [usize; 2],
 ) -> Option<Vec<String>> {
+    if let Some(lines) = star::small(access, ranges, node, number) {
+        next[0] += 1;
+        next[1] += 1;
+        return Some(lines);
+    }
     if let [a, rest @ ..] = ranges {
         if let Some((outer, inner, c)) = singleton::nested(node) {
             if !matches!(c.output, JoinOutput::PreserveLeft { .. })

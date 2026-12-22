@@ -18,6 +18,7 @@ use super::*;
 use scalar::PhysicalExprKind as Kind;
 mod chain;
 mod bitmap;
+mod star;
 mod full_chain;
 mod levels;
 mod global;
@@ -339,12 +340,11 @@ impl Labels {
         let mut append = vec!["Append".to_string()];
         let mut numbers = [1,1];
         let ranks = levels::ranks(access, children);
+        let stars = if first==1 {star::render(access,&self.ranges,children)} else {None};
         for (i, join) in children.iter().enumerate() {
             if let Some(ranks) = &ranks { numbers = ranks[i]; }
-            let lines = self
-                .independent
-                .as_ref()
-                .and_then(|terms| terms.render(access, &self.ranges, join))
+            let lines = stars.as_ref().map(|s|s[i].clone())
+                .or_else(|| self.independent.as_ref().and_then(|terms| terms.render(access, &self.ranges, join)))
                 .or_else(|| self.empty_build(access, join))
                 .or_else(|| (first == 0).then(|| global::render(access, &self.ranges,
                     if aggregate || sort.is_some() { node } else { original })).flatten())

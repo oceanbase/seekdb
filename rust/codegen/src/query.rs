@@ -220,6 +220,8 @@ pub trait PlanCatalog {
     /// Corresponding leaf scans with matching key types and bounds.
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
+    /// Position of a single selected leaf in its parent's partition map.
+    fn partition_slot(&self, _: &Self::Table) -> Result<Option<usize>, Self::Error> { Ok(None) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
         _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> Result<Vec<[Vec<(Self::Table, f32)>; 2]>, Self::Error> { Ok(Vec::new()) }
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],

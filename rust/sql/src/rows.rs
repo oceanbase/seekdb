@@ -1069,6 +1069,12 @@ impl ReadCatalog for &Access<'_> {
         Ok((distinct, None))
     }
 
+    fn partition_slot(&self, table: &BindingId) -> error::Result<Option<usize>> {
+        Ok(match self.binding(table)?.selected.as_deref() {
+            Some([slot]) => Some(*slot),
+            _ => None,
+        })
+    }
     fn join_subtrees(&self, tables: [&BindingId; 2], keys: &[[u64; 2]],
         filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(BindingId, f32)>; 2]>> {
         for t in tables {

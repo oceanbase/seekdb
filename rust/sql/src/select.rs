@@ -186,6 +186,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
+    fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
         _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
@@ -1380,6 +1381,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn expression_partitions(&self, tables: [&Self::Table; 2], expressions: &[[&query::Expr; 2]])
         -> error::Result<Vec<[(Self::Table, f32); 2]>> {
         self.catalog.expression_partitions(tables, expressions)
+    }
+    fn partition_slot(&self, table: &Self::Table) -> error::Result<Option<usize>> {
+        self.catalog.partition_slot(table)
     }
     fn join_subtrees(&self, tables: [&Self::Table; 2], keys: &[[u64; 2]],
         filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> {
