@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TYPE task_state AS ENUM ('open','done');
+CREATE TABLE tasks (state task_state PRIMARY KEY, payload int UNIQUE);
+INSERT INTO tasks VALUES ('open',1),('done',2);
+-- Repeated midpoints exceed the precision of pg_enum.enumsortorder.
+--let $i = 1
+while ($i <= 27) {
+  --eval ALTER TYPE task_state ADD VALUE 'stage$i' AFTER 'open'
+  --inc $i
+}
+INSERT INTO tasks VALUES ('stage1',3),('stage27',4);
+--error 23505
+INSERT INTO tasks VALUES ('done',5);
+ALTER TYPE task_state RENAME VALUE 'done' TO 'closed';
+--kill
+--start
+SET enable_seqscan=off;
+SELECT payload FROM tasks WHERE state='closed';
+SELECT state FROM tasks WHERE payload=2;
+SELECT state,payload FROM tasks WHERE state >= 'stage27' ORDER BY state;
+DROP TABLE tasks;
+DROP TYPE task_state;
