@@ -26,7 +26,7 @@ pub(super) fn envelope(
     wkb[5..9].copy_from_slice(&1u32.to_le_bytes());
     wkb[9..13].copy_from_slice(&5u32.to_le_bytes());
     let ring = [xmin, ymin, xmin, ymax, xmax, ymax, xmax, ymin, xmin, ymin];
-    for (coordinate, out) in ring.into_iter().zip(wkb[13..].chunks_exact_mut(8)) {
+    for (coordinate, out) in ring.into_iter().zip(wkb[13..].as_chunks_mut::<8>().0) {
         out.copy_from_slice(&coordinate.to_le_bytes());
     }
     Some(wkb)
@@ -41,8 +41,10 @@ mod tests {
         let wkb = envelope(Some(4.0), Some(-3.0), Some(1.0), Some(2.0)).unwrap();
         assert_eq!(&wkb[..13], &[1, 3, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0]);
         let ordinates: Vec<_> = wkb[13..]
-            .chunks_exact(8)
-            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| f64::from_le_bytes(*b))
             .collect();
         assert_eq!(
             ordinates,

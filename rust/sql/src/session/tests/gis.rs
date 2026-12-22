@@ -28,14 +28,44 @@ fn gis_sql_roundtrip() {
     {
         run(statement);
     }
-    assert_eq!(run("SELECT length((geo.st_point(3,4)).wkb), length((geo.st_makepoint(3,4,5)).wkb), geo.st_makepoint(NULL::float8,4) IS NULL, (geo.st_makepoint(3,4)).srid"),
-        [vec![ScalarValue::integer(21),ScalarValue::integer(29),ScalarValue::boolean(true),ScalarValue::integer(0)]]);
+    let dimensions = run("SELECT length((geo.st_point(3,4)).wkb),
+                length((geo.st_makepoint(3,4,5)).wkb),
+                geo.st_makepoint(NULL::float8,4) IS NULL,
+                (geo.st_makepoint(3,4)).srid");
+    assert_eq!(
+        dimensions,
+        [vec![
+            ScalarValue::integer(21),
+            ScalarValue::integer(29),
+            ScalarValue::boolean(true),
+            ScalarValue::integer(0),
+        ]]
+    );
     run("CREATE TABLE buildings (id int PRIMARY KEY, geom geo.geometry)");
-    run("INSERT INTO buildings VALUES (1,geo.st_makepoint(3,4)),(2,geo.st_makepoint(10,20)),(3,geo.st_makepoint(12,13)),(4,NULL)");
-    assert_eq!(run("SELECT id FROM buildings WHERE geo.st_intersects(geom,geo.st_makeenvelope(10,10,20,20)) ORDER BY id"),
-        [vec![ScalarValue::integer(2)],vec![ScalarValue::integer(3)]]);
-
-    assert_eq!(run("SELECT geo.st_intersects(geo.st_point(1,2),geo.st_point(1,2)), geo.st_intersects(geo.st_point(1,2),geo.st_point(2,1))"),
-        [vec![ScalarValue::boolean(true),ScalarValue::boolean(false)]]);
-    assert!(query(&mut session,"SELECT geo.st_intersects(ROW(4326,(geo.st_point(1,2)).wkb)::geo.geometry,geo.st_point(1,2))").is_err());
+    run("INSERT INTO buildings VALUES (1,geo.st_makepoint(3,4)),
+            (2,geo.st_makepoint(10,20)),(3,geo.st_makepoint(12,13)),(4,NULL)");
+    let hits = run("SELECT id FROM buildings
+        WHERE geo.st_intersects(geom,geo.st_makeenvelope(10,10,20,20)) ORDER BY id");
+    assert_eq!(
+        hits,
+        [vec![ScalarValue::integer(2)], vec![ScalarValue::integer(3)]]
+    );
+    let results = run(
+        "SELECT geo.st_intersects(geo.st_point(1,2),geo.st_point(1,2)),
+        geo.st_intersects(geo.st_point(1,2),geo.st_point(2,1))",
+    );
+    assert_eq!(
+        results,
+        [vec![
+            ScalarValue::boolean(true),
+            ScalarValue::boolean(false)
+        ]]
+    );
+    for statement in [
+        "SELECT geo.st_intersects(ROW(4326,(geo.st_point(1,2)).wkb)::geo.geometry,geo.st_point(1,2))",
+        "SELECT geo.st_point('Infinity'::float8,0)",
+    ] {
+        let error = query(&mut session,statement).unwrap_err();
+        assert_eq!(crate::into_diagnostic(error).unwrap().state,sql_error::SqlState::INVALID_PARAMETER_VALUE);
+    }
 }

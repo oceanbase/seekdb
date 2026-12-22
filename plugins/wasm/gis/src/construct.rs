@@ -36,11 +36,11 @@ pub(super) fn batch(
     if columns.iter().any(|column| column.len() != rows) {
         return Err(Error::InvalidArguments);
     }
-    if columns
-        .iter()
-        .flat_map(|c| c.iter().flatten())
-        .any(|v| !v.is_finite())
-    {
+    // Strict rows short-circuit before coordinate validation, even in mixed batches.
+    if (0..rows).any(|i| {
+        columns.iter().all(|c| c[i].is_some())
+            && columns.iter().any(|c| c[i].is_some_and(|v| !v.is_finite()))
+    }) {
         return Err(Error::InvalidArguments);
     }
     match (id, columns) {
@@ -77,6 +77,19 @@ mod tests {
             assert_eq!(rows[0], None);
             assert_eq!(rows[1].as_ref().unwrap().len(), size);
         }
+    }
+
+    #[test]
+    fn strict_rows_skip_invalid_coordinates_only_when_null() {
+        let x = [Some(f64::INFINITY), Some(3.0)];
+        let y = [None, Some(4.0)];
+        let values = batch(1, 2, &[&x, &y]).unwrap();
+        assert_eq!(values[0], None);
+        assert_eq!(
+            values[1].as_deref(),
+            point(Some(3.0), Some(4.0)).as_ref().map(|v| &v[..])
+        );
+        assert_eq!(batch(1, 2, &[&x, &x]), Err(Error::InvalidArguments));
     }
 
     #[test]

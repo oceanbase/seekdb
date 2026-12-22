@@ -767,7 +767,13 @@ Ok(Box::new((start..=end).map(|v| vec![ScalarValue::bigint(v)])))
 impl ExecutionServices for Calls<'_> {
     #[cfg(feature = "wasm-gis")]
     fn gis(&self, oid: Oid, args: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
-        gis::invoke(&self.gis, oid, args)
+        gis::invoke(&self.gis, oid, args).map_err(|error| match error {
+            FunctionError::InvalidText => self.service_failure(Diagnostic::error(
+                SqlState::INVALID_PARAMETER_VALUE,
+                "GIS requires finite coordinates and supported geometries with matching SRIDs",
+            ).into()),
+            other => other,
+        })
     }
 
     fn session_value(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Option<Result<ScalarValue, FunctionError>> {

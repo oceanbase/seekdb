@@ -14,14 +14,19 @@
 
 //! A prepared GIS component owns only code. Each execution owns a fresh store.
 use anyhow::ensure;
+#[cfg(feature = "bundled")]
+use wasmtime::Config;
+#[cfg(feature = "bundled")]
 use wasmtime::component::{Component, Linker};
-use wasmtime::{Config, Engine, Result, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Engine, Result, Store, StoreLimits, StoreLimitsBuilder};
 
 wasmtime::component::bindgen!({path: "../../plugins/wasm/wit", world: "gis-plugin"});
-pub use exports::database::plugin::scalar::{Column, Geometry};
+use exports::database::plugin::scalar::Column;
+pub use exports::database::plugin::scalar::{CallError, Geometry};
 pub use exports::database::plugin::spatial_index::{
     Bounds, Covering, CoveringKind, ReferenceSystem,
 };
+pub use wasmtime::{Error, Trap};
 
 pub struct Module {
     engine: Engine,
@@ -34,7 +39,8 @@ pub struct Execution {
 }
 
 impl Module {
-    pub fn prepare(bytes: &[u8]) -> Result<Self> {
+    #[cfg(feature = "bundled")]
+    fn prepare(bytes: &[u8]) -> Result<Self> {
         let mut config = Config::new();
         config.wasm_component_model(true).consume_fuel(true);
         let engine = Engine::new(&config)?;
@@ -192,6 +198,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_inputs_and_limits() -> Result<()> {
+        let mut gis = bundled()?.start()?;
+        assert!(gis.construct(Constructor::Point, &[&[], &[None]]).is_err());
+        assert!(
+            gis.construct(Constructor::Point, &[&[None; 4097][..]; 2])
+                .is_err()
+        );
+        let point = gis
+            .construct(Constructor::Point, &[&[Some(1.)][..]; 2])?
+            .remove(0)
+            .unwrap();
+        let mut other = point.clone();
+        other.srid = 4326;
+        assert!(gis.intersects(&point, &other).is_err());
+        other.srid = 0;
+        other.wkb[1] = 2;
+        assert!(gis.intersects(&point, &other).is_err());
+        gis.store.set_fuel(0)?;
+        assert!(gis.intersects(&point, &point).unwrap_err().is::<Trap>());
+        assert!(bundled()?.start()?.intersects(&point, &point)?);
+        Ok(())
+    }
+
+    #[test]
     fn guest_batch_and_spatial_predicates() -> Result<()> {
         let mut gis = bundled()?.start()?;
         let x = [Some(30.), None, Some(31.)];
@@ -208,6 +238,8 @@ mod tests {
         assert!(!gis.intersects(points[2].as_ref().unwrap(), rect)?);
         let cover = gis.cover(&point.wkb, ReferenceSystem::Geographic, CoveringKind::Index)?;
         assert_eq!(cover.cells.len(), 1);
+        let query = gis.cover(&point.wkb, ReferenceSystem::Geographic, CoveringKind::Query)?;
+        assert_eq!(cover.cells, query.cells);
         assert!(cover.rectangle.is_point);
         assert!((cover.rectangle.extent.min_x - 30.).abs() < 1e-10);
         Ok(())

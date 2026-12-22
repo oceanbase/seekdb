@@ -17,6 +17,25 @@ use super::{FunctionError, Oid, RefCell, ScalarValue};
 use gis_runtime::{Constructor, Execution, Geometry};
 use sql_types::postgres::builtins::procedure;
 
+fn execution_error(error: gis_runtime::Error) -> FunctionError {
+    use gis_runtime::{CallError, Trap};
+    if matches!(error.downcast_ref::<Trap>(), Some(Trap::OutOfFuel))
+        || matches!(
+            error.downcast_ref::<CallError>(),
+            Some(CallError::BatchTooLarge)
+        )
+    {
+        FunctionError::ProgramLimit
+    } else if matches!(
+        error.downcast_ref::<CallError>(),
+        Some(CallError::InvalidArguments)
+    ) {
+        FunctionError::InvalidText
+    } else {
+        FunctionError::InvalidProgram
+    }
+}
+
 fn geometry(srid: &ScalarValue, value: &ScalarValue) -> Result<Geometry, FunctionError> {
     let wkb = value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
     if !matches!(wkb.len(), 21 | 29 | 93) {
@@ -71,7 +90,7 @@ fn evaluate(
             };
             let hit = guest
                 .intersects(&geometry(a_srid, a)?, &geometry(b_srid, b)?)
-                .map_err(|_| FunctionError::InvalidText)?;
+                .map_err(execution_error)?;
             return Ok(ScalarValue::boolean(hit));
         }
         _ => return Err(FunctionError::InvalidProgram),
@@ -83,7 +102,7 @@ fn evaluate(
     let columns: Vec<_> = values.chunks(1).collect();
     let mut out = guest
         .construct(constructor, &columns)
-        .map_err(|_| FunctionError::InvalidText)?;
+        .map_err(execution_error)?;
     let geometry = out.pop().flatten().ok_or(FunctionError::InvalidProgram)?;
     Ok(ScalarValue::binary(geometry.wkb.into()))
 }
