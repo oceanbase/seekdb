@@ -280,6 +280,13 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         return Err(format!("register {remaining:?} in tools/arch/check_arch.rs").into());
     }
 
+    rule("only the language registry may link the PL/pgSQL interpreter")
+        .modules(any_of(["plpgsql", "plpgsql::**"]))
+        .must_only_be_used_by(any_of(["plpgsql", "plpgsql::**", "sql::languages"]))
+        .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::DevDependency, Kind::TransitiveDependency])
+        .except_in_test_code()
+        .verify(workspace)?;
+
     for provider in members() {
         let name = provider.name;
         let allowed = &callers[name];
