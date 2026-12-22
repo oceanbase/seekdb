@@ -39,7 +39,7 @@ impl Execution<'_> {
         let read_row = |values| Datum::query_row(resolver, plan.columns(), values);
         let mut found = false;
         let mut outcome = Ok(ControlFlow::Continue(()));
-        plan.stream(true, &mut |values| {
+        plan.stream(sql_spi::StreamMode::Reentrant, &mut |values| {
             control.check()?;
             found = true;
             outcome = read_row(Some(values))

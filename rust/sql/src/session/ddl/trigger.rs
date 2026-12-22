@@ -99,7 +99,7 @@ pub(super) fn execute(
         } => {
             let target = resolver.creation_target(object(name)?)?;
             let source = text(source)?;
-            super::language::handler(sql_types::postgres::routines::RoutineLanguage::PlPgSql)?
+            crate::languages::default_handler()?
                 .validate_trigger(source.as_bytes())?;
             ddl.create_trigger_function(target, source.into(), replace)?;
             Ok("CREATE FUNCTION")

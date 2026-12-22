@@ -132,7 +132,7 @@ mod foreign_key;
 mod routine;
 mod support;
 mod trigger;
-pub(super) mod language;
+mod language;
 mod sql_source;
 mod cast;
 mod opclass;

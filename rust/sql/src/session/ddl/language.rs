@@ -36,20 +36,6 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
     parser::StackBounds::with_remaining(stacker::remaining_stack().unwrap_or(1024 * 1024))
 }
 
-// Static registration keeps handlers immutable across connections. Only this
-// table refers to the concrete interpreter. No process-global session state.
-static LANGUAGES: &[&dyn Language] = &[&plpgsql::Handler];
-
-pub(in crate::session) fn handler(
-    language: RoutineLanguage,
-) -> error::Result<&'static dyn Language> {
-    LANGUAGES
-        .iter()
-        .copied()
-        .find(|h| h.language() == language)
-        .ok_or_else(sql_error::unsupported)
-}
-
 struct Invocation<'a, 'tx> {
     session: &'a Session,
     ddl: &'a Ddl<'tx>,
@@ -114,7 +100,7 @@ impl Session {
                 _ => (&[][..], &[][..]),
             };
 
-            let handler = handler(language)?;
+            let handler = crate::languages::handler(language)?;
             let notice = |message| self.function_notice(message);
             let ddl = self.ddl_context(owner)?.with_notice(&notice);
             let mut notices = Notices::default();
@@ -165,7 +151,7 @@ impl Session {
         settings: &functions::AttemptSettings,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        let handler = handler(RoutineLanguage::PlPgSql)?;
+        let handler = crate::languages::default_handler()?;
         let probe = self.cancellation_probe();
         let host = Invocation {
             session: self,

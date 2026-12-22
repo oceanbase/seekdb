@@ -52,6 +52,7 @@ impl RowStore {
     }
 
     pub fn initialize(&self) -> error::Result<()> {
+        crate::languages::initialize()?;
         let catalog = ClusterCatalog;
         catalog.initialize(self.engine().as_ref())?;
         catalog.validate_storage(self.engine().as_ref(), Some(super::compile_row_expression))?;

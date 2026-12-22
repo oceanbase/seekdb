@@ -23,7 +23,7 @@ impl crate::session::Session {
         name: &str,
         ty: sql_types::Oid,
     ) -> error::Error {
-        match super::super::ddl::language::handler(call.language) {
+        match crate::languages::handler(call.language) {
             Ok(handler) => handler.unresolved_argument(name, ty),
             Err(error) => error,
         }

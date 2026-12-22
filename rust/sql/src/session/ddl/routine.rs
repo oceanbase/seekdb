@@ -340,7 +340,7 @@ impl Session {
         };
         let composite = body.plpgsql && result.is_composite();
         let validated = if body.plpgsql {
-            let handler = super::language::handler(sql_types::postgres::routines::RoutineLanguage::PlPgSql)?;
+            let handler = crate::languages::default_handler()?;
             Some(handler.validate(&super::language::Schema(resolver), sql_spi::Definition {
                 name: name.table, source: body.source, names: &names, args: &args, result: &result,
                 returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,

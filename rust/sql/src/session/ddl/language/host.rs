@@ -58,6 +58,9 @@ impl Diagnostics for Invocation<'_, '_> {
 }
 
 impl Host for Invocation<'_, '_> {
+    fn nested(&self, body: &mut dyn FnMut() -> error::Result<()>) -> error::Result<()> {
+        self.session.with_block_depth(body)
+    }
     fn types(&self) -> &dyn Types {
         self
     }

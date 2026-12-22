@@ -57,6 +57,7 @@ pub struct RowStore {
     connection: Option<std::sync::Arc<::catalog::Connection>>,
 }
 mod instance;
+mod languages;
 pub use instance::RowDirectory;
 pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 

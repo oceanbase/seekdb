@@ -64,10 +64,21 @@ struct Prepared<'a, 'call, 'tx> {
 }
 
 impl Prepared<'_, '_, '_> {
-    fn access(&self) -> Access<'_> {
+    // Bindings belong to the prepared plan between executions. Lend them to
+    // Access for a pull, including while its receiver runs nested statements.
+    fn with_access<T>(
+        &self,
+        execute: impl FnOnce(&Access<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let mut bindings = self
+            .bindings
+            .try_borrow_mut()
+            .map_err(|_| sql_error::invalid_row())?;
         let mut access = self.env.access_at(self.snapshot.clone());
-        access.bindings = RefCell::new(self.bindings.take());
-        access
+        access.bindings = RefCell::new(std::mem::take(&mut *bindings));
+        let result = execute(&access);
+        *bindings = access.bindings.into_inner();
+        result
     }
 }
 
@@ -83,56 +94,59 @@ impl Plan for Prepared<'_, '_, '_> {
     }
 
     fn read(&self, demand: Demand) -> error::Result<Output> {
-        let access = self.access();
-        spi::read(
-            self.host.session,
-            &access,
-            &self.plan,
-            &self.args.values,
-            demand,
-            self.host.pending.borrow_mut().as_deref_mut(),
-            self.host.run,
-        )
+        self.with_access(|access| {
+            spi::read(
+                self.host.session,
+                access,
+                &self.plan,
+                &self.args.values,
+                demand,
+                self.host.pending.borrow_mut().as_deref_mut(),
+                self.host.run,
+            )
+        })
     }
 
     fn stream(
         &self,
-        prefetch: bool,
+        mode: sql_spi::StreamMode,
         receive: &mut dyn FnMut(Row) -> error::Result<bool>,
     ) -> error::Result<()> {
-        let access = self.access();
-        let host = self.host;
-        let spi = spi::Spi::new(
-            host.session,
-            &access,
-            host.run,
-            host.pending.borrow().is_some(),
-        );
-        let limit = output_batch_size(&self.plan, &access)?;
-        spi.query(&self.plan, &self.args.values, |mut batches| {
-            let mut request = if prefetch {
-                limit.min(NonZeroUsize::new(10).unwrap())
-            } else {
-                limit
-            };
-            while let Some(batch) = batches.next_batch(request)? {
-                host.run.control.check()?;
-                if prefetch {
-                    spi.publish(host.pending.borrow_mut().as_deref_mut())
-                }
-                for row in batch {
-                    if !receive(row)? {
-                        return Ok(());
+        self.with_access(|access| {
+            let reentrant = matches!(mode, sql_spi::StreamMode::Reentrant);
+            let host = self.host;
+            let spi = spi::Spi::new(
+                host.session,
+                access,
+                host.run,
+                host.pending.borrow().is_some(),
+            );
+            let limit = output_batch_size(&self.plan, access)?;
+            spi.query(&self.plan, &self.args.values, |mut batches| {
+                let mut request = if reentrant {
+                    limit.min(NonZeroUsize::new(10).unwrap())
+                } else {
+                    limit
+                };
+                while let Some(batch) = batches.next_batch(request)? {
+                    host.run.control.check()?;
+                    if reentrant {
+                        spi.publish(host.pending.borrow_mut().as_deref_mut())
+                    }
+                    for row in batch {
+                        if !receive(row)? {
+                            return Ok(());
+                        }
+                    }
+                    if reentrant {
+                        request = limit.min(NonZeroUsize::new(50).unwrap())
                     }
                 }
-                if prefetch {
-                    request = limit.min(NonZeroUsize::new(50).unwrap())
-                }
-            }
+                Ok(())
+            })?;
+            spi.publish(host.pending.borrow_mut().as_deref_mut());
             Ok(())
-        })?;
-        spi.publish(host.pending.borrow_mut().as_deref_mut());
-        Ok(())
+        })
     }
 
     fn open(self: Box<Self>, name: &str, scroll: Option<bool>, pinned: bool) -> error::Result<u64> {
@@ -269,33 +283,15 @@ impl Statements for Invocation<'_, '_> {
         let mode = mode(&args);
         let mut constant = false;
         let mut locator = None;
-        let plan = match purpose {
-            Purpose::ReturnQuery => match parsed.classify()? {
-                crate::Statement::Select {
-                    query,
-                    explain: None,
-                } => Some(spi::prepare_select(&access, query, mode).map_err(|e| parsed.locate(e))?),
-                crate::Statement::Ddl(crate::DdlStatement::CreateAs { .. }) => {
-                    return Err(Diagnostic::error(
-                        SqlState::SYNTAX_ERROR,
-                        "SELECT INTO query does not return tuples",
-                    )
-                    .into())
-                }
-                _ => return Err(sql_error::unsupported()),
-            },
-            purpose => {
-                let purpose = match purpose {
-                    Purpose::Query => spi::Purpose::Query,
-                    Purpose::Cursor { positioned } => {
-                        spi::Purpose::Cursor(positioned.then_some(&mut locator))
-                    }
-                    Purpose::Expression => spi::Purpose::Expression(&mut constant),
-                    Purpose::ReturnQuery => unreachable!(),
-                };
-                spi::prepare(&access, &parsed, mode, purpose)?
+        let purpose = match purpose {
+            Purpose::Query => spi::Purpose::Query,
+            Purpose::Cursor { positioned } => {
+                spi::Purpose::Cursor(positioned.then_some(&mut locator))
             }
+            Purpose::Expression => spi::Purpose::Expression(&mut constant),
+            Purpose::ReturnQuery => spi::Purpose::ReturnQuery,
         };
+        let plan = spi::prepare(&access, &parsed, mode, purpose)?;
         let Some(plan) = plan else { return Ok(None) };
         let columns = columns(plan.columns())?;
         let Access {

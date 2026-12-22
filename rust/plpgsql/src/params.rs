@@ -94,14 +94,14 @@ impl Parameters for Locals<'_, '_> {
         let frame = self.frame;
         let ns = &frame.program.namespace;
         let value = &frame.slots[slot];
-        let (ty, value, _) = match field {
+        let (ty, value) = match field {
             Some(index) => {
-                let (name, ty, value) = frame.field(slot, index)?;
-                (ty.clone(), value, Some(name))
+                let (_, ty, value) = frame.field(slot, index)?;
+                (ty.clone(), value)
             }
             None if ns.layouts.contains_key(&ns.types[slot]) => {
                 let ty = SqlType::composite(ns.types[slot]).ok_or_else(sql_error::invalid_row)?;
-                (ty, value, None)
+                (ty, value)
             }
             None => (
                 ns.declared
@@ -109,7 +109,6 @@ impl Parameters for Locals<'_, '_> {
                     .cloned()
                     .unwrap_or_else(|| ns.types[slot].sql_type()),
                 value,
-                None,
             ),
         };
 

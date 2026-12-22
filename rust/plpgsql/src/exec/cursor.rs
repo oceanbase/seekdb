@@ -47,10 +47,6 @@ impl super::Frame<'_> {
 }
 
 impl Execution<'_> {
-    fn cursor_variable(&self, slot: usize) -> &str {
-        self.frame.cursor_variable(slot)
-    }
-
     pub(super) fn with_cursor(
         &mut self,
         open: &Open,
@@ -58,68 +54,70 @@ impl Execution<'_> {
         loop_body: Option<(&Loop, &IntoTarget)>,
     ) -> error::Result<Flow> {
         let label = stmt.action.label();
-        (|| {
-            let portals = self.host;
+        let mut opened = None;
+        self.host
+            .nested(&mut || {
+                let portals = self.host;
 
-            let generated = matches!(self.frame.slots[open.slot], Datum::Null);
-            let name = if generated {
-                None
-            } else {
-                let name = self.frame.portal_name(open.slot)?;
-                portals.available(&name)?;
-                Some(name)
-            };
-            let (query, scope) = match &open.source {
-                Source::Bound(args) => {
-                    let def = &self.frame.program.namespace.cursors[&open.slot];
-                    if let Some(args) = args {
-                        let super::QueryResult {
-                            row,
-                            processed: count,
-                            ..
-                        } = self.block_query(
-                            args,
-                            Destination::Expression(None),
-                            Bindings::Locals(&self.frame, stmt.scope),
-                        )?;
-                        self.frame.processed(count);
-                        self.assign_row(&def.parameters, row, count != 0)?;
+                let generated = matches!(self.frame.slots[open.slot], Datum::Null);
+                let name = if generated {
+                    None
+                } else {
+                    let name = self.frame.portal_name(open.slot)?;
+                    portals.available(&name)?;
+                    Some(name)
+                };
+                let (query, scope) = match &open.source {
+                    Source::Bound(args) => {
+                        let def = &self.frame.program.namespace.cursors[&open.slot];
+                        if let Some(args) = args {
+                            let super::QueryResult {
+                                row,
+                                processed: count,
+                                ..
+                            } = self.block_query(
+                                args,
+                                Destination::Expression(None),
+                                Bindings::Locals(&self.frame, stmt.scope),
+                            )?;
+                            self.frame.processed(count);
+                            self.assign_row(&def.parameters, row, count != 0)?;
+                        }
+                        (&def.query, def.scope)
                     }
-                    (&def.query, def.scope)
-                }
-                Source::Query(query) => (query, stmt.scope),
-            };
+                    Source::Query(query) => (query, stmt.scope),
+                };
 
-            let Prepared { plan, .. } = self.prepare_cursor_query(query, scope, true)?;
-            let name = name.unwrap_or_else(|| portals.generate());
-            if generated {
-                if self.frame.program.namespace.constants.contains(&open.slot) {
-                    return Err(Diagnostic::error(
-                        SqlState::ERROR_IN_ASSIGNMENT,
-                        format!(
-                            r#"variable "{}" is declared CONSTANT"#,
-                            self.cursor_variable(open.slot)
-                        ),
-                    )
-                    .into());
+                let Prepared { plan, .. } = self.prepare_cursor_query(query, scope, true)?;
+                let name = name.unwrap_or_else(|| portals.generate());
+                if generated {
+                    if self.frame.program.namespace.constants.contains(&open.slot) {
+                        return Err(Diagnostic::error(
+                            SqlState::ERROR_IN_ASSIGNMENT,
+                            format!(
+                                r#"variable "{}" is declared CONSTANT"#,
+                                self.frame.cursor_variable(open.slot)
+                            ),
+                        )
+                        .into());
+                    }
+                    self.frame.assign(open.slot, diagnostics::text(&name))?;
                 }
-                self.frame.assign(open.slot, diagnostics::text(&name))?;
-            }
-            let id = plan.open(&name, open.scroll, loop_body.is_some())?;
-            Ok((name, id, generated))
-        })()
-        .map_err(|error| self.context(error, stmt, label))
-        .and_then(|(name, id, generated)| {
-            let Some((spec, target)) = loop_body else {
-                return Ok(Flow::Next);
-            };
-            let result = self.cursor_loop(&name, id, spec, target, stmt);
-            self.host.close(&name, true)?;
-            if generated && result.is_ok() {
-                self.frame.slots[open.slot] = Datum::Null;
-            }
-            result
-        })
+                let id = plan.open(&name, open.scroll, loop_body.is_some())?;
+                opened = Some((name, id, generated));
+                Ok(())
+            })
+            .map_err(|error| self.context(error, stmt, label))?;
+        let (name, id, generated) = opened.ok_or_else(sql_error::invalid_row)?;
+        let Some((spec, target)) = loop_body else {
+            return Ok(Flow::Next);
+        };
+        let result = self.cursor_loop(&name, id, spec, target, stmt);
+        self.host.close(&name, true)?;
+        if generated && result.is_ok() {
+            self.frame.slots[open.slot] = Datum::Null;
+        }
+        result
     }
 
     fn cursor_loop(

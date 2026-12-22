@@ -122,6 +122,7 @@ pub(super) fn prepare_select(
 
 pub(super) enum Purpose<'a> {
     Query,
+    ReturnQuery,
     Cursor(Option<&'a mut Option<catalog::RelationVersion>>),
     Expression(&'a mut bool),
 }
@@ -135,6 +136,16 @@ pub(super) fn prepare(
     purpose: Purpose<'_>,
 ) -> error::Result<Option<ReadPlan>> {
     let query = match parsed.classify()? {
+        crate::Statement::Select { query, explain: None } if matches!(purpose, Purpose::ReturnQuery) => {
+            return prepare_select(access, query, mode).map(Some).map_err(|err| parsed.locate(err));
+        }
+        crate::Statement::Ddl(crate::DdlStatement::CreateAs { .. }) if matches!(purpose, Purpose::ReturnQuery) => {
+            return Err(Diagnostic::error(
+                SqlState::SYNTAX_ERROR,
+                "SELECT INTO query does not return tuples",
+            ).into());
+        }
+        _ if matches!(purpose, Purpose::ReturnQuery) => return Err(sql_error::unsupported()),
         crate::Statement::Select { query, explain: None } => query,
         crate::Statement::Select {
             query,

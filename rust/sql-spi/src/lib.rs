@@ -36,6 +36,9 @@ pub trait Diagnostics {
 }
 
 pub trait Host: Statements + Cursors + Diagnostics {
+    /// Charge a nested operation to the same stack budget as routine calls.
+    /// Invoke the callback once on success, restoring the budget on return.
+    fn nested(&self, body: &mut dyn FnMut() -> Result<()>) -> Result<()>;
     fn types(&self) -> &dyn Types;
     fn check(&self) -> Result<()>;
     fn setting(&self, key: variable_types::Key) -> Option<variable_types::Value>;

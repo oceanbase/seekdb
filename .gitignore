@@ -65,6 +65,7 @@ build_version.cpp
 compile
 !test/compile/
 !test/compile/**
+!rust/plpgsql/src/compile/
 /bazel-*
 config.guess
 config.log

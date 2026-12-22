@@ -251,7 +251,7 @@ impl Execution<'_> {
         )
         .map_err(|error| sql_context(self.host, error, source))?;
         let start = set.rows.len();
-        plan.stream(false, &mut |row| {
+        plan.stream(sql_spi::StreamMode::Collect, &mut |row| {
             set.append(row)?;
             Ok(true)
         })

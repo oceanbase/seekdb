@@ -62,13 +62,21 @@ pub struct Output {
     pub first: Option<Row>,
 }
 
+/// A reentrant consumer may execute SQL for each row. Publish pending
+/// checks before yielding to it and bound how far execution runs ahead.
+#[derive(Clone, Copy)]
+pub enum StreamMode {
+    Reentrant,
+    Collect,
+}
+
 pub trait Plan {
     fn columns(&self) -> &[Column];
     fn arguments(&self) -> &Arguments;
     fn constant(&self) -> bool;
     fn read(&self, demand: Demand) -> Result<Output>;
     /// Return false to stop pulling. A loop can execute nested SQL per row.
-    fn stream(&self, prefetch: bool, receive: &mut dyn FnMut(Row) -> Result<bool>) -> Result<()>;
+    fn stream(&self, mode: StreamMode, receive: &mut dyn FnMut(Row) -> Result<bool>) -> Result<()>;
     fn open(self: Box<Self>, name: &str, scroll: Option<bool>, pinned: bool) -> Result<u64>;
 }
 
