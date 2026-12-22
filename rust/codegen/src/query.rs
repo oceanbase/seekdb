@@ -401,7 +401,7 @@ fn input<C: PlanCatalog>(
             if !table.ordinary { return Err(Unsupported.into()); }
             catalog.require_base(&table.handle)?;
             let tid = table.slots.iter().position(|&id| id == catalog_types::CTID_COLUMN)
-                .map(InputSlot).ok_or(Unsupported)?;
+                .map(InputSlot);
             let output = table.slots.iter().map(|id| table.columns.iter().find(|c| c.id == *id)
                 .map(|c|c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
             let root = PhysicalNode::Sample {

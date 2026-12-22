@@ -632,7 +632,7 @@ fn instantiate_node<R: StatementReader>(
             })
         }
         PhysicalNode::Sample { input, tid, block, percent, seed } => {
-            let sample = sample::Sample::new(*block,percent,seed.as_deref(),params,eval)?;
+            let mut sample = sample::Sample::new(*block,percent,seed.as_deref(),params,eval)?;
             if sample.empty() {return run(&mut |_| Ok(None));}
             instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
                 run(&mut |max| collect_rows(max, |request| {
@@ -640,7 +640,8 @@ fn instantiate_node<R: StatementReader>(
                     let mut kept = Vec::new();
                     for row in batch {
                         check()?;
-                        if sample.keep(row.get(tid.0).ok_or(Error::MissingInput)?)? {kept.push(row);}
+                        let value = tid.map(|slot| row.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
+                        if sample.keep(value)? { kept.push(row); }
                     }
                     Ok(Some(kept))
                 }))

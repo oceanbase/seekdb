@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! Evaluate TABLESAMPLE parameters once per scan. SYSTEM shares the
-//! decision across a CTID block, BERNOULLI includes the tuple offset.
+//! decision across a block, BERNOULLI samples individual rows. Clustered
+//! scans have no heap TID and enumerate visible keys in storage order.
 use super::*;
 use scalar::PhysicalExpr;
 use sql_error::{Diagnostic, SqlState};
@@ -24,6 +25,7 @@ pub(super) struct Sample {
     block: bool,
     seed: u32,
     threshold: u64,
+    ordinal: u64,
 }
 
 fn invalid(state: SqlState, message: &str) -> Error {
@@ -76,6 +78,7 @@ impl Sample {
             block,
             seed,
             threshold,
+            ordinal: 0,
         })
     }
 
@@ -83,10 +86,19 @@ impl Sample {
         self.threshold == 0
     }
 
-    pub(super) fn keep(&self, value: &ScalarValue) -> Result<bool, Error> {
+    pub(super) fn keep(&mut self, value: Option<&ScalarValue>) -> Result<bool, Error> {
         if self.threshold == 1_u64 << 32 {
             return Ok(true);
         }
+        let Some(value) = value else {
+            // Keep a fixed group size across executor batch boundaries and
+            // LSM rewrites. The ordinal is private to this sample scan.
+            const ROWS_PER_BLOCK: u64 = 128;
+            let position = if self.block { self.ordinal / ROWS_PER_BLOCK } else { self.ordinal };
+            self.ordinal = self.ordinal.checked_add(1).ok_or(Error::InvalidRow)?;
+            let hash = hash_bytes_extended(&position.to_le_bytes(), u64::from(self.seed)) as u32;
+            return Ok(u64::from(hash) < self.threshold);
+        };
         let tid = value
             .as_i64()?
             .and_then(TupleId::unpack)

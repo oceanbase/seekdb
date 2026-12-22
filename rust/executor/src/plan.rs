@@ -774,7 +774,7 @@ pub enum PhysicalNode<T, I> {
     },
     Sample {
         input: Box<Self>,
-        tid: InputSlot,
+        tid: Option<InputSlot>,
         block: bool,
         percent: Arc<PhysicalExpr>,
         seed: Option<Arc<PhysicalExpr>>,
