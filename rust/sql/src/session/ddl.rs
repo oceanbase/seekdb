@@ -133,6 +133,7 @@ mod routine;
 mod support;
 mod trigger;
 mod block;
+mod sql_source;
 mod cast;
 mod opclass;
 mod range;

@@ -200,3 +200,103 @@ pub(super) fn assignment(
     }
     Ok(result)
 }
+
+use super::output_batch_size;
+use std::num::NonZeroUsize;
+
+pub(super) fn locate_body(error: error::Error, source: &[u8], span: parser::Span) -> error::Error {
+    match error.downcast::<sql_error::LocatedDiagnostic>() {
+        Ok(located) => {
+            let padding = span.end.saturating_sub(span.start + source.len());
+            if padding > 0 && padding.is_multiple_of(2) {
+                located
+                    .diagnostic
+                    .at_offset(span.start + padding / 2 + located.offset)
+                    .into()
+            } else {
+                let mut report = located.diagnostic;
+                let position = String::from_utf8_lossy(&source[..located.offset])
+                    .chars()
+                    .count()
+                    + 1;
+                report.internal_query =
+                    Some((String::from_utf8_lossy(source).into_owned(), position));
+                report.into()
+            }
+        }
+        Err(error) => error,
+    }
+}
+
+
+#[derive(Clone, Copy)]
+pub(super) enum Demand {
+    First,
+    CheckMany,
+    All,
+    Discard,
+}
+
+impl Demand {
+    fn limit(self, plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
+        Ok(match self {
+            Self::First => NonZeroUsize::MIN,
+            Self::CheckMany => NonZeroUsize::new(2).unwrap(),
+            Self::All | Self::Discard => output_batch_size(plan, access)?,
+        })
+    }
+}
+
+pub(in crate::session) struct ResultRows {
+    pub(in crate::session) processed: u64,
+    pub(in crate::session) first: Option<Vec<ScalarValue>>,
+}
+
+pub(in crate::session) fn read(
+    session: &Session,
+    access: &Access<'_>,
+    plan: &ReadPlan,
+    parameters: &[ScalarValue],
+    demand: Demand,
+    pending: Option<&mut DeferredChecks>,
+    run: Run<'_>,
+) -> error::Result<ResultRows> {
+    let spi = Spi::new(session, access, run, pending.is_some());
+    let mut rows = ResultRows {
+        processed: 0,
+        first: None,
+    };
+    let limit = demand.limit(plan, access)?;
+    spi.query(plan, parameters, |mut batches| {
+        let mut request = limit;
+        while let Some(batch) = batches.next_batch(request)? {
+            rows.processed += batch.len() as u64;
+            if matches!(demand, Demand::Discard) {
+                continue;
+            }
+            if rows.first.is_none() {
+                rows.first = batch.into_iter().next();
+            }
+            if matches!(demand, Demand::All) {
+                continue;
+            }
+            let Some(remaining) = NonZeroUsize::new(limit.get() - rows.processed as usize)
+            else {
+                break;
+            };
+            request = remaining;
+        }
+        Ok(())
+    })?;
+    spi.publish(pending);
+    Ok(rows)
+}
+
+pub(super) fn add_context(report: &mut Diagnostic, text: String) {
+    if let Some(previous) = &mut report.context {
+        previous.push('\n');
+        previous.push_str(&text);
+    } else {
+        report.context = Some(text);
+    }
+}

@@ -12,11 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::rows::{Access, DeferredChecks};
-use crate::session::{spi::Spi, output_batch_size, ReadPlan, Session};
 use sql_error::{Diagnostic, SqlState};
-use std::num::NonZeroUsize;
-use values::ScalarValue;
 
 #[derive(Clone, Copy)]
 pub(super) enum Fetch {
@@ -57,67 +53,16 @@ pub(super) fn check_subscript(
     .into())
 }
 
-pub(super) struct ResultRows {
-    pub(super) processed: u64,
-    pub(super) first: Option<Vec<ScalarValue>>,
-}
-
-pub(super) fn execute(
-    session: &Session,
-    access: &Access<'_>,
-    plan: &ReadPlan,
-    parameters: &[ScalarValue],
-    destination: Destination<'_>,
-    pending: Option<&mut DeferredChecks>,
-    run: super::exec::Run<'_>,
-) -> error::Result<ResultRows> {
-    let spi = Spi::new(session, access, run, pending.is_some());
-    let mut rows = ResultRows {
-        processed: 0,
-        first: None,
-    };
-    let limit = match destination {
-        Destination::Perform
-        | Destination::Into {
-            fetch: Fetch::Dynamic,
-            ..
-        } => output_batch_size(plan, access)?,
-        Destination::Into {
-            strict: false,
-            fetch: Fetch::First,
-            ..
-        } => NonZeroUsize::MIN,
-        _ => NonZeroUsize::new(2).unwrap(),
-    };
-    spi.query(plan, parameters, |mut batches| {
-        let mut request = limit;
-        while let Some(batch) = batches.next_batch(request)? {
-            rows.processed += batch.len() as u64;
-            if matches!(destination, Destination::Perform) {
-                continue;
-            }
-            if rows.first.is_none() {
-                rows.first = batch.into_iter().next();
-            }
-            if matches!(
-                destination,
-                Destination::Into {
-                    fetch: Fetch::Dynamic,
-                    ..
-                }
-            ) {
-                continue;
-            }
-            let Some(remaining) = NonZeroUsize::new(limit.get() - rows.processed as usize)
-            else {
-                break;
-            };
-            request = remaining;
+impl Destination<'_> {
+    pub(super) fn demand(self) -> crate::session::spi::Demand {
+        use crate::session::spi::Demand;
+        match self {
+            Self::Perform => Demand::Discard,
+            Self::Into { fetch: Fetch::Dynamic, .. } => Demand::All,
+            Self::Into { strict: false, fetch: Fetch::First, .. } => Demand::First,
+            _ => Demand::CheckMany,
         }
-        Ok(())
-    })?;
-    spi.publish(pending);
-    Ok(rows)
+    }
 }
 
 pub(super) fn too_many_rows() -> Diagnostic {

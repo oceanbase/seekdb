@@ -36,29 +36,7 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
     parser::StackBounds::with_remaining(stacker::remaining_stack().unwrap_or(1024 * 1024))
 }
 
-pub(super) fn locate_body(error: error::Error, source: &[u8], span: parser::Span) -> error::Error {
-    match error.downcast::<sql_error::LocatedDiagnostic>() {
-        Ok(located) => {
-            let padding = span.end.saturating_sub(span.start + source.len());
-            if padding > 0 && padding.is_multiple_of(2) {
-                located
-                    .diagnostic
-                    .at_offset(span.start + padding / 2 + located.offset)
-                    .into()
-            } else {
-                let mut report = located.diagnostic;
-                let position = String::from_utf8_lossy(&source[..located.offset])
-                    .chars()
-                    .count()
-                    + 1;
-                report.internal_query =
-                    Some((String::from_utf8_lossy(source).into_owned(), position));
-                report.into()
-            }
-        }
-        Err(error) => error,
-    }
-}
+pub(super) use spi::locate_body;
 
 #[derive(Clone)]
 enum Datum {
@@ -528,7 +506,7 @@ impl Session {
                 read::check_subscript(access.resolver()?, column.descriptor.sql_type.oid())?;
             }
         }
-        let rows = read::execute(self, access, &plan, &parameters, destination, pending, run)
+        let rows = spi::read(self, access, &plan, &parameters, destination.demand(), pending, run)
             .map_err(|err| {
                 let Destination::Expression(prefix) = destination else {
                     return sql_error_context(err);
@@ -571,88 +549,8 @@ impl Session {
         })
     }
 
-    fn sql_source_plan(
-        &self, access: &Access<'_>, source: &[u8], args: &[SqlType], result: Oid,
-    ) -> error::Result<crate::session::ReadPlan> {
-        let current = access.settings.map(|(_, s)| s).unwrap_or(&self.settings);
-        let parsed = parse(source, Self::compile_settings_for(current))?;
-        parsed.check_parameters(args.len())?;
-        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
-            return Err(sql_error::unsupported());
-        };
-        let types = args.iter().cloned().map(Some).collect::<Vec<_>>();
-        let plan = spi::prepare_select(access, query, Parameters::Prepared(&types)).map_err(|error| {
-            match error.downcast::<sql_error::LocatedDiagnostic>() {
-                Ok(located) => {
-                    let leading = source.len() - source.trim_ascii_start().len();
-                    located.diagnostic.at_offset(leading + located.offset).into()
-                }
-                Err(error) => error,
-            }
-        })?;
-        let [column] = plan.columns() else { return Err(sql_error::unsupported()) };
-        if column.descriptor.sql_type.oid() != result {
-            return Err(sql_error::unsupported());
-        }
-        Ok(plan)
-    }
-
-    pub(super) fn validate_sql_source(
-        &self, ddl: &Ddl<'_>, source: &[u8], args: &[SqlType], result: Oid,
-    ) -> error::Result<()> {
-        let env = self.environment(ddl.storage().transaction(), &Default::default());
-        self.sql_source_plan(&env.access()?, source, args, result)?;
-        Ok(())
-    }
-
-    pub(in crate::session) fn call_sql_source(
-        &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue],
-        pending: Option<&mut crate::rows::DeferredChecks>, settings: &functions::AttemptSettings,
-    ) -> error::Result<ScalarValue> {
-        Self::with_routine_depth(&self.sql_source_depth, || {
-            let (name, source, def) = access.resolver()?.sql_source(oid)?;
-            let plan = self.sql_source_plan(access, source.as_bytes(), &def.args, def.result.oid())
-                .map_err(|error| {
-                    let error = locate_body(error, source.as_bytes(), parser::Span::default());
-                    exec::annotate(error, |report| {
-                        exec::add_context(report, format!(r#"SQL function "{name}" during startup"#));
-                    })
-                })?;
-            let probe = self.cancellation_probe();
-            let run = exec::Run { control: self.read_control(&probe), settings };
-            let destination = Destination::Into { strict: false, print: false, fetch: read::Fetch::First };
-            let rows = read::execute(self, access, &plan, args, destination, pending, run)
-                .map_err(|error| exec::annotate(error, |report| {
-                    exec::add_context(report, format!(r#"SQL function "{name}" statement 1"#));
-                }))?;
-            Ok(rows.first.and_then(|mut row| row.pop()).unwrap_or(ScalarValue::NULL))
-        })
-    }
-
     fn with_block_depth<T>(&self, run: impl FnOnce() -> error::Result<T>) -> error::Result<T> {
         Self::with_routine_depth(&self.block_depth, run)
-    }
-
-    fn with_routine_depth<T>(
-        counter: &std::cell::Cell<usize>, run: impl FnOnce() -> error::Result<T>,
-    ) -> error::Result<T> {
-        let depth = counter.get();
-        if depth >= 16 {
-            return Err(Diagnostic::error(
-                SqlState::STATEMENT_TOO_COMPLEX,
-                "stack depth limit exceeded",
-            )
-            .into());
-        }
-        struct Depth<'a>(&'a std::cell::Cell<usize>, usize);
-        impl Drop for Depth<'_> {
-            fn drop(&mut self) {
-                self.0.set(self.1);
-            }
-        }
-        let _restore = Depth(counter, depth);
-        counter.set(depth + 1);
-        stacker::maybe_grow(1024 * 1024, 2 * 1024 * 1024, run)
     }
 
     pub(in crate::session) fn call_block(

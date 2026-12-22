@@ -197,14 +197,7 @@ pub(super) fn sql_context(error: error::Error, source: &[u8], start: usize) -> e
     })
 }
 
-pub(super) fn add_context(report: &mut Diagnostic, text: String) {
-    if let Some(previous) = &mut report.context {
-        previous.push('\n');
-        previous.push_str(&text);
-    } else {
-        report.context = Some(text);
-    }
-}
+pub(super) use crate::session::spi::add_context;
 
 enum Flow {
     Next,
@@ -773,12 +766,12 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         {
             let plan =
                 crate::session::spi::prepare_select(&access, query, mode).map_err(|error| parsed.locate(error))?;
-            let rows = super::read::execute(
+            let rows = crate::session::spi::read(
                 self.session,
                 &access,
                 &plan,
                 &parameters,
-                Destination::Perform,
+                crate::session::spi::Demand::Discard,
                 self.pending.as_deref_mut(),
                 run,
             )?;
