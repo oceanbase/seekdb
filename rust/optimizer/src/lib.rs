@@ -747,7 +747,10 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
         && query.limit.as_ref().is_none_or(|limit| {
             !limit.count.iter().chain(&limit.offset).any(|bound| outside(&bound.expression))
         })
-        && !query.filter.iter().any(|p| p.any_child(outside))
+        && !query.filter.iter().chain(&query.having).any(|p| p.any_child(outside))
+        && query.grouping.as_ref().is_none_or(|group| {
+            !group.keys.iter().any(|key| outside(&key.expression))
+        })
         && query.sources.nodes.iter().all(|(_, source)| match source {
             Source::Table(_) => true,
             Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_child(outside)),
@@ -857,9 +860,12 @@ fn plan_probes<'sql>(
         // Grouping and HAVING must see the complete child row stream
         // before the enclosing probe consumes its result.
         if child.set.is_some() || child.grouping.is_some() || !child.having.is_empty()
-            // An implicit aggregate still emits one row for empty input.
-            // EXISTS must test that result, not the aggregate's input.
-            || kind == SubqueryKind::Set && child.projection.iter().any(|p| p.expression.contains_aggregate())
+            // The SELECT list normally makes no difference to EXISTS.
+            // Aggregates and SRFs change cardinality, and an OFFSET can
+            // observe duplicate elimination before testing row presence.
+            || kind == SubqueryKind::Set && (child.projection.iter().any(|p|
+                p.expression.contains_aggregate() || p.expression.contains_set_returning_call())
+                || child.options.distinct && child.limit.as_ref().is_some_and(|l| l.offset.is_some()))
             || limit.is_err() || child.projection.is_empty()
             || kind == SubqueryKind::Scalar && child.projection.len() > 1
             || child.limit.as_ref().is_some_and(|limit| limit.with_ties)
