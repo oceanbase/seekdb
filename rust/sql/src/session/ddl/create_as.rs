@@ -183,7 +183,7 @@ impl Session {
             .open()?;
         let statement = engine.begin_statement(tx)?;
         let place = self.heap_placement(engine, tx, &table)?;
-        let writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement));
+        let mut writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement));
         let mut count = 0;
         let functions = super::super::functions::Calls::new(self, access);
         if materialized {
@@ -193,6 +193,7 @@ impl Session {
             let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
             plan.execute(values, access, control, eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
+                    if place.is_none() { writer.reserve_hidden_ids(batch.len())?; }
                     for mut row in batch {
                         row.insert(0, ScalarValue::NULL);
                         writer.insert_returning_key(table.leaf()?, &row, place.as_ref().map(|f| f as &_))?;

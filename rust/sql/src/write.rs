@@ -203,6 +203,10 @@ impl PrimaryKeyLookup {
 
     pub fn index(self, table: &catalog::Relation) -> Option<(&[u8], row_store::UniqueProbe)> {
         if table.has_descendants() || table.is_partitioned() { return None; }
+        if let Some(name) = &table.primary_name {
+            if !table.codec().compact_primary() { return None; }
+            return Some((name.as_bytes(), table.leaf().ok()?.unique_probe(None, &[self.column]).ok()?));
+        }
         let index = table.indexes().iter().find(|i| i.primary)?;
         let target = table.index_target(index.oid).ok()?;
         if !target.unique { return None; }

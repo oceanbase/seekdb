@@ -19,9 +19,10 @@ use super::{Error, LeafStorage};
 use values::ScalarValue;
 
 /// All base and index changes, including rewrites, share the caller's statement.
-#[derive(Clone, Copy)]
 pub struct RowWriter<W> {
     writes: W,
+    // An unconsumed suffix belongs to this statement. Never clone a lease.
+    reserved: std::cell::Cell<(u64, u64)>,
 }
 
 enum RowWrite<'a> {
@@ -50,7 +51,23 @@ struct IndexKeys {
 
 impl<W: StatementWrite> RowWriter<W> {
     pub fn new(writes: W) -> Self {
-        Self { writes }
+        Self { writes, reserved: std::cell::Cell::default() }
+    }
+
+    pub fn reserve_hidden_ids(&mut self, rows: usize) -> Result<(), Error> {
+        if rows > 1 {
+            let count = std::num::NonZeroU64::new(rows as u64).ok_or(Error::InvalidRow)?;
+            let ids = self.writes.reserve_row_ids(count).map_err(Error::Engine)?;
+            self.reserved.set((ids.start, ids.end));
+        }
+        Ok(())
+    }
+
+    fn next_hidden_id(&self) -> error::Result<u64> {
+        let (next, end) = self.reserved.get();
+        if next == end { return self.writes.reserve_row_id(); }
+        self.reserved.set((next + 1, end));
+        Ok(next)
     }
 
     /// Stage the base row and its index changes in one statement.
@@ -229,7 +246,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 let id = if place.is_some() {
                     self.writes.reserve_temporary_row_id(table.base.tablet)
                 } else {
-                    self.writes.reserve_row_id()
+                    self.next_hidden_id()
                 }.map_err(Error::Engine)?;
                 let mut values = row.to_vec();
                 *values.first_mut().ok_or(Error::InvalidRow)? =
@@ -248,7 +265,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         // The primary key is separate from the encoded image. A page-aware
         // allocator can therefore use the final tuple size before indexing it.
         if let (Some((id, values)), Some(place)) = (&mut physical, place) {
-            let id = place(*id, table.codec.heap_tuple_bytes(&value)?).map_err(Error::Engine)?;
+            let id = place(*id, table.codec.heap_tuple_bytes(&crate::key(*id as i64), &value)?).map_err(Error::Engine)?;
             values[0] = ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
         }
         let row = physical.as_ref().map_or(input, |(_, values)| values.as_slice());

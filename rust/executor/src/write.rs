@@ -40,6 +40,10 @@ pub trait StatementWriter {
         consume: impl FnMut(Self::Row<'_>) -> Result<(), Self::Error>,
     ) -> Result<(), Self::Error>;
 
+    fn prepare_insert(&mut self, _storage: &Self::Storage, _rows: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> Result<bool, Self::Error>;
     fn delete(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<bool, Self::Error>;
@@ -205,6 +209,7 @@ fn insert_rows<W: StatementWriter>(
     let eval = eval.with_control(&execution);
     let mut count = 0;
     let layout = W::layout(storage);
+    writer.prepare_insert(storage, rows.len())?;
     for (index, assignments) in rows.iter().enumerate() {
         control.check()?;
         let mut row = Row::nulls(layout);

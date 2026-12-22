@@ -50,7 +50,7 @@ struct Check {
 #[derive(Clone, Copy)]
 pub(super) struct WrittenRow<'a> {
     pub image: &'a [ScalarValue],
-    pub key: [u8; 8],
+    pub key: &'a [u8],
     pub replaces_own: bool,
 }
 
@@ -59,7 +59,7 @@ pub(super) struct WrittenRow<'a> {
 pub(crate) struct ReferencingRow {
     pub(super) values: Vec<ScalarValue>,
     tablet: engine::TabletId,
-    key: [u8; 8],
+    key: row_store::RowKey,
     position: engine::WritePosition,
 }
 
@@ -281,7 +281,7 @@ impl References {
                     continue;
                 }
                 let row = ReferencingRow {
-                    values, tablet: leaf.leaf()?.base.tablet, key: physical_key,
+                    values, tablet: leaf.leaf()?.base.tablet, key: row_store::RowKey::from_slice(physical_key),
                     position: write_position()?,
                 };
                 if leaf.has_triggers() || check.key.timing != ConstraintTiming::Immediate {

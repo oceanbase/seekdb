@@ -22,7 +22,7 @@ use values::ScalarValue;
 
 pub(super) struct Plan {
     name: String,
-    relation: Oid,
+    relation: Relation,
     constraint: Oid,
     index: Oid,
     tablet: engine::TabletId,
@@ -51,7 +51,7 @@ impl Plan {
                 constraint,
                 index: index.oid,
                 tablet: table.index_target(index.oid)?.tablet,
-                relation: table.oid(),
+                relation: table.clone(),
                 timing: index.timing,
                 details: writer.details.clone(),
                 style: writer.date_style,
@@ -64,7 +64,7 @@ impl Plan {
         self: &Arc<Self>,
         table: &Relation,
         row: &[ScalarValue],
-        primary: [u8; 8],
+        primary: &[u8],
         position: engine::WritePosition,
     ) -> error::Result<Option<IndexRecheck>> {
         let target = table.index_target(self.index)?;
@@ -74,7 +74,7 @@ impl Plan {
             .map(|key| IndexRecheck {
                 plan: self.clone(),
                 key,
-                primary,
+                primary: row_store::RowKey::from_slice(primary),
                 position,
             }))
     }
@@ -83,7 +83,7 @@ impl Plan {
 pub(crate) struct IndexRecheck {
     plan: Arc<Plan>,
     key: Vec<u8>,
-    primary: [u8; 8],
+    primary: row_store::RowKey,
     position: engine::WritePosition,
 }
 
@@ -95,7 +95,7 @@ impl IndexRecheck {
         session.defers_constraint(self.plan.constraint, self.plan.timing)
     }
     pub(super) fn relation(&self) -> Oid {
-        self.plan.relation
+        self.plan.relation.oid()
     }
     pub(super) fn constraint(&self) -> Oid {
         self.plan.constraint
@@ -121,11 +121,10 @@ impl IndexRecheck {
         // A deferrable entry appends the physical locator to the key. Look
         // for a second live locator with the same prefix. Existing duplicates
         // on unrelated keys may predate ENABLE TRIGGER.
-        let mut upper = self.key.clone();
-        upper.extend_from_slice(&[u8::MAX; 8]);
+        let upper = row_store::prefix_end(self.key.clone());
         let matches = index.scan(engine::ScanRange {
             lower: Included(&self.key),
-            upper: Included(&upper),
+            upper: upper.as_deref().map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
             reverse: false,
             limit: usize::MAX,
         })?;
@@ -133,8 +132,8 @@ impl IndexRecheck {
         // must get a chance to run its earlier AFTER triggers first. A
         // concurrent commit, however, must be considered at this boundary.
         for entry in matches {
-            let (key, _) = entry?;
-            if key.get(self.key.len()..) != Some(self.primary.as_slice())
+            let (key, payload) = entry?;
+            if self.plan.relation.codec().index_locator(&key, &payload.value)? != self.primary.as_slice()
                 && !snapshot.changed_since(tablet, &key, self.position)?
             {
                 return Ok(true);
@@ -163,16 +162,15 @@ impl IndexRecheck {
         if !catalog.resolver(&snapshot).has_index(plan.index)? {
             return Ok(());
         }
-        let table = catalog.key_relation(&snapshot, plan.relation)?;
+        let table = catalog.key_relation(&snapshot, plan.relation.oid())?;
         let target = table.index_target(plan.index)?;
         if !self.conflict_on(engine, &snapshot, target.tablet)? {
             return Ok(());
         }
         // An earlier event may have deleted or replaced the precise tuple
         // whose index insertion requested this recheck.
-        let locator = row_store::LocatorBitmap::locator(&self.primary)?;
         let base = engine.read(table.leaf()?.base.tablet, &snapshot, None)?;
-        let mut rows = row_store::scan(table.codec(), &base, Some(locator), Some(locator))?;
+        let mut rows = row_store::scan_bytes(table.codec(), &base, None, Included(&self.primary), Included(&self.primary))?;
         let Some(row) = rows.advance()? else {
             return Ok(());
         };

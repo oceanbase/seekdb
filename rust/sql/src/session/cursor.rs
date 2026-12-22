@@ -383,7 +383,7 @@ impl Session {
             let table = self.cursor_table(select.sources())?;
             let codec = table.codec();
             let key = if table.primary_name.is_some() {
-                Some(codec.primary_slot())
+                match codec.primary_slots() { [slot] => Some(*slot), _ => None }
             } else {
                 table.indexes().iter().find(|index| index.primary)
                     .and_then(|index| table.index_target(index.oid).ok())
