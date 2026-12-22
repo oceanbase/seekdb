@@ -189,6 +189,10 @@ impl Cursor for QueryCursor<'_> {
 }
 
 impl ReadTypes for Access<'_> {
+    fn memory_budget(&self) -> Option<&executor::MemoryBudget> {
+        Some(self.memory)
+    }
+
     type Table = BindingId;
     type Error = error::Error;
 }

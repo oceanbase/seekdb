@@ -23,7 +23,7 @@ mod execute;
 mod operators;
 mod memory;
 mod spill;
-pub use memory::MemoryLimit;
+pub use memory::{MemoryBudget, MemoryLimit, Reservation};
 pub use execute::{execute, QueryBatches};
 pub use access::ScanBounds;
 

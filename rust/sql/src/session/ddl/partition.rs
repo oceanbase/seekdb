@@ -234,6 +234,7 @@ impl Session {
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
         let access = crate::rows::Access {
+            memory: &self.memory,
             parallel_worker: false,
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),

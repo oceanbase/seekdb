@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{transitions::TransitionRows, DeferredChecks};
+use super::{
+    transitions::{AfterImage, Image, TransitionRows},
+    DeferredChecks,
+};
 use catalog::{Relation, StatementTrigger, TriggerEvent};
 use std::borrow::Cow;
 use values::ScalarValue;
 
 pub(crate) struct TriggerCall<'a> {
-    pub transitions: Option<&'a TransitionRows>,
+    pub transitions: Option<&'a TransitionRows<'a>>,
     pub table: &'a Relation,
     pub event: TriggerEvent,
     pub action: &'a StatementTrigger,
@@ -29,31 +32,39 @@ pub(crate) struct TriggerCall<'a> {
 struct AfterRow {
     table: Relation,
     event: TriggerEvent,
-    old: Option<Vec<ScalarValue>>,
-    new: Option<Vec<ScalarValue>>,
+    old: Option<AfterImage>,
+    new: Option<AfterImage>,
 }
 
 pub(crate) struct Triggers<'a> {
     session: &'a crate::Session,
     tx: &'a engine::Transaction,
     pending: DeferredChecks,
+    budget: &'a executor::MemoryBudget,
+    reserved: executor::Reservation<'a>,
     after: Vec<AfterRow>,
-    pub transitions: TransitionRows,
+    pub transitions: TransitionRows<'a>,
 }
 
 impl<'a> Triggers<'a> {
-    pub fn new(session: &'a crate::Session, tx: &'a engine::Transaction) -> Self {
+    pub fn new(
+        session: &'a crate::Session,
+        tx: &'a engine::Transaction,
+        budget: &'a executor::MemoryBudget,
+    ) -> Self {
         Self {
             session,
             tx,
             pending: Default::default(),
+            budget,
+            reserved: budget.reserve(),
             after: Vec::new(),
-            transitions: Default::default(),
+            transitions: TransitionRows::new(budget),
         }
     }
 
     pub fn nested(&self) -> Self {
-        Self::new(self.session, self.tx)
+        Self::new(self.session, self.tx, self.budget)
     }
 
     pub fn before<'r>(
@@ -104,13 +115,26 @@ impl<'a> Triggers<'a> {
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
     ) -> error::Result<()> {
-        self.transitions.capture(table, old, new)?;
-        if table.row_triggers(event).any(|t| !t.before()) {
+        let after = table.row_triggers(event).any(|t| !t.before());
+        let old = self.transitions.capture(
+            table,
+            Image::Old,
+            old,
+            after.then_some(&mut self.reserved),
+        )?;
+        let new = self.transitions.capture(
+            table,
+            Image::New,
+            new,
+            after.then_some(&mut self.reserved),
+        )?;
+        if after {
+            self.reserved.reserve_slot(&mut self.after)?;
             self.after.push(AfterRow {
                 table: table.clone(),
                 event,
-                old: old.map(<[_]>::to_vec),
-                new: new.map(<[_]>::to_vec),
+                old,
+                new,
             });
         }
         Ok(())
@@ -118,15 +142,18 @@ impl<'a> Triggers<'a> {
 
     pub fn finish_rows(&mut self, pending: &mut DeferredChecks) -> error::Result<()> {
         pending.append(std::mem::take(&mut self.pending));
-        for row in self.after.drain(..) {
+        let _reserved = std::mem::replace(&mut self.reserved, self.budget.reserve());
+        for row in std::mem::take(&mut self.after) {
+            let old = self.transitions.resolve(&row.table, Image::Old, &row.old)?;
+            let new = self.transitions.resolve(&row.table, Image::New, &row.new)?;
             for action in row.table.row_triggers(row.event).filter(|t| !t.before()) {
                 let call = TriggerCall {
                     transitions: Some(&self.transitions),
                     table: &row.table,
                     event: row.event,
                     action,
-                    old: row.old.as_deref(),
-                    new: row.new.as_deref(),
+                    old: old.as_deref(),
+                    new: new.as_deref(),
                 };
                 self.session.run_trigger(self.tx, call, pending)?;
             }

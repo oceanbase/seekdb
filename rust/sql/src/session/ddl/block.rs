@@ -613,6 +613,7 @@ impl Session {
     fn routine_access<'a>(&'a self, ddl: &Ddl<'a>) -> error::Result<Access<'a>> {
         let tx = ddl.storage().transaction();
         Ok(Access {
+            memory: &self.memory,
             parallel_worker: self.worker.is_some(),
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),

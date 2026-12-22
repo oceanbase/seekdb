@@ -98,6 +98,7 @@ impl Binding {
 }
 
 pub(crate) struct Access<'a> {
+    pub memory: &'a executor::MemoryBudget,
     pub parallel_worker: bool,
     pub settings: Option<(
         &'a dyn variables::instance::Configuration,

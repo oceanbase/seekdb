@@ -192,7 +192,7 @@ impl Session {
             notice: &notice,
             references: Default::default(),
             row_actions: Vec::new(),
-            triggers: crate::rows::Triggers::new(self, txn),
+            triggers: crate::rows::Triggers::new(self, txn, access.memory),
             returning,
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
             engine,
@@ -362,6 +362,7 @@ impl Session {
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
+                    memory: &self.memory,
                     parallel_worker: false,
                     settings: Some((self.config.as_ref(), &self.settings)),
                     path: self.search_path(),
@@ -380,7 +381,7 @@ impl Session {
                     notice: &notice,
                     references: Default::default(),
                     row_actions: Vec::new(),
-                    triggers: crate::rows::Triggers::new(self, &txn),
+                    triggers: crate::rows::Triggers::new(self, &txn, access.memory),
                     returning: None,
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     engine,

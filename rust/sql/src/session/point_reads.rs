@@ -236,7 +236,9 @@ mod tests {
             ))
             .unwrap();
         let names = vec!["public".to_string()];
+        let memory = executor::MemoryBudget::default();
         let access = || Access {
+            memory: &memory,
             parallel_worker: false,
             settings: None,
             path: catalog::SearchPath::new(&names, "root"),

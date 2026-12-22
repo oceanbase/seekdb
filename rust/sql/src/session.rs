@@ -173,6 +173,7 @@ struct PlLocation {
 pub use sql_error::Diagnostic as Notice;
 
 pub struct Session {
+    memory: executor::MemoryBudget,
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     state: sql_session::SessionState,
@@ -221,6 +222,7 @@ impl Session {
         let snapshot = config.snapshot();
         Self {
             instance,
+            memory: Default::default(),
             disconnected: Arc::new(disconnected),
             state: sql_session::SessionState::new(client_id),
             backend_active: Default::default(),
@@ -428,6 +430,7 @@ impl Session {
         &'s self,
     ) -> error::Result<Access<'s>> {
         Ok(Access {
+            memory: &self.memory,
             parallel_worker: false,
             settings: Some((self.config.as_ref(), &self.settings)),
             path: self.search_path(),
@@ -784,6 +787,7 @@ impl Session {
         if implicit {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
+                memory: &self.memory,
                 parallel_worker: false,
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
@@ -827,6 +831,7 @@ impl Session {
         }
         let result = (|| {
             let mut access = Access {
+                memory: &self.memory,
                 parallel_worker: false,
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())

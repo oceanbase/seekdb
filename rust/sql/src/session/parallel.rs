@@ -171,6 +171,7 @@ impl Session {
             return Err(executor::ReadInterruption::Cancelled.into());
         }
         let access = Access {
+            memory: &self.memory,
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),
             bindings: Default::default(),

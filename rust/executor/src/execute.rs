@@ -160,7 +160,13 @@ pub fn execute<R: StatementReader>(
     eval: EvalContext<'_>,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
-    let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
+    let local;
+    let memory = if let Some(budget) = reader.memory_budget() {
+        budget
+    } else {
+        local = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
+        &local
+    };
     let execution = control.execution();
     let eval = eval.with_control(&execution);
     let ordered = crate::projection::needs_row_order(&plan.root);
@@ -171,7 +177,7 @@ pub fn execute<R: StatementReader>(
         reader,
         control,
         eval,
-        &memory,
+        memory,
         &mut |root| {
             if ordered {
                 let mut ordered_pull = |max| collect_rows(max, |_| root(NonZeroUsize::MIN));
