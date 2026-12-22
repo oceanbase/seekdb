@@ -21,9 +21,9 @@ pub(super) struct Apply<'a, T, I> {
     probes: &'a [ScalarProbe<T, I>],
     filters: &'a [std::sync::Arc<scalar::PhysicalExpr>],
     projection: Option<Project<'a>>,
-    memberships: Vec<OnceCell<Option<inner::IntegerKeys<'a>>>>,
-    lookups: Vec<OnceCell<Option<inner::FirstRows<'a>>>>,
-    retained: RefCell<crate::memory::Reservation<'a>>,
+    memberships: Vec<OnceCell<Option<inner::IntegerKeys>>>,
+    lookups: Vec<OnceCell<Option<inner::FirstRows>>>,
+    retained: RefCell<crate::memory::Reservation>,
     memory: &'a MemoryBudget,
 }
 

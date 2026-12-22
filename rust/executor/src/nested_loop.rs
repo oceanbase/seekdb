@@ -59,7 +59,7 @@ impl<S> JoinState<S> {
         outer: &mut Pull<'_, E>,
         slot: Option<InputSlot>,
         mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
-        reservation: &mut crate::memory::Reservation<'_>,
+        reservation: &mut crate::memory::Reservation,
         output: JoinOutput,
         mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, Error>,
     ) -> Result<Option<Vec<Vec<ScalarValue>>>, E>

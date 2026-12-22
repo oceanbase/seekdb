@@ -21,7 +21,7 @@ use std::borrow::Cow;
 use values::ScalarValue;
 
 pub(crate) struct TriggerCall<'a> {
-    pub transitions: Option<&'a TransitionRows<'a>>,
+    pub transitions: Option<&'a TransitionRows>,
     pub table: &'a Relation,
     pub event: TriggerEvent,
     pub action: &'a StatementTrigger,
@@ -42,9 +42,9 @@ pub(crate) struct Triggers<'a> {
     pub settings: &'a crate::session::AttemptSettings,
     pending: DeferredChecks,
     budget: &'a executor::MemoryBudget,
-    reserved: executor::Reservation<'a>,
+    reserved: executor::Reservation,
     after: Vec<AfterRow>,
-    pub transitions: TransitionRows<'a>,
+    pub transitions: TransitionRows,
 }
 
 impl<'a> Triggers<'a> {

@@ -30,7 +30,7 @@ impl ArrayState {
         item: Option<String>,
         row: &[ScalarValue],
         order: &[SortKey],
-        memory: &mut Reservation<'_>,
+        memory: &mut Reservation,
     ) -> Result<(), E> {
         if !order.is_empty() {
             let values = super::group_keys(row, order)?;

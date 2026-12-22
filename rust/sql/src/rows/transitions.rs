@@ -32,15 +32,15 @@ pub(super) enum AfterImage {
     Transition(usize),
 }
 
-pub(crate) struct TransitionRows<'a> {
-    memory: Reservation<'a>,
+pub(crate) struct TransitionRows {
+    memory: Reservation,
     old: Option<Images>,
     new: Option<Images>,
     projection: Vec<usize>,
 }
 
-impl<'a> TransitionRows<'a> {
-    pub(super) fn new(budget: &'a MemoryBudget) -> Self {
+impl TransitionRows {
+    pub(super) fn new(budget: &MemoryBudget) -> Self {
         Self {
             memory: budget.reserve(),
             old: None,
@@ -98,7 +98,7 @@ impl<'a> TransitionRows<'a> {
         table: &Relation,
         image: Image,
         row: Option<&[ScalarValue]>,
-        after: Option<&mut Reservation<'_>>,
+        after: Option<&mut Reservation>,
     ) -> error::Result<Option<AfterImage>> {
         let Some(row) = row else {
             return Ok(None);
@@ -258,7 +258,7 @@ impl Access<'_> {
 
 fn retain<'a>(
     values: impl ExactSizeIterator<Item = &'a ScalarValue> + Clone,
-    memory: &mut Reservation<'_>,
+    memory: &mut Reservation,
 ) -> error::Result<Vec<ScalarValue>> {
     let len = values.len();
     let bytes = values

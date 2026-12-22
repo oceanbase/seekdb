@@ -27,13 +27,13 @@ pub(super) enum Prepared<'a, S> {
         outer: &'a [scalar::InputSlot],
         layout: RowLayout,
         entries: Vec<Entry>,
-        _memory: Reservation<'a>,
+        _memory: Reservation,
     },
     Function(&'a RowLayout, &'a scalar::PhysicalExpr, bool, &'a MemoryBudget),
     Rows {
         layout: &'a RowLayout,
         values: Vec<Vec<ScalarValue>>,
-        _memory: Reservation<'a>,
+        _memory: Reservation,
     },
 }
 
@@ -84,14 +84,14 @@ pub(super) fn prepare<'a, R: StatementReader>(
     }
 }
 
-pub(super) fn exists<'a, R: StatementReader>(
-    cache: &std::cell::OnceCell<Option<IntegerKeys<'a>>>,
+pub(super) fn exists<R: StatementReader>(
+    cache: &std::cell::OnceCell<Option<IntegerKeys>>,
     reader: &R,
     table: &R::Table,
     key: Option<&ScalarValue>,
     slot: scalar::InputSlot,
     control: ExecContext<'_>,
-    memory: &'a MemoryBudget,
+    memory: &MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
     let key = match key.map(ScalarValue::as_i64).transpose().map_err(scalar::Error::from)? {
         Some(Some(n)) => n,
@@ -119,20 +119,20 @@ pub(super) fn exists<'a, R: StatementReader>(
 }
 
 type FirstEntry = (i64, usize, Option<i64>);
-pub(super) struct FirstRows<'a> {
+pub(super) struct FirstRows {
     entries: Vec<FirstEntry>,
-    _memory: Reservation<'a>,
+    _memory: Reservation,
 }
 
-pub(super) fn first_integer<'a, R: StatementReader>(
-    cache: &std::cell::OnceCell<Option<FirstRows<'a>>>,
+pub(super) fn first_integer<R: StatementReader>(
+    cache: &std::cell::OnceCell<Option<FirstRows>>,
     reader: &R,
     table: &R::Table,
     evaluate_key: impl FnOnce() -> Result<ScalarValue, scalar::Error>,
     inner: scalar::InputSlot,
     output: scalar::InputSlot,
     control: ExecContext<'_>,
-    memory: &'a MemoryBudget,
+    memory: &MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
     let evaluate = || -> Result<_, R::Error> { Ok(evaluate_key()?.as_i64().map_err(scalar::Error::from)?) };
     if let Some(Some(rows)) = cache.get() {
@@ -189,7 +189,7 @@ pub(super) fn first_integer<'a, R: StatementReader>(
     Ok(result)
 }
 
-impl FirstRows<'_> {
+impl FirstRows {
     fn get(&self, key: i64) -> ScalarValue {
         let at = self.entries.partition_point(|(k, _, _)| *k < key);
         self.entries.get(at).filter(|(k, _, _)| *k == key)
@@ -197,12 +197,12 @@ impl FirstRows<'_> {
     }
 }
 
-pub(super) struct IntegerKeys<'a> {
+pub(super) struct IntegerKeys {
     keys: Vec<i64>,
-    _memory: Reservation<'a>,
+    _memory: Reservation,
 }
 
-impl IntegerKeys<'_> {
+impl IntegerKeys {
     pub(super) fn contains(&self, value: i64) -> bool {
         self.keys.binary_search(&value).is_ok()
     }
@@ -265,13 +265,13 @@ impl<'m, S> Prepared<'m, S> {
 
     /// WHERE x = ANY(...) never accepts UNKNOWN. NULL keys can be discarded.
     /// Fall back to scanning on memory pressure without retaining a partial set.
-    pub(super) fn integer_keys<'a, R: StatementReader<Storage = S>>(
+    pub(super) fn integer_keys<R: StatementReader<Storage = S>>(
         &self,
         reader: &R,
         slot: scalar::InputSlot,
         control: ExecContext<'_>,
-        memory: &'a MemoryBudget,
-    ) -> Result<Option<IntegerKeys<'a>>, R::Error> {
+        memory: &MemoryBudget,
+    ) -> Result<Option<IntegerKeys>, R::Error> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
         let mut keys = Vec::<i64>::new();
         let mut reservation = memory.reserve();
@@ -390,7 +390,7 @@ enum Rows<'a, C> {
         layout: &'a RowLayout,
         rows: Box<dyn Iterator<Item = Vec<ScalarValue>>>,
         current: Option<Vec<ScalarValue>>,
-        _memory: Reservation<'a>,
+        _memory: Reservation,
     },
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }

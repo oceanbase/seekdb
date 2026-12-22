@@ -158,7 +158,7 @@ impl Group {
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
-        memory: &mut crate::memory::Reservation<'_>,
+        memory: &mut crate::memory::Reservation,
     ) -> Result<(), E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
             match expr {

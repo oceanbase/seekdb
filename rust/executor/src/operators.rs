@@ -128,9 +128,9 @@ pub(super) struct Sort<'a, E> {
     signed: bool,
     check: Check<'a, E>,
     sorted: IntoIter<SortRow>,
-    memory: Reservation<'a>,
+    memory: Reservation,
     spill_budget: Option<&'a SpillBudget>,
-    spill: Option<Spill<'a>>,
+    spill: Option<Spill>,
 }
 
 impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {

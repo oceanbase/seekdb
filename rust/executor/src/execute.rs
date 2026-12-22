@@ -828,7 +828,7 @@ fn function_rows(
     ordinality: bool,
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
-    reserved: &mut crate::memory::Reservation<'_>,
+    reserved: &mut crate::memory::Reservation,
 ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, scalar::Error> {
     let rows = function.evaluate_set(parameters, eval, &mut |bytes| reserved.grow(bytes).is_ok())?;
     if !ordinality {
