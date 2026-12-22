@@ -423,3 +423,15 @@ pub enum CallName<'a> {
     Function(&'a str),
     Operator(&'a str),
 }
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OutputBinding {
+    pub position: usize,
+    pub inout: bool,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FunctionNotice {
+    pub parts: Vec<String>,
+    pub arguments: Vec<usize>,
+}

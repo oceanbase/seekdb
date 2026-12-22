@@ -1537,6 +1537,7 @@ dependencies = [
  "sql-error",
  "sql-function",
  "sql-session",
+ "sql-spi",
  "sql-types",
  "stacker",
  "storage-row",
@@ -1575,6 +1576,18 @@ dependencies = [
 [[package]]
 name = "sql-session"
 version = "0.1.0"
+
+[[package]]
+name = "sql-spi"
+version = "0.1.0"
+dependencies = [
+ "error",
+ "parser",
+ "sql-error",
+ "sql-types",
+ "values",
+ "variable-types",
+]
 
 [[package]]
 name = "sql-types"

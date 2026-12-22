@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+sql-spi = { workspace = true }
 charset = { workspace = true }
 catalog-storage = { workspace = true }
 kv-api = { workspace = true }

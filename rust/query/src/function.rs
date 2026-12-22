@@ -83,11 +83,7 @@ pub struct SqlFunction {
     pub body: FunctionBody,
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PlOutput {
-    pub position: usize,
-    pub inout: bool,
-}
+pub use sql_types::postgres::routines::{FunctionNotice, OutputBinding as PlOutput};
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
@@ -137,12 +133,6 @@ impl FunctionBody {
                 .or_else(|| sql_types::SqlType::composite(*result)),
         }
     }
-}
-
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct FunctionNotice {
-    pub parts: Vec<String>,
-    pub arguments: Vec<usize>,
 }
 
 impl SqlFunction {
