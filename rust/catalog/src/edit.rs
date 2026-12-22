@@ -185,7 +185,7 @@ enum NameScope {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndexRole {
-    Primary,
+    Primary { inherited: bool },
     Constraint,
     Unique,
     Ordinary,

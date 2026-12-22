@@ -51,6 +51,16 @@ impl Session {
             }
         }
         for copy in &mut copies {
+            if table.partition.is_none() {
+                if let Some(key) = copy.primary.take() {
+                    if columns.indexes.iter().any(|i| i.primary)
+                        || columns.columns.iter().any(|c| c.key_position != 0)
+                    {
+                        return Err(catalog::Error::MultiplePrimaryKeys.into());
+                    }
+                    columns.indexes.push(key);
+                }
+            }
             for check in &copy.checks {
                 if parents.merge_local_check(&check.name) {
                     merged.push(check.name.clone());

@@ -199,6 +199,30 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     .stage_revision(table.tablet, table.revision)?;
             }
             if bound.is_some() {
+                // Membership validation checks that the columns are already
+                // NOT NULL. Promote a missing key through the same atomic
+                // rewrite as ALTER ADD PRIMARY KEY before linking the indexes.
+                if let Some(mut key) = catalog.leaf_primary(&edit)? {
+                    let version = self.with_catalog(|catalog| {
+                        let tree = catalog.lock_membership_target(child)?;
+                        let target = tree.parents.first().map(|p| p.columns())
+                            .or_else(|| tree.tables.first().map(|t| t.columns()))
+                            .ok_or(catalog::Error::InvalidCatalog)?;
+                        if target.schema().primary_key().is_some() || catalog.primary_columns(target)?.is_some() {
+                            return Ok(None);
+                        }
+                        Ok(Some(target.version()?))
+                    })?;
+                    if let Some(version) = version {
+                        key.name = format!("{}_pkey", child.table).into_bytes();
+                        self.alter_table(child, version, super::AlterMode::Definition, |locked, plan| {
+                            if locked.target.oid() == version.oid {
+                                plan.add_index(key.clone(), false);
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
                 self.inherit_indexes(child)?;
                 self.with_catalog(|catalog| Ok(catalog.inherit_triggers(edit.columns().oid(), child)?))?;
                 for key in keys {

@@ -564,6 +564,8 @@ pub(crate) struct KeyConstraint {
     pub timing: crate::ConstraintTiming,
     pub oid: Oid,
     pub primary: bool,
+    // A clustered leaf can be staged before its parent index exists.
+    pub inherited: bool,
     pub parent: Oid,
 }
 
@@ -665,7 +667,7 @@ impl Writer<'_> {
             confrelid: Oid::INVALID,
                 confkey: None, confupdtype: String::new(), confdeltype: String::new(), confdelsetcols: None, confmatchtype: String::new(),
             conkey: format!("{{{}}}", numbers.join(",")),
-            connoinherit: local.into(),
+            connoinherit: (!key.inherited).into(),
             conindid: index.oid,
         };
         self.insert(&constraint)?;
@@ -859,7 +861,7 @@ impl Writer<'_> {
         if index.exclusion {
             let key = match index.constraint {
                 Some(key) => key,
-                None => KeyConstraint { timing: index.timing, oid: self.oid()?, primary: false, parent: Oid::INVALID },
+                None => KeyConstraint { timing: index.timing, oid: self.oid()?, primary: false, inherited: false, parent: Oid::INVALID },
             };
             let operators = self.read.exclusion_operators(index.access, &attrs[..key_count])?;
             self.insert_index_constraint(base, &class, &keys, key_count, key, Some((operators, &refs)))?;

@@ -299,6 +299,15 @@ impl CatalogEdit<'_> {
         let root = self.lock_definition(target,&["r","p"],catalog_storage::ObjectLockMode::Share)?;
         let r = self.writer().read;
         let index = r.require::<IndexEntry>(source)?;
+        if root.relkind == "r" && index.indisprimary != 0 && index.indimmediate != 0 {
+            // LIKE selected the storage key before creating the new table.
+            let primary = r.children::<IndexEntry>(Oid(2678), root.oid)?.into_iter()
+                .find(|i| i.indisprimary != 0).ok_or(Error::InvalidCatalog)?;
+            if comment.is_some() {
+                self.writer().set_comment(ObjectAddress::relation(primary.indexrelid), comment)?;
+            }
+            return Ok(Vec::new());
+        }
         let mut keys = r.index_parts(&index)?;
         if !index.is_tuple() {
             keys.parts.push(IndexPart::Column(index._column.try_into()?, Default::default()));
@@ -404,19 +413,23 @@ impl CatalogEdit<'_> {
             .find(|i| i.indisprimary != 0 && i.indimmediate != 0) else {
                 return Ok(None);
             };
+        Ok(Some(self.copy_primary(&index)?))
+    }
+
+    pub(super) fn copy_primary(&self, index: &IndexEntry) -> Result<InlineIndex, Error> {
+        let attributes = self.writer().read.attributes(index.indrelid)?;
         let mut columns = Vec::new();
         for number in index.indkey.split_ascii_whitespace() {
             let slot = number.parse::<usize>().map_err(|_| Error::InvalidCatalog)?
                 .checked_sub(1).ok_or(Error::InvalidCatalog)?;
-            let column = edit.schema.columns.iter().filter(|c| c.definition.visible)
-                .nth(slot).filter(|c| c.lifetime.contains(edit.schema.generation)).ok_or(Error::InvalidCatalog)?;
-            columns.push(column.definition.name.clone());
+            let attr = attributes.get(slot).filter(|a| a.attisdropped == 0).ok_or(Error::InvalidCatalog)?;
+            columns.push(attr.attname.as_bytes().to_vec());
         }
         let count = usize::try_from(index.indnkeyatts)?;
         if count > columns.len() {
             return Err(Error::InvalidCatalog);
         }
-        Ok(Some(InlineIndex {
+        Ok(InlineIndex {
             timing: crate::ConstraintTiming::Immediate,
             include: columns.split_off(count),
             columns,
@@ -426,7 +439,7 @@ impl CatalogEdit<'_> {
             primary: true,
             unique: true,
             nulls_not_distinct: false,
-        }))
+        })
     }
 
     pub fn check_partition_primary(&self, edit: &crate::PartitionEdit, child: &str) -> Result<(), Error> {
@@ -575,6 +588,7 @@ impl CatalogEdit<'_> {
                         timing: definition.timing,
                         oid: w.oid()?,
                         primary,
+                        inherited: parent != Oid::INVALID,
                         parent,
                     })
                 } else {

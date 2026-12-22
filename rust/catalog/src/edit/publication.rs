@@ -208,7 +208,10 @@ impl CatalogEdit<'_> {
             w.insert_column_index(&class, &table.schema, index, unique_constraint)?;
         }
         if declared && !primary {
-            w.add_primary(&class, &table.schema, primary_name, primary_include)?;
+            let inherited = class.relispartition != 0 && (edit.inherited ||
+                w.read.index_entries(w.read.partition_link(class.oid)?.inhparent)?
+                    .iter().any(|idx| idx.indisprimary != 0));
+            w.add_primary(&class, &table.schema, primary_name, primary_include, inherited)?;
         }
         if let TableChange::Columns { not_null, .. } = change {
             if edit.inherited && class.relispartition != 0 {

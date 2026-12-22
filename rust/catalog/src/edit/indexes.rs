@@ -275,7 +275,7 @@ impl Writer<'_> {
             keys.len(),
         );
         let role = if index.primary {
-            IndexRole::Primary
+            IndexRole::Primary { inherited: false }
         } else if constraint {
             IndexRole::Constraint
         } else if index.unique {
@@ -292,6 +292,7 @@ impl Writer<'_> {
         schema: &VersionedColumns,
         requested: Option<&str>,
         include: &[Vec<u8>],
+        inherited: bool,
     ) -> Result<(), Error> {
         let base = requested
             .map(str::to_owned)
@@ -322,7 +323,7 @@ impl Writer<'_> {
             Oid::INVALID,
             keys.len(),
         );
-        self.add_index(class, index, IndexRole::Primary, Default::default(), false, key_count, &keys)
+        self.add_index(class, index, IndexRole::Primary { inherited }, Default::default(), false, key_count, &keys)
     }
 
     pub(super) fn add_index(
@@ -335,6 +336,7 @@ impl Writer<'_> {
         key_count: usize,
         keys: &[(usize, &catalog_types::native_table::VersionedColumn)],
     ) -> Result<(), Error> {
+        let primary = matches!(role, IndexRole::Primary { .. });
         index.relowner = base.relowner;
         index.relpersistence.clone_from(&base.relpersistence);
         self.insert(&index)?;
@@ -367,7 +369,7 @@ impl Writer<'_> {
             indexrelid: index.oid,
             indrelid: base.oid,
             indisexclusion: 0, indisunique: (role != IndexRole::Ordinary).into(),
-            indisprimary: (role == IndexRole::Primary).into(),
+            indisprimary: primary.into(),
             indisvalid: 1,
             indisclustered: 0,
             indisreplident: 0,
@@ -385,7 +387,7 @@ impl Writer<'_> {
             indexprs: None,
             _column: match keys {
                 _ if nulls_not_distinct => 0,
-                [(_, column)] if role != IndexRole::Primary || column.definition.key_position == 1 =>
+                [(_, column)] if !primary || column.definition.key_position == 1 =>
                     column.definition.storage.id.try_into()?,
                 _ => 0,
             },
@@ -394,7 +396,7 @@ impl Writer<'_> {
             .iter()
             .map(|(num, _)| i16::try_from(*num))
             .collect::<Result<Vec<_>, _>>()?;
-        if matches!(role, IndexRole::Primary | IndexRole::Constraint) {
+        if primary || role == IndexRole::Constraint {
             self.insert_key_constraint(
                 base,
                 &index,
@@ -403,7 +405,8 @@ impl Writer<'_> {
                 crate::index_keys::KeyConstraint {
                     timing,
                     oid: self.oid()?,
-                    primary: role == IndexRole::Primary,
+                    primary,
+                    inherited: matches!(role, IndexRole::Primary { inherited: true }),
                     parent: Oid::INVALID,
                 },
             )?;

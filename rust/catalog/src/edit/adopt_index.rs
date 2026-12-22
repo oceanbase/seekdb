@@ -144,6 +144,7 @@ impl CatalogEdit<'_> {
                 timing: Default::default(),
                 oid: w.oid()?,
                 primary: key.primary,
+                inherited: false,
                 parent: Oid::INVALID,
             },
         )?;
