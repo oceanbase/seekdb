@@ -267,7 +267,7 @@ impl Equality {
             let read = access.instance.engine().read(target.tablet, &access.snapshot, None)?;
             let mut hits = 0;
             const LIMIT: usize = 128;
-            for item in row_store::lookup(&read, target.encoding, value)?.take(LIMIT) {
+            for item in row_store::lookup(&read, target.encoding, target.key_format(0), value)?.take(LIMIT) {
                 item?;
                 hits += 1;
             }

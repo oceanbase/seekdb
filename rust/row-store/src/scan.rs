@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{key, Error, IndexEncoding, RowCodec};
+use crate::{key, Error, IndexEncoding, IndexTarget, KeyFormat, RowCodec};
 use std::ops::Bound::{Included, Unbounded};
 use storage_row::{RowRead, ScanRange};
 use values::{Row, ScalarValue};
@@ -148,6 +148,7 @@ pub fn signed_endpoint<R: RowRead>(
 pub fn lookup<R: RowRead>(
     read: &R,
     encoding: IndexEncoding,
+    format: KeyFormat,
     value: &ScalarValue,
 ) -> Result<IndexCursor<R::Rows>, Error> {
     let range = |lower: &[u8], upper: &[u8]| {
@@ -181,8 +182,9 @@ pub fn lookup<R: RowRead>(
             .map_err(Error::Engine)?
         }
         IndexEncoding::Tuple => {
-            let values = std::slice::from_ref(value);
-            tuple_range(read, Some(values), Some(values))?
+            let mut prefix = Vec::new();
+            row_format::append_formatted(&mut prefix, value, format)?;
+            prefix_range(read, Some(&prefix), Some(prefix.clone()), true)?
         }
         IndexEncoding::ScalarHash => {
             let hash = row_format::scalar_hash(value).map_err(|_| Error::Unsupported)?.ok_or(Error::Unsupported)?;
@@ -269,10 +271,11 @@ pub fn name_range<R: RowRead>(read: &R, bounds: &[ScalarValue]) -> Result<R::Row
 /// Inclusive prefix bounds include all trailing components and locators.
 pub fn tuple_range<R: RowRead>(
     read: &R,
+    target: &IndexTarget,
     lower: Option<&[ScalarValue]>,
     upper: Option<&[ScalarValue]>,
 ) -> Result<R::Rows, Error> {
-    scan_prefixes(read, lower, upper, true)
+    scan_prefixes(read, target, lower, upper, true)
 }
 
 /// Stream all visible entries in descending physical key order.
@@ -286,31 +289,40 @@ pub fn index_backward<R: RowRead>(read: &R) -> Result<R::Rows, Error> {
 }
 
 /// Stop before all entries whose leading components match the upper bound.
-pub fn tuple_before<R: RowRead>(read: &R, upper: &[ScalarValue]) -> Result<R::Rows, Error> {
-    scan_prefixes(read, None, Some(upper), false)
+pub fn tuple_before<R: RowRead>(read: &R, target: &IndexTarget, upper: &[ScalarValue]) -> Result<R::Rows, Error> {
+    scan_prefixes(read, target, None, Some(upper), false)
 }
 
 fn scan_prefixes<R: RowRead>(
     read: &R,
+    target: &IndexTarget,
     lower: Option<&[ScalarValue]>,
     upper: Option<&[ScalarValue]>,
     inclusive: bool,
 ) -> Result<R::Rows, Error> {
-    fn prefix(values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
+    let prefix = |values: &[ScalarValue]| -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::new();
-        for value in values {
-            row_format::append_key(&mut bytes, value)?;
+        for (position, value) in values.iter().enumerate() {
+            row_format::append_formatted(&mut bytes, value, target.key_format(position))?;
         }
         Ok(bytes)
-    }
+    };
     let start = lower.map(prefix).transpose()?;
-    let mut end = upper.map(prefix).transpose()?;
+    prefix_range(read, start.as_deref(), upper.map(prefix).transpose()?, inclusive)
+}
+
+fn prefix_range<R: RowRead>(
+    read: &R,
+    start: Option<&[u8]>,
+    mut end: Option<Vec<u8>>,
+    inclusive: bool,
+) -> Result<R::Rows, Error> {
     if let Some(bytes) = end.as_mut().filter(|_| inclusive) {
         while bytes.last() == Some(&255) { bytes.pop(); }
         *bytes.last_mut().ok_or(Error::InvalidRow)? += 1;
     }
     read.scan(ScanRange {
-        lower: start.as_deref().map_or(Unbounded, Included),
+        lower: start.map_or(Unbounded, Included),
         upper: end.as_deref().map_or(Unbounded, std::ops::Bound::Excluded),
         reverse: false,
         limit: usize::MAX,

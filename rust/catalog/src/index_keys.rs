@@ -17,7 +17,7 @@
 use super::*;
 use query::{codec, Expr};
 use crate::expression::{load_expressions, store_expressions};
-use row_store::{KeyOrder, KeyPart, RowCodec};
+use row_store::{KeyFormat, KeyOrder, KeyPart, RowCodec};
 
 /// C, POSIX and the default collation use byte ordering, as does
 /// text_pattern_ops. The catalog still distinguishes them for attachment.
@@ -218,7 +218,8 @@ pub fn compile_parts(
                 Ok(if key.opclass == Some(crate::RECORD_IMAGE_OPS) {
                     KeyPart::RecordImage(slot, key.order)
                 } else {
-                    KeyPart::Column(slot, key.order)
+                    let ty = &codec.layout().column(slot).ok_or(Error::InvalidCatalog)?.sql_type;
+                    KeyPart::Column(slot, key.order, KeyFormat::new(ty))
                 })
             }
             IndexPart::Expression(expr, options) => {
@@ -227,7 +228,10 @@ pub fn compile_parts(
                 let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expanded, &ids)?;
                 Ok(match &expr.record {
                     Some(key) => KeyPart::Record(eval, key.clone(), options.order),
-                    None => KeyPart::Expression(eval, options.order),
+                    None => {
+                        let ty = expr.value.try_return_type().ok_or(Error::InvalidCatalog)?;
+                        KeyPart::Expression(eval, options.order, KeyFormat::new(ty))
+                    }
                 })
             }
         })

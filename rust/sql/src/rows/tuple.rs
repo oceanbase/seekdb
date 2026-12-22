@@ -27,7 +27,7 @@ pub(super) fn default_prefix(
     column: u64,
 ) -> bool {
     target.encoding == row_store::IndexEncoding::Tuple
-        && matches!(target.parts.first(), Some(row_store::KeyPart::Column(slot, order))
+        && matches!(target.parts.first(), Some(row_store::KeyPart::Column(slot, order, _))
             if *order == row_store::KeyOrder::default()
                 && codec.columns().get(*slot).is_some_and(|c| c.id == column))
 }
@@ -241,7 +241,7 @@ pub(super) fn extremum_leaves(
             let target = leaf.index_target(index.oid)?;
             let order = match (target.encoding, target.parts.as_slice()) {
                 (IndexEncoding::Signed, []) if target.column == id => KeyOrder::default(),
-                (IndexEncoding::Tuple, [KeyPart::Column(pos, order)])
+                (IndexEncoding::Tuple, [KeyPart::Column(pos, order, _)])
                     if leaf.codec().columns().get(*pos).is_some_and(|c| c.id == id) => *order,
                 _ => continue,
             };
@@ -393,7 +393,7 @@ fn array_bitmap(
         let target = relation.index_target(index.oid)?;
         match (target.encoding, target.parts.as_slice()) {
             (IndexEncoding::Signed, []) if signed => {}
-            (IndexEncoding::Tuple, [KeyPart::Column(slot, order)])
+            (IndexEncoding::Tuple, [KeyPart::Column(slot, order, _)])
                 if (name || signed && array_type.array_element() == Some(ty))
                     && *order == Default::default() && relation.codec().columns()[*slot].id == id => {}
             _ => continue,
@@ -471,7 +471,7 @@ pub(super) fn choose(
                 let matches = match target.encoding {
                     row_store::IndexEncoding::Signed => !target.unique && order == [target.column],
                     row_store::IndexEncoding::Tuple => target.parts.iter().take(order.len()).map(|part| {
-                        if let row_store::KeyPart::Column(slot, direction) = part {
+                        if let row_store::KeyPart::Column(slot, direction, _) = part {
                             if *direction == Default::default() { return Some(codec.columns()[*slot].id); }
                         }
                         None
@@ -1026,7 +1026,7 @@ pub(super) fn partial_join(
         let target = relation.index_target(index.oid)?;
         let signed = match (target.encoding, target.parts.as_slice()) {
             (IndexEncoding::Signed, []) if target.column == key && !target.unique => true,
-            (IndexEncoding::Tuple, [KeyPart::Column(slot, order)])
+            (IndexEncoding::Tuple, [KeyPart::Column(slot, order, _)])
                 if *order == Default::default()
                     && relation
                         .codec()

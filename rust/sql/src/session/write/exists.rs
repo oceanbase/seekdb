@@ -107,7 +107,7 @@ impl Exists {
                     .engine()
                     .read(target.tablet, &access.snapshot, None)?;
                 let bound = Some(std::slice::from_ref(value));
-                let mut rows = row_store::tuple_range(&read, bound, bound)?;
+                let mut rows = row_store::tuple_range(&read, target, bound, bound)?;
                 Ok(rows.next().transpose()?.is_some())
             }
             Path::Query(read) => {
@@ -201,7 +201,7 @@ fn prefix(access: &Access<'_>, table: &Relation, predicates: &[Predicate]) -> Re
     {
         let key = table.index_target(index.oid)?;
         if key.encoding == row_store::IndexEncoding::Tuple
-            && matches!(key.parts.first(), Some(row_store::KeyPart::Column(slot, order))
+            && matches!(key.parts.first(), Some(row_store::KeyPart::Column(slot, order, _))
                 if columns[*slot].id == id.0 && *order == Default::default())
         {
             return Ok(Some(Path::Prefix {
