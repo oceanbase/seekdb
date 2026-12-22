@@ -173,7 +173,7 @@ pub(super) fn render(
     number: usize,
     next: &mut [usize; 2],
 ) -> Option<Vec<String>> {
-    if let Some(lines) = star::small(access, ranges, node, number) {
+    if let Some(lines) = star::small(access, ranges, node, next[0]) {
         next[0] += 1;
         next[1] += 1;
         return Some(lines);

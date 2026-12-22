@@ -41,6 +41,9 @@ pub(in crate::session::explain) struct Labels {
 }
 
 fn restriction(access: &Access<'_>, scan: &Node, expr: &scalar::PhysicalExpr) -> Option<String> {
+    if matches!(expr.kind(), Kind::Or(_) | Kind::And(_)) {
+        return predicate(expr, &|s| ordered::input_name(access, scan, s));
+    }
     if let Kind::IsNull(input) = expr.kind() {
         let name = ordered::input_name(access, scan, input.input_slot()?.0)?;
         return Some(format!("({name} IS NULL)"));

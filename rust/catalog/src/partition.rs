@@ -19,6 +19,7 @@ mod attributes;
 mod conflict;
 mod tree;
 mod join;
+pub use join::JoinRestriction;
 pub(crate) use tree::Dispatch;
 mod keys;
 mod record;

@@ -268,7 +268,12 @@ pub(super) fn small(
     else {
         return None;
     };
-    if c.lateral || !matches!(c.output, JoinOutput::PreserveLeft { .. }) {
+    if c.lateral
+        || !matches!(
+            c.output,
+            JoinOutput::Matches | JoinOutput::PreserveLeft { .. }
+        )
+    {
         return None;
     }
     let (_, width) = slot(access, outer)?;

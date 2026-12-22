@@ -1069,6 +1069,25 @@ impl ReadCatalog for &Access<'_> {
         Ok((distinct, None))
     }
 
+    fn leaf_fraction(&self, table: &BindingId, column: u64, ranges: &[(i64,i64)])
+        -> error::Result<Option<f32>> {
+        use sql_types::postgres::Comparison;
+        let binding = self.binding(table)?;
+        let mut leaves = binding.leaves();
+        let Some((_, leaf)) = leaves.next() else { return Ok(None) };
+        if leaves.next().is_some() { return Ok(None); }
+        let id = leaf.leaf_ids(&[column])?[0];
+        let resolver = self.resolver()?;
+        let mut fraction = 0.;
+        for &(lo, hi) in ranges {
+            let Some(end) = resolver.integer_range_fraction(leaf.oid(), id, hi, Comparison::Le)?
+                else { return Ok(None) };
+            let Some(start) = resolver.integer_range_fraction(leaf.oid(), id, lo, Comparison::Lt)?
+                else { return Ok(None) };
+            fraction += (end - start).max(0.);
+        }
+        Ok(Some(fraction.min(1.) as f32))
+    }
     fn partition_slot(&self, table: &BindingId) -> error::Result<Option<usize>> {
         Ok(match self.binding(table)?.selected.as_deref() {
             Some([slot]) => Some(*slot),
@@ -1414,10 +1433,10 @@ pub(crate) fn heap_locator(table: &Relation) -> Option<catalog_types::Column> {
     Some(column)
 }
 
-fn partition_choices(filters: &[query::Predicate]) -> Vec<(&query::Expr, Vec<catalog::partition::Datum>)> {
-    use catalog::partition::Datum;
+fn partition_choices(filters: &[query::Predicate]) -> Vec<catalog::partition::JoinRestriction<'_>> {
+    use catalog::partition::{Datum, JoinRestriction};
     filters.iter().filter_map(|test| match test {
-        query::Predicate::NullTest { operand, negated: false } => Some((operand, vec![Datum::Null])),
+        query::Predicate::NullTest { operand, negated: false } => Some(JoinRestriction::Values(operand, vec![Datum::Null])),
         query::Predicate::Membership { subject, values, operator, negated: false, .. }
             if codegen::key_comparison(*operator) == Some(sql_types::postgres::Comparison::Eq)
                 && test.is_immutable() => {
@@ -1435,9 +1454,9 @@ fn partition_choices(filters: &[query::Predicate]) -> Vec<(&query::Expr, Vec<cat
                 if v.depends_on_row() || input != ty && !text { return None; }
                 Datum::from_value(&crate::select::constant_value(v)?).ok()
             }).collect::<Option<Vec<_>>>()?;
-            Some((subject, values))
+            Some(JoinRestriction::Values(subject, values))
         }
-        _ => None,
+        _ => codegen::integer_intervals(test).map(|(col,ranges)| JoinRestriction::Intervals(col, ranges)),
     }).collect()
 }
 

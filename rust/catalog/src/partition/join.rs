@@ -18,6 +18,54 @@ use super::*;
 use std::collections::BTreeMap;
 mod overlap;
 
+pub enum JoinRestriction<'a> {
+    Values(&'a query::Expr, Vec<Datum>),
+    Intervals(&'a query::Expr, Vec<(i64, i64)>),
+}
+
+impl JoinRestriction<'_> {
+    fn select(
+        &self,
+        map: &PartitionMap,
+        source: &keys::Source,
+        table: &Relation,
+        active: &mut [bool],
+    ) -> Result<()> {
+        let expr = match self {
+            Self::Values(e, _) | Self::Intervals(e, _) => e,
+        };
+        if !source.matches(expr, table.codec())
+            || expr.sql_type().is_none_or(|ty| ty.oid() != map.types[0])
+        {
+            return Ok(());
+        }
+        match self {
+            Self::Values(_, values) => {
+                let mut possible = vec![false; active.len()];
+                for value in values {
+                    if let Some(i) = map.route_index(std::slice::from_ref(value))? {
+                        possible[i] = true;
+                    }
+                }
+                for (keep, hit) in active.iter_mut().zip(possible) {
+                    *keep &= hit;
+                }
+            }
+            Self::Intervals(_, ranges) => {
+                for (keep, (_, bound)) in active.iter_mut().zip(&map.items) {
+                    if let Bound::Range(lower, upper) = bound {
+                        *keep &= ranges.iter().any(|&(lo, hi)| {
+                            !matches!(lower.as_slice(),[Datum::Number(n)] if *n>hi)
+                                && !matches!(upper.as_slice(),[Datum::Number(n)] if *n<=lo)
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Tree {
     leaves: Vec<usize>,
     branch: Option<(PartitionMap, Vec<Tree>)>,
@@ -30,7 +78,7 @@ impl Tree {
         class: &Class,
         leaves: &BTreeMap<Oid, usize>,
         filters: &[(&query::Expr, Datum)],
-        choices: &[(&query::Expr, Vec<Datum>)],
+        choices: &[JoinRestriction<'_>],
         depth: usize,
     ) -> Result<Option<Self>> {
         if depth > 64 {
@@ -50,21 +98,8 @@ impl Tree {
         let selected = map.scan_range(table.codec(), filters)?;
         let mut active = vec![true; children.len()];
         if let ([source], [KeyOrder::Native]) = (map.sources.as_slice(), map.orders.as_slice()) {
-            for (expr, values) in choices {
-                if !source.matches(expr, table.codec())
-                    || expr.sql_type().is_none_or(|ty| ty.oid() != map.types[0])
-                {
-                    continue;
-                }
-                let mut possible = vec![false; children.len()];
-                for value in values {
-                    if let Some(i) = map.route_index(std::slice::from_ref(value))? {
-                        possible[i] = true;
-                    }
-                }
-                for (keep, hit) in active.iter_mut().zip(possible) {
-                    *keep &= hit;
-                }
+            for choice in choices {
+                choice.select(&map, source, table, &mut active)?;
             }
         }
         let mut nodes = Vec::with_capacity(children.len());
@@ -180,7 +215,7 @@ impl Reader<'_> {
         tables: [&Relation; 2],
         keys: &[[usize; 2]],
         filters: [&[(&query::Expr, Datum)]; 2],
-        choices: [&[(&query::Expr, Vec<Datum>)]; 2],
+        choices: [&[JoinRestriction<'_>]; 2],
         bounds: Option<query::PartitionJoinBounds>,
     ) -> Result<Vec<[Vec<usize>; 2]>> {
         let tree = |i: usize| -> Result<_> {

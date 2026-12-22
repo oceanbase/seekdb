@@ -15,6 +15,8 @@
 //! Choose storage access for bound predicates and join keys.
 
 mod fulltext;
+mod intervals;
+pub use intervals::integer_intervals;
 pub(super) use fulltext::{fulltext_search, match_predicate};
 
 use catalog_types::FulltextIndex;

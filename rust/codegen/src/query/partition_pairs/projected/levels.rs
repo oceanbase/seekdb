@@ -145,6 +145,9 @@ impl Request {
                     {
                         Some(field(subject)?.relation.0)
                     }
+                    Predicate::Logical { .. } => {
+                        Some(field(access::integer_intervals(p)?.0)?.relation.0)
+                    }
                     Predicate::NullTest {
                         operand: Expr::Column(ColumnRef::Column(v)),
                         negated: false,
@@ -192,15 +195,17 @@ impl Request {
                     seen.push((pair[0], r.clone()));
                 }
                 keys.push(pair);
-                if *kind == JoinKind::Left {
-                    equalities.push(p.clone());
-                }
+                equalities.push(p.clone());
             }
         }
         keys.first()?;
         for tests in &mut local {
             // Evaluate simple restrictions before searching a list.
-            tests.sort_by_key(|p| matches!(p, Predicate::Membership { .. }));
+            tests.sort_by_key(|p| match p {
+                Predicate::Logical { .. } => 2,
+                Predicate::Membership { .. } => 1,
+                _ => 0,
+            });
         }
         Some(Self {
             projected,
@@ -341,7 +346,7 @@ impl Request {
             let mut count = 0.;
             let mut children = vec![];
             for (table, n) in leaves {
-                count += Path::filtered_rows(catalog, &table, tests[side], n)?;
+                count += estimate(catalog, &table, tests[side], n)?;
                 children.push(match &scans {
                     Some(inputs) => inputs[side].branch(table),
                     None => computed::chain::filtered(table, &filters[side]),
@@ -363,14 +368,18 @@ impl Request {
         let mut children = Vec::new();
         for [a, b] in groups {
             let fewer_scans = a.len() < b.len();
+            let scans = a.len() + b.len();
+            let scan_cost = scan_cost(&a, tests[0]) + scan_cost(&b, tests[1]);
             let (outer, n) = branch(0, a)?;
             let (inner, m) = branch(1, b)?;
-            let join = if self.kind == JoinKind::Left
-                && n.round() <= 1.
-                && m.round() <= 1.
-                && catalog.join_methods().nested_loop
-                && self.projected.is_none()
-            {
+            let small = match self.kind {
+                JoinKind::Left => n.round() <= 1. && m.round() <= 1.,
+                // A single outer tuple can consume the inner scan once
+                // without paying to populate a hash table.
+                JoinKind::Inner => scans == 2 && n.round() <= 1.,
+                _ => false,
+            };
+            let join = if small && catalog.join_methods().nested_loop && self.projected.is_none() {
                 Node::Join {
                     outer: Box::new(outer),
                     inner: Inner::Query(Box::new(PhysicalPlan {
@@ -379,7 +388,11 @@ impl Request {
                     })),
                     method: JoinMethod::NestedLoop { probe: None },
                     condition: JoinCondition {
-                        output: JoinOutput::PreserveLeft { null_width: y },
+                        output: if self.kind == JoinKind::Inner {
+                            JoinOutput::Matches
+                        } else {
+                            JoinOutput::PreserveLeft { null_width: y }
+                        },
                         left_nulls: None,
                         predicates: self
                             .tests
@@ -399,7 +412,14 @@ impl Request {
                     columns.clone(),
                     x,
                     keys.clone(),
-                    n < m || n == m && fewer_scans,
+                    // Prefer the original orientation when the saved hash
+                    // insertions cost less than one percent of the scans.
+                    if self.kind == JoinKind::Inner {
+                        let work = scan_cost + (n + m) * keys.len() as f32 * 0.0025;
+                        (m - n) * 0.01 > work * 0.01
+                    } else {
+                        n < m || n == m && fewer_scans
+                    },
                     self.kind,
                 )
             };
@@ -425,4 +445,64 @@ impl Request {
         }
         Ok(true)
     }
+}
+
+/// Estimate disjoint intervals from the selected leaf's own histogram.
+/// Merge lower and upper bounds before applying the selectivity.
+fn estimate<C: PlanCatalog>(
+    catalog: &C,
+    table: &C::Table,
+    tests: &[Predicate],
+    rows: f32,
+) -> Result<f32, C::Error> {
+    let mut ranges = std::collections::BTreeMap::<u64, Vec<(i64, i64)>>::new();
+    let mut other = vec![];
+    for test in tests {
+        if !matches!(test,Predicate::Compare{operator,..} if operator.operation()==Some(query::Comparison::Eq))
+        {
+            if let Some((expr, set)) = access::integer_intervals(test) {
+                if let Some(id) = field(expr).and_then(|v| v.catalog_id()) {
+                    ranges
+                        .entry(id.0)
+                        .and_modify(|prior| {
+                            let mut intersection = vec![];
+                            for &(l, h) in prior.iter() {
+                                for &(a, b) in &set {
+                                    if l <= b && a <= h {
+                                        intersection.push((a.max(l), b.min(h)));
+                                    }
+                                }
+                            }
+                            *prior = intersection;
+                        })
+                        .or_insert(set);
+                    continue;
+                }
+            }
+        }
+        other.push(test.clone());
+    }
+    let mut count = Path::filtered_rows(catalog, table, &other, rows)?;
+    for (id, set) in ranges {
+        count *= catalog.leaf_fraction(table, id, &set)?.unwrap_or(1. / 3.);
+    }
+    Ok(count.round().max(1.))
+}
+
+fn scan_cost<T>(leaves: &[(T, f32)], tests: &[Predicate]) -> f32 {
+    fn operations(p: &Predicate) -> usize {
+        match p {
+            Predicate::Logical { operands, .. } => operands
+                .iter()
+                .map(|arg| match arg {
+                    Expr::Predicate(child) => operations(child),
+                    _ => 1,
+                })
+                .sum(),
+            Predicate::Membership { values, .. } => values.len().div_ceil(2),
+            _ => 1,
+        }
+    }
+    let cpu = 0.01 + tests.iter().map(operations).sum::<usize>() as f32 * 0.0025;
+    leaves.iter().map(|(_, rows)| 1. + rows * cpu).sum()
 }
