@@ -19,7 +19,7 @@ use values::ScalarValue;
 
 mod component;
 mod record;
-pub use component::{append, integer_array, KeyFormat};
+pub use component::{append, decode_signed, integer_array, key, KeyFormat};
 use component::{append_bytes, decimal_key};
 pub use record::RecordKey;
 
@@ -269,7 +269,7 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Column(slot, format) => {
-                    if format.needs_image() {
+                    if !checking && format.needs_image() {
                         included.push(codec.columns().get(*slot).ok_or(Error::InvalidRow)?.id);
                     }
                     (row.get(*slot).ok_or(Error::InvalidRow)?, format)
@@ -319,7 +319,7 @@ impl IndexTarget {
         if !self.unique || (has_null && !self.nulls_not_distinct) {
             key.extend_from_slice(primary);
         }
-        let value = if included.is_empty() {
+        let value = if checking || included.is_empty() {
             None
         } else {
             let mut image = primary.to_vec();
@@ -484,10 +484,10 @@ impl IndexTarget {
                     if format.order != KeyOrder::default() {
                         return None;
                     }
-                    let ty = &codec.layout().column(*slot)?.sql_type;
+                    let ty = codec.layout().column(*slot)?.sql_type.base_type();
                     if format.needs_image() {
                         included.push(u32::try_from(codec.columns()[*slot].id).ok()?);
-                    } else if !ty.is_signed_integer() && !matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT | sql_types::Oid::VARCHAR)) {
+                    } else if !ty.is_signed_integer() && !matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT | sql_types::Oid::VARCHAR | sql_types::Oid::BYTEA | sql_types::Oid::UUID)) {
                         return None;
                     }
                     keys.push(*slot);
@@ -516,42 +516,14 @@ impl CoveringKey {
         let (locator, image) = payload.split_at_checked(8).ok_or(Error::InvalidRow)?;
         let mut values = if self.included.is_empty() {
             let mut row = vec![ScalarValue::NULL; codec.layout().len()];
-            let id = u64::from_be_bytes(locator.try_into().map_err(|_| Error::InvalidRow)?);
-            row[codec.primary_slot()] = ScalarValue::bigint((id ^ (1 << 63)) as i64);
+            row[codec.primary_slot()] = ScalarValue::bigint(decode_signed(locator)?);
             row
         } else {
             codec.decode(locator, image, Some(&self.included))?.into_values()
         };
         for &slot in &self.keys {
             let ty = &codec.layout().column(slot).ok_or(Error::InvalidRow)?.sql_type;
-            values[slot] = match key.split_off_first().ok_or(Error::InvalidRow)? {
-                1 => ScalarValue::NULL,
-                0 if ty.builtin() == Some(sql_types::Oid::INTERVAL) => {
-                    key.split_off(..16).ok_or(Error::InvalidRow)?;
-                    continue; // Decoded from the projection above.
-                }
-                0 if ty.is_signed_integer() => {
-                    let bytes = key.split_off(..8).ok_or(Error::InvalidRow)?;
-                    let encoded = u64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidRow)?);
-                    ScalarValue::bigint((encoded ^ (1 << 63)) as i64)
-                }
-                0 if ty.is_composite() || matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT | sql_types::Oid::VARCHAR)) => {
-                    let mut bytes = Vec::new();
-                    loop {
-                        let byte = *key.split_off_first().ok_or(Error::InvalidRow)?;
-                        if byte == 0 {
-                            match key.split_off_first().ok_or(Error::InvalidRow)? {
-                                0 => break,
-                                255 => {}
-                                _ => return Err(Error::InvalidRow),
-                            }
-                        }
-                        bytes.push(byte);
-                    }
-                    ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?
-                }
-                _ => return Err(Error::InvalidRow),
-            };
+            component::restore(&mut key, ty, &mut values[slot])?;
         }
         Ok(values)
     }
@@ -681,6 +653,74 @@ mod tests {
                 entries.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn covering_tuple_restores_originals_without_distinguishing_equal_keys() {
+        use sql_types::Oid;
+        use storage_row::TabletId;
+        let columns = [
+            ColumnKind::Signed(IntegerWidth::I64),
+            ColumnKind::CatalogScalar(Oid::NUMERIC),
+            ColumnKind::Char(charset::TextCollation::C),
+            ColumnKind::Float8,
+            ColumnKind::CatalogScalar(Oid::INTERVAL),
+            ColumnKind::Varbinary,
+            ColumnKind::Signed(IntegerWidth::I32),
+        ].into_iter().enumerate().map(|(slot, kind)| {
+            ColumnDefinition::for_create(
+                16 + slot as i64, format!("c{slot}").into_bytes(), kind, 8,
+                i64::from(slot == 0), slot != 0,
+            )
+        }).collect();
+        let codec = RowCodec::new(VersionedColumns::initial(columns)).unwrap();
+        let parts = (1..7).map(|slot| {
+            let ty = &codec.layout().column(slot).unwrap().sql_type;
+            KeyPart::Column(slot, KeyFormat::new(ty, KeyOrder::default()))
+        }).collect();
+        let index = IndexTarget {
+            tablet: TabletId(2), column: 17, encoding: IndexEncoding::Tuple,
+            predicate: None, unique: true, nulls_not_distinct: true, parts,
+        };
+        let leaf = crate::LeafStorage { codec, base: TabletId(1).into(), indexes: vec![index] };
+        let codec = &leaf.codec;
+        let index = &leaf.indexes[0];
+        let covering = index.covering_key(codec).unwrap();
+        let probe = leaf.unique_probe(Some(index), &[22, 21, 20, 19, 18, 17]).unwrap();
+        let bytes = |s: &[u8]| ScalarValue::binary(s.into());
+        let check = |n: &str, code: &[u8], zero: f64, duration: &[u8]| {
+            let row = [
+                ScalarValue::bigint(i64::MIN),
+                ScalarValue::decimal(values::Decimal::from_sql_text(n.as_bytes()).unwrap()).unwrap(),
+                bytes(code), ScalarValue::double(zero), bytes(duration), bytes(b"a\0b\0"),
+                ScalarValue::integer(-17),
+            ];
+            let primary = crate::row_key(codec, &row).unwrap();
+            let entry = index.entries(codec, &primary, &row).unwrap().pop().unwrap();
+            let image = codec.encode(&row, None, 50).unwrap();
+            assert!(index.backfill(codec, &primary, &image).unwrap()[0] == entry);
+            let reversed = row[1..].iter().rev().cloned().collect::<Vec<_>>();
+            assert_eq!(probe.key(&reversed).unwrap(), entry.key);
+            assert_eq!(index.constraint_key(codec, &row).unwrap().unwrap(), entry.key);
+            let payload = entry.value_or(&primary);
+            let decoded = covering.decode(codec, &entry.key, payload).unwrap();
+            assert_eq!(decoded[0].as_i64().unwrap(), Some(i64::MIN));
+            assert_eq!(decoded[1].as_decimal().unwrap().unwrap().to_sql_text(), n);
+            assert_eq!(decoded[2].as_bytes().unwrap(), Some(code));
+            assert_eq!(decoded[3].as_float().unwrap().unwrap().to_bits(), zero.to_bits());
+            assert_eq!(decoded[4].as_bytes().unwrap(), Some(duration));
+            assert_eq!(decoded[5].as_bytes().unwrap().unwrap(), b"a\0b\0");
+            assert_eq!(decoded[6].as_i64().unwrap(), Some(-17));
+            assert!(covering.decode(codec, &entry.key[..entry.key.len()-1], payload).is_err());
+            entry.key
+        };
+        assert_eq!(
+            check("-1.20", b"foo  ", -0.0, b"1 mon"),
+            check("-1.2", b"foo", 0.0, b"30 days"),
+        );
+        for n in ["0.00", "1.200", "NaN", "Infinity", "-Infinity"] {
+            check(n, b"foo", 0.0, b"1 mon");
         }
     }
 }

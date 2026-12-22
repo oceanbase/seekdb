@@ -226,8 +226,7 @@ impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> Iterator for In
             } else {
                 row.as_ref()
             };
-            let primary = u64::from_be_bytes(locator.try_into().map_err(|_| Error::InvalidRow)?);
-            Ok((primary ^ (1 << 63)) as i64)
+            row_format::decode_signed(locator)
         })
     }
 }
@@ -381,7 +380,7 @@ pub struct LocatorBitmap(std::collections::BTreeMap<i64, u64>);
 impl LocatorBitmap {
     pub fn locator(payload: &[u8]) -> Result<i64, Error> {
         let bytes = payload.first_chunk::<8>().ok_or(Error::InvalidRow)?;
-        Ok((u64::from_be_bytes(*bytes) ^ (1 << 63)) as i64)
+        row_format::decode_signed(bytes)
     }
 
     pub fn insert(&mut self, payload: &[u8]) -> Result<(), Error> {

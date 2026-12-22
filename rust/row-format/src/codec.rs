@@ -21,7 +21,7 @@ use sql_types::{ColumnDesc, RowLayout};
 use sql_types::{IntegerWidth, SqlType};
 use values::{Row, ScalarValue, ScalarValueView};
 
-use super::Error;
+use super::{decode_signed, key, Error};
 
 struct TableLayout {
     layout: RowLayout,
@@ -463,13 +463,12 @@ impl RowCodec {
         row: &[u8],
         selected: Option<&[u32]>,
     ) -> Result<(Row, Option<u32>), Error> {
-        let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
+        let primary = ScalarValue::bigint(decode_signed(key)?);
         let primary_type = &self
             .layout
             .column(self.primary_slot)
             .ok_or(Error::InvalidRow)?
             .sql_type;
-        let primary = ScalarValue::bigint((primary ^ (1 << 63)) as i64);
         primary.validate_type(primary_type).map_err(|_| Error::InvalidRow)?;
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
         values[self.primary_slot] = primary;
@@ -754,10 +753,6 @@ pub fn decode_default(sql_type: &SqlType, raw: &[u8]) -> Result<ScalarValue, Err
     } else {
         ScalarValue::from_bytes(ty, raw).map_err(|_| Error::Unsupported)
     }
-}
-
-pub fn key(value: i64) -> [u8; 8] {
-    ((value as u64) ^ (1 << 63)).to_be_bytes()
 }
 
 pub fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<[u8; 8], Error> {

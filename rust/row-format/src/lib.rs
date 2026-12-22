@@ -61,13 +61,13 @@ pub struct IndexTarget {
 mod trigram;
 pub use trigram::like_trigram;
 mod keys;
-pub use keys::{scalar_hash, append as append_key, CoveringKey, equality_key, integer_array, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
+pub use keys::{decode_signed, key, scalar_hash, append as append_key, CoveringKey, equality_key, integer_array, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
 mod expression;
 pub use expression::{RowCall, RowExpression, RowTransform};
 mod codec;
 mod toast;
 
-pub use codec::{decode_default, set_missing_value, key, row_key, RowCodec};
+pub use codec::{decode_default, set_missing_value, row_key, RowCodec};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

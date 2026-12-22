@@ -18,6 +18,15 @@ use charset::{Padding, TextCollation};
 use sql_types::{Oid, SqlType};
 use values::ScalarValue;
 
+/// Shared by compact clustered keys, index locators and signed tuple components.
+pub fn key(value: i64) -> [u8; 8] {
+    (value ^ i64::MIN).to_be_bytes()
+}
+
+pub fn decode_signed(bytes: &[u8]) -> Result<i64, Error> {
+    Ok(i64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidRow)?) ^ i64::MIN)
+}
+
 #[derive(Clone, Copy, Default)]
 enum Encoding {
     #[default]
@@ -61,7 +70,17 @@ impl KeyFormat {
     }
 
     pub(super) fn needs_image(self) -> bool {
-        matches!(self.encoding, Encoding::Interval)
+        // These sort keys lose calendar units, padding, scale or the sign of zero.
+        // Only ascending tuple columns participate in covering scans.
+        self.order == KeyOrder::default()
+            && matches!(
+                self.encoding,
+                Encoding::Interval
+                    | Encoding::Text(_, Padding::TrimTrailingSpaces)
+                    | Encoding::Numeric
+                    | Encoding::Float4
+                    | Encoding::Float8
+            )
     }
 
     pub fn append(self, key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
@@ -93,6 +112,61 @@ impl KeyFormat {
         self.order.apply(&mut key[start..]);
         Ok(())
     }
+}
+
+/// Consume one ascending component. Lossy values were already decoded from
+/// the column projection and must survive even when a later key is requested.
+pub(super) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) -> Result<(), Error> {
+    let ty = ty.base_type();
+    match key.split_off_first().ok_or(Error::InvalidRow)? {
+        1 => *value = ScalarValue::NULL,
+        0 if ty.is_signed_integer() => {
+            *value =
+                ScalarValue::bigint(decode_signed(key.split_off(..8).ok_or(Error::InvalidRow)?)?);
+            value.validate_type(ty).map_err(|_| Error::InvalidRow)?;
+        }
+        0 if ty.is_floating() || ty.builtin() == Some(Oid::INTERVAL) => {
+            let len = if ty.is_floating() { 8 } else { 16 };
+            key.split_off(..len).ok_or(Error::InvalidRow)?;
+        }
+        0 if ty.is_decimal() => match *key.split_off_first().ok_or(Error::InvalidRow)? {
+            0 | 2 | 4 | 5 => {}
+            class @ (1 | 3) => {
+                key.split_off(..size_of::<i32>()).ok_or(Error::InvalidRow)?;
+                let end = if class == 1 { 255 } else { 0 };
+                let digits = key
+                    .iter()
+                    .position(|&b| b == end)
+                    .ok_or(Error::InvalidRow)?;
+                if digits == 0 {
+                    return Err(Error::InvalidRow);
+                }
+                *key = &key[digits + 1..];
+            }
+            _ => return Err(Error::InvalidRow),
+        },
+        0 => {
+            let mut bytes = Vec::new();
+            loop {
+                let byte = *key.split_off_first().ok_or(Error::InvalidRow)?;
+                if byte == 0 {
+                    match key.split_off_first().ok_or(Error::InvalidRow)? {
+                        0 => break,
+                        255 => {}
+                        _ => return Err(Error::InvalidRow),
+                    }
+                }
+                if !ty.is_char() {
+                    bytes.push(byte);
+                }
+            }
+            if !ty.is_char() {
+                *value = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
+            }
+        }
+        _ => return Err(Error::InvalidRow),
+    }
+    Ok(())
 }
 
 pub fn integer_array(ty: Oid) -> bool {
