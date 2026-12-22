@@ -14,9 +14,20 @@
 
 //! Query -> logic -> prep -> path selection -> plan. Only codegen binds execution slots.
 
+pub mod catalog;
+mod config;
 mod logic;
+pub mod plan;
 mod planner;
 pub mod prep;
 
+pub use catalog::{PlanCatalog, ScanTable};
+pub use config::Optimizer;
 pub use logic::{key_output, logical_plan, LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
-pub use planner::scan::access;
+pub use planner::{cost, join, scan::access};
+
+/// Public path types and index rules shared with SQL and codegen.
+pub mod path {
+    pub use crate::planner::join::method::ProbeKind;
+    pub use crate::planner::scan::{equality, range, AccessStrategy, IndexRule};
+}

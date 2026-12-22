@@ -29,6 +29,60 @@ pub enum PrimaryKeySelection {
     Range { lower: PrimaryKeyOperand, upper: PrimaryKeyOperand },
 }
 
+/// Only literals with a validated storage representation reach codegen.
+pub enum IndexKey {
+    Signed(i64),
+    Name(std::sync::Arc<[u8]>),
+}
+
+impl IndexKey {
+    pub fn name(ty: &sql_types::SqlType, bytes: &[u8]) -> Option<Self> {
+        (ty.oid() == sql_types::Oid::NAME && ty.accepts_bytes(bytes)).then(|| Self::Name(bytes.into()))
+    }
+}
+
+pub struct TupleSearch {
+    pub comparison: Comparison,
+    pub bound: Vec<IndexKey>,
+    pub bitmap: bool,
+}
+
+pub enum IndexSearch {
+    Tuple(TupleSearch),
+    Point(IndexKey),
+    CoveringPoint { column: u64, value: IndexKey },
+    SignedRange { lower: i64, upper: i64 },
+}
+
+/// Deterministic fallback when cardinality estimates are unavailable.
+/// A primary point read bypasses candidate enumeration entirely.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    UniqueEquality,
+    BoundedPrimary,
+    Equality,
+    OpenPrimary,
+    IndexRange,
+    FullScan,
+}
+
+pub struct IndexColumn {
+    pub id: u64,
+    pub unique: bool,
+    pub signed: bool,
+    pub use_range: bool,
+}
+
+impl IndexColumn {
+    pub fn equality_rank(&self) -> Rank {
+        if self.unique {
+            Rank::UniqueEquality
+        } else {
+            Rank::Equality
+        }
+    }
+}
+
 struct SearchKey<'a> {
     column: &'a Var,
     strategy: Comparison,
@@ -147,6 +201,77 @@ fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySele
         PrimaryKeySelection::Range { lower, upper }
     } else {
         PrimaryKeySelection::Full
+    }
+}
+
+pub(crate) fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&Var, &Expr)> {
+    search_keys(filter)
+        .into_iter()
+        .filter(move |key| {
+            key.strategy == Comparison::Eq && key.column.catalog_id() == Some(query::CatalogColumnId(id))
+        })
+        .map(|key| (key.column, key.value))
+}
+
+pub fn signed_range(filter: &[Predicate], column_id: u64) -> Option<(i64, i64)> {
+    range(&search_keys(filter), column_id)
+}
+
+fn range(keys: &[SearchKey<'_>], column_id: u64) -> Option<(i64, i64)> {
+    let mut lower = i64::MIN;
+    let mut upper = i64::MAX;
+    let mut found = false;
+    for key in keys {
+        if !key.column.column_type.sql_type.is_signed_integer()
+            || key.column.catalog_id() != Some(query::CatalogColumnId(column_id))
+        {
+            continue;
+        }
+        let Some(PrimaryKeyOperand::Signed(value)) = key_operand(key.value) else {
+            continue;
+        };
+        match key.strategy {
+            Comparison::Gt => lower = lower.max(value.saturating_add(1)),
+            Comparison::Ge => lower = lower.max(value),
+            Comparison::Lt => upper = upper.min(value.saturating_sub(1)),
+            Comparison::Le => upper = upper.min(value),
+            _ => continue,
+        }
+        found = true;
+    }
+    // The executor rechecks the predicates, including strict bounds at
+    // either end of the signed key space.
+    found.then_some((lower, upper))
+}
+
+/// Collect literal bounds only for reads. Keep the write path and parameter
+/// resolution unchanged. Residual predicates still check the exact endpoints.
+pub fn read_primary(filter: &[Predicate], key: Option<u64>) -> PrimaryKeySelection {
+    let keys = search_keys(filter);
+    let base = primary_access(&keys, key);
+    if matches!(
+        base,
+        PrimaryKeySelection::Point(_)
+            | PrimaryKeySelection::Range {
+                lower: PrimaryKeyOperand::Parameter(_),
+                ..
+            }
+            | PrimaryKeySelection::Range {
+                upper: PrimaryKeyOperand::Parameter(_),
+                ..
+            }
+    ) {
+        return base;
+    }
+    match key.and_then(|id| range(&keys, id)) {
+        Some((lower, upper)) if lower == upper => {
+            PrimaryKeySelection::Point(PrimaryKeyOperand::Signed(lower))
+        }
+        Some((lower, upper)) => PrimaryKeySelection::Range {
+            lower: PrimaryKeyOperand::Signed(lower),
+            upper: PrimaryKeyOperand::Signed(upper),
+        },
+        None => base,
     }
 }
 

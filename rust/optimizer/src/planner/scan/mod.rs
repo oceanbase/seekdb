@@ -15,3 +15,23 @@
 //! Choose a scan and its output layout from the query block's requirements.
 
 pub mod access;
+mod index;
+
+pub use index::{equality, range, IndexRule};
+
+use self::access::{IndexSearch, PrimaryKeySelection};
+use crate::catalog::FulltextIndex;
+
+pub enum AccessStrategy<I> {
+    Base(PrimaryKeySelection),
+    Index {
+        storage: I,
+        value: IndexSearch,
+    },
+    ParallelScan,
+    Fulltext {
+        index: FulltextIndex,
+        matched: query::FulltextMatch,
+        output: u64,
+    },
+}

@@ -14,4 +14,7 @@
 
 //! Orchestrate each block. Keep eligibility and cost decisions in the owning modules.
 
+mod best;
+pub mod cost;
+pub mod join;
 pub(crate) mod scan;
