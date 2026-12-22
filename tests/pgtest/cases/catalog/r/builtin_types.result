@@ -17,6 +17,7 @@ oid	typname	typlen
 114	json	-1
 142	xml	-1
 194	pg_node_tree	-1
+199	_json	-1
 600	point	16
 601	lseg	32
 602	path	-1
@@ -33,6 +34,7 @@ oid	typname	typlen
 829	macaddr	6
 869	inet	-1
 1000	_bool	-1
+1001	_bytea	-1
 1002	_char	-1
 1003	_name	-1
 1005	_int2	-1
@@ -64,7 +66,9 @@ oid	typname	typlen
 1231	_numeric	-1
 1266	timetz	12
 1560	bit	-1
+1561	_bit	-1
 1562	varbit	-1
+1563	_varbit	-1
 1700	numeric	-1
 2202	regprocedure	4
 2204	regoperator	4
@@ -78,14 +82,23 @@ oid	typname	typlen
 3220	pg_lsn	8
 3361	pg_ndistinct	-1
 3402	pg_dependencies	-1
+3614	tsvector	-1
+3615	tsquery	-1
+3734	regconfig	4
 3802	jsonb	-1
+3807	_jsonb	-1
 3905	_int4range	-1
+4072	jsonpath	-1
+4073	_jsonpath	-1
 4089	regnamespace	4
 4096	regrole	4
 5038	pg_snapshot	-1
 5069	xid8	8
 6150	_int4multirange	-1
 6437	oid8	8
+13470	_cardinal_number	-1
+13473	_character_data	-1
+13475	_sql_identifier	-1
 attname	typname
 tableoid	oid
 cmax	cid

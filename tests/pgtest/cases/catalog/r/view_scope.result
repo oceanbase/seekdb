@@ -18,6 +18,11 @@ v
 3
 k
 2
+k	v
+1	2
+2	3
+k
+1
 relname	attname	atttypid
 aliasless	v	23
 call_names	count	20
