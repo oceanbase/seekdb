@@ -208,6 +208,30 @@ fn implicit_reads_pin_all_relations_without_consuming_transaction_ids() {
 }
 
 #[test]
+fn hidden_rowid_keeps_all_signed_bits_across_updates_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let expected = [vec![ScalarValue::bigint(i64::MAX)]];
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        instance.main.engine().advance_hidden_row_ids(i64::MAX as u64 - 1, None).unwrap();
+        let mut session = Session::new(instance.main, config.clone(), || false, 1);
+        let mut run = |sql: &str| query(&mut session, sql).unwrap();
+        run("CREATE TABLE events(v bigint UNIQUE)");
+        assert_eq!(run("INSERT INTO events VALUES (1) RETURNING _rowid"), expected);
+        // The allocator is exhausted. A new MVCC version needs no new key.
+        assert_eq!(run("UPDATE events SET v=2 WHERE _rowid=9223372036854775807 RETURNING _rowid"), expected);
+        assert_eq!(run("SELECT _rowid FROM events WHERE v=2"), expected);
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql).unwrap();
+    assert_eq!(run("SELECT _rowid FROM events WHERE _rowid>9223372036854775806"), expected);
+    assert!(run("SELECT _rowid FROM events WHERE _rowid>9223372036854775807").is_empty());
+    assert_eq!(run("DELETE FROM events WHERE v=2 RETURNING _rowid"), expected);
+}
+
+#[test]
 fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
