@@ -1,5 +1,15 @@
 # Bundled GIS component
 
+## Quick demo
+
+Run `./plugins/wasm/gis/demo.sh` from the repository root with rustup, Cargo,
+Python 3 and psql installed. It adds the WASIp2 target if missing, builds
+the server, starts a fresh temporary instance and verifies the query below.
+Add `--interactive` to keep the sample table open in psql until you type
+`\q`. A successful run removes its temporary data. Failures retain the logs.
+
+## Manual setup
+
 This feature builds the local Rust guest for WASIp2 and embeds it in the server.
 From the repository root, use the pinned toolchain and a fresh data directory.
 
