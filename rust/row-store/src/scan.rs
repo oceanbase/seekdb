@@ -49,14 +49,13 @@ pub fn scan_bytes<'a, R: RowRead>(
     codec: &'a RowCodec, read: &R, columns: Option<&'a [u32]>,
     lower: std::ops::Bound<&[u8]>, upper: std::ops::Bound<&[u8]>,
 ) -> Result<RowCursor<'a, R::Rows>, Error> {
-    let rows = read
-        .scan(ScanRange {
-            lower,
-            upper,
-            reverse: false,
-            limit: usize::MAX,
-        })
-        .map_err(Error::Engine)?;
+    scan_physical(codec, read, columns, ScanRange { lower, upper, reverse: false, limit: usize::MAX })
+}
+
+pub fn scan_physical<'a, R: RowRead>(
+    codec: &'a RowCodec, read: &R, columns: Option<&'a [u32]>, range: ScanRange<'_>,
+) -> Result<RowCursor<'a, R::Rows>, Error> {
+    let rows = read.scan(range).map_err(Error::Engine)?;
     Ok(RowCursor {
         codec,
         rows,
@@ -94,7 +93,7 @@ pub fn signed_range<R: RowRead>(read: &R, lower: i64, upper: i64) -> Result<Inde
         reverse: false,
         limit: usize::MAX,
     }).map_err(Error::Engine)?;
-    Ok(IndexCursor { rows, encoding: IndexEncoding::Signed })
+    Ok(IndexCursor { rows, clustered: false })
 }
 
 /// Non-unique signed keys place NULLs after the last signed key. Assign
@@ -215,19 +214,28 @@ pub fn lookup<R: RowRead>(
             range(&upper[..upper.len() - 1], &upper).map_err(Error::Engine)?
         }
     };
-    Ok(IndexCursor { rows, encoding })
+    Ok(IndexCursor { rows, clustered: encoding == IndexEncoding::PackedColumn })
+}
+
+/// A clustered scan carries the complete locator in the key. Never decode
+/// its row image as a secondary posting.
+pub fn primary_locators<R: RowRead>(
+    read: &R, range: ScanRange<'_>,
+) -> Result<IndexCursor<R::Rows>, Error> {
+    let rows = read.scan(range).map_err(Error::Engine)?;
+    Ok(IndexCursor { rows, clustered: true })
 }
 
 pub struct IndexCursor<I> {
     rows: I,
-    encoding: IndexEncoding,
+    clustered: bool,
 }
 
 impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> IndexCursor<I> {
     pub fn locators(self, codec: &RowCodec) -> impl Iterator<Item = Result<crate::RowKey, Error>> + use<'_, I> {
         self.rows.map(move |entry| {
             let (key, payload) = entry.map_err(Error::Engine)?;
-            if self.encoding == IndexEncoding::PackedColumn {
+            if self.clustered {
                 return Ok(crate::RowKey::from_vec(key));
             }
             Ok(crate::RowKey::from_slice(codec.index_locator(&key, &payload)?))
@@ -254,7 +262,7 @@ pub fn packed_column<R: RowRead>(read: &R, values: &[ScalarValue]) -> Result<Ind
     let rows = read.scan(ScanRange {
         lower: Included(&bytes), upper: Included(&bytes), reverse: false, limit: 1,
     }).map_err(Error::Engine)?;
-    Ok(IndexCursor {rows, encoding:IndexEncoding::PackedColumn})
+    Ok(IndexCursor { rows, clustered: true })
 }
 
 /// Catalog names sort by UTF-8 bytes. In a composite index the name

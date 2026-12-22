@@ -112,6 +112,23 @@ pub(super) fn ordered_index(
         path.positions.iter().copied().eq(0..path.positions.len()),
     );
     let mut partial = None;
+    if let Some(storage) = relation.primary_index_oid().filter(|_| !relation.is_system()
+        && enabled(variables::Key::EnableIndexonlyscan) && !keys.is_empty())
+    {
+        let columns = codec.columns();
+        let primary = codec.primary_slots();
+        let mut positions = Vec::new();
+        for &slot in primary.iter().take(keys.len()) {
+            let column = &columns[slot];
+            if !row_store::KeyFormat::supports_order(&column.column_type.sql_type) { break; }
+            let Some(position) = keys.iter().position(|&key| key == column.id) else { break };
+            positions.push(position);
+        }
+        let covered = required.iter().all(|id| primary.iter().any(|&slot| columns[slot].id == *id));
+        if covered && positions.len() == keys.len() {
+            return Ok(Some(codegen::OrderedIndex { storage, positions, fetch_heap: false }));
+        }
+    }
     for index in relation.indexes().iter().filter(|index| !index.partial) {
         let target = relation.index_target(index.oid)?;
         if prefer_index && !target.unique && target.encoding == row_store::IndexEncoding::Signed
@@ -236,7 +253,11 @@ pub(super) fn extremum_leaves(
     let mut paths = Vec::new();
     for (slot, leaf) in access.binding(table)?.leaves() {
         let id = leaf.leaf_ids(&[column])?[0];
-        let mut best = None;
+        let codec = leaf.codec();
+        let mut best = leaf.primary_index_oid().filter(|_| {
+            codec.columns()[codec.primary_slot()].id == id
+                && codec.columns()[codec.primary_slot()].column_type.sql_type.is_signed_integer()
+        }).map(|oid| (oid, KeyOrder::default()));
         for index in leaf.indexes() {
             let target = leaf.index_target(index.oid)?;
             let order = match (target.encoding, target.parts.as_slice()) {
@@ -300,7 +321,11 @@ pub(super) fn ordered_leaves(
             Some(Expr::Column(ColumnRef::Column(var)))
         });
         if !valid { return Ok(Vec::new()); }
-        let mut path = None;
+        let primary = &leaf.codec().columns()[leaf.codec().primary_slot()];
+        let mut path = leaf.primary_index_oid().filter(|_| {
+            matches!(&key, Expr::Column(ColumnRef::Column(v)) if v.catalog_id() == Some(CatalogColumnId(primary.id)))
+                && row_store::KeyFormat::supports_order(&primary.column_type.sql_type)
+        });
         for index in leaf.indexes().iter().filter(|i| !i.partial) {
             let target = leaf.index_target(index.oid)?;
             let matches = match target.encoding {
@@ -389,15 +414,21 @@ fn array_bitmap(
     {
         return Ok(None);
     }
-    for index in relation.indexes().iter().filter(|i| !i.partial && i.column == id) {
-        let target = relation.index_target(index.oid)?;
-        match (target.encoding, target.parts.as_slice()) {
-            (IndexEncoding::Signed, []) if signed => {}
-            (IndexEncoding::Tuple, [KeyPart::Column(slot, format)])
-                if (name || signed && array_type.array_element() == Some(ty))
-                    && format.order == Default::default() && relation.codec().columns()[*slot].id == id => {}
-            _ => continue,
-        }
+    for index in relation.logical_indexes().filter(|i| !i.partial && i.column == id) {
+        let unique = if relation.primary_index_oid() == Some(index.oid) {
+            if !signed || !relation.codec().compact_primary() { continue; }
+            true
+        } else {
+            let target = relation.index_target(index.oid)?;
+            match (target.encoding, target.parts.as_slice()) {
+                (IndexEncoding::Signed, []) if signed => {}
+                (IndexEncoding::Tuple, [KeyPart::Column(slot, format)])
+                    if (name || signed && array_type.array_element() == Some(ty))
+                        && format.order == Default::default() && relation.codec().columns()[*slot].id == id => {}
+                _ => continue,
+            }
+            target.unique
+        };
         let resolver = access.resolver()?;
         let stats = resolver.estimated_groups(relation.oid(), id)?
             .zip(resolver.estimated_rows(relation.oid())?);
@@ -414,7 +445,7 @@ fn array_bitmap(
         } else {
             // A unique point has at most one heap hit. Use the same
             // initial ten pages as an unmeasured fixed-width heap scan.
-            if !signed || !target.unique || filter.len() == 1 || 2. + 4. * keys.len() as f64 > 10. {
+            if !signed || !unique || filter.len() == 1 || 2. + 4. * keys.len() as f64 > 10. {
                 continue;
             }
         }

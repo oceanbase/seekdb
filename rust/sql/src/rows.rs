@@ -1342,6 +1342,17 @@ impl ReadCatalog for &Access<'_> {
                 return Ok(None);
             }
         } else if !key.is_immutable() { return Ok(None); }
+        if let (Some(oid), query::Expr::Column(query::ColumnRef::Column(var))) =
+            (relation.primary_index_oid(), key)
+        {
+            let codec = relation.codec();
+            let primary = &codec.columns()[codec.primary_slot()];
+            if var.catalog_id() == Some(query::CatalogColumnId(primary.id))
+                && row_store::KeyFormat::supports_order(&primary.column_type.sql_type)
+            {
+                return Ok(Some((oid, 0)));
+            }
+        }
         let mut fallback = None;
         for index in relation.indexes().iter().filter(|i| !i.partial) {
             let target = relation.index_target(index.oid)?;
@@ -1517,12 +1528,16 @@ impl ReadCatalog for &Access<'_> {
         let prefer_index = self.settings.is_some_and(|(_, settings)| {
             matches!(settings.get(variables::Key::EnableSeqscan), Some(variables::Value::Bool(false)))
         });
-        for index in relation.indexes().iter().filter(|i| !i.partial && allowed(&i.name)) {
-            let encoding = relation.index_target(index.oid)?.encoding;
-            if encoding.inverted() || encoding == row_store::IndexEncoding::RecordHash {
-                continue;
-            }
-            let use_range = prefer_index && encoding == row_store::IndexEncoding::Signed;
+        for index in relation.logical_indexes().filter(|i| !i.partial && allowed(i.name)) {
+            let use_range = if Some(index.oid) == relation.primary_index_oid() {
+                prefer_index && relation.codec().compact_primary()
+            } else {
+                let encoding = relation.index_target(index.oid)?.encoding;
+                if encoding.inverted() || encoding == row_store::IndexEncoding::RecordHash {
+                    continue;
+                }
+                prefer_index && encoding == row_store::IndexEncoding::Signed
+            };
             if let Some(value) = match_column(index.column, use_range) {
                 return Ok(Some((index.oid, value)));
             }

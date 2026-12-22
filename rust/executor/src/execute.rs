@@ -1604,7 +1604,7 @@ fn scan<R: StatementReader>(
                 } else {
                     bounds
                 };
-                let mut first = reader.index_endpoint(&probe, bounds)?;
+                let mut first = reader.index_endpoint(&storage, &probe, bounds)?;
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
             let bound;
