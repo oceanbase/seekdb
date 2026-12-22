@@ -1958,6 +1958,7 @@ dependencies = [
  "error",
  "executor",
  "fulltext",
+ "gis-runtime",
  "kv",
  "kv-api",
  "optimizer",

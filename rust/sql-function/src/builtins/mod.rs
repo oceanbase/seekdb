@@ -26,3 +26,11 @@ pub(crate) use comparison::*;
 pub(crate) use numeric::*;
 pub(crate) use string::*;
 pub(crate) use system::*;
+
+#[allow(dead_code)] // Referenced by the optional GIS catalog entries.
+pub(crate) fn gis(call: &crate::FunctionCall<'_>) -> Result<values::ScalarValue, crate::FunctionError> {
+    call.context().control.check()?;
+    let value = call.context().services.gis(call.info.description.function_oid, call.arguments())?;
+    call.context().control.check()?;
+    Ok(value)
+}

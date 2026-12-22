@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+gis-runtime = { path = "../gis-runtime", optional = true, features = ["bundled"] }
 charset = { workspace = true }
 catalog-storage = { workspace = true }
 kv-api = { workspace = true }
@@ -44,4 +45,5 @@ kv = { workspace = true }
 wal = { workspace = true }
 
 [features]
+wasm-gis = ["sql-types/wasm-gis", "dep:gis-runtime"]
 catalog-test = ["engine/catalog-test", "catalog/catalog-test"]

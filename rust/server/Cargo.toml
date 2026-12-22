@@ -45,6 +45,7 @@ rustix = { version = "1", features = ["fs"] }
 tikv-jemallocator = { version = "0.7", optional = true, features = ["background_threads"] }
 
 [features]
+wasm-gis = ["sql/wasm-gis"]
 default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemallocator"]
 catalog-test = ["sql/catalog-test"]

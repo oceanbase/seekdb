@@ -28,6 +28,10 @@ pub struct FunctionContext<'execution> {
 }
 
 pub trait ExecutionServices {
+    fn gis(&self, _oid: Oid, _args: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+
     /// A SQL session may own settings in the server variable store.
     fn session_value(
         &self,

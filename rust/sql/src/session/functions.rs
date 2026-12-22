@@ -26,6 +26,8 @@ use sql_types::postgres::routines::SessionFunction;
 use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
+#[cfg(feature = "wasm-gis")]
+mod gis;
 mod json;
 mod privilege;
 mod sequence;
@@ -127,6 +129,8 @@ fn size_pretty(bytes: i64) -> String {
 // Each execution attempt owns its changes, including retries after a write
 // conflict. Only a successful statement publishes changes to the session.
 pub(super) struct Calls<'a> {
+    #[cfg(feature = "wasm-gis")]
+    gis: RefCell<Option<gis_runtime::Execution>>,
     session: &'a Session,
     access: &'a Access<'a>,
     statement: sql_session::StatementSession<'a>,
@@ -156,6 +160,8 @@ impl<'a> Calls<'a> {
         Self {
             session,
             access,
+            #[cfg(feature = "wasm-gis")]
+            gis: RefCell::new(None),
             statement: session.state.begin_statement(),
             clock: crate::temporal::StatementClock::new(session.time_zone()),
             names: crate::RelationNames::new(access),
@@ -759,6 +765,11 @@ Ok(Box::new((start..=end).map(|v| vec![ScalarValue::bigint(v)])))
 }
 
 impl ExecutionServices for Calls<'_> {
+    #[cfg(feature = "wasm-gis")]
+    fn gis(&self, oid: Oid, args: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+        gis::invoke(&self.gis, oid, args)
+    }
+
     fn session_value(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Option<Result<ScalarValue, FunctionError>> {
         Some(self.call(function, arguments))
     }

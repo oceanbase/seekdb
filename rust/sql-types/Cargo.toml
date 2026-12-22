@@ -8,3 +8,6 @@ description = "Physical layouts and logical SQL declarations"
 [dependencies]
 charset = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
+
+[features]
+wasm-gis = []

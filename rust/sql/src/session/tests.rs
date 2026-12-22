@@ -24,6 +24,8 @@ use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
 
+#[cfg(feature = "wasm-gis")]
+mod gis;
 mod simple_case;
 mod stored_query;
 

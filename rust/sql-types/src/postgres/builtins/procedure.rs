@@ -100,8 +100,10 @@ macro_rules! procedures {
 /// single exhaustive OID match. Handler names resolve only in sql-function.
 #[macro_export]
 macro_rules! builtin_procedures {
-    ($callback:ident) => {
+    ($callback:ident) => { $crate::with_gis_procedures!($callback); };
+    (@emit $callback:ident, $($extra:tt)*) => {
         $callback! {
+            $($extra)*
             // Session functions
             PG_BACKEND_PID = 2026: pg_backend_pid() -> INT4, null Strict, Stable, Never, scalar(pg_backend_pid), implementation Implementation::Session(SessionFunction::BackendPid);
             CURRENT_SETTING = 2077: current_setting(TEXT) -> TEXT, null Strict, Stable, Always, scalar(current_setting), implementation Implementation::Session(SessionFunction::CurrentSetting);
@@ -915,6 +917,30 @@ macro_rules! builtin_procedures {
             PG_LSN_MII = 5024: pg_lsn_mii(PG_LSN, NUMERIC) -> PG_LSN, null Strict, Immutable, Always, declaration_only, operator 5027 "-";
         }
     };
+}
+
+// Bundle-specific fixed OIDs below FirstNormalObjectId. Only the bootstrap
+// package uses these slots. Both catalog and executor consume the same list.
+#[doc(hidden)]
+#[cfg(feature = "wasm-gis")]
+#[macro_export]
+macro_rules! with_gis_procedures {
+    ($callback:ident) => {
+        $crate::builtin_procedures!(@emit $callback,
+            ST_POINT = 16370: pg_gis_st_point(FLOAT8, FLOAT8) -> BYTEA, null Strict, Volatile, Propagate, scalar(gis);
+            ST_MAKEPOINT = 16371: pg_gis_st_makepoint(FLOAT8, FLOAT8) -> BYTEA, null Strict, Volatile, Propagate, scalar(gis);
+            ST_MAKEPOINT_Z = 16372: pg_gis_st_makepoint(FLOAT8, FLOAT8, FLOAT8) -> BYTEA, null Strict, Volatile, Propagate, scalar(gis);
+            ST_MAKEENVELOPE = 16373: pg_gis_st_makeenvelope(FLOAT8, FLOAT8, FLOAT8, FLOAT8) -> BYTEA, null Strict, Volatile, Propagate, scalar(gis);
+            ST_INTERSECTS = 16374: pg_gis_st_intersects(INT4, BYTEA, INT4, BYTEA) -> BOOL, null Strict, Volatile, Propagate, scalar(gis);
+        );
+    };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "wasm-gis"))]
+#[macro_export]
+macro_rules! with_gis_procedures {
+    ($callback:ident) => { $crate::builtin_procedures!(@emit $callback,); };
 }
 
 builtin_procedures!(procedures);
