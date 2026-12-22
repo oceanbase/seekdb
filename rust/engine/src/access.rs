@@ -220,6 +220,8 @@ impl Snapshot {
         self.view.owns_current_tablet(tablet).map_err(TransactionError::classify)
     }
 
+    /// Exact placement counter for temporary heaps only. Permanent table
+    /// cardinalities and keys cannot be inferred from an allocation bound.
     pub fn allocated_heap_rows(&self, tablet: TabletId) -> Result<u64, TabletError> {
         Ok(self.tablets.sequence_upper_bound_at(&self.view, tablet)? - 1)
     }
@@ -807,8 +809,21 @@ impl StorageEngine {
             .reserve_bounded_sequence(&self.engine, tablet, count, exclusive_end, deadline)
     }
 
-    /// Return the number of allocated IDs. A caller copying this state to a
-    /// replacement root must exclude concurrent allocators until commit.
+    /// Before publishing a foreign physical tablet carrying hidden IDs, fence
+    /// its writers, drain any outstanding batches and advance past every ID in
+    /// the image (including historical versions). Logical imports use new IDs.
+    /// The bound survives failed imports. Whole-instance restores instead
+    /// restore the bootstrap tablet and matching WAL before enabling writes.
+    pub fn advance_hidden_row_ids(
+        &self, imported_max: u64, deadline: Option<Instant>,
+    ) -> Result<(), crate::Error> {
+        self.stream.check_local_append_enabled().map_err(crate::Error::wal)?;
+        self.tablets.advance_hidden_ids(&self.engine, imported_max, deadline)
+            .map_err(crate::Error::Tablet)
+    }
+
+    /// Exact tablet counter for catalog roots and temporary heaps. A caller
+    /// copying it to a new root must exclude concurrent allocators until commit.
     pub fn allocated_row_ids(
         &self,
         tx: &Transaction,
@@ -824,6 +839,8 @@ impl StorageEngine {
         Ok(bound - 1)
     }
 
+    /// Exact tablet reservations for catalog roots and temporary heaps.
+    /// Permanent hidden keys are assigned through StatementWrite.
     pub fn reserve_row_ids(
         &self,
         tx: &Transaction,

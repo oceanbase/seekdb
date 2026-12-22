@@ -309,25 +309,50 @@ const ROW_ID_END: u64 = i64::MAX as u64 + 1;
 impl TabletStore {
     // Read the latest durable bound on each lease, never a caller's transaction
     // snapshot. Reopening after recovery starts with all in-memory leases empty.
+    fn hidden_id_bound(&self, engine: &Engine) -> Result<u64, Error> {
+        let snapshot = engine.snapshot(None).map_err(Error::transaction)?;
+        let key = transaction::MetadataKey::InstanceRowIdBound.encode();
+        let view = self.pin_read(crate::METADATA_TABLET, &snapshot)?;
+        match view.get_many(&[&key])?.pop().flatten() {
+            None => Ok(1),
+            Some(row) => {
+                let bound = decode_sequence(&row.value)?;
+                (2..=ROW_ID_END).contains(&bound).then_some(bound).ok_or(Error::Corrupt)
+            }
+        }
+    }
+
+    fn persist_hidden_id_bound(
+        &self, engine: &Arc<Engine>, bound: u64, deadline: Option<Instant>,
+    ) -> Result<(), Error> {
+        self.commit_storage_effect(engine, deadline, StorageEffect {
+            kind: transaction::EffectKind::InstanceRowIdBound, payload: &bound.to_be_bytes(),
+        })
+    }
+
+    pub(crate) fn advance_hidden_ids(
+        &self, engine: &Arc<Engine>, imported_max: u64, deadline: Option<Instant>,
+    ) -> Result<(), Error> {
+        let floor = imported_max.checked_add(1).filter(|&v| v <= ROW_ID_END)
+            .ok_or(Error::RowIdExhausted)?;
+        self.hidden_ids.advance(floor, || {
+            if floor > self.hidden_id_bound(engine)? {
+                self.persist_hidden_id_bound(engine, floor, deadline)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn reserve_hidden_ids(
         &self, engine: &Arc<Engine>, count: NonZeroU64, deadline: Option<Instant>,
     ) -> Result<Range<u64>, Error> {
         self.hidden_ids.reserve(count, |minimum| {
-            let snapshot = engine.snapshot(None).map_err(Error::transaction)?;
-            let key = transaction::MetadataKey::InstanceRowIdBound.encode();
-            let view = self.pin_read(crate::METADATA_TABLET, &snapshot)?;
-            let start = view.get_many(&[&key])?.pop().flatten()
-                .map_or(Ok(1), |row| decode_sequence(&row.value))?;
-            if start > ROW_ID_END {
-                return Err(Error::Corrupt);
-            }
+            let start = self.hidden_id_bound(engine)?;
             if minimum > ROW_ID_END - start {
                 return Err(Error::RowIdExhausted);
             }
             let end = start + minimum.max(ROW_ID_PREFETCH).min(ROW_ID_END - start);
-            self.commit_storage_effect(engine, deadline, StorageEffect {
-                kind: transaction::EffectKind::InstanceRowIdBound, payload: &end.to_be_bytes(),
-            })?;
+            self.persist_hidden_id_bound(engine, end, deadline)?;
             Ok(start..end)
         })
     }

@@ -93,6 +93,27 @@ impl RangeAllocator {
         }
     }
 
+    /// Publish an imported high-water mark after it is durable. Refillers
+    /// cannot race the barrier and a concurrent fast reservation linearizes at
+    /// its CAS, either before this shard's fetch_max or above the new floor.
+    pub(super) fn advance(
+        &self,
+        floor: u64,
+        persist: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut pool = self
+            .available
+            .lock()
+            .map_err(|_| crate::kv::Error::Poisoned)?;
+        persist()?;
+        for shard in &self.shards {
+            shard.next.fetch_max(floor, Ordering::Relaxed);
+        }
+        pool.start = pool.start.max(floor);
+        pool.end = pool.end.max(floor);
+        Ok(())
+    }
+
     pub(super) fn reserve(
         &self,
         count: NonZeroU64,
@@ -179,6 +200,32 @@ mod tests {
             assert!(batches.windows(2).all(|w| w[0].end <= w[1].start));
             assert!(batches.last().unwrap().end <= high_water.into_inner());
         }
+    }
+
+    #[test]
+    fn advance_skips_cached_ranges_and_cannot_rewind() {
+        let ids = RangeAllocator::with_shards(4);
+        let take = || {
+            ids.reserve(NonZeroU64::MIN, |_| unreachable!())
+                .unwrap()
+                .start
+        };
+        assert_eq!(ids.reserve(NonZeroU64::MIN, |_| Ok(1..8193)).unwrap(), 1..2);
+        assert!(ids.advance(1024, || Err(Error::DeadlineExpired)).is_err());
+        assert_eq!(take(), 2);
+        ids.advance(100, || Ok(())).unwrap();
+        assert_eq!(take(), 100);
+        ids.advance(1, || Ok(())).unwrap();
+        assert_eq!(take(), 101);
+        ids.advance(4096, || Ok(())).unwrap();
+        assert_eq!(take(), 4096);
+        ids.advance(10_000, || Ok(())).unwrap();
+        assert!(ids.reserve(NonZeroU64::MIN, |_| Ok(8193..11_000)).is_err());
+        assert_eq!(
+            ids.reserve(NonZeroU64::MIN, |_| Ok(10_000..11_000))
+                .unwrap(),
+            10_000..10_001
+        );
     }
 
     #[test]

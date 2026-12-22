@@ -1787,3 +1787,38 @@ fn hidden_row_lease_replays_to_an_independent_store_before_promotion() {
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
 }
+
+#[test]
+fn imported_row_ids_fence_cached_ranges_and_recover_to_the_signed_limit() {
+    use storage_row::StatementWrite;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    assert_eq!(writer.reserve_row_id().unwrap(), 1);
+    let after_lease = db.current_wal_lsn().unwrap();
+    db.advance_hidden_row_ids(50, None).unwrap();
+    assert_eq!(writer.reserve_row_id().unwrap(), 51);
+    db.advance_hidden_row_ids(10_000, None).unwrap();
+    db.advance_hidden_row_ids(1, None).unwrap();
+    assert_eq!(writer.reserve_row_id().unwrap(), 10_001);
+    assert_eq!(after_lease, db.current_wal_lsn().unwrap());
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+    assert!(db.advance_hidden_row_ids(u64::MAX, None).is_err());
+    let max = i64::MAX as u64;
+    db.advance_hidden_row_ids(max - 2, None).unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    assert!(writer.reserve_row_ids(NonZeroU64::new(3).unwrap()).is_err());
+    let last = writer.reserve_row_ids(NonZeroU64::new(2).unwrap()).unwrap();
+    assert_eq!(last, max - 1..max + 1);
+    assert!(writer.reserve_row_id().is_err());
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
