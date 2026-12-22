@@ -48,6 +48,17 @@ impl Role {
 }
 
 impl Reader<'_> {
+    pub(super) fn check_role_creation(self, actor: Oid, name: &str) -> Result<(), Error> {
+        if !self.superuser(actor)? {
+            return Err(Error::PermissionDenied("create role"));
+        }
+        check_name(name)?;
+        if self.lookup::<Role>(Oid(2676), name.as_bytes())?.is_some() {
+            return Err(Error::RoleExists(name.into()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn superuser(self, actor: Oid) -> Result<bool, Error> {
         Ok(actor == SUPERUSER
             || self
@@ -98,14 +109,8 @@ impl ClusterEdit<'_> {
             members,
             parents,
         } = definition;
-        if !self.shared().read.superuser(actor)? {
-            return Err(Error::PermissionDenied("create role"));
-        }
-        check_name(name)?;
         let w = self.shared();
-        if w.read.lookup::<Role>(Oid(2676), name.as_bytes())?.is_some() {
-            return Err(Error::RoleExists(name.into()));
-        }
+        w.read.check_role_creation(actor, name)?;
         let role = Role::new(w.oid()?, name, options);
         w.insert(&role)?;
         w.initial_members(&role, &admins, &members, &parents)

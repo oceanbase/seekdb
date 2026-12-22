@@ -360,22 +360,22 @@ impl MembershipWrites {
 }
 
 impl LockedMemberships {
-    // GRANT and REVOKE wait for existing rows before pinning new references.
-    // A pending revoke must finish before a reverse grant decides a cycle.
-    // Options and no-ops leave the set of membership paths unchanged.
+    // Existing rows are version-locked. A revoke cannot create a cycle,
+    // and its target lock already protects paths crossing the removed edge.
     fn protect_grants(&self, tx: &dyn Edit) -> error::Result<()> {
-        let changes = &self.0;
-        if changes.inserts.is_empty() && changes.existing.values().all(|(_, after)| after.is_some()) {
+        let inserts = &self.0.inserts;
+        if inserts.is_empty() {
             return Ok(());
         }
-        let endpoints = changes.inserts.iter()
-            .flat_map(|row| [row.member, row.grantor])
-            .filter(|&id| id != SUPERUSER)
-            .collect::<BTreeSet<_>>();
-        for id in endpoints {
-            lock_or_retry(tx, role::role_object(id)?, ObjectLockMode::AccessShare)?;
+        let grantors = inserts.iter().map(|row| row.grantor).collect::<BTreeSet<_>>();
+        for id in grantors {
+            if id != SUPERUSER {
+                lock_or_retry(tx, role::role_object(id)?, ObjectLockMode::AccessShare)?;
+            }
         }
-        lock_membership_graph(tx)
+        let parents = inserts.iter().map(|r| r.roleid).collect();
+        let members = inserts.iter().map(|r| r.member).collect();
+        lock_membership_paths(tx, &parents, &members)
     }
 
     pub(super) fn apply(self, writer: Writer<'_>) -> Result<(), Error> {
@@ -499,30 +499,61 @@ impl<'a> MembershipRequest<'a> {
     }
 }
 
-// Use one self-conflicting mode for topology changes. Allowing concurrent
-// revokes and upgrading on a later GRANT would deadlock two such transactions.
-// pg_auth_members has a global lock key even for sessions in different databases.
-fn lock_membership_graph(tx: &dyn Edit) -> error::Result<()> {
-    let graph = catalog_storage::LockObject {
-        kind: catalog_storage::ObjectLockKind::Table,
-        id: GLOBAL.relation_lock(Membership::DEF.oid)?,
-    };
-    lock_or_retry(tx, graph, ObjectLockMode::ShareUpdateExclusive)
+// Adding member -> parent changes the outgoing edges of member. Protect
+// that vertex and every vertex whose outgoing edges the cycle check reads.
+// A concurrent extension of a path must therefore share a role lock with us,
+// even if the two new edges have disjoint endpoints in different databases.
+fn lock_membership_paths(
+    tx: &dyn Edit, parents: &BTreeSet<Oid>, members: &BTreeSet<Oid>,
+) -> error::Result<()> {
+    let mut locked = BTreeSet::new();
+    let mut needed = members.clone();
+    loop {
+        // A new role with only parents cannot connect two existing paths.
+        if members.is_empty() {
+            needed.extend(parents);
+        } else {
+            let snapshot = tx.view()?;
+            let read = ClusterCatalog.shared(snapshot.as_ref());
+            for &parent in parents {
+                needed.extend(read.walk_roles(parent, Path::Member, |_| false)?.0);
+            }
+        }
+        // A writer may have committed between traversal and acquisition.
+        // Finish only when a fresh traversal is covered by locks we hold.
+        if needed.is_subset(&locked) {
+            return Ok(());
+        }
+        for &id in needed.difference(&locked) {
+            lock_or_retry(tx, role::role_object(id)?, ObjectLockMode::ShareUpdateExclusive)?;
+        }
+        locked.append(&mut needed);
+    }
 }
 
 impl DatabaseCatalog<'_> {
     pub fn lock_role_creation(
-        &self, tx: &impl catalog_storage::SchemaChange, definition: &RoleDefinition<'_>,
+        &self, tx: &impl catalog_storage::SchemaChange, actor: Oid, definition: &RoleDefinition<'_>,
     ) -> error::Result<()> {
-        // Only a new role with both parents and members can connect two
-        // existing paths. Serialize that bridge before taking its snapshot.
-        if definition.parents.is_empty() || (definition.members.is_empty() && definition.admins.is_empty()) {
-            return Ok(self.lock_settings(tx)?);
+        // The unique name index handles concurrent creates. Initial grants
+        // reference existing roles, never the shared settings catalog.
+        if definition.parents.is_empty() && definition.members.is_empty() && definition.admins.is_empty() {
+            return Ok(());
         }
-        with_lock_retry(tx, || {
-            self.lock_settings(tx)?;
-            lock_membership_graph(tx)
-        })
+        let initial = tx.view()?;
+        let read = ClusterCatalog.shared(initial.as_ref());
+        // Check the creator and name before looking up or waiting for any member.
+        read.check_role_creation(actor, definition.name)?;
+        let parents = definition.parents.iter().map(|name| read.role_id(name)).collect::<Result<_, _>>()?;
+        let members = definition.admins.iter().chain(&definition.members)
+            .map(|name| read.role_id(name)).collect::<Result<_, _>>()?;
+        with_lock_retry(tx, || lock_membership_paths(tx, &parents, &members))?;
+        let current = tx.view()?;
+        let read = ClusterCatalog.shared(current.as_ref());
+        for &id in parents.union(&members) {
+            read.get::<Role>(id)?.ok_or(Error::ConcurrentRoleDrop(id))?;
+        }
+        Ok(())
     }
 
     pub fn change_memberships(

@@ -308,18 +308,135 @@ fn earlier_membership_statement_does_not_block_unrelated_ddl() {
 }
 
 #[test]
+fn membership_row_wait_does_not_block_a_disjoint_path() {
+    for (prior, grant, expected) in [("GRANT x TO z", "GRANT x TO y", "SELECT true, false"),
+                                    ("GRANT x TO y", "REVOKE x FROM y", "SELECT false, false")] {
+        with_role_waiter(
+            &["CREATE ROLE x", "CREATE ROLE y", "CREATE ROLE z", "CREATE ROLE u", "CREATE ROLE v", prior,
+              "GRANT recipient TO donor WITH ADMIN OPTION", "GRANT recipient TO spare GRANTED BY donor",
+              "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+            &["BEGIN", "GRANT u TO v", "REVOKE recipient FROM spare GRANTED BY donor"],
+            &[grant],
+            Some(sql_error::SqlState::INTERNAL_ERROR),
+            |s| {
+                assert_eq!(query(s, "SELECT pg_has_role('y','x','MEMBER'), pg_has_role('v','u','MEMBER')").unwrap(),
+                    query(s, expected).unwrap());
+                query(s, "DROP ROLE donor").unwrap();
+            },
+        );
+    }
+}
+
+fn with_disjoint_roles(test: impl FnOnce(&mut Session, &mut Session)) {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut a = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut b = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE x", "CREATE ROLE y", "CREATE ROLE z",
+                "CREATE ROLE recipient", "CREATE ROLE donor", "CREATE ROLE spare"] {
+        query(&mut a, sql).unwrap();
+    }
+    for s in [&mut a, &mut b] {
+        query(s, "SET lock_timeout='2s'").unwrap();
+    }
+    test(&mut a, &mut b);
+}
+
+#[test]
 fn membership_revoke_then_grant_avoids_lock_upgrade() {
-    with_role_waiter(
-        &["CREATE ROLE x", "CREATE ROLE y", "CREATE ROLE z", "GRANT x TO y",
-          "GRANT recipient TO spare", "COMMIT", "BEGIN", "REVOKE x FROM y"],
-        &["BEGIN", "REVOKE recipient FROM spare", "GRANT recipient TO donor"],
-        &["GRANT x TO z"],
-        None,
-        |s| {
-            assert_eq!(query(s, "SELECT pg_has_role('y','x','MEMBER'), pg_has_role('z','x','MEMBER')").unwrap(),
-                query(s, "SELECT false, true").unwrap());
-        },
-    );
+    // Disjoint transactions must now make progress before either commits.
+    with_disjoint_roles(|a, b| {
+        query(a, "GRANT x TO y").unwrap();
+        query(b, "GRANT recipient TO spare").unwrap();
+        query(a, "BEGIN").unwrap();
+        query(b, "BEGIN").unwrap();
+        query(a, "REVOKE x FROM y").unwrap();
+        query(b, "REVOKE recipient FROM spare").unwrap();
+        query(a, "GRANT x TO z").unwrap();
+        query(b, "GRANT recipient TO donor").unwrap();
+        query(a, "COMMIT").unwrap();
+        query(b, "ROLLBACK").unwrap();
+        assert_eq!(query(a, "SELECT pg_has_role('y','x','MEMBER'), pg_has_role('z','x','MEMBER')").unwrap(),
+            query(a, "SELECT false, true").unwrap());
+        assert_eq!(query(a, "SELECT pg_has_role('spare','recipient','MEMBER'), pg_has_role('donor','recipient','MEMBER')").unwrap(),
+            query(a, "SELECT true, false").unwrap());
+    });
+}
+
+#[test]
+fn membership_and_settings_can_be_changed_in_either_order() {
+    for (first, second) in [
+        ("CREATE ROLE local_holder", "CREATE TABLE unrelated(i int)"),
+        ("CREATE TABLE local_hold(i int)", "CREATE ROLE unrelated"),
+    ] {
+        with_disjoint_roles(|a, b| {
+            query(a, "BEGIN").unwrap();
+            query(a, "GRANT x TO y").unwrap();
+            query(b, "BEGIN").unwrap();
+            query(b, first).unwrap();
+            query(b, "GRANT recipient TO spare").unwrap();
+            query(a, second).unwrap();
+            query(a, "COMMIT").unwrap();
+            query(b, "COMMIT").unwrap();
+            assert_eq!(query(a, "SELECT pg_has_role('y','x','MEMBER'), pg_has_role('spare','recipient','MEMBER')").unwrap(),
+                query(a, "SELECT true, true").unwrap());
+        });
+    }
+}
+
+#[test]
+fn membership_creation_checks_creator_and_name_before_parents() {
+    with_disjoint_roles(|a, b| {
+        query(a, "BEGIN").unwrap();
+        query(a, "GRANT x TO y").unwrap();
+        let err = query(b, "CREATE ROLE z IN ROLE missing").unwrap_err();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DUPLICATE_OBJECT);
+        query(b, "SET ROLE spare").unwrap();
+        for sql in ["CREATE ROLE child IN ROLE missing", "CREATE ROLE child IN ROLE x"] {
+            let err = query(b, sql).unwrap_err();
+            assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+        }
+        query(a, "ROLLBACK").unwrap();
+    });
+}
+
+#[test]
+fn membership_creation_does_not_upgrade_a_settings_pin_on_drop() {
+    for (left, right) in [
+        ("CREATE ROLE a", "CREATE ROLE b"),
+        ("CREATE ROLE a IN ROLE x", "CREATE ROLE b IN ROLE recipient"),
+    ] {
+        with_disjoint_roles(|a, b| {
+            query(a, "BEGIN").unwrap();
+            query(a, left).unwrap();
+            query(b, "BEGIN").unwrap();
+            query(b, right).unwrap();
+            query(a, "DROP ROLE a").unwrap();
+            query(a, "COMMIT").unwrap();
+            query(b, "DROP ROLE b").unwrap();
+            query(b, "COMMIT").unwrap();
+            assert!(query(b, "SELECT oid FROM pg_roles WHERE rolname IN ('a','b')").unwrap().is_empty());
+        });
+    }
+}
+
+#[test]
+fn membership_paths_protect_a_cycle_with_four_distinct_endpoints() {
+    for commit in [true, false] {
+        with_role_waiter(
+            &["CREATE ROLE fourth", "GRANT recipient TO donor", "GRANT fourth TO spare",
+              "COMMIT", "BEGIN", "GRANT spare TO recipient"],
+            &["GRANT donor TO fourth"],
+            if commit { &[] } else { &["ROLLBACK", "BEGIN"] },
+            commit.then_some(sql_error::SqlState::INVALID_GRANT_OPERATION),
+            |s| {
+                let expected = if commit { "SELECT true, false" } else { "SELECT false, true" };
+                assert_eq!(query(s, "SELECT pg_has_role('donor','fourth','MEMBER'), pg_has_role('fourth','donor','MEMBER')").unwrap(),
+                    query(s, expected).unwrap());
+            },
+        );
+    }
 }
 
 #[test]
