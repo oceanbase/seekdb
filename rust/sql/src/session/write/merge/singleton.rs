@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! A one-row VALUES input has the same key for every anti-join probe.
-//! Replace references in ON only, preserving the original INSERT fields.
+//! Inline immutable keys before constraint exclusion. A strict equality
+//! gives the action selector a reliable witness for a missing target.
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, RangeTableEntry, Source};
 
 pub(in crate::session::write) fn inline_values(
@@ -51,7 +52,7 @@ pub(in crate::session::write) fn inline_values(
     let (
         _,
         Source::Join {
-            kind: JoinKind::Anti,
+            kind: kind @ JoinKind::Anti,
             conditions,
             ..
         },
@@ -92,6 +93,13 @@ pub(in crate::session::write) fn inline_values(
         }
         *right = cell.clone();
     }
+    let Predicate::Compare { left, .. } = terms.first()? else {
+        return None;
+    };
+    // Every match has a non-NULL key. Only the null-extended row can
+    // trigger WHEN NOT MATCHED, even if several targets match the key.
+    *kind = JoinKind::Left;
+    q.filter.insert(0, Predicate::NullTest { operand: left.clone(), negated: false });
     conditions.clone_from(&terms);
     Some((name, terms))
 }

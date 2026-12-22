@@ -15,7 +15,9 @@
 //! Report the surviving member of an inheritance scan for a constant
 //! MERGE probe. Inspect the executed binding, including constraint exclusion.
 use super::*;
-use executor::plan::{Inner, JoinMethod, JoinOutput, PhysicalNode};
+use executor::plan::{
+    Inner, JoinMethod, JoinOutput, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+};
 
 pub(super) fn describe(
     access: &Access<'_>,
@@ -29,7 +31,7 @@ pub(super) fn describe(
         input = child;
     }
     let PhysicalNode::Join {
-        inner: Inner::Table(id),
+        inner: Inner::Query(scan),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
         ..
@@ -37,7 +39,18 @@ pub(super) fn describe(
     else {
         return None;
     };
-    if !matches!(condition.output, JoinOutput::Anti) || terms.len() != condition.predicates.len() {
+    if !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        || !condition.predicates.is_empty()
+        || !condition.on_probes.is_empty()
+    {
+        return None;
+    }
+    let PhysicalNode::Filter { input, predicates } = &scan.root else { return None };
+    let PhysicalNode::Scan {
+        table: id,
+        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+    } = input.as_ref() else { return None };
+    if terms.len() != predicates.len() {
         return None;
     }
     let binding = access.binding(id).ok()?;

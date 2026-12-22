@@ -1023,6 +1023,9 @@ fn join_tree<C: PlanCatalog>(
                     if matches!(operands.as_ref(), [query::Expr::Null])));
         let order_column = sorted_inputs::order_column(&right);
         let mut subtree = None;
+        let singleton_left = kind == query::JoinKind::Left
+            && (full_keys::singleton(&root) || matches!(&root, PhysicalNode::Values { rows } if rows.len() == 1));
+        let mut scan_only = false;
         let mut inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
             let impossible = reduce::impossible_branch(&right);
@@ -1059,7 +1062,7 @@ fn join_tree<C: PlanCatalog>(
             // Only inner-local, immutable restrictions can prune the
             // nullable probe side. Keep the original ON tests for recheck.
             let mut restrictions = Vec::new();
-            if anti && matches!(right, LogicalPlan::Scan { .. }) {
+            if (anti || singleton_left) && matches!(right, LogicalPlan::Scan { .. }) {
                 for p in &conditions {
                     if let query::Predicate::Compare {
                         left: query::Expr::Column(query::ColumnRef::Column(var)),
@@ -1074,6 +1077,7 @@ fn join_tree<C: PlanCatalog>(
                     }
                 }
             }
+            scan_only = singleton_left && !conditions.is_empty() && restrictions.len() == conditions.len();
             if preserved_inline {
                 input(right, &restrictions, preceding, parents, catalog, parameters)?
             } else if external {
@@ -1118,7 +1122,7 @@ fn join_tree<C: PlanCatalog>(
         let scan_tests = if !lateral && parents.is_empty() && on_probes.is_empty()
             && matches!(inner.source, Inner::Table(_)) && left_nulls.is_none()
         {
-            if projected_key && slots.len()==1 && kind==query::JoinKind::Left {
+            if scan_only || projected_key && slots.len()==1 && kind==query::JoinKind::Left {
                 Some(&mut conditions)
             } else if binary && kind==query::JoinKind::Inner && conditions.is_empty()
                 && matches!(&root,PhysicalNode::Projection {input,..}
@@ -1128,7 +1132,7 @@ fn join_tree<C: PlanCatalog>(
         } else { None };
         let mut filtered_scan = false;
         if let Some(tests) = scan_tests.filter(|tests| !tests.is_empty()
-            && tests.iter().all(|p|product::local_filter(p)==Some(relation.0))) {
+            && (scan_only || tests.iter().all(|p|product::local_filter(p)==Some(relation.0)))) {
             inner = product::filtered_scan::<C>(inner, relation.0, tests, parameters)?;
             tests.clear();
             filtered_scan = true;
