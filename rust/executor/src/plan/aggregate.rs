@@ -46,6 +46,11 @@ impl AggregateCall {
 
     /// Only an argument-free count can be moved across a join without
     /// evaluating an expression on the matching pair.
+    pub fn is_row_count(&self) -> bool {
+        self.input.is_none() && matches!(self.function.initial, AggregateState::Integer(0))
+            && self.function.split_exact().is_some()
+    }
+
     pub fn row_count_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
         if self.input.is_some() { return None; }
         self.parallel_calls(state)

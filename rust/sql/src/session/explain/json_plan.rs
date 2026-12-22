@@ -187,12 +187,26 @@ fn describe(
     } else {
         None
     };
-    let plan = analyzed.plan(access.resolver()?)?;
+    let mut origins = super::physical::Origins::default();
+    let plan = select::plan_with_scans(
+        access.resolver()?, analyzed,
+        select::ScanParameters::Execute(analysis.as_ref().map_or(&[], |run| run.values)),
+        Some(&mut |scan| origins.capture(scan)), |_| Ok(()),
+    )?;
+    let description = if materialize || !access.common.is_empty() {
+        None
+    } else {
+        super::physical::Description::build(access, &plan, &origins, verbose)
+    };
+    let measured = analysis.is_some();
     let metrics = PlanMetrics::default();
     let rows = match analysis {
         Some(run) => run.run(access, &plan, &metrics, materialize)?,
         None => Vec::new(),
     };
+    if let Some(description) = description {
+        return Ok((description.json(measured.then_some(&metrics)), (plan.columns().to_vec(), rows)));
+    }
     let mut root = render(access, &metrics, plan.root())?;
     let text = |test: parser::AstExpr<'_>| {
         let span = test.span();

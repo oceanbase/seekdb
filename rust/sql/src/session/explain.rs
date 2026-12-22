@@ -15,6 +15,7 @@
 //! Text plans use the same prepared scan and partition selection as execution.
 //! Only EXPLAIN retains SQL expressions for display.
 mod json_plan;
+mod physical;
 mod measured;
 pub(super) use measured::analyze_text;
 mod relational;
@@ -162,7 +163,9 @@ pub(super) fn describe(
     let mut page = None;
     let mut product = None;
     let mut pruned = None;
-    let mut plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
+    let mut origins = physical::Origins::default();
+    let mut plan = select::plan_with_scans(resolver, analyzed, crate::select::ScanParameters::Execute(&[]),
+        Some(&mut |scan| origins.capture(scan)), |expanded| {
         if joined || had_subqueries && expanded.subqueries.is_empty() {
             if let [query::RangeTableEntry::Table(table)] = expanded.relations.as_slice() {
                 alias = table.alias.as_ref().map(|s| String::from_utf8_lossy(s).into_owned());
@@ -226,6 +229,9 @@ pub(super) fn describe(
         }
         Ok(())
     })?;
+    if let Some(description) = physical::Description::build(access, &plan, &origins, verbose) {
+        return Ok((columns(), description.text(None).into_iter().map(|s| vec![system_view::text(s)]).collect()));
+    }
     // Render the worker's plan with the same relation labels and scan
     // details as a local query. Only a physical single-copy Gather wraps it.
     use executor::plan::PhysicalNode;

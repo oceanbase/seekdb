@@ -38,23 +38,27 @@ pub(in crate::session) fn analyze_text(
         select::SelectPurpose::Execute(types),
         || Ok(access),
     )?;
-    let labels = Ordered::capture(resolver, &analyzed.query).ok_or_else(sql_error::unsupported)?;
-    let plan = select::plan_observing_rewrite(
+    let labels = Ordered::capture(resolver, &analyzed.query);
+    let mut origins = super::physical::Origins::default();
+    let plan = select::plan_with_scans(
         resolver,
         analyzed,
         select::ScanParameters::Execute(analysis.values),
+        Some(&mut |scan| origins.capture(scan)),
         |_| Ok(()),
     )?;
-    // Check support before executing any expressions. EXPLAIN ANALYZE
-    // runs the plan exactly once, including volatile targets.
-    labels
-        .render(access, plan.root(), None)
-        .ok_or_else(sql_error::unsupported)?;
+    let description = super::physical::Description::build(access, &plan, &origins, false);
+    // Pick a complete renderer before executing volatile expressions.
     let metrics = PlanMetrics::default();
-    analysis.run(access, &plan, &metrics, false)?;
-    let lines = labels
-        .render(access, plan.root(), Some(&metrics))
-        .ok_or_else(sql_error::invalid_row)?;
+    let lines = if let Some(description) = description {
+        analysis.run(access, &plan, &metrics, false)?;
+        description.text(Some(&metrics))
+    } else {
+        let labels = labels.ok_or_else(sql_error::unsupported)?;
+        labels.render(access, plan.root(), None).ok_or_else(sql_error::unsupported)?;
+        analysis.run(access, &plan, &metrics, false)?;
+        labels.render(access, plan.root(), Some(&metrics)).ok_or_else(sql_error::invalid_row)?
+    };
     Ok((
         columns(),
         lines

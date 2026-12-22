@@ -278,7 +278,7 @@ pub(crate) enum ScanParent {
 pub(crate) struct CompiledQuery<T, I> {
     pub(crate) requires_transaction: bool,
     pub(crate) locks_rows: bool,
-    expanded: bool,
+    pub(crate) expanded: bool,
     pub(crate) retained_ctes: Option<Vec<(usize, PhysicalPlan<T, I>)>>,
     plan: PhysicalPlan<T, I>,
     parameter_types: BTreeMap<usize, SqlType>,
