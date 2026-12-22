@@ -218,8 +218,7 @@ pub fn compile_parts(
                 Ok(if key.opclass == Some(crate::RECORD_IMAGE_OPS) {
                     KeyPart::RecordImage(slot, key.order)
                 } else {
-                    let ty = &codec.layout().column(slot).ok_or(Error::InvalidCatalog)?.sql_type;
-                    KeyPart::Column(slot, KeyFormat::new(ty, key.order))
+                    KeyPart::Column(slot, codec.column_format(slot, key.order).map_err(|_| Error::InvalidCatalog)?)
                 })
             }
             IndexPart::Expression(expr, options) => {

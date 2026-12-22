@@ -270,6 +270,7 @@ impl Table {
                 }
             }
         }
+        codec.bind_record_columns(&records);
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
         for index in self.indexes.into_iter().filter(|i| i.ready) {

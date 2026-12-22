@@ -66,7 +66,7 @@ impl RowCodec {
         if self.compact_primary() && ty.base_type().is_signed_integer() {
             Ok((super::IndexEncoding::Signed, Vec::new()))
         } else {
-            Ok((super::IndexEncoding::Tuple, vec![KeyPart::Column(slot, KeyFormat::new(ty, KeyOrder::default()))]))
+            Ok((super::IndexEncoding::Tuple, vec![KeyPart::Column(slot, self.column_format(slot, KeyOrder::default())?)]))
         }
     }
 }
@@ -465,7 +465,7 @@ impl super::LeafStorage {
         let Some(index) = index else {
             let order = self.codec.primary_slots().iter().map(|&slot| {
                 let col = &self.codec.columns()[slot];
-                Ok((position(col.id)?, KeyFormat::new(&col.column_type.sql_type, KeyOrder::default())))
+                Ok((position(col.id)?, self.codec.column_format(slot, KeyOrder::default())?))
             }).collect::<Result<_, Error>>()?;
             return Ok(UniqueProbe {
                 tablet: self.base.tablet,
@@ -548,8 +548,8 @@ impl IndexTarget {
         self.projected_key(codec, &all)
     }
 
-    /// Ordinary record columns store the normalized value verbatim.
-    /// This supports equality probes but does not imply field-wise sort order.
+    /// The planner separately checks the record member types before
+    /// selecting a direct record-column equality probe.
     pub fn record_column_key(&self, codec: &RowCodec) -> Option<CoveringKey> {
         let [KeyPart::Column(slot, format)] = self.parts.as_slice() else { return None };
         if self.encoding != super::IndexEncoding::Tuple || codec.has_virtual_columns()
@@ -674,6 +674,45 @@ mod tests {
         assert_eq!(unique, postings(Some("{NULL,(2),(1),(1.00),NULL}")));
         assert_ne!(postings(None), postings(Some("{}")));
         assert_ne!(postings(Some("{NULL}")), postings(Some("{}")));
+    }
+
+    #[test]
+    fn named_record_fields_share_sql_numeric_semantics_and_keep_originals() {
+        use sql_types::Oid;
+        for primary_record in [true, false] {
+            let mut col = ColumnDefinition::for_create(
+                16, b"r".to_vec(), ColumnKind::Composite, 512, i64::from(primary_record), false,
+            );
+            col.sql_type = sql_types::SqlType::composite(Oid(18000));
+            let mut codec = RowCodec::new(VersionedColumns::initial(vec![
+                col, ColumnDefinition::for_create(17, b"i".to_vec(),
+                    ColumnKind::Signed(IntegerWidth::I64), 8, i64::from(!primary_record), false),
+            ])).unwrap();
+            codec.bind_record_columns(&[(0, vec![
+                Oid::INT4.sql_type(), Oid::NUMERIC.sql_type(), Oid::TEXT.sql_type(), Oid::FLOAT8.sql_type()
+            ])]);
+            let (encoding, parts) = codec.column_key(16).unwrap();
+            let index = IndexTarget {
+                tablet: storage_row::TabletId(2), column: 16, encoding,
+                predicate: None, unique: true, nulls_not_distinct: false, parts,
+            };
+            let check = |text: &str| {
+                let row = [ScalarValue::binary(text.as_bytes().into()), ScalarValue::bigint(3)];
+                let primary = crate::row_key(&codec, &row).unwrap();
+                let image = codec.encode(&row, None, 1).unwrap();
+                assert_eq!(codec.decode(&primary, &image, None).unwrap().values(), row);
+                let entry = index.entries(&codec, &primary, &row).unwrap().pop().unwrap();
+                assert!(entry == index.backfill(&codec, &primary, &image).unwrap()[0]);
+                let covering = index.projected_key(&codec, &[16]).unwrap();
+                let values = covering.decode(&codec, &entry.key, entry.value_or(&primary)).unwrap();
+                assert_eq!(values[0], row[0]);
+                if primary_record { assert_eq!(primary.as_slice(), entry.key); }
+                entry.key
+            };
+            assert_eq!(check(r#"(2,1.20,"a,b",-0)"#), check(r#"(2,1.2,"a,b",0)"#));
+            assert!(check("(2,1.00,,5)") < check("(10,1,,5)"));
+            assert!(check("(2,1,,5)") < check("(,1,,5)"));
+        }
     }
 
     #[test]

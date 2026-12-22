@@ -15,6 +15,7 @@
 //! Ordered scalar components shared by index writes, probes and scan bounds.
 mod array;
 mod jsonb;
+mod record;
 use super::{Error, KeyOrder};
 use charset::{Padding, TextCollation};
 use sql_types::{
@@ -41,6 +42,7 @@ enum Encoding {
     TimeTz,
     TsVector,
     Jsonb,
+    Record(Option<std::sync::Arc<[Oid]>>),
     Enum(SqlType),
     Array(Oid),
     Numeric,
@@ -84,6 +86,13 @@ impl KeyFormat {
             )
     }
 
+    pub(crate) fn record(types: std::sync::Arc<[Oid]>, order: KeyOrder) -> Self {
+        Self {
+            order,
+            encoding: Encoding::Record(Some(types)),
+        }
+    }
+
     pub fn new(ty: &SqlType, order: KeyOrder) -> Self {
         let ty = ty.base_type();
         let encoding = match ty.builtin() {
@@ -91,6 +100,7 @@ impl KeyFormat {
             Some(Oid::JSONB) => Encoding::Jsonb,
             Some(Oid::TSVECTOR) => Encoding::TsVector,
             Some(Oid::TIME_WITH_TIME_ZONE) => Encoding::TimeTz,
+            _ if ty.is_composite() => Encoding::Record(None),
             _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
             Some(oid) if Array::supports_order(oid) => Encoding::Array(oid),
             Some(Oid::NUMERIC) => Encoding::Numeric,
@@ -131,6 +141,9 @@ impl KeyFormat {
                         .ok_or(Error::InvalidRow)?;
                     key.push(0);
                     append_bytes(key, bytes);
+                }
+                Encoding::Record(ref types) => {
+                    record::append(key, field, types.as_deref().ok_or(Error::Unsupported)?)?
                 }
                 Encoding::Jsonb => jsonb::append(key, field)?,
                 Encoding::TsVector => {
@@ -192,6 +205,7 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
                 .ok_or(Error::InvalidRow)?;
             *value = ScalarValue::named_enum(ty, member).map_err(|_| Error::InvalidRow)?;
         }
+        0 if ty.is_composite() => *value = record::restore(key, ty)?,
         0 if ty.builtin() == Some(Oid::JSONB) => *value = jsonb::restore(key, ty)?,
         0 if ty.builtin() == Some(Oid::TSVECTOR) => {
             let vector = TsVector::read_key(key).ok_or(Error::InvalidRow)?;
@@ -317,6 +331,7 @@ impl KeyFormat {
         matches!(
             self.encoding,
             Encoding::Text(_, Padding::TrimTrailingSpaces)
+                | Encoding::Record(_)
                 | Encoding::Jsonb
                 | Encoding::Array(Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)
                 | Encoding::Numeric
@@ -341,6 +356,9 @@ impl KeyFormat {
             Encoding::Numeric => {
                 let n = field.as_decimal().ok().flatten().ok_or(Error::InvalidRow)?;
                 put(&n.scale().to_le_bytes());
+            }
+            Encoding::Record(ref types) => {
+                record::save(field, types.as_deref().ok_or(Error::Unsupported)?, &mut put)?
             }
             Encoding::Jsonb => jsonb::save(field, put)?,
             Encoding::Array(ty @ (Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)) => {
@@ -382,6 +400,8 @@ pub(crate) fn complete(
                 .map_err(|_| Error::InvalidRow)?;
             *field = ScalarValue::decimal(number).map_err(|_| Error::InvalidRow)?;
         }
+    } else if ty.is_composite() {
+        record::complete(field, ty, image)?;
     } else if ty.builtin() == Some(Oid::JSONB) {
         jsonb::complete(field, ty, image)?;
     } else if ty.is_char() {

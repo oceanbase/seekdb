@@ -32,6 +32,7 @@ struct TableLayout {
 /// Column layout and value encoding independent of relation and tablet identity.
 pub struct RowCodec {
     primary_slots: Box<[usize]>,
+    record_types: Box<[(usize, std::sync::Arc<[sql_types::Oid]>)]>,
     compact_primary: bool,
     virtual_slots: Vec<usize>,
     layout: RowLayout,
@@ -72,6 +73,7 @@ impl RowCodec {
             compact_primary: primary_slots.len() == 1
                 && columns[primary_slots[0]].column_type.sql_type.base_type().is_signed_integer(),
             primary_slots,
+            record_types: Box::default(),
             virtual_slots,
             layout,
             columns,
@@ -79,6 +81,23 @@ impl RowCodec {
             physical,
             toast,
         })
+    }
+
+    /// Named records carry an OID in the scalar SQL type. Resolve member
+    /// comparisons from the same snapshot as the table and indexes.
+    pub fn bind_record_columns(&mut self, records: &[(usize, Vec<SqlType>)]) {
+        self.record_types = records.iter().map(|(slot, fields)| {
+            (*slot, fields.iter().map(|field| field.base_type().oid()).collect())
+        }).collect();
+    }
+
+    pub fn column_format(&self, slot: usize, order: KeyOrder) -> Result<KeyFormat, Error> {
+        let ty = &self.columns.get(slot).ok_or(Error::InvalidRow)?.column_type.sql_type;
+        if !self.record_types.is_empty() && ty.base_type().is_composite() {
+            let (_, types) = self.record_types.iter().find(|(s, _)| *s == slot).ok_or(Error::InvalidRow)?;
+            return Ok(KeyFormat::record(types.clone(), order));
+        }
+        Ok(KeyFormat::new(ty, order))
     }
 
     pub fn set_toast_target(&mut self, target: usize) {
@@ -96,6 +115,8 @@ impl RowCodec {
     pub fn heap_bytes(&self) -> usize {
         self.layout.heap_bytes() + self.toast.heap_bytes()
             + std::mem::size_of_val(&*self.primary_slots)
+            + std::mem::size_of_val(&*self.record_types)
+            + self.record_types.iter().map(|(_, fields)| std::mem::size_of_val(&**fields)).sum::<usize>()
             + self.virtual_slots.capacity() * size_of::<usize>()
             + self.columns.capacity() * size_of::<Column>()
             + self
@@ -209,8 +230,7 @@ impl RowCodec {
             if field.is_null() {
                 return Err(Error::NotNull { slot });
             }
-            let ty = &self.columns[slot].column_type.sql_type;
-            KeyFormat::new(ty, KeyOrder::default()).append(&mut bytes, field)?;
+            self.column_format(slot, KeyOrder::default())?.append(&mut bytes, field)?;
         }
         if bytes.len() > storage_row::MAX_ROW_BYTES { return Err(Error::RowTooLarge); }
         Ok(RowKey::from_vec(bytes))
@@ -461,7 +481,7 @@ impl RowCodec {
             let sql_type = column.sql_type.base_type();
             if self.primary_slots.contains(&slot) && !self.compact_primary {
                 if value.is_null() { return Err(Error::NotNull { slot }); }
-                let format = KeyFormat::new(sql_type, KeyOrder::default());
+                let format = self.column_format(slot, KeyOrder::default())?;
                 if format.compact_image() {
                     value.validate_type(sql_type).map_err(|_| Error::InvalidRow)?;
                     let id = self.columns[slot].id;
