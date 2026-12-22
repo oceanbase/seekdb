@@ -33,7 +33,9 @@ impl Expr {
                 } => Some(*oid),
                 _ => None,
             },
-            Self::Aggregate(aggregate) => return aggregate.function.map(|f| f.oid),
+            // A declared ordered-set aggregate can reuse a built-in
+            // execution kernel. Check EXECUTE on the SQL-visible owner.
+            Self::Aggregate(aggregate) => return aggregate.ordered_alias.or_else(|| aggregate.function.map(|f| f.oid)),
             Self::Window(window) => return Some(window.alias.unwrap_or(window.function.oid)),
             Self::Call { function, operands, return_type, .. } => (function, operands, return_type),
             _ => return None,
@@ -371,5 +373,28 @@ impl<'sql> Query<'sql> {
                 SetInput::Recursive(branches, _) => branches.iter().any(|q| test(q, None)),
                 SetInput::Values { .. } => false,
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_set_access_uses_the_declared_aggregate() {
+        use sql_types::postgres::{builtins::procedure::PERCENTILE_DISC, routines::Volatility};
+        let aggregate = |ordered_alias| Expr::Aggregate(Box::new(crate::Aggregate {
+            ordered_alias,
+            function: Some(crate::ProcedureRef::aggregate(PERCENTILE_DISC, Volatility::Immutable)),
+            filter: None,
+            distinct: false,
+            arguments: vec![Expr::Null],
+            order: Vec::new(),
+            return_type: Some(Oid::INT4.sql_type()),
+            nullable: true,
+            display_width: catalog_types::ColumnWidth::Default,
+        }));
+        assert_eq!(aggregate(None).called_function(), Some(PERCENTILE_DISC));
+        assert_eq!(aggregate(Some(Oid::FIRST_USER)).called_function(), Some(Oid::FIRST_USER));
     }
 }
