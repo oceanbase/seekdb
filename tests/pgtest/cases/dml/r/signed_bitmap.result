@@ -38,6 +38,23 @@ k	v
 9999	9863
 count
 0
+QUERY PLAN
+Bitmap Heap Scan on readings
+  Recheck Cond: (k < 3)
+  Filter: (k < 10000)
+  ->  Bitmap Index Scan on readings_k
+        Index Cond: (k < 3)
+QUERY PLAN
+Bitmap Heap Scan on readings
+  Recheck Cond: (k < 3)
+  Filter: (k < 10000)
+  ->  Bitmap Index Scan on readings_k
+        Index Cond: (k < 3)
+k	v
+0	0
+0	101
+1	137
+2	274
 k	v
 0	0
 0	101

@@ -355,8 +355,10 @@ pub(super) fn describe(
                     _ => lines.push(format!("{indent}Filter: ({})", other.join(" AND "))),
                 }
             } else if encoding == row_store::IndexEncoding::Signed {
+                let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+                let value = bound.as_i64().map_err(|_| sql_error::invalid_row())?.ok_or_else(sql_error::invalid_row)?;
                 let slot = filters.iter().position(|p| crate::rows::signed_bound(p)
-                    .is_some_and(|(column, op, _)| column == index.column && op == key.comparison))
+                    == Some((index.column, key.comparison, value)))
                     .ok_or_else(sql_error::invalid_row)?;
                 condition = terms.get(slot).ok_or_else(sql_error::invalid_row)?.clone();
                 lines.push(format!("{indent}Recheck Cond: {condition}"));
