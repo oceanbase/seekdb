@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE sidefx(n int);
+--delimiter //
+CREATE FUNCTION take_portal(c refcursor) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x int;
+BEGIN FETCH c INTO x; RETURN x; END $$//
+DO $$
+DECLARE c refcursor; x int;
+BEGIN
+  OPEN c FOR SELECT * FROM generate_series(10,12);
+  x := take_portal(c);
+  RAISE NOTICE 'got %', x;
+  INSERT INTO sidefx VALUES(take_portal(c));
+  FETCH c INTO x;
+  RAISE NOTICE 'next %', x;
+  CLOSE c;
+END $$//
+--delimiter ;
+SELECT * FROM sidefx;
+DROP FUNCTION take_portal(refcursor);
+DROP TABLE sidefx;
