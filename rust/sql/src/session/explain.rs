@@ -29,6 +29,16 @@ use crate::select::hash_pair_type;
 use crate::{select, system_view};
 use query::{Expr, Function, Predicate};
 
+fn primary_scan_kind(scan: &executor::plan::PrimaryScan) -> &'static str {
+    use executor::plan::{PrimaryKeySelection, PrimaryScan};
+    match scan {
+        PrimaryScan::Serial(PrimaryKeySelection::Full) => "Seq Scan",
+        PrimaryScan::Serial(PrimaryKeySelection::Point(_)) | PrimaryScan::Point(_) => "Primary Key Lookup",
+        PrimaryScan::Serial(PrimaryKeySelection::Range { .. }) => "Primary Key Range Scan",
+        PrimaryScan::ParallelRanges(_) => "Parallel Seq Scan",
+    }
+}
+
 fn index_name(table: &catalog::Relation, oid: Oid) -> Option<&[u8]> {
     if table.primary_index_oid() == Some(oid) {
         return table.primary_name.as_deref().map(str::as_bytes);
@@ -529,7 +539,11 @@ pub(super) fn describe(
             append_filter(&mut lines, indent, residual);
         }
         return finish_scan(lines, parent);
-    } else if let Some(scan) = plan.sequential_scan().or_else(|| plan.locked_sequential_scan()).filter(|s| access.binding(s).is_ok()) {
+    } else if let Some((scan, method)) = plan.table_scan()
+        .map(|(scan, path)| (scan, primary_scan_kind(path)))
+        .or_else(|| plan.locked_sequential_scan().map(|scan| (scan, "Seq Scan")))
+        .filter(|(scan, _)| access.binding(scan).is_ok())
+    {
         let root = access.resolve(scan)?;
         let range = alias.as_deref().unwrap_or(&root.name);
         let binding = access.binding(scan)?;
@@ -570,7 +584,7 @@ pub(super) fn describe(
                 format!(" {}", sql_types::postgres::identifier::quote(label))
             };
             let prefix = if append { "  ->  " } else { "" };
-            lines.push(format!("{prefix}Seq Scan on {name}{suffix}"));
+            lines.push(format!("{prefix}{method} on {name}{suffix}"));
             if let Some(output) = &output {
                 let indent = if append { "        " } else { "  " };
                 lines.push(format!("{indent}Output: {}", output.columns.join(", ")));

@@ -6,6 +6,17 @@ Seq Scan on public.explain_source
   Output: explain_source.k
   Filter: (explain_source.k = 1)
 QUERY PLAN
-Seq Scan on public.explain_source
-  Output: explain_source.ctid, explain_source.xmin
-  Filter: (ctid = ('(0,1)')::tid)
+Primary Key Lookup on public.explain_source
+  Output: explain_source._rowid, explain_source.xmin
+  Filter: (_rowid = 1)
+QUERY PLAN
+Primary Key Range Scan on public.explain_source
+  Output: explain_source.k
+  Filter: ((_rowid >= 1) AND (_rowid < 5))
+QUERY PLAN
+Primary Key Range Scan on explain_source
+  Filter: (7 > _rowid)
+QUERY PLAN
+Update on public.explain_key
+  ->  Seq Scan on public.explain_key
+        Output: (n + 1), b, a

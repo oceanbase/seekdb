@@ -20,7 +20,7 @@ use crate::{
     QuerySource,
 };
 use executor::plan::{
-    Inner, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    Inner, PhysicalNode, ScanAccess,
 };
 use executor::{ExecContext, PlanMetrics};
 use serde_json::{json, Value};
@@ -332,13 +332,11 @@ fn scan(access: &Access<'_>, table: &BindingId, source: ScanSource<'_>) -> error
         _ => &binding.table,
     };
     let kind = match source {
-        ScanSource::Table
-        | ScanSource::Access(ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))) => "Seq Scan",
-        ScanSource::Access(ScanAccess::Table(PrimaryScan::ParallelRanges(_))) => "Parallel Seq Scan",
+        ScanSource::Table => "Seq Scan",
+        ScanSource::Access(ScanAccess::Table(scan)) => super::primary_scan_kind(scan),
         ScanSource::Access(ScanAccess::BitmapOr(_) | ScanAccess::BitmapProbes { .. }) => "Bitmap Heap Scan",
         ScanSource::Access(ScanAccess::Secondary { key, .. }) => super::relational::index_kind(key),
-        ScanSource::Probe(_) | ScanSource::Access(ScanAccess::Table(PrimaryScan::Point(_) | PrimaryScan::Serial(_))
-            | ScanAccess::Ann(_) | ScanAccess::Fulltext(_)) => "Index Scan",
+        ScanSource::Probe(_) | ScanSource::Access(ScanAccess::Ann(_) | ScanAccess::Fulltext(_)) => "Index Scan",
     };
     let mut plan = json!({"Node Type": kind, "Relation Name": relation.name.as_str()});
     let name_index = |plan: &mut Value, oid| -> error::Result<()> {
