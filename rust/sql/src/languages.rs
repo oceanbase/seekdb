@@ -67,7 +67,7 @@ impl LanguageRegistry {
         name: &[u8],
     ) -> error::Result<&'static dyn Language> {
         let name = std::str::from_utf8(name)?;
-        let oid = resolver.procedural_language(name)?.ok_or_else(|| {
+        let oid = resolver.language_oid(name)?.ok_or_else(|| {
             sql_error::Diagnostic::error(
                 sql_error::SqlState::UNDEFINED_OBJECT,
                 format!(r#"language "{name}" does not exist"#),

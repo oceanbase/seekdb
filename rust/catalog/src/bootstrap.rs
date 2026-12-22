@@ -338,6 +338,8 @@ impl Seed for Reader<'_> {
     }
 }
 
+const PLPGSQL_HANDLER: Oid = Oid(13808);
+
 const METHODS: &[(u32, &str, AccessMethodKind, u32)] = &[
     (2, "heap", AccessMethodKind::Table, 3),
     (403, "btree", AccessMethodKind::Index, 330),
@@ -410,7 +412,7 @@ trait Seed: Copy {
             (Oid(12), "internal", false, 0),
             (Oid(13), "c", false, 0),
             (Proc::SQL, "sql", true, 0),
-            (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
+            (::sql_types::postgres::routines::PLPGSQL_LANGUAGE, "plpgsql", true, PLPGSQL_HANDLER.0),
         ] {
             self.accept(&Language {
                 oid, lanname: name.into(), lanowner: Oid(10), lanispl: (handler != 0).into(),
@@ -623,7 +625,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (3, "heap_tableam_handler", "2281", 269, 12),
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),
-        (Proc::PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, 13),
+        (PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, 13),
         (3717, "prsd_start", "2281 23", 2281, 12),
         (3718, "prsd_nexttoken", "2281 2281 2281", 2281, 12),
         (3719, "prsd_end", "2281", 2278, 12),
@@ -636,7 +638,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
         proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
-        proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,
+        proisstrict: (Oid(id) != PLPGSQL_HANDLER).into(), proretset: 0,
         provolatile: if matches!(result, 269 | 325 | 2280) { Volatility::Volatile } else { Volatility::Immutable },
         prokind: ProcedureKind::Function,
     }))

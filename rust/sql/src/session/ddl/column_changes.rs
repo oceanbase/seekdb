@@ -275,7 +275,7 @@ impl Session {
                                 }
                                 _ => {}
                             }
-                            changed |= apply_column(locked, plan, resolver, context, eval, action, &mut edits, relname, if root { notices } else { &mut local_notices }, |column| {
+                            changed |= apply_column(self.instance.languages, locked, plan, resolver, context, eval, action, &mut edits, relname, if root { notices } else { &mut local_notices }, |column| {
                                 self.serial_column(ddl, relation.name(), locked.target.unlogged(), column, Some(eval))
                             })?;
                         }
@@ -425,6 +425,7 @@ struct ColumnEdits<'a> {
 }
 
 fn apply_column<'a, 'eval>(
+    languages: crate::LanguageRegistry,
     locked: &ddl::LockedTable<'_>,
     plan: &mut Alteration<'eval>,
     resolver: catalog::Resolver<'_, '_>,
@@ -525,7 +526,7 @@ fn apply_column<'a, 'eval>(
         )?;
         let mut column = fields.columns.pop().ok_or_else(sql_error::unsupported)?;
         let mut per_row = crate::ddl::definition::resolve_column(
-            resolver, context, target, &mut column, Some(eval),
+            languages, resolver, context, target, &mut column, Some(eval),
         )?;
         if !fields.serials.is_empty() {
             let (sequence, program) = serial(&mut column)?;
@@ -685,14 +686,14 @@ fn apply_column<'a, 'eval>(
                 return Err(error.into());
             }
             column.definition.generated = false;
-            crate::ddl::defaults::set(resolver, context, &mut column.definition, None, None)?;
+            crate::ddl::defaults::set(languages, resolver, context, &mut column.definition, None, None)?;
             if let Some(expression) = expression {
                 plan.regenerated.insert(column.definition.storage.id);
                 edits.generated.push((name, expression));
             }
         }
         ColumnChange::Default(_, value) => {
-            change_default(&mut column.definition, resolver, context, relname, value)?;
+            change_default(languages, &mut column.definition, resolver, context, relname, value)?;
         }
         ColumnChange::Drop { behavior: mode, .. } => {
             if mode == ddl::DropBehavior::Cascade {
@@ -723,6 +724,7 @@ fn identity_error(relname: &str, column_name: &[u8], dropping: bool) -> error::E
 }
 
 pub(super) fn change_default(
+    languages: crate::LanguageRegistry,
     column: &mut catalog_types::column_history::ColumnDefinition,
     resolver: catalog::Resolver<'_, '_>,
     context: binding::BindingContext<'_>,
@@ -747,7 +749,7 @@ pub(super) fn change_default(
         ));
         return Err(report.into());
     }
-    crate::ddl::defaults::set(resolver, context, column, value, None)?;
+    crate::ddl::defaults::set(languages, resolver, context, column, value, None)?;
     Ok(())
 }
 

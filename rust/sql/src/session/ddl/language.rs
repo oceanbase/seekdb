@@ -87,6 +87,9 @@ impl Session {
             let path = self.path_for(current.as_deref().unwrap_or(&self.settings));
             let resolver = access.resolver()?.with_search_path(path);
             let (name, source, names, mut def) = resolver.block_function(oid)?;
+            if def.language != language {
+                return Err(catalog::Error::InvalidCatalog.into());
+            }
             let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
             if polymorphic != Default::default() {
                 std::sync::Arc::make_mut(&mut def)

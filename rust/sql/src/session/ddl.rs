@@ -747,7 +747,7 @@ impl Session {
                     .with_search_path(self.search_path());
                 let name = resolver.creation_target(table_name(table.target)?)?;
                 let mut bound = table.bind_elements()?;
-                table.resolve_types(resolver, &mut bound.columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
+                table.resolve_types(self.instance.languages, resolver, &mut bound.columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
                 if !bound.indexes.is_empty()
                     || !bound.checks.is_empty()
                     || bound.columns.iter().any(|c| {

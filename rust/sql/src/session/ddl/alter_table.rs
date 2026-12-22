@@ -168,7 +168,7 @@ impl Session {
                 let context = Self::compile_settings_for(env.settings())
                     .binding(owner.schema.as_bytes(), false);
                 return ddl.alter_default(owner, expected, text(column)?, |def| {
-                    change_default(def, resolver, context, owner.table, *value)
+                    change_default(self.instance.languages, def, resolver, context, owner.table, *value)
                 });
             }
             _ => {}

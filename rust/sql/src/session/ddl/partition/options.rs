@@ -94,7 +94,7 @@ impl Session {
                 }
             }
             if let Some(value) = default {
-                crate::ddl::defaults::set(resolver, context, column, Some(value), None)?;
+                crate::ddl::defaults::set(self.instance.languages, resolver, context, column, Some(value), None)?;
             }
         }
         Ok(result)

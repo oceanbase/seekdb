@@ -40,8 +40,6 @@ impl Proc {
     }
 
     pub(crate) const SQL: Oid = Oid(14);
-    pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
-    pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
 
     pub(crate) fn user_defined(&self) -> bool {
         // The internal and C entries describe built-in procedures.
@@ -73,9 +71,10 @@ impl Proc {
 }
 
 impl Resolver<'_, '_> {
-    pub fn procedural_language(self, name: &str) -> Result<Option<Oid>> {
-        Ok(self.reader.lookup::<Language>(Oid(2681), name.as_bytes())?
-            .filter(|language| language.lanispl != 0).map(|language| language.oid))
+    /// The catalog can name a language for which the embedding application
+    /// has no installed handler. Leave that decision to the caller.
+    pub fn language_oid(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.lookup::<Language>(Oid(2681), name.as_bytes())?.map(|language| language.oid))
     }
 
     pub fn sql_source(self, oid: Oid) -> Result<(String, String, Arc<SqlFunction>)> {
@@ -285,7 +284,7 @@ impl Resolver<'_, '_> {
         } else {
             // Internal callback signatures are resolvable by catalog DDL but
             // cannot be called by SQL expressions.
-            if p.oid == Proc::PLPGSQL_HANDLER || p.proargtypes.split_ascii_whitespace().any(|arg| arg == "2281") {
+            if p.prorettype == Oid::LANGUAGE_HANDLER || p.proargtypes.split_ascii_whitespace().any(|arg| arg == "2281") {
                 return Err(Error::WrongObjectType);
             }
             Ok(Candidate::Builtin(self.validate_procedure(p)?))

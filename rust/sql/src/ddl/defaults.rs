@@ -21,6 +21,7 @@ use catalog_types::column_history::ColumnDefinition;
 use parser::{Node, NodeKind};
 
 pub(crate) fn declaration<'a>(
+    languages: crate::LanguageRegistry,
     resolver: Resolver<'_, '_>,
     context: BindingContext<'_>,
     column: &mut ColumnDefinition,
@@ -31,7 +32,7 @@ pub(crate) fn declaration<'a>(
         .iter()
         .find(|n| n.kind() == NodeKind::ColumnDefault)
     {
-        return set(resolver, context, column, Some(node), addition);
+        return set(languages, resolver, context, column, Some(node), addition);
     }
     if let Some(context) = addition.filter(|_| !column.generated && column.identity.is_none()) {
         if let Some(ty) = column.sql_type.as_ref().filter(|ty| ty.is_domain()) {
@@ -47,6 +48,7 @@ pub(crate) fn declaration<'a>(
 }
 
 pub(crate) fn set<'a>(
+    languages: crate::LanguageRegistry,
     resolver: Resolver<'_, '_>,
     context: BindingContext<'_>,
     column: &mut ColumnDefinition,
@@ -61,7 +63,7 @@ pub(crate) fn set<'a>(
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
             Parameters::Simple,
             resolver,
-        );
+        ).with_languages(languages);
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
         let input = binding::bind_default(node, context, &lookup)?;
         let assigned = binding::assignment_expression(&lookup, input, ty)?;

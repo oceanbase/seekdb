@@ -136,6 +136,64 @@ pub(super) fn function_reference(
         .ok_or_else(sql_error::unsupported)
 }
 
+/// Resolve the SQL signature before handing the source to its language.
+/// Resolve OUT parameters before falling back to a declared SQL type.
+fn result_type(
+    resolver: Resolver<'_, '_>,
+    body: &parser::SqlBodySyntax<'_>,
+    outputs: &[(String, catalog::Oid)],
+    notices: &mut Notices,
+) -> error::Result<SqlType> {
+    use catalog::Oid;
+    let reference = referenced_column_type(resolver, body.result, false, notices)?;
+    let declared = crate::ddl::declared_type_oid(resolver, body.result)?;
+    if body.language.is_some() {
+        match declared {
+            _ if body.result.kind() == parser::NodeKind::Missing => {
+                return Ok(match outputs {
+                    [(_, ty)] => ty.sql_type(),
+                    _ => Oid::RECORD.sql_type(),
+                });
+            }
+            Some(Oid::RECORD) if outputs.len() != 1 => return Ok(Oid::RECORD.sql_type()),
+            Some(Oid::VOID) if !body.returns_set && outputs.is_empty() => return Ok(Oid::VOID.sql_type()),
+            _ if outputs.len() == 1 || reference.is_some() => {
+                let ty = match reference {
+                    Some(ty) => ty,
+                    None => argument_type(resolver, body.result, true)?,
+                };
+                let required = match outputs {
+                    [] => ty.oid(),
+                    [(_, oid)] => *oid,
+                    _ => Oid::RECORD,
+                };
+                if ty.oid() != required {
+                    return Err(Diagnostic::error(
+                        SqlState::INVALID_FUNCTION_DEFINITION,
+                        format!("function result type must be {} because of OUT parameters", resolver.format_type(required, None)?),
+                    ).into());
+                }
+                return Ok(ty);
+            }
+            Some(oid) if outputs.is_empty() && oid.family().is_some() => return Ok(oid.sql_type()),
+            _ => {}
+        }
+    }
+    if !outputs.is_empty() {
+        return Err(sql_error::unsupported());
+    }
+    let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
+        .map_err(crate::ddl::column_error)?;
+    crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
+    let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
+    if result.builtin().is_some_and(|t| t.pseudo())
+        || (result.is_domain() && (body.language.is_none() || body.returns_set))
+    {
+        return Err(sql_error::unsupported());
+    }
+    Ok(result)
+}
+
 impl Session {
     pub(super) fn function_ddl(
         &self,
@@ -218,51 +276,7 @@ impl Session {
             }
             outputs.push((std::str::from_utf8(name)?.to_string(), ty));
         }
-        let reference = referenced_column_type(resolver, body.result, false, notices)?;
-        let declared = crate::ddl::declared_type_oid(resolver, body.result)?;
-        let result = match declared {
-            _ if handler.is_some() && body.result.kind() == parser::NodeKind::Missing => {
-                match outputs.as_slice() {
-                    [(_, ty)] => ty.sql_type(),
-                    _ => Oid::RECORD.sql_type(),
-                }
-            }
-            Some(Oid::RECORD) if handler.is_some() && !body.returns_set && outputs.is_empty() => Oid::RECORD.sql_type(),
-            Some(Oid::VOID) if handler.is_some() && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
-            Some(Oid::RECORD) if handler.is_some() && outputs.len() != 1 => Oid::RECORD.sql_type(),
-            _ if handler.is_some() && (outputs.len() == 1 || reference.is_some()) => {
-                let ty = match reference {
-                    Some(ty) => ty,
-                    None => argument_type(resolver, body.result, true)?,
-                };
-                let required = match outputs.as_slice() {
-                    [] => ty.oid(),
-                    [(_, oid)] => *oid,
-                    _ => Oid::RECORD,
-                };
-                if ty.oid() != required {
-                    return Err(Diagnostic::error(
-                        SqlState::INVALID_FUNCTION_DEFINITION,
-                        format!("function result type must be {} because of OUT parameters", resolver.format_type(required, None)?),
-                    ).into());
-                }
-                ty
-            }
-            _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
-            Some(oid) if handler.is_some() && oid.family().is_some() => oid.sql_type(),
-            _ => {
-                let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
-                    .map_err(crate::ddl::column_error)?;
-                crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
-                let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
-                if result.builtin().is_some_and(|t| t.pseudo())
-                    || (result.is_domain() && (handler.is_none() || body.returns_set))
-                {
-                    return Err(sql_error::unsupported());
-                }
-                result
-            }
-        };
+        let result = result_type(resolver, &body, &outputs, notices)?;
         for oid in std::iter::once(result.oid()).chain(outputs.iter().map(|(_, ty)| *ty)) {
             if let Some(required) = oid.missing_polymorphic_input(&args) {
                 let mut error = Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
@@ -340,7 +354,6 @@ impl Session {
             parser::FunctionVolatility::Stable => Volatility::Stable,
             parser::FunctionVolatility::Volatile => Volatility::Volatile,
         };
-        let composite = handler.is_some() && result.is_composite();
         let validated = if let Some(handler) = handler {
             Some(handler.validate(&super::language::Schema(resolver), sql_spi::Definition {
                 name: name.table, source: body.source, names: &names, args: &args, result: &result,
@@ -365,7 +378,7 @@ impl Session {
             if let Some(sql_spi::Validated::Expression(sql, messages)) = validated.filter(|_| {
                 outputs.is_empty() && !body.returns_set && !polymorphic
                     && !result.is_domain() && result.oid() != Oid::RECORD
-                    && (!composite || volatility == Volatility::Immutable)
+                    && (!result.is_composite() || volatility == Volatility::Immutable)
             }) {
                 match projection(&sql) {
                     Ok(Some(expr)) if !calls_user_function(&expr) => {

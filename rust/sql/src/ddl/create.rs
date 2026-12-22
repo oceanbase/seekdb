@@ -78,6 +78,7 @@ impl CreateTable<'_> {
 
     pub(crate) fn resolve_types(
         &self,
+        languages: crate::LanguageRegistry,
         resolver: catalog::Resolver<'_, '_>,
         columns: &mut [ColumnDefinition],
         context: binding::BindingContext<'_>,
@@ -85,7 +86,7 @@ impl CreateTable<'_> {
         for column in self.elements.iter().filter_map(Node::as_column_definition) {
             let [name] = parser::name_parts(column.name) else { return Err(sql_error::syntax()) };
             let def = columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
-            super::definition::resolve_column(resolver, context, column, def, None)?;
+            super::definition::resolve_column(languages, resolver, context, column, def, None)?;
         }
         Ok(())
     }

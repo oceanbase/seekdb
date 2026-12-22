@@ -46,6 +46,7 @@ pub(crate) struct TableElements<'a> {
 }
 
 pub(crate) fn resolve_column<'a>(
+    languages: crate::LanguageRegistry,
     resolver: catalog::Resolver<'_, '_>,
     context: binding::BindingContext<'_>,
     syntax: parser::ColumnDefinition<'_>,
@@ -53,7 +54,7 @@ pub(crate) fn resolve_column<'a>(
     addition: Option<scalar::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     super::resolve_column_declaration(resolver, syntax.data_type, syntax.attributes, column)?;
-    super::defaults::declaration(resolver, context, column, syntax.attributes, addition)
+    super::defaults::declaration(languages, resolver, context, column, syntax.attributes, addition)
 }
 
 pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<super::CreateIndex<'a>>> {
