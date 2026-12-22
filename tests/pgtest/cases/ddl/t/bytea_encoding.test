@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT encode(sha256('abc'::bytea),'hex') AS digest;
+SELECT encode('\x00ff5c'::bytea,'hex') AS h, encode('\x00ff5c'::bytea,'base64') AS b, encode('\x00ff5c'::bytea,'base32hex') AS x;
+SELECT encode('x'::bytea,'base64url') AS u, sha256(NULL::bytea) IS NULL AS blank;
+--error 22023
+SELECT encode('abc'::bytea,'bogus');
+--enable_query_log

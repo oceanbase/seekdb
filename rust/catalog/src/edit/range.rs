@@ -20,6 +20,7 @@ use catalog_storage::ObjectLockMode::AccessShare;
 
 pub struct RangeSpec<'a> {
     pub subtype: Oid,
+    pub subdiff: Oid,
     pub opclass: Oid,
     pub collation: Oid,
     pub multirange: Option<TableName<'a>>,
@@ -87,6 +88,9 @@ impl CatalogEdit<'_> {
         if spec.opclass >= Oid(crate::FIRST) {
             self.lock_operator_class(spec.opclass, AccessShare)?;
         }
+        if spec.subdiff >= Oid(crate::FIRST) {
+            self.lock_procedure(spec.subdiff, AccessShare)?;
+        }
         let class = w.read.require::<OperatorClass>(spec.opclass)?;
         let input = if base.typtype == "d" {
             base.typbasetype
@@ -149,7 +153,7 @@ impl CatalogEdit<'_> {
             rngmltconstruct1: Oid::INVALID,
             rngmltconstruct2: Oid::INVALID,
             rngcanonical: Oid::INVALID,
-            rngsubdiff: Oid::INVALID,
+            rngsubdiff: spec.subdiff,
         })?;
         let range = ObjectAddress::row_type(id);
         let multirange = ObjectAddress::row_type(companion);
@@ -167,6 +171,13 @@ impl CatalogEdit<'_> {
             w.record_dependency(
                 range,
                 ObjectAddress::opclass(spec.opclass),
+                DependencyKind::Normal,
+            )?;
+        }
+        if spec.subdiff >= Oid(crate::FIRST) {
+            w.record_dependency(
+                range,
+                ObjectAddress::procedure(spec.subdiff),
                 DependencyKind::Normal,
             )?;
         }

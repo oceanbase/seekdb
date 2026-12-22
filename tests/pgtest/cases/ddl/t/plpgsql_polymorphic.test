@@ -1,0 +1,40 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION pair_of(i anyelement, OUT a anyelement, OUT b anyarray) AS $$
+BEGIN a := i; b := ARRAY[i,i]; END $$ LANGUAGE plpgsql//
+CREATE FUNCTION flip(INOUT x anyelement, INOUT y anyelement) AS $$
+BEGIN x := y; y := x; END $$ LANGUAGE plpgsql//
+CREATE FUNCTION take_head(v anyarray) RETURNS anyelement AS $$
+BEGIN RETURN v[1]; END $$ LANGUAGE plpgsql//
+CREATE FUNCTION mix(x anycompatible, y anycompatible) RETURNS anycompatiblearray AS $$
+BEGIN RETURN ARRAY[x,y]; END $$ LANGUAGE plpgsql//
+CREATE FUNCTION pick(x anyelement, y anyarray, a anycompatible, b anycompatible,
+                     OUT r anyelement, OUT s anycompatible) AS $$
+BEGIN r := y[1]; s := b; END $$ LANGUAGE plpgsql//
+CREATE FUNCTION first_of(VARIADIC items anyarray) RETURNS anyelement AS $$
+BEGIN RETURN items[1]; END $$ LANGUAGE plpgsql//
+CREATE FUNCTION promote(VARIADIC items anycompatiblearray) RETURNS anycompatiblearray AS $$
+BEGIN RETURN items; END $$ LANGUAGE plpgsql//
+--error 42P13
+CREATE FUNCTION missing_poly(x int) RETURNS anyelement AS $$ BEGIN RETURN x; END $$ LANGUAGE plpgsql//
+--error 42P13
+CREATE FUNCTION missing_out(x anyelement, OUT y anycompatible) AS $$ BEGIN y := x; END $$ LANGUAGE plpgsql//
+--error 42P13
+CREATE FUNCTION missing_range(x anyelement) RETURNS anyrange AS $$ BEGIN RETURN NULL; END $$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT * FROM pair_of(17);
+SELECT * FROM pair_of('xyz'::text);
+SELECT * FROM flip(2,3);
+SELECT take_head(ARRAY[6,7]) AS i, take_head(ARRAY['cat','dog']) AS t;
+SELECT mix(1::smallint, 2) AS a, mix('b','c') AS b;
+SELECT r, pg_typeof(r) AS rt, s, pg_typeof(s) AS st FROM pick(4,'{9,7}',2,1.5);
+SELECT first_of('a'::text,'b') AS a, first_of(VARIADIC ARRAY[5,6]) AS b, promote(5::smallint,2) AS c;
+--error 42804
+SELECT * FROM pair_of('unknown');
+--error 42883
+SELECT * FROM pick(4, ARRAY['s'], 2, 3);
+--error 42883
+SELECT first_of(1, 'bad'::text);
+--error 42883
+SELECT mix(5, 'bad'::text);
+DROP FUNCTION pair_of(anyelement), flip(anyelement,anyelement), take_head(anyarray), mix(anycompatible,anycompatible), pick(anyelement,anyarray,anycompatible,anycompatible), first_of(anyarray), promote(anycompatiblearray);

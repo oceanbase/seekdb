@@ -279,6 +279,13 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(Some((oid, row.accepts(ty))))
     }
 
+    pub fn range_subtype(self, oid: Oid) -> Result<Option<Oid>> {
+        if let Some(ty) = oid.as_builtin() {
+            return Ok(ty.sql_type().range_subtype());
+        }
+        Ok(self.reader.get::<RangeDefinition>(oid)?.map(|r| r.rngsubtype))
+    }
+
     pub fn multirange_owner(self, oid: Oid) -> Result<Option<Oid>> {
         let key = i64::from(oid).to_be_bytes();
         Ok(self.reader.lookup::<RangeDefinition>(Oid(2228), &key)?.map(|r| r.rngtypid))
@@ -653,13 +660,20 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 let function = self.reader.require::<Proc>(trigger.tgfoid)?;
                 triggers.push(crate::StatementTrigger {
                     kind: trigger.tgtype,
+                    name: trigger.tgname,
+                    transitions: crate::TransitionNames {
+                        old: trigger.tgoldtable,
+                        new: trigger.tgnewtable,
+                    },
+                    function_oid: trigger.tgfoid,
                     arguments: std::str::from_utf8(&trigger.tgargs)
                         .map_err(|_| Error::InvalidCatalog)?
                         .split_terminator('\0').map(str::to_owned).collect(),
                     function: resolver.function_label(trigger.tgfoid)?,
-                    program: function.trigger_program()?,
+                    source: function.trigger_source()?.to_owned(),
                 });
             }
+            triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             table.triggers = Some(triggers.into());
         }
         Ok(table)

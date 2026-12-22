@@ -237,9 +237,11 @@ mod tests {
             .unwrap();
         let names = vec!["public".to_string()];
         let access = || Access {
+            parallel_worker: false,
             settings: None,
             path: catalog::SearchPath::new(&names, "root"),
             bindings: Default::default(),
+            transitions: None,
             reads: None,
             owner: None,
             instance: &instance,

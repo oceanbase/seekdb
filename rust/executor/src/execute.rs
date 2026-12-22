@@ -470,29 +470,25 @@ fn instantiate<R: StatementReader>(
         PhysicalNode::NestedLoop { outer, inner, probe, condition } => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 let storage = inner::prepare(inner, params, reader, control, eval, memory)?;
+                if condition.left_nulls.is_some() {
+                    let layout = storage.layout::<R>();
+                    let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
+                    return crate::nested_loop::preserve_right(child, || {
+                        control.check()?;
+                        cursor.advance()?.map(|row| {
+                            row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
+                        }).transpose()
+                    }, memory, run, condition, |row| {
+                        control.check()?;
+                        Ok(qualify(row, condition, params, eval)?)
+                    });
+                }
                 let storage = if let Some((outer_slots, inner_slot)) = &condition.lookup {
                     storage.with_lookup(reader, outer_slots, *inner_slot, control, memory)?
                 } else {
                     storage
                 };
                 let layout = storage.layout::<R>();
-                if let Some(width) = condition.left_nulls {
-                    let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
-                    let null_width = match condition.output {
-                        crate::plan::JoinOutput::PreserveLeft { null_width } => Some(null_width),
-                        crate::plan::JoinOutput::Matches => None,
-                        crate::plan::JoinOutput::Anti => return Err(R::invalid_row()),
-                    };
-                    return crate::nested_loop::preserve_right(child, || {
-                        control.check()?;
-                        cursor.advance()?.map(|row| {
-                            row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
-                        }).transpose()
-                    }, memory, run, width, null_width, |row| {
-                        control.check()?;
-                        Ok(qualify(row, condition, params, eval)?)
-                    });
-                }
                 crate::nested_loop::join_where(
                     child,
                     *probe,

@@ -42,6 +42,7 @@ pub(crate) enum OperandInput<'sql> {
     PlVariable { path: &'sql [Node], index: usize, prefer_column: bool },
     ViewVariable,
     BinaryOperator {
+        offset: Option<usize>,
         schema: Option<&'sql str>,
         symbol: &'sql str,
         operands: Box<[Self; 2]>,
@@ -153,11 +154,11 @@ impl<'sql> OperandInput<'sql> {
                     Box::new([read(array)?, read(value)?]),
                 ));
             }
-            if let Some((name, [array, key])) = node.unqualified_function() {
-                if name.eq_ignore_ascii_case("element_at") {
+            if let Some((name, args)) = node.unqualified_function() {
+                if name.eq_ignore_ascii_case("element_at") && args.len() >= 2 {
                     return Some(Self::Array(
                         query::Function::ArrayElement,
-                        Box::new([read(array)?, read(key)?]),
+                        args.iter().map(read).collect::<Option<_>>()?,
                     ));
                 }
             }
@@ -192,7 +193,7 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::ConvertCharset { value: Box::new(value), charset });
         }
         if let Some(call) = node.function_syntax() {
-            return crate::function::CallInput::read(call, context, depth);
+            return crate::function::CallInput::read(call, node.unparenthesized().span().start, context, depth);
         }
 
         if let Some((index, path, prefer_column)) = node.pl_variable() {
@@ -355,13 +356,15 @@ impl<'sql> OperandInput<'sql> {
         };
         let left = Self::read_operand(left, context, depth + 1)?;
         let right = Self::read_operand(right, context, depth + 1)?;
-        Some(Self::BinaryOperator { schema, symbol, operands: Box::new([left, right]) })
+        Some(Self::BinaryOperator {
+            offset: node.arithmetic_operator_offset(), schema, symbol, operands: Box::new([left, right]),
+        })
     }
 
     pub(crate) fn is_constant(&self) -> bool {
         match self {
             Self::Constant(_) | Self::Parameter(_) => true,
-            Self::BinaryOperator { schema: None, symbol, operands } if *symbol != "||" => {
+            Self::BinaryOperator { schema: None, symbol, operands, .. } if *symbol != "||" => {
                 operands.iter().all(Self::is_constant)
             }
             Self::UnaryOperator(_, operand) | Self::Collate { value: operand, .. } => operand.is_constant(),
@@ -393,6 +396,28 @@ impl<'sql> OperandInput<'sql> {
             Self::Predicate(predicate) => predicate.membership_size(),
             _ => 0,
         }
+    }
+
+    fn bind_array_input(
+        &self,
+        scope: &Namespace<'_, 'sql>,
+        context: BindingContext<'_>,
+        location: ColumnScope,
+        parameters: &impl crate::BindingCatalog,
+        target: &SqlType,
+    ) -> error::Result<Option<Expr>> {
+        let Self::Array(query::Function::ArrayConstructor, operands) = self else {
+            return self.bind(scope, context, location, parameters);
+        };
+        let Some(catalog) = parameters.builtins() else { return Ok(None) };
+        let mut values = Vec::with_capacity(operands.len());
+        for operand in operands {
+            let Some(value) = operand.bind_array_input(scope, context, location, parameters, target)? else {
+                return Ok(None);
+            };
+            values.push(value);
+        }
+        crate::overload::array_constructor(catalog, values, Some(target)).map(Some)
     }
 
     pub(crate) fn bind(
@@ -564,7 +589,8 @@ impl<'sql> OperandInput<'sql> {
                             sql_error::SqlState::UNDEFINED_COLUMN,
                             format!(r#"could not identify column "{name}" in record data type"#),
                         ).at_offset(*offset))?;
-                    return crate::overload::call(query::Function::Field(slot), vec![value], result.sql_type()).map(Some);
+                    let ty = parameters.builtins().ok_or_else(sql_error::unsupported)?.declaration(result)?;
+                    return crate::overload::call(query::Function::Field(slot), vec![value], ty).map(Some);
                 }
                 if ty.builtin().is_some() {
                     return Err(sql_error::unsupported());
@@ -612,11 +638,18 @@ impl<'sql> OperandInput<'sql> {
                 .map(Some);
             }
             Self::NamedCast(value, schema, name, modifiers) => {
-                let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                return crate::overload::explicit(catalog, value, *schema, name, modifiers).map(Some);
+                let target = crate::overload::explicit_type(catalog, *schema, name, modifiers)?;
+                let base = target.base_type();
+                let input = if base.oid().array_element().is_some() || base.record_element().is_some() {
+                    value.bind_array_input(scope, context, location, parameters, base)?
+                } else {
+                    value.bind(scope, context, location, parameters)?
+                };
+                let Some(value) = input else { return Ok(None) };
+                return crate::overload::explicit(catalog, value, target).map(Some);
             }
-            Self::BinaryOperator { schema, symbol, operands } => {
+            Self::BinaryOperator { offset, schema, symbol, operands } => {
                 let [left, right] = &**operands;
                 let Some(left) = left.bind(scope, context, location, parameters)? else {
                     return Ok(None);
@@ -625,7 +658,16 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                crate::overload::qualified_operator(catalog, *schema, symbol, left, right)?
+                crate::overload::qualified_operator(catalog, *schema, symbol, left, right)
+                    .map_err(|error| {
+                        let Some(offset) = offset else { return error };
+                        match error.downcast::<sql_error::Diagnostic>() {
+                            Ok(report) if report.state == sql_error::SqlState::UNDEFINED_FUNCTION =>
+                                report.at_offset(*offset).into(),
+                            Ok(report) => report.into(),
+                            Err(other) => other,
+                        }
+                    })?
             }
             Self::UnaryOperator(symbol, value) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
@@ -663,13 +705,25 @@ impl<'sql> OperandInput<'sql> {
                 match self {
                     Self::MinMax(greatest, _) => return crate::overload::min_max(catalog, *greatest, values).map(Some),
                     Self::Array(query::Function::ArrayConstructor, _) => {
-                        return crate::overload::array_constructor(catalog, values).map(Some);
+                        return crate::overload::array_constructor(catalog, values, None).map(Some);
                     }
                     Self::ArrayComparison(op, all, _) => {
                         return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
                     }
                     Self::Array(function, _) => {
-                        let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())
+                        if matches!(function, query::Function::ArrayElement) {
+                            let count = values.len() - 1;
+                            let max = sql_types::postgres::Array::MAX_DIMENSIONS;
+                            if count > max {
+                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                                    format!("number of array dimensions ({count}) exceeds the maximum allowed ({max})")).into());
+                            }
+                            for key in &mut values[1..] {
+                                let index = std::mem::replace(key, Expr::Null);
+                                *key = crate::type_rules::assignment_expression(catalog, index, sql_types::Oid::INT4.sql_type())?;
+                            }
+                        }
+                        let element = values[0].sql_type().and_then(|ty| ty.base_type().oid().array_element())
                             .ok_or_else(sql_error::unsupported)?;
                         let result = if matches!(function, query::Function::ArrayMember) {
                             sql_types::Oid::BOOL

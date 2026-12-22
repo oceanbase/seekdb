@@ -174,8 +174,15 @@ impl ParsedStatement<'_> {
         }
     }
 
+    pub(crate) fn take_current_of(&mut self) -> Option<String> {
+        match &mut self.syntax {
+            ParsedSyntax::Sql(parsed) => parsed.take_current_of(),
+            ParsedSyntax::Transaction(_) => None,
+        }
+    }
+
     pub(crate) fn bind_locals<T: PartialEq>(
-        &mut self, mode: parser::VariableConflict, lookup: impl Fn(Option<&str>, &str) -> Option<T>,
+        &mut self, mode: parser::VariableConflict, lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
     ) -> error::Result<Vec<T>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
         parsed.bind_locals(mode, lookup).map_err(|(name, offset)| {

@@ -38,7 +38,7 @@ impl Session {
         &self,
         access: &Access<'_>,
         oid: Oid,
-        array_type: Option<Oid>,
+        types: sql_types::postgres::polymorphic::PolymorphicTypes,
         args: &[ScalarValue],
         set: SetContext<'_>,
         pending: Option<&mut DeferredChecks>,
@@ -48,7 +48,7 @@ impl Session {
         self.invoke_block(
             access,
             oid,
-            array_type,
+            types,
             args,
             pending,
             Some((set, &mut rows)),
@@ -63,30 +63,30 @@ impl<'a> SetResult<'a> {
         context: &'a mut SetContext<'_>,
         rows: &'a mut Vec<Vec<ScalarValue>>,
         resolver: Resolver<'_, '_>,
-        result: Oid,
+        result: &sql_types::SqlType,
         outputs: &[(String, Oid)],
     ) -> error::Result<Self> {
         let fields = if !context.fields.is_empty() {
             context.fields.to_vec()
         } else if !outputs.is_empty() {
             outputs.to_vec()
-        } else if result == Oid::RECORD {
+        } else if result.oid() == Oid::RECORD {
             return Err(Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
                 "record type has not been registered",
             )
             .into());
-        } else if result.as_builtin().is_none() {
+        } else if result.is_composite() {
             resolver
-                .composite_fields(result)?
+                .composite_fields(result.oid())?
                 .into_iter()
                 .map(|(name, ty)| (name, ty.oid()))
                 .collect()
         } else {
-            vec![(String::new(), result)]
+            vec![(String::new(), result.oid())]
         };
         let record_projection = if context.fields.is_empty()
-            && (result == Oid::RECORD || result.as_builtin().is_none())
+            && (result.oid() == Oid::RECORD || result.is_composite())
         {
             Some(
                 fields
@@ -216,7 +216,7 @@ impl Execution<'_, '_> {
         scope: Scope,
         run: Run<'_>,
     ) -> error::Result<()> {
-        let result = self.frame.program.result;
+        let result = &self.frame.program.result;
         let row = if let Some(expr) = expr {
             let value = self.evaluate(expr, scope, run)?;
             if let (Datum::Null, Some((slot, None))) = (&value, &expr.variable) {
@@ -230,8 +230,8 @@ impl Execution<'_, '_> {
             }
             let access = self.access()?;
             let resolver = access.resolver()?;
-            if result.as_builtin().is_some() && result != Oid::RECORD {
-                vec![value.assignment(self.session, &access, result)?.scalar()?]
+            if !result.is_composite() && result.oid() != Oid::RECORD {
+                vec![value.assignment(self.session, &access, result.oid())?.scalar()?]
             } else {
                 let message = if matches!(expr.variable, Some((_, None))) {
                     "wrong record type supplied in RETURN NEXT"

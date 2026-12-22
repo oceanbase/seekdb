@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::scan::scan;
-use catalog::Relation;
+use catalog::{Relation, TriggerEvent};
 use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
 use values::{Row, ScalarValue};
@@ -30,28 +30,15 @@ pub(crate) struct Writer<'a> {
     pub snapshot: &'a engine::Snapshot,
     pub(crate) resolver: catalog::Resolver<'a, 'a>,
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
+    pub(crate) triggers: super::Triggers<'a>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
-    pub(crate) transitions: Vec<TransitionReport>,
     pub(crate) returning: Option<&'a mut Option<Vec<ScalarValue>>>,
 }
 
 pub(crate) struct RowInsert<'a> {
-    pub before: bool,
-    pub input: InsertInput,
+    pub slots: Vec<(usize, usize)>,
     pub target: Relation,
     pub writer: Writer<'a>,
-}
-
-pub(crate) enum InsertInput {
-    Record { old: bool, plan: crate::CompiledWrite<super::BindingId> },
-    Projection(Vec<(usize, usize)>),
-}
-
-/// Project a transition row as soon as it is available. For a loop whose
-/// only action is RAISE, the formatted output is all the AFTER trigger needs.
-pub(crate) struct TransitionReport {
-    format: scalar::FunctionNotice,
-    pub messages: Vec<String>,
 }
 
 impl Writer<'_> {
@@ -67,8 +54,8 @@ impl Writer<'_> {
             engine: self.engine,
             tx: self.tx,
             references: Default::default(),
+            triggers: self.triggers.nested(),
             row_actions: Vec::new(),
-            transitions: Vec::new(),
             returning: None,
             snapshot: self.snapshot,
             resolver: self.resolver,
@@ -76,82 +63,10 @@ impl Writer<'_> {
         }
     }
 
-    pub(crate) fn bind_transitions(
-        &mut self,
-        root: &Relation,
-        storage: &Relation,
-        event: catalog::TriggerEvent,
-    ) -> error::Result<()> {
-        let mut index = 0;
-        for action in root.statement_triggers(event, false) {
-            let catalog::TriggerProgram::TransitionLoop { fields, parts, .. } = &action.program else {
-                continue;
-            };
-            let mut arguments = Vec::with_capacity(fields.len());
-            for field in fields {
-                let (slot, column) = storage.codec().columns().iter().enumerate().find(|(_, c)| {
-                    c.visibility == catalog_types::ColumnVisibility::Visible && c.name == field.as_bytes()
-                }).ok_or_else(|| catalog::Error::UnknownAttribute(field.clone(), root.name.clone()))?;
-                let ty = column.column_type.sql_type.builtin().ok_or_else(sql_error::unsupported)?;
-                arguments.push((slot, ty));
-            }
-            let format = scalar::FunctionNotice { arguments, parts: parts.clone() };
-            if let Some(report) = self.transitions.get_mut(index) {
-                report.format = format;
-            } else {
-                self.transitions.push(TransitionReport { format, messages: Vec::new() });
-            }
-            index += 1;
-        }
-        Ok(())
-    }
-
     fn capture_result(&mut self, row: &[ScalarValue]) {
         if let Some(slot) = self.returning.as_deref_mut() {
             slot.get_or_insert_with(|| row.to_vec());
         }
-    }
-
-    fn capture_old(&mut self, row: &[ScalarValue]) -> error::Result<()> {
-        for report in &mut self.transitions {
-            report.messages.push(report.format.render(row)?);
-        }
-        Ok(())
-    }
-
-    fn fire_update(
-        &mut self,
-        storage: &Relation,
-        before: bool,
-        old: &[ScalarValue],
-        new: &[ScalarValue],
-    ) -> error::Result<()> {
-        for action in self.row_actions.iter_mut().filter(|a| a.before == before) {
-            let (row, plan) = match &action.input {
-                InsertInput::Projection(slots) => {
-                    let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
-                    for &(src, dest) in slots {
-                        row[dest] = new[src].clone();
-                    }
-                    action.writer.direct().insert(&action.target, &row)?;
-                    continue;
-                }
-                InsertInput::Record { old: prior, plan } => (if *prior { old } else { new }, plan),
-            };
-            let mut fields = Vec::new();
-            let mut types = Vec::new();
-            for (value,column) in row.iter().zip(storage.codec().columns()) {
-                if column.visibility == catalog_types::ColumnVisibility::Visible {
-                    types.push(column.column_type.sql_type.clone());
-                    fields.push(value.clone());
-                }
-            }
-            let value = scalar::record::construct(fields, &types)?;
-            scalar::with_standalone_context(|context| {
-                plan.execute(&mut action.writer, &action.target, &[value], context, Default::default())
-            })?;
-        }
-        Ok(())
     }
 
     fn normalize<'a>(
@@ -191,6 +106,7 @@ impl Writer<'_> {
 /// One execution of a write plan. Nested rules, COPY and referential
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
+    pub(crate) current_row: Option<&'w ScalarValue>,
     writer: &'w mut Writer<'a>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
@@ -201,11 +117,11 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, view: (!checks.is_empty()).then_some((checks, eval)) }
+        StatementRows { writer: self, current_row: None, view: (!checks.is_empty()).then_some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, view: None }
+        StatementRows { writer: self, current_row: None, view: None }
     }
 }
 
@@ -259,13 +175,21 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .read(leaf.leaf()?.base.tablet, self.writer.snapshot, None)?;
             let mut rows = scan(storage, leaf, &read, selection)?;
             while let Some(row) = rows.advance()? {
+                if self.current_row.is_some_and(|key| row.values().get(storage.codec().primary_slot()) != Some(key)) {
+                    continue;
+                }
                 consume(row)?;
             }
         }
         Ok(())
     }
 
-    fn insert(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<()> {
+    fn insert(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+        let Some(proposed) = self.writer.triggers.before(storage, TriggerEvent::Insert, None, row)? else {
+            return Ok(false);
+        };
+        let row = proposed.as_ref();
+        let root = storage;
         let storage = storage.route(row)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let values = storage.leaf_values(row)?;
@@ -279,16 +203,16 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.rows
             .insert(storage.leaf()?, row)
             .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row))?;
-        self.check_view(storage, row)
+        self.check_view(storage, row)?;
+        self.writer.triggers.capture(root, TriggerEvent::Insert, None, Some(&tuple));
+        Ok(true)
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        // The supported row program returns NEW. It is NULL for DELETE,
-        // so a BEFORE program cancels the deletion and its RI actions.
-        if storage.row_triggers(catalog::TriggerEvent::Delete).any(|t| t.before()) {
+        if self.writer.triggers.before(storage, TriggerEvent::Delete, Some(row), row)?.is_none() {
             return Ok(false);
         }
-        self.writer.capture_old(row)?;
+        self.writer.triggers.capture(storage, TriggerEvent::Delete, Some(row), None);
         self.writer.capture_result(row);
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
@@ -305,8 +229,19 @@ impl StatementWriter for StatementRows<'_, '_> {
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
-    ) -> error::Result<()> {
-        self.writer.fire_update(storage, true, before, after)?;
+    ) -> error::Result<bool> {
+        let Some(proposed) = self.writer.triggers.before(storage, TriggerEvent::Update, Some(before), after)? else {
+            return Ok(false);
+        };
+        let mut assigned = std::borrow::Cow::Borrowed(assigned);
+        if matches!(proposed, std::borrow::Cow::Owned(_)) {
+            for (slot, column) in storage.codec().columns().iter().enumerate() {
+                if proposed[slot] != after[slot] && !assigned.contains(&column.id) {
+                    assigned.to_mut().push(column.id);
+                }
+            }
+        }
+        let after = proposed.as_ref();
         let old = before;
         let source = storage.route(before)?;
         let dest = storage.route(after)
@@ -314,7 +249,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let original = source.leaf_values(before)?;
         let before = original.as_ref();
         let values = dest.leaf_values(after)?;
-        let mut ids = dest.leaf_ids(assigned)?;
+        let mut ids = dest.leaf_ids(&assigned)?;
         for (slot, _) in dest.generated_columns() {
             let id = dest.codec().columns()[*slot].id;
             if !ids.contains(&id) {
@@ -329,14 +264,14 @@ impl StatementWriter for StatementRows<'_, '_> {
         let tuple = dest.parent_values(after)?;
         self.writer.references.record(Some(old), Some(&tuple))?;
         self.writer.capture_result(&tuple);
-        // The destination key is final only after stored columns have been
-        // generated. A new leaf allocates its own hidden locator on insert.
-        // Temporary heaps have no concurrent readers in other sessions.
-        // Append the new tuple and retire its old locator on UPDATE.
-        let temporary_heap = source.is_temporary()
-            && source.codec().columns()[source.codec().primary_slot()].visibility
-                == catalog_types::ColumnVisibility::Hidden;
-        if temporary_heap || source.oid() != dest.oid()
+        // A committed locator can still be targeted by a concurrent writer.
+        // Only private heap tuples can move without a forwarding chain.
+        let heap = source.codec().columns()[source.codec().primary_slot()].visibility
+            == catalog_types::ColumnVisibility::Hidden;
+        let private_heap = heap && (source.is_temporary() || self.writer.snapshot.is_own_insert(
+            source.leaf()?.base.tablet, &row_store::row_key(source.codec(), before)?,
+        )?);
+        if private_heap || source.oid() != dest.oid()
             || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()]
         {
             self.writer.rows.delete(source.leaf()?, before)?;
@@ -347,11 +282,14 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
         }
         self.check_view(dest, after)?;
-        self.writer.capture_old(old)?;
-        if self.writer.row_actions.iter().any(|action| !action.before) {
-            let new = dest.parent_values(after)?;
-            self.writer.fire_update(storage, false, old, &new)?;
+        self.writer.triggers.capture(storage, TriggerEvent::Update, Some(old), Some(&tuple));
+        for action in &mut self.writer.row_actions {
+            let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
+            for &(src, dest) in &action.slots {
+                row[dest] = tuple[src].clone();
+            }
+            action.writer.direct().insert(&action.target, &row)?;
         }
-        Ok(())
+        Ok(true)
     }
 }

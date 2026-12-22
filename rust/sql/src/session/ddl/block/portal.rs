@@ -40,6 +40,7 @@ struct Entry {
 }
 
 pub(super) struct Rows {
+    locator: Option<catalog::RelationVersion>,
     columns: Vec<SelectColumn>,
     cache: VecDeque<Row>,
     scroll: bool,
@@ -70,6 +71,22 @@ fn busy(name: &str) -> error::Error {
 }
 
 impl Portals {
+    pub(in crate::session) fn positioned_row(
+        &self, name: &str, table: &catalog::Relation,
+    ) -> error::Result<ScalarValue> {
+        let entries = self.entries.borrow();
+        let entry = entries.get(name).ok_or_else(|| missing(name))?;
+        let rows = entry.data.as_ref().ok_or_else(|| busy(name))?;
+        if rows.locator != Some(table.version()) {
+            return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+                format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name)).into());
+        }
+        rows.current().and_then(|row| row.get(rows.columns.len())).cloned().ok_or_else(|| {
+            Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+                format!(r#"cursor "{name}" is not positioned on a row"#)).into()
+        })
+    }
+
     pub(super) fn available(&self, name: &str) -> error::Result<()> {
         if self.entries.borrow().contains_key(name) {
             return Err(Diagnostic::error(
@@ -96,6 +113,7 @@ impl Portals {
         &self,
         name: &str,
         columns: &[SelectColumn],
+        locator: Option<catalog::RelationVersion>,
         scroll: bool,
         pinned: bool,
         control: ExecContext<'_>,
@@ -117,7 +135,8 @@ impl Portals {
         let id = self.serial.get().checked_add(1).ok_or(MemoryLimit)?;
         self.charge(bytes, control)?;
         let data = Rows {
-            columns: columns.to_vec(),
+            locator,
+            columns: columns[..columns.len() - usize::from(locator.is_some())].to_vec(),
             cache: VecDeque::new(),
             scroll,
             seen: 0,
@@ -339,7 +358,7 @@ impl Rows {
     }
 
     pub(super) fn row(&self, resolver: Resolver<'_, '_>) -> error::Result<Datum> {
-        Datum::query_row(resolver, &self.columns, self.current().cloned())
+        Datum::query_row(resolver, &self.columns, self.current().map(|row| row[..self.columns.len()].to_vec()))
     }
 }
 
@@ -357,8 +376,8 @@ mod tests {
                 data.advance(&portals, control, Motion::Traverse(count), true, row)
             })
         };
-        let first = portals.open("first", &[], false, false, control).unwrap();
-        let second = portals.open("second", &[], true, false, control).unwrap();
+        let first = portals.open("first", &[], None, false, false, control).unwrap();
+        let second = portals.open("second", &[], None, true, false, control).unwrap();
         assert_eq!(advance("first", first, 100).unwrap(), 100);
         let error = advance("second", second, 1).unwrap_err();
         assert_eq!(
@@ -367,7 +386,7 @@ mod tests {
         );
         portals.close("first", false).unwrap();
         portals.close("second", false).unwrap();
-        let third = portals.open("third", &[], true, false, control).unwrap();
+        let third = portals.open("third", &[], None, true, false, control).unwrap();
         assert_eq!(advance("third", third, 1).unwrap(), 1);
         let error = advance("third", third, 1).unwrap_err();
         assert_eq!(

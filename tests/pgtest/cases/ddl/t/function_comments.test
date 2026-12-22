@@ -1,0 +1,23 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION annotate_me() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE comment int := 21;
+BEGIN
+  comment := comment * 2;
+  COMMENT ON FUNCTION annotate_me() IS 'assigned in block';
+  RETURN comment;
+END $$//
+--delimiter ;
+--error 42883
+COMMENT ON FUNCTION annotate_me(integer) IS 'wrong signature';
+SELECT annotate_me();
+SELECT obj_description('annotate_me()'::regprocedure, 'pg_proc') AS note;
+BEGIN;
+COMMENT ON FUNCTION annotate_me IS 'temporary';
+SELECT obj_description('annotate_me()'::regprocedure, 'pg_proc') AS note;
+ROLLBACK;
+SELECT obj_description('annotate_me()'::regprocedure, 'pg_proc') AS note;
+COMMENT ON FUNCTION annotate_me() IS NULL;
+SELECT obj_description('annotate_me()'::regprocedure, 'pg_proc') IS NULL AS removed;
+DROP FUNCTION annotate_me();
+--enable_query_log

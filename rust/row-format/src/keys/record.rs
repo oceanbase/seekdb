@@ -73,7 +73,7 @@ impl RecordKey {
         let array =
             sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
         // The end marker precedes any next element. NULL elements sort last.
-        // Equal-length arrays with equal elements compare by lower bound.
+        // Equal contents compare by rank, lengths, then lower bounds.
         for item in array.elements {
             if let Some(value) = item {
                 key.push(1);
@@ -83,7 +83,13 @@ impl RecordKey {
             }
         }
         key.push(0);
-        key.extend_from_slice(&crate::key(i64::from(array.lower)));
+        key.push(array.dimensions.len() as u8);
+        for dim in &array.dimensions {
+            key.extend_from_slice(&crate::key(dim.len as i64));
+        }
+        for dim in array.dimensions {
+            key.extend_from_slice(&crate::key(i64::from(dim.lower)));
+        }
         Ok(())
     }
 

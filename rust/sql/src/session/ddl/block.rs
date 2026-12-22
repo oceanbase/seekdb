@@ -21,6 +21,7 @@ mod portal;
 pub(in crate::session) use portal::Portals;
 mod raise;
 mod read;
+mod trigger;
 use read::Destination;
 
 use super::{Ddl, Notices, Session};
@@ -100,10 +101,10 @@ impl Datum {
         if value.is_null() {
             return Ok(Self::Null);
         }
-        if let Some(ty) = ty.builtin() {
+        if let Some(ty) = ty.base_type().builtin() {
             return Ok(Self::Scalar(ty, value));
         }
-        if ty.record_element().is_some() {
+        if ty.record_element().is_some() || ty.range_subtype().is_some() {
             return Ok(Self::Scalar(ty.oid(), value));
         }
         let text = scalar::postgres_text(&value, Oid::TEXT)?;
@@ -194,6 +195,21 @@ impl Datum {
 }
 
 impl Datum {
+    fn into_domain(
+        self,
+        session: &Session,
+        access: &Access<'_>,
+        domain: &SqlType,
+    ) -> error::Result<Self> {
+        let base = domain.base_type();
+        let value = self.assignment(session, access, base.oid())?;
+        let scalar = value.scalar()?;
+        for check in access.resolver()?.domain_input_checks(domain.oid())? {
+            check.verify("", std::slice::from_ref(&scalar), None)?;
+        }
+        Ok(value)
+    }
+
     fn assignment(
         self,
         session: &Session,
@@ -231,6 +247,14 @@ impl Datum {
         let functions = functions::Calls::new(session, access);
         let result = functions.evaluate(|ctx| {
             Ok(program.evaluate_with_values(&[], std::slice::from_ref(value), ctx)?)
+        }).map_err(|error| {
+            let function = resolver.cast(source, target).ok().flatten().and_then(|cast| cast.sql_function());
+            let Some(name) = function.and_then(|oid| resolver.function_label(oid).ok()) else {
+                return error;
+            };
+            exec::annotate(error, |report| {
+                exec::add_context(report, format!(r#"SQL function "{name}" statement 1"#));
+            })
         })?;
         if functions.changes().is_some() {
             return Err(sql_error::unsupported());
@@ -315,29 +339,6 @@ impl Datum {
     }
 }
 
-fn argument_types<'a>(
-    resolver: Resolver<'_, '_>,
-    declared: &'a [SqlType],
-    array_type: Option<Oid>,
-) -> error::Result<std::borrow::Cow<'a, [SqlType]>> {
-    let Some(oid) = array_type else {
-        return Ok(std::borrow::Cow::Borrowed(declared));
-    };
-    let actual = resolver
-        .array_type(oid)?
-        .ok_or_else(sql_error::invalid_row)?;
-    let types = declared
-        .iter()
-        .map(|ty| {
-            if ty.oid() == Oid::ANYARRAY {
-                actual.clone()
-            } else {
-                ty.clone()
-            }
-        })
-        .collect();
-    Ok(std::borrow::Cow::Owned(types))
-}
 
 enum Bindings<'a, 'p> {
     Locals(&'a Frame<'p>, Scope),
@@ -351,8 +352,9 @@ struct QueryResult {
 }
 
 enum ReadPurpose<'a> {
-    Cursor,
+    Cursor(Option<&'a mut Option<catalog::RelationVersion>>),
     Query(Option<&'a mut Vec<(usize, String)>>),
+    Expression(&'a mut bool),
 }
 
 impl Session {
@@ -396,12 +398,21 @@ impl Session {
                         _ => VariableConflict::Error,
                     }
                 });
-                for (slot, field) in parsed.bind_locals(mode, |label, name| {
+                for (slot, field) in parsed.bind_locals(mode, |label, name, field| {
+                    if let Some(field) = field {
+                        let slot = ns.lookup(scope, label, name)?;
+                        return Some((slot, Some(frame.field_index(slot, field)?)));
+                    }
                     if let Some(slot) = ns.lookup(scope, label, name) {
-                        return ns.types[slot]
-                            .as_builtin()
-                            .filter(|ty| !ty.pseudo())
-                            .map(|_| (slot, None));
+                        if frame.program.result.oid() == Oid::TRIGGER
+                            && slot < frame.program.inputs
+                            && ns.layouts.contains_key(&ns.types[slot])
+                        {
+                            return Some((slot, None));
+                        }
+                        return (ns.types[slot].as_builtin().is_some_and(|ty| !ty.pseudo())
+                            || ns.declared.get(&slot).is_some_and(|ty| ty.range_subtype().is_some()))
+                            .then_some((slot, None));
                     }
                     let slot = ns.lookup(scope, None, label?)?;
                     Some((slot, Some(frame.field_index(slot, name)?)))
@@ -411,6 +422,10 @@ impl Session {
                         Some(index) => {
                             let (name, ty, value) = frame.field(slot, index)?;
                             (ty.clone(), value, Some(name))
+                        }
+                        None if ns.layouts.contains_key(&ns.types[slot]) => {
+                            let ty = SqlType::composite(ns.types[slot]).ok_or_else(sql_error::invalid_row)?;
+                            (ty, value, None)
                         }
                         None => (
                             ns.declared
@@ -430,7 +445,12 @@ impl Session {
                         names.push((slot, name));
                     }
                     types.push(Some(ty));
-                    parameters.push(value.scalar()?);
+                    parameters.push(match value {
+                        Datum::Row(_, _) | Datum::Named(_, _) if field.is_none() => {
+                            frame.composite_parameter(slot)?
+                        }
+                        _ => value.scalar()?,
+                    });
                 }
             }
             Bindings::Using(args) => {
@@ -461,9 +481,10 @@ impl Session {
             Vec<ScalarValue>,
         )>,
     > {
-        let (cursor, names) = match purpose {
-            ReadPurpose::Query(names) => (false, names),
-            ReadPurpose::Cursor => (true, None),
+        let (cursor, names, constant) = match purpose {
+            ReadPurpose::Query(names) => (None, names, None),
+            ReadPurpose::Cursor(locator) => (Some(locator), None, None),
+            ReadPurpose::Expression(constant) => (None, None, Some(constant)),
         };
         let (parsed, types, parameters) = self.bind_parameters(source, locals, names)?;
         let mode = if types.is_empty() {
@@ -476,13 +497,37 @@ impl Session {
                 query,
                 explain: None,
             } => query,
-            crate::Statement::Write(write) if cursor => {
+            crate::Statement::Select {
+                query,
+                explain: Some(parser::query::ExplainFormat::CostsOff { verbose }),
+            } => {
+                let (columns, rows) = crate::session::explain::describe(access, query, mode, verbose)
+                    .map_err(|err| parsed.locate(err))?;
+                let plan = crate::session::ReadPlan::materialized(columns, rows)?;
+                return Ok(Some((plan, types, parameters)));
+            }
+            crate::Statement::Write(write) if cursor.is_some() => {
                 exec::query::validate_cursor_write(access, write, mode, &parsed)?;
                 return Ok(None);
             }
             _ => return Ok(None),
         };
-        let plan = compile_read(access, query, mode).map_err(|err| parsed.locate(err))?;
+        crate::session::check_parallel_read(access, query)?;
+        let resolver = access.resolver()?;
+        let mut analyzed = crate::select::analyze_select(
+            resolver, b"", query, crate::select::SelectPurpose::Execute(mode), || Ok(access),
+        ).map_err(|err| parsed.locate(err))?;
+        if let Some(Some(locator)) = cursor {
+            *locator = analyzed.cursor_locator()?;
+        }
+        if let Some(constant) = constant {
+            // Only a constant can fail during PG's planning-time expression evaluation.
+            *constant = parameters.is_empty() && analyzed.query.relations.is_empty()
+                && analyzed.query.subqueries.is_empty()
+                && analyzed.query.projection.iter().all(|target|
+                    !target.expression.exceeds_volatility(Volatility::Immutable));
+        }
+        let plan = analyzed.plan(resolver).map_err(|err| parsed.locate(err))?;
         Ok(Some((plan, types, parameters)))
     }
 
@@ -508,13 +553,13 @@ impl Session {
             Destination::Expression(_) | Destination::Row(_) | Destination::Subscript => err,
             Destination::Perform | Destination::Into { .. } => exec::sql_context(err, source, 0),
         };
+        let mut constant = false;
+        let purpose = match destination {
+            Destination::Expression(_) => ReadPurpose::Expression(&mut constant),
+            _ => ReadPurpose::Query(print.then_some(&mut names)),
+        };
         let (plan, types, parameters) = self
-            .prepare_block_read(
-                access,
-                source,
-                locals,
-                ReadPurpose::Query(print.then_some(&mut names)),
-            )
+            .prepare_block_read(access, source, locals, purpose)
             .map_err(sql_error_context)?
             .ok_or_else(sql_error::unsupported)?;
         if matches!(destination, Destination::Subscript) {
@@ -527,7 +572,7 @@ impl Session {
                 let Destination::Expression(prefix) = destination else {
                     return sql_error_context(err);
                 };
-                if !parameters.is_empty() {
+                if !constant {
                     return err;
                 }
                 exec::annotate(err, |report| {
@@ -565,8 +610,88 @@ impl Session {
         })
     }
 
+    fn routine_access<'a>(&'a self, ddl: &Ddl<'a>) -> error::Result<Access<'a>> {
+        let tx = ddl.storage().transaction();
+        Ok(Access {
+            parallel_worker: self.worker.is_some(),
+            path: self.search_path(),
+            settings: Some((self.config.as_ref(), &self.settings)),
+            bindings: Default::default(),
+            transitions: None,
+            owner: Some(tx),
+            reads: None,
+            instance: &self.instance,
+            snapshot: match &self.worker {
+                Some(worker) => worker.snapshot.clone(),
+                None => self.instance.engine().catalog_snapshot(tx)?,
+            },
+        })
+    }
+
+    fn sql_source_plan(
+        &self, access: &Access<'_>, source: &[u8], args: &[SqlType], result: Oid,
+    ) -> error::Result<crate::session::ReadPlan> {
+        let parsed = parse(source, self.compile_settings())?;
+        parsed.check_block_parameters(args.len())?;
+        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+            return Err(sql_error::unsupported());
+        };
+        let types = args.iter().cloned().map(Some).collect::<Vec<_>>();
+        let plan = compile_read(access, query, Parameters::Prepared(&types)).map_err(|error| {
+            match error.downcast::<sql_error::LocatedDiagnostic>() {
+                Ok(located) => {
+                    let leading = source.len() - source.trim_ascii_start().len();
+                    located.diagnostic.at_offset(leading + located.offset).into()
+                }
+                Err(error) => error,
+            }
+        })?;
+        let [column] = plan.columns() else { return Err(sql_error::unsupported()) };
+        if column.descriptor.sql_type.oid() != result {
+            return Err(sql_error::unsupported());
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn validate_sql_source(
+        &self, ddl: &Ddl<'_>, source: &[u8], args: &[SqlType], result: Oid,
+    ) -> error::Result<()> {
+        self.sql_source_plan(&self.routine_access(ddl)?, source, args, result)?;
+        Ok(())
+    }
+
+    pub(in crate::session) fn call_sql_source(
+        &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue],
+        pending: Option<&mut crate::rows::DeferredChecks>, pull: Option<&functions::CursorPull<'_>>,
+    ) -> error::Result<ScalarValue> {
+        Self::with_routine_depth(&self.sql_source_depth, || {
+            let (name, source, def) = access.resolver()?.sql_source(oid)?;
+            let plan = self.sql_source_plan(access, source.as_bytes(), &def.args, def.result.oid())
+                .map_err(|error| {
+                    let error = locate_body(error, source.as_bytes(), parser::Span::default());
+                    exec::annotate(error, |report| {
+                        exec::add_context(report, format!(r#"SQL function "{name}" during startup"#));
+                    })
+                })?;
+            let probe = self.cancellation_probe();
+            let run = exec::Run { control: self.read_control(&probe), pull };
+            let destination = Destination::Into { strict: false, print: false, fetch: read::Fetch::First };
+            let rows = read::execute(self, access, &plan, args, destination, pending, run)
+                .map_err(|error| exec::annotate(error, |report| {
+                    exec::add_context(report, format!(r#"SQL function "{name}" statement 1"#));
+                }))?;
+            Ok(rows.first.and_then(|mut row| row.pop()).unwrap_or(ScalarValue::NULL))
+        })
+    }
+
     fn with_block_depth<T>(&self, run: impl FnOnce() -> error::Result<T>) -> error::Result<T> {
-        let depth = self.block_depth.get();
+        Self::with_routine_depth(&self.block_depth, run)
+    }
+
+    fn with_routine_depth<T>(
+        counter: &std::cell::Cell<usize>, run: impl FnOnce() -> error::Result<T>,
+    ) -> error::Result<T> {
+        let depth = counter.get();
         if depth >= 16 {
             return Err(Diagnostic::error(
                 SqlState::STATEMENT_TOO_COMPLEX,
@@ -580,8 +705,8 @@ impl Session {
                 self.0.set(self.1);
             }
         }
-        let _restore = Depth(&self.block_depth, depth);
-        self.block_depth.set(depth + 1);
+        let _restore = Depth(counter, depth);
+        counter.set(depth + 1);
         stacker::maybe_grow(1024 * 1024, 2 * 1024 * 1024, run)
     }
 
@@ -589,19 +714,19 @@ impl Session {
         &self,
         access: &Access<'_>,
         oid: Oid,
-        array_type: Option<Oid>,
+        polymorphic: sql_types::postgres::polymorphic::PolymorphicTypes,
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
         pull: Option<&functions::CursorPull<'_>>,
     ) -> error::Result<ScalarValue> {
-        self.invoke_block(access, oid, array_type, args, pending, None, pull)
+        self.invoke_block(access, oid, polymorphic, args, pending, None, pull)
     }
 
     fn invoke_block(
         &self,
         access: &Access<'_>,
         oid: Oid,
-        array_type: Option<Oid>,
+        polymorphic: sql_types::postgres::polymorphic::PolymorphicTypes,
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
         mut set: Option<(sql_function::SetContext<'_>, &mut Vec<Vec<ScalarValue>>)>,
@@ -610,11 +735,15 @@ impl Session {
         self.with_block_depth(|| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let resolver = access.resolver()?;
-            let (name, source, names, def) = resolver.block_function(oid)?;
+            let (name, source, names, mut def) = resolver.block_function(oid)?;
             let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
-            let types = argument_types(resolver, &def.args, array_type)?;
+            if polymorphic != Default::default() {
+                std::sync::Arc::make_mut(&mut def)
+                    .specialize(polymorphic, |oid| resolver.function_type(oid))?;
+            }
+            let types = &def.args;
             let (outputs, bindings) = match &def.body {
-                query::FunctionBody::Block { outputs, bindings, .. } if def.result.builtin().is_some() =>
+                query::FunctionBody::Block { outputs, bindings, .. } if !def.result.is_composite() =>
                     (outputs.as_slice(), bindings.as_slice()),
                 _ => (&[][..], &[][..]),
             };
@@ -623,14 +752,14 @@ impl Session {
                 source.as_bytes(),
                 &name,
                 &names,
-                &types,
-                ReturnSpec { ty:def.result.oid(), returns_set:def.returns_set, outputs, bindings },
+                types,
+                ReturnSpec { ty:def.result.base_type().oid(), returns_set:def.returns_set, outputs, bindings },
             )?;
-            let mut frame = Frame::new(&program, resolver, &types, args)?;
+            let mut frame = Frame::new(&program, resolver, types, args)?;
             frame.routine_oid = oid;
             if def.returns_set {
                 let (context, rows) = set.as_mut().ok_or_else(sql_error::unsupported)?;
-                frame.set = Some(exec::SetResult::new(context, rows, resolver, def.result.oid(), outputs)?);
+                frame.set = Some(exec::SetResult::new(context, rows, resolver, &def.result, outputs)?);
             }
             let notice = |message| self.function_notice(message);
             let ddl = self.ddl_context(owner)?.with_notice(&notice);
@@ -650,9 +779,13 @@ impl Session {
             match (result?, def.result.oid()) {
                 _ if def.returns_set => Ok(ScalarValue::NULL),
                 (_, Oid::VOID) => Ok(ScalarValue::binary(Default::default())),
-                (Some(value), ty) if set.is_some() && (ty == Oid::RECORD || ty.as_builtin().is_none()) => {
+                (Some(value), _) if def.result.is_domain() => value.into_domain(self, access, &def.result)
+                    .and_then(|v| v.scalar()).map_err(|error| exec::annotate(error, |report| {
+                        report.context = Some(format!("PL/pgSQL function {signature} while casting return value to function's return type"));
+                    })),
+                (Some(value), ty) if set.is_some() && (ty == Oid::RECORD || def.result.is_composite()) => {
                     let (mut context, rows) = set.ok_or_else(sql_error::invalid_row)?;
-                    exec::SetResult::new(&mut context, rows, resolver, ty, outputs)?
+                    exec::SetResult::new(&mut context, rows, resolver, &def.result, outputs)?
                         .append_record(resolver, value, "returned record type does not match expected record type")
                         .map_err(|error| exec::annotate(error, |report| {
                             report.context = Some(format!("PL/pgSQL function {signature} while casting return value to function's return type"));
@@ -662,7 +795,7 @@ impl Session {
                 (Some(value), ty) if set.is_some() => {
                     let (mut context, rows) = set.ok_or_else(sql_error::invalid_row)?;
                     let scalar = value.assignment(self, access, ty)?.scalar()?;
-                    exec::SetResult::new(&mut context, rows, resolver, ty, outputs)?.append(vec![scalar])?;
+                    exec::SetResult::new(&mut context, rows, resolver, &def.result, outputs)?.append(vec![scalar])?;
                     Ok(ScalarValue::NULL)
                 }
                 (Some(value), ty) => match value {
@@ -670,7 +803,7 @@ impl Session {
                     other => other.return_value(resolver, ty),
                 }.map_err(|error| {
                     exec::annotate(error, |report| {
-                        report.context = Some(format!("PL/pgSQL function {signature} while casting return value to function's return type"));
+                        exec::add_context(report, format!("PL/pgSQL function {signature} while casting return value to function's return type"));
                     })
                 }),
                 (None, _) => {
@@ -715,65 +848,5 @@ impl Session {
         }
         .run()?;
         Ok(())
-    }
-
-    pub(super) fn run_truncate_block(
-        &self,
-        tx: &engine::Transaction,
-        table: &catalog::Relation,
-        source: &str,
-        before: bool,
-        arguments: &[String],
-        pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<()> {
-        let mut names = Vec::new();
-        let mut args = Vec::new();
-        let mut define = |name: String, value: &str| {
-            names.push(name);
-            args.push(crate::session::system_view::text(value));
-        };
-        define("tg_table_name".into(), &table.name);
-        define("tg_table_schema".into(), &table.schema_name);
-        define("tg_op".into(), "TRUNCATE");
-        define("tg_level".into(), "STATEMENT");
-        define("tg_when".into(), if before { "BEFORE" } else { "AFTER" });
-        for (i, arg) in arguments.iter().enumerate() {
-            define(format!("tg_argv[{i}]"), arg);
-        }
-        let ddl = self.ddl_context(tx)?.within_statement(table.oid());
-        let mut notices = Notices::default();
-        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let resolver = self
-            .instance
-            .catalog()?
-            .resolver(&snapshot)
-            .with_search_path(self.search_path());
-        let types = vec![Oid::TEXT.sql_type(); args.len()];
-        let program = Program::compile(
-            resolver,
-            source.as_bytes(),
-            "trigger",
-            &names,
-            &types,
-            Oid::TRIGGER,
-            false,
-        )?;
-        let frame = Frame::new(&program, resolver, &types, &args)?;
-        let result = Execution {
-            session: self,
-            ddl: &ddl,
-            settings: &mut None,
-            notices: &mut notices,
-            pending: Some(pending),
-            frame,
-            signature: "trigger",
-            read_only: false,
-        }
-        .run();
-        self.notices.borrow_mut().extend(notices.0);
-        match result? {
-            Some(Datum::Null) => Ok(()),
-            _ => Err(sql_error::unsupported()),
-        }
     }
 }

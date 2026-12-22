@@ -592,6 +592,16 @@ fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue
             }
         }
         (Some(bytes), StorageType::Bytes) if declaration.is_decimal() => decode_default(declaration, bytes).ok(),
+        (Some(bytes), StorageType::Bytes) if declaration.is_char() => {
+            // The heap omits BPCHAR padding. Restore it before projecting the
+            // value or computing an index entry from an UPDATE's old row.
+            let charset = declaration.text_collation()?.charset();
+            let width = declaration.max_chars()? as usize;
+            let padding = width.checked_sub(charset.char_count(bytes).ok()?)?;
+            let mut value = bytes.to_vec();
+            charset.append_spaces(&mut value, padding).ok()?;
+            ScalarValue::bytes(declaration, value.into()).ok()
+        }
         (Some(bytes), StorageType::Bytes) => {
             ScalarValue::from_bytes(declaration, bytes).ok()
         }

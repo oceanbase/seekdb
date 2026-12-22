@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const PREFIX: &str = "pg_temp_";
 
+#[derive(Clone)]
 pub struct TemporaryNamespace(String);
 
 impl Default for TemporaryNamespace {

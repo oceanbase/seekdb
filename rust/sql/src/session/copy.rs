@@ -234,16 +234,18 @@ impl Session {
                 let functions = super::functions::Calls::new(session, access);
                 let catalog = session.instance.catalog()?;
                 writer.prepare_references(catalog, table)?;
-                session.fire_triggers(writer, table, TriggerEvent::Insert, true)?;
-                let count = functions.evaluate(|eval| {
+                writer.triggers.transitions.bind(table, table, TriggerEvent::Insert)?;
+                session.fire_triggers(writer, table, TriggerEvent::Insert, true, pending)?;
+                let mut count = 0;
+                functions.evaluate(|eval| {
                     text::read_rows(&copy, source, |values| {
                         executor::execute_write(plan, values, &mut writer.direct(), table, eval, control)
-                            .map(drop)
+                            .map(|(_, written)| count += written)
                             .map_err(|e| crate::diagnostic::with_assignment_target(e, table))
                     })
                 })?;
                 session.finish_writes(access, writer, pending)?;
-                session.fire_triggers(writer, table, TriggerEvent::Insert, false)?;
+                session.fire_triggers(writer, table, TriggerEvent::Insert, false, pending)?;
                 Ok((count, functions.changes()))
             })?;
         self.publish_settings(changes);

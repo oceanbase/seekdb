@@ -1,0 +1,15 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION endpoints(x anycompatible, y anycompatible) RETURNS anycompatiblearray AS $$
+BEGIN RETURN ARRAY[x,y]; END $$ LANGUAGE plpgsql//
+CREATE FUNCTION incr(x anyelement) RETURNS anyelement AS $$
+BEGIN RETURN x + 1; END $$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT endpoints(point(2,3),'(4,5)') AS pts, pg_typeof(endpoints(point(2,3),point(4,5))) AS kind;
+SELECT ('{"(1.50,2)",NULL}'::point[])[1] AS first_point;
+--error 22P02
+SELECT '{"broken"}'::point[];
+--error 42883
+SELECT incr(point(1,2));
+SELECT incr(1) AS i, incr(1.5) AS n;
+DROP FUNCTION endpoints(anycompatible,anycompatible), incr(anyelement);

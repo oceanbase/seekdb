@@ -32,6 +32,17 @@ struct Parameters {
 }
 
 impl Parsed {
+    pub fn take_current_of(&mut self) -> Option<String> {
+        if !matches!(self.root.kind, Kind::Update | Kind::Delete) {
+            return None;
+        }
+        let index = self.root.children.iter().position(|node| {
+            node.kind == Kind::Where && matches!(node.children.as_slice(), [expr] if expr.kind == Kind::CurrentOf)
+        })?;
+        let condition = self.root.children.remove(index);
+        Some(String::from_utf8_lossy(condition.children[0].as_text()).into_owned())
+    }
+
     /// Restrict an inline SQL function to one projection. Positional
     /// parameters and named arguments then share the same binding scope.
     pub fn sql_function_body(&mut self, names: &[String]) -> Option<&Node> {
@@ -64,14 +75,29 @@ impl Parsed {
     pub fn bind_locals<T: PartialEq>(
         &mut self,
         mode: crate::VariableConflict,
-        lookup: impl Fn(Option<&str>, &str) -> Option<T>,
+        lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
     ) -> Result<Vec<T>, (String, usize)> {
         fn bind<T: PartialEq>(
             node: &mut Node,
             mode: crate::VariableConflict,
-            lookup: &impl Fn(Option<&str>, &str) -> Option<T>,
+            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
             used: &mut Vec<T>,
         ) -> Result<(), (String, usize)> {
+            // DML target names are identifiers. Only their subscript and
+            // value expressions can reference PL variables.
+            if node.kind == Kind::InsertColumns {
+                return Ok(());
+            }
+            if node.kind == Kind::Assignment {
+                if let [target, value] = node.children.as_mut_slice() {
+                    if target.kind == Kind::ArrayTarget {
+                        for subscript in target.children.iter_mut().skip(1) {
+                            bind(subscript, mode, lookup, used)?;
+                        }
+                    }
+                    return bind(value, mode, lookup, used);
+                }
+            }
             let Some(slot) = local_slot(node, lookup) else {
                 if node.kind == Kind::Parameter {
                     return Err((String::from_utf8_lossy(node.as_text()).into_owned(), node.start));
@@ -103,34 +129,23 @@ impl Parsed {
 
         fn local_slot<T>(
             node: &Node,
-            lookup: &impl Fn(Option<&str>, &str) -> Option<T>,
+            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
         ) -> Option<T> {
             fn name(node: &Node) -> Option<&str> {
                 std::str::from_utf8(node.as_text()).ok()
             }
             if node.kind == Kind::Parameter && node.as_text().starts_with(b"$") {
-                return lookup(None, name(node)?);
+                return lookup(None, name(node)?, None);
             }
             if let Some(path) = node.column_path() {
                 return match path {
-                    [value] => lookup(None, name(value)?),
-                    [label, value] => lookup(Some(name(label)?), name(value)?),
+                    [value] => lookup(None, name(value)?, None),
+                    [label, value] => lookup(Some(name(label)?), name(value)?, None),
+                    [label, record, field] => lookup(Some(name(label)?), name(record)?, Some(name(field)?)),
                     _ => None,
                 };
             }
-            // A trigger argument is a zero-based PL/pgSQL array element.
-            if node.kind != Kind::Function {
-                return None;
-            }
-            let [call, args] = node.children.as_slice() else { return None };
-            let [function] = call.children.as_slice() else { return None };
-            let [value, index] = args.children.as_slice() else { return None };
-            let [variable] = value.column_path()? else { return None };
-            let index = index.literal()?;
-            if function.as_text() != b"element_at" || index.kind != crate::ast::LiteralKind::Integer {
-                return None;
-            }
-            lookup(None, &format!("{}[{}]", name(variable)?, index.integer))
+            None
         }
 
         let mut used = Vec::new();
@@ -181,14 +196,19 @@ mod tests {
             sql, SqlMode { postgres: true, ..Default::default() },
             ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
         ).unwrap();
-        let lookup = |label: Option<&str>, name: &str| match (label, name) {
-            (None, "$2" | "v") | (Some("f"), "v") => Some(7),
-            (Some("b"), "v") => Some(3),
+        let lookup = |label: Option<&str>, name: &str, field: Option<&str>| match (label, name, field) {
+            (None, "$2" | "v", None) | (Some("f"), "v", None) => Some(7),
+            (Some("b"), "v", None) => Some(3),
+            (Some("b"), "r", Some("v")) => Some(8),
             _ => None,
         };
-        let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v FROM t");
-        assert_eq!(query.bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [7, 3]);
-        assert_eq!(query.parameters(), 2);
+        let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v, b.r.v FROM t");
+        assert_eq!(query.bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [7, 3, 8]);
+        assert_eq!(query.parameters(), 3);
+        for sql in [b"INSERT INTO t(v) VALUES (1)".as_slice(), b"UPDATE t SET v = 1"] {
+            assert!(statement(sql).bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap().is_empty());
+        }
+        assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [3, 7]);
         assert_eq!(statement(b"SELECT v,$1").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap_err(), ("$1".into(), 9));
     }
 

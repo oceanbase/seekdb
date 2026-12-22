@@ -69,7 +69,7 @@ pub use rule::{InsertField, InsertProjection};
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
-pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, StatementTrigger, TriggerEvent, TriggerProgram};
+pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, StatementTrigger, TransitionNames, TriggerEvent};
 mod expression;
 pub use expression::{Check, CheckState, RowExpressionCompiler};
 
@@ -347,6 +347,8 @@ pub enum Error {
     PinnedOwnership(&'static str, String),
     #[error("cannot drop desired object(s) because other objects depend on them")]
     ObjectsInUse(Vec<Dependent>),
+    #[error("only superuser can define a leakproof function")]
+    LeakproofRequiresSuperuser,
     #[error("permission denied to {0}")]
     RolePermission(String, String),
     #[error(r#"role "{0}" is a member of role "{1}""#)]
@@ -438,7 +440,7 @@ pub enum Error {
     #[error("row for relation \"{table}\" violates check constraint \"{constraint}\"")]
     CheckViolation { table: String, constraint: String },
     #[error(r#"value for domain {domain} violates check constraint "{constraint}""#)]
-    DomainCheckViolation { domain: String, constraint: String },
+    DomainCheckViolation { schema: String, domain: String, constraint: String },
     #[error(r#"check constraint "{constraint}" of relation "{table}" is violated by some row"#)]
     InvalidCheckData { schema: String, table: String, constraint: String },
     #[error("cannot validate NOT ENFORCED constraint")]

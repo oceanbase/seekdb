@@ -295,6 +295,11 @@ impl Node {
         }
     }
 
+    pub fn arithmetic_operator_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Binary && node.value != 0).then_some(node.value as usize)
+    }
+
     pub fn binary_expression(&self) -> Option<(ast::BinaryOperator, &Self, &Self)> {
         let node = self.unparenthesized();
         (node.kind == Kind::Binary).then(|| {
@@ -884,9 +889,16 @@ impl Node {
         if modifier.is_some() && arguments.is_empty() {
             return Err("function argument after ALL or DISTINCT");
         }
+        let mut arguments = arguments;
+        let variadic = if let Some(last) = arguments.last_mut().filter(|arg| arg.kind == Kind::Variadic) {
+            *last = last.children.pop().ok_or("variadic argument")?;
+            true
+        } else {
+            false
+        };
         let mut call = Self::new(Kind::Function, vec![
             Self::new(Kind::CallName, name.into_iter().map(Self::name).collect()),
-            Self::new(Kind::CallArguments, arguments),
+            Self::new(Kind::CallArguments, arguments).value(variadic.into()),
         ]);
         call.children.extend(modifier.map(|kind| Self::new(kind, vec![])));
         match window {

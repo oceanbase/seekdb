@@ -604,7 +604,7 @@ impl Reader<'_> {
             self.require::<Namespace>(p.pronamespace)?;
             ensure(edges.remove(&edge(Address::procedure(p.oid), Address::namespace(p.pronamespace), Normal)))?;
             if p.prorettype == sql_types::postgres::Oid::TRIGGER {
-                p.trigger_program()?;
+                p.trigger_source()?;
             } else {
                 let address = Address::procedure(p.oid);
                 let (_, refs) = self.resolver().function_definition(p)?;
@@ -631,9 +631,20 @@ impl Reader<'_> {
             if range.rngcollation != Oid::INVALID {
                 self.require::<Collation>(range.rngcollation)?;
             }
-            for routine in [range.rngconstruct2, range.rngconstruct3, range.rngmltconstruct0,
-                range.rngmltconstruct1, range.rngmltconstruct2, range.rngcanonical, range.rngsubdiff] {
+            if main.oid >= first {
+                ensure(range.rngconstruct2 == Oid::INVALID && range.rngconstruct3 == Oid::INVALID)?;
+            }
+            for routine in [range.rngmltconstruct0,
+                range.rngmltconstruct1, range.rngmltconstruct2, range.rngcanonical] {
                 ensure(routine == Oid::INVALID)?;
+            }
+            if range.rngsubdiff != Oid::INVALID {
+                let proc = self.require::<Proc>(range.rngsubdiff)?;
+                ensure(proc.prorettype == Oid::FLOAT8
+                    && proc.proargtypes == format!("{} {}", base.oid, base.oid))?;
+                if proc.user_defined() {
+                    ensure(edges.remove(&edge(Address::row_type(main.oid), Address::procedure(proc.oid), Normal)))?;
+                }
             }
             if base.oid >= first {
                 ensure(edges.remove(&edge(Address::row_type(main.oid), Address::row_type(base.oid), Normal)))?;
@@ -641,7 +652,9 @@ impl Reader<'_> {
             if class.oid >= first {
                 ensure(edges.remove(&edge(Address::row_type(main.oid), Address::opclass(class.oid), Normal)))?;
             }
-            ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
+            if main.oid >= first {
+                ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
+            }
         }
         for ty in self.all::<TypeDefinition>()?.into_iter().filter(|t| t.oid >= first) {
             if ty.typelem != Oid::INVALID {

@@ -1,0 +1,8 @@
+v	promoted
+3	bigint
+words	defaults
+{a,b}	text[]
+ints	absent
+{1,2}	NULL
+n	missing
+3	NULL

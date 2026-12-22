@@ -17,7 +17,8 @@ use crate::{rows::table_name, TableReference};
 
 impl Session {
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_temporary(self.temporary.get())
+        let temporary = self.temporary.get().or_else(|| self.worker.as_ref()?.temporary.as_ref());
+        catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_temporary(temporary)
     }
 
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {
@@ -163,10 +164,19 @@ impl Session {
                 parts.push(name.to_owned());
             }
         }
-        self.settings
-            .parse(key, &parts.join(", "))
-            .map(Some)
-            .map_err(crate::diagnostic::configuration)
+        let input = parts.join(", ");
+        self.settings.parse(key, &input).map(Some).map_err(|error| {
+            if key == Key::DebugParallelQuery {
+                let mut report = sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"invalid value for parameter "{}": "{input}""#, key.name()),
+                );
+                report.hint = key.choices().map(|values| format!("Available values: {}.", values.join(", ")));
+                report.into()
+            } else {
+                crate::diagnostic::configuration(error)
+            }
+        })
     }
 
     pub(super) fn alter_defaults(

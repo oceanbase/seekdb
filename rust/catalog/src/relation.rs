@@ -290,17 +290,27 @@ pub enum TriggerEvent {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub enum TriggerProgram {
-    Statement(Vec<(usize, String)>),
+pub(crate) enum TriggerProgram {
     Block(String),
+    // Older catalogs also stored a pre-parsed subset beside prosrc.
+    Statement(Vec<(usize, String)>),
     UpdateRow(Vec<(String, bool)>),
     TransitionLoop { table: String, parts: Vec<String>, fields: Vec<String>, info: bool },
 }
 
+#[derive(Clone, Default)]
+pub struct TransitionNames {
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
 pub struct StatementTrigger {
+    pub transitions: TransitionNames,
     pub(crate) kind: i64,
+    pub name: String,
+    pub function_oid: Oid,
     pub function: String,
-    pub program: TriggerProgram,
+    pub source: String,
     pub arguments: Vec<String>,
 }
 

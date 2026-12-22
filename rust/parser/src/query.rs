@@ -159,6 +159,7 @@ pub struct CommonTable<'a> {
 }
 
 pub struct SetQuery<'a> {
+    pub values_list: bool,
     pub operator: SetOperator,
     pub operands: &'a [Node],
 }
@@ -242,8 +243,8 @@ impl Node {
         Some(Delete { syntax: self })
     }
 
-    pub fn array_assignment_target(&self) -> Option<(&Node, &Node)> {
-        if let (Kind::ArrayTarget, [column, key]) = (self.kind, self.children.as_slice()) {
+    pub fn array_assignment_target(&self) -> Option<(&Node, &[Node])> {
+        if let (Kind::ArrayTarget, [column, key @ ..]) = (self.kind, self.children.as_slice()) {
             Some((column, key))
         } else {
             None
@@ -699,6 +700,7 @@ impl<'a> Query<'a> {
     pub fn set_query(self) -> Option<SetQuery<'a>> {
         let operator = query_set_operator(self.0);
         (operator != SetOperator::None).then(|| SetQuery {
+            values_list: set(self.0).is_some_and(|node| node.value == 1),
             operator,
             operands: query_set_operands(self.0),
         })

@@ -28,6 +28,8 @@ pub(crate) struct CallInput<'sql> {
     pub(super) schema: Option<&'sql str>,
     pub(super) source: &'sql [parser::Node],
     pub(super) name: &'sql str,
+    pub(super) offset: Option<usize>,
+    pub(super) variadic: bool,
     arguments: Vec<OperandInput<'sql>>,
     order: Vec<SortInput<OperandInput<'sql>>>,
     star: bool,
@@ -40,7 +42,9 @@ impl<'sql> CallInput<'sql> {
         Self {
             schema: None,
             source: &[],
+            offset: None,
             name,
+            variadic: false,
             arguments: vec![],
             order: vec![],
             star: false,
@@ -51,6 +55,7 @@ impl<'sql> CallInput<'sql> {
 
     pub(super) fn read(
         syntax: FunctionSyntax<'sql>,
+        offset: usize,
         context: BindingContext<'_>,
         depth: usize,
     ) -> Option<OperandInput<'sql>> {
@@ -82,6 +87,7 @@ impl<'sql> CallInput<'sql> {
         };
         // COALESCE and NULLIF are SQL syntax with special evaluation rules.
         let plain = schema.is_none()
+            && !syntax.variadic
             && !syntax.quoted
             && !star
             && window.is_none()
@@ -100,8 +106,10 @@ impl<'sql> CallInput<'sql> {
         Some(OperandInput::Call(Box::new(Self {
             schema,
             source: syntax.arguments,
+            offset: Some(offset),
             order,
             name: syntax.name,
+            variadic: syntax.variadic,
             arguments,
             star,
             distinct: syntax.quantifier == AggregateQuantifier::Distinct,

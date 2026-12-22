@@ -234,9 +234,11 @@ impl Session {
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
         let access = crate::rows::Access {
+            parallel_worker: false,
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),
             bindings: Default::default(),
+            transitions: None,
             owner: Some(tx),
             reads: None,
             instance: &self.instance,

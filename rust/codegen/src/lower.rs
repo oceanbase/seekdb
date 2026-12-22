@@ -48,6 +48,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub filter: Vec<Predicate>,
     pub final_outputs: Vec<usize>,
     pub group_keys: Vec<SortKey>,
+    pub having: Vec<Predicate>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
 }
@@ -142,7 +143,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         slot_expressions.push(expression);
         columns.push(column);
     }
-    let has_aggregate = query.projection.iter().any(|t| t.expression.contains_aggregate());
+    let has_aggregate = !query.having.is_empty() || query.projection.iter().any(|t| t.expression.contains_aggregate());
     let visible_width = query.projection.len();
     for item in &query.projection {
         output.push(target_column(item)?);
@@ -163,17 +164,17 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
             result_exprs.push(&order.expression);
         }
     }
-    let needs_projection = output.len() > visible_width || has_aggregate && result_exprs.iter().any(|expr| {
+    let needs_projection = !query.having.is_empty() || output.len() > visible_width || has_aggregate && result_exprs.iter().any(|expr| {
         !matches!(expr, Expr::Aggregate(_)) && !slot_expressions.contains(expr)
     });
     let grouped = if needs_projection {
         let keys = slot_expressions.iter().map(|key| (*key).clone()).collect();
-        Some(lowering.group_projection(keys, &result_exprs)?)
+        Some(lowering.group_projection(keys, &result_exprs, &query.having)?)
     } else {
         None
     };
     let targets = match &grouped {
-        Some((inputs, _)) => inputs.iter().collect::<Vec<_>>(),
+        Some(group) => group.inputs.iter().collect::<Vec<_>>(),
         None => query.projection.iter().map(|t| &t.expression).collect(),
     };
     let target_count = targets.len();
@@ -379,8 +380,14 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                 keys: group_keys,
                 expressions: aggregates,
             };
-            if let Some((_,expressions))=post_group {
-                root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns()).map_err(LoweringError::from)?};
+            if let Some(expression::GroupOutput { expressions, predicates, .. }) = post_group {
+                if !predicates.is_empty() {
+                    root = PhysicalNode::Filter { input: Box::new(root), predicates };
+                }
+                root = PhysicalNode::Projection {
+                    input: Box::new(root),
+                    expressions: share_projection(expressions, output.columns()).map_err(LoweringError::from)?,
+                };
             }
         }
         if let Some((output, partition, keys, function)) = window_plan {

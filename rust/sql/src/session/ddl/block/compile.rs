@@ -93,7 +93,7 @@ pub(in crate::session::ddl) struct Program {
     pub(super) found: usize,
     pub(super) inputs: usize,
     pub(super) outputs: Vec<usize>,
-    pub(super) result: Oid,
+    pub(super) result: SqlType,
     pub print_strict_params: Option<bool>,
     pub variable_conflict: Option<parser::VariableConflict>,
     pub(super) root: Block,
@@ -301,7 +301,9 @@ impl Program {
                 outputs.push(slot);
                 output += 1;
             }
-            namespace.bind(&mut scope, &label, format!("${}", position + 1), slot);
+            if result != Oid::TRIGGER {
+                namespace.bind(&mut scope, &label, format!("${}", position + 1), slot);
+            }
             if !name.is_empty() {
                 namespace.bind(&mut scope, &label, name.to_owned(), slot);
             }
@@ -331,8 +333,10 @@ impl Program {
         let variable_conflict = block.variable_conflict;
         let root = compiler.block(block, scope)?;
         let ns = &mut compiler.namespace;
-        for &oid in &ns.types {
-            if oid.as_builtin().is_none() && !ns.layouts.contains_key(&oid) {
+        for (slot, &oid) in ns.types.iter().enumerate() {
+            if !oid.is_builtin() && resolver.range_subtype(oid)?.is_some() {
+                ns.declared.insert(slot, resolver.resolve_type(oid, -1, Oid::INVALID)?);
+            } else if oid.as_builtin().is_none() && !ns.layouts.contains_key(&oid) {
                 match resolver.composite_slots(oid) {
                     Ok(slots) => {
                         ns.layouts.insert(oid, slots);
@@ -346,7 +350,7 @@ impl Program {
             namespace: compiler.namespace,
             print_strict_params,
             variable_conflict,
-            result,
+            result: resolver.function_type(result)?,
             found,
             inputs: types.len(),
             outputs,

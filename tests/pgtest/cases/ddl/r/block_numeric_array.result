@@ -1,0 +1,14 @@
+Warnings:
+NOTICE	00000	{1.23,4.56}
+Warnings:
+NOTICE	00000	{1.23,4.56}
+nums	n
+[0:2]={1.230,NULL,-4.56}	1.20
+mixed	reversed
+{1,2.2}	{2.2,1}
+floats	strings
+{1,2}	{1.20,2.5}
+typed	rounded
+{1.00,2.00}	{{1.00,2.35},{3.00,NULL}}
+accepts_floats	bounds
+{1,2}	[0:1]={1,NULL}

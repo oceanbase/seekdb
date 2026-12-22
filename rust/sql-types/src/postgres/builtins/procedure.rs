@@ -260,6 +260,9 @@ macro_rules! builtin_procedures {
             PG_PARTITION_ROOT = 3424: pg_partition_root(REGCLASS) -> REGCLASS, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionRoot);
             PG_RELATION_IS_PUBLISHABLE = 6121: pg_relation_is_publishable(REGCLASS) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Publishable);
             ARRAY_TO_STRING = 395: array_to_string(ANYARRAY, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(array), implementation Implementation::ArrayToString;
+            ARRAY_DIMS = 747: array_dims(ANYARRAY) -> TEXT, null Strict, Immutable, Always, scalar(array_dimensions), implementation Implementation::ArrayDims;
+            ARRAY_NDIMS = 748: array_ndims(ANYARRAY) -> INT4, null Strict, Immutable, Always, scalar(array_dimensions), implementation Implementation::ArrayNDims;
+            CARDINALITY = 3179: cardinality(ANYARRAY) -> INT4, null Strict, Immutable, Propagate, scalar(array_dimensions), implementation Implementation::ArrayCardinality;
             ARRAY_LENGTH = 2176: array_length(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(array), implementation Implementation::ArrayLength;
             PG_FUNCTION_IS_VISIBLE = 2081: pg_function_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionVisible);
             PG_GET_FUNCTION_ARGUMENTS = 2162: pg_get_function_arguments(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionArguments);
@@ -274,6 +277,7 @@ macro_rules! builtin_procedures {
             PG_FILENODE_RELATION = 3454: pg_filenode_relation(OID, OID) -> REGCLASS, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FilenodeRelation);
             PG_SIZE_PRETTY_INT8 = 2288: pg_size_pretty(INT8) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SizePretty);
             PG_ENCODING_TO_CHAR = 1597: pg_encoding_to_char(INT4) -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EncodingName);
+            ARRAY_LOWER = 2091: array_lower(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(array), implementation Implementation::ArrayLower;
             ARRAY_UPPER = 2092: array_upper(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(array), implementation Implementation::ArrayUpper;
             PG_GET_STATISTICSOBJDEF = 3415: pg_get_statisticsobjdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StatisticsDefinition);
             PG_GET_STATISTICSOBJDEF_EXPRESSIONS = 6173: pg_get_statisticsobjdef_expressions(OID) -> TEXT_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StatisticsExpressions);
@@ -411,6 +415,8 @@ macro_rules! builtin_procedures {
             ARRAYOVERLAP = 2747: arrayoverlap(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::Overlap), operator 2750 "&&";
             ARRAYCONTAINS = 2748: arraycontains(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::Contains), operator 2751 "@>";
             ARRAYCONTAINED = 2749: arraycontained(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::ContainedBy), operator 2752 "<@";
+            ARRAY_APPEND = 378: array_append(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE) -> ANYCOMPATIBLEARRAY, null CalledOnNullInput, Immutable, Always, scalar(array), implementation Implementation::ArrayAppend, operator 349 "||";
+            ARRAY_PREPEND = 379: array_prepend(ANYCOMPATIBLE, ANYCOMPATIBLEARRAY) -> ANYCOMPATIBLEARRAY, null CalledOnNullInput, Immutable, Always, scalar(array), implementation Implementation::ArrayPrepend, operator 374 "||";
             ARRAY_CAT = 383: array_cat(ANYCOMPATIBLEARRAY, ANYCOMPATIBLEARRAY) -> ANYCOMPATIBLEARRAY, null CalledOnNullInput, Immutable, Always, scalar(array), implementation Implementation::ArrayConcat, operator 375 "||";
             TEXTANYCAT = 2003: textanycat(TEXT, ANYNONARRAY) -> TEXT, null Strict, Stable, Propagate, scalar(concat_values), implementation Implementation::ConcatWithCast, operator 2779 "||";
             ANYTEXTCAT = 2004: anytextcat(ANYNONARRAY, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(concat_values), implementation Implementation::ConcatWithCast, operator 2780 "||";
@@ -434,8 +440,8 @@ macro_rules! builtin_procedures {
             TIMESTAMP_LE = 2055: timestamp_le(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 2063 Le;
             TIMESTAMP_GT = 2057: timestamp_gt(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 2064 Gt;
             TIMESTAMP_GE = 2056: timestamp_ge(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 2065 Ge;
-            ARRAY_EQ = 744: array_eq(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 1070 Eq;
-            ARRAY_NE = 390: array_ne(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 1071 Ne;
+            ARRAY_EQ = 744: array_eq(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array_eq), operator 1070 Eq;
+            ARRAY_NE = 390: array_ne(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array_ne), operator 1071 Ne;
             CASH_EQ = 888: cash_eq(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 900 Eq;
             CASH_NE = 889: cash_ne(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 901 Ne;
             CASH_LT = 890: cash_lt(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 902 Lt;
@@ -474,6 +480,8 @@ macro_rules! builtin_procedures {
             CURRENT_SCHEMA = 1402: current_schema() -> NAME, null Strict, Stable, Always, scalar(current_schema), implementation Implementation::Session(SessionFunction::CurrentSchema);
             PG_TYPEOF = 1619: pg_typeof(ANY) -> REGTYPE, null CalledOnNullInput, Stable, Never, scalar(pg_typeof);
             OCTET_LENGTH_BYTEA = 720: octet_length(BYTEA) -> INT4, null Strict, Immutable, Propagate, scalar(octets);
+            SHA256 = 3420: sha256(BYTEA) -> BYTEA, null Strict, Immutable, Propagate, scalar(sha256);
+            ENCODE = 1946: encode(BYTEA, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(binary_encode);
             LOWER = 870: lower(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(lower);
             UPPER = 871: upper(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(upper);
             SUBSTR_TEXT_INT4_INT4 = 877: substr(TEXT, INT4, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_length);
@@ -821,12 +829,15 @@ macro_rules! builtin_procedures {
             // Overloads that participate in SQL resolution and regproc name
             // qualification, even without local value representations.
             BOOL_FROM_JSONB = 3556: bool(JSONB) -> BOOL, null Strict, Immutable, Always, declaration_only;
-            LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
-            UPPER_RANGE = 3849: upper(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
+            INT4_RANGE_2 = 3840: int4range(INT4, INT4) -> INT4_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::INT4_RANGE));
+            INT4_RANGE_3 = 3841: int4range(INT4, INT4, TEXT) -> INT4_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::INT4_RANGE));
+            LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RangeBound { upper: false, subtype: Oid::INVALID });
+            UPPER_RANGE = 3849: upper(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RangeBound { upper: true, subtype: Oid::INVALID });
             LOWER_MULTIRANGE = 4235: lower(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
             UPPER_MULTIRANGE = 4236: upper(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
 
             // Additional overloads used during operator resolution
+            CONSTRUCT_POINT = 1440: point(FLOAT8, FLOAT8) -> POINT, null Strict, Immutable, Propagate, scalar(construct_point);
             POINT_ADD = 1441: point_add(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 731 "+";
             POINT_SUB = 1442: point_sub(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 732 "-";
             POINT_MUL = 1443: point_mul(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 733 "*";

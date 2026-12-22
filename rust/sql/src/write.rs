@@ -53,6 +53,7 @@ impl<T> WriteTable<T> {
 }
 
 pub(crate) struct CompiledWrite<T> {
+    pub current_row: Option<values::ScalarValue>,
     pub details: crate::diagnostic::RowDetails,
     pub table: T,
     pub kind: WriteKind,
@@ -130,6 +131,7 @@ pub fn prepare_write<T>(
         }
     }
     Ok(CompiledWrite {
+        current_row: None,
         checks,
         details,
         table: table.handle,
@@ -245,6 +247,7 @@ impl<T> CompiledWrite<T> {
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
         let mut rows = writer.statement(&self.checks, eval);
+        rows.current_row = self.current_row.as_ref();
         executor::execute_write(&self.operation, parameters, &mut rows, storage, eval, control)
     }
 }

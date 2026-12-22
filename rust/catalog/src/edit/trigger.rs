@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Statement triggers depend automatically on the table and normally on
+//! Triggers depend automatically on the table and normally on
 //! their function. Replacing the function preserves its identity.
 use super::*;
 use sql_types::postgres::acl::Privileges;
@@ -23,7 +23,6 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         source: String,
-        commands: &crate::TriggerProgram,
         replace: bool,
     ) -> Result<(), Error> {
         check_name(name.table)?;
@@ -58,8 +57,9 @@ impl CatalogEdit<'_> {
             proretset: 0,
             provolatile: sql_types::postgres::routines::Volatility::Volatile,
             prokind: sql_types::postgres::routines::ProcedureKind::Function,
-            prosrc: source,
-            _body: serde_json::to_vec(commands).map_err(|_| Error::InvalidCatalog)?,
+            prosrc: source.clone(),
+            _body: serde_json::to_vec(&crate::relation::TriggerProgram::Block(source))
+                .map_err(|_| Error::InvalidCatalog)?,
         };
         if let Some(old) = previous {
             if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
@@ -94,7 +94,7 @@ impl CatalogEdit<'_> {
         function: Oid,
         event: i64,
         arguments: &[&str],
-        old_table: Option<&str>,
+        transitions: crate::TransitionNames,
     ) -> Result<(), Error> {
         check_name(name)?;
         if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
@@ -112,17 +112,7 @@ impl CatalogEdit<'_> {
         if proc.prorettype != Oid::TRIGGER {
             return Err(Error::InvalidTriggerFunction(proc.proname));
         }
-        if old_table.is_some() && !matches!(event, 8 | 16) {
-            return Err(Error::UnsupportedConstraint);
-        }
-        match proc.trigger_program()? {
-            crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
-            crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
-            crate::TriggerProgram::Statement(_) if event & 1 == 0 => {}
-            crate::TriggerProgram::UpdateRow(inserts)
-                if event & 1 != 0 && (inserts.is_empty() || event & !3 == 16) => {}
-            _ => return Err(Error::UnsupportedConstraint),
-        }
+        proc.trigger_source()?;
         let mut args = Vec::new();
         for argument in arguments {
             if argument.contains('\0') { return Err(Error::UnsupportedConstraint); }
@@ -148,8 +138,8 @@ impl CatalogEdit<'_> {
             tgattr: String::new(),
             tgargs: args,
             tgqual: None,
-            tgoldtable: old_table.map(str::to_owned),
-            tgnewtable: None,
+            tgoldtable: transitions.old,
+            tgnewtable: transitions.new,
         })?;
         let object = ObjectAddress::whole(Trigger::DEF.oid, oid);
         w.record_dependency(

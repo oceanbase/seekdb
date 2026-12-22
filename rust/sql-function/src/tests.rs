@@ -500,11 +500,23 @@ fn catalog_comparisons_accept_only_the_bound_literal_layouts() {
 }
 
 #[test]
+fn numeric_array_input_preserves_scale_nulls_and_bounds() {
+    use crate::conversion::postgres_input;
+    let parse = |value: &str| postgres_input(value.to_owned(), Oid::NUMERIC_ARRAY, -1);
+    assert_eq!(Oid::NUMERIC.array_type(), Some(Oid(1231)));
+    assert_eq!(parse("[0:2]={001.230, NULL, -4.56}"), Ok(text("[0:2]={1.230,NULL,-4.56}")));
+    assert!(parse("{1.2,bad}").is_err());
+}
+
+#[test]
 fn array_calls_preserve_bounds_and_remove_null_elements() {
     let mut remove = description(procedure::ARRAY_REMOVE);
     remove.argument_types = Box::new([Oid::INT4_ARRAY.sql_type(), Oid::INT4.sql_type()]);
     remove.return_type = Oid::INT4_ARRAY.sql_type();
     let remove = FunctionManager::prepare(remove).unwrap();
+    let mut lower = description(procedure::ARRAY_LOWER);
+    lower.argument_types[0] = Oid::INT4_ARRAY.sql_type();
+    let lower = FunctionManager::prepare(lower).unwrap();
     let mut upper = description(procedure::ARRAY_UPPER);
     upper.argument_types[0] = Oid::INT4_ARRAY.sql_type();
     let upper = FunctionManager::prepare(upper).unwrap();
@@ -513,6 +525,13 @@ fn array_calls_preserve_bounds_and_remove_null_elements() {
             .invoke(&[text("[3:5]={1,NULL,2}"), ScalarValue::NULL], &context)
             .unwrap();
         assert_eq!(result, text("[3:4]={1,2}"));
+        for (value, dim, expected) in [
+            (result.clone(), 1, ScalarValue::integer(3)),
+            (result.clone(), 2, ScalarValue::NULL),
+            (text("{}"), 1, ScalarValue::NULL),
+        ] {
+            assert_eq!(lower.invoke(&[value, ScalarValue::integer(dim)], &context), Ok(expected));
+        }
         assert_eq!(
             upper.invoke(&[result, ScalarValue::integer(1)], &context),
             Ok(ScalarValue::integer(4))

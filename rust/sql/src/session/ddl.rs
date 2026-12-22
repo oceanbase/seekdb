@@ -402,7 +402,7 @@ impl Session {
                         let warnings = ddl.change_function_privileges(grantees, rights, change, |resolver| {
                             match target {
                                 parser::FunctionTargets::Named(names) => names.into_iter()
-                                    .map(|name| routine::grant_function(resolver, name, notices))
+                                    .map(|name| routine::function_reference(resolver, name, notices))
                                     .collect(),
                                 parser::FunctionTargets::InSchemas(schemas) => Ok(resolver.functions_in_schemas(&schemas)?),
                             }
@@ -649,6 +649,12 @@ impl Session {
                 let relation = resolver.relation(name)?
                     .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
                 ddl.comment(relation.name(), object, text)?;
+                "COMMENT"
+            }
+            CommentFunction(reference, text) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                ddl.comment_function(routine::function_reference(resolver, reference, notices)?, text)?;
                 "COMMENT"
             }
             CommentDomainConstraint(target, constraint, text) => {

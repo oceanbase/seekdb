@@ -1,0 +1,41 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION head_ok(a int[]) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN a[1] > 0; END $$//
+CREATE FUNCTION positive(n int) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN n > 0; END $$//
+--delimiter ;
+CREATE DOMAIN heads AS int[] CONSTRAINT positive CHECK(head_ok(VALUE));
+CREATE DOMAIN pos AS int CHECK(positive(VALUE));
+CREATE TABLE members(a heads, n pos);
+INSERT INTO members VALUES(array[1],1);
+--error 23514
+INSERT INTO members VALUES(array[1],0);
+--error 2BP01
+DROP FUNCTION head_ok(int[]);
+--kill
+--start
+--delimiter //
+--error 23514
+DO $$ DECLARE v heads := array[1]; BEGIN v := 0 || v; END $$//
+--error 23514
+DO $$ DECLARE n pos := 1; BEGIN n := n - 1; END $$//
+CREATE OR REPLACE FUNCTION head_ok(a int[]) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN a[1] > 5; END $$//
+--delimiter ;
+--error 23514
+INSERT INTO members VALUES(array[2],2);
+INSERT INTO members VALUES(array[6],6);
+BEGIN;
+DROP FUNCTION head_ok(int[]) CASCADE;
+INSERT INTO members VALUES(array[0],1);
+ROLLBACK;
+--error 23514
+INSERT INTO members VALUES(array[0],1);
+DROP FUNCTION head_ok(int[]) CASCADE;
+--kill
+--start
+INSERT INTO members VALUES(array[0],1);
+SELECT * FROM members ORDER BY a[1];
+DROP TABLE members;
+DROP DOMAIN heads;
+DROP DOMAIN pos;
+DROP FUNCTION positive(int);
+--enable_query_log

@@ -1,0 +1,15 @@
+--disable_query_log
+--error 42883
+SELECT missing_name(1);
+--delimiter //
+CREATE FUNCTION look_up(i integer) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN i; END $$//
+--delimiter ;
+--error 42883
+SELECT look_up(1.5);
+--error 42883
+SELECT look_up(1,2);
+--error 42883
+SELECT upper(look_up(true));
+SELECT look_up(3);
+DROP FUNCTION look_up(integer);
+--enable_query_log

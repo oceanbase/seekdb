@@ -166,7 +166,7 @@ impl Session {
     ) -> error::Result<Reply> {
         let implicit = self.autocommit() && self.active.is_none();
         let (reply, changes) = self.with_statement(implicit, |session, access, writer, control, pending| {
-            session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))
+            session.execute_write(access, writer, control, pending, (write, None), super::execution_parameters(prepared))
         })?;
         self.publish_settings(changes);
         Ok(reply)
@@ -176,7 +176,7 @@ impl Session {
         &self,
         access: &Access<'_>,
         pending: &mut crate::rows::DeferredChecks,
-        write: crate::WriteSource<'_>,
+        write: (crate::WriteSource<'_>, Option<&str>),
         params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
         returning: Option<&mut Option<Vec<ScalarValue>>>,
     ) -> error::Result<u64> {
@@ -192,7 +192,7 @@ impl Session {
             notice: &notice,
             references: Default::default(),
             row_actions: Vec::new(),
-            transitions: Vec::new(),
+            triggers: crate::rows::Triggers::new(self, txn),
             returning,
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
             engine,
@@ -217,7 +217,7 @@ impl Session {
         writer: &mut Writer<'_>,
         control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
-        write: crate::WriteSource<'_>,
+        (write, cursor): (crate::WriteSource<'_>, Option<&str>),
         (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
@@ -229,12 +229,18 @@ impl Session {
         {
             return Err(TxFailure::StaleWrite.into());
         }
-        let plan = plan?;
+        let mut plan = plan?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         if writer.tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let table = access.resolve(&plan.target.table)?;
+        if let Some(name) = cursor {
+            if !plan.children.is_empty() || matches!(plan.target.kind, crate::WriteKind::Insert) {
+                return Err(sql_error::unsupported());
+            }
+            plan.target.current_row = Some(self.pl_portals.positioned_row(name, &table)?);
+        }
         writer.details = plan.target.details.clone();
         let (event, tag) = match plan.target.kind {
             crate::WriteKind::Insert if write.node.kind() == parser::NodeKind::Merge => {
@@ -255,11 +261,17 @@ impl Session {
                 &child
             };
             writer.row_actions.clear();
-            writer.bind_transitions(&table, relation, event)?;
+            writer.triggers.transitions.bind(&table, relation, event)?;
             writer.prepare_references(catalog, relation)?;
-            self.prepare_row_actions(access, writer, relation, event, Some(&target.table))?;
+            for action in &access.binding(&target.table)?.update_actions {
+                let mut nested = writer.nested();
+                nested.prepare_references(catalog, &action.target)?;
+                writer.row_actions.push(crate::rows::RowInsert {
+                    target: action.target.clone(), slots: action.slots.clone(), writer: nested,
+                });
+            }
             if index == 0 {
-                self.fire_triggers(writer, &table, event, true)?;
+                self.fire_triggers(writer, &table, event, true, pending)?;
             }
             changed += functions.evaluate(|eval| {
                 let result = if index == 0 {
@@ -272,7 +284,7 @@ impl Session {
             })?;
             self.finish_writes(access, writer, pending)?;
         }
-        self.fire_triggers(writer, &table, event, false)?;
+        self.fire_triggers(writer, &table, event, false, pending)?;
         let settings = functions.changes();
         pending.append(checks.into_inner());
         Ok((Reply::Command(tag, Some(changed)), settings))
@@ -296,19 +308,20 @@ impl Session {
                 let child = catalog.resolver(&snapshot).with_search_path(access.path)
                     .cascade_target(action.child())?;
                 nested.prepare_references(catalog, &child)?;
-                nested.bind_transitions(&child, &child, event)?;
-                self.prepare_row_actions(access, &mut nested, &child, event, None)?;
-                self.fire_triggers(&nested, &child, event, true)?;
+                nested.triggers.transitions.bind(&child, &child, event)?;
+                self.fire_triggers(&nested, &child, event, true, pending)?;
                 child
             } else {
                 catalog.key_relation(&snapshot, action.child())?
             };
             action.apply(&mut nested, catalog, &snapshot, &child)?;
+            nested.triggers.finish_rows(pending)?;
             work.append(nested.take_references());
             if let Some(event) = event {
-                self.fire_triggers(&nested, &child, event, false)?;
+                self.fire_triggers(&nested, &child, event, false, pending)?;
             }
         }
+        writer.triggers.finish_rows(pending)?;
         work.validate(catalog, writer, pending)
     }
 
@@ -349,9 +362,11 @@ impl Session {
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
+                    parallel_worker: false,
                     settings: Some((self.config.as_ref(), &self.settings)),
                     path: self.search_path(),
                     bindings: Default::default(),
+                    transitions: None,
                     reads: None,
                     owner: Some(&txn),
                     instance: &instance,
@@ -365,7 +380,7 @@ impl Session {
                     notice: &notice,
                     references: Default::default(),
                     row_actions: Vec::new(),
-                    transitions: Vec::new(),
+                    triggers: crate::rows::Triggers::new(self, &txn),
                     returning: None,
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     engine,

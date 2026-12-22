@@ -375,6 +375,11 @@ impl Compiler<'_, '_, '_> {
                 ty = array;
             } else if let Some(declared) = declared {
                 self.namespace.declared.insert(slot, declared);
+            } else if !ty.is_builtin() {
+                if let Some(domain) = self.resolver.domain_type(ty)? {
+                    ty = domain.base_type().oid();
+                    self.namespace.declared.insert(slot, domain);
+                }
             }
             let default = declaration
                 .default

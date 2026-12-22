@@ -1542,7 +1542,7 @@ impl Rows {
 
     pub(crate) fn with_visible<T>(
         &self, tablet: TabletId, view: ReadView, key: &[u8],
-        project: impl FnOnce(Option<&ResidentImage>, VisibleVersion) -> T,
+        project: impl FnOnce(Option<&ResidentImage>, VisibleVersion, Option<bool>) -> T,
     ) -> Option<T> {
         let tablets = self.tablets.0.read().unwrap();
         let rows = tablets.get(&tablet)?.read();
@@ -1550,7 +1550,7 @@ impl Rows {
             let chain = chain.lock().unwrap();
             if let Some((row, version)) = visible_row(chain.iter().rev(), view) {
                 return row.published_presence.is_none()
-                    .then(|| project(row.data.present().then_some(&row.data), version));
+                    .then(|| project(row.data.present().then_some(&row.data), version, row.was_present));
             }
         }
         None

@@ -76,6 +76,21 @@ impl Execution<'_, '_> {
         self.frame.program.namespace.parameter_name(slot).unwrap()
     }
 
+    pub(super) fn current_of(
+        &self, parsed: &mut crate::ParsedStatement<'_>, scope: Scope, dynamic: bool,
+    ) -> error::Result<Option<String>> {
+        let Some(name) = parsed.take_current_of() else { return Ok(None) };
+        if !dynamic {
+            let ns = &self.frame.program.namespace;
+            if let Some(slot) = ns.lookup(scope, None, &name) {
+                if ns.types[slot] == Oid::REFCURSOR {
+                    return self.portal_name(slot).map(Some);
+                }
+            }
+        }
+        Ok(Some(name))
+    }
+
     fn portal_name(&self, slot: usize) -> error::Result<String> {
         match &self.frame.slots[slot] {
             Datum::Null => Err(Diagnostic::error(
@@ -140,12 +155,13 @@ impl Execution<'_, '_> {
                     Source::Query(query) => (query, stmt.scope),
                 };
                 let access = self.access()?;
+                let mut locator = None;
                 let Prepared {
                     plan,
                     parameters,
                     source,
                     start,
-                } = self.prepare_cursor_query(&access, query, scope, run)?;
+                } = self.prepare_cursor_query(&access, query, scope, run, Some(&mut locator))?;
                 let scroll = open.scroll.unwrap_or_else(|| plan.supports_backward_scan());
                 let name = name.unwrap_or_else(|| portals.generate());
                 if generated {
@@ -162,7 +178,7 @@ impl Execution<'_, '_> {
                     self.frame.assign(open.slot, diagnostics::text(&name))?;
                 }
                 let id =
-                    portals.open(&name, plan.columns(), scroll, loop_body.is_some(), control)?;
+                    portals.open(&name, plan.columns(), locator, scroll, loop_body.is_some(), control)?;
                 let checks = RefCell::default();
                 let mut functions = Calls::new(self.session, &access).with_cursors(run.pull);
                 if self.pending.is_some() {

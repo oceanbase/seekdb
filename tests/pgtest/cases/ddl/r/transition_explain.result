@@ -1,0 +1,13 @@
+detail
+Named Tuplestore Scan
+  Output: item, balance
+rows=2
+Hash Full Join
+  Output: COALESCE(x.item, y.item), x.balance, y.balance
+  Hash Cond: (x.item = y.item)
+  ->  Named Tuplestore Scan
+        Output: x.item, x.balance
+  ->  Hash
+        Output: y.item, y.balance
+        ->  Named Tuplestore Scan
+              Output: y.item, y.balance
