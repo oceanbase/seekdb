@@ -283,20 +283,24 @@ impl Reader<'_> {
     pub(crate) fn index_classes(self, method: Oid, attrs: &[Attribute]) -> Result<String> {
         let types = attrs.iter().map(|a| {
             let oid = a.atttypid;
-            if oid >= Oid(FIRST) && self.resolver().is_enum(oid)? {
-                return Ok(Oid::ANYENUM);
+            if oid < Oid(FIRST) {
+                return Ok(oid);
             }
-            // A computed attribute has no source column storage kind.
-            if a._kind == 0 && oid >= Oid(FIRST) {
-                let ty = a.type_ref(self)?;
-                if ty.is_composite() {
-                    return Ok(Oid::RECORD);
-                }
-                if ty.record_element().is_some() {
-                    return Ok(Oid::ANYARRAY);
-                }
-            }
-            Ok(oid)
+            // A named type has its own OID but uses a polymorphic or base
+            // operator class. Resolve stored and computed fields identically.
+            let declared = a.type_ref(self)?;
+            let ty = declared.base_type();
+            Ok(if ty.is_named_enum() {
+                Oid::ANYENUM
+            } else if ty.is_composite() {
+                Oid::RECORD
+            } else if ty.record_element().is_some() || ty.enum_element().is_some() {
+                Oid::ANYARRAY
+            } else if ty.range_subtype().is_some() {
+                Oid::ANY_RANGE
+            } else {
+                ty.oid()
+            })
         }).collect::<Result<Vec<_>>>()?;
         Ok(IndexEntry::classes(method, types))
     }

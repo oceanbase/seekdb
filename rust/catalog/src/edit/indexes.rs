@@ -341,8 +341,7 @@ impl Writer<'_> {
         index.relpersistence.clone_from(&base.relpersistence);
         self.insert(&index)?;
         let mut numbers = Vec::new();
-        let mut collations = Vec::new();
-        let mut types = Vec::new();
+        let mut key_attrs = Vec::with_capacity(key_count);
         for (slot, (num, column)) in keys.iter().enumerate() {
             if column.definition.storage.virtual_only {
                 return Err(if role == IndexRole::Constraint {
@@ -357,12 +356,9 @@ impl Writer<'_> {
                 return Err(Error::NoOperatorClass("circle", "btree"));
             }
             self.insert(&attr)?;
-            collations.push(attr.attcollation);
-            types.push(if column.definition.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
-                Oid::ANYENUM
-            } else {
-                attr.atttypid
-            });
+            if slot < key_count {
+                key_attrs.push(attr);
+            }
             numbers.push(num.to_string());
         }
         self.insert(&IndexEntry {
@@ -380,8 +376,8 @@ impl Writer<'_> {
             indimmediate: (timing == crate::ConstraintTiming::Immediate).into(),
             indnullsnotdistinct: nulls_not_distinct.into(),
             indpred: None,
-            indcollation: crate::records::argument_vector(&collations[..key_count]),
-            indclass: IndexEntry::btree_classes(types.into_iter().take(key_count)),
+            indcollation: IndexEntry::collations(&key_attrs),
+            indclass: self.read.index_classes(crate::opclass::BTREE, &key_attrs)?,
             indoption: vec!["0"; key_count].join(" "),
             indkey: numbers.join(" "),
             indexprs: None,
