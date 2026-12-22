@@ -30,6 +30,30 @@ fn failure(session: &mut Session, source: &str) -> sql_error::Diagnostic {
 }
 
 #[test]
+fn language_selection_is_local_to_each_instance() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let named = crate::LanguageRegistry::new(None, &[&::plpgsql::Handler]).unwrap();
+    let a = Instance::with_languages(first.path(), true, named).unwrap();
+    let b = Instance::with_languages(second.path(), true, Default::default()).unwrap();
+    let config = Arc::new(Config::open(&first.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut named_only = Session::new(a.main, config.clone(), || false, 1);
+    let mut sql_only = Session::new(b.main, config, || false, 2);
+
+    let create = "CREATE FUNCTION answer() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 42; END $$";
+    query(&mut named_only, create).unwrap();
+    assert_eq!(failure(&mut sql_only, create).state, SqlState::FEATURE_NOT_SUPPORTED);
+    assert_eq!(failure(&mut named_only, "DO $$ BEGIN NULL; END $$").state,
+        SqlState::FEATURE_NOT_SUPPORTED);
+    let inline = "DO LANGUAGE plpgsql $$ BEGIN RAISE NOTICE 'named'; END $$";
+    assert_eq!(failure(&mut sql_only, inline).state, SqlState::FEATURE_NOT_SUPPORTED);
+    query(&mut named_only, inline).unwrap();
+    assert_eq!(named_only.drain_notices().next().unwrap().message, "named");
+    assert_eq!(query(&mut named_only, "SELECT answer()").unwrap()[0][0].as_i64().unwrap(), Some(42));
+    assert_eq!(query(&mut sql_only, "SELECT 6 * 7").unwrap()[0][0].as_i64().unwrap(), Some(42));
+}
+
+#[test]
 fn notices_capture_the_current_pl_stack_without_leaking_previous_frames() {
     with_session(|session| {
         query(session, "CREATE FUNCTION note() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE 'inside'; RETURN 1; END $$").unwrap();
