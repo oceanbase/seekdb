@@ -27,11 +27,17 @@ struct Witness {
 type Scope = Vec<Option<Witness>>;
 
 fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
+    // JsonRecord pairs a whole row with its bound field names. Null
+    // extension guards the conversion itself, never its field list.
+    let json_row = match &*e {
+        Expr::Call { function: Function::JsonRecord { .. }, operands, .. } => operands.first(),
+        _ => None,
+    };
     if let Expr::Call {
         function: Function::WholeRow(range, levels),
         return_type,
         ..
-    } = e
+    } = json_row.unwrap_or(&*e)
     {
         let Some(Some(witness)) = scopes
             .iter_mut()
@@ -57,11 +63,11 @@ fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
                 value,
             }
         };
-        if witness.project_row {
+        if witness.project_row && json_row.is_none() {
             *e = marker;
             return;
         }
-        let ty = return_type.clone();
+        let ty = if json_row.is_some() { Oid::JSON.sql_type() } else { return_type.clone() };
         let row = std::mem::replace(e, Expr::Null);
         *e = Expr::Call {
             function: Function::NullExtend,

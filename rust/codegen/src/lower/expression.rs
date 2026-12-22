@@ -627,7 +627,10 @@ impl<'a> Lowering<'a> {
             }
             Expr::Call { function: query::Function::JsonRecord { pretty }, operands, .. } => {
                 use sql_types::postgres::routines::SessionFunction;
-                let Some((Expr::Call { operands: fields, .. }, names)) = operands.split_first() else {
+                let Some((Expr::Call {
+                    function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(..),
+                    operands: fields, ..
+                }, names)) = operands.split_first() else {
                     return Err(LoweringError::Unsupported);
                 };
                 let (pretty, names) = if *pretty {

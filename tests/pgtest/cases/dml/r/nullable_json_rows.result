@@ -1,0 +1,12 @@
+k	row_to_json
+1	{"k":1,"x":7}
+2	NULL
+k	row_to_json
+1	{"k":1}
+2	NULL
+k	row_to_json
+1	{"x":null,"y":null}
+2	NULL
+k	row_to_json
+1	{"k":1}
+2	NULL
