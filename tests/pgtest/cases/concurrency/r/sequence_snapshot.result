@@ -1,0 +1,26 @@
+nextval
+5
+relname
+rr_observed
+nextval
+55
+sequencename	increment_by	last_value
+rr_observed	1	55
+sequencename	increment_by	last_value
+rr_observed	7	55
+relname
+rr_observed
+n
+10
+nextval
+1
+uncalled
+t
+n
+10
+n
+20
+last_value
+1
+nextval
+83

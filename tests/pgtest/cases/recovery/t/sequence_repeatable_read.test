@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE SEQUENCE rr_altered;
+CREATE SEQUENCE rr_dropped START 11;
+CREATE TABLE rr_rows(id int GENERATED ALWAYS AS IDENTITY (START 21), note int);
+-- Each first nextval commits a reservation newer than the calling
+-- transaction's snapshot. DDL must act on the locked sequence.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT nextval('rr_altered');
+ALTER SEQUENCE rr_altered INCREMENT BY 3;
+SELECT nextval('rr_altered');
+COMMIT;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT nextval('rr_dropped');
+DROP SEQUENCE rr_dropped;
+COMMIT;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT nextval('rr_rows_id_seq');
+TRUNCATE rr_rows RESTART IDENTITY;
+INSERT INTO rr_rows(note) VALUES(1) RETURNING id;
+COMMIT;
+SELECT last_value, is_called FROM rr_altered;
+SELECT last_value, is_called FROM rr_rows_id_seq;
+-- The new private generations persist exactly the ranges they consumed.
+--kill
+--start
+SELECT nextval('rr_altered');
+SELECT count(*) AS dropped FROM pg_class WHERE relname='rr_dropped';
+INSERT INTO rr_rows(note) VALUES(2);
+SELECT note,id FROM rr_rows ORDER BY note;
+DROP TABLE rr_rows;
+DROP SEQUENCE rr_altered;

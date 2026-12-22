@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE SEQUENCE rr_observed START 5;
+CREATE SEQUENCE rr_private;
+CREATE TABLE rr_regular(k int PRIMARY KEY, n int);
+INSERT INTO rr_regular VALUES(1, 10);
+SELECT nextval('rr_observed');
+--connect observer
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+-- Pin a catalog snapshot without locking the underlying sequence.
+SELECT relname FROM pg_class WHERE relname='rr_observed';
+--switch default
+ALTER SEQUENCE rr_observed RESTART WITH 55 INCREMENT BY 7;
+SELECT nextval('rr_observed');
+--switch observer
+-- The catalog definition is snapshot-visible, the counter is live.
+SELECT sequencename, increment_by, last_value FROM pg_sequences WHERE sequencename='rr_observed';
+COMMIT;
+SELECT sequencename, increment_by, last_value FROM pg_sequences WHERE sequencename='rr_observed';
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT relname FROM pg_class WHERE relname='rr_observed';
+SELECT n FROM rr_regular WHERE k=1;
+SELECT nextval('rr_private');
+--switch default
+ALTER SEQUENCE rr_observed RESTART WITH 83;
+UPDATE rr_regular SET n=20 WHERE k=1;
+--switch observer
+-- A sequence may see a newer reservation. The surrounding transaction
+-- still has its original snapshot and cannot overwrite the newer row.
+ALTER SEQUENCE rr_private RESTART WITH 99;
+SELECT last_value IS NULL AS uncalled FROM pg_sequences WHERE sequencename='rr_observed';
+SELECT n FROM rr_regular WHERE k=1;
+--error 40001
+UPDATE rr_regular SET n=30 WHERE k=1;
+ROLLBACK;
+SELECT n FROM rr_regular WHERE k=1;
+SELECT last_value FROM rr_private;
+--disconnect observer
+--switch default
+--kill
+--start
+SELECT nextval('rr_observed');
+DROP SEQUENCE rr_observed;
+DROP SEQUENCE rr_private;
+DROP TABLE rr_regular;
