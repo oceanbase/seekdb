@@ -1267,25 +1267,31 @@ impl Session {
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none() && self.autocommit();
-        let (columns, rows, changes) = self.with_statement(implicit, |session, access, _, control, pending| {
+        let ((columns, rows), labels) = self.with_statement(implicit, |session, access, _, control, pending| {
             let execution = compile(access, &mut PointReads::default())?;
             let (plan, parameters) = execution.parts();
             let checks = RefCell::new(crate::rows::DeferredChecks::default());
             let functions = functions::Calls::new(session, access).with_checks(&checks);
             let limit = output_batch_size(plan, access)?;
             let mut rows = Vec::new();
+            let mut retained = 0;
             functions.evaluate(|eval| {
                 plan.execute(parameters, access, control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(limit)? { rows.extend(batch); }
+                    while let Some(batch) = batches.next_batch(limit)? {
+                        control.account_rows(&mut retained, &batch)?;
+                        rows.extend(batch);
+                    }
                     Ok(())
                 })
             })?;
-            let changes = functions.changes();
+            // As for RETURNING, capture names before releasing the snapshot.
+            // with_statement publishes settings only for the winning attempt.
+            let output = (functions.output_columns(plan.columns(), &rows)?.into_owned(), rows);
+            let labels = write::returning_labels(access, Some(&output))?;
             pending.append(checks.into_inner());
-            Ok((plan.columns().to_vec(), rows, changes))
+            Ok((output, labels))
         })?;
-        emit(&columns, rows, ObjectNames(None))?;
-        self.publish_settings(changes);
+        emit(&columns, rows, ObjectNames(Some(Labels::Saved(&labels))))?;
         Ok(Reply::Rows)
     }
 

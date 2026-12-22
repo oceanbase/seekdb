@@ -1,0 +1,8 @@
+k	regclass	regtype	label
+1	pg_class	integer	ok
+k	regclass
+k	regclass
+2	pg_class
+k
+1
+2
