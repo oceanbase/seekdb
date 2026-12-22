@@ -688,10 +688,10 @@ pub enum LockSource {
     Inner(usize),
 }
 
-/// The table to lock and the slot carrying its physical row key.
+/// The table to lock and its projected slots in declared key order.
 pub struct RowMark {
     pub source: LockSource,
-    pub slot: usize,
+    pub slots: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Debug)]

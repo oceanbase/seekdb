@@ -393,7 +393,7 @@ impl Request {
             schema,
             alias,
             table: name,
-            primary_key: None,
+            ..Default::default()
         };
         Ok((
             Node::Projection {
