@@ -542,6 +542,7 @@ impl Session {
             low: 0,
             high: usize::MAX,
         };
+        let mut bound_record = None;
         let block = body.plpgsql
             && (polymorphic_block || result.builtin().is_some() || result.is_domain() || result.is_composite())
             && parser::anonymous_block(body.source, stack()).is_some_and(|program| {
@@ -556,7 +557,35 @@ impl Session {
                 }
                 if result.oid() == Oid::RECORD || result.is_composite() {
                     if !body.returns_set && result.is_composite() && result.oid() != Oid::RECORD {
-                        // Keep simple record constructors on the bound-expression path.
+                        // A single immutable row constructor can run in a schema
+                        // expression without a session callback. Bind anonymously
+                        // first. A named assignment would insert field casts and
+                        // hide a type error that PL must report at invocation.
+                        if let [parser::BlockStatement::Return { query: sql, .. }] = program.as_slice() {
+                            let bind = || -> Option<query::Expr> {
+                                if args.iter().any(|ty| ty.is_domain()) { return None; }
+                                let mut parsed = parser::parse(sql, crate::statement::postgres_mode(self.compile_settings()),
+                                    parser::ParseMode::Sql, stack()).ok()?;
+                                let mut value = self.bind_row_expression(
+                                    name, resolver, scope.clone(), parsed.sql_function_body(&aliases)?,
+                                    ddl::ExpressionUse::Assignment(Oid::RECORD.sql_type()),
+                                ).ok()?;
+                                if !value.is_immutable() { return None; }
+                                let query::Expr::Call {
+                                    function: query::Function::Record, return_type, operands, ..
+                                } = &mut value else { return None };
+                                let fields = resolver.composite_fields(result.oid()).ok()?;
+                                if operands.len() != fields.len() || !operands.iter().zip(&fields)
+                                    .all(|(expr, (_, ty))| expr.sql_type().as_ref() == Some(ty))
+                                {
+                                    return None;
+                                }
+                                *return_type = result.clone();
+                                Some(value)
+                            };
+                            bound_record = bind();
+                            return bound_record.is_none();
+                        }
                         return parser::record_body(body.source, stack()).is_none();
                     }
                     return (!body.returns_set && !outputs.is_empty()) || parser::block_row_query(&program).is_some();
@@ -601,7 +630,7 @@ impl Session {
                         )
                     })
             });
-        let program = if !block && body.plpgsql {
+        let program = if !block && body.plpgsql && bound_record.is_none() {
             parser::scalar_body(body.source, stack())
         } else {
             None
@@ -804,6 +833,8 @@ impl Session {
                 self.function_query(&access, body.source, &names, &args, &result, None, None)?;
             }
             query::FunctionBody::SqlQuery { result: result.oid(), outputs, updates, select }
+        } else if let Some(expr) = bound_record {
+            query::FunctionBody::Expression(Box::new(expr))
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {

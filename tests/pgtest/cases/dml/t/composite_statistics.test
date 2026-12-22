@@ -1,0 +1,26 @@
+--disable_query_log
+BEGIN;
+CREATE TYPE gauge AS (sample_value integer, sample_tag text);
+CREATE TABLE readings(source_tag text, id integer);
+--delimiter //
+CREATE FUNCTION as_gauge(n integer, label text) RETURNS gauge IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN RETURN ROW(n + 1, label); END
+$$//
+--delimiter ;
+CREATE STATISTICS gauge_dist (mcv) ON as_gauge(id,source_tag), id FROM readings;
+INSERT INTO readings VALUES ('a',5),('a',5),('b',8),('c',NULL);
+ANALYZE readings;
+SELECT as_gauge(id,source_tag) FROM readings ORDER BY id NULLS LAST;
+SELECT length(d.stxdexpr::text)>0 FROM pg_statistic_ext s JOIN pg_statistic_ext_data d
+  ON s.oid=d.stxoid WHERE s.stxrelid='readings'::regclass;
+SAVEPOINT mismatch;
+--delimiter //
+CREATE FUNCTION wrong_gauge(v integer) RETURNS gauge IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN RETURN ROW(v, v); END
+$$//
+--delimiter ;
+--error 42804
+SELECT wrong_gauge(5);
+ROLLBACK TO mismatch;
+DROP STATISTICS gauge_dist;
+ROLLBACK;
