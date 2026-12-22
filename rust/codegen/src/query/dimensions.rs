@@ -837,7 +837,7 @@ pub(super) fn small_loops<C: PlanCatalog>(
         {
             return Ok(None);
         }
-        if count == 0 && !catalog.estimated_rows(table)?.is_some_and(|n| n <= 16.0) {
+        if count == 0 && !catalog.estimated_rows(table)?.is_some_and(super::scan_cost::cheap_rescan) {
             return Ok(None);
         }
         count += 1;

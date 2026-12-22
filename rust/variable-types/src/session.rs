@@ -191,6 +191,11 @@ impl SessionSettings {
         })
     }
 
+    pub fn work_mem_bytes(&self) -> usize {
+        let Some(Value::Integer(kb)) = self.get(Key::WorkMem) else { unreachable!() };
+        usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
+    }
+
     pub fn boolean(&self, key: Key) -> bool {
         let Some(Value::Bool(value)) = self.get(key) else {
             unreachable!()

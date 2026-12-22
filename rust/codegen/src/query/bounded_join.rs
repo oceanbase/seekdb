@@ -96,7 +96,7 @@ pub(super) fn choose<C: PlanCatalog>(
     {
         return Ok(None);
     }
-    let Some(l) = catalog.estimated_rows(a)?.filter(|n| *n <= 16.) else {
+    let Some(l) = catalog.estimated_rows(a)?.filter(|n| super::scan_cost::cheap_rescan(*n)) else {
         return Ok(None);
     };
     if let LogicalPlan::Inline {
@@ -136,7 +136,7 @@ pub(super) fn choose<C: PlanCatalog>(
     if b.sampling.is_some() || b.index_hints.is_some() {
         return Ok(None);
     }
-    let Some(r) = catalog.estimated_rows(b)?.filter(|n| *n <= 16.) else {
+    let Some(r) = catalog.estimated_rows(b)?.filter(|n| super::scan_cost::cheap_rescan(*n)) else {
         return Ok(None);
     };
     let mut lhs = Vec::new();

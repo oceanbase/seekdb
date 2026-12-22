@@ -32,6 +32,8 @@ mod reduce;
 pub use reduce::contradiction;
 mod retained_group;
 mod set_cost;
+mod scan_cost;
+mod covering;
 mod ordered_union;
 mod window;
 mod record_join;
@@ -187,6 +189,11 @@ pub trait PlanCatalog {
     /// Input slots before projection, including hidden attributes.
     fn scan_layout(&self, _: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> { None }
     fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> { None }
+    // Use catalog statistics only when the decision needs a measured
+    // heap size. The generic estimate can depend on unconsumed handles.
+    fn analyzed_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
+        self.estimated_rows(table)
+    }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn product_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
         self.estimated_rows(table)
@@ -260,6 +267,7 @@ pub trait PlanCatalog {
     fn sort_enabled(&self) -> bool { true }
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
+    fn work_mem_bytes(&self) -> Option<usize> { None }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn incremental_sort_enabled(&self) -> bool { true }
     fn eager_aggregate_enabled(&self) -> bool { true }
@@ -712,7 +720,7 @@ fn join_tree<C: PlanCatalog>(
             if grouped && base == 0 && catalog.join_methods().hash && conditions.len() > 1
                 && filters.is_empty() => {
             match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
-                (Some(l), Some(r)) if l.min(r) > 16.0 => Some(l < r),
+                (Some(l), Some(r)) if !scan_cost::cheap_rescan(l.min(r)) => Some(l < r),
                 _ => None,
             }
         }
@@ -722,7 +730,7 @@ fn join_tree<C: PlanCatalog>(
                 && catalog.join_methods().hash => {
             match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
                 (Some(l), Some(r)) if base > 0 && l < r => Some(true),
-                (Some(l), Some(r)) if base == 0 && l <= r && r > 16.0 => Some(true),
+                (Some(l), Some(r)) if base == 0 && l <= r && !scan_cost::cheap_rescan(r) => Some(true),
                 _ => None,
             }
         }
@@ -774,7 +782,7 @@ fn join_tree<C: PlanCatalog>(
                 && a.sampling.is_none() && b.sampling.is_none() && b.index_hints.is_none()
                 && !catalog.join_methods().merge && !catalog.join_methods().hash
                 && catalog.join_methods().nested_loop && catalog.seqscan_enabled() =>
-            catalog.estimated_rows(b)?.is_some_and(|n| n<=16.0),
+            catalog.estimated_rows(b)?.is_some_and(scan_cost::cheap_rescan),
         _ => false,
     };
     let small_driver = match (&node, inputs.as_slice()) {
@@ -843,6 +851,12 @@ fn join_tree<C: PlanCatalog>(
     // A LATERAL first operand binds the preceding row supplied by the
     // caller. It is not a local input to the join, even on a FULL miss.
     let parameterized = base > 0 && matches!(node, LogicalPlan::Inline { lateral:true, .. });
+    let cover_key = match (&node, access_path) {
+        (LogicalPlan::Scan { table, .. }, Some(point_join::Access::Driver(key)))
+            if repeated && base == 0 && catalog.index_scans_enabled() && catalog.join_methods().hash =>
+            Some((key, catalog.estimated_payload(table)?)),
+        _ => None,
+    };
     let outer = input(node, &[], if parameterized { preceding } else { &slots }, parents, catalog, parameters)?;
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
     let mut gated_columns = Vec::new();
@@ -885,6 +899,8 @@ fn join_tree<C: PlanCatalog>(
             _ => None,
         }
     } else { None };
+    let covering = cover_key.filter(|&(key, payload)| !catalog.seqscan_enabled()
+        || first_rows.is_some_and(|n| scan_cost::prefer_covering(n, payload, &outer.columns, &[key])));
     let mut root = outer_node(outer.source);
     slots.push(outer.slots);
     let mut origins = vec![outer.origin];
@@ -900,13 +916,9 @@ fn join_tree<C: PlanCatalog>(
     let key_product = matches!(access_path, Some(point_join::Access::KeyProduct));
     let point_access = matches!(access_path, Some(point_join::Access::Lookup | point_join::Access::KeyProduct))
         && catalog.index_scans_enabled() && catalog.join_methods().nested_loop;
-    let covered_driver = match access_path {
-        Some(point_join::Access::Driver(key)) if repeated && base == 0 && slots[0].len() > 16
-            && catalog.index_scans_enabled() && catalog.join_methods().hash
-            && first_rows.is_some_and(|rows| rows > 16.0) => {
-            point_join::cover_driver(catalog, &mut root, key)?
-        }
-        _ => false,
+    let covered_driver = match covering {
+        Some((key, _)) => point_join::cover_driver(catalog, &mut root, key)?,
+        None => false,
     };
     let inject = base==0 && parents.is_empty() && filters.is_empty() && !first_row && catalog.join_methods().hash
         && matches!(inputs.as_slice(),[(LogicalPlan::Inline{lateral:true,..},query::JoinKind::Left,..),
@@ -982,7 +994,7 @@ fn join_tree<C: PlanCatalog>(
                 if matches!(input.as_ref(), PhysicalNode::IndexNestedLoopJoin(_)))
             && match &right {
                 LogicalPlan::Scan { table, lock: None, .. } if table.sampling.is_none() =>
-                    catalog.estimated_rows(table)?.is_some_and(|rows| rows <= 16.0),
+                    catalog.estimated_rows(table)?.is_some_and(scan_cost::cheap_rescan),
                 _ => false,
             };
         // A simple immutable projection can share the same scan buffer
@@ -1015,7 +1027,20 @@ fn join_tree<C: PlanCatalog>(
         let rescan = estimates.extend(probe_rows, &conditions) && !full_keys::singleton(&root);
         let single_pass_product = preserve_left && !first_row && !lateral && rescan
             && product::single_pass(&right, catalog)?;
-        let small = small_self || right_rows.is_some_and(|n| n <= 16.0);
+        // A non-indexed inequality revisits the entire inner scan. Cost
+        // buffering its rows once, before consuming the logical table.
+        let range_size = match (&right, right_rows, conditions.as_slice()) {
+            (LogicalPlan::Scan { table, .. }, Some(rows),
+             [test @ query::Predicate::Compare { operator, left, right, .. }])
+                if repeated && rescan && preserve_left && on_probes.is_empty() && test.is_immutable()
+                    && left.sql_type().is_some_and(|t| t.is_signed_integer())
+                    && right.sql_type().is_some_and(|t| t.is_signed_integer())
+                    && matches!(access::key_comparison(*operator), Some(query::Comparison::Lt
+                        | query::Comparison::Gt | query::Comparison::Le | query::Comparison::Ge)) =>
+                Some((rows, catalog.estimated_payload(table)?)),
+            _ => None,
+        };
+        let small = small_self || right_rows.is_some_and(scan_cost::cheap_rescan);
         let empty = preserve_left && left_nulls.is_none() && on_probes.is_empty()
             && matches!(conditions.as_slice(), [query::Predicate::Truth(e)] if e.is_null_literal()
                 || matches!(e, query::Expr::Boolean(false))
@@ -1260,7 +1285,7 @@ fn join_tree<C: PlanCatalog>(
         }));
         if method.is_none() && !lateral && left_nulls.is_none() && matches!(inner.source, Inner::Table(_))
             && !prefer_merge && !covered_driver
-            && matches!(driver_floor.zip(right_rows), Some((left, right)) if right > 16.0 && left >= right)
+            && matches!(driver_floor.zip(right_rows), Some((left, right)) if !scan_cost::cheap_rescan(right) && left >= right)
         {
             let widths = (slots.iter().map(Vec::len).sum(), inner.slots.len());
             let mut inputs: Vec<_> = slots.iter().map(Vec::as_slice).collect();
@@ -1447,6 +1472,10 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         let prefix = slots.len();
+        let range_rescan = matches!(inner.source, Inner::Table(_))
+            && range_size.zip(catalog.work_mem_bytes()).is_some_and(|((rows, payload), limit)|
+                scan_cost::fits_buffer(rows, payload, inner.slots.len(), limit));
+        let cache_small = small && (range_size.is_none() || range_rescan);
         let joined_input = subtree.is_some();
         let mut build_columns = Vec::new();
         if binary && !parents.is_empty() && !lateral && kind == query::JoinKind::Left
@@ -1683,16 +1712,6 @@ fn join_tree<C: PlanCatalog>(
             memoize::forwarded(&root, &inner.source, width, &slots[prefix - 1])
                 .or_else(|| if rescan { memoize::limited(&inner.source, width) } else { None })
         } else { None };
-        // A non-indexed range comparison must revisit the whole inner
-        // scan for each surviving prefix. Cache its rows, not the matches.
-        let range_rescan = repeated && rescan && preserve_left && on_probes.is_empty()
-            && matches!(inner.source, Inner::Table(_)) && (fanout_build || right_rows.is_some_and(|n| n <= 4096.0))
-            && matches!(conditions.as_slice(), [test @ query::Predicate::Compare {
-                operator, left, right, ..
-            }] if test.is_immutable() && left.sql_type().is_some_and(|t| t.is_signed_integer())
-                && right.sql_type().is_some_and(|t| t.is_signed_integer())
-                && matches!(access::key_comparison(*operator), Some(query::Comparison::Lt
-                    | query::Comparison::Gt | query::Comparison::Le | query::Comparison::Ge)));
         // Reopening a small table for every result of a projected
         // index join costs more than buffering it once.
         let buffer_scan = (buffer_scan || small_self && rescan) && method.is_none() && probe.is_none()
@@ -1700,7 +1719,7 @@ fn join_tree<C: PlanCatalog>(
         let filtered_left = binary && kind == query::JoinKind::Left && !early.is_empty()
             && !first_row && !lateral && parents.is_empty() && on_probes.is_empty()
             && method.is_none() && probe.is_none() && index_probe.is_none()
-            && matches!(inner.source, Inner::Table(_)) && small;
+            && matches!(inner.source, Inner::Table(_)) && cache_small;
         // When only a loop is available, compound ON conditions must
         // be rechecked for each preserved row. Reuse the unfiltered
         // inner scan instead of opening it for each comparison.
@@ -1713,7 +1732,7 @@ fn join_tree<C: PlanCatalog>(
             && (compound_loop || range_rescan || joined_input || repeat_append || (repeated || projected_join
                 || unconditional_left && (projected_scan || matches!(inner.source, Inner::Table(_)))) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
-        let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
+        let local = rescan && repeated && cache_small && method.is_none() && on_probes.is_empty() && !lateral
             && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))
             && conditions.iter().all(|p| product::local_filter(p) == Some(relation.0));
         // A false ON clause produces only the null extension. Avoid
@@ -1742,7 +1761,7 @@ fn join_tree<C: PlanCatalog>(
             || trailing_product && matches!(early.as_slice(), [query::Predicate::NullTest { negated: false, .. }]) {
             executor::plan::InnerReuse::Scan
         } else if projected_scalar && rescan || bitmap_anti || reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
-            && probe.is_none() && index_probe.is_none()) || (small && rescan) || (grouped && !lateral && !anti && !nullable_prefix
+            && probe.is_none() && index_probe.is_none()) || (cache_small && rescan) || (grouped && !lateral && !anti && !nullable_prefix
             && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
             && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])))) {
@@ -3574,7 +3593,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 };
                 let startup = operator == SetOperator::UnionAll && spec.order.is_empty()
                     && limit.count == Some(1) && limit.offset == 0;
-                let (mut child, _) = generate_input(branch, catalog, false, parents, operator != SetOperator::UnionAll, startup)?;
+                // A bounded UNION ALL can stop before reading both inputs.
+                let full_input = operator != SetOperator::UnionAll || limit.count.is_none();
+                let (mut child, _) = generate_input(branch, catalog, false, parents, full_input, startup)?;
                 if sorted && !ordered {
                     child.plan.root = PhysicalNode::Sort {
                         input: Box::new(child.plan.root), presorted: 0, window_order: false, keys: keys(),
@@ -3748,38 +3769,9 @@ fn scan<C: PlanCatalog>(
             return Ok(path);
         }
     }
-    // A set operator consumes every input tuple. A narrow covering
-    // index can avoid reading a wider heap even without a final ORDER BY.
-    if spec.set_member && hint.is_none() && !parallel && spec.lock.is_none()
-        && !spec.distinct && spec.group_keys.is_empty() && catalog.index_scans_enabled()
-        && (spec.order.is_empty() || spec.order.len() == spec.projection.len())
-    {
-        let columns = spec.projection.iter().map(|item| match &item.expression {
-            query::Expr::Column(query::ColumnRef::Column(var)) => Some(var.catalog_id()?.0),
-            _ => None,
-        }).collect::<Option<Vec<_>>>();
-        if let Some(keys) = columns.filter(|keys| !keys.is_empty()) {
-            let mut required = keys.iter().copied().collect::<std::collections::BTreeSet<_>>();
-            for term in &spec.filter { term.for_each_child(|expr| expr.read_columns(&mut required)); }
-            let required = required.into_iter().collect::<Vec<_>>();
-            let width: i32 = input.columns.iter().filter(|c| c.visibility != catalog_types::ColumnVisibility::Hidden)
-                .map(|c| i32::from(c.column_type.sql_type.oid().len_bytes())).filter(|w| *w > 0).sum();
-            // On a narrow heap a complete index walk saves no pages
-            // unless it also supplies the required ordering.
-            if let Some(path) = catalog.covering_index(&input.handle, &keys, &required)?
-                .filter(|_| !spec.order.is_empty() || width > 16)
-                .filter(|path| !path.fetch_heap && path.positions.iter().copied().eq(0..keys.len()))
-            {
-                if !spec.order.is_empty() && spec.order.iter().zip(&spec.projection).all(|(key, col)|
-                    !key.descending && !key.nulls_first && key.expression == col.expression)
-                {
-                    spec.input_order = path.positions;
-                }
-                let key = executor::plan::TupleSearch {
-                    heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
-                };
-                return Ok(AccessStrategy::Index { storage: path.storage, value: executor::plan::IndexSearch::Tuple(key) });
-            }
+    if spec.set_member && hint.is_none() && !parallel && spec.lock.is_none() && catalog.index_scans_enabled() {
+        if let Some(path) = covering::set_input(spec, source, input, catalog)? {
+            return Ok(path);
         }
     }
     if hint.is_none() && !parallel && !catalog.hash_aggregation_enabled() && catalog.index_scans_enabled() {
@@ -3804,12 +3796,14 @@ fn scan<C: PlanCatalog>(
         };
         let keys = spec.group_keys.iter().zip(&spec.order).map(|(group, order)| {
             let id = column(&group.expression)?;
-            (!order.descending && !order.nulls_first && column(&order.expression) == Some(id)).then_some(id)
+            (order.comparison == sql_types::query::SortComparison::Default
+                && !order.descending && !order.nulls_first && column(&order.expression) == Some(id)).then_some(id)
         }).collect::<Option<Vec<_>>>();
         if let Some(keys) = keys {
             let mut required = keys.iter().copied().collect::<std::collections::BTreeSet<_>>();
             let mut simple = true;
             for target in &spec.projection {
+                simple &= covering::supported(&target.expression);
                 target.expression.read_columns(&mut required);
                 target.expression.visit_group_inputs(&[], &mut |expr| {
                     if let Expr::Aggregate(agg) = expr {
@@ -3868,12 +3862,14 @@ fn scan<C: PlanCatalog>(
             for key in &spec.order {
                 key.expression.read_columns(&mut required);
             }
-            Some(required.into_iter().collect())
+            spec.projection.iter().all(|item| covering::supported(&item.expression))
+                .then(|| required.into_iter().collect())
         } else {
             spec.projection.iter().map(|item| column(&item.expression)).collect::<Option<Vec<_>>>()
         };
         let keys = spec.order.iter().map(|key| {
-            if key.descending || key.nulls_first { return None; }
+            if key.comparison != sql_types::query::SortComparison::Default
+                || key.descending || key.nulls_first { return None; }
             match &key.expression {
                 Expr::OutputRef { index, .. } => column(&spec.projection.get(index.0)?.expression),
                 expr => column(expr),
@@ -3942,9 +3938,11 @@ fn scan<C: PlanCatalog>(
     // A narrow, analyzed scan that fits on one page can test its
     // residuals without a second index-to-heap lookup.
     if hint.is_none() && catalog.seqscan_enabled() && !parallel && spec.order.is_empty()
-        && spec.filter.len() > 1 && input.columns.len() <= 16
-        && keys.len() < spec.filter.len()
-        && catalog.estimated_rows(source)?.is_some_and(|n| n <= 16.0)
+        && spec.filter.len() > 1 && keys.len() < spec.filter.len()
+        && match catalog.analyzed_rows(source)? {
+            Some(rows) => scan_cost::heap_pages(f64::from(rows), catalog.estimated_payload(source)?) <= 1.0,
+            None => false,
+        }
     {
         return Ok(AccessStrategy::Base(PrimaryKeySelection::Full));
     }

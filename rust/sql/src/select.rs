@@ -220,6 +220,7 @@ pub(crate) trait ReadCatalog {
     fn sort_enabled(&self) -> bool { true }
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
+    fn work_mem_bytes(&self) -> Option<usize> { None }
     fn debug_worker(&self, _root: &PhysicalNode<Self::Table, Self::Index>) -> bool { false }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn incremental_sort_enabled(&self) -> bool { true }
@@ -1333,8 +1334,12 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             .map(|table| table.slots.len())
     }
 
+    fn analyzed_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_rows(source.id)?)
+    }
+
     fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        if let Some(rows) = self.resolver.estimated_rows(source.id)? {
+        if let Some(rows) = self.analyzed_rows(source)? {
             return Ok(Some(rows));
         }
         // Without ANALYZE, estimate heap density over ten initial pages.
@@ -1479,6 +1484,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
 
     fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
+    fn work_mem_bytes(&self) -> Option<usize> { self.catalog.work_mem_bytes() }
     fn presorted_aggregate_enabled(&self) -> bool {
         self.catalog.presorted_aggregate_enabled()
     }

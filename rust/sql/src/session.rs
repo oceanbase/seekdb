@@ -1254,8 +1254,7 @@ impl Session {
     }
 
     fn sort_target(&self) -> usize {
-        let Some(Setting::Integer(kb)) = self.settings.get(Key::WorkMem) else { unreachable!() };
-        usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
+        self.settings.work_mem_bytes()
     }
 
     // Lock waits can restart this statement. Never expose a partial

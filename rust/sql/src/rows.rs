@@ -1418,6 +1418,10 @@ impl ReadCatalog for &Access<'_> {
         single_copy::enabled(self, root)
     }
 
+    fn work_mem_bytes(&self) -> Option<usize> {
+        self.settings.map(|(_, settings)| settings.work_mem_bytes())
+    }
+
     fn memoize_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableMemoize))
     }

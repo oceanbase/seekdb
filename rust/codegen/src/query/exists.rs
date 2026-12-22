@@ -85,7 +85,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     };
     let mut calls = f64::from(left);
     let mut bitmap = None;
-    let heap_pages = |rows: f64, payload: i64| (rows * (28. + payload as f64) / 8192.).ceil();
+    use super::scan_cost::{heap_pages, index_pages_cost};
     for p in filters {
         let Predicate::Compare {
             left: Expr::Column(ColumnRef::Column(v)),
@@ -113,7 +113,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     }
     let rows = f64::from(right);
     let heap = heap_pages(rows, catalog.estimated_payload(rhs)?);
-    let covering = 4. * (1. + (rows * 20. / (8192. * 0.9)).ceil());
+    let covering = index_pages_cost(rows, 8);
     let build = heap.min(covering) + rows * 0.0125;
     let point = calls * (4. + 0.0025 * rows.max(1.).log2()) < build;
     Ok(Some(Choice {
@@ -132,18 +132,7 @@ fn required_columns(
     slots: &[Vec<u64>],
     correlation: usize,
 ) -> Option<Vec<u64>> {
-    fn supported(expr: &Expr) -> bool {
-        match expr {
-            Expr::Column(ColumnRef::Column(v)) => v.catalog_id().is_some(),
-            Expr::Column(_)
-            | Expr::OuterColumn { .. }
-            | Expr::Call {
-                function: query::Function::WholeRow(..),
-                ..
-            } => false,
-            _ => !expr.any_child(|child| !supported(child)),
-        }
-    }
+    use super::covering::supported;
     if !spec.order.is_empty()
         || !spec.group_keys.is_empty()
         || !spec.having.is_empty()

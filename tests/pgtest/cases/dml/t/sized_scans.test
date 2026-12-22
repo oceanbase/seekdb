@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TEMP TABLE cargo(k integer, payload text);
+CREATE INDEX cargo_key ON cargo(k);
+INSERT INTO cargo SELECT g, repeat('a',256) FROM generate_series(1,3000) g;
+ANALYZE cargo;
+CREATE TEMP TABLE tag(k integer, payload text);
+CREATE INDEX tag_key ON tag(k);
+INSERT INTO tag SELECT g, 'a' FROM generate_series(1,3000) g;
+ANALYZE tag;
+VACUUM (ANALYZE) cargo;
+VACUUM (ANALYZE) tag;
+EXPLAIN (COSTS OFF) SELECT k FROM cargo UNION ALL SELECT k FROM tag;
+SELECT count(*), sum(k) FROM (SELECT k FROM cargo UNION ALL SELECT k FROM tag) AS u;
+DROP INDEX tag_key;
+CREATE TEMP TABLE targets(k integer);
+INSERT INTO targets VALUES (1),(2999),(3000),(3001);
+ANALYZE targets;
+CREATE TEMP TABLE aux(n integer);
+INSERT INTO aux VALUES (0),(1);
+ANALYZE aux;
+SET work_mem = '64kB';
+SELECT count(*),sum(tag.k) FROM targets LEFT JOIN tag ON targets.k < tag.k LEFT JOIN aux ON true;
+SET work_mem = '4MB';
+SELECT count(*),sum(tag.k) FROM targets LEFT JOIN tag ON targets.k < tag.k LEFT JOIN aux ON true;

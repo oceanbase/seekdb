@@ -630,10 +630,8 @@ pub(super) fn prefer_covering<C: PlanCatalog>(
         return Ok(false);
     };
     let rows = f64::from(n);
-    let width = catalog.estimated_payload(table)? as f64;
-    let heap = (rows * (28. + width) / 8192.).ceil();
-    let leaves = (rows * 20. / (8192. * 0.9)).ceil();
-    Ok(heap > 4. * (1. + leaves))
+    let heap = super::scan_cost::heap_pages(rows, catalog.estimated_payload(table)?);
+    Ok(heap > super::scan_cost::index_pages_cost(rows, 8))
 }
 
 /// A projected array needs only the selected key. A correlated equality
