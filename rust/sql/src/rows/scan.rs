@@ -124,9 +124,11 @@ fn endpoints(bounds: ScanBounds) -> (Option<i64>, Option<i64>) {
 }
 
 // Storage cursors borrow worker-local MVCC pages. Keep the snapshot and
-// exclusive physical key, and reopen only the next record on the new worker.
+// exclusive physical key. Buffer bounded raw records only after a second
+// request. SQL decoding, predicates and projections remain demand driven.
 #[derive(Clone)]
 struct Resumable {
+    memory: executor::MemoryBudget,
     engine: std::sync::Arc<engine::StorageEngine>,
     snapshot: engine::Snapshot,
     tablet: engine::TabletId,
@@ -136,6 +138,7 @@ struct Resumable {
 impl Resumable {
     fn new(access: &Access<'_>, read: &TabletRead, tablet: engine::TabletId) -> Self {
         Self {
+            memory: access.memory.clone(),
             engine: access.instance.engine().clone(),
             snapshot: access.snapshot.clone(),
             tablet,
@@ -161,22 +164,51 @@ impl storage_row::RowRead for Resumable {
         let mut lower = range.lower.map(<[u8]>::to_vec);
         let mut upper = range.upper.map(<[u8]>::to_vec);
         let reverse = range.reverse;
+        let mut remaining = range.limit;
+        let mut page = Vec::new().into_iter();
+        let mut charge = None;
+        let mut width = 1;
         Ok(Box::new(std::iter::from_fn(move || {
+            if let Some(record) = page.next() {
+                return Some(Ok(record));
+            }
+            drop(charge.take());
+            if remaining == 0 { return None; }
             let range = engine::ScanRange {
                 lower: lower.as_ref().map(Vec::as_slice),
                 upper: upper.as_ref().map(Vec::as_slice),
                 reverse,
-                limit: 1,
+                limit: width.min(remaining),
             };
             let mut scan = match read.open().and_then(|r| storage_row::RowRead::scan(&r, range)) {
                 Ok(scan) => scan,
                 Err(e) => return Some(Err(e)),
             };
-            scan.next().map(|row| row.inspect(|(key, _)| {
-                let bound = if reverse { &mut upper } else { &mut lower };
-                *bound = Excluded(key.clone());
-            }))
-        }).take(range.limit)))
+            let first = match scan.next()? {
+                Ok(row) => row,
+                Err(e) => return Some(Err(e)),
+            };
+            let mut buffer = Vec::new();
+            let mut reserved = read.memory.reserve();
+            for row in scan {
+                // If the next record fails or does not fit, retry it on demand
+                // from the last retained key. Never mask or expose an error early.
+                let Ok((key, value)) = row else { break };
+                if reserved.reserve_slot(&mut buffer).is_err()
+                    || reserved.grow(key.capacity() + value.len()).is_err() {
+                    break;
+                }
+                buffer.push((key, value));
+            }
+            let last = buffer.last().unwrap_or(&first);
+            let bound = if reverse { &mut upper } else { &mut lower };
+            *bound = Excluded(last.0.clone());
+            remaining -= buffer.len() + 1;
+            width = (width * 4).min(64);
+            page = buffer.into_iter();
+            charge = Some(reserved);
+            Some(Ok(first))
+        })))
     }
 }
 
