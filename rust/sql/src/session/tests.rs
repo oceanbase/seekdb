@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
 
+mod language;
 mod parallel;
 mod plpgsql;
 mod simple_case;
