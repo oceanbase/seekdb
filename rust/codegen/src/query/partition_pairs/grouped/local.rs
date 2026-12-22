@@ -181,8 +181,10 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
     for join in children.iter() {
         partial |= !disjoint(join, *slot)?
     }
-    let (_, combine, layout, group) = calls(expressions, input_layout, partial)?;
-    let mut branches = vec![];
+    // All branches have the same input layout. Derive the transition
+    // and final expressions once, before moving any child out of the plan.
+    let (local, combine, layout, group) = calls(expressions, input_layout, partial)?;
+    let mut branches = Vec::with_capacity(children.len());
     for join in std::mem::take(children) {
         let projected = Node::Projection {
             input: Box::new(join),
@@ -193,14 +195,12 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
         } else {
             sort(projected, input_layout, key)
         };
-        let (exprs, ..) =
-            calls(expressions, input_layout, partial).expect("validated aggregate phases");
         branches.push(Node::Aggregate {
             input: Box::new(source),
             input_layout: input_layout.clone(),
             keys: vec![key],
             sets: vec![],
-            expressions: exprs,
+            expressions: local.clone(),
             hashed: hash,
         });
     }

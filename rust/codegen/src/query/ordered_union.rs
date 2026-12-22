@@ -209,8 +209,10 @@ pub(super) fn merge_keys<T, I>(
     keys: &[SortKey],
     layout: &Arc<sql_types::RowLayout>,
 ) -> Node<T, I> {
-    if nodes.len() == 1 {
-        return nodes.pop().expect("nonempty merge input");
+    // Pruning may leave no streams. An empty Append is already ordered
+    // and terminates immediately without constructing a merge cursor.
+    if nodes.len() < 2 {
+        return nodes.pop().unwrap_or(Node::Append { children: nodes });
     }
     let right = nodes.split_off(nodes.len() / 2);
     Node::MergeAppend {
