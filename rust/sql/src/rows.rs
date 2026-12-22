@@ -1070,7 +1070,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn join_subtrees(&self, tables: [&BindingId; 2], keys: &[[u64; 2]],
-        filters: [&[query::Predicate]; 2], preserve: Option<[bool; 2]>) -> error::Result<Vec<[Vec<(BindingId, f32)>; 2]>> {
+        filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(BindingId, f32)>; 2]>> {
         for t in tables {
             if t.is_virtual() || self.binding(t)?.selected.is_some() {
                 return Ok(vec![]);
@@ -1086,7 +1086,7 @@ impl ReadCatalog for &Access<'_> {
             .collect::<Option<Vec<_>>>() else { return Ok(vec![]) };
         let terms = filters.map(|tests| partition_equalities(tests, &[]));
         let groups = self.resolver()?.join_subtrees(inputs.each_ref(), &keys,
-            terms.each_ref().map(Vec::as_slice), preserve)?;
+            terms.each_ref().map(Vec::as_slice), bounds)?;
         if groups.is_empty() { return Ok(vec![]) }
         let scans = [self.leaf_scans(tables[0])?,self.leaf_scans(tables[1])?];
         Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|

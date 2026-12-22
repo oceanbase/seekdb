@@ -338,7 +338,9 @@ impl Labels {
         };
         let mut append = vec!["Append".to_string()];
         let mut numbers = [1,1];
+        let ranks = levels::ranks(access, children);
         for (i, join) in children.iter().enumerate() {
+            if let Some(ranks) = &ranks { numbers = ranks[i]; }
             let lines = self
                 .independent
                 .as_ref()
@@ -346,6 +348,7 @@ impl Labels {
                 .or_else(|| self.empty_build(access, join))
                 .or_else(|| (first == 0).then(|| global::render(access, &self.ranges,
                     if aggregate || sort.is_some() { node } else { original })).flatten())
+                .or_else(|| (first == 0).then(|| levels::global(access,&self.ranges,join)).flatten())
                 .or_else(|| (first == 1).then(|| levels::render(access,&self.ranges,join,i+first,&mut numbers)).flatten())
                 .or_else(|| full_chain::render(access, &self.ranges, &self.using, i + first, join))
                 .or_else(|| subtree(access, &self.ranges, i + first, join))?;
@@ -387,7 +390,11 @@ fn output_term(
     }
     let (last, prefix) = ranges.split_last()?;
     if prefix.is_empty() {
-        let number = if matches!(node,Node::Append { .. }) { 0 } else { number };
+        if let Node::Append { children } = node {
+            // The children share a projection; the parent alias is
+            // unnumbered when the join operates on the whole append.
+            return output_term(access,ranges,0,children.first()?,slot);
+        }
         return Some(leaf(access,last,number,node,slot)?.1);
     }
     let Node::Join { outer, inner: Inner::Query(inner),

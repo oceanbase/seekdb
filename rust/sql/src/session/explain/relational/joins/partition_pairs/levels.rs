@@ -124,6 +124,10 @@ fn input(
     start: usize,
     slot: usize,
 ) -> Option<(Vec<String>, String, usize)> {
+    if start == 0 && driver.is_none() {
+        let (lines, term) = scan(access, range, 0, node, slot, None)?;
+        return Some((lines, term, 0));
+    }
     if let Node::Append { children } = node {
         let mut lines = vec!["Append".into()];
         let mut label = None;
@@ -137,6 +141,27 @@ fn input(
         let (lines, label) = scan(access, range, start, node, slot, driver)?;
         Some((lines, label, start + 1))
     }
+}
+
+pub(super) fn global(access: &Access<'_>, ranges: &[Range], node: &Node) -> Option<Vec<String>> {
+    let join = if let Node::Filter { input, .. } = node {
+        input.as_ref()
+    } else {
+        node
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Query(inner),
+        ..
+    } = join
+    else {
+        return None;
+    };
+    if !matches!(outer.as_ref(), Node::Append { .. }) && !matches!(inner.root, Node::Append { .. })
+    {
+        return None;
+    }
+    hash(access, ranges, node, &mut [0, 0], None)
 }
 
 pub(super) fn render(
@@ -260,4 +285,47 @@ fn hash(
     child(&mut hash, build);
     child(&mut lines, hash);
     Some(lines)
+}
+
+/// Number surviving scans in the partition map's order, independently
+/// of the order in which overlapping ranges produce join branches.
+pub(super) fn ranks(access: &Access<'_>, children: &[Node]) -> Option<Vec<[usize; 2]>> {
+    let slot = |mut n: &Node| loop {
+        match n {
+            Node::Filter { input, .. } | Node::Projection { input, .. } => n = input,
+            Node::Scan { table, .. } => {
+                let binding = access.binding(table).ok()?;
+                let mut leaves = binding.leaves();
+                let (i, _) = leaves.next()?;
+                return leaves.next().is_none().then_some(i);
+            }
+            _ => return None,
+        }
+    };
+    let mut result = Vec::new();
+    for node in children {
+        let n = if let Node::Filter { input, .. } = node {
+            input.as_ref()
+        } else {
+            node
+        };
+        let Node::Join {
+            outer,
+            inner: Inner::Query(inner),
+            method: JoinMethod::HashPairs { .. },
+            ..
+        } = n
+        else {
+            return None;
+        };
+        result.push([slot(outer)?, slot(&inner.root)?]);
+    }
+    for i in 0..2 {
+        let mut positions = (0..children.len()).collect::<Vec<_>>();
+        positions.sort_unstable_by_key(|&j| result[j][i]);
+        for (rank, j) in positions.into_iter().enumerate() {
+            result[j][i] = rank + 1;
+        }
+    }
+    Some(result)
 }

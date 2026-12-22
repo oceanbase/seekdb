@@ -17,12 +17,16 @@
 use super::*;
 
 struct Partners {
+    order: Vec<[usize; 2]>,
     left: Vec<Option<usize>>,
     right: Vec<Option<usize>>,
 }
 
 impl Partners {
     fn link(&mut self, i: usize, j: usize) -> bool {
+        if self.left[i].is_none() {
+            self.order.push([i, j]);
+        }
         *self.left[i].get_or_insert(j) == j && *self.right[j].get_or_insert(i) == i
     }
 
@@ -43,7 +47,12 @@ impl Partners {
         Ok(true)
     }
 
-    fn ranges(&mut self, a: &PartitionMap, b: &PartitionMap) -> Result<bool> {
+    fn ranges(
+        &mut self,
+        a: &PartitionMap,
+        b: &PartitionMap,
+        interval: Option<(i64, i64)>,
+    ) -> Result<bool> {
         // Sweep consecutive lower and upper bounds. At an endpoint the
         // old interval has already ended and the next one may start.
         let mut left = Ranges::new(a);
@@ -54,11 +63,27 @@ impl Partners {
                 (Some(_), None) => Ordering::Less,
                 _ => Ordering::Greater,
             };
+            let start = if order.is_gt() {
+                right.event()
+            } else {
+                left.event()
+            };
             if !order.is_gt() {
                 left.advance()?;
             }
             if !order.is_lt() {
                 right.advance()?;
+            }
+            if let Some((lo, hi)) = interval {
+                if matches!(start, Some([Datum::Number(n)]) if *n>hi) {
+                    break;
+                }
+                if [left.event(), right.event()]
+                    .iter()
+                    .any(|e| matches!(e,Some([Datum::Number(n)]) if *n<=lo))
+                {
+                    continue;
+                }
             }
             if let (Some(i), Some(j)) = (left.owner(), right.owner()) {
                 if !self.link(i, j) {
@@ -122,32 +147,35 @@ impl<'a> Ranges<'a> {
 pub(super) fn pairs(
     a: &PartitionMap,
     b: &PartitionMap,
-    preserve: [bool; 2],
+    bounds: query::PartitionJoinBounds,
 ) -> Result<Option<Vec<[usize; 2]>>> {
+    let query::PartitionJoinBounds { preserve, interval } = bounds;
     let mut pairs = Partners {
+        order: vec![],
         left: vec![None; a.items.len()],
         right: vec![None; b.items.len()],
     };
-    if let (Some(i), Some(j)) = (default(a), default(b)) {
-        pairs.link(i, j);
-    }
     let unique = match a.strategy {
-        Strategy::Range => pairs.ranges(a, b)?,
+        Strategy::Range => pairs.ranges(a, b, interval)?,
         Strategy::List => pairs.lists(a, b)?,
         Strategy::Hash => false,
     };
+    // The common default can own a prefix before the first range,
+    // or values absent from both lists. A bounded inner join needs
+    // this pair only if the prefix intersects its permitted interval.
+    if let (Some(i), Some(j)) = (default(a), default(b)) {
+        let prefix=interval.is_none_or(|(lo,_)| ![a,b].iter().any(|map|
+            matches!(map.items.first(),Some((_,Bound::Range(start,_)))
+                if matches!(start.as_slice(),[Datum::Min]) || matches!(start.as_slice(),[Datum::Number(n)] if *n<=lo))));
+        if prefix && !pairs.link(i, j) {
+            return Ok(None);
+        }
+    }
     if !unique
         || preserve[0] && pairs.left.contains(&None)
         || preserve[1] && pairs.right.contains(&None)
     {
         return Ok(None);
     }
-    Ok(Some(
-        pairs
-            .left
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, j)| Some([i, j?]))
-            .collect(),
-    ))
+    Ok(Some(pairs.order))
 }

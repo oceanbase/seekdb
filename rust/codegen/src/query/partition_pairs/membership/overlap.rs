@@ -73,7 +73,15 @@ pub(super) fn build<C: PlanCatalog>(
     let Some(routes) = conditions.iter().map(equality).collect::<Option<Vec<_>>>() else {
         return Ok(None);
     };
-    let groups = catalog.join_subtrees(tables, &routes, [filters, &[]], Some([anti, false]))?;
+    let groups = catalog.join_subtrees(
+        tables,
+        &routes,
+        [filters, &[]],
+        Some(query::PartitionJoinBounds {
+            preserve: [anti, false],
+            interval: None,
+        }),
+    )?;
     if groups.is_empty() {
         return Ok(None);
     }
@@ -108,7 +116,7 @@ pub(super) fn build<C: PlanCatalog>(
             Node::Append { children }
         }
     };
-    let children = groups
+    let mut children: Vec<_> = groups
         .into_iter()
         .map(|[a, b]| Node::Join {
             outer: Box::new(branch(a, &predicates)),
@@ -136,5 +144,9 @@ pub(super) fn build<C: PlanCatalog>(
             },
         })
         .collect();
-    Ok(Some(Node::Append { children }))
+    Ok(if children.len() == 1 {
+        children.pop()
+    } else {
+        Some(Node::Append { children })
+    })
 }

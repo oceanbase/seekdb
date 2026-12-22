@@ -74,7 +74,7 @@ impl Tree {
         other: &Self,
         keys: &[[usize; 2]],
         groups: &mut Vec<[Vec<usize>; 2]>,
-        preserve: Option<[bool; 2]>,
+        bounds: Option<query::PartitionJoinBounds>,
     ) -> Result<bool> {
         let (Some((a, l)), Some((b, r))) = (&self.branch, &other.branch) else {
             return Ok(false);
@@ -100,9 +100,15 @@ impl Tree {
             .eq(b.items.iter().map(|x| &x.1))
         {
             (0..l.len()).map(|i| [i, i]).collect()
-        } else if let Some(preserve) = preserve {
-            let Some(pairs) = overlap::pairs(a, b, preserve)? else {
-                return Ok(false);
+        } else if let Some(bounds) = bounds {
+            let Some(pairs) = overlap::pairs(a, b, bounds)? else {
+                // A leaf with two partners cannot be repeated without
+                // duplicating unmatched rows. Keep this subtree intact.
+                if self.leaves.is_empty() || other.leaves.is_empty() {
+                    return Ok(false);
+                }
+                groups.push([self.leaves.clone(), other.leaves.clone()]);
+                return Ok(true);
             };
             pairs
         } else {
@@ -116,7 +122,7 @@ impl Tree {
         }
         for [i, j] in pairs {
             let (x, y) = (&l[i], &r[j]);
-            if !x.leaves.is_empty() && !x.split(y, keys, groups, preserve)? {
+            if !x.leaves.is_empty() && !x.split(y, keys, groups, bounds)? {
                 groups.push([x.leaves.clone(), y.leaves.clone()]);
             }
         }
@@ -152,7 +158,7 @@ impl Reader<'_> {
         tables: [&Relation; 2],
         keys: &[[usize; 2]],
         filters: [&[(&query::Expr, Datum)]; 2],
-        preserve: Option<[bool; 2]>,
+        bounds: Option<query::PartitionJoinBounds>,
     ) -> Result<Vec<[Vec<usize>; 2]>> {
         let tree = |i: usize| -> Result<_> {
             let t = tables[i];
@@ -181,8 +187,8 @@ impl Reader<'_> {
                     .as_ref()
                     .is_some_and(|(_, children)| children.iter().any(|c| c.branch.is_some()))
             });
-            if nested || unequal && preserve.is_some() {
-                a.split(&b, keys, &mut groups, preserve)?;
+            if nested || unequal && bounds.is_some() {
+                a.split(&b, keys, &mut groups, bounds)?;
             }
         }
         Ok(groups)

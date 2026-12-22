@@ -125,6 +125,14 @@ pub enum JoinKind {
     Anti,
 }
 
+/// Constraints on matching partition routes for an equality join.
+/// A bounded interval is valid only for a single integer routing key.
+#[derive(Clone, Copy)]
+pub struct PartitionJoinBounds {
+    pub preserve: [bool; 2],
+    pub interval: Option<(i64, i64)>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sources<Predicate> {
     pub nodes: Vec<(SourceId, Source<Predicate>)>,

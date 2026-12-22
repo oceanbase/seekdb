@@ -221,7 +221,7 @@ pub trait PlanCatalog {
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
-        _filters: [&[query::Predicate]; 2], _preserve: Option<[bool; 2]>) -> Result<Vec<[Vec<(Self::Table, f32)>; 2]>, Self::Error> { Ok(Vec::new()) }
+        _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> Result<Vec<[Vec<(Self::Table, f32)>; 2]>, Self::Error> { Ok(Vec::new()) }
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }

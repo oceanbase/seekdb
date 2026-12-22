@@ -270,7 +270,19 @@ impl Request {
             matches!(self.kind, JoinKind::Left | JoinKind::Full),
             matches!(self.kind, JoinKind::Right | JoinKind::Full),
         ];
-        let groups = catalog.join_subtrees(tables, &self.routes, tests, Some(preserve))?;
+        let interval = match self.routes.as_slice() {
+            [[id, _]] if self.kind == JoinKind::Inner => {
+                match access::index_search_key(&access::search_keys(tests[0]), *id, true) {
+                    Some(executor::plan::IndexSearch::SignedRange { lower, upper }) => {
+                        Some((lower, upper))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let bounds = query::PartitionJoinBounds { preserve, interval };
+        let groups = catalog.join_subtrees(tables, &self.routes, tests, Some(bounds))?;
         if groups.is_empty() {
             if scans.is_some()
                 || !self.post.is_empty()
@@ -321,6 +333,7 @@ impl Request {
             .collect::<Result<Vec<_>, _>>()?;
         let mut children = Vec::new();
         for [a, b] in groups {
+            let fewer_scans = a.len() < b.len();
             let (outer, n) = branch(0, a)?;
             let (inner, m) = branch(1, b)?;
             let join = computed::chain::keyed_hash(
@@ -329,7 +342,7 @@ impl Request {
                 columns.clone(),
                 x,
                 keys.clone(),
-                n < m,
+                n < m || n == m && fewer_scans,
                 self.kind,
             );
             children.push(if post.is_empty() {
@@ -341,7 +354,11 @@ impl Request {
                 }
             });
         }
-        *root = Node::Append { children };
+        *root = if children.len() == 1 {
+            children.pop().unwrap()
+        } else {
+            Node::Append { children }
+        };
         spec.filter.clear();
         if self.kind == JoinKind::Inner {
             for pair in self.routes {
