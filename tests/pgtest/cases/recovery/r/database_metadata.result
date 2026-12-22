@@ -1,0 +1,41 @@
+exposed_metadata
+0
+relname	relfilenode
+receipts_id_seq	0
+tickets	0
+id
+10
+ticket
+100
+id
+70
+ticket
+900
+ticket
+101
+ticket
+901
+stable	v
+t	t
+own_counter
+t
+advanced
+t
+stable	v	ok
+t	420	t
+advanced
+t
+advanced
+t
+leftovers
+0
+ticket
+7
+v
+8
+stable	v	ok
+t	420	t
+ids
+2
+dropped
+0

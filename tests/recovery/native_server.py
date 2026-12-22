@@ -576,8 +576,8 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v31", version
-    for old_version in (b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+    assert version == b"pg-catalog-v32", version
+    for old_version in (b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
         marker.write_bytes(old_version)
         result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
