@@ -22,14 +22,19 @@ use std::ops::ControlFlow;
 use values::ScalarValue;
 
 enum ArrayItems {
-    Slice(Option<Datum>),
+    Slices(Oid, Box<dyn Iterator<Item = Array>>),
     Elements(SqlType, std::vec::IntoIter<Option<String>>),
 }
 
 impl ArrayItems {
     fn next(&mut self, resolver: Resolver<'_, '_>) -> Option<error::Result<Datum>> {
         match self {
-            Self::Slice(value) => value.take().map(Ok),
+            Self::Slices(oid, slices) => slices.next().map(|slice| {
+                Ok(Datum::Scalar(
+                    *oid,
+                    crate::system_view::text(slice.to_string()),
+                ))
+            }),
             Self::Elements(ty, values) => values.next().map(|text| match text {
                 None => Ok(Datum::Null),
                 Some(text) => Datum::decode(resolver, ty.clone(), text, 0),
@@ -88,7 +93,7 @@ impl Execution<'_, '_> {
             .ok_or_else(sql_error::invalid_row)?;
         let values =
             Array::parse(std::str::from_utf8(bytes)?, codec).ok_or_else(sql_error::invalid_row)?;
-        let dims = usize::from(!values.elements.is_empty());
+        let dims = values.dimensions.len();
         let slice = spec.slice;
         if slice > dims {
             return Err(Diagnostic::error(
@@ -109,7 +114,10 @@ impl Execution<'_, '_> {
                 )
                 .into());
             }
-            Ok(ArrayItems::Slice(Some(array)))
+            let slices = values
+                .into_slices(slice)
+                .ok_or_else(sql_error::invalid_row)?;
+            Ok(ArrayItems::Slices(ty, Box::new(slices)))
         } else if array_target {
             Err(Diagnostic::error(
                 SqlState::DATATYPE_MISMATCH,
@@ -300,7 +308,7 @@ impl Execution<'_, '_> {
         scope: Scope,
         run: Run<'_>,
     ) -> error::Result<Datum> {
-        const MAX_DIMENSIONS: usize = 6;
+        const MAX_DIMENSIONS: usize = Array::MAX_DIMENSIONS;
         let mut result = self.frame.slots[slot].clone();
         let query = || {
             let lhs = value.assignment.as_deref().unwrap_or_default();
@@ -386,32 +394,11 @@ impl Execution<'_, '_> {
                     error
                 }
             })?;
-        let [index] = indices.as_slice() else {
-            let error = if indices.iter().any(ScalarValue::is_null) {
-                Diagnostic::error(
-                    SqlState::NULL_VALUE_NOT_ALLOWED,
-                    "array subscript in assignment must not be null",
-                )
-                .into()
-            } else if matches!(array, Datum::Null) {
-                sql_error::unsupported()
-            } else {
-                let input = scalar::postgres_text(&array.scalar()?, ty)?;
-                let input = Array::parse(&input, ty).ok_or_else(sql_error::invalid_row)?;
-                let message = if input.elements.is_empty() {
-                    "array subscript out of range"
-                } else {
-                    "wrong number of array subscripts"
-                };
-                Diagnostic::error(SqlState::ARRAY_SUBSCRIPT_ERROR, message).into()
-            };
-            return Err(if key.subquery { context(error) } else { error });
-        };
         let updated = scalar::assign_array(
             &array.scalar()?,
             ty,
             engine::MAX_ROW_BYTES,
-            std::iter::once(Ok((index.clone(), replacement))),
+            std::iter::once(Ok((indices, replacement))),
         )
         .map_err(|error| {
             if key.subquery {

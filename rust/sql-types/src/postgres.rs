@@ -63,6 +63,7 @@ mod network;
 pub use network::Network;
 pub use money::Money;
 pub mod routines;
+pub mod polymorphic;
 
 /// A catalog object number, interpreted within a catalog and database.
 #[repr(transparent)]
@@ -161,7 +162,8 @@ types! {
     INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
     TEXT_ARRAY = 1009, "_text", -1;
-    INT8_ARRAY = 1016, "_int8", -1, catalog_only;
+    INT8_ARRAY = 1016, "_int8", -1;
+    POINT_ARRAY = 1017, "_point", -1;
     FLOAT4_ARRAY = 1021, "_float4", -1;
     FLOAT8_ARRAY = 1022, "_float8", -1;
     OID_ARRAY = 1028, "_oid", -1;
@@ -175,6 +177,7 @@ types! {
     TIMESTAMP = 1114, "timestamp", 8;
     TIMESTAMPTZ = 1184, "timestamptz", 8;
     INTERVAL = 1186, "interval", 16;
+    NUMERIC_ARRAY = 1231, "_numeric", -1;
     TIME_WITH_TIME_ZONE = 1266, "timetz", 12, catalog_only;
     NUMERIC = 1700, "numeric", -1;
     REFCURSOR = 1790, "refcursor", -1;
@@ -196,13 +199,17 @@ types! {
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
     JSONB = 3802, "jsonb", -1, catalog_only;
-    ANY_RANGE = 3831, "anyrange", -1, catalog_only;
+    ANY_RANGE = 3831, "anyrange", -1;
+    INT4_RANGE = 3904, "int4range", -1;
+    INT4_MULTIRANGE = 4451, "int4multirange", -1, catalog_only;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGROLE = 4096, "regrole", 4;
     ANY_MULTIRANGE = 4537, "anymultirange", -1, catalog_only;
     XID8 = 5069, "xid8", 8;
     ANYCOMPATIBLE = 5077, "anycompatible", 4;
     ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
+    ANYCOMPATIBLENONARRAY = 5079, "anycompatiblenonarray", 4;
+    ANYCOMPATIBLERANGE = 5080, "anycompatiblerange", -1;
 }
 
 /// The signed scalar carrier preserves unsigned WAL order by flipping the high bit.
@@ -305,6 +312,15 @@ impl Oid {
         }
     }
 
+    pub const fn type_kind(self) -> &'static str {
+        match self {
+            Self::INT4_RANGE => "r",
+            Self::INT4_MULTIRANGE => "m",
+            _ if self.pseudo() => "p",
+            _ => "b",
+        }
+    }
+
     pub const fn pseudo(self) -> bool {
         matches!(
             self,
@@ -320,6 +336,8 @@ impl Oid {
                 | Self::ANYENUM
                 | Self::ANYCOMPATIBLE
                 | Self::ANYCOMPATIBLEARRAY
+                | Self::ANYCOMPATIBLENONARRAY
+                | Self::ANYCOMPATIBLERANGE
                 | Self::TABLE_AM_HANDLER
                 | Self::INDEX_AM_HANDLER
                 | Self::LANGUAGE_HANDLER
@@ -349,7 +367,9 @@ impl Oid {
             Self::CIDR_ARRAY => "cidr[]",
             Self::FLOAT4_ARRAY => "real[]",
             Self::FLOAT8_ARRAY => "double precision[]",
+            Self::POINT_ARRAY => "point[]",
             Self::TEXT_ARRAY => "text[]",
+            Self::NUMERIC_ARRAY => "numeric[]",
             Self::NAME_ARRAY => "name[]",
             Self::ACLITEM_ARRAY => "aclitem[]",
             Self::TIMESTAMP => "timestamp without time zone",
@@ -367,6 +387,7 @@ impl Oid {
             Self::UNKNOWN => "X",
             _ if self.pseudo() => "P",
             Self::CIRCLE | Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
+            Self::INT4_RANGE | Self::INT4_MULTIRANGE => "R",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
@@ -378,9 +399,9 @@ impl Oid {
             Self::INT2_VECTOR
             | Self::OID_VECTOR
             | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
-            | Self::INT2_ARRAY | Self::INT8_ARRAY
+            | Self::INT2_ARRAY | Self::INT8_ARRAY | Self::NUMERIC_ARRAY
             | Self::OID_ARRAY | Self::REGCLASS_ARRAY
-            | Self::CHAR_ARRAY
+            | Self::CHAR_ARRAY | Self::POINT_ARRAY
             | Self::TEXT_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",
             _ => "U",
@@ -442,4 +463,4 @@ comparisons! {
 }
 
 mod array;
-pub use array::{Array, decode_text_array, encode_text_array};
+pub use array::{Array, ArrayDimension, ArrayInputError, decode_text_array, encode_text_array};

@@ -322,3 +322,135 @@ END $$",
         );
     });
 }
+
+#[test]
+fn after_rows_and_transition_tables_share_the_statement_budget() {
+    const LIMIT: usize = 12 * 1024;
+    with_session(|session| {
+        session.memory = executor::MemoryBudget::new(LIMIT, None);
+        for sql in [
+            "CREATE TABLE sales(id int PRIMARY KEY, body text)",
+            "CREATE TABLE audit(id int)",
+            "CREATE TABLE copies(body text)",
+            "CREATE FUNCTION log_row() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               INSERT INTO audit VALUES(NEW.id);
+               IF NEW.id = 4 THEN RAISE EXCEPTION 'rejected'; END IF;
+               IF NEW.id = 5 THEN INSERT INTO copies VALUES (NEW.body); END IF;
+               RETURN NULL;
+             END $$",
+            "CREATE FUNCTION log_set() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN INSERT INTO audit SELECT -id FROM inserted; RETURN NULL; END $$",
+            "CREATE FUNCTION produce_body(t text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+             BEGIN RETURN NEXT t; END $$",
+            "CREATE FUNCTION copy_row() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RETURN NULL; END $$",
+            "CREATE TRIGGER row_log AFTER INSERT ON sales FOR EACH ROW EXECUTE FUNCTION log_row()",
+            "CREATE TRIGGER set_log AFTER INSERT ON sales REFERENCING NEW TABLE AS inserted EXECUTE FUNCTION log_set()",
+            "CREATE TRIGGER copied AFTER INSERT ON copies FOR EACH ROW EXECUTE FUNCTION copy_row()",
+        ] {
+            query(session, sql).unwrap();
+        }
+        let wide = "x".repeat(8192);
+        let insert = |id| format!("INSERT INTO sales VALUES ({id},'{wide}')");
+        query(session, &insert(1)).unwrap();
+        session.memory.reserve().grow(LIMIT).unwrap();
+        for (sql, state) in [
+            (
+                format!("{},(3,'{wide}')", insert(2)),
+                SqlState::OUT_OF_MEMORY,
+            ),
+            (insert(4), SqlState::RAISE_EXCEPTION),
+            (insert(5), SqlState::OUT_OF_MEMORY),
+            (
+                format!("INSERT INTO copies SELECT * FROM produce_body('{wide}')"),
+                SqlState::OUT_OF_MEMORY,
+            ),
+            (
+                format!("INSERT INTO copies VALUES ('{wide}'),('{wide}')"),
+                SqlState::OUT_OF_MEMORY,
+            ),
+        ] {
+            assert_eq!(failure(session, &sql).state, state);
+            session.memory.reserve().grow(LIMIT).unwrap();
+        }
+        query(session, "BEGIN").unwrap();
+        query(session, &insert(6)).unwrap();
+        query(session, "ROLLBACK").unwrap();
+        session.memory.reserve().grow(LIMIT).unwrap();
+        query(session, &insert(7)).unwrap();
+        assert_eq!(
+            query(session, "SELECT id FROM audit ORDER BY id").unwrap(),
+            [-7, -1, 1, 7].map(|id| vec![ScalarValue::bigint(id)])
+        );
+        assert_eq!(
+            query(session, "SELECT id FROM sales ORDER BY id").unwrap(),
+            [1, 7].map(|id| vec![ScalarValue::bigint(id)])
+        );
+        assert!(query(session, "SELECT * FROM copies").unwrap().is_empty());
+        query(session, "DROP TRIGGER row_log ON sales").unwrap();
+        assert_eq!(
+            failure(session, &format!("{},(3,'{wide}')", insert(2))).state,
+            SqlState::OUT_OF_MEMORY
+        );
+        session.memory.reserve().grow(LIMIT).unwrap();
+        query(session, &insert(8)).unwrap();
+    });
+}
+
+#[test]
+fn cancelling_after_capture_releases_the_queue_and_rolls_back() {
+    use executor::StatementWriter;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const LIMIT: usize = 12 * 1024;
+    with_session(|session| {
+        session.memory = executor::MemoryBudget::new(LIMIT, None);
+        query(
+            session,
+            "CREATE TABLE cancel_target(id bigint PRIMARY KEY, body text)",
+        )
+        .unwrap();
+        query(session, "CREATE FUNCTION on_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$").unwrap();
+        query(session, "CREATE TRIGGER r AFTER INSERT ON cancel_target FOR EACH ROW EXECUTE FUNCTION on_write()").unwrap();
+        query(session, "CREATE TRIGGER s AFTER INSERT ON cancel_target REFERENCING NEW TABLE AS added EXECUTE FUNCTION on_write()").unwrap();
+        let signal = Arc::new(AtomicBool::new(false));
+        let cancelled = signal.clone();
+        session.disconnected = Arc::new(move || cancelled.load(Ordering::Acquire));
+        let error = session
+            .with_statement(true, |_, access, writer, _, _| {
+                let target = access.write_target(
+                    crate::TableReference {
+                        name: b"cancel_target",
+                        schema: None,
+                    },
+                    &crate::WriteKind::Insert,
+                    None,
+                )?;
+                let table = access.resolve(&target.handle)?;
+                writer
+                    .triggers
+                    .transitions
+                    .bind(&table, &table, catalog::TriggerEvent::Insert)?;
+                let row = [
+                    ScalarValue::bigint(1),
+                    crate::system_view::text("x".repeat(8192)),
+                ];
+                assert!(writer.direct().insert(&table, &row)?);
+                assert!(access.memory.reserve().grow(LIMIT - 8192).is_err());
+                signal.store(true, Ordering::Release);
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref(),
+            Some(&executor::ReadInterruption::Cancelled)
+        );
+        signal.store(false, Ordering::Release);
+        session.memory.reserve().grow(LIMIT).unwrap();
+        assert!(query(session, "SELECT * FROM cancel_target")
+            .unwrap()
+            .is_empty());
+        query(session, "INSERT INTO cancel_target VALUES (1,'ok')").unwrap();
+    });
+}

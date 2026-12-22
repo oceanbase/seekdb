@@ -28,6 +28,7 @@ use values::ScalarValue;
 
 mod json;
 mod privilege;
+mod range;
 mod sequence;
 
 fn text_arg(value: &ScalarValue) -> error::Result<&str> {
@@ -127,7 +128,7 @@ fn size_pretty(bytes: i64) -> String {
 // Each execution attempt owns its changes, including retries after a write
 // conflict. Only a successful statement publishes changes to the session.
 #[derive(Default)]
-pub(super) struct AttemptSettings {
+pub(crate) struct AttemptSettings {
     pending: RefCell<Option<Arc<SessionSettings>>>,
     schema: RefCell<Option<ScalarValue>>,
 }
@@ -386,7 +387,9 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(scalar::text_array(names.into_iter().map(Some).collect()))
 
             }
-            (Block { oid, array_type, .. }, args) => self.session.call_block(self.access, oid, array_type, args,
+            (SqlSource { oid, .. }, args) => self.session.call_sql_source(self.access, oid, args,
+                self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(), self.attempt()),
+            (Block { oid, types, .. }, args) => self.session.call_block(self.access, oid, types, args,
                 self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(), self.attempt()),
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
             (TrimLeft | TrimRight | TrimBoth, [input, rest @ ..]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
@@ -579,6 +582,11 @@ Ok(self.access.resolver()?.constraint_definition(
                 self.attempt().schema.replace(Some(schema.clone()));
                 Ok(schema)
             }
+            (RangeConstructor(oid), args) => {
+                let subtype = self.access.resolver()?.range_subtype(oid)?.ok_or_else(sql_error::invalid_row)?;
+                range::construct(oid, subtype, args)
+            }
+            (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
             (DomainInput(oid), [value]) => {
                 let mut cache = self.domain_checks.borrow_mut();
                 let checks = match cache.entry(oid) {
@@ -664,6 +672,12 @@ Ok(self.access.resolver()?.constraint_definition(
             (SetConfig, [name, value, local]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let key = Session::session_key(name)?;
+                if self.session.in_parallel() {
+                    return Err(Diagnostic::error(
+                        SqlState::INVALID_TRANSACTION_STATE,
+                        format!(r#"parameter "{}" cannot be set during a parallel operation"#, key.name()),
+                    ).into());
+                }
                 let mut pending = self.attempt().pending.borrow_mut();
                 let settings = Arc::make_mut(
                     pending.get_or_insert_with(|| Arc::new(self.session.settings.clone())),
@@ -728,8 +742,8 @@ impl Calls<'_> {
         set: sql_function::SetContext<'_>,
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, scalar::Error> {
         match (function, arguments) {
-            (SessionFunction::Block { oid, array_type, .. }, args) => {
-                let rows = self.session.block_rows(self.access, oid, array_type, args, set,
+            (SessionFunction::Block { oid, types, .. }, args) => {
+                let rows = self.session.block_rows(self.access, oid, types, args, set,
                     self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(), self.attempt()).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
@@ -766,7 +780,8 @@ impl Calls<'_> {
                 for element in array.elements {
                     let value = match element {
                         None => ScalarValue::NULL,
-                        Some(v) if matches!(ty.array_element(), Some(Oid::INT2 | Oid::INT4 | Oid::OID)) =>
+                        Some(v) if ty == Oid::NUMERIC_ARRAY => scalar::postgres_input(v, Oid::NUMERIC, -1)?,
+                        Some(v) if matches!(ty.array_element(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID)) =>
                             ScalarValue::bigint(v.parse().map_err(|_| scalar::Error::InvalidText)?),
                         Some(v) => system_view::text(v),
                     };
@@ -813,7 +828,7 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn next_value(&self, oid: Oid) -> Result<i64, FunctionError> {
-        self.access.next_sequence_value(oid, &self.counters, &self.session.sequences)
+        self.access.next_sequence_value(oid, &self.counters, &self.session.sequences, self.session.in_parallel())
             .map_err(|error| self.service_failure(error))
     }
 
@@ -896,10 +911,14 @@ impl Session {
         &self,
         probe: &'a (dyn Fn(Instant) -> bool + Sync),
     ) -> ExecContext<'a> {
-        let statement = self
-            .timeout(variables::Key::QueryTimeout)
-            .and_then(|timeout| Instant::now().checked_add(timeout));
-        let transaction = self.active.as_ref().and_then(engine::Transaction::deadline);
+        let (statement, transaction) = match &self.worker {
+            Some(worker) => (worker.deadline, worker.transaction_deadline),
+            None => (
+                self.timeout(variables::Key::QueryTimeout)
+                    .and_then(|timeout| Instant::now().checked_add(timeout)),
+                self.active.as_ref().and_then(engine::Transaction::deadline),
+            ),
+        };
         let control = match (statement, transaction) {
             (Some(end), Some(transaction)) if transaction <= end => {
                 ExecContext::transaction_deadline(transaction, None)

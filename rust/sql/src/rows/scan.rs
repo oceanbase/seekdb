@@ -31,7 +31,7 @@ use std::ops::RangeInclusive;
 
 pub(crate) enum BaseRead {
     Stored { table: Relation, reads: Vec<(usize, TabletRead)>, with_oid: Option<RowLayout> },
-    Virtual { layout: RowLayout, rows: Vec<Vec<ScalarValue>> },
+    Virtual { layout: RowLayout, rows: std::sync::Arc<Vec<Vec<ScalarValue>>> },
 }
 
 pub(crate) enum Probe {
@@ -41,6 +41,9 @@ pub(crate) enum Probe {
 
 impl Access<'_> {
     fn open_base(&self, version: &BindingId, slots: Option<&[usize]>) -> error::Result<BaseRead> {
+        if let ScanSource::Transition(image) = version.source {
+            return self.transitions.as_ref().ok_or_else(sql_error::invalid_row)?.scan(image);
+        }
         if let ScanSource::Virtual(source) = version.source {
             use catalog::SystemView;
             let (config, settings) = self.settings.ok_or_else(sql_error::invalid_row)?;
@@ -63,7 +66,7 @@ impl Access<'_> {
             };
             return Ok(BaseRead::Virtual {
                 layout: crate::system_view::layout(source.fields()),
-                rows,
+                rows: std::sync::Arc::new(rows),
             });
         }
         let table = self.resolve(version)?;
@@ -126,7 +129,7 @@ impl executor::PortalReader for Access<'_> {
     ) -> error::Result<executor::PortalScan<error::Error>> {
         match self.open_base(version, slots)? {
             BaseRead::Virtual { rows, .. } if matches!(bounds, ScanBounds::Full) =>
-                Ok(Box::new(rows.into_iter().map(Ok))),
+                Ok(Box::new((0..rows.len()).map(move |index| Ok(rows[index].clone())))),
             BaseRead::Virtual { .. } => Err(sql_error::unsupported()),
             BaseRead::Stored { table, reads, with_oid } => {
                 use std::ops::Bound::{Included, Excluded, Unbounded};
@@ -244,6 +247,10 @@ impl Cursor for QueryCursor<'_> {
 }
 
 impl ReadTypes for Access<'_> {
+    fn memory_budget(&self) -> Option<&executor::MemoryBudget> {
+        Some(self.memory)
+    }
+
     type Table = BindingId;
     type Error = error::Error;
 }

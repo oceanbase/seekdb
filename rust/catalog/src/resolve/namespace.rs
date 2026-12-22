@@ -279,6 +279,13 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(Some((oid, row.accepts(ty))))
     }
 
+    pub fn range_subtype(self, oid: Oid) -> Result<Option<Oid>> {
+        if let Some(ty) = oid.as_builtin() {
+            return Ok(ty.sql_type().range_subtype());
+        }
+        Ok(self.reader.get::<RangeDefinition>(oid)?.map(|r| r.rngsubtype))
+    }
+
     pub fn multirange_owner(self, oid: Oid) -> Result<Option<Oid>> {
         let key = i64::from(oid).to_be_bytes();
         Ok(self.reader.lookup::<RangeDefinition>(Oid(2228), &key)?.map(|r| r.rngtypid))
@@ -642,26 +649,8 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// committed while this writer waited, both triggers and procedure
     /// definitions must come from the updated snapshot.
     pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
-        let mut table = self.open()?;
-        if self.class.relhastriggers != 0 {
-            let resolver = self.reader.resolver().with_search_path(path);
-            let mut triggers = Vec::new();
-            for trigger in self.reader.children::<Trigger>(Oid(2701), self.oid())? {
-                if trigger.tgisinternal != 0 || !matches!(trigger.tgenabled.as_str(), "O" | "A") {
-                    continue;
-                }
-                let function = self.reader.require::<Proc>(trigger.tgfoid)?;
-                triggers.push(crate::StatementTrigger {
-                    kind: trigger.tgtype,
-                    arguments: std::str::from_utf8(&trigger.tgargs)
-                        .map_err(|_| Error::InvalidCatalog)?
-                        .split_terminator('\0').map(str::to_owned).collect(),
-                    function: resolver.function_label(trigger.tgfoid)?,
-                    program: function.trigger_program()?,
-                });
-            }
-            table.triggers = Some(triggers.into());
-        }
+        let mut table = self.open_with_path(Some(path))?;
+        self.reader.load_triggers(&self.class, path, &mut table)?;
         Ok(table)
     }
 
@@ -695,8 +684,12 @@ impl<'n> ResolvedRelation<'_, 'n> {
     }
 
     pub fn open(&self) -> Result<Relation> {
+        self.open_with_path(None)
+    }
+
+    fn open_with_path(&self, write: Option<SearchPath<'_>>) -> Result<Relation> {
         let descriptor = if self.class.relkind == "p" {
-            self.reader.open_parent(&self.class)?
+            self.reader.open_parent(&self.class, write)?
         } else {
             self.reader.cached_relation(&self.class, || self.table())?
         };
@@ -711,5 +704,38 @@ impl<'n> ResolvedRelation<'_, 'n> {
 impl Relation {
     pub fn is_system(&self) -> bool {
         self.oid() < Oid(crate::FIRST) && self.schema_name.as_ref() == SYSTEM
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn load_triggers(self, class: &Class, path: SearchPath<'_>, table: &mut Relation) -> Result<()> {
+        if class.relhastriggers != 0 {
+            let resolver = self.resolver().with_search_path(path);
+            let mut triggers = Vec::new();
+            for trigger in self.children::<Trigger>(Oid(2701), class.oid)? {
+                if trigger.tgisinternal != 0 || !matches!(trigger.tgenabled.as_str(), "O" | "A") {
+                    continue;
+                }
+                let function = self.require::<Proc>(trigger.tgfoid)?;
+                triggers.push(crate::StatementTrigger {
+                    inherited: trigger.tgparentid != Oid::INVALID,
+                    kind: trigger.tgtype,
+                    name: trigger.tgname,
+                    transitions: crate::TransitionNames {
+                        old: trigger.tgoldtable,
+                        new: trigger.tgnewtable,
+                    },
+                    function_oid: trigger.tgfoid,
+                    arguments: std::str::from_utf8(&trigger.tgargs)
+                        .map_err(|_| Error::InvalidCatalog)?
+                        .split_terminator('\0').map(str::to_owned).collect(),
+                    function: resolver.function_label(trigger.tgfoid)?,
+                    source: function.trigger_source()?.to_owned(),
+                });
+            }
+            triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            table.triggers = Some(triggers.into());
+        }
+        Ok(())
     }
 }

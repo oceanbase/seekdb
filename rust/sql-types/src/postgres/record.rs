@@ -21,6 +21,11 @@ pub fn parse(input: &[u8]) -> Result<Vec<Option<Vec<u8>>>, InvalidRecord> {
         .strip_prefix(b"(")
         .and_then(|s| s.strip_suffix(b")"))
         .ok_or(InvalidRecord)?;
+    parse_fields(body)
+}
+
+/// Record fields and range bounds use the same double-quote and escape rules.
+pub fn parse_fields(body: &[u8]) -> Result<Vec<Option<Vec<u8>>>, InvalidRecord> {
     let mut fields = Vec::new();
     let mut chars = body.iter().copied().peekable();
     loop {

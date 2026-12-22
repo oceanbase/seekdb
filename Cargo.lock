@@ -1559,11 +1559,14 @@ dependencies = [
 name = "sql-function"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "charset",
  "fastrand",
+ "hex",
  "json",
  "pg_interval",
  "regex",
+ "sha2",
  "sql-session",
  "sql-types",
  "values",

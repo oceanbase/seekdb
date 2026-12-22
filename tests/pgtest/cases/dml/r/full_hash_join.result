@@ -1,0 +1,26 @@
+code	label	val
+1	a	2
+1	a	5
+1	a	8
+1	b	2
+1	b	5
+1	b	8
+2	c	NULL
+3	NULL	9
+4	e	3
+NULL	d	NULL
+NULL	NULL	7
+code	label	code	val
+1	a	1	5
+1	a	1	8
+1	b	1	5
+1	b	1	8
+2	c	NULL	NULL
+NULL	d	NULL	NULL
+4	e	NULL	NULL
+NULL	NULL	1	2
+NULL	NULL	4	3
+NULL	NULL	NULL	7
+NULL	NULL	3	9
+count
+6

@@ -140,9 +140,6 @@ impl<'a> TableElements<'a> {
                     .iter()
                     .find(|column| column.name == *key)
                     .ok_or_else(crate::diagnostic::unknown_column)?;
-                if !column.data_type.supports_index_key() {
-                    return Err(sql_error::unsupported());
-                }
                 clustered |= column.key_position != 0;
             }
             // Identical UNIQUE declarations collapse into one index. Prefer

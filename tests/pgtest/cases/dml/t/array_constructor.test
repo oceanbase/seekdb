@@ -1,0 +1,23 @@
+--disable_query_log
+SELECT array[]::int[] AS empty, array[[],[]]::text[] AS nested, array[array[]::int[]] AS filled;
+SELECT array[[NULL,NULL],[1,NULL]]::int[] AS matrix, array[1.5,2]::numeric(3,1)[] AS nums;
+--error 42P18
+SELECT array[];
+--error 42P18
+SELECT array[]::int;
+CREATE TYPE array_pair AS (x int, y int);
+SELECT array[]::array_pair[] AS empty, array[[(1,2)],[(3,4)]]::array_pair[] AS pairs;
+DROP TYPE array_pair;
+--delimiter //
+DO $$ DECLARE r int[]; total int[] := array[]::int[]; a int[] := array[[1,2],[3,4],[5,6],[7,8]];
+BEGIN
+  FOREACH r SLICE 1 IN ARRAY a LOOP
+    a := array[[99]];
+    CONTINUE WHEN r[1] = 1;
+    total := array_append(total,r[1]);
+    EXIT WHEN r[1] = 5;
+  END LOOP;
+  RAISE NOTICE '%', total;
+END $$//
+--delimiter ;
+--enable_query_log

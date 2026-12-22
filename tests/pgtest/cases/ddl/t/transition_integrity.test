@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE parent(k int PRIMARY KEY, value int);
+CREATE TABLE child(fk int);
+INSERT INTO parent VALUES (1,40), (2,50), (3,60);
+INSERT INTO child VALUES (1), (3);
+--delimiter //
+CREATE FUNCTION protect_parent() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE gone int;
+BEGIN
+  WITH removed AS (
+    SELECT k FROM (SELECT k, -1 AS delta FROM past
+                   UNION ALL SELECT k, 1 AS delta FROM present) AS changes
+    GROUP BY k HAVING sum(delta) < 0)
+  SELECT k INTO gone FROM child c JOIN removed r ON r.k=c.fk;
+  IF FOUND THEN RAISE EXCEPTION 'referenced key %', gone; END IF;
+  RETURN NULL;
+END$$//
+--delimiter ;
+CREATE TRIGGER protect AFTER UPDATE ON parent REFERENCING OLD TABLE past NEW TABLE present EXECUTE FUNCTION protect_parent();
+UPDATE parent SET value = value + 1;
+UPDATE parent SET k = 4 WHERE k = 2;
+--error P0001
+UPDATE parent SET k = -k WHERE k < 4;
+SELECT * FROM parent ORDER BY k;
+SELECT sum(value) AS total FROM parent HAVING count(*) > 2;
+SELECT k FROM parent GROUP BY k HAVING sum(value) > 40 AND k < 4 ORDER BY k;
+DROP TABLE child, parent;
+DROP FUNCTION protect_parent();

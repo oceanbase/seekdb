@@ -140,6 +140,15 @@ pub struct JoinCondition {
     pub left_nulls: Option<usize>,
 }
 
+impl JoinCondition {
+    pub fn full_hash_keys(&self) -> Option<(InputSlot, InputSlot)> {
+        self.left_nulls?;
+        let (outer, inner) = self.lookup.as_ref()?;
+        let [slot] = outer.as_slice() else { return None };
+        matches!(self.output, JoinOutput::PreserveLeft { .. }).then_some((*slot, *inner))
+    }
+}
+
 pub struct IndexNestedLoopJoin<T, I> {
     pub condition: JoinCondition,
     pub outer: Box<PhysicalNode<T, I>>,

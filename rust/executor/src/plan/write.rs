@@ -21,7 +21,7 @@ pub enum WriteValue {
     Expression(Arc<PhysicalExpr>),
     ArrayElements {
         ty: sql_types::Oid,
-        changes: Vec<[Arc<PhysicalExpr>; 2]>,
+        changes: Vec<(Vec<Arc<PhysicalExpr>>, Arc<PhysicalExpr>)>,
     },
     NextValue,
 }

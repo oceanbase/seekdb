@@ -38,7 +38,7 @@ impl Execution<'_, '_> {
             plan,
             parameters,
         } = self
-            .prepare_cursor_query(&access, query, stmt.scope, run)
+            .prepare_cursor_query(&access, query, stmt.scope, run, None)
             .map_err(|error| self.context(error, stmt, label))?;
         let resolver = access.resolver()?;
         let read_row = |values| Datum::query_row(resolver, plan.columns(), values);

@@ -204,6 +204,8 @@ pub struct AccessPathHint<'sql> {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct SelectOptions {
+    #[serde(skip)]
+    pub values_list: bool,
     pub distinct: bool,
     pub straight_join: bool,
     pub calc_found_rows: bool,

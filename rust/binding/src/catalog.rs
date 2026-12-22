@@ -44,6 +44,9 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
         oid: Oid,
     ) -> error::Result<Vec<(String, sql_types::SqlType)>>;
     fn regclass_input(&self, text: &str) -> error::Result<Oid>;
+    fn declaration(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
+        oid.as_builtin().map(Oid::sql_type).ok_or_else(sql_error::unsupported)
+    }
     fn record_element(&self, _array: Oid) -> error::Result<Option<Oid>> { Ok(None) }
     fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>>;
     fn domain_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
@@ -57,6 +60,7 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
         -> error::Result<Option<Oid>>;
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>>;
+    fn procedure_name_exists(&self, name: &str) -> error::Result<bool>;
     fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>>;
     fn type_label(&self, oid: Oid) -> error::Result<String>;
     fn operator_function(&self, schema: Option<&str>, symbol: &str,

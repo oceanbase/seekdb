@@ -1,0 +1,29 @@
+--disable_query_log
+SELECT array[2147483648::bigint,-2147483649::bigint] AS wide, array[]::bigint[] AS empty;
+SELECT ('[-1:0][2:3]={{2147483648,NULL},{1,2}}'::bigint[])[-1][2] AS item;
+SELECT unnest(array[1::bigint,NULL,2147483649::bigint]) AS item;
+--delimiter //
+CREATE FUNCTION row_totals(a int[]) RETURNS bigint[] LANGUAGE plpgsql AS $$
+DECLARE r int[]; totals bigint[] := array[]::bigint[];
+BEGIN
+  FOREACH r SLICE 1 IN ARRAY a LOOP
+    totals := array_append(totals, (SELECT sum(v) FROM unnest(r) AS u(v)));
+  END LOOP;
+  RETURN totals;
+END $$//
+--delimiter ;
+SELECT row_totals(array[[1,2,3],[4,5,6]]) AS sums, row_totals(array[[NULL,NULL],[1,NULL]]::int[]) AS nullable;
+SELECT row_totals(array[[[1,2],[3,4]],[[5,6],[7,8]]]) AS sums;
+--error 22004
+SELECT row_totals(NULL::int[]);
+--error 2202E
+SELECT row_totals(array[]::int[]);
+DROP FUNCTION row_totals(int[]);
+CREATE TABLE all_big(n bigint[]);
+INSERT INTO all_big VALUES (array[[1,2],[3,4]]::bigint[]);
+UPDATE all_big SET n[2][2] = 9223372036854775807;
+--kill
+--start
+SELECT n, n[2][2] AS item FROM all_big;
+DROP TABLE all_big;
+--enable_query_log

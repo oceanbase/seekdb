@@ -163,7 +163,7 @@ impl Session {
         }
         fn requires_session(expr: &query::Expr) -> bool {
             matches!(expr, query::Expr::Call { sql: Some(def), .. }
-                if matches!(def.body, query::FunctionBody::Block { .. }))
+                if !matches!(def.body, query::FunctionBody::Expression(_)))
                 || expr.any_child(requires_session)
         }
         if requires_session(&value) {

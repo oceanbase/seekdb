@@ -72,12 +72,25 @@ pub(super) fn array(
     if matches!(value, Expr::Null) {
         return super::call(Function::Cast, vec![value], target);
     }
+    if let Expr::Call { function: Function::ArrayConstructor, operands, .. } = value {
+        let fields = operands.into_vec().into_iter().map(|item| {
+            if matches!(item, Expr::Call { function: Function::ArrayConstructor, .. }) {
+                array(catalog, item, target.clone(), element)
+            } else {
+                cast(catalog, item, element, Coercion::Explicit)
+            }
+        }).collect::<error::Result<_>>()?;
+        return Ok(Expr::Call {
+            sql: None, function: Function::ArrayConstructor, operands: fields,
+            return_type: target, nullable: false,
+        });
+    }
     let Expr::Literal(literal) = value else { return Err(sql_error::unsupported()) };
     if literal.form != LiteralForm::Text { return Err(sql_error::unsupported()); }
     let input = std::str::from_utf8(&literal.bytes)?;
     let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
         .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
-    if array.lower != 1 { return Err(sql_error::unsupported()); }
+    if array.dimensions.len() > 1 || array.dimensions.first().is_some_and(|d| d.lower != 1) { return Err(sql_error::unsupported()); }
     let mut fields = Vec::with_capacity(array.elements.len());
     for text in array.elements {
         let expr = match text {

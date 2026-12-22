@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE rowdata(i int, y int);
+SELECT row(10,1)::rowdata;
+SELECT (row).* FROM (SELECT row(10,1)::rowdata) s;
+SELECT (other).* FROM (SELECT row(10,1)::rowdata AS other) s;
+DROP TABLE rowdata;
+--enable_query_log

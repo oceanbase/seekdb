@@ -402,7 +402,7 @@ impl Session {
                         let warnings = ddl.change_function_privileges(grantees, rights, change, |resolver| {
                             match target {
                                 parser::FunctionTargets::Named(names) => names.into_iter()
-                                    .map(|name| routine::grant_function(resolver, name, notices))
+                                    .map(|name| routine::function_reference(resolver, name, notices))
                                     .collect(),
                                 parser::FunctionTargets::InSchemas(schemas) => Ok(resolver.functions_in_schemas(&schemas)?),
                             }
@@ -651,6 +651,12 @@ impl Session {
                 ddl.comment(relation.name(), object, text)?;
                 "COMMENT"
             }
+            CommentFunction(reference, text) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                ddl.comment_function(routine::function_reference(resolver, reference, notices)?, text)?;
+                "COMMENT"
+            }
             CommentDomainConstraint(target, constraint, text) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
@@ -833,7 +839,7 @@ impl Session {
                     .map(|(table, only)| self.existing_name(table).map(|name| (name, only)))
                     .collect::<error::Result<Vec<_>>>()?;
                 for name in ddl.truncate_tables(&names, restart, cascade, |oid, before| {
-                    self.fire_truncate(tx, oid, before, pending)
+                    self.fire_truncate(tx, oid, before, settings, pending)
                 })? {
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
                         format!(r#"truncate cascades to table "{name}""#)));

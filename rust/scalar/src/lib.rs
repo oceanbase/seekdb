@@ -211,16 +211,63 @@ impl From<FunctionError> for Error {
             FunctionError::InvalidRow => Self::InvalidRow,
             FunctionError::TypeMismatch => Self::TypeMismatch,
             FunctionError::InvalidText => Self::InvalidText,
+            FunctionError::InvalidNumericLiteral(input) => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+                format!(r#"invalid input syntax for type numeric: "{input}""#),
+            ))),
             FunctionError::InvalidIntegerText => Self::InvalidIntegerText,
             FunctionError::InvalidRegularExpression => Self::Function(Box::new(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_REGULAR_EXPRESSION, "invalid regular expression",
+            ))),
+            FunctionError::ArrayRank => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::DATA_EXCEPTION, "argument must be empty or one-dimensional array",
+            ))),
+            FunctionError::InvalidArray(error, input) => postgres::array_input_error(error, input),
+            FunctionError::ArrayLowerBound(lower) => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, format!("array lower bound is too large: {lower}"),
+            ))),
+            FunctionError::IncompatibleArrays { left, right } => {
+                let mut report = sql_error::Diagnostic::error(
+                    sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR, "cannot concatenate incompatible arrays",
+                );
+                report.detail = Some(match left.abs_diff(right) {
+                    0 => "Arrays with differing element dimensions are not compatible for concatenation.".into(),
+                    1 => "Arrays with differing dimensions are not compatible for concatenation.".into(),
+                    _ => format!("Arrays of {left} and {right} dimensions are not compatible for concatenation."),
+                });
+                Self::Function(Box::new(report))
+            }
+            FunctionError::MultidimensionalRemove => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED, "removing elements from multidimensional arrays is not supported",
             ))),
             FunctionError::InvalidAclItem(message) => Self::Function(Box::new(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_TEXT_REPRESENTATION, message,
             ))),
             FunctionError::InvalidIntegerLiteral(width, input) => Self::InvalidIntegerLiteral(width, input),
             FunctionError::InvalidRandomBounds => Self::InvalidRandomBounds,
+            FunctionError::UnknownEncoding(name) => {
+                let mut report = sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"unrecognized encoding: "{name}""#),
+                );
+                report.hint = Some(r#"Valid encodings are "base32hex", "base64", "base64url", "escape", and "hex"."#.into());
+                Self::Function(Box::new(report))
+            }
             FunctionError::InvalidTemporal => Self::InvalidTemporal,
+            FunctionError::InvalidDate(input) => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_DATETIME_FORMAT,
+                format!(r#"invalid input syntax for type date: "{input}""#),
+            ))),
+            FunctionError::DateOutOfRange(input, hint) => {
+                let mut report = sql_error::Diagnostic::error(
+                    sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
+                    format!(r#"date/time field value out of range: "{input}""#),
+                );
+                if hint {
+                    report.hint = Some(r#"Perhaps you need a different "DateStyle" setting."#.into());
+                }
+                Self::Function(Box::new(report))
+            }
             FunctionError::TemporalFieldOverflow => Self::TemporalFieldOverflow,
             FunctionError::UnknownSetting => Self::UnknownSetting,
             FunctionError::DivisionByZero => Self::DivisionByZero,
@@ -555,7 +602,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         inputs: Vec<T>,
         types: Vec<SqlType>,
     },
-    ArrayAccess { array: T, key: T, ty: Oid, membership: bool },
+    ArrayAccess { array: T, keys: Vec<T>, ty: Oid, membership: bool },
     Constant(ScalarValue),
     Call {
         function: Arc<FunctionInfo>,
@@ -688,8 +735,8 @@ impl<T> PhysicalExprKind<T> {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 types,
             },
-            Self::ArrayAccess { array, key, ty, membership } => PhysicalExprKind::ArrayAccess {
-                array: map(array)?, key: map(key)?, ty, membership,
+            Self::ArrayAccess { array, keys, ty, membership } => PhysicalExprKind::ArrayAccess {
+                array: map(array)?, keys: keys.into_iter().map(&mut map).collect::<Result<_, _>>()?, ty, membership,
             },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
             Self::Call { function, arguments, site, volatility } => PhysicalExprKind::Call {
@@ -800,8 +847,11 @@ impl<T> PhysicalExprKind<T> {
                 visit(pattern);
                 visit(escape);
             }
+            Self::ArrayAccess { array, keys, .. } => {
+                visit(array);
+                keys.iter().for_each(&mut visit);
+            }
             Self::ArrayComparison { input: left, array: right, .. }
-            | Self::ArrayAccess { array: left, key: right, .. }
             | Self::NativeCompare(_, _, left, right) | Self::NullIf(_, left, right) => {
                 visit(left);
                 visit(right);
@@ -1257,8 +1307,10 @@ impl PhysicalExpr {
                 }
                 Ok(context.functions.services.call(*function, &values)?)
             }
-            PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
-                postgres::array_access(*ty, &child(array)?, &child(key)?, *membership)
+            PhysicalExprKind::ArrayAccess { array, keys, ty, membership } => {
+                let array = child(array)?;
+                let keys = keys.iter().map(child).collect::<Result<Vec<_>, _>>()?;
+                postgres::array_access(*ty, &array, &keys, *membership)
             }
             PhysicalExprKind::StatementTimestamp { utc, precision } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
@@ -1292,7 +1344,7 @@ impl PhysicalExpr {
                     let value = child(expr)?;
                     (!value.is_null()).then(|| postgres::render(&value, *element)).transpose()
                 }).collect::<Result<_, _>>()?;
-                Ok(postgres::text(sql_types::postgres::Array { lower: 1, elements }.to_string()))
+                postgres::construct_array(*element, elements)
             }
             PhysicalExprKind::Record { inputs, types } => record::construct(
                 inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?,

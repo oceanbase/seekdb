@@ -72,6 +72,9 @@ impl Rows {
         let current = run.settings.snapshot();
         let settings = current.as_deref().unwrap_or(&session.settings);
         let access = Access {
+            memory: &session.memory,
+            parallel_worker: session.worker.is_some(),
+            transitions: None,
             settings: Some((session.config.as_ref(), settings)),
             path: session.path_for(settings),
             bindings: RefCell::new(std::mem::take(&mut query.bindings)),

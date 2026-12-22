@@ -112,6 +112,20 @@ system_views! {
         ("tablespace", Oid::NAME, true),
         ("indexdef", Oid::TEXT, false),
     ];
+    Statistic 2619 "pg_statistic" 10029 11 [
+        ("starelid", Oid::OID, false), ("staattnum", Oid::INT2, false), ("stainherit", Oid::BOOL, false),
+        ("stanullfrac", Oid::FLOAT4, false), ("stawidth", Oid::INT4, false), ("stadistinct", Oid::FLOAT4, false),
+        ("stakind1", Oid::INT2, false), ("stakind2", Oid::INT2, false), ("stakind3", Oid::INT2, false),
+        ("stakind4", Oid::INT2, false), ("stakind5", Oid::INT2, false),
+        ("staop1", Oid::OID, false), ("staop2", Oid::OID, false), ("staop3", Oid::OID, false),
+        ("staop4", Oid::OID, false), ("staop5", Oid::OID, false),
+        ("stacoll1", Oid::OID, false), ("stacoll2", Oid::OID, false), ("stacoll3", Oid::OID, false),
+        ("stacoll4", Oid::OID, false), ("stacoll5", Oid::OID, false),
+        ("stanumbers1", Oid::FLOAT4_ARRAY, true), ("stanumbers2", Oid::FLOAT4_ARRAY, true), ("stanumbers3", Oid::FLOAT4_ARRAY, true),
+        ("stanumbers4", Oid::FLOAT4_ARRAY, true), ("stanumbers5", Oid::FLOAT4_ARRAY, true),
+        ("stavalues1", Oid::ANYARRAY, true), ("stavalues2", Oid::ANYARRAY, true), ("stavalues3", Oid::ANYARRAY, true),
+        ("stavalues4", Oid::ANYARRAY, true), ("stavalues5", Oid::ANYARRAY, true),
+    ];
     Stats 12053 "pg_stats" 12055 11 [
         ("schemaname", Oid::NAME, false), ("tablename", Oid::NAME, false), ("attname", Oid::NAME, false),
         ("inherited", Oid::BOOL, false), ("null_frac", Oid::FLOAT4, true), ("avg_width", Oid::INT4, true),

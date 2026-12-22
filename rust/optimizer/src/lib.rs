@@ -28,7 +28,6 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         || query.options.straight_join
         || query.lock.is_some()
         || query.output_target.is_some()
-        || !query.having.is_empty()
         || query
             .grouping
             .as_ref()
@@ -87,7 +86,7 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     }
     let input = Box::new(root);
     let columns = query.projection;
-    let mut root = if query.grouping.is_some()
+    let mut root = if query.grouping.is_some() || !query.having.is_empty()
         || columns
             .iter()
             .any(|c| c.expression.contains_aggregate())
@@ -95,6 +94,7 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         LogicalPlan::Aggregate {
             input,
             keys: query.grouping.map(|g| g.keys).unwrap_or_default(),
+            having: query.having,
             columns,
         }
     } else {
@@ -337,29 +337,25 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
     if query.sources.roots.is_empty() && query.relations.is_empty() {
         return Ok(LogicalPlan::OneRow);
     }
+    // A single-use local CTE can be planned like a derived table, on
+    // either side of a join. Never duplicate a multiply referenced query.
+    let mut common = std::mem::take(&mut query.common_tables).into_iter().map(Some).collect::<Vec<_>>();
+    let mut input = |id, relation| match relation {
+        RangeTableEntry::CommonTable { reference, name, alias, .. } if reference.levels == 0 => {
+            let child = common.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
+            Ok(LogicalPlan::Inline {
+                lateral: false,
+                input: Box::new(optimize(child.query)?),
+                schema: Vec::new(),
+                name: name.to_vec(),
+                alias: alias.unwrap_or(name).to_vec(),
+            })
+        }
+        relation => scan(id, relation),
+    };
     if let Some(Source::Table(id)) = query.sources.single_root() {
-            let id = *id;
-            let [relation] = std::mem::take(&mut query.relations)
-                .try_into()
-                .map_err(|_| Unsupported)?;
-            match relation {
-                RangeTableEntry::CommonTable {
-                    reference,
-                    name,
-                    alias,
-                    ..
-                } if reference.levels == 0 && reference.index < query.common_tables.len() => {
-                    let child = query.common_tables.swap_remove(reference.index).query;
-                    Ok(LogicalPlan::Inline {
-                        lateral: false,
-                        input: Box::new(optimize(child)?),
-                        schema: Vec::new(),
-                        name: name.to_vec(),
-                        alias: alias.unwrap_or(name).to_vec(),
-                    })
-                }
-                relation => scan(id, relation),
-            }
+        let [relation] = std::mem::take(&mut query.relations).try_into().map_err(|_| Unsupported)?;
+        input(*id, relation)
     } else {
         // Comma-separated FROM items form a Cartesian product. Append each
         // left-deep chain in binding order, keeping its own ON clauses.
@@ -408,7 +404,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
         for (n, ((id, kind, conditions), relation)) in inputs.into_iter()
             .zip(std::mem::take(&mut query.relations)).enumerate() {
             if id != RelationIndex(n) { return Err(Unsupported); }
-            let right = scan(id, relation)?;
+            let right = input(id, relation)?;
             plan = Some(match plan {
                 None => right,
                 Some(left) => LogicalPlan::Join {

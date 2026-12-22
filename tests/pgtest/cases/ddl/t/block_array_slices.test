@@ -1,0 +1,30 @@
+--disable_query_log
+SELECT array[[1,2],[3,4]] AS matrix, array_length(array[[1,2],[3,4]],2) AS cols;
+SELECT array_dims('[0:1][-2:-1]={{1,NULL},{3,4}}'::int[]) AS dims,
+  array_ndims('{{{1}}}'::int[]) AS rank, cardinality(array[1,NULL]) AS size;
+SELECT array_dims('{}'::int[]) AS dims, array_ndims('{}'::int[]) AS rank,
+  cardinality('{}'::int[]) AS size, cardinality(NULL::numeric[]) AS absent;
+--error 2202E
+SELECT array[[1],[2,3]];
+--error 2202E
+SELECT array['[0:1]={1,2}'::int[],array[3,4]];
+--error 54000
+SELECT array[[[[[[[1]]]]]]];
+CREATE TYPE slice_pair AS (x int, y int);
+--delimiter //
+DO $$
+DECLARE a int[] := '[2:3][0:1]={{1,2},{3,NULL}}'; part int[]; p slice_pair[]; r record; i int; j int;
+BEGIN
+  FOREACH part SLICE 1 IN ARRAY a LOOP RAISE NOTICE 'slice %', part; END LOOP;
+  FOREACH part SLICE 2 IN ARRAY array[[[1,2]],[[3,4]]] LOOP RAISE NOTICE 'slice %', part; END LOOP;
+  FOREACH r IN ARRAY array[(1,2),(3,4)]::slice_pair[] LOOP RAISE NOTICE 'pair %', r; END LOOP;
+  FOREACH i,j IN ARRAY array[[(1,2)],[(3,4)]]::slice_pair[] LOOP RAISE NOTICE '% and %', i, j; END LOOP;
+  FOREACH p SLICE 1 IN ARRAY array[[(1,2),(3,4)],[(5,6),(7,8)]]::slice_pair[] LOOP RAISE NOTICE 'pairs %', p; END LOOP;
+END $$//
+--error 42804
+DO $$ DECLARE x int; BEGIN FOREACH x SLICE 1 IN ARRAY array[[1]] LOOP NULL; END LOOP; END $$//
+--error 2202E
+DO $$ DECLARE x int[]; BEGIN FOREACH x SLICE 3 IN ARRAY array[[1]] LOOP NULL; END LOOP; END $$//
+--delimiter ;
+DROP TYPE slice_pair;
+--enable_query_log

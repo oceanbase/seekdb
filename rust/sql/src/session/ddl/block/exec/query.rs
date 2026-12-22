@@ -58,6 +58,7 @@ impl Execution<'_, '_> {
         query: &'q Query,
         scope: Scope,
         run: Run<'_>,
+        locator: Option<&mut Option<catalog::RelationVersion>>,
     ) -> error::Result<Prepared<'q>> {
         let (source, bindings) = match query {
             Query::Static(sql) => (
@@ -100,7 +101,7 @@ impl Execution<'_, '_> {
         });
         let Some((plan, _, parameters)) = self
             .session
-            .prepare_block_read(access, input, bindings, ReadPurpose::Cursor)
+            .prepare_block_read(access, input, bindings, ReadPurpose::Cursor(locator))
             .map_err(|error| sql_context(error, &source, start))?
         else {
             let (_, command) = command.ok_or_else(sql_error::unsupported)?;
