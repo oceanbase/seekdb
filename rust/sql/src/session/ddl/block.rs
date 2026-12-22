@@ -422,12 +422,12 @@ impl Session {
                         ),
                     };
                     if let Some(names) = &mut names {
-                        let name = ns.parameter_name(slot).ok_or_else(sql_error::invalid_row)?;
+                        let (order, name) = ns.parameter_ref(slot).ok_or_else(sql_error::invalid_row)?;
                         let name = match field_name {
                             Some(field) => format!("{name}.{field}"),
                             None => name.to_owned(),
                         };
-                        names.push((slot, name));
+                        names.push((order, name));
                     }
                     types.push(Some(ty));
                     parameters.push(value.scalar()?);

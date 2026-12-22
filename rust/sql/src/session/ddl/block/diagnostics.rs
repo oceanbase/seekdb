@@ -29,7 +29,7 @@ pub(super) fn strict_detail(
         Err(error) => return error,
     };
     let mut fields = Vec::new();
-    for (((slot, name), ty), value) in names.iter().zip(types).zip(values) {
+    for (((order, name), ty), value) in names.iter().zip(types).zip(values) {
         let repr = if value.is_null() {
             "NULL".to_owned()
         } else if let Some(ty) = ty {
@@ -45,9 +45,9 @@ pub(super) fn strict_detail(
         } else {
             return report.into();
         };
-        fields.push((*slot, format!("{name} = {repr}")));
+        fields.push((*order, format!("{name} = {repr}")));
     }
-    fields.sort_by_key(|(slot, _)| *slot);
+    fields.sort_by_key(|(order, _)| *order);
     report.detail = Some(format!(
         "parameters: {}",
         fields

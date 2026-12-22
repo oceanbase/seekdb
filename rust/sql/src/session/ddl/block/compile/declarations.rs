@@ -341,7 +341,7 @@ impl Compiler<'_, '_, '_> {
             let declaration = match kind {
                 BlockDeclarationKind::Alias { offset, target } => {
                     let slot = self.alias_target(*scope, &target, offset)?;
-                    self.namespace.bind(scope, label, name, slot);
+                    self.namespace.bind_alias(scope, label, name, slot);
                     self.namespace.has_aliases = true;
                     continue;
                 }

@@ -36,6 +36,7 @@ struct Binding {
 #[derive(Default)]
 pub(super) struct Namespace {
     bindings: Vec<Binding>,
+    refnames: Vec<Option<usize>>,
     pub types: Vec<Oid>,
     pub cursors: std::collections::BTreeMap<usize, cursor::Definition>,
     pub constants: BTreeSet<usize>,
@@ -48,6 +49,12 @@ pub(super) struct Namespace {
 
 impl Namespace {
     fn bind(&mut self, scope: &mut Scope, label: &Option<Rc<str>>, name: String, slot: usize) {
+        self.bind_alias(scope, label, name, slot);
+        self.refnames.resize(self.types.len(), None);
+        self.refnames[slot] = *scope;
+    }
+
+    fn bind_alias(&mut self, scope: &mut Scope, label: &Option<Rc<str>>, name: String, slot: usize) {
         self.bindings.push(Binding {
             parent: *scope,
             label: label.clone(),
@@ -57,11 +64,13 @@ impl Namespace {
         *scope = Some(self.bindings.len() - 1);
     }
 
+    pub(super) fn parameter_ref(&self, slot: usize) -> Option<(usize, &str)> {
+        let index = self.refnames.get(slot).copied().flatten()?;
+        Some((index, &self.bindings[index].name))
+    }
+
     pub(super) fn parameter_name(&self, slot: usize) -> Option<&str> {
-        self.bindings
-            .iter()
-            .find(|b| b.slot == slot)
-            .map(|b| b.name.as_str())
+        self.parameter_ref(slot).map(|(_, name)| name)
     }
 
     pub(super) fn lookup(
@@ -301,8 +310,11 @@ impl Program {
                 outputs.push(slot);
                 output += 1;
             }
-            namespace.bind(&mut scope, &label, format!("${}", position + 1), slot);
-            if !name.is_empty() {
+            let positional = format!("${}", position + 1);
+            if name.is_empty() {
+                namespace.bind(&mut scope, &label, positional, slot);
+            } else {
+                namespace.bind_alias(&mut scope, &label, positional, slot);
                 namespace.bind(&mut scope, &label, name.to_owned(), slot);
             }
         }
