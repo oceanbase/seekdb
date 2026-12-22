@@ -1,8 +1,8 @@
 """Compare the seeded signatures and libpq descriptors with a PG 19 instance."""
 
+import argparse
 from pathlib import Path
 import struct
-import sys
 import tempfile
 
 import psycopg
@@ -187,6 +187,16 @@ def check_function_calls(native, reference):
     print("function resolution, modifiers and SQLSTATEs matched")
 
 
+def check_indexes(native, reference):
+    compare_catalog(native, reference, "pg_am", "amname,amtype")
+    compare_catalog(native, reference, "pg_opfamily", "opfmethod,opfname,opfnamespace,opfowner")
+    compare_catalog(native, reference, "pg_opclass",
+                    "opcmethod,opcname,opcnamespace,opcowner,opcfamily,opcintype,opcdefault")
+    compare_catalog(native, reference, "pg_amop",
+                    "amopfamily,amoplefttype,amoprighttype,amopstrategy,amoppurpose,"
+                    "amopopr,amopmethod,amopsortfamily")
+
+
 def check_seed(native, reference):
     types = compare_catalog(native, reference, "pg_type",
                             "typname,typlen,typtype,typcategory,typispreferred,typcollation")
@@ -211,13 +221,7 @@ def check_seed(native, reference):
                        "typtype='base', NULLIF(typtype,'base') IS NULL FROM pg_type WHERE oid=23")
     compare_expression(native, reference,
                        "aggfnoid::oid FROM pg_aggregate WHERE aggfnoid::oid=2107 AND aggkind='normal'")
-    compare_catalog(native, reference, "pg_am", "amname,amtype")
-    compare_catalog(native, reference, "pg_opfamily", "opfmethod,opfname,opfnamespace,opfowner")
-    compare_catalog(native, reference, "pg_opclass",
-                    "opcmethod,opcname,opcnamespace,opcowner,opcfamily,opcintype,opcdefault")
-    compare_catalog(native, reference, "pg_amop",
-                    "amopfamily,amoplefttype,amoprighttype,amopstrategy,amoppurpose,"
-                    "amopopr,amopmethod,amopsortfamily")
+    check_indexes(native, reference)
     operators = compare_catalog(native, reference, "pg_operator",
                                 "oprname,oprleft,oprright,oprresult,oprcode,oprcode::oid")
     # A missing overload can change the result even for a fully supported
@@ -342,15 +346,23 @@ def check_parameters(native, reference):
 
 
 if __name__ == "__main__":
-    binary, dsn = sys.argv[1:]
-    with tempfile.TemporaryDirectory() as tmp, psycopg.connect(dsn, autocommit=True) as pg:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("dsn")
+    parser.add_argument("--indexes-only", action="store_true",
+                        help="Compare access methods, operator families, classes and strategies.")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp, psycopg.connect(args.dsn, autocommit=True) as pg:
         assert pg.info.server_version // 10000 == 19, pg.info.server_version
-        with server(Path(binary).resolve(), Path(tmp) / "db", "", Path(tmp) / "log") as port:
+        with server(args.binary.resolve(), Path(tmp) / "db", "", Path(tmp) / "log") as port:
             with connect(port, "") as db:
-                # Date-to-timestamptz casts depend on both sessions' time zones.
-                pg.execute("SET TIME ZONE 'UTC'")
-                db.execute("SET TIME ZONE 'UTC'")
-                check_array_parameters(db.pgconn, pg.pgconn)
-                check_seed(db.pgconn, pg.pgconn)
-                check_parameters(db.pgconn, pg.pgconn)
-                check_system_ids(db.pgconn, pg.pgconn)
+                if args.indexes_only:
+                    check_indexes(db.pgconn, pg.pgconn)
+                else:
+                    # Date-to-timestamptz casts depend on both sessions' time zones.
+                    pg.execute("SET TIME ZONE 'UTC'")
+                    db.execute("SET TIME ZONE 'UTC'")
+                    check_array_parameters(db.pgconn, pg.pgconn)
+                    check_seed(db.pgconn, pg.pgconn)
+                    check_parameters(db.pgconn, pg.pgconn)
+                    check_system_ids(db.pgconn, pg.pgconn)
