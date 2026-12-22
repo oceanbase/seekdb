@@ -44,7 +44,15 @@ fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<ScalarValue>,
         .collect()
 }
 
+#[derive(Default)]
+pub(super) struct PartitionState {
+    previous: Option<Vec<ScalarValue>>,
+    number: i64,
+    memory: Option<crate::memory::Reservation>,
+}
+
 pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
+    state: &mut PartitionState,
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
     layout: &RowLayout,
@@ -52,22 +60,22 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut previous: Option<Vec<ScalarValue>> = None;
-    let mut memory = budget.reserve();
+    let PartitionState { previous, number: _, memory } = state;
+    let memory = memory.get_or_insert_with(|| budget.reserve());
     run(&mut |max| loop {
         let Some(rows) = child(max)? else {
             return Ok(None);
         };
         let mut keep = Vec::new();
         for row in rows {
-            if let Some(prior) = &previous {
+            if let Some(prior) = &*previous {
                 if same_group(prior, &row, &bound_keys)? {
                     continue;
                 }
             }
             let key = group_keys(&row, keys)?;
             memory.resize(row_bytes(&key))?;
-            previous = Some(key);
+            *previous = Some(key);
             keep.push(row);
         }
         if !keep.is_empty() {
@@ -77,6 +85,7 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
 }
 
 pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
+    state: &mut PartitionState,
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
     layout: &RowLayout,
@@ -86,9 +95,8 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut number = 0_i64;
-    let mut previous: Option<Vec<ScalarValue>> = None;
-    let mut memory = budget.reserve();
+    let PartitionState { previous, number, memory } = state;
+    let memory = memory.get_or_insert_with(|| budget.reserve());
     run(&mut |max| {
         let Some(mut rows) = child(max)? else {
             return Ok(None);
@@ -103,14 +111,14 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
             {
                 let key = group_keys(row, keys)?;
                 memory.resize(row_bytes(&key))?;
-                previous = Some(key);
-                number = 0;
+                *previous = Some(key);
+                *number = 0;
             }
-            number = number
+            *number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
             *row.get_mut(output.0).ok_or(Error::MissingInput)? =
-                function.invoke(number).map_err(Error::from)?;
+                function.invoke(*number).map_err(Error::from)?;
         }
         Ok(Some(rows))
     })
@@ -248,7 +256,16 @@ impl Group {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Grouping {
+    pending: std::vec::IntoIter<Vec<ScalarValue>>,
+    group: Option<Group>,
+    end: bool,
+    memory: Option<crate::memory::Reservation>,
+}
+
 pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
+    state: &mut Grouping,
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
     layout: &RowLayout,
@@ -258,12 +275,10 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut pending = Vec::new().into_iter();
-    let mut group: Option<Group> = None;
-    let mut end = false;
-    let mut memory = budget.reserve();
+    let Grouping { pending, group, end, memory } = state;
+    let memory = memory.get_or_insert_with(|| budget.reserve());
     run(&mut |max| {
-        if end {
+        if *end {
             return Ok(None);
         }
         let mut out = Vec::new();
@@ -271,12 +286,12 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
             let Some(row) = pending.next() else {
                 check()?;
                 if let Some(batch) = child(max)? {
-                    pending = batch.into_iter();
+                    *pending = batch.into_iter();
                     continue;
                 }
-                end = true;
+                *end = true;
                 if group.is_none() && keys.is_empty() {
-                    group = Some(Group::new(&[], keys, exprs)?);
+                    *group = Some(Group::new(&[], keys, exprs)?);
                 }
                 if let Some(last) = group.take() {
                     out.push(last.finish(keys, exprs, layout, check)?);
@@ -295,9 +310,9 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                     out.push(old.finish(keys, exprs, layout, check)?);
                 }
                 memory.resize(new.bytes())?;
-                group = Some(new);
+                *group = Some(new);
             }
-            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,&mut memory)?;
+            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,memory)?;
         }
         Ok((!out.is_empty()).then_some(out))
     })

@@ -376,7 +376,7 @@ fn instantiate<R: StatementReader>(
                 if condition.left_nulls.is_some() {
                     let layout = storage.layout::<R>();
                     let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
-                    return crate::nested_loop::preserve_right(child, || {
+                    return crate::nested_loop::preserve_right(&mut Default::default(), child, || {
                         control.check()?;
                         cursor.advance()?.map(|row| {
                             row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
@@ -485,13 +485,13 @@ fn instantiate<R: StatementReader>(
         }
         PhysicalNode::Sort { input, input_layout, keys } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                let mut sort = Sort::new(keys, input_layout, &check, memory)?;
-                run(&mut |max| sort.next_batch(child, max))
+                let sort = Sort::new(keys, input_layout, &check, memory)?;
+                sort.run(&mut None, child, run)
             })
         }
         PhysicalNode::Distinct { input, input_layout, keys } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::distinct(child, keys, input_layout, memory, run)
+                crate::groups::distinct(&mut Default::default(), child, keys, input_layout, memory, run)
             })
         }
         PhysicalNode::Aggregate {
@@ -500,7 +500,7 @@ fn instantiate<R: StatementReader>(
             keys,
             expressions,
         } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
+            crate::groups::aggregate(&mut Default::default(), child, keys, input_layout, expressions, &check, memory, run)
         }),
         PhysicalNode::RowNumber {
             function,
@@ -509,7 +509,7 @@ fn instantiate<R: StatementReader>(
             partition,
             output,
         } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::row_number(child, partition, input_layout, *output, *function, memory, run)
+            crate::groups::row_number(&mut Default::default(), child, partition, input_layout, *output, *function, memory, run)
         }),
         PhysicalNode::Limit { input, count: 0, .. } => {
             validate_tables(input, reader)?;

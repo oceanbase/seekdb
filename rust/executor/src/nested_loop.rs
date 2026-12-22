@@ -118,10 +118,23 @@ impl<S> JoinState<S> {
 
 }
 
+#[derive(Default)]
+pub(super) struct OuterJoin {
+    buckets: HashMap<i64, Vec<usize>>,
+    inner: Vec<(Vec<ScalarValue>, bool)>,
+    saved: Option<crate::memory::Reservation>,
+    held: Option<Vec<ScalarValue>>,
+    reservation: Option<crate::memory::Reservation>,
+    matched: bool,
+    cursor: usize,
+    draining: bool,
+}
+
 /// RIGHT and FULL need a stable identity for every right row, including
 /// duplicates and NULL keys. Materialize that side once under the query
 /// budget. Only rows passing the complete ON predicate count as matches.
 pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
+    state: &mut OuterJoin,
     outer: &mut Pull<'_, E>,
     mut next: impl FnMut() -> Result<Option<Vec<ScalarValue>>, E>,
     budget: &MemoryBudget,
@@ -139,32 +152,34 @@ pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
     let key = |row: &[ScalarValue], slot: InputSlot| {
         row.get(slot.0).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)
     };
-    let mut saved = budget.reserve();
-    let mut buckets = HashMap::<i64, Vec<usize>>::new();
-    let mut inner = Vec::new();
-    while let Some(row) = next()? {
-        saved.grow(row_bytes(&row).saturating_add(size_of::<(Vec<ScalarValue>, bool)>()))?;
-        if let Some((_, slot)) = keys {
-            if let Some(value) = key(&row, slot)? {
-                // Include hash table and vector capacity in the query budget.
-                saved.grow(2 * size_of::<(i64, Vec<usize>)>() + 4 * size_of::<usize>())?;
-                buckets.entry(value).or_default().push(inner.len());
+    let OuterJoin { buckets, inner, saved, held, reservation, matched, cursor, draining } = state;
+    if saved.is_none() {
+        let mut charge = budget.reserve();
+        while let Some(row) = next()? {
+            charge.grow(row_bytes(&row).saturating_add(size_of::<(Vec<ScalarValue>, bool)>()))?;
+            if let Some((_, slot)) = keys {
+                if let Some(value) = key(&row, slot)? {
+                    // Include hash table and vector capacity in the query budget.
+                    charge.grow(2 * size_of::<(i64, Vec<usize>)>() + 4 * size_of::<usize>())?;
+                    buckets.entry(value).or_default().push(inner.len());
+                }
             }
+            inner.push((row, false));
         }
-        inner.push((row, false));
+        *saved = Some(charge);
     }
-    let mut reservation = budget.reserve();
-    let mut held = None;
-    let mut matched = false;
-    let mut cursor = 0;
-    let mut draining = false;
-    let mut candidates = &[][..];
+    let reservation = reservation.get_or_insert_with(|| budget.reserve());
+    let candidates_for = |row: &[ScalarValue]| -> Result<&[usize], Error> {
+        let Some((slot, _)) = keys else { return Ok(&[]) };
+        Ok(key(row, slot)?.and_then(|v| buckets.get(&v)).map(Vec::as_slice).unwrap_or_default())
+    };
+    let mut candidates = held.as_deref().map(candidates_for).transpose()?.unwrap_or_default();
     run(&mut |limit| {
         let mut batch = Vec::new();
         while batch.len() < limit.get() {
-            if draining {
-                let Some((right, seen)) = inner.get_mut(cursor) else { break };
-                cursor += 1;
+            if *draining {
+                let Some((right, seen)) = inner.get_mut(*cursor) else { break };
+                *cursor += 1;
                 if !*seen {
                     let mut row = vec![ScalarValue::NULL; left_width];
                     row.append(right);
@@ -174,36 +189,33 @@ pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
             }
             if held.is_none() {
                 let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
-                    draining = true;
-                    cursor = 0;
+                    *draining = true;
+                    *cursor = 0;
                     continue;
                 };
                 if rows.len() != 1 || rows[0].len() != left_width {
                     return Err(Error::InvalidRow.into());
                 }
                 reservation.resize(row_bytes(&rows[0]))?;
-                if let Some((slot, _)) = keys {
-                    candidates = key(&rows[0], slot)?.and_then(|v| buckets.get(&v))
-                        .map(Vec::as_slice).unwrap_or_default();
-                }
-                held = rows.pop();
-                cursor = 0;
-                matched = false;
+                candidates = candidates_for(&rows[0])?;
+                *held = rows.pop();
+                *cursor = 0;
+                *matched = false;
             }
-            let index = if keys.is_some() { candidates.get(cursor).copied() } else { Some(cursor) };
+            let index = if keys.is_some() { candidates.get(*cursor).copied() } else { Some(*cursor) };
             if let Some((right, seen)) = index.and_then(|i| inner.get_mut(i)) {
-                cursor += 1;
+                *cursor += 1;
                 let mut row = held.as_ref().unwrap().clone();
                 row.extend(right.iter().cloned());
                 if accept(&row)? {
-                    matched = true;
+                    *matched = true;
                     *seen = true;
                     batch.push(row);
                 }
             } else {
                 let mut row = held.take().unwrap();
                 reservation.resize(0)?;
-                if let Some(width) = right_width.filter(|_| !matched) {
+                if let Some(width) = right_width.filter(|_| !*matched) {
                     row.resize(left_width + width, ScalarValue::NULL);
                     batch.push(row);
                 }

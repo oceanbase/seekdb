@@ -121,6 +121,14 @@ pub(super) fn sort<E: From<Error>>(
     Ok(())
 }
 
+/// Sorted output can be suspended without retaining the statement's
+/// check callback, layout or bound key references.
+pub(super) struct Sorted {
+    rows: IntoIter<SortRow>,
+    memory: Reservation,
+    spill: Option<Spill>,
+}
+
 pub(super) struct Sort<'a, E> {
     loaded: bool,
     keys: Vec<BoundSortKey<'a>>,
@@ -151,6 +159,25 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             spill_budget: memory.spill.as_ref(),
             spill: None,
         })
+    }
+
+    pub(super) fn run(
+        mut self,
+        state: &mut Option<Sorted>,
+        child: &mut Pull<'_, E>,
+        run: &mut crate::execute::Run<'_, E>,
+    ) -> Result<(), E> {
+        if let Some(saved) = state.take() {
+            self.loaded = true;
+            self.sorted = saved.rows;
+            self.memory = saved.memory;
+            self.spill = saved.spill;
+        }
+        run(&mut |max| self.next_batch(child, max))?;
+        if self.loaded {
+            *state = Some(Sorted { rows: self.sorted, memory: self.memory, spill: self.spill });
+        }
+        Ok(())
     }
 
     fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
