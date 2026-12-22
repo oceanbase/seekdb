@@ -1,0 +1,13 @@
+[package]
+name = "gis-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+spatial-covering = { path = "../spatial-covering" }
+wasmtime = { version = "=38.0.4", default-features = false, features = ["std", "runtime", "cranelift", "component-model"] }
+
+[features]
+bundled = []

@@ -16,6 +16,7 @@ members = [
     "rust/file-io",
     "rust/io-types",
     "rust/fulltext",
+    "rust/gis-runtime",
     "rust/fulltext-analysis",
     "rust/json",
     "rust/kv",
