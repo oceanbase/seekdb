@@ -27,6 +27,8 @@ use variables::instance::Config;
 mod parallel;
 mod plpgsql;
 mod simple_case;
+mod optimizer;
+mod optimizer_bench;
 mod stored_query;
 
 pub(super) struct Instance {
@@ -445,6 +447,8 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     check(point, &[1, 2]);
     check("SELECT id FROM t WHERE id=3 ORDER BY id", &[1, 2]);
     check("SELECT id FROM t WHERE v=3 ORDER BY id", &[1, 2]);
+    // A reversed catalog comparison must keep its private procedure binding.
+    check("SELECT id FROM t WHERE 1=id ORDER BY id", &[2, 3]);
     check("SELECT id FROM t WHERE id IN (3) ORDER BY id", &[1, 2]);
     check("SELECT id FROM t WHERE id NOT IN (1,3) ORDER BY id", &[]);
     check("SELECT id FROM t WHERE id IN (2,3) ORDER BY id", &[1, 2]);
