@@ -848,6 +848,7 @@ impl WritePlan {
         }
         let relation;
         let mut partitioned = false;
+        let private_names;
         let (key, nulls_not_distinct, locator) = match &table.handle {
             ModifyTarget::View(_) => (vec![], false, None),
             ModifyTarget::Table(id) => {
@@ -857,7 +858,35 @@ impl WritePlan {
                     table.catalog.columns.push(column.clone());
                     let mut field = column.clone();
                     for layer in &mut table.views { field = layer.add_locator(field); }
-                    (vec![crate::rows::HEAP_LOCATOR], false, Some(column))
+                    (vec![crate::rows::HEAP_LOCATOR], false, Some(vec![column]))
+                } else if !table.views.is_empty() && relation.primary_name.is_some() {
+                    // The view may rename or omit the primary key. Carry it
+                    // through private target projections at every view layer.
+                    let codec = relation.codec();
+                    let columns = codec.primary_slots().iter()
+                        .map(|&slot| codec.columns()[slot].clone()).collect::<Vec<_>>();
+                    private_names = columns.iter().map(|column| {
+                        let name = format!("\0row_key_{}", column.id);
+                        let mut field = column.clone();
+                        field.name = name.as_bytes().to_vec();
+                        field.visibility = catalog_types::ColumnVisibility::Hidden;
+                        for layer in &mut table.views { field = layer.add_locator(field); }
+                        name
+                    }).collect::<Vec<_>>();
+                    (private_names.iter().map(String::as_str).collect(), false, Some(columns))
+                } else if partitioned {
+                    // Parent keys include the partition columns. A virtual
+                    // locator would compare equal for all clustered leaves.
+                    let fields = relation.codec().columns();
+                    let available = fields.iter().filter(|field| field.not_null_for_read)
+                        .map(|field| field.id).collect::<Vec<_>>();
+                    let ids = access.resolver()?.grouping_key(relation.oid(), false, &available)?
+                        .ok_or_else(sql_error::unsupported)?;
+                    let columns = ids.iter().map(|id| fields.iter().find(|field| field.id == *id)
+                        .cloned().ok_or_else(sql_error::invalid_row)).collect::<error::Result<Vec<_>>>()?;
+                    private_names = columns.iter().map(|column| String::from_utf8(column.name.clone()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    (private_names.iter().map(String::as_str).collect(), false, Some(columns))
                 } else {
                     let (key, nulls) = write_key(&relation)?;
                     (key, nulls, None)
@@ -887,7 +916,7 @@ impl WritePlan {
         input: crate::QuerySource<'_>,
         types: binding::state::Parameters<'_>,
         key_width: usize,
-        locator: Option<(catalog_types::Column, bool)>,
+        locator: Option<(Vec<catalog_types::Column>, bool)>,
         returning: Option<crate::QuerySource<'_>>,
         missing_source: bool,
         capture: Option<&mut merge::Capture>,
@@ -908,10 +937,12 @@ impl WritePlan {
                 analyzed = next;
             }
         }
-        if let Some((column, _)) = &locator {
-            analyzed.query.projection[0].sql_type = Some(column.column_type.sql_type.clone());
+        if let Some((columns, _)) = &locator {
+            for (projection, column) in analyzed.query.projection.iter_mut().zip(columns) {
+                projection.sql_type = Some(column.column_type.sql_type.clone());
+            }
         }
-        analyzed.write_input = locator.map(|(column, inherited)| WriteInput::Heap { column, inherited });
+        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited });
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,
@@ -1178,7 +1209,7 @@ fn write_key(table: &catalog::Relation) -> error::Result<(Vec<&str>, bool)> {
     let leaf = table.leaf()?;
     // Nullable components identify one row only when the index enforces
     // NULLS NOT DISTINCT and the write uses the same equality semantics.
-    let keys = std::iter::once((vec![leaf.codec.primary_slot()], false)).chain(leaf.indexes.iter()
+    let keys = std::iter::once((leaf.codec.primary_slots().to_vec(), false)).chain(leaf.indexes.iter()
         .filter(|index| index.unique && index.predicate.is_none())
         .filter_map(|index| Some((table.unique_key(index.tablet)?.1?, index.nulls_not_distinct))));
     for (key, nulls_not_distinct) in keys {

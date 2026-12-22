@@ -88,11 +88,12 @@ impl WritePlan {
                     if !plan.children.is_empty() || table.is_partitioned() {
                         return Ok(plan);
                     }
-                    let Some(column) = crate::rows::heap_locator(&table) else {
-                        return Ok(plan);
+                    let column = match table.codec().primary_slots() {
+                        [slot] => table.codec().columns()[*slot].clone(),
+                        _ => return Ok(plan),
                     };
-                    WriteInput::Heap {
-                        column,
+                    WriteInput::Key {
+                        columns: vec![column],
                         inherited: false,
                     }
                 }
@@ -138,8 +139,8 @@ impl MatchedJoin {
         )?;
         let output = &mut analyzed.query.projection;
         let old_width = match &target {
-            WriteInput::Heap { column, .. } => {
-                output[0].sql_type = Some(column.column_type.sql_type.clone());
+            WriteInput::Key { columns, .. } => {
+                output[0].sql_type = Some(columns[0].column_type.sql_type.clone());
                 None
             }
             WriteInput::View(view) => Some(view.columns.len()),
