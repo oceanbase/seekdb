@@ -13,9 +13,13 @@
 // limitations under the License.
 
 //! Ordered scalar components shared by index writes, probes and scan bounds.
+mod array;
 use super::{Error, KeyOrder};
 use charset::{Padding, TextCollation};
-use sql_types::{postgres::time::Time, Oid, SqlType};
+use sql_types::{
+    postgres::{time::Time, Array},
+    Oid, SqlType,
+};
 use values::ScalarValue;
 
 /// Shared by compact clustered keys, index locators and signed tuple components.
@@ -35,7 +39,7 @@ enum Encoding {
     Interval,
     TimeTz,
     Enum(SqlType),
-    IntegerArray(Oid),
+    Array(Oid),
     Numeric,
     Float4,
     Float8,
@@ -59,6 +63,7 @@ impl KeyFormat {
             || ty.is_decimal()
             || ty.is_named_enum()
             || ty.is_binary_string()
+            || ty.builtin().is_some_and(Array::supports_order)
             || matches!(
                 ty.builtin(),
                 Some(
@@ -80,7 +85,7 @@ impl KeyFormat {
             Some(Oid::INTERVAL) => Encoding::Interval,
             Some(Oid::TIME_WITH_TIME_ZONE) => Encoding::TimeTz,
             _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
-            Some(oid) if integer_array(oid) => Encoding::IntegerArray(oid),
+            Some(oid) if Array::supports_order(oid) => Encoding::Array(oid),
             Some(Oid::NUMERIC) => Encoding::Numeric,
             Some(Oid::FLOAT4) => Encoding::Float4,
             Some(Oid::FLOAT8) => Encoding::Float8,
@@ -101,14 +106,7 @@ impl KeyFormat {
         // These sort keys lose calendar units, padding, scale or the sign of zero.
         // Only ascending tuple columns participate in covering scans.
         self.order == KeyOrder::default()
-            && matches!(
-                self.encoding,
-                Encoding::Interval
-                    | Encoding::Text(_, Padding::TrimTrailingSpaces)
-                    | Encoding::Numeric
-                    | Encoding::Float4
-                    | Encoding::Float8
-            )
+            && (self.compact_image() || matches!(self.encoding, Encoding::Interval))
     }
 
     pub fn append(&self, key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
@@ -136,7 +134,7 @@ impl KeyFormat {
                     key.extend_from_slice(&crate::key(micros));
                     key.extend_from_slice(&(west ^ i32::MIN).to_be_bytes());
                 }
-                Encoding::IntegerArray(ty) => append_integer_array(key, field, ty)?,
+                Encoding::Array(ty) => array::append(key, field, ty)?,
                 Encoding::Text(collation, padding) => {
                     let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
                     key.push(0);
@@ -160,8 +158,7 @@ impl KeyFormat {
     }
 }
 
-/// Consume one ascending component. Interval and array images travel
-/// separately. Decimal, CHAR and floating point values are completed by
+/// Consume one ascending component. Interval images travel separately. Decimal, CHAR and floating point values are completed by
 /// the compact restoration data when a caller selects the column.
 pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) -> Result<(), Error> {
     let ty = ty.base_type();
@@ -198,13 +195,7 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             key.split_off(..16).ok_or(Error::InvalidRow)?;
         }
         0 if ty.is_floating() => {
-            let ordered = u64::from_be_bytes(take(key)?);
-            let sign = 1 << 63;
-            let n = f64::from_bits(if ordered & sign == 0 {
-                !ordered
-            } else {
-                ordered ^ sign
-            });
+            let n = restore_float(key)?;
             *value = if ty.is_f32() {
                 ScalarValue::float(n as f32)
             } else {
@@ -212,11 +203,10 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             };
         }
         0 if ty.is_decimal() => *value = restore_numeric(key)?,
+        0 if ty.builtin().is_some_and(Array::supports_order) => *value = array::restore(key, ty)?,
         0 => {
             let bytes = read_bytes(key)?;
-            if !ty.builtin().is_some_and(integer_array) {
-                *value = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
-            }
+            *value = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
         }
         _ => return Err(Error::InvalidRow),
     }
@@ -306,6 +296,7 @@ impl KeyFormat {
         matches!(
             self.encoding,
             Encoding::Text(_, Padding::TrimTrailingSpaces)
+                | Encoding::Array(Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)
                 | Encoding::Numeric
                 | Encoding::Float4
                 | Encoding::Float8
@@ -328,6 +319,9 @@ impl KeyFormat {
             Encoding::Numeric => {
                 let n = field.as_decimal().ok().flatten().ok_or(Error::InvalidRow)?;
                 put(&n.scale().to_le_bytes());
+            }
+            Encoding::Array(ty @ (Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)) => {
+                array::save_zero_signs(field, ty, put)?;
             }
             Encoding::Float4 | Encoding::Float8 => {
                 let n = field.as_float().ok().flatten().ok_or(Error::InvalidRow)?;
@@ -379,6 +373,8 @@ pub(crate) fn complete(
             bytes.resize(len, b' ');
             *field = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
         }
+    } else if matches!(ty.builtin(), Some(Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)) {
+        array::complete(field, ty, image)?;
     } else if ty.is_floating() {
         let n = field.as_float().ok().flatten().ok_or(Error::InvalidRow)?;
         let n = if n == 0.0 {
@@ -412,33 +408,14 @@ pub fn integer_array(ty: Oid) -> bool {
     )
 }
 
-/// Binary sort component shared by B-tree writes, foreign keys and range probes.
-/// The end marker sorts before any additional element, and NULL elements sort
-/// last. Equal sequences compare by rank, lengths, then signed lower bounds.
-fn append_integer_array(out: &mut Vec<u8>, field: &ScalarValue, ty: Oid) -> Result<(), Error> {
-    let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
-    let array = sql_types::postgres::Array::parse(text, ty).ok_or(Error::InvalidRow)?;
-    let mut key = Vec::new();
-    for element in array.elements {
-        if let Some(value) = element {
-            key.push(1);
-            key.extend_from_slice(&crate::key(value.parse().map_err(|_| Error::InvalidRow)?));
-        } else {
-            key.push(2);
-        }
-    }
-    key.push(0);
-    key.push(array.dimensions.len() as u8);
-    for dimension in &array.dimensions {
-        key.extend_from_slice(&dimension.len.to_be_bytes());
-    }
-    for dimension in &array.dimensions {
-        key.extend_from_slice(&(dimension.lower ^ i32::MIN).to_be_bytes());
-    }
-    out.push(0);
-    append_bytes(out, &key);
-    Ok(())
+fn restore_float(key: &mut &[u8]) -> Result<f64, Error> {
+    let ordered = u64::from_be_bytes(take(key)?);
+    let sign = 1 << 63;
+    Ok(f64::from_bits(if ordered & sign == 0 {
+        !ordered
+    } else {
+        ordered ^ sign
+    }))
 }
 
 fn append_interval(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
@@ -627,6 +604,41 @@ mod tests {
             number("10.00"),
             encoded(Oid::NUMERIC, &ScalarValue::integer(10))
         );
+    }
+
+    #[test]
+    fn array_keys_roundtrip_and_agree_with_sql_comparison() {
+        for (oid, inputs) in [
+            (Oid::INT4_ARRAY, ["{}", "{1,2}", "[0:1]={1,2}", "{{1,2}}"]),
+            (
+                Oid::TEXT_ARRAY,
+                [r#"{"a,b",c}"#, r#"{"NULL",NULL}"#, "{foo}", "{foo,a}"],
+            ),
+            (Oid::FLOAT8_ARRAY, ["{-0,0,2}", "{0,-0,2}", "{10}", "{NaN}"]),
+            (Oid::BOOL_ARRAY, ["{true}", "{false}", "{NULL}", "{f,NULL}"]),
+            (
+                Oid::TID_ARRAY,
+                [r#"{"(2,1)"}"#, r#"{"(10,1)"}"#, "{NULL}", "{}"],
+            ),
+        ] {
+            let ty = oid.sql_type();
+            let format = KeyFormat::new(&ty, KeyOrder::default());
+            let arrays = inputs.map(|s| Array::parse(s, oid).unwrap());
+            for a in &arrays {
+                let field = ScalarValue::binary(a.to_string().into_bytes().into());
+                let bytes = encoded(oid, &field);
+                let mut decoded = ScalarValue::NULL;
+                let mut image = Vec::new();
+                format.save(&field, |s| image.extend_from_slice(s)).unwrap();
+                restore(&mut bytes.as_slice(), &ty, &mut decoded).unwrap();
+                complete(&ty, &mut decoded, &mut image.as_slice()).unwrap();
+                assert_eq!(decoded, field);
+                for b in &arrays {
+                    let other = ScalarValue::binary(b.to_string().into_bytes().into());
+                    assert_eq!(bytes.cmp(&encoded(oid, &other)), a.compare(b, oid).unwrap());
+                }
+            }
+        }
     }
 
     #[test]

@@ -179,7 +179,6 @@ impl RowCodec {
 
     fn primary_image(ty: &SqlType) -> bool {
         KeyFormat::new(ty, KeyOrder::default()).needs_image()
-            || ty.base_type().builtin().is_some_and(crate::integer_array)
     }
 
     pub fn max_primary_key(&self) -> Option<u64> {
@@ -467,15 +466,11 @@ impl RowCodec {
                     value.validate_type(sql_type).map_err(|_| Error::InvalidRow)?;
                     let id = self.columns[slot].id;
                     if assigned.is_none_or(|ids| ids.contains(&id)) {
-                        let mut image = [0; 8];
-                        let mut len = 0;
-                        format.save(value, |bytes| {
-                            len = bytes.len();
-                            image[..len].copy_from_slice(bytes);
-                        })?;
-                        encoded.push(u32::try_from(id).map_err(|_| Error::InvalidRow)?, Some(&image[..len]))
+                        let mut image = RowKey::new();
+                        format.save(value, |bytes| image.extend_from_slice(bytes))?;
+                        encoded.push(u32::try_from(id).map_err(|_| Error::InvalidRow)?, Some(&image))
                             .ok_or(Error::InvalidRow)?;
-                        size += storage_row::field_size(Some(&image[..len]));
+                        size += storage_row::field_size(Some(&image));
                         if size > storage_row::MAX_ROW_BYTES { return Err(Error::RowTooLarge); }
                     }
                     continue;
