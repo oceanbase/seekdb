@@ -8,7 +8,7 @@ attname	n
 id	1
 relname
 branch_lab
-n	has_tid	has_table
+n	has_rowid	has_table
 7	t	t
 n
 7

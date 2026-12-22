@@ -2,11 +2,11 @@
 begin;
 create temp table rr(k int, v text);
 savepoint one;
-insert into rr values(1,'x'),(2,'y') returning ctid, tableoid::regclass, *;
+insert into rr values(1,'x'),(2,'y') returning _rowid, tableoid::regclass, *;
 rollback to one;
-insert into rr values(3,'three') returning old.tableoid::regclass,old.ctid,old.*,new.tableoid::regclass,new.ctid,new.*, *;
+insert into rr values(3,'three') returning old.tableoid::regclass,old._rowid,old.*,new.tableoid::regclass,new._rowid,new.*, *;
 savepoint two;
-update rr set v = 'new' returning old.tableoid::regclass,old.ctid,old.*,old,new.tableoid::regclass,new.ctid,new.*,new,ctid;
+update rr set v = 'new' returning old.tableoid::regclass,old._rowid,old.*,old,new.tableoid::regclass,new._rowid,new.*,new,_rowid;
 rollback to two;
-delete from rr returning old.tableoid::regclass,old.ctid,old.*,new.tableoid::regclass,new.ctid,new.*, *;
+delete from rr returning old.tableoid::regclass,old._rowid,old.*,new.tableoid::regclass,new._rowid,new.*, *;
 rollback;

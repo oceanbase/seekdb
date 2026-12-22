@@ -1,16 +1,18 @@
 --disable_query_log
 create temp table tids(x int);
 insert into tids values(1);
---error 42703
-select ctid from tids a join tids b on true;
+-- A hidden key is addressable when exactly one input supplies the name.
 --error 42702
-select ctid from tids a,tids b;
---error 42703
-select ctid from tids a join (select 1) b on true;
-select ctid from tids a join (select x as ctid from tids) b on true;
-select a.ctid is not null from tids a join tids b on true;
+select _rowid from tids a join tids b on true;
 --error 42702
-select ctid from tids a join tids b on ctid is not null;
+select _rowid from tids a,tids b;
+select _rowid from tids a join (select 1) b on true;
+--error 42702
+select _rowid from tids a join (select x as _rowid from tids) b on true;
+select a._rowid,b._rowid from tids a join (select x+1 as _rowid from tids) b on true;
+select a._rowid is not null from tids a join tids b on true;
+--error 42702
+select _rowid from tids a join tids b on _rowid is not null;
 --error 42703
 select tableoid from tids a cross join tids b;
 --error 42703
