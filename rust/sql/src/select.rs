@@ -644,7 +644,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
     let scalar_safety = scalar_function_safety(&bound);
-    let logical = optimizer::optimize(bound)?;
+    let logical = optimizer::logical_plan(bound)?;
     let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }

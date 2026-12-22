@@ -120,7 +120,7 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
     );
     drop(snap);
     rewrite::query(&mut restored);
-    assert!(optimizer::optimize(restored).is_ok());
+    assert!(optimizer::logical_plan(restored).is_ok());
     run("ALTER TABLE changed DROP COLUMN cost");
     run("ALTER TABLE changed ADD COLUMN cost INT");
     assert!(matches!(

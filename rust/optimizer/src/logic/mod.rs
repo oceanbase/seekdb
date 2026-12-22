@@ -14,12 +14,16 @@
 
 //! Relational operations over bound expressions and logical column identities.
 
-use query::{
-    Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex,
-};
+mod build;
+mod subquery;
+pub use build::{logical_plan, key_output};
+
+use query::{Expr, Predicate, RelationIndex, RelationRef, SortKey, TargetEntry};
 
 pub enum SubqueryTest {
-    Exists { negated: bool },
+    Exists {
+        negated: bool,
+    },
     Quantified {
         left: Expr,
         operator: query::ComparisonOperator,
@@ -47,12 +51,17 @@ pub struct ScalarProbe<'sql> {
 
 pub enum LogicalPlan<'sql> {
     OneRow,
-    FunctionScan { argument: Expr, ordinality: bool },
+    FunctionScan {
+        argument: Expr,
+        ordinality: bool,
+    },
     Scan {
         relation: RelationIndex,
         table: RelationRef<'sql>,
     },
-    Append { branches: Vec<Self> },
+    Append {
+        branches: Vec<Self>,
+    },
     Values {
         cells: Vec<Expr>,
     },
