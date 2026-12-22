@@ -33,6 +33,9 @@ const FORMAT: [u8; 4] = (-1_i32).to_be_bytes();
 const HEADER: usize = 8;
 const INROW_LOB: u32 = 1 << 30;
 
+/// Owned ordered key. Compact integer keys stay inline through the write and scan paths.
+pub type RowKey = smallvec::SmallVec<[u8; 16]>;
+
 /// Sorted, distinct physical keys projected from one base row. Ordinary
 /// indexes produce at most one entry, which stays inline.
 pub type IndexRows = smallvec::SmallVec<[IndexRow; 1]>;
