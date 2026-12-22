@@ -1,0 +1,14 @@
+QUERY PLAN
+Append
+  ->  Nested Loop
+        Join Filter: ((l_1.k = r_1.k) AND (l_1.i = r_1.i))
+        ->  Seq Scan on pc_l1 l_1
+        ->  Seq Scan on pc_r1 r_1
+  ->  Hash Join
+        Hash Cond: ((r_2.k = l_2.k) AND (r_2.i = l_2.i))
+        ->  Seq Scan on pc_r2 r_2
+        ->  Hash
+              ->  Seq Scan on pc_l2 l_2
+i	k
+2	a
+19	b

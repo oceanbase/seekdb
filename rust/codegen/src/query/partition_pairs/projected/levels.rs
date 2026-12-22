@@ -316,7 +316,19 @@ impl Request {
             _ => None,
         };
         let bounds = query::PartitionJoinBounds { preserve, interval };
-        let groups = catalog.join_subtrees(tables, &self.routes, tests, Some(bounds))?;
+        let mut groups = catalog.join_subtrees(tables, &self.routes, tests, Some(bounds))?;
+        // Identical flat maps normally use the single-key path. With
+        // independent join keys the routing equality still proves that
+        // the leaves align, but each pair must compare *all* the keys.
+        if groups.is_empty() && self.kind == JoinKind::Inner && keys.len() > 1 {
+            for &pair in &self.routes {
+                let aligned = catalog.aligned_partitions(tables, pair, i64::MIN..=i64::MAX)?;
+                if !aligned.is_empty() {
+                    groups.extend(aligned.into_iter().map(|[a, b]| [vec![a], vec![b]]));
+                    break;
+                }
+            }
+        }
         if groups.is_empty() {
             if scans.is_some()
                 || !self.post.is_empty()
@@ -374,9 +386,16 @@ impl Request {
             let (inner, m) = branch(1, b)?;
             let small = match self.kind {
                 JoinKind::Left => n.round() <= 1. && m.round() <= 1.,
-                // A single outer tuple can consume the inner scan once
-                // without paying to populate a hash table.
-                JoinKind::Inner => scans == 2 && n.round() <= 1.,
+                // With one outer tuple both methods scan each input once.
+                // A loop tests every pair, while a hash probe only rechecks
+                // the matching bucket. Break near ties on startup cost.
+                JoinKind::Inner if scans == 2 && n <= 1. => {
+                    let compare = keys.len() as f32 * 0.0025;
+                    let nested = scan_cost + n * m * (0.01 + compare);
+                    let hash = scan_cost + (n + m) * compare + n * 0.01
+                        + m * compare * 0.5 + 0.01;
+                    nested <= hash * 1.01
+                }
                 _ => false,
             };
             let join = if small && catalog.join_methods().nested_loop && self.projected.is_none() {
