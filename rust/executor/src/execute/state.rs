@@ -97,11 +97,16 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 condition,
                 ..
             } => {
-                let right = Box::new(inner::Input::new(inner, condition.lateral, memory));
+                let right = |mode| Box::new(inner::Input::new(inner, mode, memory));
                 if condition.left_nulls.is_some() {
-                    Self::PreserveRight(child(outer), Box::default(), right)
+                    Self::PreserveRight(child(outer), Box::default(), right(inner::Rescan::Once))
                 } else {
-                    Self::Join(child(outer), Box::default(), right)
+                    let mode = if condition.lateral {
+                        inner::Rescan::Correlated
+                    } else {
+                        inner::Rescan::Replay
+                    };
+                    Self::Join(child(outer), Box::default(), right(mode))
                 }
             }
             N::IndexNestedLoopJoin(join) => Self::IndexJoin(child(&join.outer), Box::default(), None),
@@ -116,7 +121,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 Self::Subquery(
                     child(outer),
                     Box::new(Predicate {
-                        input: inner::Input::new(inner, false, memory),
+                        input: inner::Input::new(inner, inner::Rescan::Replay, memory),
                         membership,
                         keys: None,
                         decision: None,
@@ -266,6 +271,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 }
                 let mut sort = Sort::new(keys, input_layout, &check, memory)?;
                 let batch = sort.next_batch(pull!(child, input), max)?;
+                **child = Self::Empty;
                 *output = Some(Box::new(sort.output));
                 Ok(batch)
             }

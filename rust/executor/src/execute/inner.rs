@@ -301,6 +301,13 @@ impl Lookup {
     }
 }
 
+pub(super) enum Rescan {
+    /// RIGHT/FULL already retain rows and match flags in the join.
+    Once,
+    Replay,
+    Correlated,
+}
+
 /// An independent subplan may need replay. Cache only rows already demanded
 /// by a probe, and continue the child on the first miss. Correlated inputs
 /// are restarted for a new outer row, never for a new FETCH.
@@ -311,7 +318,7 @@ pub(super) enum Input<E> {
     },
     Query {
         root: Box<PlanState<E>>,
-        correlated: bool,
+        rescan: Rescan,
         started: bool,
         cache: Vec<Row>,
         charge: Reservation,
@@ -321,7 +328,7 @@ pub(super) enum Input<E> {
 }
 
 impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> + 'static> Input<E> {
-    pub fn new<T, I>(inner: &Inner<T, I>, mut correlated: bool, memory: &MemoryBudget) -> Self {
+    pub fn new<T, I>(inner: &Inner<T, I>, mut rescan: Rescan, memory: &MemoryBudget) -> Self {
         match inner {
             Inner::Table(_) => Self::Table {
                 rows: None,
@@ -329,11 +336,11 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
             },
             Inner::Query(plan) => {
                 if let PhysicalNode::FunctionScan { function, .. } = &plan.root {
-                    function.visit_inputs(&mut |_| correlated = true);
+                    function.visit_inputs(&mut |_| rescan = Rescan::Correlated);
                 }
                 Self::Query {
                     root: PlanState::start(&plan.root, memory),
-                    correlated,
+                    rescan,
                     started: false,
                     cache: Vec::new(),
                     charge: memory.reserve(),
@@ -405,7 +412,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
             (
                 Self::Query {
                     root,
-                    correlated,
+                    rescan,
                     started,
                     cache,
                     charge,
@@ -416,7 +423,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
             ) => {
                 if restart {
                     *position = 0;
-                    if *correlated && *started {
+                    if matches!(rescan, Rescan::Correlated) && *started {
                         *root = PlanState::start(&plan.root, ctx.memory);
                         *done = false;
                     }
@@ -433,7 +440,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 *started = true;
                 let combined;
                 let mut eval = ctx.eval;
-                if *correlated {
+                if matches!(rescan, Rescan::Correlated) {
                     eval.outer = Some(if let Some(parent) = ctx.eval.outer {
                         combined = [parent, left].concat();
                         &combined
@@ -450,14 +457,16 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 };
                 let batch = root.next(&plan.root, &inner_ctx, &mut None, max)?;
                 if let Some(rows) = &batch {
-                    if !*correlated {
+                    if matches!(rescan, Rescan::Replay) {
                         for row in rows {
+                            charge.reserve_slot(cache)?;
                             charge.grow(row_bytes(row))?;
                             cache.push(row.clone());
                         }
                         *position += rows.len();
                     }
                 } else {
+                    **root = PlanState::Empty;
                     *done = true;
                 }
                 Ok(batch)
