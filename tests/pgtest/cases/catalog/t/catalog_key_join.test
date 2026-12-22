@@ -1,4 +1,7 @@
 --disable_query_log
+-- Keep temporary catalog fixtures local to this test. Session teardown
+-- can otherwise race the next connection's pg_catalog snapshot.
+begin;
 create temp table demo_obj (one int,two text);
 create temp table demo_obj_extra (alt text);
 explain (costs off)
@@ -20,3 +23,4 @@ select count(*) from pg_class r right join pg_attribute a on r.oid=a.attrelid
   where r.relname='app_ob' and a.attnum=2;
 select r.relname,a.attname from pg_class r right join pg_attribute a on r.oid=a.attrelid and r.relname='app_obj_other'
   where a.attrelid='app_obj'::regclass and a.attnum=2;
+rollback;
