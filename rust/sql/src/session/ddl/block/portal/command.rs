@@ -83,7 +83,7 @@ impl Session {
                             break;
                         }
                         let row = rows.current().ok_or_else(sql_error::invalid_row)?;
-                        emit(&rows.columns, vec![row.clone()], ObjectNames(Some(&access)))?;
+                        emit(&rows.columns, vec![row[..rows.columns.len()].to_vec()], ObjectNames(Some(&access)))?;
                         fetched += 1;
                     }
                     emit(&rows.columns, Vec::new(), ObjectNames(None))?;

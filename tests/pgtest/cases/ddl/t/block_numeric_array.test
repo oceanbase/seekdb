@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+--delimiter //
+DO $$ DECLARE a text[]; BEGIN a := '{1.23, 4.56}'::numeric[]; RAISE NOTICE '%', a; END $$//
+DO $$ DECLARE a text[]; BEGIN a := '{1.23, 4.56}'::numeric[]; RAISE NOTICE '%', a; END $$//
+--delimiter ;
+COMMIT;
+SELECT '[0:2]={001.230,NULL,-4.56}'::numeric[] AS nums, ('{1.20,2}'::numeric[])[1] AS n;
+SELECT array[1,2.2] AS mixed, array[2.2,1] AS reversed;
+SELECT array[1,2]::float8[] AS floats, array[1.20,2.5]::text[] AS strings;
+SELECT array[1,2]::numeric(5,2)[] AS typed, '{{1,2.345},{3,NULL}}'::numeric(5,2)[] AS rounded;
+--error 22003
+SELECT '{1000}'::numeric(5,2)[];
+--error 22P02
+SELECT '{1,x}'::numeric[];
+--delimiter //
+CREATE FUNCTION accepts_floats(a float8[]) RETURNS float8[] AS $$ BEGIN RETURN a; END $$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT accepts_floats(array[1,2]), accepts_floats('[0:1]={1,NULL}'::int[]) AS bounds;
+DROP FUNCTION accepts_floats(float8[]);
+--enable_query_log

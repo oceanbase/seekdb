@@ -1,0 +1,18 @@
+actor
+gather_reader
+path
+gather_priv, public
+visible
+8
+first_value
+1
+trapped
+1
+unchanged
+8
+local_actor
+gather_reader
+restored
+root
+temp_value
+19

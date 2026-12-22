@@ -615,7 +615,7 @@ fn bind_column_definitions<'a>(
                 return Err(ColumnError::ConflictingAttributes);
             }
             if !column.data_type.supports_native_index_key() {
-                if !case_sensitive || !column.data_type.supports_index_key() {
+                if !case_sensitive {
                     return Err(ColumnError::Unsupported);
                 }
                 // Keys that do not fit the integer locator use a separate

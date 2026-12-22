@@ -96,6 +96,7 @@ pub(crate) enum DdlStatement<'sql> {
         bound: &'sql Node,
     },
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
+    CommentFunction(parser::FunctionReference<'sql>, Option<&'sql str>),
     CommentDomainConstraint(TableReference<'sql>, &'sql str, Option<&'sql str>),
     Cast(parser::CastSyntax<'sql>, DropBehavior),
     BinaryOperator(parser::OperatorSyntax<'sql>, DropBehavior),
@@ -330,6 +331,11 @@ pub(crate) fn prepare_ddl<'a>(
                 },
                 bound,
             }
+        }
+        NodeKind::CommentFunction => {
+            let (function, text) = node.function_comment().ok_or_else(sql_error::syntax)?;
+            let text = text.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?;
+            DdlStatement::CommentFunction(function, text)
         }
         NodeKind::CommentRelation => {
             let (name, target, text) = node.relation_comment().ok_or_else(sql_error::syntax)?;

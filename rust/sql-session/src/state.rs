@@ -31,6 +31,13 @@ impl SessionState {
         }
     }
 
+    pub fn worker_snapshot(&self) -> Self {
+        Self {
+            environment: self.environment.clone(),
+            ..Self::new(self.client_id)
+        }
+    }
+
     pub fn register_backend(&mut self, client_id: u32, application: &str) {
         self.client_id = client_id;
         self.environment

@@ -536,7 +536,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                     AssignmentValue::Default
                 } else {
                     let operand = OperandInput::read(value, context)?;
-                    if !is_insert_scalar(&operand, false) {
+                    if !is_insert_scalar(&operand, context.catalog_types) {
                         return None;
                     }
                     match operand.bind(&scope, context, ColumnScope::FieldList, catalog) {

@@ -214,14 +214,12 @@ impl Session {
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let implicit = self.autocommit() && self.active.is_none();
-        let (reply, changes, (columns, rows)) = self.with_statement(implicit, |session, access, writer, control, pending| {
-            let settings = super::functions::AttemptSettings::default();
+        let (reply, (columns, rows)) = self.with_statement(implicit, |session, access, writer, control, pending| {
             let mut rows = QueryRows::default();
             let output = Destination::All(&mut rows, prepared.map(|(metadata, _)| metadata));
-            let reply = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared), output, &settings)?;
-            Ok((reply, settings.changes(), rows))
+            let reply = session.execute_write(access, writer, control, pending, (write, None), super::execution_parameters(prepared), output)?;
+            Ok((reply, rows))
         })?;
-        self.publish_settings(changes);
         if !columns.is_empty() {
             let access = self.read_access()?;
             let functions = super::functions::Calls::new(self, &access);
@@ -235,7 +233,7 @@ impl Session {
         &self,
         access: &Access<'_>,
         pending: &mut crate::rows::DeferredChecks,
-        write: crate::WriteSource<'_>,
+        write: (crate::WriteSource<'_>, Option<&str>),
         params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
         returning: Option<&mut QueryRows>,
         settings: &super::functions::AttemptSettings,
@@ -253,7 +251,7 @@ impl Session {
             notice: &notice,
             references: Default::default(),
             row_actions: Vec::new(),
-            transitions: Vec::new(),
+            triggers: crate::rows::Triggers::new(self, txn, access.memory, settings),
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
             engine,
             tx: txn,
@@ -262,7 +260,7 @@ impl Session {
             authorized_functions: Default::default(),
         };
         let probe = self.cancellation_probe();
-        let result = self.execute_write(access, &mut writer, self.read_control(&probe), pending, write, params, Destination::Block(returning), settings)
+        let result = self.execute_write(access, &mut writer, self.read_control(&probe), pending, write, params, Destination::Block(returning))
             .and_then(|outcome| match outcome {
                 Reply::Command(_, Some(count)) => Ok(count),
                 _ => Err(sql_error::unsupported()),
@@ -277,13 +275,12 @@ impl Session {
         writer: &mut Writer<'_>,
         control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
-        write: crate::WriteSource<'_>,
+        (write, cursor): (crate::WriteSource<'_>, Option<&str>),
         (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
         mut output: Destination<'_>,
-        settings: &super::functions::AttemptSettings,
     ) -> error::Result<Reply> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
-        let functions = super::functions::Calls::new(self, access).with_checks(&checks).with_settings(settings);
+        let functions = super::functions::Calls::new(self, access).with_checks(&checks).with_settings(writer.triggers.settings);
         let plan = WritePlan::compile(access, write, types);
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
         if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
@@ -291,13 +288,19 @@ impl Session {
         {
             return Err(TxFailure::StaleWrite.into());
         }
-        let plan = plan?;
+        let mut plan = plan?;
         output.describe(plan.columns())?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         if writer.tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let table = access.resolve(&plan.target.table)?;
+        if let Some(name) = cursor {
+            if !plan.children.is_empty() || matches!(plan.target.kind, crate::WriteKind::Insert) {
+                return Err(sql_error::unsupported());
+            }
+            plan.target.current_row = Some(self.pl_portals.positioned_row(name, &table)?);
+        }
         writer.details = plan.target.details.clone();
         let (event, tag) = match plan.target.kind {
             crate::WriteKind::Insert if write.node.kind() == parser::NodeKind::Merge => {
@@ -318,11 +321,17 @@ impl Session {
                 &child
             };
             writer.row_actions.clear();
-            writer.bind_transitions(&table, relation, event)?;
+            writer.triggers.transitions.bind(&table, relation, event)?;
             writer.prepare_references(catalog, relation)?;
-            self.prepare_row_actions(access, writer, relation, event, Some(&target.table))?;
+            for action in &access.binding(&target.table)?.update_actions {
+                let mut nested = writer.nested();
+                nested.prepare_references(catalog, &action.target)?;
+                writer.row_actions.push(crate::rows::RowInsert {
+                    target: action.target.clone(), slots: action.slots.clone(), writer: nested,
+                });
+            }
             if index == 0 {
-                self.fire_triggers(writer, &table, event, true)?;
+                self.fire_triggers(writer, &table, event, true, pending)?;
             }
             changed += functions.evaluate(|eval| {
                 let result = if index == 0 {
@@ -335,7 +344,7 @@ impl Session {
             })?;
             self.finish_writes(access, writer, pending)?;
         }
-        self.fire_triggers(writer, &table, event, false)?;
+        self.fire_triggers(writer, &table, event, false, pending)?;
         pending.append(checks.into_inner());
         Ok(Reply::Command(tag, Some(changed)))
     }
@@ -358,19 +367,20 @@ impl Session {
                 let child = catalog.resolver(&snapshot).with_search_path(access.path)
                     .cascade_target(action.child())?;
                 nested.prepare_references(catalog, &child)?;
-                nested.bind_transitions(&child, &child, event)?;
-                self.prepare_row_actions(access, &mut nested, &child, event, None)?;
-                self.fire_triggers(&nested, &child, event, true)?;
+                nested.triggers.transitions.bind(&child, &child, event)?;
+                self.fire_triggers(&nested, &child, event, true, pending)?;
                 child
             } else {
                 catalog.key_relation(&snapshot, action.child())?
             };
             action.apply(&mut nested, catalog, &snapshot, &child)?;
+            nested.triggers.finish_rows(pending)?;
             work.append(nested.take_references());
             if let Some(event) = event {
-                self.fire_triggers(&nested, &child, event, false)?;
+                self.fire_triggers(&nested, &child, event, false, pending)?;
             }
         }
+        writer.triggers.finish_rows(pending)?;
         work.validate(catalog, writer, pending)
     }
 
@@ -408,12 +418,16 @@ impl Session {
             }.with_cancellation_probe(&probe);
             let statement = engine.begin_statement(&txn)?;
             let mut pending = crate::rows::DeferredChecks::default();
+            let settings = super::functions::AttemptSettings::default();
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
+                    memory: &self.memory,
+                    parallel_worker: false,
                     settings: Some((self.config.as_ref(), &self.settings)),
                     path: self.search_path(),
                     bindings: Default::default(),
+                    transitions: None,
                     reads: None,
                     owner: Some(&txn),
                     instance: &instance,
@@ -427,7 +441,7 @@ impl Session {
                     notice: &notice,
                     references: Default::default(),
                     row_actions: Vec::new(),
-                    transitions: Vec::new(),
+                    triggers: crate::rows::Triggers::new(self, &txn, access.memory, &settings),
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     engine,
                     tx: &txn,
@@ -438,7 +452,7 @@ impl Session {
                 let value = operation(self, &access, &mut writer, control, &mut pending)?;
                 control.check()?;
                 Ok::<_, error::Error>(value)
-            })();
+            })().map(|value| (value, settings.changes()));
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
@@ -548,7 +562,9 @@ impl Session {
         } else {
             self.active = Some(txn);
         }
-        result
+        let (value, changes) = result?;
+        self.publish_settings(changes);
+        Ok(value)
     }
 
     pub(super) fn timeout(&self, key: Key) -> Option<Duration> {

@@ -93,7 +93,7 @@ pub(super) fn apply(
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
             let assignment = if target_type.is_char() {
-                CharacterAssignment::Fixed { pad: false }
+                CharacterAssignment::Fixed { pad: true }
             } else {
                 CharacterAssignment::Varying
             };

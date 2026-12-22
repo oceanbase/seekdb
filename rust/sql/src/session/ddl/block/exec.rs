@@ -35,6 +35,7 @@ pub(super) struct Frame<'p> {
     processed: u64,
     pub(super) current_error: Option<Diagnostic>,
     pub(super) routine_oid: Oid,
+    pub(super) transitions: Option<std::sync::Arc<crate::rows::TransitionTables>>,
 }
 
 impl<'p> Frame<'p> {
@@ -59,6 +60,7 @@ impl<'p> Frame<'p> {
             processed: 0,
             current_error: None,
             routine_oid: Oid::INVALID,
+            transitions: None,
         })
     }
 
@@ -97,6 +99,20 @@ impl<'p> Frame<'p> {
             _ => return Err(sql_error::invalid_row()),
         };
         Ok((name, ty, item))
+    }
+
+    pub(super) fn composite_parameter(&self, slot: usize) -> error::Result<ScalarValue> {
+        let layout = &self.program.namespace.layouts[&self.program.namespace.types[slot]];
+        let mut types = Vec::new();
+        let mut values = Vec::new();
+        for (index, field) in layout.iter().enumerate() {
+            if field.is_some() {
+                let (_, ty, value) = self.field(slot, index)?;
+                types.push(ty.clone());
+                values.push(value.scalar()?);
+            }
+        }
+        Ok(scalar::record::construct(values, &types)?)
     }
 
     fn set_found(&mut self, found: bool) {
@@ -198,7 +214,7 @@ pub(super) fn sql_context(error: error::Error, source: &[u8], start: usize) -> e
     })
 }
 
-fn add_context(report: &mut Diagnostic, text: String) {
+pub(super) fn add_context(report: &mut Diagnostic, text: String) {
     if let Some(previous) = &mut report.context {
         previous.push('\n');
         previous.push_str(&text);
@@ -310,7 +326,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                             .parameter_name(slot)
                             .unwrap_or_default()
                             .to_owned(),
-                        ty: program.namespace.types[slot].sql_type(),
+                        ty: program.namespace.declared.get(&slot).cloned()
+                            .unwrap_or_else(|| program.namespace.types[slot].sql_type()),
                         value: self.frame.slots[slot].clone(),
                     })
                     .collect();
@@ -323,7 +340,9 @@ impl<'a, 'tx> Execution<'a, 'tx> {
     }
 
     pub(super) fn environment(&self) -> crate::session::environment::Environment<'a> {
-        self.session.environment(self.ddl.storage().transaction(), self.settings)
+        let mut env = self.session.environment(self.ddl.storage().transaction(), self.settings);
+        env.transitions = self.frame.transitions.clone();
+        env
     }
 
     fn block(&mut self, block: &Block, run: Run<'_>) -> error::Result<Flow> {
@@ -338,9 +357,13 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         for local in &block.locals {
             control.check()?;
             self.frame.slots[local.slot] = Datum::Null;
-            if let Some(default) = &local.default {
-                self.evaluate(default, local.scope, run)
-                    .and_then(|value| self.assign(local.slot, value))
+            let declaration = self.frame.program.namespace.declared.get(&local.slot);
+            if local.default.is_some() || declaration.is_some_and(SqlType::is_domain) {
+                let value = match &local.default {
+                    Some(default) => self.evaluate(default, local.scope, run),
+                    None => Ok(Datum::Null),
+                };
+                value.and_then(|value| self.assign(local.slot, value))
                     .map_err(|error| annotate(error, |report| {
                         add_context(report, format!("PL/pgSQL function {} line {} during statement block local variable initialization",
                             self.signature, local.line));
@@ -616,7 +639,12 @@ impl<'a, 'tx> Execution<'a, 'tx> {
     }
 
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
-        let ty = self.frame.program.namespace.types[slot];
+        let namespace = &self.frame.program.namespace;
+        if let Some(domain) = namespace.declared.get(&slot).filter(|ty| ty.is_domain()) {
+            let value = value.into_domain(self.session, &self.environment().access()?, domain)?;
+            return self.frame.assign(slot, value);
+        }
+        let ty = namespace.types[slot];
         let value = match value {
             Datum::Named(oid, values) if ty == Oid::RECORD => {
                 let layout = self.environment().access()?.resolver()?.composite_slots(oid)?;
@@ -653,7 +681,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             if ty == Oid::RECORD {
                 return self.frame.assign(*slot, row);
             }
-            if ty.as_builtin().is_none() {
+            if self.frame.program.namespace.layouts.contains_key(&ty) {
                 Some((*slot, ty, self.environment().access()?.resolver()?.composite_fields(ty)?))
             } else {
                 None
@@ -699,16 +727,36 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         })
     }
 
-    fn writable(&self) -> error::Result<()> {
+    fn writable(&self, command: &crate::Statement<'_>) -> error::Result<()> {
+        if self.read_only || self.session.in_parallel() {
+            let tag = match command {
+                crate::Statement::Write(write) => match write.node.kind() {
+                    parser::NodeKind::Insert => "INSERT",
+                    parser::NodeKind::Update => "UPDATE",
+                    parser::NodeKind::Delete => "DELETE",
+                    parser::NodeKind::Merge => "MERGE",
+                    _ => "a write",
+                },
+                crate::Statement::Ddl(crate::DdlStatement::AlterTable { .. }) => "ALTER TABLE",
+                crate::Statement::Ddl(crate::DdlStatement::CommentFunction(..)) => "COMMENT",
+                _ => "a utility command",
+            };
+            if self.read_only {
+                return Err(Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    format!("{tag} is not allowed in a non-volatile function"),
+                ).into());
+            }
+            if self.ddl.storage().transaction().is_read_only() {
+                return Err(Diagnostic::error(
+                    SqlState::READ_ONLY_SQL_TRANSACTION,
+                    format!("cannot execute {tag} in a read-only transaction"),
+                ).into());
+            }
+            return Err(crate::diagnostic::parallel_write(tag));
+        }
         if self.ddl.storage().transaction().is_read_only() {
             return Err(super::super::TxFailure::ReadOnly.into());
-        }
-        if self.read_only {
-            return Err(Diagnostic::error(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "cannot execute a write in a non-volatile function",
-            )
-            .into());
         }
         Ok(())
     }
@@ -727,7 +775,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             Some(args) => Bindings::Using(args),
             None => Bindings::Locals(&self.frame, scope),
         };
-        let (parsed, types, parameters) = self.session.bind_block_sql(&access, source, bindings)?;
+        let (mut parsed, types, parameters) = self.session.bind_block_sql(&access, source, bindings)?;
+        let cursor = self.current_of(&mut parsed, scope, dynamic)?;
         let mode = if types.is_empty() {
             Parameters::Simple
         } else {
@@ -752,7 +801,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             )?;
             return Ok(rows.processed);
         }
-        self.writable()?;
+        self.writable(&command)?;
         let pending = self
             .pending
             .as_deref_mut()
@@ -766,7 +815,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     ).into());
                 }
                 self.session
-                    .block_write(&access, pending, write, (mode, &parameters), None, self.settings)
+                    .block_write(&access, pending, (write, cursor.as_deref()), (mode, &parameters), None, self.settings)
                     .map_err(|error| {
                         if dynamic {
                             super::locate_body(error, source, parser::Span::default())
@@ -782,6 +831,24 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                             .run_block(self.ddl, body, self.notices, self.settings, pending)
                     })
                     .map_err(|error| super::locate_body(error, body, span))?;
+                Ok(0)
+            }
+            crate::Statement::Ddl(crate::DdlStatement::CommentFunction(reference, text)) => {
+                let oid = super::super::routine::function_reference(access.resolver()?, reference, self.notices)?;
+                self.ddl.comment_function(oid, text)?;
+                Ok(0)
+            }
+            crate::Statement::Ddl(command @ (
+                crate::DdlStatement::CreateTable(_)
+                | crate::DdlStatement::CreatePartition { .. }
+                | crate::DdlStatement::Comment(..)
+                | crate::DdlStatement::CommentDomainConstraint(..)
+                | crate::DdlStatement::CreateDomain(..)
+            )) => {
+                let active = self.ddl.active_relation().ok_or_else(sql_error::unsupported)?;
+                let ddl = self.session.ddl_context(self.ddl.storage().transaction())?.within_statement(active);
+                self.session.stage_utility(ddl, command, self.notices, self.settings, pending)
+                    .map_err(|error| sql_context(error, source, 0))?;
                 Ok(0)
             }
             crate::Statement::Ddl(super::super::DdlStatement::AlterTable { table, actions }) => {
@@ -801,7 +868,6 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         scope: Scope,
         into: &IntoTarget,
     ) -> error::Result<()> {
-        self.writable()?;
         let env = self.environment();
         let access = env.access()?;
         let dynamic = using.is_some();
@@ -810,13 +876,16 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             None => Bindings::Locals(&self.frame, scope),
         };
         let mut names = Vec::new();
-        let (parsed, types, parameters) = self.session.bind_parameters(
+        let (mut parsed, types, parameters) = self.session.bind_parameters(
             &access,
             source,
             bindings,
             self.print_strict_params().then_some(&mut names),
         )?;
-        let crate::Statement::Write(write) = parsed.classify()? else {
+        let cursor = self.current_of(&mut parsed, scope, dynamic)?;
+        let command = parsed.classify()?;
+        self.writable(&command).map_err(|error| sql_context(error, source, 0))?;
+        let crate::Statement::Write(write) = command else {
             return Err(sql_error::unsupported());
         };
         let mode = if types.is_empty() {
@@ -832,7 +901,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         let count = self.session.block_write(
             &access,
             pending,
-            write,
+            (write, cursor.as_deref()),
             (mode, &parameters),
             Some(&mut output),
             self.settings,
@@ -1026,9 +1095,9 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     Some(expr) => self.evaluate(expr, scope, run)?,
                     None => Datum::Null,
                 };
-                let ty = self.frame.program.result;
-                if (ty == Oid::RECORD || ty.as_builtin().is_none())
-                    && matches!(result, Datum::Scalar(..))
+                let ty = &self.frame.program.result;
+                if matches!(result, Datum::Scalar(..))
+                    && (ty.oid() == Oid::RECORD || ty.is_composite())
                 {
                     return Err(Diagnostic::error(
                         SqlState::DATATYPE_MISMATCH,

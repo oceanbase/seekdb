@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE x(id int PRIMARY KEY, a numeric[] UNIQUE);
+INSERT INTO x VALUES (1,'{1.00}');
+--error 23505
+INSERT INTO x VALUES (2,'{1.0}');
+UPDATE x SET a='{1.000}' WHERE id=1;
+SELECT id,a FROM x;
+DROP TABLE x;
+CREATE TABLE y(a numeric[] PRIMARY KEY);
+INSERT INTO y VALUES ('{2.0}');
+--error 23505
+INSERT INTO y VALUES ('{2.00}');
+SELECT a FROM y;
+DROP TABLE y;
+CREATE TABLE e(id int PRIMARY KEY, a numeric);
+CREATE UNIQUE INDEX ex ON e ((ARRAY[a]));
+INSERT INTO e VALUES(1,1.0);
+--error 23505
+INSERT INTO e VALUES(2,1.00);
+SELECT id,a FROM e ORDER BY id;
+DROP TABLE e;
+CREATE TABLE pairs(id int PRIMARY KEY,a numeric[],t int);
+CREATE UNIQUE INDEX ab ON pairs(a,t);
+INSERT INTO pairs VALUES (1,'{1.0}',1),(2,'{1.00}',2),(3,'{1.0,NULL}',1);
+--error 23505
+INSERT INTO pairs VALUES (4,'{1.00}',1);
+--error 23505
+UPDATE pairs SET t=1 WHERE id=2;
+SELECT id,a FROM pairs ORDER BY a,t,id;
+DELETE FROM pairs WHERE id=1;
+INSERT INTO pairs VALUES (4,'{1.00}',1);
+SELECT id,a FROM pairs ORDER BY a,t,id;
+DROP TABLE pairs;

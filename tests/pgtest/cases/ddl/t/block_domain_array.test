@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE DOMAIN ordered_array AS int[2] CONSTRAINT sorted CHECK (VALUE[1] < VALUE[2]);
+SELECT '{1,2,3}'::ordered_array AS data;
+--error 23514
+SELECT '{2,1}'::ordered_array;
+--delimiter //
+CREATE FUNCTION reorder(a int,b int,c int) RETURNS ordered_array LANGUAGE plpgsql AS $$
+DECLARE v ordered_array;
+BEGIN
+  v := array[a,b];
+  v[2] := c;
+  RETURN v;
+END $$//
+SELECT reorder(1,2,3) AS result//
+--error 23514
+SELECT reorder(2,1,3)//
+--error 23514
+SELECT reorder(1,2,1)//
+DO $$ DECLARE v ordered_array := array[1,2]; BEGIN
+  v[2] := 0;
+EXCEPTION WHEN check_violation THEN RAISE NOTICE 'unchanged %', v;
+END $$//
+--error 23514
+DO $$ DECLARE v ordered_array := array[2,1]; BEGIN NULL; END $$//
+CREATE DOMAIN child_order AS ordered_array//
+DO $$ DECLARE v child_order := array[1,2]; s text; n text; c text; BEGIN
+  v := 3 || v;
+EXCEPTION WHEN check_violation THEN
+  GET STACKED DIAGNOSTICS s = schema_name, n = pg_datatype_name, c = constraint_name;
+  RAISE NOTICE '% % % %',s,n,c,v;
+END $$//
+DROP DOMAIN child_order//
+CREATE FUNCTION bad_order() RETURNS ordered_array LANGUAGE plpgsql AS $$ BEGIN RETURN array[3,1]; END $$//
+--delimiter ;
+--error 23514
+SELECT bad_order();
+DROP FUNCTION bad_order();
+DROP FUNCTION reorder(int,int,int);
+DROP DOMAIN ordered_array;
+--enable_query_log

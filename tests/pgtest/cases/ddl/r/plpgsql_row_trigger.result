@@ -1,0 +1,7 @@
+id	balance
+2	8
+id	op	prior	current_value	total
+1	DELETE	12	NULL	1
+1	INSERT	NULL	6	2
+1	UPDATE	6	12	2
+2	INSERT	NULL	8	2

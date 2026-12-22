@@ -632,9 +632,11 @@ impl<'sql> SourceInput<'sql> {
                         let default = if table.function_source { alias.as_ref() } else { b"COLUMN_VALUE" };
                         let (name, ty) = if table.ordinality && i + 1 == width {
                             (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
+                        } else if let Some((name, oid)) = fields.get(i) {
+                            let types = catalog.builtins().ok_or_else(sql_error::unsupported)?;
+                            (name.as_bytes(), types.declaration(*oid)?)
                         } else {
-                            fields.get(i).map_or((default, sql_type.clone()),
-                                |(name, ty)| (name.as_bytes(), ty.sql_type()))
+                            (default, sql_type.clone())
                         };
                         columns.push(Column {
                             width:catalog_types::ColumnWidth::Default,
@@ -968,9 +970,9 @@ fn bind_record_columns(
         return Err(error.at_offset(first.span().start).into());
     }
     if !anonymous {
-        let message = match argument.sql_type().map(|ty| ty.oid()) {
-            Some(Oid::RECORD) => "a column definition list is redundant for a function with OUT parameters",
-            Some(ty) if ty.as_builtin().is_none() => "a column definition list is redundant for a function returning a named composite type",
+        let message = match argument.sql_type() {
+            Some(ty) if ty.oid() == Oid::RECORD => "a column definition list is redundant for a function with OUT parameters",
+            Some(ty) if ty.is_composite() => "a column definition list is redundant for a function returning a named composite type",
             _ => r#"a column definition list is only allowed for functions returning "record""#,
         };
         return Err(syntax(message, first));

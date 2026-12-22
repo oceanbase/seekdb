@@ -129,8 +129,14 @@ impl<E: 'static> Portal<E> {
             return rows.next().transpose();
         }
         let params = inputs.parameters;
-        let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-        if let Some(apply) = apply::Apply::new(node, &memory) {
+        let local;
+        let memory = if let Some(budget) = reader.memory_budget() {
+            budget
+        } else {
+            local = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
+            &local
+        };
+        if let Some(apply) = apply::Apply::new(node, memory) {
             let constants = self.constants.get_or_insert_with(|| apply.constants());
             let child = self.child.get_or_insert_with(|| Box::new(Self::empty()));
             while let Some(left) = child.pull(apply.outer, inputs, reader, control, eval)? {
@@ -176,7 +182,7 @@ impl<E: 'static> Portal<E> {
                             *cache = None;
                         }
                         inner_rows(
-                            cache, inner, bounds, reader, params, control, context, &memory,
+                            cache, inner, bounds, reader, params, control, context, memory,
                         )
                     },
                     &mut reserved,
@@ -200,7 +206,7 @@ impl<E: 'static> Portal<E> {
                         params,
                         control,
                         eval,
-                        &memory,
+                        memory,
                     )?;
                     if probe_matches(&mut rows, &left, predicates, test, params, eval, control)? {
                         return Ok(Some(left));
@@ -294,7 +300,7 @@ impl<E: 'static> Portal<E> {
                     reader,
                     control,
                     eval,
-                    &memory,
+                    memory,
                     &mut |source| {
                         while let Some(batch) = source(NonZeroUsize::MIN)? {
                             control.check()?;

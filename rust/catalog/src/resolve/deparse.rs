@@ -22,7 +22,7 @@ use query::{
 use sql_types::{postgres::builtins::procedure, query::SetOperator};
 use std::collections::BTreeMap;
 
-impl<'s> Resolver<'s, '_> {
+impl<'s, 'p> Resolver<'s, 'p> {
     pub(crate) fn collation_name(self, oid: Oid) -> Result<String> {
         let collation = self.reader.require::<crate::records::Collation>(oid)?;
         collation.validate()?;
@@ -125,11 +125,17 @@ impl<'s> Resolver<'s, '_> {
         Ok(move |expression: &Expr| Definition::new(resolver, Some(&fields)).expr(expression))
     }
 
+    pub fn plan_expression(self, expr: &Expr, inputs: &[Vec<String>]) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.plan_inputs = Some(inputs);
+        sql.expr(expr)
+    }
+
     /// Bind base columns or the projected expressions of an inline query.
     /// Only EXPLAIN exposes the expanded row.
     pub fn plan_renderer(
         self, relation: Oid, range: &str, projection: Option<Vec<String>>,
-    ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
+    ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s, 'p>> {
         let fields = if let Some(outputs) = projection {
             outputs.into_iter().enumerate().map(|(i, s)| (i as u64 + 1, s)).collect()
         } else {
@@ -142,9 +148,8 @@ impl<'s> Resolver<'s, '_> {
             }
             fields
         };
-        let resolver = self.reader.resolver();
         Ok(move |expr: &Expr| {
-            let mut sql = Definition::new(resolver, Some(&fields));
+            let mut sql = Definition::new(self, Some(&fields));
             sql.expand_rows = true;
             sql.expr(expr)
         })
@@ -199,6 +204,7 @@ struct Definition<'a, 's, 'p> {
     resolver: Resolver<'s, 'p>,
     scopes: Vec<&'a Query<'a>>,
     fields: Option<&'a BTreeMap<u64, String>>,
+    plan_inputs: Option<&'a [Vec<String>]>,
     pretty: bool,
     expand_rows: bool,
     show_operators: bool,
@@ -227,7 +233,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), columns: BTreeMap::new(), pretty: false, expand_rows: false, show_operators: false }
+        Self { resolver, fields, plan_inputs: None, scopes: Vec::new(), columns: BTreeMap::new(), pretty: false, expand_rows: false, show_operators: false }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -429,6 +435,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     }
 
     fn column(&mut self, c: &ColumnRef, levels: usize) -> Result<String> {
+        if let Some(inputs) = self.plan_inputs {
+            let ColumnRef::Column(var) = c else { return Err(Error::InvalidCatalog) };
+            let ColumnIdentity::Output(slot) = var.identity else { return Err(Error::InvalidCatalog) };
+            return inputs.get(var.relation.0).and_then(|row| row.get(slot.0))
+                .cloned().ok_or(Error::InvalidCatalog);
+        }
         if let Some(fields) = self.fields {
             let ColumnRef::Column(var) = c else { return Err(Error::InvalidCatalog) };
             let id = match var.identity {
@@ -739,6 +751,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Expr::Call { function, operands, return_type: result, .. } => match function {
                 Function::Sql { oid, supplied } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
+                Function::RangeConstructor(oid) => format!("{}({})",
+                    self.resolver.format_type(*oid, None)?, self.args(operands)?),
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
@@ -748,13 +762,16 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("({} {op} {quantifier} ({}))", self.expr(value)?, self.expr(array)?)
                 }
                 Function::ArrayElement | Function::ArrayMember => {
-                    let [array, key] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
-                    let array = self.expr(array)?;
-                    let key = self.expr(key)?;
+                    let [array, keys @ ..] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
+                    let mut array = self.expr(array)?;
                     if matches!(function, Function::ArrayMember) {
-                        format!("({key} = ANY ({array}))")
+                        let [key] = keys else { return Err(Error::InvalidCatalog) };
+                        format!("({} = ANY ({array}))", self.expr(key)?)
                     } else {
-                        format!("{array}[{key}]")
+                        for key in keys {
+                            array.push_str(&format!("[{}]", self.expr(key)?));
+                        }
+                        array
                     }
                 }
                 Function::Field(slot) => {

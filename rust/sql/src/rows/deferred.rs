@@ -31,11 +31,11 @@ struct Event {
     parent_change: bool,
 }
 
-fn identity(values: &[ScalarValue]) -> error::Result<Vec<u8>> {
+fn identity(values: &[ScalarValue], formats: &[row_store::KeyFormat]) -> error::Result<Vec<u8>> {
     // A partially null MATCH FULL key must also survive until the check.
     let mut bytes = Vec::new();
-    for value in values {
-        match row_store::equality_key(std::slice::from_ref(value))? {
+    for (value, format) in values.iter().zip(formats) {
+        match row_store::equality_key(std::slice::from_ref(value), std::slice::from_ref(format))? {
             None => bytes.push(0),
             Some(key) => {
                 bytes.push(1);
@@ -58,12 +58,13 @@ impl DeferredChecks {
         &mut self,
         fk: &ForeignKey,
         values: &[ScalarValue],
+        formats: &[row_store::KeyFormat],
         parent_change: bool,
     ) -> error::Result<()> {
         self.events.push(Event {
             relation: if parent_change { fk.parent } else { fk.child },
             constraint: fk.oid,
-            key: identity(values)?,
+            key: identity(values, formats)?,
             parent_change,
         });
         Ok(())
@@ -118,6 +119,7 @@ impl DeferredChecks {
             let child = catalog.key_relation(&snapshot, fk.child)?;
             let parent = catalog.key_relation(&snapshot, fk.parent)?;
             let slots = fk.slots(&child, false)?;
+            let formats = super::references::key_formats(&child, &slots);
             let contains = catalog.reference_lookup(&snapshot, &fk, &parent,
                 |tablet| Ok(engine.read(tablet, &snapshot, None)?))?;
             for leaf in child.leaves() {
@@ -126,7 +128,7 @@ impl DeferredChecks {
                 let physical = leaf.leaf_slots(&slots)?;
                 while let Some(row) = rows.advance()? {
                     let values = super::references::project(row.values(), &physical);
-                    let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
+                    let Some(&parent_change) = keys.get(identity(&values, &formats)?.as_slice()) else {
                         continue;
                     };
                     if fk.needs_probe(&values, &child.schema_name, &child.name)? && !contains(&values)? {

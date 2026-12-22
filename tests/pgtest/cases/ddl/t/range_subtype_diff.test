@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE FUNCTION distance_int(integer,integer) RETURNS double precision LANGUAGE sql IMMUTABLE RETURN ($1 - $2)::double precision;
+CREATE FUNCTION unstable_int(integer,integer) RETURNS double precision LANGUAGE sql STABLE RETURN ($1 - $2)::double precision;
+CREATE TYPE diff_range AS RANGE (subtype=integer, subtype_diff=public.distance_int);
+CREATE TYPE float_interval AS RANGE (subtype=float8, subtype_diff=pg_catalog.float8mi);
+--kill
+--start
+SELECT t.typname, p.proname FROM pg_type t JOIN pg_range r ON t.oid = r.rngtypid JOIN pg_proc p ON p.oid = r.rngsubdiff WHERE t.typname IN ('diff_range','float_interval') ORDER BY t.typname;
+--error 42883
+CREATE TYPE invalid_args AS RANGE (subtype=integer, subtype_diff=float8mi);
+--error 42P17
+CREATE TYPE invalid_return AS RANGE (subtype=integer, subtype_diff=int4mi);
+--error 42P17
+CREATE TYPE invalid_volatility AS RANGE (subtype=integer, subtype_diff=unstable_int);
+--error 42601
+CREATE TYPE duplicate_diff AS RANGE (subtype=float8, subtype_diff=float8mi, subtype_diff=float8mi);
+--error 2BP01
+DROP FUNCTION distance_int(integer,integer);
+DROP TYPE diff_range, float_interval;
+DROP FUNCTION distance_int(integer,integer), unstable_int(integer,integer);

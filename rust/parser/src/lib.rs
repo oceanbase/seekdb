@@ -105,8 +105,8 @@ pub use block::{
     BlockTypeModifier, BlockVariableType, RaiseField, RaiseLevel, RaiseOption, RaiseSource, VariableConflict,
 };
 pub use grammar::{
-    anonymous_block, block_returning, postgres_object_name, record_body, row_trigger_inserts, transition_loop,
-    trigger_program, RecordBody, TransitionLoop,
+    anonymous_block, block_returning, postgres_object_name, record_body,
+    RecordBody,
 };
 pub use inspect::{
     expression_root_function, generated_column_metadata, inspect_expression, syntax_literals,

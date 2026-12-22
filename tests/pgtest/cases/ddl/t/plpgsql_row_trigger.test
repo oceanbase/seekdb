@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE account(id int PRIMARY KEY, balance int NOT NULL);
+CREATE TABLE ledger(id int, op text, prior int, current_value int, total bigint);
+--delimiter //
+CREATE FUNCTION adjust_balance() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE candidate ALIAS FOR new;
+BEGIN
+  IF tg_op = 'DELETE' THEN
+    IF old.id = 2 THEN RETURN NULL; END IF;
+    RETURN old;
+  END IF;
+  IF candidate.id = 9 OR candidate.balance < 0 THEN RETURN NULL; END IF;
+  candidate.balance := candidate.balance + tg_argv[0]::int;
+  RETURN candidate;
+END $$//
+CREATE FUNCTION double_balance() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  new.balance := new.balance * 2;
+  RETURN new;
+END $$//
+CREATE FUNCTION post_balance() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE n bigint;
+BEGIN
+  SELECT count(*) INTO n FROM account;
+  INSERT INTO ledger VALUES (coalesce(new.id,old.id),tg_op,old.balance,new.balance,n);
+  IF new.balance > 50 THEN RAISE EXCEPTION 'overdraft'; END IF;
+  RETURN NULL;
+END $$//
+--delimiter ;
+CREATE TRIGGER z_double BEFORE INSERT OR UPDATE ON account FOR EACH ROW EXECUTE FUNCTION double_balance();
+CREATE TRIGGER a_adjust BEFORE INSERT OR DELETE OR UPDATE ON account FOR EACH ROW EXECUTE FUNCTION adjust_balance('2');
+CREATE TRIGGER journal AFTER INSERT OR UPDATE OR DELETE ON account FOR EACH ROW EXECUTE FUNCTION post_balance();
+INSERT INTO account VALUES (1,1),(2,2),(9,3);
+UPDATE account SET balance = -1;
+UPDATE account SET balance = 4 WHERE id = 1;
+--error P0001
+INSERT INTO account VALUES (3,3),(4,25);
+DELETE FROM account;
+SELECT * FROM account ORDER BY id;
+SELECT * FROM ledger ORDER BY id,op;
+DROP TABLE account,ledger;
+DROP FUNCTION adjust_balance(), double_balance(), post_balance();

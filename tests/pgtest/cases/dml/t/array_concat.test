@@ -1,0 +1,19 @@
+--disable_query_log
+SELECT 11 || array[1,2] AS prepend, array[1,2] || 3 AS append;
+SELECT 0 || '[5:6]={1,2}'::int[] AS prepended, '[5:6]={1,2}'::int[] || 3 AS appended;
+SELECT NULL::int || array[1,2] AS first, array[1] || NULL::int AS last, array[1] || NULL AS same;
+SELECT NULL::int[] || 5 AS a, 0 || NULL::int[] AS b;
+SELECT array[1,2] || 2.2 AS a, 2.2 || array[3] AS b, array[1,2] || array[3.4] AS c;
+SELECT array_append(array['a'], 'foo') AS a, array_prepend('b', array['a']) AS b;
+SELECT array[[1,2]] || array[3,4] AS a, array[1,2] || array[[3,4]] AS b;
+--error 22000
+SELECT array[[1,2]] || 3;
+--error 2202E
+SELECT array[1,2] || array[[3]];
+--error 2202E
+SELECT array[1] || array[[[2]]];
+--error 54000
+SELECT '[2147483646:2147483646]={1}'::int[] || 2;
+--error 22003
+SELECT 1 || '[-2147483648:-2147483648]={2}'::int[];
+--enable_query_log

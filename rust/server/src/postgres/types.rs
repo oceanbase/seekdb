@@ -81,6 +81,10 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
         let record = Type::new("record".into(), element.0, Kind::Simple, String::new());
         return Ok((Type::new("_record".into(), ty.oid().0, Kind::Array(record), String::new()), -1));
     }
+    if let Some(subtype) = ty.range_subtype() {
+        let range = Type::new(String::new(), ty.oid().0, Kind::Range(wire_type(subtype)?), String::new());
+        return Ok((range, -1));
+    }
     if ty.is_composite() {
         return Ok((Type::new("record".into(), ty.oid().0, Kind::Simple, String::new()), -1));
     }
@@ -230,7 +234,7 @@ fn encode_value(
                     // The array is already formatted. Passing it as a
                     // string to an array encoder would quote the entire
                     // value as one element. Keep the real OID on the field.
-                    _ if ty.record_element().is_some() => {
+                    _ if ty.record_element().is_some() || ty.range_subtype().is_some() => {
                         if format != FieldFormat::Text {
                             return Err(sql_error::unsupported());
                         }
@@ -343,8 +347,8 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     })?;
                     Some(ScalarValue::bigint(id))
                 }
-                Type::REGCLASS_ARRAY | Type::OID_ARRAY | Type::INT2_ARRAY | Type::INT4_ARRAY
-                | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::TEXT_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
+                Type::POINT_ARRAY | Type::REGCLASS_ARRAY | Type::OID_ARRAY | Type::INT2_ARRAY | Type::INT4_ARRAY | Type::INT8_ARRAY
+                | Type::NUMERIC_ARRAY | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::TEXT_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
                     let kind = ty.oid();
                     let array = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         kind.array_element().and_then(|element| ArrayField::decode_binary(bytes, element))
@@ -356,6 +360,15 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                             .and_then(|s| sql_types::postgres::Array::parse(s, input))
                             .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, format!("invalid input for {pg_type}")))?
                     };
+                    let mut array = array;
+                    if kind == Oid::NUMERIC_ARRAY {
+                        for item in array.elements.iter_mut().flatten() {
+                            *item = values::Decimal::from_sql_text(item.trim().as_bytes())
+                                .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION,
+                                    format!("invalid input for {pg_type}")))?
+                                .to_sql_text();
+                        }
+                    }
                     Some(ScalarValue::binary(array.to_string().into_bytes().into()))
                 }
                 Type::REGCLASS => {

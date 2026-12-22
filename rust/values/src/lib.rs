@@ -15,6 +15,7 @@
 //! Exact decimal arithmetic, SQL scalars and rows.
 
 pub mod decimal;
+pub mod order_key;
 pub mod record;
 mod temporal;
 pub use temporal::{

@@ -1,0 +1,10 @@
+tgoldtable	tgnewtable	definition
+prior	recent	CREATE TRIGGER summary AFTER UPDATE ON original REFERENCING OLD TABLE AS prior NEW TABLE AS recent FOR EACH STATEMENT EXECUTE FUNCTION summarize()
+phase	n	diff
+UPDATE	0	NULL
+UPDATE	2	4
+k	amount
+1	22
+2	32
+k
+90

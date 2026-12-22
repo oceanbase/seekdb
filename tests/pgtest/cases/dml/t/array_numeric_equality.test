@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT array[1.20,NULL] = array[1.2,NULL] AS same, array[1.0] <> array[1.1] AS different;
+SELECT array[1.0] = array[[1.0]] AS shape, array[1.0] = '[0:0]={1.00}'::numeric[] AS bounds;
+SELECT array_remove(array[1.00,2.5],1.0) AS remaining, array[1.0] @> array[1.00] AS contains_num, 2.0 = ANY(array[1,2.00]) AS found;
+SELECT array_remove(array[0.0,-0.00,10.00],0.00) AS keep_ten, array[10.0] <> array[1.00] AS different;
+SELECT array['-0'::float8] = array[0::float8] AS same, array_remove(array['-0'::float8,1::float8],0::float8) AS remaining;
+--enable_query_log

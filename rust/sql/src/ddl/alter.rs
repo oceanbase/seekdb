@@ -144,10 +144,6 @@ impl<'a> AlterTable<'a> {
             .max()
             .unwrap_or(AlterMode::Definition)
     }
-
-    pub(crate) fn partition_membership(&self) -> bool {
-        matches!(self.commands.as_slice(), [AlterTableCmd::Partition { .. }])
-    }
 }
 
 pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {

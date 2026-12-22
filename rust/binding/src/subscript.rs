@@ -24,13 +24,13 @@ use sql_types::postgres::Oid;
 #[derive(Clone, Copy)]
 pub(crate) struct Subscript<'sql> {
     column: &'sql Node,
-    key: &'sql Node,
+    keys: &'sql [Node],
 }
 
 impl<'sql> Subscript<'sql> {
     pub(crate) fn split(node: &'sql Node) -> (&'sql Node, Option<Self>) {
         match node.array_assignment_target() {
-            Some((column, key)) => (column, Some(Self { column, key })),
+            Some((column, keys)) => (column, Some(Self { column, keys })),
             None => (node, None),
         }
     }
@@ -66,25 +66,38 @@ impl<'sql> Subscript<'sql> {
             .at_offset(offset)
             .into());
         };
-        let index = OperandInput::read(self.key, context)
-            .ok_or_else(sql_error::unsupported)?
-            .bind(scope, context, ColumnScope::FieldList, catalog)?
-            .ok_or_else(sql_error::unsupported)?;
-        let position = self.key.span().start;
-        let index = coerce(builtins, index, Oid::INT4, position).map_err(|e| {
-            if e.downcast_ref::<Diagnostic>()
-                .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)
-            {
-                Diagnostic::error(
-                    SqlState::DATATYPE_MISMATCH,
-                    "array subscript must have type integer",
-                )
-                .at_offset(position)
-                .into()
-            } else {
-                e
-            }
-        })?;
+        let rank = self.keys.len();
+        let max = sql_types::postgres::Array::MAX_DIMENSIONS;
+        if rank > max {
+            return Err(Diagnostic::error(
+                SqlState::PROGRAM_LIMIT_EXCEEDED,
+                format!("number of array dimensions ({rank}) exceeds the maximum allowed ({max})"),
+            )
+            .into());
+        }
+        let mut inputs = Vec::with_capacity(rank + 1);
+        for key in self.keys {
+            let index = OperandInput::read(key, context)
+                .ok_or_else(sql_error::unsupported)?
+                .bind(scope, context, ColumnScope::FieldList, catalog)?
+                .ok_or_else(sql_error::unsupported)?;
+            let position = key.span().start;
+            let index = coerce(builtins, index, Oid::INT4, position).map_err(|e| {
+                if e.downcast_ref::<Diagnostic>()
+                    .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)
+                {
+                    Diagnostic::error(
+                        SqlState::DATATYPE_MISMATCH,
+                        "array subscript must have type integer",
+                    )
+                    .at_offset(position)
+                    .into()
+                } else {
+                    e
+                }
+            })?;
+            inputs.push(index);
+        }
         let input = value.sql_type().and_then(|t| t.builtin());
         let value = coerce(builtins, value, element, value_offset).map_err(|e| {
             let Some(from) = input.filter(|_| e.downcast_ref::<Diagnostic>()
@@ -96,7 +109,11 @@ impl<'sql> Subscript<'sql> {
             report.hint = Some("You will need to rewrite or cast the expression.".into());
             report.at_offset(offset).into()
         })?;
-        Ok(AssignmentValue::ArrayElements(vec![[index, value]]))
+        inputs.push(value);
+        Ok(AssignmentValue::ArrayElements {
+            ranks: vec![rank],
+            inputs,
+        })
     }
 }
 

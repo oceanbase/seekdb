@@ -94,6 +94,7 @@ sql_states! {
     EXCLUSION_VIOLATION => "23P01";
     UNIQUE_VIOLATION => "23505";
     INVALID_CURSOR_STATE => "24000";
+    INVALID_TRANSACTION_STATE => "25000";
     NO_ACTIVE_SQL_TRANSACTION => "25P01";
     ACTIVE_SQL_TRANSACTION => "25001";
     READ_ONLY_SQL_TRANSACTION => "25006";
@@ -220,6 +221,11 @@ pub struct LocatedDiagnostic {
 }
 
 impl Diagnostic {
+    pub fn from_error(error: &error::Error) -> Option<&Self> {
+        error.downcast_ref::<Self>()
+            .or_else(|| error.downcast_ref::<LocatedDiagnostic>().map(|located| &located.diagnostic))
+    }
+
     pub fn at_offset(self, offset: usize) -> LocatedDiagnostic {
         LocatedDiagnostic { diagnostic: self, offset }
     }

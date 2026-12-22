@@ -1,0 +1,8 @@
+empty	nested	filled
+{}	{}	{}
+matrix	nums
+{{NULL,NULL},{1,NULL}}	{1.5,2.0}
+empty	pairs
+{}	{{"(1,2)"},{"(3,4)"}}
+Warnings:
+NOTICE	00000	{3,5}

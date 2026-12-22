@@ -97,7 +97,7 @@ impl CheckState {
 
 enum CheckTarget {
     Row,
-    Domain { slot: usize, name: String },
+    Domain { slot: usize, schema: String, name: String },
 }
 
 pub struct Check {
@@ -183,8 +183,9 @@ impl Check {
         };
         match self.accepts(input, notice)? {
             true => Ok(()),
-            false if let CheckTarget::Domain { name, .. } = &self.target => {
+            false if let CheckTarget::Domain { schema, name, .. } = &self.target => {
                 Err(Error::DomainCheckViolation {
+                    schema: schema.clone(),
                     domain: name.clone(),
                     constraint: self.name.clone(),
                 }.into())
@@ -205,7 +206,7 @@ impl Check {
     pub(crate) fn heap_bytes(&self) -> usize {
         std::mem::size_of_val(&*self.calls) + self.name.capacity() + self.program.heap_bytes() + match &self.target {
             CheckTarget::Row => 0,
-            CheckTarget::Domain { name, .. } => name.capacity(),
+            CheckTarget::Domain { schema, name, .. } => schema.capacity() + name.capacity(),
         }
     }
 }
@@ -232,12 +233,16 @@ impl crate::storage::Reader<'_> {
     }
 
     pub(crate) fn compile_domain_check(
-        self, c: &crate::records::Constraint, slot: usize, name: &str,
+        self, c: &crate::records::Constraint, slot: usize, domain: &crate::records::TypeDefinition,
     ) -> Result<Check> {
         let expr = self.domain_check(c)?;
         let compile = self.compiler.ok_or(Error::UnsupportedConstraint)?;
         Ok(Check {
-            target: CheckTarget::Domain { slot, name: name.into() },
+            target: CheckTarget::Domain {
+                slot,
+                schema: self.require::<crate::records::Namespace>(domain.typnamespace)?.nspname,
+                name: domain.typname.clone(),
+            },
             name: c.conname.clone(),
             program: compile(&expr, &[1])?,
             calls: expr.called_functions().into_iter().collect(),
@@ -246,12 +251,13 @@ impl crate::storage::Reader<'_> {
 
     pub(crate) fn append_domain_checks(self, oid: Oid, slot: usize, checks: &mut Vec<Check>) -> Result<()> {
         let domain = self.require::<crate::records::TypeDefinition>(oid)?;
-        let name = domain.typname.clone();
-        for parent in self.domain_chain(domain)?.into_iter().rev() {
+        let chain = self.domain_chain(domain)?;
+        let target = chain.first().ok_or(Error::InvalidCatalog)?;
+        for parent in chain.iter().rev() {
             let mut constraints = self.children::<crate::records::Constraint>(Oid(2666), parent.oid)?;
             constraints.sort_by(|a, b| a.conname.cmp(&b.conname));
             for c in constraints {
-                checks.push(self.compile_domain_check(&c, slot, &name)?);
+                checks.push(self.compile_domain_check(&c, slot, target)?);
             }
         }
         Ok(())

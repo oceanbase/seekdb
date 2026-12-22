@@ -1,0 +1,23 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION countdown(int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  IF $1 > 0 THEN RETURN step_down($1 - 1); END IF;
+  RETURN $1;
+END $$//
+--delimiter ;
+CREATE FUNCTION step_down(int) RETURNS int LANGUAGE sql AS $$ SELECT countdown($1) LIMIT 1 $$;
+SELECT countdown(10);
+CREATE FUNCTION object_label(text) RETURNS text LANGUAGE sql AS $$ SELECT relname::text FROM pg_class WHERE oid = $1::regclass $$;
+CREATE FUNCTION first_num(integer) RETURNS int LANGUAGE sql AS $$ SELECT n FROM generate_series(1,$1) n ORDER BY n DESC $$;
+SELECT first_num(3), first_num(0);
+BEGIN;
+CREATE TABLE coffee(id int);
+SAVEPOINT before_lookup;
+--error 3F000
+SELECT object_label('missing_schema.coffee');
+ROLLBACK TO before_lookup;
+SELECT object_label('public.coffee');
+ROLLBACK;
+DROP FUNCTION step_down(int), countdown(int), object_label(text), first_num(int);
+--enable_query_log

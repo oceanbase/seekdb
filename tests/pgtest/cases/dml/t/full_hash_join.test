@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE one_side(code int, label text);
+CREATE TABLE other_side(code int, val int);
+INSERT INTO one_side VALUES (1,'a'), (1,'b'), (2,'c'), (NULL,'d'), (4,'e');
+INSERT INTO other_side VALUES (1,2),(1,5),(1,8),(NULL,7),(3,9),(4,3);
+SELECT code, label, val FROM one_side FULL JOIN other_side USING (code) ORDER BY code, label, val;
+SELECT a.code, label, b.code, val FROM one_side a FULL JOIN other_side b ON a.code = b.code AND b.val > 3 ORDER BY label, val;
+DELETE FROM one_side;
+SELECT count(*) FROM one_side a FULL JOIN other_side b ON a.code = b.code;
+DROP TABLE one_side, other_side;

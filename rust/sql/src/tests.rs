@@ -105,7 +105,7 @@ impl From<executor::MemoryLimit> for StorageError {
 }
 
 fn has_state(error: &error::Error, state: sql_error::SqlState) -> bool {
-    error.downcast_ref::<sql_error::Diagnostic>().is_some_and(|d| d.state == state)
+    sql_error::Diagnostic::from_error(error).is_some_and(|d| d.state == state)
 }
 
 struct LocalCatalog;

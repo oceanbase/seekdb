@@ -33,7 +33,7 @@ pub(super) fn resolve_function(
         .iter()
         .map(|t| resolver.format_type(t.oid(), None))
         .collect::<Result<Vec<_>, _>>()?
-        .join(",");
+        .join(", ");
     let qualified = schema.map_or_else(|| name.table.to_owned(), |ns| format!("{ns}.{}", name.table));
     let label = format!("function {qualified}({types})");
     let target = if omitted_signature {
@@ -76,10 +76,10 @@ fn argument_type(
     node: &parser::Node,
     allow_polymorphic: bool,
 ) -> error::Result<SqlType> {
-    if allow_polymorphic
-        && crate::ddl::declared_type_oid(resolver, node)? == Some(catalog::Oid::ANYARRAY)
-    {
-        return Ok(catalog::Oid::ANYARRAY.sql_type());
+    if allow_polymorphic {
+        if let Some(oid) = crate::ddl::declared_type_oid(resolver, node)?.filter(|oid| oid.family().is_some()) {
+            return Ok(oid.sql_type());
+        }
     }
     signature_type(resolver, node)
 }
@@ -122,7 +122,7 @@ fn referenced_column_type(
     }
 }
 
-pub(super) fn grant_function(
+pub(super) fn function_reference(
     resolver: Resolver<'_, '_>,
     reference: parser::FunctionReference<'_>,
     notices: &mut Notices,
@@ -155,7 +155,6 @@ impl Session {
         for (node, input, output) in syntax.parameter_types() {
             let ty = match referenced_column_type(resolver, node, true, notices)? {
                 Some(ty) => ty,
-                None if output => signature_type(resolver, node)?,
                 None => argument_type(resolver, node, allow_polymorphic)?,
             };
             if output {
@@ -190,6 +189,22 @@ impl Session {
         };
         let name = resolver.creation_target(name)?;
         use catalog::Oid;
+        let variadic = if let Some(index) = body.variadic {
+            if index + 1 != args.len() {
+                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    "VARIADIC parameter must be the last input parameter")
+                    .at_offset(syntax.args[index + 1].1.span().start).into());
+            }
+            match args[index].oid() {
+                Oid::ANYARRAY => Oid::ANYELEMENT,
+                Oid::ANYCOMPATIBLEARRAY => Oid::ANYCOMPATIBLE,
+                ty => ty.array_element().ok_or_else(|| Diagnostic::error(
+                    SqlState::INVALID_FUNCTION_DEFINITION, "VARIADIC parameter must be an array",
+                ).at_offset(syntax.args[index].1.span().start))?,
+            }
+        } else {
+            Oid::INVALID
+        };
         let mut outputs = Vec::new();
         let mut used = std::collections::BTreeSet::new();
         let mut bindings = Vec::new();
@@ -216,7 +231,7 @@ impl Session {
             _ if body.plpgsql && (outputs.len() == 1 || reference.is_some()) => {
                 let ty = match reference {
                     Some(ty) => ty,
-                    None => signature_type(resolver, body.result)?,
+                    None => argument_type(resolver, body.result, true)?,
                 };
                 let required = match outputs.as_slice() {
                     [] => ty.oid(),
@@ -232,17 +247,29 @@ impl Session {
                 ty
             }
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
+            Some(oid) if body.plpgsql && oid.family().is_some() => oid.sql_type(),
             _ => {
                 let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
                     .map_err(crate::ddl::column_error)?;
                 crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
                 let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
-                if result.builtin().is_some_and(|t| t.pseudo()) || result.is_domain() {
+                if result.builtin().is_some_and(|t| t.pseudo())
+                    || (result.is_domain() && (!body.plpgsql || body.returns_set))
+                {
                     return Err(sql_error::unsupported());
                 }
                 result
             }
         };
+        for oid in std::iter::once(result.oid()).chain(outputs.iter().map(|(_, ty)| *ty)) {
+            if let Some(required) = oid.missing_polymorphic_input(&args) {
+                let mut error = Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    "cannot determine result data type");
+                error.detail = Some(format!(
+                    "A result of type {} requires at least one input of type {required}.", oid.name()));
+                return Err(error.into());
+            }
+        }
         // Parameter defaults are analyzed without the routine's argument
         // namespace. Only the body can refer to other input parameters.
         let mut defaults = Vec::new();
@@ -263,7 +290,7 @@ impl Session {
                     "input parameters after one with a default value must also have defaults").into());
             }
         }
-        let polymorphic = args.iter().any(|ty| ty.oid() == Oid::ANYARRAY);
+        let polymorphic = args.iter().any(|ty| ty.oid().family().is_some());
         let mut columns = Vec::new();
         let mut names = Vec::new();
         let mut aliases = Vec::new();
@@ -316,7 +343,7 @@ impl Session {
         let program = if body.plpgsql && record.is_none() {
             let program = super::block::Program::compile_function(
                 resolver, body.source, name.table, &names, &args, super::block::ReturnSpec {
-                    ty: result.oid(), returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
+                    ty: result.base_type().oid(), returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
                 },
             ).map_err(|error| super::block::locate_body(error, body.source, body.source_span))?;
             program.check_shadows(self, body.source, body.source_span)?;
@@ -325,24 +352,25 @@ impl Session {
             None
         };
         // Index keys and stored constraints run without session services.
-        let projection = |source: &[u8]| -> error::Result<query::Expr> {
+        let projection = |source: &[u8]| -> error::Result<Option<query::Expr>> {
             let mut parsed = parser::parse(
                 source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, stack(),
             ).map_err(|_| sql_error::syntax())?;
-            let expr = parsed.sql_function_body(&aliases).ok_or_else(sql_error::unsupported)?;
+            let Some(expr) = parsed.sql_function_body(&aliases) else { return Ok(None) };
             self.bind_row_expression(name, resolver, scope.clone(), expr,
-                ddl::ExpressionUse::Assignment(result.clone()))
+                ddl::ExpressionUse::Assignment(result.clone())).map(Some)
         };
         let mut notices = Vec::new();
         let value = if let Some(program) = program {
             let mut stored = None;
             if let Some((sql, messages)) = program.stored_expression().filter(|_| {
-                outputs.is_empty() && !body.returns_set && !polymorphic && result.oid() != Oid::RECORD
+                outputs.is_empty() && !body.returns_set && !polymorphic
+                    && !result.is_domain() && result.oid() != Oid::RECORD
                     && (!composite || volatility == Volatility::Immutable)
             }) {
                 match projection(&sql) {
-                    Ok(expr) if !calls_user_function(&expr) => {
+                    Ok(Some(expr)) if !calls_user_function(&expr) => {
                         notices = messages;
                         stored = Some(query::FunctionBody::Expression(Box::new(expr)));
                     }
@@ -356,45 +384,48 @@ impl Session {
                 None if result.record_element().is_some() => return Err(sql_error::unsupported()),
                 None => query::FunctionBody::Block { result: result.oid(), outputs, bindings },
             }
-        } else {
-            let expr = if let Some(program) = record {
-                if body.returns_set
-                    || resolver.type_oid(program.schema.as_deref(), &program.ty)?
-                        != Some(result.oid())
-                {
+        } else if let Some(program) = record {
+            if body.returns_set
+                || resolver.type_oid(program.schema.as_deref(), &program.ty)?
+                    != Some(result.oid())
+            {
+                return Err(sql_error::unsupported());
+            }
+            let fields = resolver.composite_fields(result.oid())?;
+            let mut values = vec![query::Expr::Null; fields.len()];
+            let mut assigned = std::collections::BTreeSet::new();
+            for (field, expr) in program.fields {
+                let (slot, (_, ty)) = fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (n, _))| n == &field)
+                    .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+                if !assigned.insert(slot) {
                     return Err(sql_error::unsupported());
                 }
-                let fields = resolver.composite_fields(result.oid())?;
-                let mut values = vec![query::Expr::Null; fields.len()];
-                let mut assigned = std::collections::BTreeSet::new();
-                for (field, expr) in program.fields {
-                    let (slot, (_, ty)) = fields
-                        .iter()
-                        .enumerate()
-                        .find(|(_, (n, _))| n == &field)
-                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
-                    if !assigned.insert(slot) {
-                        return Err(sql_error::unsupported());
-                    }
-                    values[slot] = self.bind_row_expression(
-                        name,
-                        resolver,
-                        scope.clone(),
-                        &expr,
-                        ddl::ExpressionUse::Assignment(ty.clone()),
-                    )?;
-                }
-                query::Expr::Call {
-                    function: query::Function::Record,
-                    return_type:result.clone(),
-                    operands: values.into(),
-                    nullable:false,
-                    sql: None,
-                }
-            } else {
-                projection(body.source)?
-            };
+                values[slot] = self.bind_row_expression(
+                    name,
+                    resolver,
+                    scope.clone(),
+                    &expr,
+                    ddl::ExpressionUse::Assignment(ty.clone()),
+                )?;
+            }
+            query::FunctionBody::Expression(Box::new(query::Expr::Call {
+                function: query::Function::Record,
+                return_type:result.clone(),
+                operands: values.into(),
+                nullable:false,
+                sql: None,
+            }))
+        } else if let Some(expr) = projection(body.source)? {
             query::FunctionBody::Expression(Box::new(expr))
+        } else if !body.standard && !body.returns_set && result.builtin().is_some() {
+            self.validate_sql_source(ddl, body.source, &args, result.oid())
+                .map_err(|error| super::block::locate_body(error, body.source, body.source_span))?;
+            query::FunctionBody::SqlSource(result.oid())
+        } else {
+            return Err(sql_error::unsupported());
         };
         ddl.create_function(
             name,
@@ -405,8 +436,11 @@ impl Session {
                 atomic: body.atomic,
                 plpgsql: body.plpgsql,
                 strict: body.strict,
+                parallel: body.parallel,
+                leakproof: body.leakproof,
                 notices,
                 args,
+                variadic,
                 names,
                 result,
                 returns_set: body.returns_set,
@@ -428,9 +462,7 @@ fn calls_user_function(expr: &query::Expr) -> bool {
 // The optional schema projection can fail to bind before the first call.
 // Runtime PL statements always resolve their SQL in the executing snapshot.
 fn deferred_binding(error: &error::Error) -> bool {
-    let diagnostic = error.downcast_ref::<Diagnostic>()
-        .or_else(|| error.downcast_ref::<sql_error::LocatedDiagnostic>().map(|located| &located.diagnostic));
-    diagnostic.is_some_and(|report| report.state.code().starts_with("22") || matches!(report.state,
+    Diagnostic::from_error(error).is_some_and(|report| report.state.code().starts_with("22") || matches!(report.state,
         SqlState::UNDEFINED_COLUMN | SqlState::UNDEFINED_FUNCTION | SqlState::UNDEFINED_TABLE
         | SqlState::UNDEFINED_PARAMETER | SqlState::FEATURE_NOT_SUPPORTED
         | SqlState::DATATYPE_MISMATCH | SqlState::CANNOT_COERCE))

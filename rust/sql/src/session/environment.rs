@@ -19,6 +19,7 @@ use crate::{rows::table_name, TableReference};
 pub(super) struct Environment<'a> {
     session: &'a Session,
     tx: &'a engine::Transaction,
+    pub(super) transitions: Option<std::sync::Arc<crate::rows::TransitionTables>>,
     current: Option<std::sync::Arc<variables::SessionSettings>>,
 }
 
@@ -30,13 +31,19 @@ impl Environment<'_> {
     pub(super) fn access(&self) -> error::Result<Access<'_>> {
         let settings = self.settings();
         Ok(Access {
+            memory: &self.session.memory,
+            parallel_worker: self.session.worker.is_some(),
+            transitions: self.transitions.clone(),
             path: self.session.path_for(settings),
             settings: Some((self.session.config.as_ref(), settings)),
             bindings: Default::default(),
             owner: Some(self.tx),
             reads: None,
             instance: &self.session.instance,
-            snapshot: self.session.instance.engine().catalog_snapshot(self.tx)?,
+            snapshot: match &self.session.worker {
+                Some(worker) => worker.snapshot.clone(),
+                None => self.session.instance.engine().catalog_snapshot(self.tx)?,
+            },
         })
     }
 }
@@ -47,7 +54,7 @@ impl Session {
         tx: &'a engine::Transaction,
         settings: &AttemptSettings,
     ) -> Environment<'a> {
-        Environment { session: self, tx, current: settings.snapshot() }
+        Environment { session: self, tx, current: settings.snapshot(), transitions: None }
     }
 
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
@@ -55,7 +62,8 @@ impl Session {
     }
 
     pub(super) fn path_for<'a>(&'a self, settings: &'a super::SessionSettings) -> catalog::SearchPath<'a> {
-        catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.temporary.get())
+        let temporary = self.temporary.get().or_else(|| self.worker.as_ref()?.temporary.as_ref());
+        catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(temporary)
     }
 
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {
@@ -201,10 +209,19 @@ impl Session {
                 parts.push(name.to_owned());
             }
         }
-        self.settings
-            .parse(key, &parts.join(", "))
-            .map(Some)
-            .map_err(crate::diagnostic::configuration)
+        let input = parts.join(", ");
+        self.settings.parse(key, &input).map(Some).map_err(|error| {
+            if key == Key::DebugParallelQuery {
+                let mut report = sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"invalid value for parameter "{}": "{input}""#, key.name()),
+                );
+                report.hint = key.choices().map(|values| format!("Available values: {}.", values.join(", ")));
+                report.into()
+            } else {
+                crate::diagnostic::configuration(error)
+            }
+        })
     }
 
     pub(super) fn alter_defaults(

@@ -14,7 +14,7 @@
 
 //! Statement triggers execute once around the DML statement, even if it
 //! affects zero rows. Dynamic utility commands share its transaction.
-use super::{Ddl, DdlStatement, Notices, Session};
+use super::{Ddl, Notices, Session};
 use crate::rows::table_name;
 use catalog::{Resolver, TableName};
 use parser::{StatementTrigger, TableNameSyntax};
@@ -31,6 +31,60 @@ fn text(data: &[u8]) -> error::Result<&str> {
     std::str::from_utf8(data).map_err(|_| sql_error::syntax())
 }
 
+fn transition_names(
+    event: i64,
+    names: Vec<(bool, &[u8])>,
+) -> error::Result<catalog::TransitionNames> {
+    let mut result = catalog::TransitionNames::default();
+    let invalid = |message| Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, message);
+    let unsupported = |message| Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message);
+    for (new, alias) in names {
+        if event & 2 != 0 {
+            return Err(invalid(
+                "transition table name can only be specified for an AFTER trigger",
+            )
+            .into());
+        }
+        if event & 32 != 0 {
+            return Err(
+                unsupported("TRUNCATE triggers with transition tables are not supported").into(),
+            );
+        }
+        if (event & 28).count_ones() != 1 {
+            return Err(unsupported(
+                "transition tables cannot be specified for triggers with more than one event",
+            )
+            .into());
+        }
+        let name = text(alias)?.to_owned();
+        if new {
+            if event & (4 | 16) == 0 {
+                return Err(invalid(
+                    "NEW TABLE can only be specified for an INSERT or UPDATE trigger",
+                )
+                .into());
+            }
+            if result.new.replace(name).is_some() {
+                return Err(invalid("NEW TABLE cannot be specified multiple times").into());
+            }
+        } else {
+            if event & (8 | 16) == 0 {
+                return Err(invalid(
+                    "OLD TABLE can only be specified for a DELETE or UPDATE trigger",
+                )
+                .into());
+            }
+            if result.old.replace(name).is_some() {
+                return Err(invalid("OLD TABLE cannot be specified multiple times").into());
+            }
+        }
+    }
+    if result.new.is_some() && result.new == result.old {
+        return Err(invalid("OLD TABLE name and NEW TABLE name cannot be the same").into());
+    }
+    Ok(result)
+}
+
 pub(super) fn execute(
     ddl: &Ddl<'_>,
     resolver: Resolver<'_, '_>,
@@ -45,23 +99,10 @@ pub(super) fn execute(
         } => {
             let target = resolver.creation_target(object(name)?)?;
             let source = text(source)?;
-            let commands = if let Some(body) = parser::transition_loop(source) {
-                catalog::TriggerProgram::TransitionLoop {
-                    parts: super::routine::notice_parts(&body.format, body.fields.len())?,
-                    fields: body.fields, table: body.table, info: body.info,
-                }
-            } else {
-                parser::trigger_program(source).map(catalog::TriggerProgram::Statement)
-                .or_else(|| parser::row_trigger_inserts(source).map(catalog::TriggerProgram::UpdateRow))
-                .or_else(|| parser::anonymous_block(source.as_bytes(), super::block::stack_bounds()).ok().map(|_| catalog::TriggerProgram::Block(source.into())))
-                .ok_or_else(|| {
-                Diagnostic::error(
-                    SqlState::FEATURE_NOT_SUPPORTED,
-                    "unsupported PL/pgSQL trigger body",
-                )
-            })?
-            };
-            ddl.create_trigger_function(target, source.into(), &commands, replace)?;
+            parser::anonymous_block(source.as_bytes(), super::block::stack_bounds()).map_err(
+                |_| Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid PL/pgSQL trigger body"),
+            )?;
+            ddl.create_trigger_function(target, source.into(), replace)?;
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {
@@ -69,7 +110,7 @@ pub(super) fn execute(
             table,
             function,
             event,
-            old_table,
+            transitions,
             arguments,
         } => {
             let target = resolver
@@ -86,8 +127,18 @@ pub(super) fn execute(
                     )
                 })?;
             resolver.require_execute(oid)?;
-            let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
-            ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments, old_table.map(text).transpose()?)?;
+            let arguments = arguments
+                .iter()
+                .map(|node| text(node.as_text()))
+                .collect::<error::Result<Vec<_>>>()?;
+            ddl.create_trigger(
+                target.name(),
+                text(name)?,
+                oid,
+                event,
+                &arguments,
+                transition_names(event, transitions)?,
+            )?;
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Drop {
@@ -118,74 +169,25 @@ pub(super) fn execute(
 }
 
 impl Session {
-    pub(in crate::session) fn prepare_row_actions(
-        &self,
-        access: &crate::rows::Access<'_>,
-        writer: &mut crate::rows::Writer<'_>,
-        source: &catalog::Relation,
-        event: catalog::TriggerEvent,
-        binding: Option<&crate::rows::BindingId>,
-    ) -> error::Result<()> {
-        use crate::rows::{InsertInput, RowInsert};
-        let mut inserts_to_run = Vec::new();
-        for trigger in source.row_triggers(event) {
-            let catalog::TriggerProgram::UpdateRow(inserts) = &trigger.program else {
-                return Err(sql_error::unsupported());
-            };
-            let oid = access.resolver()?.type_oid(Some(&source.schema_name), &source.name)?
-                .ok_or(catalog::Error::InvalidCatalog)?;
-            let row_type=sql_types::SqlType::composite(oid).ok_or_else(sql_error::unsupported)?;
-            for (sql, old) in inserts {
-                let parsed = super::super::parse(sql.as_bytes(), self.compile_settings())?;
-                let crate::Statement::Write(write) = parsed.classify()? else {
-                    return Err(sql_error::unsupported());
-                };
-                let types = [Some(row_type.clone())];
-                let plan = super::super::compile_write(access, write, crate::catalog::Parameters::Prepared(&types))?;
-                let target = access.resolve(&plan.table)?;
-                if target.has_triggers() || source.oid() == target.oid() {
-                    return Err(sql_error::unsupported());
-                }
-                inserts_to_run.push((trigger.before(), target, InsertInput::Record { old: *old, plan }));
-            }
-        }
-        if let Some(binding) = binding {
-            for action in &access.binding(binding)?.update_actions {
-                inserts_to_run.push((false, action.target.clone(), InsertInput::Projection(action.slots.clone())));
-            }
-        }
-        for (before, target, input) in inserts_to_run {
-            let mut nested = writer.nested();
-            if let InsertInput::Record { plan, .. } = &input {
-                nested.details.clone_from(&plan.details);
-            }
-            nested.prepare_references(self.instance.catalog()?, &target)?;
-            writer.row_actions.push(RowInsert { before, input, target, writer: nested });
-        }
-        Ok(())
-    }
-
     pub(in crate::session) fn fire_triggers(
         &self,
         writer: &crate::rows::Writer<'_>,
         table: &catalog::Relation,
         event: catalog::TriggerEvent,
         before: bool,
+        pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
         let tx = writer.tx;
-        let mut reports = writer.transitions.iter();
         for action in table.statement_triggers(event, before) {
-            if let catalog::TriggerProgram::TransitionLoop { info, .. } = &action.program {
-                let report = reports.next().ok_or(catalog::Error::InvalidCatalog)?;
-                let severity = if *info { sql_error::Severity::Info } else { sql_error::Severity::Notice };
-                for message in &report.messages {
-                    self.notices.borrow_mut().push(super::super::Notice::new(
-                        severity, SqlState::SUCCESSFUL_COMPLETION, message.clone(),
-                    ));
-                }
-                continue;
-            }
-            self.fire_utility_trigger(tx, table, action)?;
+            let call = crate::rows::TriggerCall {
+                table,
+                action,
+                event,
+                old: None,
+                new: None,
+                transitions: Some(&writer.triggers.transitions),
+            };
+            self.run_trigger(tx, call, writer.triggers.settings, pending)?;
         }
         Ok(())
     }
@@ -195,60 +197,26 @@ impl Session {
         tx: &engine::Transaction,
         oid: catalog::Oid,
         before: bool,
+        settings: &crate::session::AttemptSettings,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let table = self.instance.catalog()?.resolver(&snapshot)
-            .with_search_path(self.search_path()).cascade_target(oid)?;
+        let table = self
+            .instance
+            .catalog()?
+            .resolver(&snapshot)
+            .with_search_path(self.search_path())
+            .cascade_target(oid)?;
         for action in table.statement_triggers(catalog::TriggerEvent::Truncate, before) {
-            if let catalog::TriggerProgram::Block(source) = &action.program {
-                self.run_truncate_block(tx, &table, source, before, &action.arguments, pending)?;
-            } else {
-                self.fire_utility_trigger(tx, &table, action)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn fire_utility_trigger(
-        &self,
-        tx: &engine::Transaction,
-        table: &catalog::Relation,
-        action: &catalog::StatementTrigger,
-    ) -> error::Result<()> {
-        let label = &action.function;
-        let catalog::TriggerProgram::Statement(commands) = &action.program else {
-            return Err(sql_error::unsupported());
-        };
-        for (line, sql) in commands {
-            let result = (|| -> error::Result<()> {
-                let parsed = super::super::parse(sql.as_bytes(), self.compile_settings())?;
-                let crate::Statement::Ddl(command) = parsed.classify()? else {
-                    return Err(sql_error::unsupported());
-                };
-                if !matches!(
-                    command,
-                    DdlStatement::CreateTable(_)
-                        | DdlStatement::CreatePartition { .. }
-                        | DdlStatement::Comment(..)
-                        | DdlStatement::CommentDomainConstraint(..)
-                        | DdlStatement::CreateDomain(..)
-                ) && !matches!(&command, DdlStatement::AlterTable { actions, .. } if actions.partition_membership()) {
-                    return Err(sql_error::unsupported());
-                }
-                let ddl = self.ddl_context(tx)?.within_statement(table.oid());
-                self.stage_utility(ddl, command, &mut super::Notices::default(), &Default::default(),
-                    &mut crate::rows::DeferredChecks::default())?;
-                Ok(())
-            })();
-            if let Err(err) = result {
-                if engine::transaction_failure(&err).is_some() {
-                    return Err(err);
-                }
-                let mut diagnostic = crate::diagnostic::into_diagnostic(err)?;
-                diagnostic.context = Some(format!("SQL statement \"{sql}\"\nPL/pgSQL function {label}() line {line} at EXECUTE"));
-                return Err(diagnostic.into());
-            }
+            let call = crate::rows::TriggerCall {
+                table: &table,
+                action,
+                event: catalog::TriggerEvent::Truncate,
+                old: None,
+                new: None,
+                transitions: None,
+            };
+            self.run_trigger(tx, call, settings, pending)?;
         }
         Ok(())
     }

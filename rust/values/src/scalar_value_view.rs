@@ -250,6 +250,12 @@ impl<'a> ScalarValueView<'a> {
         if left_rule.charset() != rule.charset() || right_rule.charset() != rule.charset() {
             return Err(Error::TypeMismatch);
         }
+        if let Some(order) = crate::order_key::ArrayOrder::new(left_type.oid()) {
+            if left_type.oid() != right_type.oid() {
+                return Err(Error::TypeMismatch);
+            }
+            return order.compare(a, b);
+        }
         let padding = if left_type.is_char() && right_type.is_char() {
             Padding::TrimTrailingSpaces
         } else {

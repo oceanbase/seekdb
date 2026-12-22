@@ -1,0 +1,17 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION twice(int) RETURNS int[] LANGUAGE plpgsql STABLE AS $$
+BEGIN RETURN ARRAY[$1,$1]; END $$//
+CREATE FUNCTION take_first(int[]) RETURNS int LANGUAGE plpgsql STABLE AS $$
+BEGIN RETURN $1[1]; END $$//
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT j, a FROM (SELECT twice(3) AS a OFFSET 0) t, LATERAL take_first(a) j//
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT take_first(a), a FROM twice(4) a//
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT take_first(b), b FROM (VALUES (twice(5)), (twice(6))) t(b)//
+SELECT take_first(b) AS n, b FROM (VALUES (twice(5)), (twice(6))) t(b)//
+DROP FUNCTION take_first(int[])//
+DROP FUNCTION twice(int)//
+--delimiter ;
+--enable_query_log

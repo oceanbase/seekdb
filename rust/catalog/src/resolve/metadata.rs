@@ -248,7 +248,7 @@ impl Resolver<'_, '_> {
             return self.lock_rows();
         }
         // No column histograms are published to the catalog yet.
-        if view == Stats { return Ok(rows); }
+        if matches!(view, Stats | Statistic) { return Ok(rows); }
         if view == UserMappings {
             for mapping in reader.all::<UserMapping>()? {
                 let server = reader.require::<ForeignServer>(mapping.umserver)?;

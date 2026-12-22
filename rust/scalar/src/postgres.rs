@@ -15,7 +15,10 @@
 //! PostgreSQL diagnostics and positional array assignments.
 use super::{Error, ScalarValue};
 use charset::TextCollation;
-use sql_types::{postgres::Array, Oid};
+use sql_types::{
+    postgres::{Array, ArrayDimension},
+    Oid,
+};
 
 pub fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
     Ok(sql_function::conversion::postgres_text(value, source)?)
@@ -46,10 +49,7 @@ pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Erro
     Ok(result)
 }
 
-pub(super) fn like_pattern(
-    pattern: &ScalarValue,
-    escape: &ScalarValue,
-) -> Result<String, Error> {
+pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Result<String, Error> {
     let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
         return Err(Error::TypeMismatch);
     };
@@ -89,17 +89,110 @@ pub(super) fn like_pattern(
     Ok(out)
 }
 
-pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
-    text(Array { lower: 1, elements }.to_string())
+pub(super) fn array_input_error(
+    error: sql_types::postgres::ArrayInputError,
+    input: String,
+) -> Error {
+    use sql_error::{Diagnostic, SqlState};
+    use sql_types::postgres::ArrayInputError::*;
+    let report = match error {
+        Syntax => return Error::InvalidText,
+        Shape | Bounds => {
+            let mut report = Diagnostic::error(
+                SqlState::INVALID_TEXT_REPRESENTATION,
+                format!(r#"malformed array literal: "{input}""#),
+            );
+            report.detail = Some(
+                if error == Shape {
+                    "Multidimensional arrays must have sub-arrays with matching dimensions."
+                } else {
+                    "Specified array dimensions do not match array contents."
+                }
+                .into(),
+            );
+            report
+        }
+        Rank => Diagnostic::error(
+            SqlState::PROGRAM_LIMIT_EXCEEDED,
+            format!(
+                "number of array dimensions exceeds the maximum allowed ({})",
+                Array::MAX_DIMENSIONS
+            ),
+        ),
+        ReversedBounds => Diagnostic::error(
+            SqlState::ARRAY_SUBSCRIPT_ERROR,
+            "upper bound cannot be less than lower bound",
+        ),
+        UpperBound => Diagnostic::error(
+            SqlState::PROGRAM_LIMIT_EXCEEDED,
+            format!("array upper bound is too large: {}", i32::MAX),
+        ),
+        TooLarge => Diagnostic::error(
+            SqlState::PROGRAM_LIMIT_EXCEEDED,
+            format!(
+                "array size exceeds the maximum allowed ({})",
+                Array::MAX_ITEMS
+            ),
+        ),
+    };
+    Error::Function(Box::new(report))
 }
 
-/// Apply ordered writes to a one-dimensional array. Find the entire range
-/// before allocating the result so extending both ends moves old values once.
+pub(super) fn construct_array(
+    element: Oid,
+    values: Vec<Option<String>>,
+) -> Result<ScalarValue, Error> {
+    use sql_error::{Diagnostic, SqlState};
+    if element.array_element().is_none() {
+        return Ok(text(Array::vector(1, values).to_string()));
+    }
+    let len = values.len();
+    let mut shape = None;
+    let mut elements = Vec::new();
+    for value in values {
+        let array = match value {
+            Some(input) => Array::parse(&input, element).ok_or(Error::InvalidText)?,
+            None => Array::default(),
+        };
+        let dimensions = shape.get_or_insert_with(|| array.dimensions.clone());
+        if *dimensions != array.dimensions {
+            return Err(Error::Function(Box::new(Diagnostic::error(
+                SqlState::ARRAY_SUBSCRIPT_ERROR,
+                "multidimensional arrays must have array expressions with matching dimensions",
+            ))));
+        }
+        elements.extend(array.elements);
+    }
+    let mut dimensions = shape.unwrap_or_default();
+    if !dimensions.is_empty() {
+        dimensions.insert(0, ArrayDimension { lower: 1, len });
+        let rank = dimensions.len();
+        let max = Array::MAX_DIMENSIONS;
+        if rank > max {
+            return Err(Error::Function(Box::new(Diagnostic::error(
+                SqlState::PROGRAM_LIMIT_EXCEEDED,
+                format!("number of array dimensions ({rank}) exceeds the maximum allowed ({max})"),
+            ))));
+        }
+    }
+    Ok(text(
+        Array::new(dimensions, elements)
+            .ok_or(Error::ProgramLimit)?
+            .to_string(),
+    ))
+}
+
+pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
+    text(Array::vector(1, elements).to_string())
+}
+
+/// Only a vector may grow. Buffer vector writes so extending both ends moves
+/// the old contents once. Higher ranks update fixed positions in row-major order.
 pub fn assign_array(
     base: &ScalarValue,
     ty: Oid,
     max_bytes: usize,
-    changes: impl Iterator<Item = Result<(ScalarValue, ScalarValue), Error>>,
+    changes: impl Iterator<Item = Result<(Vec<ScalarValue>, ScalarValue), Error>>,
 ) -> Result<ScalarValue, Error> {
     use sql_error::{Diagnostic, SqlState};
     let element = ty.array_element().ok_or(Error::InvalidProgram)?;
@@ -109,35 +202,71 @@ pub fn assign_array(
             ty,
         )
         .ok_or(Error::InvalidText)?,
-        None => Array {
-            lower: 1,
-            elements: Vec::new(),
-        },
+        None => Array::default(),
     };
-    let mut lower = i64::from(array.lower);
+    let bounds_error = |message| {
+        Error::Function(Box::new(Diagnostic::error(
+            SqlState::ARRAY_SUBSCRIPT_ERROR,
+            message,
+        )))
+    };
+    let initial = i64::from(array.dimensions.first().map_or(1, |dim| dim.lower));
+    let mut lower = initial;
     let mut upper = lower + array.elements.len() as i64 - 1;
     let mut edits = Vec::new();
+    let mut rank = array.dimensions.len();
     for change in changes {
-        let (index, value) = change?;
-        let index = index.as_i64()?.ok_or_else(|| {
-            Error::Function(Box::new(Diagnostic::error(
-                SqlState::NULL_VALUE_NOT_ALLOWED,
-                "array subscript in assignment must not be null",
-            )))
-        })?;
+        let (keys, value) = change?;
+        if keys.is_empty() || keys.len() > Array::MAX_DIMENSIONS {
+            return Err(Error::InvalidProgram);
+        }
+        let mut indices = [0; Array::MAX_DIMENSIONS];
+        for (index, key) in indices.iter_mut().zip(&keys) {
+            let n = key.as_i64()?.ok_or_else(|| {
+                Error::Function(Box::new(Diagnostic::error(
+                    SqlState::NULL_VALUE_NOT_ALLOWED,
+                    "array subscript in assignment must not be null",
+                )))
+            })?;
+            *index = i32::try_from(n).map_err(|_| Error::ProgramLimit)?;
+        }
+        let indices = &indices[..keys.len()];
+        if rank == 0 {
+            rank = indices.len();
+        } else if rank != indices.len() {
+            return Err(bounds_error("wrong number of array subscripts"));
+        }
+        let replacement = (!value.is_null())
+            .then(|| render(&value, element))
+            .transpose()?;
+        if rank > 1 {
+            if array.elements.is_empty() {
+                let dimensions = indices
+                    .iter()
+                    .map(|&lower| ArrayDimension { lower, len: 1 })
+                    .collect();
+                array = Array::new(dimensions, vec![replacement]).ok_or(Error::ProgramLimit)?;
+            } else {
+                let offset = array
+                    .offset(indices)
+                    .ok_or_else(|| bounds_error("array subscript out of range"))?;
+                array.elements[offset] = replacement;
+            }
+            continue;
+        }
+        let index = i64::from(indices[0]);
         if upper < lower {
             (lower, upper) = (index, index);
         } else {
             lower = lower.min(index);
             upper = upper.max(index);
         }
-        let text = (!value.is_null())
-            .then(|| render(&value, element))
-            .transpose()?;
-        edits.push((index, text));
+        edits.push((index, replacement));
     }
-    // The PostgreSQL array limit is MaxAllocSize divided by sizeof(Datum).
-    const MAX_ITEMS: i64 = ((1 << 30) - 1) / 8;
+    if rank > 1 {
+        return Ok(text(array.to_string()));
+    }
+    const MAX_ITEMS: i64 = Array::MAX_ITEMS as i64;
     let count = upper - lower + 1;
     if count > MAX_ITEMS {
         return Err(Error::Function(Box::new(Diagnostic::error(
@@ -159,11 +288,14 @@ pub fn assign_array(
     let prefix = if array.elements.is_empty() {
         0
     } else {
-        (i64::from(array.lower) - lower) as usize
+        (initial - lower) as usize
     };
     array.elements.resize_with(count, || None);
     array.elements.rotate_right(prefix);
-    array.lower = lower.try_into().map_err(|_| Error::ProgramLimit)?;
+    array = Array::vector(
+        lower.try_into().map_err(|_| Error::ProgramLimit)?,
+        array.elements,
+    );
     for (index, value) in edits {
         array.elements[(index - lower) as usize] = value;
     }
@@ -173,7 +305,7 @@ pub fn assign_array(
 pub(super) fn array_access(
     ty: Oid,
     left: &ScalarValue,
-    right: &ScalarValue,
+    keys: &[ScalarValue],
     membership: bool,
 ) -> Result<ScalarValue, Error> {
     let Some(bytes) = left.as_bytes()? else {
@@ -181,22 +313,31 @@ pub(super) fn array_access(
     };
     let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
     let array = Array::parse(literal, ty).ok_or(Error::InvalidText)?;
-    let values = array.elements;
+    let values = &array.elements;
     if membership {
+        let [right] = keys else {
+            return Err(Error::InvalidProgram);
+        };
         if values.is_empty() {
             return Ok(ScalarValue::bigint(0));
         }
         if right.is_null() {
             return Ok(ScalarValue::NULL);
         }
+        let element = ty.array_element().ok_or(Error::InvalidProgram)?;
         let needle = if let Ok(Some(bytes)) = right.as_bytes() {
             std::str::from_utf8(bytes)
                 .map_err(|_| Error::InvalidText)?
                 .to_owned()
         } else {
-            render(right, ty.array_element().ok_or(Error::InvalidProgram)?)?
+            render(right, element)?
         };
-        if values.iter().flatten().any(|item| item == &needle) {
+        let needle = Array::element_key(element, &needle);
+        if values
+            .iter()
+            .flatten()
+            .any(|item| Array::element_key(element, item) == needle)
+        {
             Ok(ScalarValue::bigint(1))
         } else if values.iter().any(Option::is_none) {
             Ok(ScalarValue::NULL)
@@ -204,26 +345,31 @@ pub(super) fn array_access(
             Ok(ScalarValue::bigint(0))
         }
     } else {
-        let Some(index) = right.as_i64()? else {
-            return Ok(ScalarValue::NULL);
-        };
-        let Some(offset) = index
-            .checked_sub(i64::from(array.lower))
-            .and_then(|n| usize::try_from(n).ok())
-        else {
+        let mut indices = [0; Array::MAX_DIMENSIONS];
+        if keys.len() > indices.len() {
+            return Err(Error::ProgramLimit);
+        }
+        for (index, key) in indices.iter_mut().zip(keys) {
+            let Some(n) = key.as_i64()? else {
+                return Ok(ScalarValue::NULL);
+            };
+            *index = i32::try_from(n).map_err(|_| Error::ProgramLimit)?;
+        }
+        let Some(offset) = array.offset(&indices[..keys.len()]) else {
             return Ok(ScalarValue::NULL);
         };
         let Some(Some(value)) = values.get(offset) else {
             return Ok(ScalarValue::NULL);
         };
         match ty.array_element() {
+            Some(Oid::NUMERIC) => input(value.clone(), Oid::NUMERIC, -1),
             Some(Oid::FLOAT4) => Ok(ScalarValue::float(
                 value.parse().map_err(|_| Error::InvalidText)?,
             )),
             Some(Oid::FLOAT8) => Ok(ScalarValue::double(
                 value.parse().map_err(|_| Error::InvalidText)?,
             )),
-            Some(Oid::INT2 | Oid::INT4 | Oid::OID | Oid::REGCLASS) => Ok(ScalarValue::bigint(
+            Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS) => Ok(ScalarValue::bigint(
                 value.parse().map_err(|_| Error::InvalidText)?,
             )),
             _ => Ok(text(value.clone())),

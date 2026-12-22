@@ -24,17 +24,6 @@ pub(super) struct ArrayState {
     keys: Vec<SortRow>,
 }
 
-fn reserve<T>(buffer: &mut Vec<T>, memory: &mut Reservation<'_>) -> Result<(), MemoryLimit> {
-    if buffer.len() == buffer.capacity() {
-        let before = buffer.capacity();
-        let extra = before.max(4);
-        memory.grow(extra.saturating_mul(size_of::<T>()))?;
-        buffer.try_reserve_exact(extra).map_err(|_| MemoryLimit)?;
-        memory.grow((buffer.capacity() - before - extra).saturating_mul(size_of::<T>()))?;
-    }
-    Ok(())
-}
-
 impl ArrayState {
     pub(super) fn push<E: From<Error> + From<MemoryLimit>>(
         &mut self,
@@ -47,11 +36,11 @@ impl ArrayState {
             let values = super::group_keys(row, order)?;
             let key = SortRow::new(values, self.items.len(), false)?;
             memory.grow(key.retained_bytes())?;
-            reserve(&mut self.keys, memory)?;
+            memory.reserve_slot(&mut self.keys)?;
             self.keys.push(key);
         }
         memory.grow(item.as_ref().map_or(0, String::capacity))?;
-        reserve(&mut self.items, memory)?;
+        memory.reserve_slot(&mut self.items)?;
         self.items.push(item);
         Ok(())
     }

@@ -88,6 +88,10 @@ pub trait Cursor {
 }
 
 pub trait ReadTypes {
+    fn memory_budget(&self) -> Option<&crate::MemoryBudget> {
+        None
+    }
+
     type Table;
     type Error: From<scalar::Error> + From<ReadInterruption> + From<MemoryLimit>;
 }

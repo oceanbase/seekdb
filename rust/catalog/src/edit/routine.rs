@@ -18,11 +18,14 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub struct FunctionDefinition {
+    pub parallel: &'static str,
+    pub leakproof: bool,
     pub replace: bool,
     pub defaults: Vec<query::Expr>,
     pub standard: bool,
     pub atomic: bool,
     pub args: Vec<SqlType>,
+    pub variadic: Oid,
     pub names: Vec<String>,
     pub result: sql_types::SqlType,
     pub plpgsql: bool,
@@ -36,6 +39,9 @@ pub struct FunctionDefinition {
 
 impl CatalogEdit<'_> {
     pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
+        if def.leakproof && !self.superuser()? {
+            return Err(Error::LeakproofRequiresSuperuser);
+        }
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
@@ -79,11 +85,18 @@ impl CatalogEdit<'_> {
         {
             return Err(Error::UnsupportedConstraint);
         }
-        let needs_session = matches!(&def.body, query::FunctionBody::Block { .. });
-        let (body, mut refs) = query::codec::encode_body(
-            query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
-            &def.args, &w.read.resolver(),
-        ).map_err(|_| Error::UnsupportedConstraint)?;
+        let needs_session = !matches!(&def.body, query::FunctionBody::Expression(_));
+        let (body, mut refs) = if matches!(def.body, query::FunctionBody::SqlSource(_)) {
+            if def.standard || def.plpgsql || def.returns_set || def.source.is_empty() || !def.notices.is_empty() {
+                return Err(Error::UnsupportedConstraint);
+            }
+            (Vec::new(), query::codec::References::default())
+        } else {
+            query::codec::encode_body(
+                query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
+                &def.args, &w.read.resolver(),
+            ).map_err(|_| Error::UnsupportedConstraint)?
+        };
         let immutable_defaults = def.defaults.iter()
             .all(|value| !value.exceeds_volatility(Volatility::Immutable));
         let pronargdefaults = def.defaults.len().try_into()?;
@@ -96,8 +109,6 @@ impl CatalogEdit<'_> {
             refs.merge(dependencies);
             Some(String::from_utf8(encoded).map_err(|_| Error::InvalidCatalog)?)
         };
-        // SQL-standard bodies are stored once as analyzed trees. Quoted
-        // functions retain prosrc and the engine's compiled representation.
         let (prosrc, prosqlbody, body) = if def.standard {
             (String::new(), Some(String::from_utf8(body).map_err(|_| Error::InvalidCatalog)?), Vec::new())
         } else {
@@ -114,11 +125,11 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+            proowner: self.actor, proparallel: def.parallel.into(), prosecdef: 0, proleakproof: def.leakproof.into(), proacl: None,
             prolang: if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
-            provariadic: Oid::INVALID,
+            provariadic: def.variadic,
             proargtypes: signature,
             proargnames: def
                 .names
@@ -224,7 +235,14 @@ impl CatalogEdit<'_> {
             let object = dep.edge()?.dependent;
             let id = object.object_id;
             let relation = match object.class_id {
-                class if class == Constraint::DEF.oid => w.read.require::<Constraint>(id)?.conrelid,
+                class if class == Constraint::DEF.oid => {
+                    let check = w.read.require::<Constraint>(id)?;
+                    if check.contypid != Oid::INVALID {
+                        w.invalidate_domain_users(check.contypid)?;
+                        continue;
+                    }
+                    check.conrelid
+                }
                 class if class == DefaultExpr::DEF.oid => w.read.require::<DefaultExpr>(id)?.adrelid,
                 class if class == Rewrite::DEF.oid => w.read.require::<Rewrite>(id)?.ev_class,
                 class if class == TypeDefinition::DEF.oid => {
@@ -239,8 +257,17 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    pub fn stage_function_comment(&self, oid: Oid, text: Option<&str>) -> Result<(), Error> {
+        let address = self.owned_function(oid, ObjectLockMode::ShareUpdateExclusive)?;
+        self.writer().set_comment(address, text)
+    }
+
     pub fn function_for_drop(&self, oid: Oid) -> Result<ObjectAddress, Error> {
-        self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
+        self.owned_function(oid, ObjectLockMode::AccessExclusive)
+    }
+
+    fn owned_function(&self, oid: Oid, mode: ObjectLockMode) -> Result<ObjectAddress, Error> {
+        self.lock_procedure(oid, mode)?;
         let read = self.writer().read;
         let row = read.require::<Proc>(oid)?;
         if !read.role_privilege(self.actor, row.proowner, "USAGE")? {

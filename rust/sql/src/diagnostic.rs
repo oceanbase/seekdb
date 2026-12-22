@@ -98,6 +98,13 @@ pub(crate) fn unknown_variable() -> error::Error {
     .into()
 }
 
+pub(crate) fn parallel_write(command: &str) -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_TRANSACTION_STATE,
+        format!("cannot execute {command} during a parallel operation"),
+    ).into()
+}
+
 pub(crate) fn configuration(error: io::Error) -> error::Error {
     if error.kind() == io::ErrorKind::Unsupported {
         return Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, error.to_string()).into();
@@ -210,6 +217,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some("Use CASCADE to revoke them too.".into());
                 return Ok(report);
             }
+            Catalog::LeakproofRequiresSuperuser => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::IndexNotUnique(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
@@ -260,7 +268,14 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.constraint = Some(constraint.clone());
                 return Ok(report);
             }
-            Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } | Catalog::DomainCheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
+            Catalog::DomainCheckViolation { schema, domain, constraint } => {
+                let mut report = Diagnostic::error(SqlState::CHECK_VIOLATION, catalog.to_string());
+                report.schema = Some(schema.clone());
+                report.datatype = Some(domain.clone());
+                report.constraint = Some(constraint.clone());
+                return Ok(report);
+            }
+            Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::OnlyPartitionConstraint => {
                 let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
                 report.hint = Some("Do not specify the ONLY keyword.".into());
@@ -287,6 +302,22 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::InheritedTrigger(name, _, parent) => {
+                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                report.hint = Some(format!("You can drop trigger {name} on table {parent} instead."));
+                return Ok(report);
+            }
+            Catalog::PartitionedRowTransition(_) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some("ROW triggers with transition tables are not supported on partitioned tables.".into());
+                return Ok(report);
+            }
+            Catalog::AttachRowTransition(..) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some("ROW triggers with transition tables are not supported on partitions.".into());
+                return Ok(report);
+            }
+            Catalog::PartitionRowTransition => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::TriggerExists(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),

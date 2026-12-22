@@ -29,6 +29,9 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         return Err(Error::InvalidProgram);
     };
     let function = match function {
+        SessionFunction::RangeBound { upper, .. } => SessionFunction::RangeBound {
+            upper, subtype: call.return_type().oid(),
+        },
         SessionFunction::ToJson(_) => {
             SessionFunction::ToJson(Some(call.argument_type(0)?.base_type().oid()))
         }
@@ -78,6 +81,11 @@ pub(crate) fn next_value(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
         .services
         .next_value(id)
         .map(ScalarValue::bigint)
+}
+
+pub(crate) fn construct_point(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let coordinate = |i| call.value(i)?.as_float()?.ok_or(Error::TypeMismatch);
+    Ok(text(sql_types::postgres::Point(coordinate(0)?, coordinate(1)?).to_string()))
 }
 
 pub(crate) fn quote_ident(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -135,11 +143,51 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::boolean(regex.is_match(&input) != negate))
 }
 
+pub(crate) fn array_dimensions(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let ty = call.argument_type(0)?.base_type();
+    let codec = if ty.record_element().is_some() { Oid::TEXT_ARRAY } else { ty.oid() };
+    let array = Array::parse(&call.text(0)?, codec).ok_or(Error::InvalidText)?;
+    Ok(match call.info.implementation {
+        Implementation::ArrayCardinality => ScalarValue::integer(array.elements.len() as i32),
+        _ if array.dimensions.is_empty() => ScalarValue::NULL,
+        Implementation::ArrayNDims => ScalarValue::integer(array.dimensions.len() as i32),
+        Implementation::ArrayDims => text(array.dimensions.iter().map(ToString::to_string).collect()),
+        _ => return Err(Error::InvalidProgram),
+    })
+}
+
 pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     use Implementation::*;
     let op = call.info.implementation;
     let (left, right) = (call.value(0)?, call.value(1)?);
     match op {
+        ArrayAppend | ArrayPrepend => {
+            let prepend = matches!(op, ArrayPrepend);
+            let (array, item) = if prepend { (right, left) } else { (left, right) };
+            let ty = call.return_type().oid();
+            let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+            let mut array = if array.is_null() {
+                Array::default()
+            } else {
+                Array::parse(&call.text(usize::from(prepend))?, ty).ok_or(Error::InvalidText)?
+            };
+            if array.dimensions.len() > 1 {
+                return Err(Error::ArrayRank);
+            }
+            let lower = array.dimensions.first().map_or(1, |d| d.lower);
+            if prepend && lower == i32::MIN {
+                return Err(Error::SignedOutOfRange {
+                    width: sql_types::IntegerWidth::I32,
+                    value: i128::from(lower) - 1,
+                });
+            }
+            let len = i32::try_from(array.elements.len() + 1).map_err(|_| Error::ProgramLimit)?;
+            lower.checked_add(len).ok_or(Error::ArrayLowerBound(lower))?;
+            let item = (!item.is_null()).then(|| render(item, element)).transpose()?;
+            let position = if prepend { 0 } else { array.elements.len() };
+            array.elements.insert(position, item);
+            return Ok(text(Array::vector(lower, array.elements).to_string()));
+        }
         ArrayConcat if left.is_null() => return Ok(right.clone()),
         ArrayConcat if right.is_null() => return Ok(left.clone()),
         _ if left.is_null() => return Ok(ScalarValue::NULL),
@@ -149,19 +197,39 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let literal = call.text(0)?;
     let mut array = Array::parse(&literal, ty).ok_or(Error::InvalidText)?;
     if matches!(op, ArrayRemove) {
+        if array.dimensions.len() > 1 {
+            return Err(Error::MultidimensionalRemove);
+        }
         let element = ty.array_element().ok_or(Error::InvalidProgram)?;
         let needle = (!right.is_null())
             .then(|| render(right, element))
             .transpose()?;
-        // The array parser and scalar renderer normalize element values.
-        // Floating point equality additionally treats both zeros as equal.
-        array.elements.retain(|value| match (value, &needle) {
-            (Some(a), Some(b)) if matches!(element, Oid::FLOAT4 | Oid::FLOAT8) => {
-                a != b && a.parse::<f64>().ok() != b.parse::<f64>().ok()
-            }
-            _ => *value != needle,
+        let needle = needle.as_deref().map(|s| Array::element_key(element, s));
+        array.elements.retain(|value| {
+            value.as_deref().map(|s| Array::element_key(element, s)) != needle
         });
-        return Ok(text(array.to_string()));
+        let lower = array.dimensions.first().map_or(1, |dim| dim.lower);
+        return Ok(text(Array::vector(lower, array.elements).to_string()));
+    }
+    if matches!(op, ArrayConcat) {
+        let rhs = Array::parse(&call.text(1)?, ty).ok_or(Error::InvalidText)?;
+        if array.dimensions.is_empty() { return Ok(right.clone()); }
+        if rhs.dimensions.is_empty() { return Ok(left.clone()); }
+        let mut shape = array.dimensions;
+        let other = rhs.dimensions;
+        if shape[1..] == other[1..] {
+            shape[0].len += other[0].len;
+        } else if shape[1..] == other {
+            shape[0].len += 1;
+        } else if other[1..] == shape {
+            shape = other;
+            shape[0].len += 1;
+        } else {
+            return Err(Error::IncompatibleArrays { left: shape.len(), right: other.len() });
+        }
+        array.elements.extend(rhs.elements);
+        let result = Array::new(shape, array.elements).ok_or(Error::ProgramLimit)?;
+        return Ok(text(result.to_string()));
     }
     let values = array.elements;
     match (
@@ -178,31 +246,29 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
                 Contains | Overlap => (values, other),
             };
             // NULL never compares equal, including to another NULL.
-            let set: std::collections::HashSet<_> = haystack.into_iter().flatten().collect();
+            let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+            let set: std::collections::HashSet<_> = haystack.iter().flatten()
+                .map(|s| Array::element_key(element, s)).collect();
+            let matches = |item: &Option<String>| item.as_ref()
+                .is_some_and(|s| set.contains(Array::element_key(element, s)));
             let found = match predicate {
-                Overlap => needles.iter().flatten().any(|item| set.contains(item)),
-                Contains | ContainedBy => needles
-                    .iter()
-                    .all(|item| item.as_ref().is_some_and(|value| set.contains(value))),
+                Overlap => needles.iter().any(matches),
+                Contains | ContainedBy => needles.iter().all(matches),
             };
             Ok(ScalarValue::bigint(found.into()))
         }
-        (ArrayConcat, _, Some(_)) => {
-            let rhs = call.text(1)?;
-            let mut result = Array::parse(&rhs, ty).ok_or(Error::InvalidText)?;
-            if !values.is_empty() {
-                result.lower = array.lower;
-                result.elements.splice(0..0, values);
-            }
-            Ok(text(result.to_string()))
+        (ArrayLength | ArrayLower | ArrayUpper, Some(index), _) if index > 0 => {
+            let Some(dim) = array.dimensions.get(index as usize - 1) else {
+                return Ok(ScalarValue::NULL);
+            };
+            let value = match op {
+                ArrayLower => i64::from(dim.lower),
+                ArrayUpper => i64::from(dim.lower) + dim.len as i64 - 1,
+                _ => dim.len as i64,
+            };
+            Ok(ScalarValue::bigint(value))
         }
-        (ArrayUpper, Some(1), _) if !values.is_empty() => Ok(ScalarValue::bigint(
-            i64::from(array.lower) + values.len() as i64 - 1,
-        )),
-        (ArrayLength, Some(1), _) if !values.is_empty() => {
-            Ok(ScalarValue::bigint(values.len() as i64))
-        }
-        (ArrayLength | ArrayUpper, _, _) => Ok(ScalarValue::NULL),
+        (ArrayLength | ArrayLower | ArrayUpper, _, _) => Ok(ScalarValue::NULL),
         (ArrayToString, _, Some(_)) => {
             let separator = call.text(1)?;
             Ok(text(

@@ -1,0 +1,24 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION exact_value(a anynonarray) RETURNS anyelement LANGUAGE plpgsql AS $$
+BEGIN RETURN a; END $$//
+CREATE FUNCTION common_value(a anycompatiblenonarray, b anycompatible) RETURNS anycompatible LANGUAGE plpgsql AS $$
+BEGIN RETURN a; END $$//
+CREATE FUNCTION promote_all(VARIADIC vals anycompatiblearray) RETURNS anycompatiblearray LANGUAGE plpgsql AS $$
+BEGIN RETURN vals; END $$//
+CREATE FUNCTION range_value(r anyrange, val anyelement) RETURNS anyelement LANGUAGE plpgsql AS $$
+BEGIN RETURN val; END $$//
+--delimiter ;
+SELECT exact_value(3) AS v, pg_typeof(common_value(1,2::bigint)) AS promoted;
+SELECT promote_all('a','b') AS words, pg_typeof(promote_all(NULL,NULL)) AS defaults;
+SELECT promote_all(VARIADIC ARRAY[1,2]) AS ints, promote_all(VARIADIC NULL) AS absent;
+SELECT range_value(int4range(1,4),'3') AS n, range_value(int4range(1,4),NULL) AS missing;
+--error 42883
+SELECT exact_value(ARRAY[1,2]);
+--error 42883
+SELECT common_value(ARRAY[1],ARRAY[2]);
+--error 42804
+SELECT range_value(NULL,2);
+--error 42883
+SELECT range_value(int4range(1,4),2::bigint);
+DROP FUNCTION exact_value(anynonarray), common_value(anycompatiblenonarray,anycompatible), promote_all(anycompatiblearray), range_value(anyrange,anyelement);

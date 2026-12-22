@@ -38,13 +38,18 @@ impl Proc {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
     }
 
-    pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
+    pub(crate) fn trigger_source(&self) -> Result<&str> {
         if self.prolang != Self::PLPGSQL || self.prorettype != Oid::TRIGGER
             || self.pronargdefaults != 0 || self.proargdefaults.is_some() || self.prosqlbody.is_some()
             || self.pronargs != 0 || !self.proargtypes.is_empty() || self.proretset != 0 {
             return Err(Error::WrongObjectType);
         }
-        serde_json::from_slice(&self._body).map_err(|_| Error::InvalidCatalog)
+        use crate::relation::TriggerProgram;
+        let body: TriggerProgram = serde_json::from_slice(&self._body).map_err(|_| Error::InvalidCatalog)?;
+        if matches!(body, TriggerProgram::Block(ref source) if *source != self.prosrc) {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(&self.prosrc)
     }
 
     pub(super) fn argument_names(&self) -> Result<Vec<String>> {
@@ -58,6 +63,16 @@ impl Proc {
 }
 
 impl Resolver<'_, '_> {
+    pub fn sql_source(self, oid: Oid) -> Result<(String, String, Arc<SqlFunction>)> {
+        self.require_execute(oid)?;
+        let proc = self.reader.require::<Proc>(oid)?;
+        let function = self.load_function(proc.clone())?;
+        if !matches!(function.body, query::FunctionBody::SqlSource(_)) {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok((proc.proname, proc.prosrc, function))
+    }
+
     pub fn block_function(self, oid: Oid) -> Result<(String, String, Vec<String>, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
@@ -126,11 +141,18 @@ impl Resolver<'_, '_> {
             return Err(Error::InvalidCatalog);
         }
         let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
-        let (query::codec::RoutineBody { result: body, notices, atomic }, refs) =
+        let (query::codec::RoutineBody { result: body, notices, atomic }, refs) = if bytes.is_empty()
+            && p.prolang == Proc::SQL && p.prosqlbody.is_none() && p.proretset == 0
+        {
+            (query::codec::RoutineBody {
+                result: query::FunctionBody::SqlSource(p.prorettype), notices: vec![], atomic: false,
+            }, query::codec::References::default())
+        } else {
             query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
-            })?;
+            })?
+        };
         if (matches!(&body, query::FunctionBody::Block { .. } if
                 p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty()))
             || args.len() as i64 != p.pronargs
@@ -138,14 +160,27 @@ impl Resolver<'_, '_> {
         {
             return Err(Error::InvalidCatalog);
         }
-        let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
+        let mut result = body.sql_type().ok_or(Error::InvalidCatalog)?;
+        if result.is_composite() {
+            if let Some(domain) = self.domain_type(p.prorettype)? {
+                result = domain;
+            }
+        }
         Ok((Arc::new(SqlFunction {
             plpgsql: p.prolang == Proc::PLPGSQL,
+            parallel: match p.proparallel.as_str() {
+                "s" => query::ParallelSafety::Safe,
+                "r" => query::ParallelSafety::Restricted,
+                "u" => query::ParallelSafety::Unsafe,
+                _ => return Err(Error::InvalidCatalog),
+            },
             notices, defaults, atomic,
             strict: p.proisstrict != 0,
             volatility: p.provolatile,
             oid: p.oid,
             args,
+            variadic: p.provariadic,
+            polymorphic: Default::default(),
             result,
             returns_set: p.proretset != 0,
             body,
@@ -178,6 +213,11 @@ impl Resolver<'_, '_> {
         Ok(oid)
     }
 
+    pub fn function_properties(self, oid: Oid) -> Result<(Oid, Volatility)> {
+        let row = self.reader.require::<Proc>(oid)?;
+        Ok((row.prorettype, row.provolatile))
+    }
+
     pub fn typed_function_oid(
         self,
         schema: Option<&str>,
@@ -193,6 +233,14 @@ impl Resolver<'_, '_> {
 
     pub(super) fn visible_function(self, p: &Proc) -> Result<bool> {
         Ok(self.signature(None, &p.proname, &p.proargtypes)? == Some(p.oid))
+    }
+
+    pub fn function_scan_name(self, oid: Oid, verbose: bool) -> Result<String> {
+        let p = self.reader.require::<Proc>(oid)?;
+        let name = p.unqualified_label();
+        if !verbose { return Ok(name) }
+        let schema = self.reader.require::<Namespace>(p.pronamespace)?;
+        Ok(format!("{}.{name}", identifier::quote(schema.nspname)))
     }
 
     pub fn function_label(self, oid: Oid) -> Result<String> {
@@ -255,6 +303,10 @@ impl Resolver<'_, '_> {
             .filter(|p| p.prokind != ProcedureKind::Procedure && namespaces.contains(&p.pronamespace))
             .map(|p| p.oid)
             .collect())
+    }
+
+    pub fn procedure_name_exists(self, name: &str) -> Result<bool> {
+        Ok(!self.reader.procedures_named(name)?.is_empty())
     }
 
     pub fn procedure_oids(self, schema: Option<&str>, name: &str) -> Result<Vec<Oid>> {
@@ -430,11 +482,12 @@ impl Resolver<'_, '_> {
                 }
                 class if class == Constraint::DEF.oid => {
                     let check = self.reader.require::<Constraint>(id)?;
-                    format!(
-                        "constraint {} on table {}",
-                        identifier::quote(check.conname),
-                        relation(check.conrelid)?
-                    )
+                    let name = identifier::quote(check.conname);
+                    if check.contypid != Oid::INVALID {
+                        format!("constraint {name}")
+                    } else {
+                        format!("constraint {name} on table {}", relation(check.conrelid)?)
+                    }
                 }
                 _ => return Err(Error::InvalidCatalog),
             };

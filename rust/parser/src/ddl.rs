@@ -1471,6 +1471,7 @@ impl Node {
     pub fn range_option(&self) -> Option<RangeOption<'_>> {
         Some(match self.kind {
             Kind::RangeSubtype => RangeOption::Subtype(&self.children[0]),
+            Kind::RangeSubtypeDiff => RangeOption::SubtypeDiff(TableNameSyntax::from_relation(&self.children[0])),
             Kind::RangeOperatorClass => RangeOption::OperatorClass(TableNameSyntax::from_relation(&self.children[0])),
             Kind::RangeCollation => RangeOption::Collation(TableNameSyntax::from_relation(&self.children[0])),
             Kind::MultirangeName => RangeOption::Multirange(TableNameSyntax::from_relation(&self.children[0])),
@@ -2563,6 +2564,21 @@ pub struct RelationPrivileges<'a> {
 }
 
 impl Node {
+    fn function_reference(&self) -> FunctionReference<'_> {
+        let args = &self.children[1];
+        FunctionReference {
+            name: TableNameSyntax::from_relation(&self.children[0]),
+            args: (args.kind != Kind::Missing).then(||
+                args.children.iter().filter(|arg| arg.value != 1).map(|arg| &arg.children[0]).collect()),
+        }
+    }
+
+    pub fn function_comment(&self) -> Option<(FunctionReference<'_>, Option<&[u8]>)> {
+        if self.kind != Kind::CommentFunction { return None; }
+        let text = &self.children[1];
+        Some((self.children[0].function_reference(), (text.kind != Kind::Missing).then(|| text.as_text())))
+    }
+
     pub fn relation_privileges(&self) -> Option<RelationPrivileges<'_>> {
         if !matches!(self.kind, Kind::PgGrant | Kind::PgRevoke) { return None; }
         let [rights, objects, users] = self.children.as_slice() else { return None };
@@ -2581,14 +2597,7 @@ impl Node {
             }
             GrantTarget::Defaults { kind, owners, schemas }
         } else if kind == "function" {
-            GrantTarget::Functions(FunctionTargets::Named(objects.children.iter().map(|target| {
-                let args = &target.children[1];
-                FunctionReference {
-                    name: TableNameSyntax::from_relation(&target.children[0]),
-                    args: (args.kind != Kind::Missing).then(||
-                        args.children.iter().map(|arg| &arg.children[0]).collect()),
-                }
-            }).collect()))
+            GrantTarget::Functions(FunctionTargets::Named(objects.children.iter().map(Node::function_reference).collect()))
         } else if kind == "functions" {
             GrantTarget::Functions(FunctionTargets::InSchemas(objects.role_names()))
         } else if matches!(kind, "schema" | "database") {
@@ -2719,7 +2728,7 @@ pub enum PartitionAction<'a> {
 
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, old_table: Option<&'a [u8]>, arguments: &'a [Node] },
+    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, transitions: Vec<(bool, &'a [u8])>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
@@ -2732,7 +2741,7 @@ impl Node {
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2), event: self.value as i64,
-                old_table: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
+                transitions: self.children[3].children.iter().map(|n| (n.value != 0, n.as_text())).collect(),
                 arguments: &self.children[4..],
             },
             Kind::DropStatementTrigger => StatementTrigger::Drop {
@@ -2756,11 +2765,14 @@ pub struct FunctionSyntax<'a> {
 
 impl<'a> FunctionSyntax<'a> {
     pub fn parameter_types(&self) -> impl Iterator<Item = (&'a Node, bool, bool)> {
-        self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, arg.value != 0))
+        self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, matches!(arg.value, 1 | 2)))
     }
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub parallel: &'static str,
+    pub leakproof: bool,
+    pub variadic: Option<usize>,
     pub defaults: Vec<Option<&'a Node>>,
     pub standard: bool,
     pub atomic: bool,
@@ -2815,11 +2827,15 @@ impl Node {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
+                parallel: match (self.value >> 7) & 3 { 1 => "r", 2 => "s", _ => "u" },
+                leakproof: self.value & 512 != 0,
+                variadic: self.children[1].children.iter().filter(|arg| arg.value != 1)
+                    .position(|arg| arg.value == 3),
                 defaults: self.children[1].children.iter().filter(|arg| arg.value != 1)
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
-                outputs: self.children[1].children.iter().enumerate().filter(|(_,arg)| arg.value != 0)
+                outputs: self.children[1].children.iter().enumerate().filter(|(_,arg)| matches!(arg.value, 1 | 2))
                     .map(|(index,arg)| (index, arg.value == 2, arg.children.get(1).map_or(&[][..], Node::as_text), &arg.children[0])).collect(),
                 replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
@@ -2867,6 +2883,7 @@ pub enum SupportCommand<'a> {
 }
 
 pub enum RangeOption<'a> {
+    SubtypeDiff(TableNameSyntax<'a>),
     Subtype(&'a Node),
     OperatorClass(TableNameSyntax<'a>),
     Collation(TableNameSyntax<'a>),

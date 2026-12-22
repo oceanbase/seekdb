@@ -1,0 +1,49 @@
+--disable_query_log
+--delimiter //
+CREATE TEMP TABLE dup(a int, b text)//
+INSERT INTO dup VALUES (1,'a'), (1,'a'), (2,'b')//
+DO $$
+DECLARE c refcursor := 'live'; r record;
+BEGIN
+  OPEN c FOR SELECT b FROM dup;
+  FETCH c INTO r;
+  UPDATE dup SET b='c' WHERE CURRENT OF c;
+  FETCH c INTO r;
+  DELETE FROM dup WHERE CURRENT OF c;
+  CLOSE c;
+END $$//
+SELECT * FROM dup ORDER BY a//
+--error 24000
+DO $$
+DECLARE c refcursor := 'live';
+BEGIN
+  OPEN c FOR SELECT * FROM dup;
+  UPDATE dup SET b='d' WHERE CURRENT OF c;
+END $$//
+CREATE TEMP TABLE k(id int PRIMARY KEY, x int)//
+INSERT INTO k VALUES (3,5), (7,5)//
+DO $$
+DECLARE c CURSOR FOR SELECT x FROM k WHERE id = 7;
+BEGIN
+  FOR v IN c LOOP
+    UPDATE k SET x = v.x - 2 WHERE CURRENT OF c;
+  END LOOP;
+END $$//
+--error 24000
+DO $$
+DECLARE c refcursor := 'portal'; v int;
+BEGIN
+  OPEN c FOR SELECT x FROM k;
+  FETCH c INTO v;
+  DELETE FROM dup WHERE CURRENT OF c;
+END $$//
+--error 34000
+DO $$
+DECLARE c refcursor := 'gone';
+BEGIN
+  DELETE FROM k WHERE CURRENT OF c;
+END $$//
+SELECT * FROM k ORDER BY id//
+SELECT * FROM dup ORDER BY a//
+--delimiter ;
+--enable_query_log

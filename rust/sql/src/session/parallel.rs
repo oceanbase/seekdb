@@ -1,0 +1,206 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{functions, Access, Key, Notice, ReadPlan, Session, Setting};
+use executor::ExecContext;
+use query::ParallelSafety;
+use sql_error::{Diagnostic, SqlState};
+use std::cell::Cell;
+use std::num::NonZeroUsize;
+use std::time::Instant;
+use values::ScalarValue;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Serial,
+    Restricted,
+    SingleCopy { invisible: bool },
+}
+
+impl Mode {
+    pub(super) fn for_plan(access: &Access<'_>, plan: &ReadPlan) -> Self {
+        let Some(safety) = plan.scalar_safety else {
+            return Self::Serial;
+        };
+        let Some((_, settings)) = access.settings else {
+            return Self::Serial;
+        };
+        if matches!(
+            settings.get(Key::MaxParallelWorkersPerGather),
+            Some(Setting::Integer(0))
+        ) {
+            return Self::Serial;
+        }
+        let invisible = match settings.get(Key::DebugParallelQuery) {
+            Some(Setting::Text(value)) if value == "on" => false,
+            Some(Setting::Text(value)) if value == "regress" => true,
+            _ => return Self::Serial,
+        };
+        match safety {
+            ParallelSafety::Safe => Self::SingleCopy { invisible },
+            ParallelSafety::Restricted => Self::Restricted,
+            ParallelSafety::Unsafe => Self::Serial,
+        }
+    }
+}
+
+pub(super) struct Worker {
+    pub snapshot: engine::Snapshot,
+    pub deadline: Option<Instant>,
+    pub transaction_deadline: Option<Instant>,
+    pub temporary: Option<catalog::TemporaryNamespace>,
+}
+
+pub(super) struct LeaderGuard<'a>(&'a Cell<bool>);
+
+impl Drop for LeaderGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+fn worker_context(report: &mut Notice) {
+    report.context = Some(match report.context.take() {
+        Some(context) => format!("{context}\nparallel worker"),
+        None => "parallel worker".into(),
+    });
+}
+
+fn worker_error(error: error::Error) -> error::Error {
+    if engine::transaction_failure(&error).is_some() {
+        return error;
+    }
+    match crate::into_diagnostic(error) {
+        Ok(mut report) => {
+            worker_context(&mut report);
+            report.into()
+        }
+        Err(cause) => crate::OutputError(cause).into(),
+    }
+}
+
+impl Session {
+    pub(super) fn parallel_leader(&self) -> LeaderGuard<'_> {
+        self.leader.set(true);
+        LeaderGuard(&self.leader)
+    }
+
+    pub(super) fn in_parallel(&self) -> bool {
+        self.worker.is_some() || self.leader.get()
+    }
+
+    pub(super) fn gather(
+        &self,
+        access: &Access<'_>,
+        plan: &ReadPlan,
+        parameters: &[ScalarValue],
+        control: ExecContext<'_>,
+        invisible: bool,
+    ) -> error::Result<Option<Vec<Vec<ScalarValue>>>> {
+        control.check()?;
+        let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
+        let context = Worker {
+            snapshot: access.snapshot.clone(),
+            deadline: control.deadline(),
+            transaction_deadline: owner.deadline(),
+            temporary: self.temporary.get().cloned(),
+        };
+        let store = self.instance.clone();
+        let config = self.config.clone();
+        let settings = self.settings.clone();
+        let state = self.state.worker_snapshot();
+        let timestamp = self.transaction_timestamp;
+        let disconnected = self.disconnected.clone();
+        // Only the leader owns the transaction, temporary namespace and connection
+        // registration. The worker borrows the owner until its one result is joined.
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("sql-single-copy".into())
+                .stack_size(4 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    let mut session =
+                        Session::new(store, config, move || disconnected(), state.client_id());
+                    session.state = state;
+                    session.settings = settings;
+                    session.transaction_timestamp = timestamp;
+                    session.worker = Some(context);
+                    let result = session.run_copy(owner, plan, parameters, control);
+                    (result, session.notices.take())
+                });
+            // As in nodeGather, only failure to launch permits leader execution.
+            let Ok(worker) = worker else { return Ok(None) };
+            let (result, mut notices) = worker.join().map_err(|_| {
+                Diagnostic::error(
+                    SqlState::INTERNAL_ERROR,
+                    "parallel worker exited unexpectedly",
+                )
+            })?;
+            if !invisible {
+                notices.iter_mut().for_each(worker_context);
+            }
+            self.notices.borrow_mut().extend(notices);
+            let batch = if invisible {
+                result?
+            } else {
+                result.map_err(worker_error)?
+            };
+            control.check()?;
+            Ok(Some(batch))
+        })
+    }
+
+    fn run_copy(
+        &self,
+        owner: &engine::Transaction,
+        plan: &ReadPlan,
+        parameters: &[ScalarValue],
+        control: ExecContext<'_>,
+    ) -> error::Result<Vec<Vec<ScalarValue>>> {
+        if (self.disconnected)() {
+            return Err(executor::ReadInterruption::Cancelled.into());
+        }
+        let access = Access {
+            memory: &self.memory,
+            path: self.search_path(),
+            settings: Some((self.config.as_ref(), &self.settings)),
+            bindings: Default::default(),
+            owner: Some(owner),
+            reads: None,
+            instance: &self.instance,
+            snapshot: self
+                .worker
+                .as_ref()
+                .ok_or_else(sql_error::invalid_row)?
+                .snapshot
+                .clone(),
+            parallel_worker: true,
+            transitions: None,
+        };
+        let calls = functions::Calls::new(self, &access);
+        let mut result = Vec::new();
+        calls.evaluate(|eval| {
+            plan.execute(parameters, &access, control, eval, |mut batches| {
+                let batch = batches
+                    .next_batch(NonZeroUsize::MIN)?
+                    .ok_or_else(sql_error::invalid_row)?;
+                if batch.len() != 1 || batches.next_batch(NonZeroUsize::MIN)?.is_some() {
+                    return Err(sql_error::invalid_row());
+                }
+                result = batch;
+                Ok(())
+            })
+        })?;
+        Ok(result)
+    }
+}

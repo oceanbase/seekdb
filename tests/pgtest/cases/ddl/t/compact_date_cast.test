@@ -1,0 +1,24 @@
+--disable_query_log
+SELECT '20000229'::date AS leap, '691231'::date AS recent, '700101'::date AS earlier, '1230101'::date AS ancient;
+--error 22008
+SELECT '990229'::date;
+--error 22008
+SELECT '20151301'::date;
+--delimiter //
+CREATE FUNCTION conv_date(integer) RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $$ SELECT $1::text::date $$//
+--delimiter ;
+CREATE CAST (integer AS date) WITH FUNCTION conv_date(integer) AS ASSIGNMENT;
+--delimiter //
+CREATE FUNCTION get_date(integer) RETURNS date LANGUAGE plpgsql AS $$ BEGIN RETURN $1; END $$//
+--delimiter ;
+BEGIN;
+SELECT get_date(20150717);
+SAVEPOINT s;
+--error 22007
+SELECT get_date(-1);
+ROLLBACK TO s;
+SELECT get_date(20150719);
+COMMIT;
+DROP CAST (integer AS date);
+DROP FUNCTION conv_date(integer), get_date(integer);
+--enable_query_log
