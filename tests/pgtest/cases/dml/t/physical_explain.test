@@ -14,6 +14,7 @@ EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM flow a LEFT JOIN flow b ON a
 EXPLAIN (VERBOSE, COSTS OFF) SELECT a.k,b.v*2 FROM flow a LEFT JOIN flow b ON a.k=b.k;
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT k FROM flow WHERE k>90;
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT k FROM flow LIMIT 0;
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT k FROM flow WHERE k>1 LIMIT 0;
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT k FROM flow WHERE k>1 LIMIT 1;
 -- The inner table exceeds the build budget. The partial pass is not a completed scan.
 CREATE TABLE wide_build(k int, pad text);

@@ -454,7 +454,7 @@ pub(in crate::session) fn physical_lines(
 fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Result<Value> {
     use PhysicalNode::*;
     let measured = |mut plan: Value| {
-        if let Some(stats) = metrics.get(node) {
+        if let Some(stats) = metrics.get(node).filter(|s| s.loops > 0) {
             plan["Actual Loops"] = json!(stats.loops);
             plan["Actual Rows"] = json!(stats.rows as f64 / stats.loops as f64);
         }

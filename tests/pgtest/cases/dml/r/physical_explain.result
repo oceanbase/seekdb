@@ -45,6 +45,8 @@ QUERY PLAN
 QUERY PLAN
 [{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"flow","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"flow"}]}}]
 QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"flow","Filter":"(k > 1)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"flow"}]}}]
+QUERY PLAN
 [{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"flow","Filter":"(k > 1)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"flow","Rows Removed by Filter":1.0}]}}]
 QUERY PLAN
 [{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Fallback Strategy":"Rescan","Hash Build Fallbacks":1,"Hash Cond":"(a.k = b.k)","Join Type":"Left","Node Type":"Hash Join","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"flow"},{"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"wide_build"}]}]}}]

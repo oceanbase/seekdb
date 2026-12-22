@@ -1301,18 +1301,20 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
             }
             let predicates = scalar::bind_filter_constants(predicates, params, eval)?;
             open(&mut |child| {
-                let mut removed = 0;
+                // Opening a filter does not imply the parent requested rows.
+                let mut removed = None;
                 run(&mut |max| {
+                    let removed = removed.get_or_insert(0);
                     collect_rows(max, |request| {
                         check()?;
                         let Some(batch) = child(request)? else { return Ok(None) };
                         let before = batch.len();
                         let passed = filter(batch, &predicates, params, eval)?;
-                        if control.metrics.is_some() { removed += (before - passed.len()) as u64; }
+                        if control.metrics.is_some() { *removed += (before - passed.len()) as u64; }
                         Ok(Some(passed))
                     })
                 })?;
-                if let Some(metrics) = control.metrics {
+                if let (Some(metrics), Some(removed)) = (control.metrics, removed) {
                     metrics.record_filter(node, removed);
                 }
                 Ok(())
