@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE flow(k int, v int);
+INSERT INTO flow VALUES (1,10),(2,20),(3,20);
+SET enable_nestloop=off;
+SET enable_mergejoin=off;
+SELECT a.k,b.v FROM flow a LEFT JOIN flow b ON a.k=b.k AND b.v>10 WHERE a.k<3 ORDER BY a.k;
+SELECT count(*) FROM flow a LEFT JOIN flow b ON a.k=b.k AND b.v>10 WHERE a.k<3;
+SELECT a.k,b.v FROM flow a LEFT JOIN flow b ON a.k=b.k WHERE a.k<3 AND b.v>10 ORDER BY a.k;
+DROP TABLE flow;
