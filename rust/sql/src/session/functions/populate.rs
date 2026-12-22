@@ -392,21 +392,24 @@ impl Calls<'_> {
         }
         let values = array_elements(raw).map_err(|_| scalar::Error::InvalidText)?;
         let len = i32::try_from(values.len()).map_err(|_| malformed())?;
-        if depth == dimensions.len() {
+        // The first branch fixes the SQL array rank. At the leaf level a
+        // later JSON array is a single value (valid for e.g. jsonb[]), never
+        // an extra dimension that would change the shape of earlier rows.
+        let nested = if depth == dimensions.len() {
             dimensions.push(ArrayDimension { lower: 1, len });
-        } else if dimensions[depth].len != len {
-            return Err(malformed());
-        }
-        let nested = values.first().is_some_and(|v| v.starts_with('['));
+            values.first().is_some_and(|v| v.starts_with('['))
+        } else {
+            if dimensions[depth].len != len {
+                return Err(malformed());
+            }
+            depth + 1 < dimensions.len()
+        };
         for (i, raw) in values.into_iter().enumerate() {
             if nested {
                 path.push(i);
                 self.populate_array(key, ty, raw, path, dimensions, elements)?;
                 path.pop();
             } else {
-                if dimensions.len() != depth + 1 {
-                    return Err(malformed());
-                }
                 let value = self.populate_field(ty, key, &ScalarValue::NULL, raw)?;
                 elements.push(output(&value, ty)?);
             }
