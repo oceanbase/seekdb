@@ -892,6 +892,11 @@ impl PartitionedReader for Access<'_> {
         let open = |read: &TabletRead| Box::new(read.worker_factory()) as OpenRead;
         let index = match index {
             None => None,
+            Some((Probe::Clustered, key)) if table.codec().compact_primary()
+                && key.bound.is_empty() && !key.bitmap && key.heap.is_none() && extended.is_none() => {
+                let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+                Some((table.primary_index_oid().ok_or_else(sql_error::invalid_row)?, open(read)))
+            }
             Some((Probe::Secondary(read, IndexEncoding::Tuple | IndexEncoding::Signed, oid, _), key))
                 if key.bound.is_empty() && !key.bitmap && key.heap.is_none() && extended.is_none() =>
                 Some((*oid, open(read))),
@@ -920,6 +925,14 @@ impl PartitionReader for WorkerRead<'_> {
     fn ordered(&self, range: RangeInclusive<i64>) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {
         let (id, open) = self.index.as_ref().ok_or_else(sql_error::invalid_row)?;
         let codec = self.table.codec();
+        if self.table.primary_index_oid() == Some(*id) {
+            let [(_, _, columns)] = self.reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            let mut rows = row_store::scan_projected(codec, &open()?, *columns,
+                Some(*range.start()), Some(*range.end()))?;
+            return Ok(Box::new(std::iter::from_fn(move || {
+                rows.advance().transpose().map(|row| row.map(values::Row::into_values).map_err(Into::into))
+            })));
+        }
         let target = self.table.index_target(*id)?;
         if target.encoding == IndexEncoding::Signed {
             let slot = codec.columns().iter().position(|c| c.id == target.column).ok_or_else(sql_error::invalid_row)?;

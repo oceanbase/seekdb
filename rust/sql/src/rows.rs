@@ -1388,7 +1388,11 @@ impl ReadCatalog for &Access<'_> {
         let Some(column) = relation.codec().columns().get(slot) else { return Ok(None) };
         let keys = [column.id];
         let Some(index) = tuple::ordered_index(self, table, &keys, &keys, tuple::IndexUse::Ordered)? else { return Ok(None) };
-        if index.fetch_heap || relation.index_target(index.storage)?.encoding != row_store::IndexEncoding::Signed {
+        // A clustered aggregate already reads the base key ranges. Only
+        // a secondary scan needs separate splits in the index key domain.
+        if index.fetch_heap || relation.primary_index_oid() == Some(index.storage)
+            || relation.index_target(index.storage)?.encoding != row_store::IndexEncoding::Signed
+        {
             return Ok(None);
         }
         // Prefer the compact covering key for a wide heap. Boundaries
