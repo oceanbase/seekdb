@@ -171,7 +171,7 @@ pub(super) fn probes<C: PlanCatalog>(
         };
         tests.insert(0, test);
     }
-    let groups = catalog.join_subtrees([left, right], &keys, [&[], &[]])?;
+    let groups = catalog.join_subtrees([left, right], &keys, [&[], &[]], None)?;
     if groups.is_empty() || groups.iter().flatten().any(|s| s.len() != 1) {
         return Ok(false);
     }
@@ -396,11 +396,11 @@ impl Groups {
             };
             keys.push([driver[x.0], id]);
         }
-        let probes = catalog.join_subtrees([base, left], &keys, [early, &[]])?;
+        let probes = catalog.join_subtrees([base, left], &keys, [early, &[]], None)?;
         if probes.is_empty() {
             return Ok(());
         }
-        let pairs = catalog.join_subtrees([left, right], &self.columns, [&[], &[]])?;
+        let pairs = catalog.join_subtrees([left, right], &self.columns, [&[], &[]], None)?;
         // Both traversals cover all unfiltered leaves of the middle
         // table in catalog order. Only zip identical group boundaries.
         if probes.len() != pairs.len()

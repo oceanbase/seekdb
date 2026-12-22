@@ -16,6 +16,7 @@
 //! subpartition equality keeps all descendants together at that level.
 use super::*;
 use std::collections::BTreeMap;
+mod overlap;
 
 struct Tree {
     leaves: Vec<usize>,
@@ -68,17 +69,18 @@ impl Tree {
         }))
     }
 
-    fn split(&self, other: &Self, keys: &[[usize; 2]], groups: &mut Vec<[Vec<usize>; 2]>) -> bool {
+    fn split(
+        &self,
+        other: &Self,
+        keys: &[[usize; 2]],
+        groups: &mut Vec<[Vec<usize>; 2]>,
+        preserve: Option<[bool; 2]>,
+    ) -> Result<bool> {
         let (Some((a, l)), Some((b, r))) = (&self.branch, &other.branch) else {
-            return false;
+            return Ok(false);
         };
         if a.strategy != b.strategy
             || a.types != b.types
-            || !a
-                .items
-                .iter()
-                .map(|x| &x.1)
-                .eq(b.items.iter().map(|x| &x.1))
             || a.sources.iter().zip(&b.sources).any(|(x, y)| {
                 !matches!((x,y),
                 (keys::Source::Slot(i),keys::Source::Slot(j)) if keys.contains(&[*i,*j]))
@@ -88,18 +90,37 @@ impl Tree {
                 .iter()
                 .chain(&b.orders)
                 .all(|o| matches!(o, KeyOrder::Native))
-            || l.iter()
-                .zip(r)
-                .any(|(x, y)| x.leaves.is_empty() != y.leaves.is_empty())
         {
-            return false;
+            return Ok(false);
         }
-        for (x, y) in l.iter().zip(r) {
-            if !x.leaves.is_empty() && !x.split(y, keys, groups) {
+        let pairs = if a
+            .items
+            .iter()
+            .map(|x| &x.1)
+            .eq(b.items.iter().map(|x| &x.1))
+        {
+            (0..l.len()).map(|i| [i, i]).collect()
+        } else if let Some(preserve) = preserve {
+            let Some(pairs) = overlap::pairs(a, b, preserve)? else {
+                return Ok(false);
+            };
+            pairs
+        } else {
+            return Ok(false);
+        };
+        if pairs
+            .iter()
+            .any(|&[i, j]| l[i].leaves.is_empty() != r[j].leaves.is_empty())
+        {
+            return Ok(false);
+        }
+        for [i, j] in pairs {
+            let (x, y) = (&l[i], &r[j]);
+            if !x.leaves.is_empty() && !x.split(y, keys, groups, preserve)? {
                 groups.push([x.leaves.clone(), y.leaves.clone()]);
             }
         }
-        true
+        Ok(true)
     }
 }
 
@@ -131,6 +152,7 @@ impl Reader<'_> {
         tables: [&Relation; 2],
         keys: &[[usize; 2]],
         filters: [&[(&query::Expr, Datum)]; 2],
+        preserve: Option<[bool; 2]>,
     ) -> Result<Vec<[Vec<usize>; 2]>> {
         let tree = |i: usize| -> Result<_> {
             let t = tables[i];
@@ -151,13 +173,16 @@ impl Reader<'_> {
         };
         let mut groups = Vec::new();
         if let (Some(a), Some(b)) = (tree(0)?, tree(1)?) {
-            // The flat path already handles ordinary one-level partitioning.
-            if [&a, &b].iter().any(|t| {
+            // Keep the existing flat paths for identical one-level maps.
+            let unequal = matches!((&a.branch,&b.branch),(Some((x,_)),Some((y,_)))
+                if !x.items.iter().map(|v|&v.1).eq(y.items.iter().map(|v|&v.1)));
+            let nested = [&a, &b].iter().any(|t| {
                 t.branch
                     .as_ref()
                     .is_some_and(|(_, children)| children.iter().any(|c| c.branch.is_some()))
-            }) {
-                a.split(&b, keys, &mut groups);
+            });
+            if nested || unequal && preserve.is_some() {
+                a.split(&b, keys, &mut groups, preserve)?;
             }
         }
         Ok(groups)

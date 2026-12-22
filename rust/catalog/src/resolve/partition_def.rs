@@ -199,8 +199,8 @@ impl Resolver<'_, '_> {
     }
 
     pub fn join_subtrees(self, tables: [&Relation; 2], keys: &[[usize; 2]],
-        filters: [&[(&query::Expr, Datum)]; 2]) -> Result<Vec<[Vec<usize>; 2]>> {
-        self.reader.join_subtrees(tables, keys, filters)
+        filters: [&[(&query::Expr, Datum)]; 2], preserve: Option<[bool; 2]>) -> Result<Vec<[Vec<usize>; 2]>> {
+        self.reader.join_subtrees(tables, keys, filters, preserve)
     }
 
     pub fn partition_key(self, oid: Oid) -> Result<Option<String>> {

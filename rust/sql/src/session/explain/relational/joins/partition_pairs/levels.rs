@@ -188,12 +188,19 @@ fn hash(
     driver: Option<&Driver<'_>>,
 ) -> Option<Vec<String>> {
     let [left, right] = ranges else { return None };
+    let (node, post) = match node {
+        Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        _ => (node, &[][..]),
+    };
     let Node::Join {
         outer,
         inner: Inner::Query(plan),
-        method: JoinMethod::HashPairs {
-            keys, build_left, ..
-        },
+        method:
+            JoinMethod::HashPairs {
+                keys,
+                build_left,
+                widths: (w, _),
+            },
         condition: c,
     } = node
     else {
@@ -205,6 +212,8 @@ fn hash(
     let title =
         match (c.output, c.left_nulls, *build_left) {
             (JoinOutput::Matches, None, _) => "Hash Join",
+            (JoinOutput::Semi, None, true) => "Hash Right Semi Join",
+            (JoinOutput::Anti, None, true) => "Hash Right Anti Join",
             (JoinOutput::PreserveLeft { .. }, Some(_), _) => "Hash Full Join",
             (JoinOutput::PreserveLeft { .. }, None, false)
             | (JoinOutput::Matches, Some(_), true) => "Hash Left Join",
@@ -226,11 +235,26 @@ fn hash(
         scans = Some((probe, build, [i, j]));
     }
     let (probe, build, end) = scans?;
+    let start = *next;
     *next = end;
     let mut lines = vec![
         title.into(),
         format!("  Hash Cond: {}", conjunction(&clauses)),
     ];
+    if !post.is_empty() {
+        let term = |s: usize| {
+            if s < *w {
+                output_term(access, &ranges[..1], start[0], outer, s)
+            } else {
+                output_term(access, &ranges[1..], start[1], &plan.root, s - w)
+            }
+        };
+        let tests = post
+            .iter()
+            .map(|p| predicate(p, &term))
+            .collect::<Option<Vec<_>>>()?;
+        lines.push(format!("  Filter: {}", conjunction(&tests)));
+    }
     child(&mut lines, probe);
     let mut hash = vec!["Hash".into()];
     child(&mut hash, build);

@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 pub(in super::super) mod driver;
 mod bitmap;
+mod overlap;
 
 fn filtered<T, I>(table: T, predicates: &[Arc<PhysicalExpr>]) -> Node<T, I> {
     let scan = outer_node(Inner::Table(table));
@@ -64,6 +65,11 @@ pub(in super::super) fn build<C: PlanCatalog>(
     let local = |p: &Predicate| product::local_filter(p) == Some(0);
     if !filters.iter().all(local) {
         return Ok(None);
+    }
+    if let optimizer::SubqueryTest::Exists { negated } = test {
+        if let Some(join) = overlap::build(catalog, [left, right], slots, inner, conditions, *negated, filters)? {
+            return Ok(Some(join));
+        }
     }
     if matches!(test, optimizer::SubqueryTest::Exists { negated: true })
         && conditions.len() >= 2 && catalog.join_methods().nested_loop && catalog.index_scans_enabled()

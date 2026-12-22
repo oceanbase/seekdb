@@ -80,6 +80,7 @@ pub(in super::super::super) struct Request {
     routes: Vec<[u64; 2]>,
     keys: Vec<[u64; 2]>,
     local: [Vec<Predicate>; 2],
+    post: Vec<Predicate>,
     kind: JoinKind,
     pub(in super::super::super) columns: Vec<ColumnDesc>,
 }
@@ -111,17 +112,24 @@ impl Request {
         }
         let projected = if plain_scan(left) == Some(0) && plain_scan(right) == Some(1) {
             None
-        } else if *kind == JoinKind::Full && spec.filter.is_empty() {
+        } else if *kind == JoinKind::Full {
             Some([columns(left)?, columns(right)?])
         } else {
             return None;
         };
         let mut local = [vec![], vec![]];
+        let mut post = vec![];
         let mut routes = vec![];
         let mut keys = vec![];
         let mut seen = Vec::<(u64, Var)>::new();
         for (above, tests) in [(false, conditions), (true, &spec.filter)] {
             for p in tests {
+                // A predicate on a full join sees both NULL-extended sides,
+                // even if it mentions columns from only one of them.
+                if above && *kind == JoinKind::Full && p.is_immutable() {
+                    post.push(p.clone());
+                    continue;
+                }
                 if let Some(side) = product::local_filter(p) {
                     if *kind != JoinKind::Inner
                         && !matches!(
@@ -171,6 +179,7 @@ impl Request {
             routes,
             keys,
             local,
+            post,
             kind: *kind,
             columns: vec![],
         })
@@ -257,9 +266,14 @@ impl Request {
                 layout[x..].to_vec(),
             )
         };
-        let groups = catalog.join_subtrees(tables, &self.routes, tests)?;
+        let preserve = [
+            matches!(self.kind, JoinKind::Left | JoinKind::Full),
+            matches!(self.kind, JoinKind::Right | JoinKind::Full),
+        ];
+        let groups = catalog.join_subtrees(tables, &self.routes, tests, Some(preserve))?;
         if groups.is_empty() {
             if scans.is_some()
+                || !self.post.is_empty()
                 || self.routes.len() != 1
                 || tests.iter().any(|t| !t.is_empty())
                 || !catalog
@@ -299,11 +313,17 @@ impl Request {
             };
             Ok((node, count))
         };
+        let mut lower = Lowering::join(vec![l, r]);
+        let post = self
+            .post
+            .iter()
+            .map(|p| lower.predicate(p))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut children = Vec::new();
         for [a, b] in groups {
             let (outer, n) = branch(0, a)?;
             let (inner, m) = branch(1, b)?;
-            children.push(computed::chain::keyed_hash(
+            let join = computed::chain::keyed_hash(
                 outer,
                 inner,
                 columns.clone(),
@@ -311,7 +331,15 @@ impl Request {
                 keys.clone(),
                 n < m,
                 self.kind,
-            ));
+            );
+            children.push(if post.is_empty() {
+                join
+            } else {
+                Node::Filter {
+                    input: Box::new(join),
+                    predicates: post.clone(),
+                }
+            });
         }
         *root = Node::Append { children };
         spec.filter.clear();

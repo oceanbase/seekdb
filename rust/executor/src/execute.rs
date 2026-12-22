@@ -746,7 +746,9 @@ fn instantiate_node<R: StatementReader>(
                         (storage.with_lookup(reader, outer, *inner, control, memory)?, None),
                     JoinMethod::HashPairs { keys, widths, .. } | JoinMethod::HashRightSemi { keys, widths } => {
                         let build_left = matches!(method,JoinMethod::HashPairs{build_left:true,..});
-                        let semi = matches!(method,JoinMethod::HashRightSemi{..});
+                        // A semi join emits the hashed candidate row only on its first match.
+                        let semi = matches!(method,JoinMethod::HashRightSemi{..})
+                            || build_left && condition.output == crate::plan::JoinOutput::Semi;
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                         return crate::full_hash::execute(child, || cursor.advance()?.map(|row| {
