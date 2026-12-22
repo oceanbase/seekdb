@@ -17,6 +17,7 @@ use super::super::quote;
 use super::*;
 use scalar::PhysicalExprKind as Kind;
 mod chain;
+mod pruned;
 mod bitmap;
 mod star;
 mod full_chain;
@@ -309,6 +310,7 @@ impl Labels {
                 return Some(lines);
             }
         }
+        if let Some(lines)=pruned::render(access,&self,project(root)){return Some(lines)}
         if let Some(lines) = grouped::local::render(access, &self, project(root)) {
             return Some(lines);
         }

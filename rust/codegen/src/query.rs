@@ -3127,6 +3127,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && spec.filter.iter().all(query::Predicate::is_immutable)
                 && spec.projection.iter().all(|t| t.expression.is_immutable())
                 && partition_pairs::ordered_key::candidate(&node);
+            let empty_groups = if methods.partitionwise && methods.hash && catalog.partition_aggregation_enabled()
+                && target.is_none() && parents.is_empty() && !spec.group_keys.is_empty() {
+                partition_pairs::projected::pruned::empty_keys(&node)
+            } else {None};
             let partition_full = if methods.partitionwise && target.is_none() && parents.is_empty()
                 && (methods.hash || methods.merge && !methods.nested_loop && catalog.sort_enabled()) {
                 partition_pairs::projected::Request::choose(&node, &spec)
@@ -3438,8 +3442,13 @@ fn generate_input<'sql, C: PlanCatalog>(
             if let Some(widths) = local_widths {
                 lateral_join::independent::apply(catalog, &mut plan.plan.root, &slots, widths)?;
             }
-            if let Some(request) = partition_full {
-                request.apply(catalog, &mut plan.plan.root)?;
+            if let Some(fixed) = empty_groups {
+                partition_pairs::projected::pruned::empty(&mut plan.plan.root, &fixed);
+            } else if let Some(request) = partition_full {
+                if !methods.hash || !catalog.partition_aggregation_enabled()
+                    || !request.grouped(catalog, &mut plan.plan)? {
+                    request.apply(catalog, &mut plan.plan.root)?;
+                }
             } else if let Some(request) = composite_full {
                 request.apply(catalog, &mut plan.plan.root)?;
             }
