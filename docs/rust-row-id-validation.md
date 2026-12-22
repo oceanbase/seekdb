@@ -2,13 +2,15 @@
 
 ## 作用范围
 
-永久表没有用户主键时，行写入通过 `StatementWrite::reserve_row_id()` 或
+永久表没有用户主键或使用可延迟检查的主键时，行写入通过 `StatementWrite::reserve_row_id()` 或
 `reserve_row_ids(NonZeroU64)` 取号。后者返回连续的半开区间。整数范围为
 `1..=i64::MAX`，独立号段之间允许空洞和乱序。只承诺同一 Tablet 内唯一。
 寻址需要 TabletID 和 RowKey，RowID 本身不能指明版本、分区或数据库。
-带主键的 INDEX 表无需在此空间取号。分区父表的虚拟列不能充当叶表物理键。
+直接按业务主键组织的 INDEX 表无需在此空间取号。分区父表的虚拟列不能充当叶表物理键。
 
-临时堆表继续通过 `reserve_temporary_row_id(tablet)` 精确分配本地位置。
+需要隐藏键的临时表通过 `reserve_temporary_row_id(tablet)` 分配表内号码。
+同一 Tablet 的普通 UPDATE 保留原号。缓冲区计数与行号独立。
+SQL 显式读取方式及分区限制见[SQL 可见行键](rust-row-key-design.md#sql-可见行键)。
 Catalog 的根计数器、OID 的有界批量预取和允许回退的 SQL Sequence 分别保留
 各自的持久化协议。TxID 和 ObjectID 的排序与恢复约束也独立于 RowID。
 `RangeAllocator` 只要求调用方在返回区间前持久化上界，并拒绝重叠及短区间。

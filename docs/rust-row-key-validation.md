@@ -25,7 +25,7 @@
 
 产品代码提交 `7e340e1e1ba5bddbc1b8ac2c90ff3c659d8cedf6` 完成了整数索引项去重。将该提交的 `rust/`、`Cargo.toml`、`Cargo.lock` 和 `rust-toolchain.toml` 从 Git 归档读取，与构建目录的 1,346 个文件逐字节对比，全部一致。正常 release 二进制 SHA-256 为 `d43a9852bbd3bb314b085f4005aac29c1b4273a116e6acec99c88189e620f440`。独立的数据目录和临时 PostgreSQL 19beta2 实例只用于测试。
 
-最终产品代码为 `4308da15de7345daae9a9a18bd8dabb2f5f24058`。重新比较同样范围内的 1,346 个文件，零差异。最终正常 release 二进制 SHA-256 为 `39e221544e0d60e38564b5a1bef55f2e70be3c5c62942bf44b694bb07c34dec7`。后续提交限于测试脚本与文档。
+本节首次验收的产品代码为 `4308da15de7345daae9a9a18bd8dabb2f5f24058`。重新比较同样范围内的 1,346 个文件，零差异。最终正常 release 二进制 SHA-256 为 `39e221544e0d60e38564b5a1bef55f2e70be3c5c62942bf44b694bb07c34dec7`。首次验收结果截至 `274461a9ae`。其后关于 SQL 行定位的变更和复测见文末。
 
 Linux x86_64，仓库固定的 Rust 工具链。调试构建使用 `CARGO_PROFILE_DEV_DEBUG=0`、`CARGO_PROFILE_TEST_DEBUG=0`、`CARGO_INCREMENTAL=0`。每轮使用独立数据目录，测试程序以绝对路径指向对应的二进制。调试构建的触发器递归测试在原版和新版均可能耗尽默认线程栈，复测时设置 `RUST_MIN_STACK=33554432`，保留 SQL 错误断言。
 
@@ -58,7 +58,7 @@ python3 tests/recovery/catalog_crash.py "$HOOKS" --primary-keys-only --all-ddl
 | 主表顺序与唯一性 | `index.clustered_keys`、`index.primary_parameters` 和 `ddl.enum_primary_order` 验证主键顺序不同于列顺序、参数化读写、等值冲突与枚举插值 |
 | 变长回表 | `index.variable_locators` 在 300 字节公共前缀上比较顺扫和索引结果，检查 INCLUDE、表达式、部分索引、改键、回滚、重启和不投影主键的视图 |
 | 事务可见性 | `index.clustered_recheck` 检查级联、延期冲突及旧快照。`concurrency.composite_row_lock` 与 `concurrency.partition_lock_identity` 检查锁冲突和叶表身份 |
-| 行身份 | `ddl.view_ctid` 验证聚簇表没有 ctid，以及移除主键后重启和普通更新沿用原位置。`recovery.hidden_identity` 检查改组、截断和中断写入 |
+| 行身份 | `ddl.view_ctid`（后续更新为 `ddl.view_rowid`）验证聚簇表没有 ctid，以及移除主键后重启和普通更新沿用原位置。`recovery.hidden_identity` 检查改组、截断和中断写入 |
 | 目录演进 | `ddl.primary_index_order`、`ddl.record_primary_rewrite`、`ddl.named_index_classes` 和 `ddl.builtin_index_classes` 检查排序、类型变更引起的碰撞和目录元数据 |
 | 计划 | `dml.merge_inheritance`、`dml.self_membership_points`、`dml.partition_worker`、`dml.clustered_inheritance` 检查归并顺序、重复与不存在的点、分区和继承 |
 
@@ -106,3 +106,29 @@ python3 tests/recovery/catalog_crash.py "$HOOKS" --primary-keys-only --all-ddl
 - `number/t/ix_index_decimals.test` 与 `storage/t/add_index_on_char_type_column.test` 关注数字与字符索引。
 
 这些用例的 MySQL 协议、DDL 和产品断言保持原样。本次未改 C++ MySQL 服务或相应桥接层，现有下游作业无法直接选择本次 Rust PostgreSQL 独立服务的物理行键实现。申请由维护者确认跳过这批 MySQL 作业，依据是同一 Rust 服务上实际执行的 pgtest、WAL 恢复和 DML 对照。该申请尚未获批，没有下游流水线结果。上述验证没有覆盖 C++ 进程内的桥接集成、跨机复制、故障转主或全局索引。
+
+## 追加决策与验证记录 · SQL `_rowid`
+
+### 操作日志
+
+| 操作与原因 | 验证与证据 |
+| --- | --- |
+| 从 `274461a9ae` 检查物理列 ID、查询绑定、事务和 PostgreSQL 兼容接口。先比较原来的 TID 映射与 SQL 直接使用物理键，再按确认的决策保留表列名 `_rowid` | 对照 `pg_attribute`、直接主键、可延期主键、临时表、分区和视图。普通列名 `ctid` 可用，类型 `tid` 仍可读写 |
+| 移除 48 位转换、`currtid2`、更新后继记录、跳转 WAL 和临时表按版本重新取号的逻辑。采样复用聚簇表的可见记录顺序，SYSTEM 每 128 行作一次选择 | `6ae15566c6`、`33d0798e6d`。临时表页大小估计和游标缓冲区计数独立于键。回滚、重启及游标压力等首轮七项通过 |
+| 审计星号展开、DML、权限、视图依赖和主键切换。同步目录与执行层的列 ID，区分真实物理列和视图自己定义的列号 | `catalog.system_attributes`、`ddl.view_rowid`、`ddl.partition_rowid`、`ddl.rowid_deps`、`dml.rowid_write`、`dml.rowid_partition_returning`。显式赋值、DEFAULT、MERGE 和 UPSERT 均受保护 |
+| 让整数主键共用开区间、单边和参数化范围查找，检查溢出、NULL 以及残余谓词。更新 EXPLAIN 和采样预期 | `8d96017f87`、`40ce59aec0`。对照实际点查、范围扫描、JSON 计划和带锁查询。原有 `EXPLAIN (FORMAT JSON, COSTS OFF)` 组合仍不支持，单用 `FORMAT JSON` 可用 |
+| 复现临时继承表 DELETE 的行宽错误，限制命令列的适用范围。用临时表强制两个分区同时有行号 1，发现直接写入无法绑定 tableoid，改用带叶表身份的写入计划 | `dml.cte_delete_family`、`concurrency.rowid_routing`。旧写入路径报 42703，修复后预备 UPDATE 和 DELETE 各自只命中目标分区，含缺失键。集成调试版 24 项均首次通过 |
+| 并行核查目录、读写和计划，整理尚未推送的本地提交依赖，逐字节核对整理前后的 Git 树。全量回归首轮 1,794/1,800，核查六项差异 | 其中两项使用了尚无分区写入和联表只读诊断修正的早期二进制，另外四项是已删除的目录属性和无排序查询的默认输出顺序。保留值断言，显式排序。六项均已在新构建复测通过 |
+| 独立验证恢复和下游适用范围。复查 `seekdb_test` 的 `a1474a517` 下 `t/hidden_pk.test`、`table_redefinition/t/heap_table_ddl_hidden_pk.test`、`partition/t/no_primary_key_partition_table_lookup.test` 和 `mysql8_t_1/t/rowid_order_innodb.test` | 涉及 C++ MySQL 服务、`__pk_increment` 和全局索引，无法覆盖 Rust PostgreSQL 服务的列绑定。保留其断言，沿用上述跳过申请，待维护者确认。调试版通过独立 WAL 重放、18 类键、COPY、PostgreSQL 18 psql 及 psycopg 重启前后元数据检查 |
+| 隔离临时表联接测试，消除其他连接观察到未清理目录项的机会。把分配上界推进到最后一个 BIGINT，验证 SQL 投影和二级索引不会截断行号 | `d40e3a53e7`、`f13db24f2a`。在号码耗尽后仍可以更新原行、通过二级索引回表，重启后按边界条件查找并删除 |
+| 复现 Rust 测试暴露的两个问题。单边主键范围曾挡住 `pg_index.indrelid` 等值索引，游标用例的过滤条件又被优化为直接定位 | `a7409dc461` 让主键点查优先，范围查找同时考虑二级等值探测。改用 `id + 0 > 3` 保留游标用例需要的逐行过滤，原读取次数断言不变。两项均复测通过 |
+
+### 验证
+
+- 最后一次产品代码提交为 `a7409dc4612d867db7a99830cc512c4607eff49c`。从 Git 归档逐字节对照 release 构建所用的 `rust/`、`Cargo.toml`、`Cargo.lock` 和 `rust-toolchain.toml`，共 1,344 个文件，零差异。Linux x86_64 构建的服务 SHA-256 为 `ebd7da13337102c81ed2796ffcc3c769c8d06b383411d7a8942fad037b27d936`。
+- 用 `RUST_MIN_STACK=33554432` 和 10 个 worker 执行完整 pgtest，修正计划前后两轮均为 **1,801/1,801**，分别用时 2 分 36.347 秒和 1 分 40.82 秒。最终构建零跳过、零重试、零中断、零启动错误。该构建的 `row_keys.py`、`row_key_types.py`、`psql_metadata.py` 和 `postgres_copy.py` 也全部通过。
+- 独立实例实跑[设计中的 SQL](rust-row-key-design.md#sql-可见行键)。两行相同的内容只删除一行。`pg_attribute` 返回列号 −1、类型 OID 20，星号展开只返回业务列。点查和范围分别显示 `Primary Key Lookup` 和 `Primary Key Range Scan`。使用 `EXPLAIN (COSTS OFF)` 或 `EXPLAIN (FORMAT JSON)`，普通全表查询和行键查询都还不支持裸 `EXPLAIN`。
+- 用 psycopg 对 8,192 行无主键表执行 200 次预备查询。以全表读回的行作为独立参照，覆盖五种比较、BIGINT 两端、负数、零、首末键、NULL 和固定随机种子 117 抽取的 13 个键。各自再组合有二级索引的 `g = 4`，逐一核对排序后的行键和值，均一致。
+- 单独运行默认忽略的 `benchmark_hidden_ids`。512 次单号和 512 次每批 256 个的请求分别增加 282 和 564 字节 WAL，按 Tablet 每次持久化的对照均增加 144,384 字节。此项测量只覆盖取号，不能推算端到端 DML 的耗时。
+- Rust 复测在前述 17 个包上增加 `parser` 和 `query`，设置 `RUST_TEST_THREADS=6`、`RUST_MIN_STACK=33554432`。首轮除了两处 SQL 测试失败，并发构建共用输出导致 `binding`、`ddl`、`sql` 的文档测试找不到依赖。修正后分开运行，`sql`、`codegen`、`executor`、`parser` 四包的库测试 167 项，其余 15 包的单元和集成测试 474 项，19 包的文档测试 2 项，合计 **643 项通过，零失败**。另行执行的取号微基准通过，未计入 643 项。
+- 复核旧文档中的临时表和可延迟主键说明，更新 SQL 示例和取号范围。对照远端分支基线 `274461a9ae` 运行 `git diff --check`，提交文档并推送同一功能分支。下游 MySQL 作业的跳过申请仍待确认，前述通用兼容性检查中的已知差异不计为通过。
