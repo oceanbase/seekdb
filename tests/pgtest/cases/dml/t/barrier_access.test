@@ -1,0 +1,32 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE stock7 (qty integer, sku integer);
+INSERT INTO stock7 SELECT 1+i%11, (i*73)%10000 FROM generate_series(0,9999) AS t(i);
+CREATE INDEX stock7_sku ON stock7(sku);
+ANALYZE stock7;
+CREATE VIEW guarded7 WITH (security_barrier=true) AS
+ SELECT s.sku AS part, s.qty FROM stock7 AS s WHERE s.sku=4;
+CREATE VIEW outer7 WITH (security_barrier=true) AS
+ SELECT g.qty AS stock, g.part FROM guarded7 AS g WHERE 120/g.qty>1;
+EXPLAIN (COSTS OFF) SELECT * FROM guarded7 AS safe WHERE 100/safe.qty>1;
+SELECT * FROM guarded7 AS safe WHERE 100/safe.qty>1;
+EXPLAIN (COSTS OFF) SELECT * FROM outer7 AS visible WHERE 150/visible.stock>1;
+SELECT * FROM outer7 AS visible WHERE 150/visible.stock>1;
+CREATE VIEW ranged7 WITH (security_barrier=true) AS
+ SELECT s.sku AS part, s.qty FROM stock7 AS s WHERE s.sku<3;
+EXPLAIN (COSTS OFF) SELECT * FROM ranged7 AS safe WHERE 100/safe.qty>1;
+SELECT * FROM ranged7 AS safe WHERE 100/safe.qty>1 ORDER BY part,qty;
+CREATE VIEW plain7 AS SELECT s.sku AS part, s.qty FROM stock7 AS s;
+EXPLAIN (COSTS OFF) SELECT * FROM plain7 WHERE part=4;
+SELECT * FROM plain7 WHERE part=4;
+ROLLBACK;
+
+BEGIN;
+CREATE TABLE readings7(v integer, k integer);
+INSERT INTO readings7 SELECT i,(i*73)%10000 FROM generate_series(0,9999) AS s(i);
+CREATE INDEX readings7_k ON readings7(k);
+ANALYZE readings7;
+CREATE VIEW alias_probe7 AS SELECT k AS key_id,v FROM readings7;
+EXPLAIN (COSTS OFF) SELECT * FROM alias_probe7 WHERE key_id<3;
+SELECT * FROM alias_probe7 WHERE key_id<3 ORDER BY key_id,v;
+ROLLBACK;

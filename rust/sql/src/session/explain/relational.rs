@@ -172,7 +172,34 @@ mod window;
 mod exists_probe;
 mod ancestor_membership;
 
-pub(super) enum Terms {
+// Keep the query-specific labels private. The caller needs a single
+// captured description and an early rendering attempt for set plans.
+pub(super) struct Terms(Description);
+
+impl Terms {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>, query: &Query<'_>, verbose: bool, joined: bool,
+    ) -> Option<Self> {
+        let mut description = Description::capture(resolver, query, verbose)?;
+        if let Description::PlainAggregate { qualify_keys, .. } = &mut description {
+            *qualify_keys = joined;
+        }
+        Some(Self(description))
+    }
+
+    pub(super) fn render_set(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        match &self.0 {
+            Description::Sets(labels) => labels.render(access, node),
+            _ => None,
+        }
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        self.0.render(access, node)
+    }
+}
+
+enum Description {
     Window(window::Labels),
     ExistsProbe(exists_probe::Labels),
     AncestorMembership(ancestor_membership::Labels),
@@ -361,7 +388,7 @@ pub(super) enum Terms {
     SplitMembership([Range; 3], Vec<String>),
 }
 
-impl Terms {
+impl Description {
     fn function_scan(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
         if let [RangeTableEntry::Generator { alias, argument, columns, .. }] = q.relations.as_slice() {
             let Expr::Call { sql: Some(def), .. } = argument else { return None };
@@ -402,7 +429,7 @@ impl Terms {
         })
     }
 
-    pub(super) fn capture(
+    fn capture(
         resolver: catalog::Resolver<'_, '_>,
         q: &Query<'_>,
         verbose: bool,
@@ -1165,7 +1192,7 @@ impl Terms {
         }
     }
 
-    pub(super) fn render(self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
+    fn render(self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
         let mut lines = vec![];
         let root = node;
         while let Node::Projection { input, .. } = node {

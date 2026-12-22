@@ -1,0 +1,41 @@
+QUERY PLAN
+Subquery Scan on safe
+  Filter: ((100 / safe.qty) > 1)
+  ->  Index Scan using stock7_sku on stock7 s
+        Index Cond: (sku = 4)
+part	qty
+4	10
+QUERY PLAN
+Subquery Scan on visible
+  Filter: ((150 / visible.stock) > 1)
+  ->  Subquery Scan on g
+        Filter: ((120 / g.qty) > 1)
+        ->  Index Scan using stock7_sku on stock7 s
+              Index Cond: (sku = 4)
+stock	part
+10	4
+QUERY PLAN
+Subquery Scan on safe
+  Filter: ((100 / safe.qty) > 1)
+  ->  Bitmap Heap Scan on stock7 s
+        Recheck Cond: (sku < 3)
+        ->  Bitmap Index Scan on stock7_sku
+              Index Cond: (sku < 3)
+part	qty
+0	1
+1	6
+2	11
+QUERY PLAN
+Index Scan using stock7_sku on stock7 s
+  Index Cond: (sku = 4)
+part	qty
+4	10
+QUERY PLAN
+Bitmap Heap Scan on readings7
+  Recheck Cond: (k < 3)
+  ->  Bitmap Index Scan on readings7_k
+        Index Cond: (k < 3)
+key_id	v
+0	0
+1	137
+2	274
