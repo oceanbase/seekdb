@@ -659,7 +659,17 @@ fn join_tree<C: PlanCatalog>(
                 memoize::sample_repeats(input, table, on, catalog)?,
         _ => false,
     };
+    let filtered_projection = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table, lock: None, .. },
+         [(LogicalPlan::Inline { lateral: true, input, row_presence: false, .. },
+            query::JoinKind::Left, on, probes)])
+            if base == 0 && parents.is_empty() && probes.is_empty() && !filters.is_empty()
+                && table.sampling.is_none() && catalog.memoize_enabled() =>
+            memoize::filtered_projection(input, table, on, filters, catalog)?,
+        _ => None,
+    };
     let cache_key = match (&node, inputs.as_slice()) {
+        _ if filtered_projection.is_some() => filtered_projection.as_ref().map(|(id, _)| *id),
         (LogicalPlan::Scan { table, .. }, [(LogicalPlan::Inline { lateral: true, input, .. }, _, _, _)])
             if parents.is_empty() && catalog.memoize_enabled() =>
                 memoize::choose(input, table, base, catalog)?,
@@ -1129,15 +1139,19 @@ fn join_tree<C: PlanCatalog>(
         // Test right-only restrictions after the lateral projection (and
         // its LIMIT/OFFSET), before copying results into the join buffer.
         // A nullable right side must still be tested after null extension.
-        if lateral && !nullable_prefix && kind == query::JoinKind::Inner
-            && conditions.is_empty() && on_probes.is_empty() && parents.is_empty()
-        {
+        if lateral && !nullable_prefix && on_probes.is_empty() && parents.is_empty() {
             if let Inner::Query(plan) = &mut inner.source {
-                let local: Vec<_> = filters.extract_if(.., |p|
-                    p.is_immutable() && access::prefix_filter(p, relation.0 + 1)
-                    && !access::prefix_filter(p, relation.0)
-                    && !p.any_child(|e| references_prefix(e, relation.0))
-                ).collect();
+                let local = if kind == query::JoinKind::Inner && conditions.is_empty() {
+                    filters.extract_if(.., |p|
+                        p.is_immutable() && access::prefix_filter(p, relation.0 + 1)
+                        && !access::prefix_filter(p, relation.0)
+                        && !p.any_child(|e| references_prefix(e, relation.0))
+                    ).collect::<Vec<_>>()
+                } else if let Some((_, test)) = &filtered_projection {
+                    vec![test.clone()]
+                } else {
+                    Vec::new()
+                };
                 if !local.is_empty() {
                     let mut layout = vec![&[][..]; relation.0];
                     layout.push(inner.slots.as_slice());

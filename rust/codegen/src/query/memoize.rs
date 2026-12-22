@@ -90,6 +90,12 @@ pub(super) fn choose<C: PlanCatalog>(
     if !key.visit(plan, false) {
         return Ok(None);
     }
+    repeated_key(key, table, catalog)
+}
+
+fn repeated_key<C: PlanCatalog>(
+    key: Parameter, table: &RelationRef<'_>, catalog: &C,
+) -> Result<Option<u64>, C::Error> {
     let Some(column) = key.column else { return Ok(None) };
     Ok(
         match (
@@ -100,6 +106,63 @@ pub(super) fn choose<C: PlanCatalog>(
             _ => None,
         },
     )
+}
+
+// Only plain integer comparisons are safe to bypass when a row fails
+// the copied predicate. In particular, do not suppress a volatile ON
+// call or an error produced by another qualification.
+fn simple_test(p: &query::Predicate) -> bool {
+    let atom = |e: &Expr| match e {
+        Expr::Column(ColumnRef::Column(v)) => v.column_type.sql_type.is_signed_integer(),
+        Expr::SignedInteger { .. } => true,
+        _ => false,
+    };
+    match p {
+        query::Predicate::Truth(Expr::Boolean(_)) => true,
+        query::Predicate::Compare { left, right, operator, .. } =>
+            atom(left) && atom(right) && access::key_comparison(*operator).is_some(),
+        _ => false,
+    }
+}
+
+// Cache the filtered projection, before ON is evaluated for each caller.
+// Keep the original WHERE equality above the LEFT join. It rejects a
+// null-extended row even when no projected row passed the copied test.
+pub(super) fn filtered_projection<C: PlanCatalog>(
+    input: &LogicalPlan<'_>, table: &RelationRef<'_>, on: &[query::Predicate],
+    filters: &[query::Predicate], catalog: &C,
+) -> Result<Option<(u64, query::Predicate)>, C::Error> {
+    let LogicalPlan::Project { columns, input, .. } = input else { return Ok(None) };
+    let LogicalPlan::Scan { table: base, lock: None, .. } = &**input else { return Ok(None) };
+    if base.sampling.is_some() || base.snapshot.is_some()
+        || !on.iter().chain(filters).all(simple_test)
+    {
+        return Ok(None);
+    }
+    let mut key = Parameter::default();
+    if !columns.iter().all(|item| {
+        let e = &item.expression;
+        e.is_immutable() && !e.contains_window() && !e.contains_aggregate()
+            && !e.contains_set_returning_call() && key.accepts(e)
+    }) {
+        return Ok(None);
+    }
+    let output = |expr: &Expr| {
+        let Expr::Column(ColumnRef::Column(v)) = expr else { return None };
+        let query::ColumnIdentity::Output(slot) = v.identity else { return None };
+        if v.relation.0 != 1 { return None; }
+        Some(&columns.get(slot.0)?.expression)
+    };
+    let selective = |left: &Expr, right: &Expr| {
+        matches!(output(left), Some(e) if e.references_outer() && !e.depends_on_row())
+            && matches!(output(right), Some(Expr::Column(ColumnRef::Column(_))))
+    };
+    let Some(test) = filters.iter().find(|p| matches!(p,
+        query::Predicate::Compare { left, right, operator, .. }
+            if access::key_comparison(*operator) == Some(query::Comparison::Eq)
+                && (selective(left, right) || selective(right, left))
+    )) else { return Ok(None) };
+    Ok(repeated_key(key, table, catalog)?.map(|id| (id, test.clone())))
 }
 
 /// A constant append contains a bounded set of keys that repeats for every
