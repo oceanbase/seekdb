@@ -45,11 +45,14 @@ pub use relation_names::RelationNames;
 mod settings;
 mod statement;
 mod system_view;
+mod extensions;
 mod temporal;
 mod write;
 
 #[derive(Clone)]
 pub struct RowStore {
+    #[cfg(feature = "wasm")]
+    wasm: std::sync::Arc<wasm_runtime::Runtime>,
     engine: std::sync::Arc<engine::StorageEngine>,
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,

@@ -30,12 +30,13 @@ impl Proc {
         identifier::quote(self.proname.clone())
     }
 
+    pub(crate) const WASM: Oid = Oid(15991);
     pub(crate) const SQL: Oid = Oid(14);
     pub(crate) const PLPGSQL: Oid = Oid(14534);
     pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
 
     pub(crate) fn user_defined(&self) -> bool {
-        matches!(self.prolang, Self::SQL | Self::PLPGSQL)
+        matches!(self.prolang, Self::SQL | Self::PLPGSQL | Self::WASM)
     }
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
@@ -58,6 +59,17 @@ impl Proc {
 }
 
 impl Resolver<'_, '_> {
+    pub fn extension_oid(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.lookup::<Extension>(Oid(3081), name.as_bytes())?.map(|e| e.oid))
+    }
+
+    pub fn wasm_function(self, oid: Oid) -> Result<(String, Arc<SqlFunction>)> {
+        self.require_execute(oid)?;
+        let proc = self.reader.require::<Proc>(oid)?;
+        if proc.prolang != Proc::WASM { return Err(Error::WrongObjectType); }
+        Ok((proc.prosrc.clone(), self.load_function(proc)?))
+    }
+
     pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
@@ -125,6 +137,7 @@ impl Resolver<'_, '_> {
             })?;
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != Volatility::Volatile || !notices.is_empty()))
+            || matches!(body, query::FunctionBody::Wasm { .. }) != (p.prolang == Proc::WASM)
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {

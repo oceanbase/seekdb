@@ -99,6 +99,7 @@ impl Reader<'_> {
                 id if id == DefaultAcl::DEF.oid => local.require::<DefaultAcl>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Namespace::DEF.oid => local.require::<Namespace>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Class::DEF.oid => local.require::<Class>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == Extension::DEF.oid => local.require::<Extension>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Proc::DEF.oid => local.require::<Proc>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == TypeDefinition::DEF.oid => {
                     let ty = local.require::<TypeDefinition>(edge.objid)?;
@@ -594,6 +595,21 @@ impl Reader<'_> {
             ensure(self.require::<Proc>(t.tgfoid)?.prolang == Proc::PLPGSQL)?;
             ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
+        }
+        let mut members = BTreeSet::new();
+        for extension in self.all::<Extension>()? {
+            self.verify_owner(&extension)?;
+            self.require::<Namespace>(extension.extnamespace)?;
+            let address = Address::whole(Extension::DEF.oid, extension.oid);
+            ensure(edges.remove(&edge(address, Address::namespace(extension.extnamespace), Normal)))?;
+            for row in self.incoming(address)? {
+                let member = row.edge()?;
+                ensure(member.kind == DependencyKind::Extension
+                    && member.dependent.class_id == Proc::DEF.oid
+                    && member.dependent.sub_id == 0
+                    && self.require::<Proc>(member.dependent.object_id)?.user_defined()
+                    && members.insert(member.dependent) && edges.remove(&member))?;
+            }
         }
         for p in self.all::<Proc>()? {
             self.verify_acl(&p)?;

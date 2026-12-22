@@ -327,6 +327,15 @@ impl<'a> Lowering<'a> {
                     return self.expression(&inlined);
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
+                if matches!(def.body, query::FunctionBody::Wasm { .. }) {
+                    return Self::build(
+                        PhysicalExprKind::SessionCall {
+                            function: sql_types::postgres::routines::SessionFunction::Wasm(def.oid),
+                            arguments,
+                        },
+                        result_type,
+                    );
+                }
                 let query::FunctionBody::Expression(expr) = &def.body else {
                     return Self::build(
                         PhysicalExprKind::SessionCall {

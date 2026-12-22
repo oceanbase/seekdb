@@ -93,6 +93,7 @@ impl Session {
         syntax: parser::FunctionSyntax<'_>,
         behavior: DropBehavior,
         notices: &mut Notices,
+        installation: Option<&super::extension::Installation<'_>>,
     ) -> error::Result<&'static str> {
         let name = table_name(crate::TableReference {
             schema: syntax.name.schema.map(parser::Node::as_text),
@@ -264,7 +265,17 @@ impl Session {
         } else {
             None
         };
-        let value = if block {
+        let value = if let Some(module) = body.wasm_module {
+            self.require_extension_admin(resolver)?;
+            if !body.strict || body.returns_set || !defaults.is_empty() {
+                return Err(sql_error::unsupported());
+            }
+            let module = match module {
+                b"MODULE_PATHNAME" => installation.and_then(|i| i.module).ok_or_else(sql_error::unsupported)?,
+                path => std::str::from_utf8(path)?,
+            };
+            self.bind_wasm(module, std::str::from_utf8(body.source)?, &args, result.oid())?
+        } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
             let expr = if body.plpgsql && scalar.is_none() {
@@ -342,6 +353,7 @@ impl Session {
         ddl.create_function(
             name,
             FunctionDefinition {
+                extension: installation.map(|i| i.oid),
                 replace: body.replace,
                 defaults,
                 standard: body.standard,

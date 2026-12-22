@@ -102,6 +102,8 @@ pub(crate) enum DdlStatement<'sql> {
     OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
     Block(&'sql [u8]),
     Trigger(parser::StatementTrigger<'sql>),
+    CreateExtension { name: &'sql str, if_not_exists: bool },
+    DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     CreateRange(TableReference<'sql>, &'sql [Node]),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
@@ -379,6 +381,12 @@ pub(crate) fn prepare_ddl<'a>(
             let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
             DdlStatement::Maintenance { table, vacuum, analyze, columns }
         }
+        NodeKind::PgCreateExtension => DdlStatement::CreateExtension {
+            name: std::str::from_utf8(node.as_text())?, if_not_exists: node.extension_missing_ok(),
+        },
+        NodeKind::PgDropExtension => DdlStatement::DropExtension {
+            name: std::str::from_utf8(node.as_text())?, if_exists: node.extension_missing_ok(), behavior: drop_behavior(node),
+        },
         NodeKind::PgDo => DdlStatement::Block(node.as_text()),
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>
             DdlStatement::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),

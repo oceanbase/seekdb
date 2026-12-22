@@ -389,6 +389,8 @@ pub enum NodeKind {
     SupportMember,
     PgPartitionBound,
     PgPartitionDatum,
+    PgCreateExtension,
+    PgDropExtension,
     PgDo,
     CreateTriggerFunction,
     CreateStatementTrigger,

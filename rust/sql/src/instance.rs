@@ -43,6 +43,8 @@ impl RowStore {
         metadata: kv_api::Store,
     ) -> Result<Self, engine::Error> {
         Ok(Self {
+            #[cfg(feature = "wasm")]
+            wasm: Default::default(),
             cache: Default::default(),
             engine: std::sync::Arc::new(engine::StorageEngine::open_rows(directory, metadata)?),
             directory: Default::default(),

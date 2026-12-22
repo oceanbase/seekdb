@@ -2741,6 +2741,10 @@ peg::parser! {
         rule sql_function_option() -> (u8, Option<Node>)
             = kw("language") kw("sql") { (0,None) }
             / kw("language") kw("plpgsql") { (5,None) }
+            / kw("language") kw("wasm") { (9,None) }
+            / kw("as") module:sql_body() "," _ symbol:sql_body() {
+                (1,Some(Node::new(Kind::ExprList, vec![module, symbol])))
+            }
             / kw("as") body:sql_body() { (1,Some(body)) }
             / kw("immutable") { (2,None) }
             / kw("parallel") (kw("safe") / kw("restricted") / kw("unsafe")) { (8,None) }
@@ -2887,6 +2891,12 @@ peg::parser! {
             / enabled(mode.postgres) kw("drop") kw("rule") name:ident() kw("on") view:relation_name() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text))
             }
+            / enabled(mode.postgres) kw("create") kw("extension") skip:(kw("if") kw("not") kw("exists"))? name:ident() {
+                Node::name(name).with_kind(Kind::PgCreateExtension).value(skip.is_some().into())
+            }
+            / enabled(mode.postgres) kw("drop") kw("extension") skip:if_exists()? name:ident() behavior:drop_behavior() {
+                Node::name(name).with_kind(Kind::PgDropExtension).value(behavior | u64::from(skip.is_some()))
+            }
             / enabled(mode.postgres) kw("do") (kw("language") kw("plpgsql"))? body:sql_body() {
                 body.with_kind(Kind::PgDo)
             }
@@ -3032,7 +3042,7 @@ peg::parser! {
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
                     match key {
-                        0 | 5 if language.is_none() => language = Some(key),
+                        0 | 5 | 9 if language.is_none() => language = Some(key),
                         1 if body.is_none() => body = value,
                         2..=4 if volatility.is_none() => volatility = Some(key),
                         6 | 7 if strict.is_none() => strict = Some(key == 6),
@@ -3041,12 +3051,16 @@ peg::parser! {
                     }
                 }
                 let plpgsql = language == Some(5);
+                let wasm = language == Some(9);
+                if wasm != body.as_ref().is_some_and(|node| node.kind == Kind::ExprList) {
+                    return Err("WASM requires module and export");
+                }
                 let body = match (body, standard) {
                     (Some(source), None) if language.is_some() => source.value(0),
                     (None, Some(source)) if !plpgsql => source,
                     _ => return Err("function body"),
                 };
-                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
+                let mode = u64::from(wasm) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body]).value(mode))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()

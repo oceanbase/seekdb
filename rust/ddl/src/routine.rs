@@ -16,6 +16,17 @@ use super::{Ddl, DropBehavior};
 use catalog::{FunctionDefinition, Oid, TableName};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn create_extension(&self, name: &str, schema: &str, version: &str, relocatable: bool) -> error::Result<Oid> {
+        self.execute(|catalog| Ok(catalog.create_extension(name, schema, version, relocatable)?))
+    }
+
+    pub fn drop_extension(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
+        self.execute(|catalog| {
+            let target = catalog.extension_for_drop(oid)?;
+            self.delete_objects(&catalog, &[target], behavior, &mut [])
+        })
+    }
+
     pub fn create_trigger_function(
         &self,
         name: TableName<'_>,

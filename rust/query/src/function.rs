@@ -74,6 +74,8 @@ pub struct SqlFunction {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
+    /// Catalog binding to a named component. The export is stored in prosrc.
+    Wasm { module: String, digest: [u8; 32], result: Oid },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block { result: Oid, outputs: Vec<(String, Oid)> },
 }
@@ -82,7 +84,7 @@ impl FunctionBody {
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::Block { result, .. } | Self::Wasm { result, .. } => result.as_builtin().map(Oid::sql_type),
         }
     }
 }

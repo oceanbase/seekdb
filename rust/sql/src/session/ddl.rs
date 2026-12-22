@@ -127,6 +127,7 @@ mod partition;
 mod create_as;
 mod checks;
 mod foreign_key;
+mod extension;
 mod routine;
 mod support;
 mod trigger;
@@ -679,12 +680,30 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 trigger::execute(&ddl, resolver, syntax, notices)?
             }
+            CreateExtension { name, if_not_exists } => {
+                self.install_extension(&ddl, name, if_not_exists, notices)?;
+                "CREATE EXTENSION"
+            }
+            DropExtension { name, if_exists, behavior } => {
+                use sql_error::SqlState;
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot);
+                if let Some(oid) = resolver.extension_oid(name)? {
+                    ddl.drop_extension(oid, behavior)?;
+                } else if if_exists {
+                    notices.push((SqlState::UNDEFINED_OBJECT, format!("extension \"{name}\" does not exist, skipping")));
+                } else {
+                    return Err(sql_error::Diagnostic::error(SqlState::UNDEFINED_OBJECT,
+                        format!("extension \"{name}\" does not exist")).into());
+                }
+                "DROP EXTENSION"
+            }
             Function(functions, behavior) => {
                 let mut tag = None;
                 for syntax in functions {
                     let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                     let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                    tag = Some(self.function_ddl(&ddl, resolver, syntax, behavior, notices)?);
+                    tag = Some(self.function_ddl(&ddl, resolver, syntax, behavior, notices, None)?);
                 }
                 tag.ok_or_else(sql_error::syntax)?
             }

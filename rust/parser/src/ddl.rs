@@ -1591,6 +1591,10 @@ impl Node {
             .then(|| (&self.children[..], self.value & 1 != 0))
     }
 
+    pub fn extension_missing_ok(&self) -> bool {
+        self.value & 1 != 0
+    }
+
     pub fn drop_cascade(&self) -> bool {
         self.value & 2 != 0
     }
@@ -2761,6 +2765,7 @@ pub struct SqlBodySyntax<'a> {
     pub replace: bool,
     pub strict: bool,
     pub plpgsql: bool,
+    pub wasm_module: Option<&'a [u8]>,
     pub source: &'a [u8],
     pub result: &'a Node,
     pub returns_set: bool,
@@ -2802,7 +2807,8 @@ impl Node {
                 outputs: self.children[1].children.iter().filter(|arg| arg.value == 1)
                     .map(|arg| (arg.children[1].as_text(), &arg.children[0])).collect(),
                 replace: self.value & 64 != 0,
-                source: self.children[3].as_text(),
+                wasm_module: (self.value & 128 != 0).then(|| self.children[3].children[0].as_text()),
+                source: if self.value & 128 != 0 { self.children[3].children[1].as_text() } else { self.children[3].as_text() },
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
                 plpgsql: self.value & 16 != 0,

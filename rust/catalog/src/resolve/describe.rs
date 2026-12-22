@@ -188,7 +188,11 @@ impl Resolver<'_, '_> {
             Volatility::Volatile => "",
         };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
-        let body = if p.prosqlbody.is_some() {
+        let body = if p.prolang == Proc::WASM {
+            let def = self.load_function(p.clone())?;
+            let query::FunctionBody::Wasm { module, .. } = &def.body else { return Err(Error::InvalidCatalog) };
+            format!("AS '{}', '{}'", module.replace('\'', "''"), p.prosrc.replace('\'', "''"))
+        } else if p.prosqlbody.is_some() {
             let function = self.load_function(p.clone())?;
             let query::FunctionBody::Expression(expr) = &function.body else {
                 return Err(Error::InvalidCatalog);

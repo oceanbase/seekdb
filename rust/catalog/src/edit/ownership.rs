@@ -64,6 +64,12 @@ impl OwnedRecord for Namespace {
     }
 }
 
+impl OwnedRecord for Extension {
+    fn owner(&self) -> Option<Oid> {
+        Some(self.extowner)
+    }
+}
+
 impl OwnedRecord for Proc {
     fn owner(&self) -> Option<Oid> {
         Some(self.proowner)

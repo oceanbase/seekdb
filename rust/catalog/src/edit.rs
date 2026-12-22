@@ -58,6 +58,7 @@ pub use range::RangeSpec;
 mod attribute_settings;
 pub use attribute_settings::{AttributeSetting, AttributeChange, AttributeColumn};
 mod type_name;
+mod extension;
 mod routine;
 mod trigger;
 mod cast;

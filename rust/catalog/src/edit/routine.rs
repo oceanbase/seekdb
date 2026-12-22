@@ -18,6 +18,7 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub struct FunctionDefinition {
+    pub extension: Option<Oid>,
     pub replace: bool,
     pub defaults: Vec<query::Expr>,
     pub standard: bool,
@@ -50,6 +51,9 @@ impl CatalogEdit<'_> {
             if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
                 return Err(Error::NotOwner("function", old.proname.clone()));
             }
+            if w.read.outgoing(ObjectAddress::procedure(old.oid))?.iter().any(|dep| dep.deptype == "e") {
+                return Err(Error::DependentObjects);
+            }
             if old.pronargdefaults > def.defaults.len() as i64 {
                 return Err(Error::RemoveFunctionDefaults);
             }
@@ -69,6 +73,7 @@ impl CatalogEdit<'_> {
         {
             return Err(Error::UnsupportedConstraint);
         }
+        let wasm = matches!(def.body, query::FunctionBody::Wasm { .. });
         let (body, mut refs) = query::codec::encode_body(
             query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
@@ -104,7 +109,7 @@ impl CatalogEdit<'_> {
             proname: name.table.into(),
             pronamespace: ns.oid,
             proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
-            prolang: if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
+            prolang: if wasm { Proc::WASM } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
             provariadic: Oid::INVALID,
@@ -170,6 +175,10 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
+        if let Some(extension) = def.extension {
+            w.record_dependency(ObjectAddress::procedure(oid),
+                ObjectAddress::whole(Extension::DEF.oid, extension), DependencyKind::Extension)?;
+        }
         Ok(indexes)
     }
 
@@ -189,6 +198,9 @@ impl CatalogEdit<'_> {
         let old = w.read.require::<Proc>(oid)?;
         if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
             return Err(Error::NotOwner("function", old.proname));
+        }
+        if old.prolang == Proc::WASM && !strict {
+            return Err(Error::UnsupportedConstraint);
         }
         if old.proisstrict == i64::from(strict) {
             return Ok(());

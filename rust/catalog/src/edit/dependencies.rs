@@ -278,6 +278,9 @@ impl CatalogEdit<'_> {
                 let owner = writer.read.require::<Class>(trigger.tgrelid)?;
                 self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
+            if address.class_id == Extension::DEF.oid && !roots.contains_key(address) {
+                self.lock_extension(address.object_id)?;
+            }
             if address.class_id == Proc::DEF.oid && !roots.contains_key(address) {
                 self.lock_procedure(address.object_id, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
@@ -408,7 +411,7 @@ fn deletion_order(
                 && !roots.contains_key(&edge.referenced) {
                 return Err(Error::DependentObjects);
             }
-            if edge.kind != DependencyKind::Internal || edge.dependent != object {
+            if !matches!(edge.kind, DependencyKind::Internal | DependencyKind::Extension) || edge.dependent != object {
                 continue;
             }
             if roots.contains_key(&object) {
@@ -932,6 +935,7 @@ impl Writer<'_> {
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,
+            id if id == Extension::DEF.oid => self.change_owned(Some(&self.read.require::<Extension>(oid)?), None)?,
             id if id == Proc::DEF.oid => {
                 let row = self.read.require::<Proc>(oid)?;
                 self.remove_acl(&row)?;

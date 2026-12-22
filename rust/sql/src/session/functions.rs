@@ -26,6 +26,7 @@ use sql_types::postgres::routines::SessionFunction;
 use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
+mod wasm;
 mod json;
 mod privilege;
 mod sequence;
@@ -127,6 +128,8 @@ fn size_pretty(bytes: i64) -> String {
 // Each execution attempt owns its changes, including retries after a write
 // conflict. Only a successful statement publishes changes to the session.
 pub(super) struct Calls<'a> {
+    #[cfg(feature = "wasm")]
+    wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
     session: &'a Session,
     access: &'a Access<'a>,
     statement: sql_session::StatementSession<'a>,
@@ -164,6 +167,8 @@ impl<'a> Calls<'a> {
             expressions: ExpressionState::default(),
             namespace: OnceCell::new(),
             labels: OnceCell::new(),
+            #[cfg(feature = "wasm")]
+            wasm: Default::default(),
             service_error: RefCell::new(None),
             #[cfg(test)]
             namespace_loads: Default::default(),
@@ -353,6 +358,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(scalar::text_array(names.into_iter().map(Some).collect()))
 
             }
+            (Wasm(oid), args) => self.invoke_wasm(oid, args),
             (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args,
                 self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
@@ -697,8 +703,13 @@ impl Calls<'_> {
                 let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
-            // This installation has no extension control files or loader.
-            (SessionFunction::AvailableExtensions, []) => Ok(Box::new(std::iter::empty())),
+            (SessionFunction::AvailableExtensions, []) => {
+                let rows = crate::extensions::available().into_iter().map(|(name, control)| {
+                    vec![system_view::text(name), system_view::text(control.version),
+                         ScalarValue::NULL, control.comment.map_or(ScalarValue::NULL, system_view::text)]
+                });
+                Ok(Box::new(rows))
+            }
             (SessionFunction::OptionsToTable, [raw]) => {
                 let raw = text_arg(raw).map_err(function_error)?;
                 let options = sql_types::postgres::decode_text_array(raw).ok_or(scalar::Error::InvalidText)?;
