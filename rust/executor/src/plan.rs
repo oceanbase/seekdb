@@ -57,6 +57,8 @@ pub struct TupleSearch {
 pub enum IndexSearch {
     Tuple(TupleSearch),
     Point(scalar::ScalarValue),
+    /// Signed equality with output slots [primary key, indexed column].
+    CoveringPoint { column: u64, value: scalar::ScalarValue },
     SignedRange { lower: i64, upper: i64 },
 }
 

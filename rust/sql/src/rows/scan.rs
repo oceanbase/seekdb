@@ -388,6 +388,8 @@ impl<'tx> IndexReader for Access<'tx> {
         };
         use executor::plan::IndexSearch;
         let cursor = match key {
+            IndexSearch::CoveringPoint { value, .. } if encoding == IndexEncoding::Signed =>
+                row_store::lookup(read, encoding, format, value)?,
             IndexSearch::Point(value) => row_store::lookup(read, encoding, format, value)?,
             IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
                 row_store::signed_range(read, *lower, *upper)?,
