@@ -65,7 +65,7 @@ impl IndexExpression {
 impl IndexPart {
     pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, options: ColumnKey) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
-        let key = if let Some(element) = ty.record_element() {
+        let key = if let Some(element) = ty.record_element().filter(|_| ty.domain_array_storage().is_none()) {
             Some(reader.resolver().record_key(element)?.into_array())
         } else if ty.is_composite() {
             Some(reader.resolver().record_key(ty.oid())?)

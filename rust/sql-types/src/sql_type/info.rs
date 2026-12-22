@@ -186,6 +186,7 @@ pub enum TypeInfo {
     RecordArray {
         oid: Oid,
         element: Oid,
+        domain_array: Option<Oid>,
     },
     Domain {
         oid: Oid,
@@ -274,8 +275,23 @@ impl SqlType {
     }
 
     pub fn record_array(oid: Oid, element: Oid) -> Option<Self> {
-        (user_defined(oid) && user_defined(element) && oid != element)
-            .then(|| Self::shared(TypeInfo::RecordArray { oid, element }))
+        Self::named_array(oid, element, None)
+    }
+
+    /// Arrays of domains have a named element OID like arrays of records.
+    /// Keep the underlying builtin array for comparison without replacing
+    /// the declared element used for casts, constraint checks and output.
+    pub fn named_array(oid: Oid, element: Oid, domain_array: Option<Oid>) -> Option<Self> {
+        (user_defined(oid) && user_defined(element) && oid != element
+            && domain_array.is_none_or(|array| array.is_true_array()))
+            .then(|| Self::shared(TypeInfo::RecordArray { oid, element, domain_array }))
+    }
+
+    pub fn domain_array_storage(&self) -> Option<Oid> {
+        match self.type_info() {
+            Some(TypeInfo::RecordArray { domain_array, .. }) => *domain_array,
+            _ => None,
+        }
     }
 
     pub fn record_element(&self) -> Option<Oid> {

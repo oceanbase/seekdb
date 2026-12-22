@@ -510,6 +510,7 @@ impl Reader<'_> {
         for column in &schema.columns {
             if !column.lifetime.contains(schema.generation) { continue; }
             let Some(ty) = column.definition.sql_type.as_ref().map(SqlType::base_type) else { continue };
+            if ty.domain_array_storage().is_some() { continue; }
             let Some(record) = ty.record_element().or_else(|| ty.is_composite().then_some(ty.oid())) else { continue };
             if !record_types.iter().any(|(oid, _)| *oid == ty.oid()) {
                 let fields = self.resolver().composite_fields(record)?;

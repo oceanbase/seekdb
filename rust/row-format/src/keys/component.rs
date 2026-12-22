@@ -102,6 +102,9 @@ impl KeyFormat {
 
     pub fn new(ty: &SqlType, order: KeyOrder) -> Self {
         let ty = ty.base_type();
+        if let Some(oid) = ty.domain_array_storage() {
+            return Self::new(&oid.sql_type(), order);
+        }
         let encoding = match ty.builtin() {
             Some(Oid::INTERVAL) => Encoding::Interval,
             Some(Oid::JSONB) => Encoding::Jsonb,
@@ -204,6 +207,9 @@ impl KeyFormat {
 /// the compact restoration data when a caller selects the column.
 pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) -> Result<(), Error> {
     let ty = ty.base_type();
+    if let Some(oid) = ty.domain_array_storage() {
+        return restore(key, &oid.sql_type(), value);
+    }
     match key.split_off_first().ok_or(Error::InvalidRow)? {
         1 => *value = ScalarValue::NULL,
         0 if ty.is_signed_integer() => {
@@ -430,6 +436,9 @@ pub(crate) fn complete(
     let ty = ty.base_type();
     if field.is_null() {
         return Ok(());
+    }
+    if let Some(oid) = ty.domain_array_storage() {
+        return complete(&oid.sql_type(), field, image);
     }
     if ty.is_decimal() {
         let scale = u16::from_le_bytes(take(image)?);

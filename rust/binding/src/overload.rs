@@ -931,8 +931,7 @@ pub(crate) fn explicit(
         if let Some(ty) = catalog.enum_array_type(oid)? {
             return coerce(catalog, value, ty, Coercion::Explicit);
         }
-        if let Some(element) = catalog.record_element(oid)? {
-            let target = SqlType::record_array(oid, element).ok_or_else(sql_error::unsupported)?;
+        if let Some(target) = catalog.named_array_type(oid)? {
             return container_input(catalog, value, target, Coercion::Explicit, offset);
         }
         if catalog.is_enum(oid)? {
@@ -1209,7 +1208,7 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>, o
     {
         if ty.is_domain() {
             let array = catalog.array_type_oid(ty.oid())?.ok_or_else(sql_error::unsupported)?;
-            SqlType::record_array(array, ty.oid()).ok_or_else(sql_error::unsupported)?
+            catalog.named_array_type(array)?.ok_or_else(sql_error::unsupported)?
         } else {
             ty
         }
@@ -1835,9 +1834,12 @@ fn apply_signature(
         if !matches!(proc.oid, ARRAY_APPEND | ARRAY_PREPEND) {
             return Err(sql_error::unsupported());
         }
-        let item = catalog.record_element(compatible)?.ok_or_else(sql_error::unsupported)?;
-        let array = SqlType::record_array(compatible, item).ok_or_else(sql_error::unsupported)?;
-        let element = SqlType::composite(item).ok_or_else(sql_error::unsupported)?;
+        let array = catalog.named_array_type(compatible)?.ok_or_else(sql_error::unsupported)?;
+        let item = array.record_element().ok_or_else(sql_error::unsupported)?;
+        let element = match catalog.domain_type(item)? {
+            Some(ty) => ty,
+            None => SqlType::composite(item).ok_or_else(sql_error::unsupported)?,
+        };
         let operands = values.into_iter().zip(proc.args).map(|(v, &kind)| {
             let ty = if kind == Oid::ANYCOMPATIBLEARRAY { &array } else { &element };
             coerce(catalog, v, ty.clone(), Coercion::Implicit)

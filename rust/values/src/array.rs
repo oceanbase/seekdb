@@ -37,12 +37,13 @@ pub fn supports_builtin(oid: Oid) -> bool {
 }
 
 pub fn supports_order(ty: &SqlType) -> bool {
-    ty.builtin().is_some_and(supports_builtin) || ty.enum_element().is_some()
+    ty.builtin().or_else(|| ty.domain_array_storage()).is_some_and(supports_builtin)
+        || ty.enum_element().is_some()
 }
 
 pub(crate) fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Ordering> {
     // Enum arrays store OIDs, not labels. The declared rank determines order.
-    let oid = ty.builtin().unwrap_or(Oid::TEXT_ARRAY);
+    let oid = ty.builtin().or_else(|| ty.domain_array_storage()).unwrap_or(Oid::TEXT_ARRAY);
     let parse = |bytes: &[u8]| Array::parse(std::str::from_utf8(bytes).ok()?, oid);
     let (a, b) = (parse(left)?, parse(right)?);
     if let Some(element) = ty.enum_element() {

@@ -101,9 +101,8 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver.array_type(array)?.filter(|ty| ty.enum_element().is_some()))
     }
 
-    fn record_element(&self, array: Oid) -> error::Result<Option<Oid>> {
-        let resolver = self.resolver;
-        Ok(resolver.array_type(array)?.and_then(|ty| ty.record_element()))
+    fn named_array_type(&self, array: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(self.resolver.array_type(array)?.filter(|ty| ty.record_element().is_some()))
     }
 
     fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
@@ -194,7 +193,7 @@ impl crate::catalog::Builtins for Binder<'_> {
 
 impl FunctionCatalog for Binder<'_> {
     fn named_array_element(&self, array: Oid) -> error::Result<Option<Oid>> {
-        crate::catalog::Builtins::record_element(self, array)
+        Ok(crate::catalog::Builtins::named_array_type(self, array)?.and_then(|ty| ty.record_element()))
     }
 
     type Error = error::Error;
