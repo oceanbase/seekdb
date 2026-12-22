@@ -195,14 +195,14 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
 
     pub fn insert_returning_key(
         &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         self.insert_row(table, row, false, None, place, &[])
     }
 
     pub fn insert_with_arbiters(
         &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
         arbiters: &[TabletId],
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         self.insert_row(table, row, false, None, place, arbiters)
     }
 
@@ -220,13 +220,17 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         &self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>,
         place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
         arbiters: &[TabletId],
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         let input = row;
         let mut physical =
             if table.codec.columns().first().is_some_and(|c| {
                 c.id == 1 && c.visibility == catalog_types::ColumnVisibility::Hidden
             }) {
-                let id = self.writes.reserve_row_id(table.base.tablet).map_err(Error::Engine)?;
+                let id = if place.is_some() {
+                    self.writes.reserve_temporary_row_id(table.base.tablet)
+                } else {
+                    self.writes.reserve_row_id()
+                }.map_err(Error::Engine)?;
                 let mut values = row.to_vec();
                 *values.first_mut().ok_or(Error::InvalidRow)? =
                     ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
@@ -273,8 +277,8 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         )
     }
 
-    /// Return the physical key of the new version. In a heap even an
-    /// in-place logical UPDATE retires the previous tuple's locator.
+    /// Only a page-placed temporary tuple acquires a new version locator.
+    /// Permanent rows keep the same key until the logical primary key changes.
     pub fn update(
         &self,
         table: &LeafStorage,
@@ -282,10 +286,11 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         after: &[ScalarValue],
         assigned: &[u64],
         place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         let key = row_key(&table.codec, before)?;
         if before.len() != after.len()
-            || before.get(table.codec.primary_slot()) != after.get(table.codec.primary_slot())
+            || table.codec.primary_slots().iter().any(|&s| before.get(s) != after.get(s))
+                && row_key(&table.codec, after)? != key
             || before
                 .iter()
                 .zip(after)
@@ -296,7 +301,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         }
         // A heap locator (ctid) addresses a tuple version. Retiring it also
         // removes every index posting that still points to the old version.
-        if table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
+        if place.is_some() && table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
             self.delete(table, before)?;
             let next = self.insert_row(table, after, false, None, place, &[])?;
             // A bitmap scan can retain the original posting position when
@@ -315,7 +320,9 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                     })
                 }
             });
-            self.writes.record_heap_update(table.base.tablet, key, next, same_index_keys).map_err(Error::Engine)?;
+            let heap_key = |bytes: &[u8]| bytes.try_into().map_err(|_| Error::InvalidRow);
+            self.writes.record_heap_update(table.base.tablet, heap_key(&key)?, heap_key(&next)?, same_index_keys)
+                .map_err(Error::Engine)?;
             return Ok(next);
         }
         let old = table.codec.encode_before(before)?;
