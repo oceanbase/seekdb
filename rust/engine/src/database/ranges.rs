@@ -95,6 +95,7 @@ impl OidAllocator {
     /// The first lease receives (minimum, 0, 0). Subsequent leases receive
     /// (minimum, next, cached_end). Return the entire usable range including
     /// the cached tail, or a fresh range if the durable frontier has advanced.
+    #[inline]
     pub(super) fn reserve(
         &self,
         count: NonZeroU64,
@@ -105,6 +106,17 @@ impl OidAllocator {
         if let Some(ids) = self.cursor.take(count, exclusive_end) {
             return Ok(Some(ids));
         }
+        self.reserve_slow(count, exclusive_end, lease)
+    }
+
+    // Keep mutex setup and the persistence callback out of the hit path.
+    #[inline(never)]
+    fn reserve_slow(
+        &self,
+        count: u64,
+        exclusive_end: u64,
+        lease: impl FnOnce(u64, u64, u64) -> Result<Option<Range<u64>>, Error>,
+    ) -> Result<Option<Range<u64>>, Error> {
         let _guard = self.refill.lock().map_err(|_| crate::kv::Error::Poisoned)?;
         if let Some(ids) = self.cursor.take(count, exclusive_end) {
             return Ok(Some(ids));
@@ -192,6 +204,7 @@ impl RangeAllocator {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn reserve(
         &self,
         count: NonZeroU64,
@@ -202,7 +215,17 @@ impl RangeAllocator {
         if let Some(ids) = shard.take(count, u64::MAX) {
             return Ok(ids);
         }
+        self.reserve_slow(shard, count, lease)
+    }
 
+    // Keep mutex setup and the persistence callback out of the hit path.
+    #[inline(never)]
+    fn reserve_slow(
+        &self,
+        shard: &Cursor,
+        count: u64,
+        lease: impl FnOnce(u64) -> Result<Range<u64>, Error>,
+    ) -> Result<Range<u64>, Error> {
         let mut pool = self
             .available
             .lock()
