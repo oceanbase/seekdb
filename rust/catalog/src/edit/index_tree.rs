@@ -371,6 +371,11 @@ impl CatalogEdit<'_> {
         if !key.unique {
             return Err(Error::UnsupportedConstraint);
         }
+        // Even an empty partition tree can have a stored projection of
+        // _rowid. No leaf rewrite will check it when the tree is empty.
+        if key.primary && key.timing == crate::ConstraintTiming::Immediate {
+            w.read.check_rowid_dependencies(root.oid)?;
+        }
         let attributes = w.read.attributes(root.oid)?;
         let mut parts = Vec::new();
         for column in &key.columns {
