@@ -255,6 +255,11 @@ impl DatabaseStore {
     }
 
     pub(crate) fn remove_sequence(&self, tx: &Transaction, key: SequenceKey) -> error::Result<()> {
+        // The DDL lock excludes refills until the transaction is decided.
+        // Refuse to retire a replacement using a stale catalog descriptor.
+        if snapshot_position(&self.storage.catalog_snapshot(tx)?, key)?.is_none() {
+            return Err(crate::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
+        }
         self.stage_state(
             tx,
             database_metadata(key.database),

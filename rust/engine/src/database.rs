@@ -239,7 +239,7 @@ impl DatabaseStore {
     ) -> Result<(), TabletError> {
         let stmt = self
             .engine
-            .begin_statement(&tx.0)
+            .begin_catalog_statement(&tx.0)
             .map_err(TabletError::transaction)?;
         let written = self
             .engine

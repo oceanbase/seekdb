@@ -4111,15 +4111,25 @@ impl Engine {
         Ok(())
     }
 
-    pub fn catalog_snapshot(&self, tx:&Transaction) -> Result<Snapshot> {
+    pub fn catalog_snapshot(&self, tx: &Transaction) -> Result<Snapshot> {
         self.reader.check_owner(&tx.owner)?;
-        let state=self.reader.state.read().unwrap();
-        let entry=state.transactions.get(&tx.id).ok_or(Error::Finished)?;
-        if entry.outcome()!=Outcome::Active {return Err(Error::Finished);}
-        let view=ReadView{version:state.latest_version,transaction:Some(OwnWrites{
-            tx:tx.id,sequence:entry.current_sequence(),view_clock:entry.read_state().view_clock(),
-        })};
-        Ok(self.reader.make_snapshot(&state,view,Some(entry)))
+        self.catalog_snapshot_locked(&self.reader.state.read().unwrap(), tx)
+    }
+
+    fn catalog_snapshot_locked(&self, state: &State, tx: &Transaction) -> Result<Snapshot> {
+        let entry = state.transactions.get(&tx.id).ok_or(Error::Finished)?;
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        let view = ReadView {
+            version: state.latest_version,
+            transaction: Some(OwnWrites {
+                tx: tx.id,
+                sequence: entry.current_sequence(),
+                view_clock: entry.read_state().view_clock(),
+            }),
+        };
+        Ok(self.reader.make_snapshot(state, view, Some(entry)))
     }
 
     fn snapshot_locked(
