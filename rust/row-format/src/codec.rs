@@ -339,7 +339,12 @@ impl RowCodec {
         row: &[u8],
     ) -> Result<Option<Vec<u8>>, Error> {
         let row = self.decode(primary, row, None)?;
-        self.index_key(column, unique, primary, row.values())
+        let (encoding, parts) = self.column_key(column)?;
+        let index = crate::IndexTarget {
+            tablet: storage_row::TabletId(0), column, encoding, parts, unique,
+            predicate: None, nulls_not_distinct: false,
+        };
+        Ok(index.entries(self, primary, row.values())?.pop().map(|entry| entry.key))
     }
 
     pub fn index_key(

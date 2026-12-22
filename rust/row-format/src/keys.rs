@@ -63,11 +63,56 @@ impl RowCodec {
             .position(|c| c.id == column)
             .ok_or(Error::UnknownColumn)?;
         let ty = &self.layout().column(slot).ok_or(Error::InvalidRow)?.sql_type;
-        if ty.base_type().is_signed_integer() {
+        if self.compact_primary() && ty.base_type().is_signed_integer() {
             Ok((super::IndexEncoding::Signed, Vec::new()))
         } else {
             Ok((super::IndexEncoding::Tuple, vec![KeyPart::Column(slot, KeyFormat::new(ty, KeyOrder::default()))]))
         }
+    }
+}
+
+// A variable locator is stored once. Its length lives outside the ordered
+// bytes so even an empty string or a short primary prefix sorts correctly.
+// The high bit distinguishes unique values from nullable-key suffixes.
+const IN_VALUE: u32 = 1 << 31;
+
+fn split_locator<'a>(
+    compact: bool, key: &'a [u8], payload: &'a [u8],
+) -> Result<(&'a [u8], &'a [u8]), Error> {
+    if compact {
+        return payload.split_at_checked(8).ok_or(Error::InvalidRow);
+    }
+    let (word, body) = payload.split_first_chunk::<4>().ok_or(Error::InvalidRow)?;
+    let word = u32::from_le_bytes(*word);
+    let len = (word & !IN_VALUE) as usize;
+    if len == 0 { return Err(Error::InvalidRow); }
+    if word & IN_VALUE != 0 {
+        body.split_at_checked(len).ok_or(Error::InvalidRow)
+    } else {
+        let start = key.len().checked_sub(len).ok_or(Error::InvalidRow)?;
+        Ok((&key[start..], body))
+    }
+}
+
+impl RowCodec {
+    pub fn index_locator<'a>(&self, key: &'a [u8], payload: &'a [u8]) -> Result<&'a [u8], Error> {
+        split_locator(self.compact_primary(), key, payload).map(|(locator, _)| locator)
+    }
+
+    fn index_payload(&self, primary: &[u8], in_key: bool) -> Option<Vec<u8>> {
+        if self.compact_primary() || primary.is_empty() {
+            return None;
+        }
+        // row_key bounds the key by MAX_ROW_BYTES (< 2^31).
+        let mut payload = Vec::with_capacity(4 + if in_key { 0 } else { primary.len() });
+        let word = primary.len() as u32 | if in_key { 0 } else { IN_VALUE };
+        payload.extend_from_slice(&word.to_le_bytes());
+        if !in_key { payload.extend_from_slice(primary); }
+        Some(payload)
+    }
+
+    fn posting(&self, key: Vec<u8>, primary: &[u8]) -> storage_row::IndexRow {
+        storage_row::IndexRow { key, value: self.index_payload(primary, true) }
     }
 }
 
@@ -170,7 +215,7 @@ impl IndexTarget {
                 op.append(&mut key, bytes).ok_or(Error::InvalidRow)?;
             }
             key.extend_from_slice(primary);
-            return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow::key_only(key)]));
+            return Ok(storage_row::IndexRows::from_buf([codec.posting(key, primary)]));
         }
         if self.encoding == super::IndexEncoding::ScalarHash {
             let [KeyPart::Column(slot, ..)] = self.parts.as_slice() else {
@@ -180,7 +225,7 @@ impl IndexTarget {
             let Some(hash) = scalar_hash(field)? else { return Ok(Default::default()) };
             let mut key = super::key(hash).to_vec();
             key.extend_from_slice(primary);
-            return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow::key_only(key)]));
+            return Ok(storage_row::IndexRows::from_buf([codec.posting(key, primary)]));
         }
         if matches!(self.encoding, super::IndexEncoding::RecordHash | super::IndexEncoding::RecordArray) {
             let [KeyPart::Record(eval, layout, _)] = self.parts.as_slice() else {
@@ -201,7 +246,7 @@ impl IndexTarget {
             };
             return Ok(keys.into_iter().map(|mut key| {
                 key.extend_from_slice(primary);
-                storage_row::IndexRow::key_only(key)
+                codec.posting(key, primary)
             }).collect());
         }
         if self.encoding.inverted() {
@@ -224,7 +269,7 @@ impl IndexTarget {
                         let mut key = Vec::with_capacity(entry.len() + primary.len() + 4);
                         append(&mut key, &ScalarValue::binary(entry.into_bytes().into()))?;
                         key.extend_from_slice(primary);
-                        Ok(storage_row::IndexRow::key_only(key))
+                        Ok(codec.posting(key, primary))
                     }).collect();
             }
             let hashes = match self.encoding {
@@ -246,23 +291,42 @@ impl IndexTarget {
                 let mut key = Vec::with_capacity(9 + primary.len());
                 append(&mut key, &ScalarValue::integer(hash))?;
                 key.extend_from_slice(primary);
-                Ok(storage_row::IndexRow::key_only(key))
+                Ok(codec.posting(key, primary))
             }).collect();
         }
         if self.parts.is_empty() {
             return Ok(codec.index_key(self.column, self.unique, primary, row)?
-                .map(storage_row::IndexRow::key_only).into_iter().collect());
+                .map(|key| storage_row::IndexRow {
+                    key, value: codec.index_payload(primary, !self.unique),
+                }).into_iter().collect());
         }
         let mut key = Vec::new();
         if self.encoding == super::IndexEncoding::TextRange {
             // Order the members of each 64-locator block by value. MVCC
             // then selects exactly the visible extrema for a given snapshot.
-            let locator = u64::from_be_bytes(*primary.first_chunk().ok_or(Error::InvalidRow)?);
+            let mut prefix = [0; 8];
+            let len = primary.len().min(prefix.len());
+            prefix[..len].copy_from_slice(&primary[..len]);
+            let locator = u64::from_be_bytes(prefix);
             key.extend_from_slice(&(locator >> 6).to_be_bytes());
         }
         let mut included = Vec::new();
         let mut has_null = false;
+        // Consecutive trailing index columns can already contain a leading
+        // portion of the primary key. Keep a contiguous locator for reads.
+        let mut overlap = 0;
+        let mut overlap_start = 0;
         for part in &self.parts {
+            if !codec.compact_primary() && !checking && !matches!(part, KeyPart::Included(_)) {
+                match part {
+                    KeyPart::Column(slot, format) if format.order == KeyOrder::default() => {
+                        if codec.primary_slots().get(overlap) != Some(slot) { overlap = 0; }
+                        if overlap == 0 { overlap_start = key.len(); }
+                        if codec.primary_slots().get(overlap) == Some(slot) { overlap += 1; }
+                    }
+                    _ => overlap = 0,
+                }
+            }
             let value;
             let (field, format) = match part {
                 KeyPart::Included(id) => {
@@ -317,16 +381,18 @@ impl IndexTarget {
         if checking && has_null && !self.nulls_not_distinct {
             return Ok(Default::default());
         }
-        if !self.unique || (has_null && !self.nulls_not_distinct) {
-            key.extend_from_slice(primary);
+        let append_locator = !self.unique || (has_null && !self.nulls_not_distinct);
+        if append_locator {
+            let skip = if overlap == 0 { 0 } else { key.len() - overlap_start };
+            if skip > 0 && !primary.starts_with(&key[overlap_start..]) {
+                return Err(Error::InvalidRow);
+            }
+            key.extend_from_slice(&primary[skip..]);
         }
-        let value = if checking || included.is_empty() {
-            None
-        } else {
-            let mut image = primary.to_vec();
-            image.extend(codec.encode_projection(row, &included)?);
-            Some(image)
-        };
+        let mut value = codec.index_payload(primary, append_locator || overlap == codec.primary_slots().len());
+        if !checking && !included.is_empty() {
+            value.get_or_insert_with(|| primary.to_vec()).extend(codec.encode_projection(row, &included)?);
+        }
         Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow { key, value }]))
     }
 }
@@ -367,6 +433,7 @@ pub struct UniqueProbe {
     pub tablet: storage_row::TabletId,
     order: Vec<(usize, KeyFormat)>,
     signed: bool,
+    compact_primary: bool,
 }
 
 impl super::LeafStorage {
@@ -378,11 +445,15 @@ impl super::LeafStorage {
                 .ok_or(Error::InvalidRow)
         };
         let Some(index) = index else {
-            let primary = self.codec.columns()[self.codec.primary_slot()].id;
+            let order = self.codec.primary_slots().iter().map(|&slot| {
+                let col = &self.codec.columns()[slot];
+                Ok((position(col.id)?, KeyFormat::new(&col.column_type.sql_type, KeyOrder::default())))
+            }).collect::<Result<_, Error>>()?;
             return Ok(UniqueProbe {
                 tablet: self.base.tablet,
-                order: vec![(position(primary)?, KeyFormat::default())],
-                signed: true,
+                order,
+                signed: self.codec.compact_primary(),
+                compact_primary: self.codec.compact_primary(),
             });
         };
         if !index.unique || index.predicate.is_some() {
@@ -406,6 +477,7 @@ impl super::LeafStorage {
             tablet: index.tablet,
             order,
             signed: index.parts.is_empty(),
+            compact_primary: self.codec.compact_primary(),
         })
     }
 }
@@ -421,7 +493,7 @@ impl UniqueProbe {
         if self.tablet == base {
             Ok(key)
         } else {
-            payload.get(..8).ok_or(Error::InvalidRow)
+            split_locator(self.compact_primary, key, payload).map(|(locator, _)| locator)
         }
     }
 
@@ -500,7 +572,7 @@ impl IndexTarget {
         included.sort_unstable();
         included.dedup();
         if keys.is_empty() || !required.iter().all(|id| {
-            codec.columns()[codec.primary_slot()].id == *id
+            codec.primary_slots().iter().any(|&slot| codec.key_only(slot) && codec.columns()[slot].id == *id)
                 || keys.iter().any(|&slot| codec.columns()[slot].id == *id)
                 || included.iter().any(|&column| u64::from(column) == *id)
         }) {
@@ -514,10 +586,10 @@ impl CoveringKey {
     pub fn slots(&self) -> &[usize] { &self.keys }
 
     pub fn decode(&self, codec: &RowCodec, mut key: &[u8], payload: &[u8]) -> Result<Vec<ScalarValue>, Error> {
-        let (locator, image) = payload.split_at_checked(8).ok_or(Error::InvalidRow)?;
+        let (locator, image) = split_locator(codec.compact_primary(), key, payload)?;
         let mut values = if self.included.is_empty() {
             let mut row = vec![ScalarValue::NULL; codec.layout().len()];
-            row[codec.primary_slot()] = ScalarValue::bigint(decode_signed(locator)?);
+            codec.restore_primary(locator, &mut row)?;
             row
         } else {
             codec.decode(locator, image, Some(&self.included))?.into_values()
@@ -723,5 +795,52 @@ mod tests {
         for n in ["0.00", "1.200", "NaN", "Infinity", "-Infinity"] {
             check(n, b"foo", 0.0, b"1 mon");
         }
+    }
+
+    #[test]
+    fn secondary_keys_share_a_variable_locator_across_nullable_and_covering_paths() {
+        use storage_row::TabletId;
+        let codec = RowCodec::new(VersionedColumns::initial(vec![
+            ColumnDefinition::for_create(16, b"k".to_vec(), ColumnKind::Varbinary, 512, 1, false),
+            ColumnDefinition::for_create(17, b"i".to_vec(), ColumnKind::Signed(IntegerWidth::I32), 4, 2, false),
+            ColumnDefinition::for_create(18, b"v".to_vec(), ColumnKind::Signed(IntegerWidth::I32), 4, 0, true),
+        ])).unwrap();
+        let leaf = crate::LeafStorage { codec, base: TabletId(1).into(), indexes: vec![] };
+        let codec = &leaf.codec;
+        let part = |slot| KeyPart::Column(slot, KeyFormat::new(
+            &codec.layout().column(slot).unwrap().sql_type, KeyOrder::default()));
+        let mut index = IndexTarget {
+            tablet: TabletId(2), column: 18, encoding: IndexEncoding::Tuple,
+            predicate: None, unique: true, nulls_not_distinct: false, parts: vec![part(2)],
+        };
+        let mut row = [ScalarValue::binary(vec![0; 210].into()), ScalarValue::integer(6), ScalarValue::integer(1)];
+        let primary = crate::row_key(codec, &row).unwrap();
+        let probe = leaf.unique_probe(None, &[17, 16]).unwrap();
+        assert_eq!(probe.key(&[row[1].clone(), row[0].clone()]).unwrap(), primary.as_slice());
+        let check = |index: &IndexTarget, row: &[ScalarValue], in_key: bool| {
+            let image = codec.encode(row, None, 4).unwrap();
+            let entry = index.entries(codec, &primary, row).unwrap().pop().unwrap();
+            assert!(index.backfill(codec, &primary, &image).unwrap()[0] == entry);
+            let payload = entry.value_or(&primary);
+            assert_eq!(codec.index_locator(&entry.key, payload).unwrap(), primary.as_slice());
+            assert_eq!(entry.key.ends_with(&primary), in_key);
+            assert_eq!(payload.len(), if in_key { 4 } else { 4 + primary.len() });
+            assert!(codec.index_locator(&entry.key, &payload[..3]).is_err());
+            assert_eq!(index.covering_key(codec).unwrap().decode(codec, &entry.key, payload).unwrap(), row);
+            entry.key
+        };
+        let original = check(&index, &row, false);
+        assert_eq!(original, leaf.unique_probe(Some(&index), &[18]).unwrap().key(&row[2..]).unwrap());
+        row[2] = ScalarValue::NULL;
+        check(&index, &row, true);
+        row[2] = ScalarValue::integer(1);
+        index.unique = false;
+        let expected = check(&index, &row, true);
+        index.parts.push(part(0));
+        assert_eq!(check(&index, &row, true), expected);
+        index.parts.push(part(1));
+        assert_eq!(check(&index, &row, true), expected);
+        index.unique = true;
+        assert_eq!(check(&index, &row, true), expected);
     }
 }
