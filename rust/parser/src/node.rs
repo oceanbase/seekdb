@@ -15,6 +15,15 @@
 use crate::ast;
 pub(crate) use ast::NodeKind as Kind;
 
+/// The caller owns the policy and the diagnostic for names that may
+/// designate either a SQL column or an external parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameConflict<'a> {
+    PreferParameter,
+    PreferColumn,
+    Error(&'a str),
+}
+
 pub(crate) fn valid_function_name(name: &str) -> bool {
     !["any", "some", "value", "unknown", "hybrid_search"]
         .iter().any(|invalid| name.eq_ignore_ascii_case(invalid))
@@ -237,15 +246,29 @@ impl Node {
         crate::expression::is_literal(node).then(|| crate::expression::expression_literal(node))
     }
 
-    pub fn pl_variable(&self) -> Option<(usize, &[Self], crate::VariableConflict)> {
+    pub(crate) fn parameter_candidate(column: Self, parameter: Self, mode: NameConflict<'_>) -> Self {
+        let mut candidate = Self::new(Kind::ParameterCandidate, vec![column, parameter]);
+        candidate.start = candidate.children[0].start;
+        candidate.end = candidate.children[0].end;
+        candidate.value = match mode {
+            NameConflict::PreferParameter => 0,
+            NameConflict::PreferColumn => 1,
+            NameConflict::Error(detail) => {
+                candidate.text = detail.into();
+                2
+            }
+        };
+        candidate
+    }
+
+    pub fn external_parameter(&self) -> Option<(usize, &[Self], NameConflict<'_>)> {
         let node = self.unparenthesized();
-        if node.kind != Kind::PlVariable { return None; }
+        if node.kind != Kind::ParameterCandidate { return None; }
         let [column, parameter] = node.children.as_slice() else { return None };
-        use crate::VariableConflict::*;
         let mode = match node.value {
-            n if n == UseColumn as u64 => UseColumn,
-            n if n == UseVariable as u64 => UseVariable,
-            _ => Error,
+            0 => NameConflict::PreferParameter,
+            1 => NameConflict::PreferColumn,
+            _ => NameConflict::Error(node.text.as_str()),
         };
         Some((parameter.value as usize, column.column_path()?, mode))
     }

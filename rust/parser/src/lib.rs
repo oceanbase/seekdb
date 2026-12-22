@@ -117,7 +117,7 @@ pub use lex::{
 };
 pub use literal_context::{literal_contexts, LiteralContext, LiteralContextError};
 pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};
-pub use node::Node;
+pub use node::{NameConflict, Node};
 pub use numeric::{UnaryOperand, UnaryResolution};
 pub use parser::{parse, Parsed};
 pub use prefix::{

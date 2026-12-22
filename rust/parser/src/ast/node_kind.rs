@@ -215,7 +215,7 @@ pub enum NodeKind {
     Bool,
     Null,
     Parameter,
-    PlVariable,
+    ParameterCandidate,
     Parenthesized,
     OdbcEscape,
     Unary,

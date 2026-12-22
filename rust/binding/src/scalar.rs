@@ -39,7 +39,7 @@ pub(crate) enum OperandInput<'sql> {
     InsertedColumn(&'sql [Node]),
     Constant(Expr),
     Parameter(usize),
-    PlVariable { path: &'sql [Node], index: usize, mode: parser::VariableConflict },
+    ParameterCandidate { path: &'sql [Node], index: usize, mode: parser::NameConflict<'sql> },
     ViewVariable,
     BinaryOperator {
         offset: Option<usize>,
@@ -196,8 +196,8 @@ impl<'sql> OperandInput<'sql> {
             return crate::function::CallInput::read(call, node.unparenthesized().span().start, context, depth);
         }
 
-        if let Some((index, path, mode)) = node.pl_variable() {
-            return Some(Self::PlVariable { path, index, mode });
+        if let Some((index, path, mode)) = node.external_parameter() {
+            return Some(Self::ParameterCandidate { path, index, mode });
         }
 
         if let Some(literal) = node.literal() {
@@ -374,7 +374,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::PlVariable { .. } | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            Self::ParameterCandidate { .. } | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
             Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::MinMax(_, operands)
@@ -542,8 +542,8 @@ impl<'sql> OperandInput<'sql> {
                 Expr::Literal(Box::new(query::Literal{bytes:value.to_le_bytes().into(),return_type:ty,form:query::LiteralForm::Temporal}))
             }
             Self::StatementTimestamp{utc,with_zone,precision}=>Expr::StatementTimestamp{utc:*utc,with_zone:*with_zone,precision:*precision},
-            Self::PlVariable { path, index, mode } => {
-                if *mode == parser::VariableConflict::UseVariable {
+            Self::ParameterCandidate { path, index, mode } => {
+                if *mode == parser::NameConflict::PreferParameter {
                     return Self::Parameter(*index).bind(scope, context, location, parameters);
                 }
                 let input = Namespace {
@@ -551,12 +551,14 @@ impl<'sql> OperandInput<'sql> {
                     ..*scope
                 };
                 match Self::Column(path).bind(&input, context, location, parameters) {
-                    Ok(Some(column)) if *mode == parser::VariableConflict::UseColumn => return Ok(Some(column)),
+                    Ok(Some(column)) if *mode == parser::NameConflict::PreferColumn => return Ok(Some(column)),
                     Ok(Some(_)) => {
                         let name = path.iter().map(|n| String::from_utf8_lossy(n.as_text())).collect::<Vec<_>>().join(".");
                         let mut report = sql_error::Diagnostic::error(sql_error::SqlState::AMBIGUOUS_COLUMN,
                             format!(r#"column reference "{name}" is ambiguous"#));
-                        report.detail = Some("It could refer to either a PL/pgSQL variable or a table column.".into());
+                        if let parser::NameConflict::Error(detail) = mode {
+                            report.detail = Some((*detail).into());
+                        }
                         return Err(report.at_offset(path[0].span().start).into());
                     }
                     Ok(None) => return Ok(None),

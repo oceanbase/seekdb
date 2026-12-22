@@ -182,11 +182,11 @@ impl ParsedStatement<'_> {
         }
     }
 
-    pub(crate) fn bind_locals<T: PartialEq>(
-        &mut self, mode: parser::VariableConflict, lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+    pub(crate) fn bind_external_parameters<T: PartialEq>(
+        &mut self, mode: parser::NameConflict<'_>, lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
     ) -> error::Result<Vec<T>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
-        parsed.bind_locals(mode, lookup).map_err(|(name, offset)| {
+        parsed.bind_external_parameters(mode, lookup).map_err(|(name, offset)| {
             let mut diagnostic = sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_PARAMETER,
                 format!("there is no parameter {name}"));
             diagnostic.position = character_position(self.source, self.leading, offset);
@@ -194,7 +194,7 @@ impl ParsedStatement<'_> {
         })
     }
 
-    pub(crate) fn check_block_parameters(&self, supplied: usize) -> error::Result<()> {
+    pub(crate) fn check_parameters(&self, supplied: usize) -> error::Result<()> {
         let count = self.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
         if count <= supplied {
             return Ok(());

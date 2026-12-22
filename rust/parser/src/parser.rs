@@ -77,14 +77,14 @@ impl Parsed {
 
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
-    pub fn bind_locals<T: PartialEq>(
+    pub fn bind_external_parameters<T: PartialEq>(
         &mut self,
-        mode: crate::VariableConflict,
+        mode: crate::NameConflict<'_>,
         lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
     ) -> Result<Vec<T>, (String, usize)> {
         fn bind<T: PartialEq>(
             node: &mut Node,
-            mode: crate::VariableConflict,
+            mode: crate::NameConflict<'_>,
             lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
             used: &mut Vec<T>,
             sort_key: bool,
@@ -113,13 +113,10 @@ impl Parsed {
             parameter.start = node.start;
             parameter.end = node.end;
             if node.column_path().is_some_and(|path| {
-                mode != crate::VariableConflict::UseVariable || (sort_key && path.len() == 1)
+                mode != crate::NameConflict::PreferParameter || (sort_key && path.len() == 1)
             }) {
-                let original = std::mem::replace(node, Node::new(Kind::PlVariable, Vec::new()));
-                node.start = original.start;
-                node.end = original.end;
-                node.children = vec![original, parameter];
-                node.value = mode as u64;
+                let column = std::mem::replace(node, Node::new(Kind::Missing, Vec::new()));
+                *node = Node::parameter_candidate(column, parameter, mode);
             } else {
                 *node = parameter;
             }
@@ -207,13 +204,13 @@ mod tests {
             _ => None,
         };
         let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v, b.r.v FROM t");
-        assert_eq!(query.bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [7, 3, 8]);
+        assert_eq!(query.bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap(), [7, 3, 8]);
         assert_eq!(query.parameters(), 3);
         for sql in [b"INSERT INTO t(v) VALUES (1)".as_slice(), b"UPDATE t SET v = 1"] {
-            assert!(statement(sql).bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap().is_empty());
+            assert!(statement(sql).bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap().is_empty());
         }
-        assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [3, 7]);
-        assert_eq!(statement(b"SELECT v,$1").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap_err(), ("$1".into(), 9));
+        assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap(), [3, 7]);
+        assert_eq!(statement(b"SELECT v,$1").bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap_err(), ("$1".into(), 9));
     }
 
     #[test]

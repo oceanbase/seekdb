@@ -387,7 +387,14 @@ impl Session {
                         _ => VariableConflict::Error,
                     }
                 });
-                for (slot, field) in parsed.bind_locals(mode, |label, name, field| {
+                let conflict = match mode {
+                    parser::VariableConflict::UseVariable => parser::NameConflict::PreferParameter,
+                    parser::VariableConflict::UseColumn => parser::NameConflict::PreferColumn,
+                    parser::VariableConflict::Error => parser::NameConflict::Error(
+                        "It could refer to either a PL/pgSQL variable or a table column.",
+                    ),
+                };
+                for (slot, field) in parsed.bind_external_parameters(conflict, |label, name, field| {
                     if let Some(field) = field {
                         let slot = ns.lookup(scope, label, name)?;
                         return Some((slot, Some(frame.field_index(slot, field)?)));
@@ -451,7 +458,7 @@ impl Session {
                     types.push(Some(ty));
                     parameters.push(value);
                 }
-                parsed.check_block_parameters(types.len())?;
+                parsed.check_parameters(types.len())?;
             }
         }
         Ok((parsed, types, parameters))
@@ -569,7 +576,7 @@ impl Session {
     ) -> error::Result<crate::session::ReadPlan> {
         let current = access.settings.map(|(_, s)| s).unwrap_or(&self.settings);
         let parsed = parse(source, Self::compile_settings_for(current))?;
-        parsed.check_block_parameters(args.len())?;
+        parsed.check_parameters(args.len())?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
