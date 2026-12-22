@@ -85,8 +85,8 @@ impl Resolver<'_, '_> {
             .map_err(|_| Error::InvalidCatalog)?
             .unwrap_or(100);
         let mut heap = row_store::HeapPages::default();
-        self.visit_heap(&class, |codec, _, image| {
-            heap.place(codec.heap_tuple_bytes(image).map_err(|_| Error::InvalidCatalog)?, factor);
+        self.visit_heap(&class, |codec, key, image| {
+            heap.place(codec.heap_tuple_bytes(key, image).map_err(|_| Error::InvalidCatalog)?, factor);
             Ok(())
         })?;
         Ok(Some(heap.bytes()))

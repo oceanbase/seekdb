@@ -593,22 +593,55 @@ impl RowCodec {
 
     /// PostgreSQL tuple width for the visible row image. The primary key
     /// travels separately in storage but occupies its declared heap slot.
-    pub fn heap_tuple_bytes(&self, image: &[u8]) -> Result<usize, Error> {
+    pub fn heap_tuple_bytes(&self, key: &[u8], image: &[u8]) -> Result<usize, Error> {
         let mut widths = vec![None; self.columns.len()];
+        // Only variable-width key fields need reassembly. Keep unrelated
+        // external and compressed columns out of the decoder.
+        let mut primary = Vec::new();
+        for &slot in self.primary_slots() {
+            let column = &self.columns[slot];
+            if column.visibility != ColumnVisibility::Visible { continue; }
+            let ty = column.column_type.sql_type.base_type();
+            let len = if ty.is_named_enum() { 4 } else { ty.oid().len_bytes() };
+            if len > 0 {
+                widths[slot] = Some((len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 }));
+            } else if primary.is_empty() {
+                primary.resize(self.layout.len(), ScalarValue::NULL);
+                self.restore_primary(key, &mut primary)?;
+            }
+        }
         self.visit_values(image, None, |slot, column, raw| {
             if let Some(bytes) = raw {
-                let len = column.sql_type.base_type().oid().len_bytes();
-                widths[slot] = Some(if len > 0 {
-                    (len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 })
-                } else {
-                    self.toast.heap_field(slot, bytes)?
-                });
+                let ty = column.sql_type.base_type();
+                let len = ty.oid().len_bytes();
+                if !primary.is_empty() && self.primary_slots.contains(&slot)
+                    && KeyFormat::new(ty, KeyOrder::default()).compact_image() {
+                    let mut image = bytes;
+                    crate::keys::complete(ty, &mut primary[slot], &mut image).ok()?;
+                    if !image.is_empty() { return None; }
+                } else if widths[slot].is_none() {
+                    widths[slot] = Some(if len > 0 {
+                        (len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 })
+                    } else {
+                        self.toast.heap_field(slot, bytes)?
+                    });
+                }
             }
             Some(())
         })?;
-        let key = self.columns[self.primary_slot()].column_type.sql_type.base_type().oid().len_bytes();
-        if key > 0 {
-            widths[self.primary_slot()] = Some((key as usize, key as usize));
+        for &slot in self.primary_slots() {
+            if widths[slot].is_some() || self.columns[slot].visibility != ColumnVisibility::Visible {
+                continue;
+            }
+            let value = primary.get(slot).ok_or(Error::InvalidRow)?;
+            let numeric;
+            let bytes = if let Ok(Some(n)) = value.as_decimal() {
+                numeric = n.to_sql_text();
+                numeric.as_bytes()
+            } else {
+                value.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?
+            };
+            widths[slot] = self.toast.heap_field(slot, bytes);
         }
         let visible = || self.columns.iter().zip(&widths)
             .filter(|(column, _)| column.visibility == ColumnVisibility::Visible);
@@ -1027,6 +1060,10 @@ mod tests {
         assert!(row_key(&codec, &other).unwrap() < key);
         assert_eq!(codec.encode(&other, None, 1).unwrap(), image);
         assert_eq!(codec.projection(&[1, 2]).unwrap(), Some(Vec::new()));
+        let wide = [row[0].clone(), ScalarValue::binary(vec![b'x'; 110].into()), row[2].clone()];
+        let wide_key = row_key(&codec, &wide).unwrap();
+        assert!(codec.heap_tuple_bytes(&wide_key, &image).unwrap()
+            > codec.heap_tuple_bytes(&key, &image).unwrap() + 96);
         assert!(matches!(codec.encode_primary(&[row[2].clone(), ScalarValue::NULL]), Err(Error::NotNull { slot: 1 })));
         let mut bad = columns;
         bad.columns[1].definition.key_position = 3;
