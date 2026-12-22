@@ -37,7 +37,15 @@ impl<E> BatchSource for PortalScan<E> {
     }
 }
 
-pub trait PortalReader: StatementReader {
+pub trait PortalReader: IndexReader {
+    fn portal_index(
+        &self,
+        base: &Self::Storage,
+        probe: &Self::Probe,
+        key: &IndexSearch,
+        check: &mut dyn FnMut() -> Result<(), Self::Error>,
+    ) -> Result<PortalScan<Self::Error>, Self::Error>;
+
     fn portal_scan(
         &self,
         table: &Self::Table,
@@ -80,7 +88,7 @@ impl<E: 'static> Portal<E> {
         }
     }
 
-    pub fn next<R: PortalReader<Error = E>>(
+    pub fn next<R: StatementReader<Error = E>>(
         &mut self,
         plan: &PhysicalPlan<R::Table, R::Index>,
         parameters: &[ScalarValue],
@@ -112,7 +120,7 @@ impl<E: 'static> Portal<E> {
         self.child.get_or_insert_with(|| Box::new(Self::empty()))
     }
 
-    fn pull<R: PortalReader<Error = E>>(
+    fn pull<R: StatementReader<Error = E>>(
         &mut self,
         node: &PhysicalNode<R::Table, R::Index>,
         inputs: Inputs<'_>,
@@ -321,7 +329,7 @@ impl<E: 'static> Portal<E> {
     }
 }
 
-fn inner_rows<R: PortalReader>(
+fn inner_rows<R: StatementReader>(
     cache: &mut Option<Arc<Vec<Row>>>,
     inner: &Inner<R::Table, R::Index>,
     bounds: ScanBounds,

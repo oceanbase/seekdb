@@ -214,6 +214,21 @@ impl ScanReader for PointReader {
     }
 }
 
+impl executor::PortalReader for PointReader {
+    fn portal_scan(
+        &self, _: &Self::Table, _: Option<&[usize]>, _: ScanBounds,
+    ) -> Result<executor::PortalScan<Self::Error>, Self::Error> {
+        Err(Self::invalid_row())
+    }
+
+    fn portal_index(
+        &self, _: &Self::Storage, _: &Self::Probe, _: &executor::plan::IndexSearch,
+        _: &mut dyn FnMut() -> Result<(), Self::Error>,
+    ) -> Result<executor::PortalScan<Self::Error>, Self::Error> {
+        Err(Self::invalid_row())
+    }
+}
+
 impl IndexReader for PointReader {
     type Index = ();
     type Probe = std::convert::Infallible;
