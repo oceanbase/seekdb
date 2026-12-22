@@ -14,6 +14,7 @@
 
 //! Group independently inside a partition only when its boundary can
 //! be determined from the grouping expressions. Otherwise combine states.
+mod workers;
 use super::*;
 use executor::plan::{Projection, SortKey};
 use optimizer::LogicalPlan;
@@ -174,7 +175,9 @@ impl Request {
                 }
             }
         }
-        self.rewrite(root, catalog)
+        self.rewrite(root, catalog)?;
+        workers::merge_order(root);
+        Ok(())
     }
 
     fn rewrite<C: PlanCatalog>(
@@ -305,6 +308,21 @@ impl Request {
             hashed,
             having,
         };
+        if (!self.ordered || outer_sort) && tests.is_empty() {
+            if let Some(settings) = catalog.partition_parallelism(table, &groups)? {
+                if let Some(path) = workers::choose(
+                    &settings,
+                    &groups,
+                    &local,
+                    expressions,
+                    partial.as_ref(),
+                    self.groups,
+                ) {
+                    *root = path.build(groups, &local, expressions);
+                    return Ok(());
+                }
+            }
+        }
         let nested = groups.len() > 1;
         let mut plans = vec![];
         for group in groups {

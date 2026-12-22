@@ -112,7 +112,7 @@ impl Labels {
         node: &Node,
     ) -> Option<Vec<String>> {
         let mut next = 0;
-        self.walk(access, node, &mut next, true)
+        self.walk(access, node, &mut next, true, false)
     }
     fn alias(&self, i: usize) -> String {
         if i == 0 {
@@ -134,17 +134,20 @@ impl Labels {
         node: &Node,
         next: &mut usize,
         output: bool,
+        parallel: bool,
     ) -> Option<Vec<String>> {
         let n = *next;
         let mut lines = vec![];
         let input = match node {
-            Node::Projection { input, .. } => return self.walk(access, input, next, output),
+            Node::Projection { input, .. } => {
+                return self.walk(access, input, next, output, parallel)
+            }
             Node::Limit { input, .. } => {
                 lines.push("Limit".into());
                 input
             }
             Node::Filter { input, predicates } => {
-                let mut rows = self.walk(access, input, next, output)?;
+                let mut rows = self.walk(access, input, next, output, parallel)?;
                 let tests = if matches!(input.as_ref(), Node::Aggregate { .. }) {
                     &self.having
                 } else {
@@ -177,7 +180,7 @@ impl Labels {
                 };
                 lines.push("Sort".into());
                 lines.push(format!("  Sort Key: {name}"));
-                let rows = self.walk(access, input, next, false)?;
+                let rows = self.walk(access, input, next, false, parallel)?;
                 child(&mut lines, rows);
                 return Some(lines);
             }
@@ -244,17 +247,32 @@ impl Labels {
                 } else if !keys.is_empty() {
                     lines.push(format!("  Group Key: {}", self.group_key(n)))
                 }
-                let rows = self.walk(access, input, next, false)?;
+                let rows = self.walk(access, input, next, false, parallel)?;
                 child(&mut lines, rows);
                 return Some(lines);
             }
+            Node::Gather {
+                input,
+                mode: executor::plan::GatherMode::Partitions { workers, .. },
+                keys,
+                ..
+            } => {
+                lines.push(if keys.is_empty() {
+                    "Gather".into()
+                } else {
+                    "Gather Merge".into()
+                });
+                lines.push(format!("  Workers Planned: {workers}"));
+                child(&mut lines, self.walk(access, input, next, output, true)?);
+                return Some(lines);
+            }
             Node::Append { children } => {
-                return self.append(access, children.iter().collect(), next, false)
+                return self.append(access, children.iter().collect(), next, false, parallel)
             }
             Node::MergeAppend { .. } => {
                 let mut nodes = vec![];
                 collect(node, &mut nodes);
-                return self.append(access, nodes, next, true);
+                return self.append(access, nodes, next, true, false);
             }
             Node::Scan { table, .. } => {
                 let b = access.binding(table).ok()?;
@@ -266,11 +284,26 @@ impl Labels {
                     alias: self.alias(n),
                 };
                 *next += 1;
-                return Some(vec![range.path(access, node, false)?]);
+                use executor::plan::{PrimaryScan, ScanAccess};
+                let label = if matches!(
+                    node,
+                    Node::Scan {
+                        access: ScanAccess::Table(PrimaryScan::ParallelRanges(_)),
+                        ..
+                    }
+                ) {
+                    format!("Parallel {}", range.scan(access, table, false)?)
+                } else {
+                    range.path(access, node, false)?
+                };
+                return Some(vec![label]);
             }
             _ => return None,
         };
-        child(&mut lines, self.walk(access, input, next, output)?);
+        child(
+            &mut lines,
+            self.walk(access, input, next, output, parallel)?,
+        );
         Some(lines)
     }
 
@@ -280,12 +313,15 @@ impl Labels {
         children: Vec<&Node>,
         next: &mut usize,
         merge: bool,
+        parallel: bool,
     ) -> Option<Vec<String>> {
         let mut lines = if merge {
             vec![
                 "Merge Append".into(),
                 format!("  Sort Key: {}", self.group_key(*next)),
             ]
+        } else if parallel {
+            vec!["Parallel Append".into()]
         } else {
             vec!["Append".into()]
         };
@@ -295,13 +331,43 @@ impl Labels {
         if raw && *next == 0 {
             *next += 1
         }
-        for branch in children {
+        // Append schedules costly branches first. Alias numbers still
+        // follow the original range table, including intermediate parents.
+        let mut order = children
+            .iter()
+            .enumerate()
+            .map(|(i, child)| Some((first_leaf(access, child)?, i)))
+            .collect::<Option<Vec<_>>>()?;
+        order.sort_unstable();
+        let mut rows = vec![vec![]; children.len()];
+        for (_, i) in order {
+            let branch = children[i];
             if !raw && has_append(branch) {
                 *next += 1
             }
-            child(&mut lines, self.walk(access, branch, next, false)?);
+            rows[i] = self.walk(access, branch, next, false, false)?;
+        }
+        for branch in rows {
+            child(&mut lines, branch)
         }
         Some(lines)
+    }
+}
+fn first_leaf(access: &Access<'_>, mut node: &Node) -> Option<usize> {
+    loop {
+        match node {
+            Node::Projection { input, .. }
+            | Node::Sort { input, .. }
+            | Node::Filter { input, .. }
+            | Node::Aggregate { input, .. }
+            | Node::Gather { input, .. } => node = input,
+            Node::Append { children } => node = children.first()?,
+            Node::MergeAppend { children, .. } => node = &children[0],
+            Node::Scan { table, .. } => {
+                return access.binding(table).ok()?.leaves().next().map(|(i, _)| i)
+            }
+            _ => return None,
+        }
     }
 }
 fn grouped(mut node: &Node) -> bool {
@@ -314,6 +380,7 @@ fn has_append(mut node: &Node) -> bool {
     while let Node::Filter { input, .. }
     | Node::Projection { input, .. }
     | Node::Sort { input, .. }
+    | Node::Gather { input, .. }
     | Node::Aggregate { input, .. } = node
     {
         node = input

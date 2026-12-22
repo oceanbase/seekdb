@@ -144,6 +144,13 @@ pub struct ExtremumPath<T, I> {
     pub nulls_first: bool,
 }
 
+pub struct PartitionParallelism {
+    pub workers: usize,
+    pub setup: f32,
+    pub transfer: f32,
+    pub scan_workers: Vec<usize>,
+}
+
 pub struct ParallelScan {
     pub leader_end: Option<i64>,
     pub splits: Vec<i64>,
@@ -234,6 +241,8 @@ pub trait PlanCatalog {
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3])
         -> Result<Vec<JoinPartition<Self::Table, Self::Index>>, Self::Error> { Ok(Vec::new()) }
     fn partition_aggregation_enabled(&self) -> bool { false }
+    fn partition_parallelism(&self, _: &Self::Table, _: &[Vec<(Self::Table,f32)>])
+        -> Result<Option<PartitionParallelism>, Self::Error> { Ok(None) }
     fn grouping_partitions(&self, _: &Self::Table, _: &[query::Expr])
         -> Result<Option<Vec<Vec<(Self::Table, f32)>>>, Self::Error> { Ok(None) }
     fn aggregation_partitions(&self, _table: &Self::Table)
@@ -2828,7 +2837,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                         condition:JoinCondition{reuse:InnerReuse::Scan,on_probes:Vec::new(),lateral:false,parent_width:0,
                             predicates:Vec::new(),output:JoinOutput::Semi,left_nulls:None},
                     };
-                    let root=PhysicalNode::Gather{single_copy: false,input:Box::new(join),splits:scan.splits,leader_end:scan.leader_end,keys:Vec::new()};
+                    let root=PhysicalNode::Gather{mode: executor::plan::GatherMode::Ranges,input:Box::new(join),splits:scan.splits,leader_end:scan.leader_end,keys:Vec::new()};
                     let mut plan=lower::project_query(spec,lowering,root,limit)?;
                     plan.parameter_types.extend(parameters);
                     return Ok((plan,ColumnOrigins::Relations(origins)));

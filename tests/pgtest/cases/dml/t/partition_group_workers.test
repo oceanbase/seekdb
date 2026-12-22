@@ -1,0 +1,24 @@
+--disable_query_log
+SET enable_partitionwise_aggregate = on;
+SET max_parallel_workers_per_gather = 2;
+SET parallel_setup_cost = 1;
+SET min_parallel_table_scan_size = '8kB';
+CREATE TABLE gw(k int, v int) PARTITION BY RANGE(k);
+CREATE TABLE gw_a PARTITION OF gw FOR VALUES FROM (0) TO (2);
+CREATE TABLE gw_b PARTITION OF gw FOR VALUES FROM (2) TO (5);
+CREATE TABLE gw_c PARTITION OF gw FOR VALUES FROM (5) TO (6);
+INSERT INTO gw SELECT i%6, i%7 FROM generate_series(1,6000) i;
+ANALYZE gw;
+INSERT INTO gw VALUES(0,NULL),(3,NULL),(5,NULL);
+SELECT v,sum(k),avg(k),count(*) FROM gw GROUP BY v ORDER BY 1,2;
+SELECT k,array_agg(DISTINCT v),sum(v),count(*) FROM gw GROUP BY k ORDER BY 1,2;
+ALTER TABLE gw_b SET (parallel_workers=0);
+SELECT k,sum(v),avg(v),sum(k+v),count(*) FROM gw GROUP BY k ORDER BY 1,2;
+ALTER TABLE gw_a SET (parallel_workers=0);
+ALTER TABLE gw_c SET (parallel_workers=0);
+SELECT v,sum(k),avg(k),sum(k+v),count(*) FROM gw GROUP BY v ORDER BY 1,2;
+DROP TABLE gw;
+RESET min_parallel_table_scan_size;
+RESET parallel_setup_cost;
+RESET max_parallel_workers_per_gather;
+RESET enable_partitionwise_aggregate;

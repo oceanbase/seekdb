@@ -1201,6 +1201,40 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_some_and(|(_, settings)| settings.boolean(variables::Key::EnablePartitionwiseAggregate))
     }
 
+    fn partition_parallelism(&self, table: &BindingId, groups: &[Vec<(BindingId,f32)>])
+        -> error::Result<Option<codegen::PartitionParallelism>> {
+        use variables::{Key,Value};
+        let Some((_, settings)) = self.settings else { return Ok(None) };
+        let integer = |key| match settings.get(key) {
+            Some(Value::Integer(value)) => *value as usize,
+            _ => 0,
+        };
+        let cost = |key| match settings.get(key) {
+            Some(Value::Text(value)) => value.parse::<f32>().unwrap_or(f32::INFINITY),
+            _ => f32::INFINITY,
+        };
+        let workers = integer(Key::MaxParallelWorkersPerGather).min(8);
+        if workers == 0 || self.resolve(table)?.is_temporary() { return Ok(None) }
+        let mut scan_workers = vec![];
+        for (id, rows) in groups.iter().flatten() {
+            let binding = self.binding(id)?;
+            let Some((_,leaf)) = binding.leaves().next() else { return Ok(None) };
+            if leaf.is_temporary() { return Ok(None) }
+            let pages = (*rows * (28 + 4 * leaf.codec().layout().len()) as f32 / 8192.).ceil() as usize;
+            let mut threshold = integer(Key::MinParallelTableScanSize).max(1);
+            let mut count = 0;
+            while count < workers && pages >= threshold {
+                count += 1;
+                threshold = threshold.saturating_mul(3);
+            }
+            let requested = self.resolver()?.parallel_workers(leaf.oid())?.unwrap_or(count);
+            scan_workers.push(if has_heap_locator(leaf) { requested.min(workers) } else { 0 });
+        }
+        Ok(Some(codegen::PartitionParallelism {
+            workers, setup: cost(Key::ParallelSetupCost), transfer: cost(Key::ParallelTupleCost), scan_workers,
+        }))
+    }
+
     fn grouping_partitions(&self, table: &BindingId, keys: &[query::Expr])
         -> error::Result<Option<Vec<Vec<(BindingId, f32)>>>> {
         if table.is_virtual() || !self.partition_aggregation_enabled() || self.binding(table)?.selected.is_some() {

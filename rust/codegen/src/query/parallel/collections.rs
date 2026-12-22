@@ -126,7 +126,7 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
                 if let Some(scan) = catalog.parallel_scan(table, false, false, 1)? {
                     let child = std::mem::replace(source, Box::new(Node::OneRow));
                     **source = Node::Gather {
-                        single_copy: false,
+                        mode: executor::plan::GatherMode::Ranges,
                         input: child,
                         splits: scan.splits,
                         leader_end: None,
@@ -298,7 +298,7 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
         expressions: partial,
     };
     **input = Node::Gather {
-        single_copy: false,
+        mode: executor::plan::GatherMode::Ranges,
         input: Box::new(local),
         splits: scan.splits,
         leader_end: scan.leader_end,

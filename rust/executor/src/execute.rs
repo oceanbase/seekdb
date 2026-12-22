@@ -27,7 +27,7 @@ use crate::plan::IndexSearch;
 
 impl<'a> Inputs<'a> {
     fn new(parameters: &'a [ScalarValue]) -> Self {
-        Self { parameters, scan_slots: None }
+        Self { parameters, scan_slots: None, worker: None }
     }
 }
 
@@ -218,7 +218,7 @@ pub fn execute<R: StatementReader>(
     let slots = crate::projection::scan_slots(&plan.root);
     instantiate(
         &plan.root,
-        Inputs { parameters, scan_slots: slots.as_deref() },
+        Inputs { parameters, worker: None, scan_slots: slots.as_deref() },
         reader,
         control,
         eval,
@@ -236,6 +236,7 @@ pub fn execute<R: StatementReader>(
 
 #[derive(Clone, Copy)]
 struct Inputs<'a> {
+    worker: Option<(usize, &'a [Option<usize>])>,
     parameters: &'a [ScalarValue],
     scan_slots: Option<&'a [usize]>,
 }
@@ -495,7 +496,7 @@ fn instantiate_node<R: StatementReader>(
     };
     if let PhysicalNode::Append { children } | PhysicalNode::ValueRows { children } = append {
         let values = matches!(append, PhysicalNode::ValueRows { .. });
-        let mut children = children.iter();
+        let mut children = children.iter().enumerate();
         let mut rows = Vec::new().into_iter();
         let mut reservation = memory.reserve();
         return send_rows(
@@ -506,11 +507,19 @@ fn instantiate_node<R: StatementReader>(
                 if remaining == 0 {
                     return Ok(None);
                 }
-                let Some(child) = children.next() else { return Ok(None) };
+                let Some((index,child)) = children.next() else { return Ok(None) };
+                let worker = match inputs.worker {
+                    Some((id, owners)) => match owners.get(index).ok_or(Error::InvalidProgram)? {
+                        Some(owner) if *owner != id => continue,
+                        Some(_) => None,
+                        None => Some((id, &[][..])),
+                    },
+                    None => None,
+                };
                 reservation.resize(0)?;
                 let mut buffer = Vec::new();
                 let selected = crate::projection::scan_slots(child);
-                let branch = Inputs { parameters: params, scan_slots: selected.as_deref() };
+                let branch = Inputs { parameters: params, worker, scan_slots: selected.as_deref() };
                 instantiate(child, branch, reader, control, eval, memory, &mut |source| {
                     while let Some(batch) = page(source, &mut skip, &mut remaining, NonZeroUsize::new(64).unwrap())? {
                         check()?;
@@ -588,8 +597,8 @@ fn instantiate_node<R: StatementReader>(
             let bound = crate::plan::SortKey::bind_all(keys, &layout)?;
             let lhs = crate::projection::scan_slots(&children[0]);
             let rhs = crate::projection::scan_slots(&children[1]);
-            let left_inputs = Inputs { parameters: params, scan_slots: lhs.as_deref() };
-            let right_inputs = Inputs { parameters: params, scan_slots: rhs.as_deref() };
+            let left_inputs = Inputs { parameters: params, worker: None, scan_slots: lhs.as_deref() };
+            let right_inputs = Inputs { parameters: params, worker: None, scan_slots: rhs.as_deref() };
             instantiate(&children[0], left_inputs, reader, control, eval, memory, &mut |left| {
                 instantiate(&children[1], right_inputs, reader, control, eval, memory, &mut |right| {
                     crate::operators::merge(left, right, &bound, memory, &check, run)
@@ -1026,9 +1035,11 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::Gather { input, single_copy: true, .. } =>
+        PhysicalNode::Gather { input, mode: crate::plan::GatherMode::SingleCopy, .. } =>
             single_copy::gather(input, params, reader, control, run),
-        PhysicalNode::Gather { input, splits, leader_end, keys, single_copy: false } =>
+        PhysicalNode::Gather { input, keys, mode: crate::plan::GatherMode::Partitions { workers, owners }, .. } =>
+            partition_workers::gather(input, *workers, owners, keys, params, reader, control, memory, run),
+        PhysicalNode::Gather { input, splits, leader_end, keys, mode: crate::plan::GatherMode::Ranges } =>
             crate::parallel::gather(input, splits, *leader_end, keys, params, reader, control, memory, run),
         PhysicalNode::Scan { table, access } => scan(table, access, inputs, reader, control, eval.outer, run),
         PhysicalNode::IndexNestedLoopJoin(join) => {
@@ -1425,10 +1436,20 @@ fn scan<R: StatementReader>(
             let (candidates, source) = reader.ann(table, search)?;
             retrieval_rows(AnnScan::new(candidates, source, control), run)
         }
-        ScanAccess::Table(PrimaryScan::Serial(selection)) => {
+        ScanAccess::Table(path) if matches!(path,PrimaryScan::Serial(_)) || inputs.worker.is_some() => {
             let storage = prepare()?;
-            let Some(selection) = crate::access::resolve(*selection, params)? else {
-                return run(&mut |_| Ok(None));
+            let selection = match path {
+                PrimaryScan::Serial(selection) => {
+                    let Some(bounds) = crate::access::resolve(*selection, params)? else {
+                        return run(&mut |_| Ok(None));
+                    };
+                    bounds
+                }
+                PrimaryScan::ParallelRanges(ranges) => {
+                    let (id, _) = inputs.worker.ok_or(Error::InvalidProgram)?;
+                    let range = ranges.get(id).ok_or(Error::InvalidProgram)?;
+                    crate::ScanBounds::PrimaryRange { first: *range.start(), last: *range.end() }
+                }
             };
             let layout = R::layout(&storage);
             let mut cursor = None;
@@ -1646,6 +1667,7 @@ fn scan<R: StatementReader>(
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
         }
+        ScanAccess::Table(PrimaryScan::Serial(_)) => unreachable!(),
         ScanAccess::Table(PrimaryScan::ParallelRanges(partitions)) => {
             let storage = reader.prepare(table)?;
             let layout = R::layout(&storage);
@@ -1718,6 +1740,7 @@ fn join_rows<R: StatementReader>(
     })
 }
 mod inner;
+mod partition_workers;
 mod single_copy;
 mod pair_keys;
 mod sample;

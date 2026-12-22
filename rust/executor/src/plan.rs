@@ -734,11 +734,19 @@ pub struct WindowFrame {
     pub outputs: Vec<InputSlot>,
 }
 
+pub enum GatherMode {
+    Ranges,
+    SingleCopy,
+    /// Each entry corresponds to a child of the first Append. A whole
+    /// branch has one owner. Shared scans have one range per worker.
+    Partitions { workers: usize, owners: Vec<Option<usize>> },
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     /// An optional inclusive split point divides the full signed key space.
     /// Empty keys concatenate streams, otherwise the worker runs are merged.
-    Gather { input: Box<Self>, single_copy: bool, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
+    Gather { input: Box<Self>, mode: GatherMode, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
     Recursive {
         lookup: Option<(usize, usize)>,
         traversal: Option<Box<scalar::traversal::Traversal>>,

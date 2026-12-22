@@ -43,6 +43,7 @@ pub(super) fn gather<R: StatementReader>(
                     };
                     let slots = crate::projection::scan_slots(input);
                     let inputs = Inputs {
+                        worker: None,
                         parameters,
                         scan_slots: slots.as_deref(),
                     };

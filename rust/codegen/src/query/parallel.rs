@@ -94,7 +94,7 @@ impl Gather {
                 let local = Node::Limit {
                     input: std::mem::replace(input, Box::new(Node::OneRow)), count: 1, offset: 0,
                 };
-                **input = Node::Gather { single_copy: false, input: Box::new(local), leader_end: None, splits, keys: Vec::new() };
+                **input = Node::Gather { mode: executor::plan::GatherMode::Ranges, input: Box::new(local), leader_end: None, splits, keys: Vec::new() };
             }
             Node::Distinct { input, input_layout, keys } => {
                 if keys.len() != input_layout.len() || keys.iter().any(|key| key.descending || key.nulls_first)
@@ -126,7 +126,7 @@ impl Gather {
                         input: local, input_layout: input_layout.clone(), keys: keys.clone(),
                     });
                 }
-                **input = Node::Gather { single_copy: false, input: local, leader_end: None, splits, keys: merge };
+                **input = Node::Gather { mode: executor::plan::GatherMode::Ranges, input: local, leader_end: None, splits, keys: merge };
             }
             _ => (),
         }

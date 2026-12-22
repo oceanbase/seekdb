@@ -199,6 +199,8 @@ pub(crate) trait ReadCatalog {
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3])
         -> error::Result<Vec<codegen::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
     fn partition_aggregation_enabled(&self) -> bool { false }
+    fn partition_parallelism(&self, _: &Self::Table, _: &[Vec<(Self::Table,f32)>])
+        -> error::Result<Option<codegen::PartitionParallelism>> { Ok(None) }
     fn grouping_partitions(&self, _: &Self::Table, _: &[query::Expr])
         -> error::Result<Option<Vec<Vec<(Self::Table, f32)>>>> { Ok(None) }
     fn aggregation_partitions(&self, _table: &Self::Table)
@@ -1156,7 +1158,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         let root = plan.root_mut();
         let child = std::mem::replace(root, PhysicalNode::OneRow);
         *root = PhysicalNode::Gather {
-            input: Box::new(child), single_copy: true, splits: vec![], leader_end: None, keys: vec![],
+            input: Box::new(child), mode: executor::plan::GatherMode::SingleCopy, splits: vec![], leader_end: None, keys: vec![],
         };
     }
     plan.requires_transaction = requires_transaction;
@@ -1422,6 +1424,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.join_partitions(tables, columns)
     }
     fn partition_aggregation_enabled(&self) -> bool { self.catalog.partition_aggregation_enabled() }
+    fn partition_parallelism(&self, table: &Self::Table, groups: &[Vec<(Self::Table,f32)>])
+        -> error::Result<Option<codegen::PartitionParallelism>> {
+        self.catalog.partition_parallelism(table, groups)
+    }
     fn grouping_partitions(&self, table: &Self::Table, keys: &[query::Expr])
         -> error::Result<Option<Vec<Vec<(Self::Table, f32)>>>> {
         self.catalog.grouping_partitions(table, keys)

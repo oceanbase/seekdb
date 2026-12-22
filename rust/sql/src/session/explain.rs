@@ -153,7 +153,7 @@ pub(super) fn describe(
     // Render the worker's plan with the same relation labels and scan
     // details as a local query. Only a physical single-copy Gather wraps it.
     use executor::plan::PhysicalNode;
-    let single = matches!(plan.root(), PhysicalNode::Gather { single_copy: true, .. });
+    let single = matches!(plan.root(), PhysicalNode::Gather { mode: executor::plan::GatherMode::SingleCopy, .. });
     if single {
         let root = plan.root_mut();
         if let PhysicalNode::Gather { input, .. } = root {
