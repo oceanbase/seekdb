@@ -73,7 +73,7 @@ pub(super) fn execute(
     run: super::exec::Run<'_>,
 ) -> error::Result<ResultRows> {
     let checks = RefCell::default();
-    let mut functions = Calls::new(session, access).with_cursors(run.pull);
+    let mut functions = Calls::new(session, access);
     if pending.is_some() {
         functions = functions.with_checks(&checks);
     }

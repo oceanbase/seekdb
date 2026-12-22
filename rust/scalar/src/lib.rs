@@ -1117,7 +1117,7 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, Error> {
         let set = match self.kind() {
             PhysicalExprKind::Call { function, arguments, .. } =>
                 function.row_function().map(|function| (function, arguments.as_ref(), &[][..])),

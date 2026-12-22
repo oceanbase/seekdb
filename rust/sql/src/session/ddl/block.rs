@@ -592,9 +592,8 @@ impl Session {
         array_type: Option<Oid>,
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
-        pull: Option<&functions::CursorPull<'_>>,
     ) -> error::Result<ScalarValue> {
-        self.invoke_block(access, oid, array_type, args, pending, None, pull)
+        self.invoke_block(access, oid, array_type, args, pending, None)
     }
 
     fn invoke_block(
@@ -605,7 +604,6 @@ impl Session {
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
         mut set: Option<(sql_function::SetContext<'_>, &mut Vec<Vec<ScalarValue>>)>,
-        pull: Option<&functions::CursorPull<'_>>,
     ) -> error::Result<ScalarValue> {
         self.with_block_depth(|| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
@@ -645,7 +643,7 @@ impl Session {
                 signature: &signature,
                 read_only: def.volatility != Volatility::Volatile,
             }
-            .run_with_cursors(pull);
+            .run();
             self.notices.borrow_mut().extend(notices.0);
             match (result?, def.result.oid()) {
                 _ if def.returns_set => Ok(ScalarValue::NULL),

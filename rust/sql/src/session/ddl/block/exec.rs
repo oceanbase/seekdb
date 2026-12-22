@@ -275,14 +275,7 @@ impl Drop for StackEntry<'_> {
 }
 
 impl<'a, 'tx> Execution<'a, 'tx> {
-    pub(super) fn run(self) -> error::Result<Option<Datum>> {
-        self.run_with_cursors(None)
-    }
-
-    pub(super) fn run_with_cursors(
-        mut self,
-        pull: Option<&super::functions::CursorPull<'_>>,
-    ) -> error::Result<Option<Datum>> {
+    pub(super) fn run(mut self) -> error::Result<Option<Datum>> {
         let probe = self.session.cancellation_probe();
         let control = self.session.read_control(&probe);
         self.session
@@ -294,7 +287,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 label: "statement block",
             });
         let _entry = StackEntry(self.session);
-        match self.block(&self.frame.program.root, Run { control, pull })? {
+        match self.block(&self.frame.program.root, Run { control })? {
             Flow::Next | Flow::Return(_)
                 if self.frame.set.is_none() && !self.frame.program.outputs.is_empty() =>
             {
@@ -400,10 +393,9 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         result
     }
 
-    fn statements(&mut self, mut body: &[Statement], run: Run<'_>) -> error::Result<Flow> {
+    fn statements(&mut self, body: &[Statement], run: Run<'_>) -> error::Result<Flow> {
         let control = run.control;
-        while let Some((stmt, rest)) = body.split_first() {
-            body = rest;
+        for stmt in body {
             control.check()?;
             if let Some(current) = self.session.pl_stack.borrow_mut().last_mut() {
                 current.line = stmt.line;
@@ -412,11 +404,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             let result = match &stmt.action {
                 Action::Block(block) => self.block(block, run)?,
                 Action::Cursor(cursor) => match cursor.as_ref() {
-                    Cursor::Open(open) => {
-                        let (inside, remaining) = cursor::until_close(rest, open.slot);
-                        body = remaining;
-                        self.with_cursor(open, stmt, run, None, inside)?
-                    }
+                    Cursor::Open(open) => self.with_cursor(open, stmt, run, None)?,
                     _ => {
                         self.cursor_command(cursor, stmt, run)
                             .map_err(|error| self.context(error, stmt, stmt.action.label()))?;

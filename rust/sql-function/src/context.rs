@@ -53,7 +53,7 @@ pub trait ExecutionServices {
         _function: SessionFunction,
         _arguments: &[ScalarValue],
         _set: SetContext<'_>,
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, FunctionError> {
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, FunctionError> {
         Err(FunctionError::MissingInput)
     }
     fn serial_sequence(&self, _table: &str, _column: &str) -> Result<ScalarValue, FunctionError> {

@@ -25,7 +25,6 @@ type Row = Vec<ScalarValue>;
 
 #[derive(Default)]
 pub(in crate::session) struct Portals {
-    pub(in crate::session) implicit: bool,
     entries: RefCell<BTreeMap<String, Entry>>,
     serial: Cell<u64>,
     unnamed: Cell<u64>,
@@ -41,6 +40,7 @@ struct Entry {
 
 pub(super) struct Rows {
     columns: Vec<SelectColumn>,
+    query: Option<Box<query::Query>>,
     cache: VecDeque<Row>,
     scroll: bool,
     seen: i64,
@@ -52,6 +52,7 @@ pub(super) struct Rows {
 
 pub(super) use parser::CursorMotion as Motion;
 mod command;
+mod query;
 
 fn missing(name: &str) -> error::Error {
     Diagnostic::error(
@@ -118,6 +119,7 @@ impl Portals {
         self.charge(bytes, control)?;
         let data = Rows {
             columns: columns.to_vec(),
+            query: None,
             cache: VecDeque::new(),
             scroll,
             seen: 0,
@@ -155,16 +157,6 @@ impl Portals {
             .get(name)
             .map(|entry| entry.id)
             .ok_or_else(|| missing(name))
-    }
-
-    pub(super) fn needs_detach(&self, name: &str, id: u64) -> bool {
-        self.entries.borrow().get(name).is_some_and(|entry| {
-            entry.id == id
-                && entry
-                    .data
-                    .as_ref()
-                    .is_some_and(|rows| !rows.failed && !rows.complete)
-        })
     }
 
     pub(super) fn with_rows<T>(
@@ -263,7 +255,7 @@ impl Rows {
         }
     }
 
-    pub(super) fn fill(
+    fn fill(
         &mut self,
         portals: &Portals,
         control: ExecContext<'_>,

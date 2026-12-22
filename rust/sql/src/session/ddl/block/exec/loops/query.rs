@@ -42,7 +42,7 @@ impl Execution<'_, '_> {
         let resolver = access.resolver()?;
         let read_row = |values| Datum::query_row(resolver, plan.columns(), values);
         let checks = RefCell::default();
-        let mut functions = Calls::new(self.session, &access).with_cursors(run.pull);
+        let mut functions = Calls::new(self.session, &access);
         if self.pending.is_some() {
             functions = functions.with_checks(&checks);
         }

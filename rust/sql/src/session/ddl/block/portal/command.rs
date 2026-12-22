@@ -46,12 +46,17 @@ impl Session {
                 let id = portals.id(name)?;
                 let probe = self.cancellation_probe();
                 let control = self.read_control(&probe);
-                portals.with_rows(name, id, |rows| {
-                    if !rows.complete {
-                        return Err(sql_error::invalid_row());
-                    }
+                let mut checks = crate::rows::DeferredChecks::default();
+                let reply = portals.with_rows(name, id, |rows| {
                     if is_move {
-                        let n = rows.advance(portals, control, motion, true, || Ok(None))?;
+                        let n = rows.resume(
+                            self,
+                            self.active.as_ref(),
+                            Some(&mut checks),
+                            control,
+                            motion,
+                            true,
+                        )?;
                         return Ok(Reply::Command("MOVE", Some(n)));
                     }
                     let access = self.read_access()?;
@@ -64,7 +69,15 @@ impl Session {
                     let mut fetched = 0;
                     while fetched < count {
                         control.check()?;
-                        if rows.advance(portals, control, step, false, || Ok(None))? == 0 {
+                        if rows.resume(
+                            self,
+                            self.active.as_ref(),
+                            Some(&mut checks),
+                            control,
+                            step,
+                            false,
+                        )? == 0
+                        {
                             break;
                         }
                         let row = rows.current().ok_or_else(sql_error::invalid_row)?;
@@ -73,7 +86,9 @@ impl Session {
                     }
                     emit(&rows.columns, Vec::new(), ObjectNames(None))?;
                     Ok(Reply::Command("FETCH", Some(fetched)))
-                })
+                })?;
+                self.deferred.append(checks);
+                Ok(reply)
             }
         }
     }

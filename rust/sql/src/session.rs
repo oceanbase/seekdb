@@ -448,7 +448,6 @@ impl Session {
         failed_transaction: bool,
         emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        self.pl_portals.implicit = self.active.is_none() && self.autocommit();
         let result = self.query_inner(query, prepared, failed_transaction, emit);
         if self.active.is_none() {
             self.pl_portals.clear();

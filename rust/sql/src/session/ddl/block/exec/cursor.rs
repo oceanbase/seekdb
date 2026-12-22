@@ -18,60 +18,18 @@ use super::super::{
     portal::Motion,
 };
 use super::{
-    query::Prepared, sql_context, Action, Bindings, Cursor, Datum, Destination, Diagnostic,
-    ExecContext, Execution, Expression, Flow, IntoTarget, Oid, ScalarValue, Scope, SqlState,
-    Statement,
+    query::Prepared, Bindings, Cursor, Datum, Destination, Diagnostic, ExecContext, Execution,
+    Expression, Flow, IntoTarget, Oid, Scope, SqlState, Statement,
 };
-use crate::rows::DeferredChecks;
-use crate::session::functions::{Calls, CursorPull};
 use parser::CursorDirection;
-use std::{cell::RefCell, num::NonZeroUsize, ops::ControlFlow};
+use std::ops::ControlFlow;
 
 #[derive(Clone, Copy)]
 pub(in crate::session::ddl::block) struct Run<'a> {
     pub control: ExecContext<'a>,
-    pub pull: Option<&'a CursorPull<'a>>,
-}
-
-impl Run<'_> {
-    fn next(
-        self,
-        id: u64,
-        pending: Option<&mut DeferredChecks>,
-    ) -> error::Result<Option<Vec<ScalarValue>>> {
-        self.pull.ok_or_else(sql_error::unsupported)?(id, pending)
-    }
-}
-
-pub(super) fn until_close(body: &[Statement], slot: usize) -> (&[Statement], &[Statement]) {
-    let end = body.iter().position(|stmt| {
-        matches!(&stmt.action, Action::Cursor(op) if matches!(**op, Cursor::Close(s) if s == slot))
-    });
-    body.split_at(end.map_or(body.len(), |i| i + 1))
 }
 
 impl Execution<'_, '_> {
-    fn cursor_can_escape(&self, generated: bool, flow: &Flow, last: &Statement) -> bool {
-        if !self.session.pl_portals.implicit || self.session.pl_stack.borrow().len() != 1 {
-            return true;
-        }
-        if !generated && self.frame.routine_oid != Oid::INVALID {
-            return true;
-        }
-        match flow {
-            Flow::Return(Datum::Null) => false,
-            Flow::Return(Datum::Scalar(ty, _)) => ty.sql_type().is_text(),
-            Flow::Next => !self
-                .frame
-                .program
-                .root
-                .body
-                .last()
-                .is_some_and(|end| std::ptr::eq(end, last)),
-            _ => true,
-        }
-    }
-
     fn cursor_variable(&self, slot: usize) -> &str {
         self.frame.program.namespace.parameter_name(slot).unwrap()
     }
@@ -99,10 +57,8 @@ impl Execution<'_, '_> {
         stmt: &Statement,
         run: Run<'_>,
         loop_body: Option<(&Loop, &IntoTarget)>,
-        tail: &[Statement],
     ) -> error::Result<Flow> {
         let label = stmt.action.label();
-        let mut outcome = None;
         self.session
             .with_block_depth(|| {
                 let portals = &self.session.pl_portals;
@@ -141,10 +97,7 @@ impl Execution<'_, '_> {
                 };
                 let access = self.access()?;
                 let Prepared {
-                    plan,
-                    parameters,
-                    source,
-                    start,
+                    plan, parameters, ..
                 } = self.prepare_cursor_query(&access, query, scope, run)?;
                 let scroll = open.scroll.unwrap_or_else(|| plan.supports_backward_scan());
                 let name = name.unwrap_or_else(|| portals.generate());
@@ -163,64 +116,23 @@ impl Execution<'_, '_> {
                 }
                 let id =
                     portals.open(&name, plan.columns(), scroll, loop_body.is_some(), control)?;
-                let checks = RefCell::default();
-                let mut functions = Calls::new(self.session, &access).with_cursors(run.pull);
-                if self.pending.is_some() {
-                    functions = functions.with_checks(&checks);
-                }
-                let result = functions.evaluate(|eval| {
-                    plan.execute(&parameters, &access, control, eval, |batches| {
-                        let batches = RefCell::new(batches);
-                        let pull = |requested, pending: Option<&mut DeferredChecks>| {
-                            if requested != id {
-                                return run.next(requested, pending);
-                            }
-                            let batch = batches.borrow_mut().next_batch(NonZeroUsize::MIN)?;
-                            if let Some(pending) = pending {
-                                pending.append(checks.take());
-                            }
-                            Ok(batch.and_then(|mut rows| rows.pop()))
-                        };
-                        let nested = Run {
-                            control,
-                            pull: Some(&pull),
-                        };
-                        outcome = Some(match loop_body {
-                            Some((spec, target)) => {
-                                self.cursor_loop(&name, id, spec, target, stmt, nested)
-                            }
-                            None => self.statements(tail, nested),
-                        });
-                        if let Some(Ok(flow)) = &outcome {
-                            if loop_body.is_none() && portals.needs_detach(&name, id) {
-                                if self.cursor_can_escape(
-                                    generated,
-                                    flow,
-                                    tail.last().unwrap_or(stmt),
-                                ) {
-                                    portals.with_rows(&name, id, |rows| {
-                                        rows.fill(portals, control, None, || {
-                                            nested.next(id, self.pending.as_deref_mut())
-                                        })
-                                    })?;
-                                } else {
-                                    portals.close(&name, false)?;
-                                }
-                            }
-                        }
-                        Ok(())
-                    })
-                });
-                if loop_body.is_some() {
-                    portals.close(&name, true)?;
-                    if generated && result.is_ok() && matches!(outcome, Some(Ok(_))) {
-                        self.frame.slots[open.slot] = Datum::Null;
-                    }
-                }
-                result.map_err(|error| sql_context(error, &source, start))
+                portals.with_rows(&name, id, |rows| {
+                    rows.start(portals, plan, parameters, access, control)
+                })?;
+                Ok((name, id, generated))
             })
-            .map_err(|error| self.context(error, stmt, label))?;
-        outcome.ok_or_else(sql_error::invalid_row)?
+            .map_err(|error| self.context(error, stmt, label))
+            .and_then(|(name, id, generated)| {
+                let Some((spec, target)) = loop_body else {
+                    return Ok(Flow::Next);
+                };
+                let result = self.cursor_loop(&name, id, spec, target, stmt, run);
+                self.session.pl_portals.close(&name, true)?;
+                if generated && result.is_ok() {
+                    self.frame.slots[open.slot] = Datum::Null;
+                }
+                result
+            })
     }
 
     fn cursor_loop(
@@ -262,9 +174,14 @@ impl Execution<'_, '_> {
     ) -> error::Result<u64> {
         let portals = &self.session.pl_portals;
         portals.with_rows(name, id, |rows| {
-            let n = rows.advance(portals, run.control, motion, into.is_none(), || {
-                run.next(id, self.pending.as_deref_mut())
-            })?;
+            let n = rows.resume(
+                self.session,
+                Some(self.ddl.storage().transaction()),
+                self.pending.as_deref_mut(),
+                run.control,
+                motion,
+                into.is_none(),
+            )?;
             if let Some(target) = into {
                 let row = rows.row(self.access()?.resolver()?)?;
                 self.assign_row(target, row, n != 0)?;

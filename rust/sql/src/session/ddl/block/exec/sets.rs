@@ -42,7 +42,6 @@ impl Session {
         args: &[ScalarValue],
         set: SetContext<'_>,
         pending: Option<&mut DeferredChecks>,
-        pull: Option<&crate::session::functions::CursorPull<'_>>,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
         let mut rows = Vec::new();
         self.invoke_block(
@@ -52,7 +51,6 @@ impl Session {
             args,
             pending,
             Some((set, &mut rows)),
-            pull,
         )?;
         Ok(rows)
     }
@@ -310,7 +308,7 @@ impl Execution<'_, '_> {
         let start = set.rows.len();
         let limit = output_batch_size(&plan, &access)?;
         let checks = RefCell::default();
-        let mut calls = Calls::new(self.session, &access).with_cursors(run.pull);
+        let mut calls = Calls::new(self.session, &access);
         if self.pending.is_some() {
             calls = calls.with_checks(&checks);
         }

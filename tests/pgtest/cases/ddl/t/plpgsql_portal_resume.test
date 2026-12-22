@@ -1,0 +1,159 @@
+--disable_query_log
+CREATE TABLE input_rows(id int);
+INSERT INTO input_rows VALUES(1),(2),(3),(4);
+CREATE SEQUENCE tickets;
+--delimiter //
+CREATE FUNCTION open_tickets(c refcursor, delta int) RETURNS refcursor LANGUAGE plpgsql AS $$
+BEGIN
+  OPEN c NO SCROLL FOR SELECT nextval('tickets')+delta AS ticket FROM input_rows;
+  delta := 1000;
+  RETURN c;
+END $$//
+CREATE FUNCTION take_one(c refcursor) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE n bigint;
+BEGIN FETCH c INTO n; RETURN n; END $$//
+CREATE FUNCTION risky(c refcursor) RETURNS refcursor LANGUAGE plpgsql AS $$
+BEGIN OPEN c FOR SELECT 10/(id-3) AS n FROM input_rows; RETURN c; END $$//
+--delimiter ;
+BEGIN;
+SELECT open_tickets('cur',10);
+--error 55000
+SELECT currval('tickets');
+ROLLBACK;
+BEGIN;
+SELECT open_tickets('cur',10);
+FETCH 1 FROM cur;
+SELECT currval('tickets');
+CLOSE cur;
+COMMIT;
+SELECT nextval('tickets');
+BEGIN;
+SELECT risky('safe');
+CLOSE safe;
+SELECT risky('later');
+FETCH NEXT FROM later;
+MOVE 1 FROM later;
+--error 22012
+FETCH NEXT FROM later;
+ROLLBACK;
+--error 34000
+FETCH NEXT FROM later;
+BEGIN;
+SELECT take_one(open_tickets('partial',20));
+MOVE 1 FROM partial;
+SELECT currval('tickets');
+FETCH 1 FROM partial;
+CLOSE partial;
+COMMIT;
+--delimiter //
+DO $$
+DECLARE c refcursor; n bigint;
+BEGIN
+  c := open_tickets(NULL,30);
+  FETCH c INTO n;
+  RAISE NOTICE 'generated %',n;
+  CLOSE c;
+END $$//
+CREATE FUNCTION snapshot_rows(c refcursor, delta int) RETURNS refcursor LANGUAGE plpgsql AS $$
+BEGIN
+  OPEN c SCROLL FOR EXECUTE 'SELECT id+$1 AS n FROM input_rows WHERE id > 1' USING delta;
+  RETURN c;
+END $$//
+--delimiter ;
+BEGIN;
+SELECT snapshot_rows('snap',10);
+UPDATE input_rows SET id=id+100;
+FETCH NEXT FROM snap;
+SAVEPOINT s;
+SELECT risky('lost');
+FETCH NEXT FROM snap;
+ROLLBACK TO s;
+--error 34000
+FETCH NEXT FROM lost;
+ROLLBACK TO s;
+FETCH PRIOR FROM snap;
+FETCH LAST FROM snap;
+FETCH ALL FROM snap;
+COMMIT;
+--error 34000
+FETCH NEXT FROM snap;
+--error 34000
+FETCH NEXT FROM lost;
+--delimiter //
+CREATE FUNCTION open_subquery(c refcursor) RETURNS refcursor LANGUAGE plpgsql AS $$
+BEGIN
+  OPEN c FOR SELECT (SELECT 10/(id-103)) AS value FROM input_rows;
+  RETURN c;
+END $$//
+CREATE FUNCTION open_long(c refcursor) RETURNS refcursor LANGUAGE plpgsql AS $$
+BEGIN
+  OPEN c NO SCROLL FOR SELECT i FROM generate_series(1,100000000) i;
+  RETURN c;
+END $$//
+--delimiter ;
+BEGIN;
+SELECT open_subquery('subq');
+FETCH NEXT FROM subq;
+CLOSE subq;
+--delimiter //
+DO $$
+DECLARE c refcursor; v int;
+BEGIN
+  OPEN c FOR SELECT a.id FROM input_rows a JOIN input_rows b
+    ON a.id=b.id AND 1/(a.id-103) IS NOT NULL;
+  FETCH c INTO v;
+  RAISE NOTICE 'join %',v;
+  CLOSE c;
+  OPEN c FOR SELECT a.id FROM input_rows a WHERE EXISTS
+    (SELECT 1 FROM input_rows b WHERE 10/(a.id-103)=b.id-106);
+  FETCH c INTO v;
+  RAISE NOTICE 'exists %',v;
+  CLOSE c;
+END $$//
+--delimiter ;
+SELECT open_long('running');
+SET LOCAL statement_timeout='50ms';
+--error 57014
+MOVE ALL FROM running;
+ROLLBACK;
+--error 34000
+FETCH NEXT FROM running;
+SELECT 1 AS alive;
+DROP FUNCTION open_long(refcursor);
+DROP FUNCTION open_subquery(refcursor);
+DROP FUNCTION snapshot_rows(refcursor,int);
+DROP FUNCTION take_one(refcursor);
+DROP FUNCTION open_tickets(refcursor,int);
+DROP FUNCTION risky(refcursor);
+DROP SEQUENCE tickets;
+DROP TABLE input_rows;
+
+CREATE TABLE sidefx(n integer);
+--delimiter //
+CREATE FUNCTION logrow(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO sidefx VALUES(n); RETURN n; END $$//
+CREATE FUNCTION fx_open(c refcursor) RETURNS refcursor AS $$
+BEGIN
+  OPEN c NO SCROLL FOR SELECT logrow(i) FROM generate_series(1,3) i;
+  RETURN c;
+END $$ LANGUAGE plpgsql//
+CREATE FUNCTION rc_first() RETURNS int AS $$
+DECLARE c refcursor; x int;
+BEGIN
+  OPEN c NO SCROLL FOR SELECT 7/(2-i) FROM generate_series(1,2) i;
+  FETCH c INTO x;
+  RETURN x;
+END $$ LANGUAGE plpgsql//
+--delimiter ;
+BEGIN;
+SELECT fx_open('cur');
+SELECT count(*) FROM sidefx;
+FETCH NEXT FROM cur;
+CLOSE cur;
+SELECT rc_first();
+COMMIT;
+SELECT count(*) FROM sidefx;
+DROP FUNCTION rc_first();
+DROP FUNCTION fx_open(refcursor);
+DROP FUNCTION logrow(int);
+DROP TABLE sidefx;
