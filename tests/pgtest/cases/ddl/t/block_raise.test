@@ -1,0 +1,76 @@
+--disable_query_log
+SET client_min_messages = debug1;
+--delimiter //
+DO $$
+DECLARE n integer := 7;
+BEGIN
+  RAISE DEBUG 'start';
+  RAISE LOG 'log';
+  RAISE INFO 'info';
+  RAISE NOTICE 'n % %% %', n, NULL USING ERRCODE = '55001', DETAIL := 'extra', HINT = 'next';
+  RAISE WARNING USING MESSAGE = 'warning';
+  RAISE NOTICE division_by_zero;
+  RAISE NOTICE SQLSTATE '1234F';
+  RAISE NOTICE USING ERRCODE = '22' || '012', COLUMN = 'c', CONSTRAINT = 'k', DATATYPE = 'int4', TABLE = 't', SCHEMA = 's';
+END$$//
+--delimiter ;
+SET client_min_messages = warning;
+--delimiter //
+DO $$ BEGIN RAISE NOTICE 'low'; RAISE INFO 'info'; RAISE WARNING 'warn'; END$$//
+--delimiter ;
+RESET client_min_messages;
+--delimiter //
+--error 1234F
+DO $$ BEGIN RAISE SQLSTATE '1234F' USING MESSAGE = 'custom message'; END$$//
+--error 22012
+DO $$ BEGIN RAISE USING ERRCODE = 'division_by_zero', MESSAGE = 'bad divisor'; END$$//
+--error 22004
+DO $$ BEGIN RAISE null_value_not_allowed; END$$//
+--error P0001
+DO $$ BEGIN RAISE 'default'; END$$//
+--error P0001
+DO $$ BEGIN RAISE USING ERRCODE = '00000'; END$$//
+--error 0Z002
+DO $$ BEGIN RAISE; END$$//
+--error 42601
+DO $$ BEGIN RAISE WARNING 'bad % %', 1; END$$//
+--error 42601
+DO $$ BEGIN RAISE SQLSTATE '12a45'; END$$//
+--error 42704
+DO $$ BEGIN RAISE unknown_condition; END$$//
+--error 42704
+DO $$ BEGIN RAISE USING ERRCODE = 'fobaz'; END$$//
+--error 42601
+DO $$ BEGIN RAISE NOTICE USING bogus = 'x'; END$$//
+--error 42601
+DO $$ BEGIN RAISE NOTICE USING "message" = 'quoted'; END$$//
+--error 42601
+DO $$ BEGIN RAISE NOTICE USING HINT 'x'; END$$//
+--error 42601
+DO $$ BEGIN RAISE division_by_zero USING ERRCODE = '1234F'; END$$//
+--error 42601
+DO $$ BEGIN RAISE NOTICE 'dup' USING MESSAGE = 'second'; END$$//
+--error 22004
+DO $$ BEGIN RAISE USING HINT = 'dup', HINT = NULL; END$$//
+--error 22012
+DO $$ BEGIN RAISE USING DETAIL = 'dup', DETAIL = 1/0; END$$//
+DO $$ BEGIN ASSERT true, 1/0; END$$//
+--error P0004
+DO $$ BEGIN ASSERT false, NULL; END$$//
+--error P0004
+DO $$ BEGIN ASSERT NULL, 'null test'; END$$//
+--error P0004
+DO $$ BEGIN ASSERT false, 42; END$$//
+--error 22P02
+DO $$ BEGIN ASSERT 'notbool'; END$$//
+--delimiter ;
+BEGIN;
+SET LOCAL plpgsql.check_asserts = off;
+--delimiter //
+DO $$ BEGIN ASSERT 1/0 = 0; END$$//
+--delimiter ;
+COMMIT;
+--delimiter //
+--error 22012
+DO $$ BEGIN ASSERT 1/0 = 0; END$$//
+--delimiter ;

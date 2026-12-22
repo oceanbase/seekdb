@@ -229,25 +229,18 @@ impl Session {
         parent: TableName<'_>,
         target: TableName<'_>,
         action: Action<'_>,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::super::functions::AttemptSettings,
         notices: &mut super::Notices,
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
-        let access = crate::rows::Access {
-            path: self.search_path(),
-            settings: Some((self.config.as_ref(), &self.settings)),
-            bindings: Default::default(),
-            owner: Some(tx),
-            reads: None,
-            instance: &self.instance,
-            snapshot: self.instance.engine().catalog_snapshot(tx)?,
-        };
+        let env = self.environment(tx, settings);
+        let access = env.access()?;
         let resolver = access.resolver()?;
         let target = match action {
             Action::Create { .. } => resolver.creation_target(target)?,
             Action::Attach(_) | Action::Detach => target,
         };
-        let functions = super::super::functions::Calls::new(self, &access);
+        let functions = super::super::functions::Calls::new(self, &access).with_settings(settings);
         functions.evaluate(|eval| {
             let (node, create) = match action {
                 Action::Create {
@@ -266,8 +259,7 @@ impl Session {
                     Parameters::Simple,
                     resolver,
                 );
-                let context = self
-                    .compile_settings()
+                let context = Self::compile_settings_for(env.settings())
                     .binding(parent.schema.as_bytes(), false);
                 let eval_datum = |item: &Node, i: usize| {
                     let ty = map.key_type(i);
@@ -296,7 +288,6 @@ impl Session {
             };
             result.map_err(|error| diagnostic::partition(error, resolver, target.table, node))
         })?;
-        *settings = functions.changes();
         Ok(())
     }
 }

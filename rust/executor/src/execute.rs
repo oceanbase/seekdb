@@ -200,118 +200,15 @@ fn instantiate<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
-    let (applied, projection) = match node {
-        PhysicalNode::Projection { input, expressions } => (&**input, Some(Project::new(expressions))),
-        _ => (node, None),
-    };
-    let (applied, filters) = match applied {
-        PhysicalNode::Filter { input, predicates } => (&**input, predicates.as_slice()),
-        _ => (applied, &[][..]),
-    };
-    if let PhysicalNode::ScalarApply { outer, probes } = applied {
-        // Each invocation owns its snapshot and its optional key sets.
-        // Keep the first scan lazy even for an unused CASE branch.
-        let memberships: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
-        let lookups: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
-        let constants: Vec<std::cell::OnceCell<(ScalarValue, _)>> =
-            probes.iter().map(|_| std::cell::OnceCell::new()).collect();
-        return instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
+    if let Some(apply) = apply::Apply::new(node, memory) {
+        let constants = apply.constants();
+        return instantiate(apply.outer, inputs, reader, control, eval, memory, &mut |child| {
             run(&mut |max| {
                 collect_rows(max, |request| {
                     let Some(batch) = child(request)? else { return Ok(None) };
                     let mut output = Vec::new();
                     for left in batch {
-                        // Treat each subquery as a lazy slot. CASE and COALESCE
-                        // must not evaluate a branch the expression never reads.
-                        let slots: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
-                        let get = |slot: usize| -> Result<&ScalarValue, Error> {
-                            if let Some(value) = left.get(slot) {
-                                return Ok(value);
-                            }
-                            let index = slot - left.len();
-                            let cell = slots.get(index).ok_or(scalar::Error::MissingInput)?;
-                            if let Some((value, _)) = constants[index].get() {
-                                return Ok(value);
-                            }
-                            let value = cell.get_or_init(|| {
-                                let parent = left
-                                    .get(probes[index].outer_skip..)
-                                    .ok_or(scalar::Error::MissingInput)?;
-                                if let crate::plan::ProbeKind::FirstInteger { key, inner, output } =
-                                    &probes[index].kind
-                                {
-                                    let PhysicalNode::Scan { table, .. } = &probes[index].input else {
-                                        return Err(R::invalid_row());
-                                    };
-                                    return inner::first_integer(
-                                        &lookups[index],
-                                        reader,
-                                        table,
-                                        || key.evaluate_with_values(parent, params, eval),
-                                        *inner,
-                                        *output,
-                                        control,
-                                        memory,
-                                    );
-                                }
-                                if let crate::plan::ProbeKind::IntegerExists { outer, inner } =
-                                    probes[index].kind
-                                {
-                                    let PhysicalNode::Scan { table, .. } = &probes[index].input else {
-                                        return Err(R::invalid_row());
-                                    };
-                                    return inner::exists(
-                                        &memberships[index],
-                                        reader,
-                                        table,
-                                        parent.get(outer.0),
-                                        inner,
-                                        control,
-                                        memory,
-                                    );
-                                }
-                                let context = EvalContext { outer: Some(parent), ..eval };
-                                let value =
-                                    evaluate_probe(&probes[index], params, reader, control, context, memory)?;
-                                if probes[index].independent {
-                                    let mut reservation = memory.reserve();
-                                    reservation
-                                        .grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
-                                    constants[index].get_or_init(|| (value.clone(), reservation));
-                                }
-                                Ok(value)
-                            });
-                            value.as_ref().map_err(|_| Error::InvalidRow)
-                        };
-                        let row = (|| -> Result<_, Error> {
-                            for filter in filters {
-                                let result = filter.evaluate_with_borrowed_input(
-                                    |slot, ty| Ok(get(slot.0)?.view(ty)?),
-                                    params,
-                                    eval,
-                                )?;
-                                if result.truth()? != scalar::Truth::True {
-                                    return Ok(None);
-                                }
-                            }
-                            match &projection {
-                                Some(project) => project.project_slots(get, params, eval).map(Some),
-                                None => (0..left.len() + probes.len())
-                                    .map(|slot| get(slot).cloned())
-                                    .collect::<Result<Vec<_>, _>>()
-                                    .map(Some),
-                            }
-                        })();
-                        // The borrowed input interface can only carry scalar errors.
-                        // Return the original storage or SQL error at this boundary.
-                        if row.is_err() {
-                            for slot in slots {
-                                if let Some(Err(error)) = slot.into_inner() {
-                                    return Err(error);
-                                }
-                            }
-                        }
-                        if let Some(row) = row? {
+                        if let Some(row) = apply.evaluate(&left, &constants, params, reader, control, eval)? {
                             output.push(row);
                         }
                     }
@@ -367,7 +264,8 @@ fn instantiate<R: StatementReader>(
             })
         }
         PhysicalNode::FunctionScan { function, ordinality } => {
-            let mut rows = function_rows(function, *ordinality, params, eval)?;
+            let mut reserved = memory.reserve();
+            let mut rows = function_rows(function, *ordinality, params, eval, &mut reserved)?;
             send_rows(
                 Scan(|| {
                     check()?;
@@ -560,45 +458,7 @@ fn instantiate<R: StatementReader>(
                                 continue;
                             }
                             let mut rows = storage.scan(reader, ScanBounds::Full, None)?;
-                            let accept = 'probe: loop {
-                                check()?;
-                                let Some(right) = rows.advance()? else {
-                                    break match test {
-                                        SubqueryTest::Exists { negated, .. } => *negated,
-                                        SubqueryTest::Quantified { any, .. } => !*any,
-                                    };
-                                };
-                                let matches = |expr: &scalar::PhysicalExpr| -> Result<bool, Error> {
-                                    let value = expr.evaluate_with_borrowed_input(
-                                        |slot, declaration| {
-                                            if let Some(value) = left.get(slot.0) {
-                                                Ok(value.view(declaration)?)
-                                            } else {
-                                                Ok(right.value(slot.0 - left.len(), declaration)?)
-                                            }
-                                        },
-                                        params,
-                                        eval,
-                                    )?;
-                                    Ok(value.truth()? == scalar::Truth::True)
-                                };
-                                for predicate in predicates {
-                                    if !matches(predicate)? {
-                                        continue 'probe;
-                                    }
-                                }
-                                match test {
-                                    SubqueryTest::Exists { negated, .. } => break !*negated,
-                                    SubqueryTest::Quantified { comparison, any, .. } => {
-                                        // WHERE treats UNKNOWN as a failed test. ANY continues,
-                                        // whereas ALL can already reject the outer row.
-                                        let pass = matches(comparison)?;
-                                        if pass == *any {
-                                            break pass;
-                                        }
-                                    }
-                                }
-                            };
+                            let accept = probe_matches(&mut rows, &left, predicates, test, params, eval, control)?;
                             if matches!(test, SubqueryTest::Exists { .. }) {
                                 let mut independent = true;
                                 for p in predicates {
@@ -861,7 +721,61 @@ fn join_rows<R: StatementReader>(
         )
     })
 }
+fn probe_matches<E: From<Error> + From<ReadInterruption>>(
+    rows: &mut impl Cursor<Error = E>,
+    left: &[ScalarValue],
+    predicates: &[std::sync::Arc<scalar::PhysicalExpr>],
+    test: &crate::plan::SubqueryTest,
+    params: &[ScalarValue],
+    eval: EvalContext<'_>,
+    control: ExecContext<'_>,
+) -> Result<bool, E> {
+    use crate::plan::SubqueryTest;
+    let accept = 'probe: loop {
+        control.check()?;
+        let Some(right) = rows.advance()? else {
+            break match test {
+                SubqueryTest::Exists { negated, .. } => *negated,
+                SubqueryTest::Quantified { any, .. } => !*any,
+            };
+        };
+        let matches = |expr: &scalar::PhysicalExpr| -> Result<bool, Error> {
+            let value = expr.evaluate_with_borrowed_input(
+                |slot, declaration| {
+                    if let Some(value) = left.get(slot.0) {
+                        Ok(value.view(declaration)?)
+                    } else {
+                        Ok(right.value(slot.0 - left.len(), declaration)?)
+                    }
+                },
+                params,
+                eval,
+            )?;
+            Ok(value.truth()? == scalar::Truth::True)
+        };
+        for predicate in predicates {
+            if !matches(predicate)? {
+                continue 'probe;
+            }
+        }
+        match test {
+            SubqueryTest::Exists { negated, .. } => break !*negated,
+            SubqueryTest::Quantified { comparison, any, .. } => {
+                // WHERE treats UNKNOWN as a failed test. ANY continues,
+                // whereas ALL can already reject the outer row.
+                let pass = matches(comparison)?;
+                if pass == *any {
+                    break pass;
+                }
+            }
+        }
+    };
+    Ok(accept)
+}
+
+mod apply;
 mod inner;
+pub(crate) mod portal;
 
 fn evaluate_probe<R: StatementReader>(
     probe: &crate::plan::ScalarProbe<R::Table, R::Index>,
@@ -912,8 +826,9 @@ fn function_rows(
     ordinality: bool,
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
-) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
-    let rows = function.evaluate_set(parameters, eval)?;
+    reserved: &mut crate::memory::Reservation<'_>,
+) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, scalar::Error> {
+    let rows = function.evaluate_set(parameters, eval, &mut |bytes| reserved.grow(bytes).is_ok())?;
     if !ordinality {
         return Ok(rows);
     }

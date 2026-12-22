@@ -1,0 +1,60 @@
+a	dead	value
+3	4	entry
+NULL	NULL	NULL
+7	8	end
+composite_rows
+(3,4,entry)
+(,,)
+(7,8,end)
+v	cnt
+2	-1
+1	10
+2	20
+2	2
+3	4
+2	0
+v	cnt
+v
+4
+5
+column1	column2
+5	6
+7	8
+5	6
+id	label
+1	first
+1	first
+a	dead	value
+7	9	foo
+9	11	bar
+9	11	bar
+7	9	foo
+x	y	i
+1	-1	1
+1	10	2
+1	1	3
+2	3	4
+1	0	5
+l	r
+2	3
+2	3
+a	value
+7	foo
+9	bar
+9	bar
+7	foo
+a	value	dead
+7	foo	NULL
+9	bar	NULL
+9	bar	NULL
+7	foo	NULL
+count
+2
+v	cnt
+0	-1
+1	2
+0	0
+mixed_rows
+(0,-1)
+(1,2)
+(0,0)

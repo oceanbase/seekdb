@@ -1,0 +1,35 @@
+--disable_query_log
+--delimiter //
+--error 22004
+DO $$ DECLARE v int NOT NULL; BEGIN NULL; END $$//
+--error 22004
+DO $$ DECLARE v int NOT NULL := NULL; BEGIN NULL; END $$//
+--error 22005
+DO $$ DECLARE c CONSTANT int := 1; BEGIN c := 2; END $$//
+DO $$ DECLARE v int NOT NULL := 10; BEGIN
+  BEGIN v := NULL; EXCEPTION WHEN null_value_not_allowed THEN RAISE NOTICE 'unchanged %, %', v, SQLERRM; END;
+END $$//
+--delimiter ;
+CREATE TABLE pl_dyn(v int);
+--delimiter //
+DO $body$
+DECLARE n bigint;
+BEGIN
+  EXECUTE 'INSERT INTO pl_dyn VALUES ($1), ($2)' USING 10, 20;
+  GET DIAGNOSTICS n := ROW_COUNT;
+  RAISE NOTICE 'writes %, found %', n, FOUND;
+  EXECUTE 'SELECT v FROM pl_dyn WHERE v >= $1' USING 20;
+  GET DIAGNOSTICS n := ROW_COUNT;
+  RAISE NOTICE 'reads %, found %', n, FOUND;
+  FOR i IN 1..3 LOOP
+    BEGIN
+      EXECUTE $q$DO $$ BEGIN PERFORM 1/0; END $$;$q$;
+    EXCEPTION WHEN division_by_zero THEN
+      RAISE NOTICE 'caught %', i;
+    END;
+  END LOOP;
+END
+$body$//
+--delimiter ;
+SELECT v FROM pl_dyn ORDER BY v;
+DROP TABLE pl_dyn;

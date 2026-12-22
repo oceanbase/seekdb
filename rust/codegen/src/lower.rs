@@ -36,6 +36,21 @@ use sql_types::SqlType;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub struct RowProjection {
+    pub parameter_types: BTreeMap<usize, SqlType>,
+    pub columns: Vec<ColumnDesc>,
+    pub expressions: Vec<Arc<scalar::PhysicalExpr>>,
+}
+
+/// Lower the target list against one physical row, with ordinary statement parameters and calls.
+pub fn project_row(items: &[TargetEntry<'_>], columns: &[WriteColumn]) -> Result<RowProjection, LoweringError> {
+    let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
+    let mut lowering = Lowering::new(&ids);
+    let columns = items.iter().map(target_column).collect::<Result<_, _>>()?;
+    let expressions = items.iter().map(|item| lowering.expression(&item.expression)).collect::<Result<_, _>>()?;
+    Ok(RowProjection { parameter_types: lowering.parameter_types(), columns, expressions })
+}
+
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
     pub parameter_types: BTreeMap<usize, SqlType>,
@@ -420,10 +435,20 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
 
 // Rewrites can change the expression tree. The bound target still defines
 // its output, including a typed NULL or a result with no rows.
+fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), LoweringError> {
+    if ty.oid() == Oid::RECORD
+        && matches!(expression, Expr::Call { sql: Some(def), .. }
+            if def.plpgsql && !def.returns_set && def.result.oid() == ty.oid())
+    {
+        return Ok(());
+    }
+    check_declaration(ty)
+}
+
 fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.sql_type {
-        check_declaration(declaration)?;
+        check_result_type(declaration, &item.expression)?;
         return Ok(ColumnDesc::new(declaration.clone(), item.expression.nullable()));
     }
     item.expression.projection_column().ok_or(LoweringError::Unsupported)

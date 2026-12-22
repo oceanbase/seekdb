@@ -1,0 +1,50 @@
+--disable_query_log
+CREATE TABLE sales(id int PRIMARY KEY, cents int);
+INSERT INTO sales VALUES(1,20),(2,60),(3,10);
+--delimiter //
+DO $$
+#variable_conflict error
+DECLARE total int := 0; best int;
+BEGIN
+  SELECT cents AS total INTO best FROM sales ORDER BY total DESC,id LIMIT 1;
+  RAISE NOTICE 'best %',best;
+END $$//
+DO $$
+#variable_conflict use_variable
+DECLARE total int := 0; best int;
+BEGIN
+  SELECT cents AS total INTO best FROM sales ORDER BY total DESC,id LIMIT 1;
+  RAISE NOTICE 'best %',best;
+END $$//
+DO $$
+#variable_conflict use_column
+DECLARE total int := 0; best int;
+BEGIN
+  SELECT cents AS total INTO best FROM sales ORDER BY total DESC,id LIMIT 1;
+  RAISE NOTICE 'best %',best;
+END $$//
+DO $$
+DECLARE total int := 0; best int;
+BEGIN
+  SELECT cents AS total INTO best FROM sales ORDER BY total+1 DESC,id LIMIT 1;
+  RAISE NOTICE 'expression %',best;
+  SELECT cents AS total INTO best FROM sales ORDER BY sales.cents,id LIMIT 1;
+  RAISE NOTICE 'qualified %',best;
+  SELECT cents AS total INTO best FROM sales ORDER BY 1 DESC,id LIMIT 1;
+  RAISE NOTICE 'ordinal %',best;
+END $$//
+--error 42702
+DO $$ DECLARE cents int := 0; best int;
+BEGIN SELECT id INTO best FROM sales ORDER BY cents DESC LIMIT 1; END $$//
+--error 42702
+DO $$ DECLARE total int; a int; b int;
+BEGIN SELECT id AS total,cents AS total INTO a,b FROM sales ORDER BY total; END $$//
+DO $$
+#variable_conflict use_variable
+DECLARE cents int := 0; best int;
+BEGIN
+  SELECT id INTO best FROM sales ORDER BY cents DESC,id LIMIT 1;
+  RAISE NOTICE 'variable %',best;
+END $$//
+--delimiter ;
+DROP TABLE sales;

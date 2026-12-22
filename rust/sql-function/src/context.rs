@@ -27,6 +27,11 @@ pub struct FunctionContext<'execution> {
     pub control: &'execution dyn ExecutionControl,
 }
 
+pub struct SetContext<'a> {
+    pub fields: &'a [(String, Oid)],
+    pub reserve: &'a mut dyn FnMut(usize) -> bool,
+}
+
 pub trait ExecutionServices {
     /// A SQL session may own settings in the server variable store.
     fn session_value(
@@ -47,7 +52,8 @@ pub trait ExecutionServices {
         &self,
         _function: SessionFunction,
         _arguments: &[ScalarValue],
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, FunctionError> {
+        _set: SetContext<'_>,
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, FunctionError> {
         Err(FunctionError::MissingInput)
     }
     fn serial_sequence(&self, _table: &str, _column: &str) -> Result<ScalarValue, FunctionError> {

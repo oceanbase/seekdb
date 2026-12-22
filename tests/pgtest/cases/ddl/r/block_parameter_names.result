@@ -1,0 +1,6 @@
+named_arg	unnamed_arg
+parameters: p = '37'	parameters: $1 = '41'
+a	y
+13	17
+Warnings:
+NOTICE	00000	parameters: a = '13', x = '4', y = '5'

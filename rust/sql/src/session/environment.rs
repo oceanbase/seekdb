@@ -12,12 +12,50 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{system_view, Key, QueryRows, Session};
+use super::{functions::AttemptSettings, system_view, Access, Key, QueryRows, Session};
 use crate::{rows::table_name, TableReference};
 
+// A bind sees one search path even if execution calls set_config recursively.
+pub(super) struct Environment<'a> {
+    session: &'a Session,
+    tx: &'a engine::Transaction,
+    current: Option<std::sync::Arc<variables::SessionSettings>>,
+}
+
+impl Environment<'_> {
+    pub(super) fn settings(&self) -> &variables::SessionSettings {
+        self.current.as_deref().unwrap_or(&self.session.settings)
+    }
+
+    pub(super) fn access(&self) -> error::Result<Access<'_>> {
+        let settings = self.settings();
+        Ok(Access {
+            path: self.session.path_for(settings),
+            settings: Some((self.session.config.as_ref(), settings)),
+            bindings: Default::default(),
+            owner: Some(self.tx),
+            reads: None,
+            instance: &self.session.instance,
+            snapshot: self.session.instance.engine().catalog_snapshot(self.tx)?,
+        })
+    }
+}
+
 impl Session {
+    pub(super) fn environment<'a>(
+        &'a self,
+        tx: &'a engine::Transaction,
+        settings: &AttemptSettings,
+    ) -> Environment<'a> {
+        Environment { session: self, tx, current: settings.snapshot() }
+    }
+
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_temporary(self.temporary.get())
+        self.path_for(&self.settings)
+    }
+
+    pub(super) fn path_for<'a>(&'a self, settings: &'a super::SessionSettings) -> catalog::SearchPath<'a> {
+        catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.temporary.get())
     }
 
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {

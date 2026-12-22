@@ -1,0 +1,42 @@
+--disable_query_log
+SET plpgsql.extra_warnings TO 'too_many_rows,strict_multi_assignment';
+CREATE TABLE pl_extra(a int, b int, c int);
+ALTER TABLE pl_extra DROP COLUMN a;
+INSERT INTO pl_extra VALUES(10,20),(30,40);
+--delimiter //
+DO $$
+DECLARE x int; y int; t pl_extra;
+BEGIN
+  SELECT * FROM pl_extra WHERE false INTO x;
+  SELECT * FROM pl_extra ORDER BY b INTO x, y;
+  RAISE NOTICE 'first % %', x, y;
+  SELECT * FROM pl_extra WHERE b = 10 INTO t;
+  RAISE NOTICE 'row % %', t.b, t.c;
+  SELECT 42 INTO x, y;
+  RAISE NOTICE 'single % %', x, y;
+END $$//
+--delimiter ;
+SET plpgsql.extra_errors TO 'all';
+--delimiter //
+DO $$
+DECLARE x int; t pl_extra;
+BEGIN
+  BEGIN
+    SELECT b FROM pl_extra INTO x;
+  EXCEPTION WHEN too_many_rows THEN RAISE NOTICE 'many %', SQLSTATE;
+  END;
+  BEGIN
+    SELECT 1 INTO t;
+  EXCEPTION WHEN datatype_mismatch THEN RAISE NOTICE 'width %', SQLSTATE;
+  END;
+END $$//
+--delimiter ;
+--delimiter //
+--error 42712
+CREATE FUNCTION pl_shadow(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE n int := 32;
+BEGIN RETURN n; END $$//
+--delimiter ;
+RESET plpgsql.extra_errors;
+RESET plpgsql.extra_warnings;
+DROP TABLE pl_extra;

@@ -1,0 +1,11 @@
+Warnings:
+NOTICE	00000	unchanged 10, null value cannot be assigned to variable "v" declared NOT NULL
+Warnings:
+NOTICE	00000	writes 2, found f
+NOTICE	00000	reads 1, found f
+NOTICE	00000	caught 1
+NOTICE	00000	caught 2
+NOTICE	00000	caught 3
+v
+10
+20

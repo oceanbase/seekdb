@@ -62,6 +62,13 @@ impl ParseFailure {
         error: peg::error::ParseError<usize>,
         diagnostics: &Diagnostics,
     ) -> Self {
+        if let Err(lexical) = crate::lex::postgres::string(&sql[error.location..], mode) {
+            let span = Span {
+                start: error.location + lexical.span.start,
+                end: error.location + lexical.span.end,
+            };
+            return Self::at(lexical.kind, lexical.detail, span);
+        }
         let (span, detail) = grammar::sql::diagnostic_token(
             sql, mode, false, &Budget::lexical_scan(), &Diagnostics::default(), error.location,
         ).expect("diagnostic tokenization accepts every byte");

@@ -1,0 +1,33 @@
+y	z	Actual	id
+11	12	10	1
+y	z	id
+23	24	1
+id	x	y	z
+1	22	23	24
+adjusted	name
+11	a
+adjusted
+22
+name	val
+x	10
+Warnings:
+NOTICE	00000	select 14 xyz
+Warnings:
+NOTICE	00000	dynamic 105 A 2 f
+NOTICE	00000	dynamic empty <NULL>
+id	name	msg
+7	C	C!
+id	name	item
+7	b	b
+id	name
+7	b
+id	name
+1	x
+2	b
+4	xyz
+5	A
+6	B
+id
+9
+id	name
+9	ok

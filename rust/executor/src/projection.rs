@@ -161,7 +161,7 @@ impl<'a> Project<'a> {
             .collect()
     }
 
-    fn project_row(
+    pub(super) fn project_row(
         &self,
         mut row: Vec<ScalarValue>,
         params: &[ScalarValue],

@@ -283,10 +283,36 @@ fn sql_call(
 ) -> error::Result<Expr> {
     catalog.require_execute(def.oid)?;
     let supplied = values.len();
+    let mut array_type = None;
+    if def.uses_block() {
+        for (ty, value) in def.args.iter().zip(&values) {
+            if ty.oid() != Oid::ANYARRAY {
+                continue;
+            }
+            let Some(actual) = value.sql_type() else { continue };
+            let actual = actual.base_type();
+            if actual.oid().array_element().is_some() || actual.record_element().is_some() {
+                if array_type.replace(actual.clone()).is_some_and(|prev| prev.oid() != actual.oid()) {
+                    return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        "arguments declared anyarray are not all alike").into());
+                }
+            }
+        }
+    }
     let mut operands = values
         .into_iter()
         .zip(&def.args)
-        .map(|(v, ty)| coerce(catalog, v, ty.clone(), Coercion::Implicit))
+        .map(|(v, ty)| {
+            let ty = if def.uses_block() && ty.oid() == Oid::ANYARRAY {
+                array_type.as_ref().ok_or_else(|| Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH,
+                    "could not determine polymorphic type because input has type unknown",
+                ))?
+            } else {
+                ty
+            };
+            coerce(catalog, v, ty.clone(), Coercion::Implicit)
+        })
         .collect::<error::Result<Vec<_>>>()?;
     let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
     let body = match &def.body {

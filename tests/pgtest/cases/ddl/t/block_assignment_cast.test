@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE FUNCTION day_for(int) RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $$ SELECT '2026-02-02'::date $$;
+CREATE CAST (int AS date) WITH FUNCTION day_for(int) AS ASSIGNMENT;
+--delimiter //
+CREATE FUNCTION bill_day(i int) RETURNS date LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN i;
+END $$//
+--delimiter ;
+SELECT bill_day(1);
+--delimiter //
+DO $$
+DECLARE d date := 3;
+BEGIN
+  RAISE NOTICE 'start %', d;
+  d := 1;
+  RAISE NOTICE 'assigned %', d;
+  SELECT 2 INTO d;
+  RAISE NOTICE 'into %', d;
+END $$//
+--delimiter ;
+CREATE OR REPLACE FUNCTION day_for(int) RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $$ SELECT '2026-03-03'::date $$;
+SELECT bill_day(4);
+DROP CAST (int AS date);
+DROP FUNCTION day_for(int);
+CREATE FUNCTION custom_int(date) RETURNS int LANGUAGE sql IMMUTABLE STRICT AS $$ SELECT 99 $$;
+CREATE CAST (date AS int) WITH FUNCTION custom_int(date) AS ASSIGNMENT;
+--delimiter //
+DO $$ DECLARE a int[]; BEGIN a[1] := '2026-01-01'::date; RAISE NOTICE 'array %',a; END $$//
+--delimiter ;
+DROP CAST (date AS int);
+DROP FUNCTION custom_int(date);
+DROP FUNCTION bill_day(int);
+--delimiter //
+DO $$
+DECLARE v int;
+BEGIN
+  v := 1.9;
+  RAISE NOTICE 'rounded %', v;
+END $$//
+--delimiter ;

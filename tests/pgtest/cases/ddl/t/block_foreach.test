@@ -1,0 +1,89 @@
+--disable_query_log
+--delimiter //
+DO $$
+DECLARE a int[] := '[0:2]={1,NULL,3}'; n int; part int[];
+BEGIN
+  FOREACH n SLICE 0 IN ARRAY a LOOP
+    RAISE NOTICE 'n=%, inside=%', n, found;
+    a[2] := 99;
+  END LOOP;
+  RAISE NOTICE 'last=%, found=%', n, found;
+  FOREACH n IN ARRAY '{}'::int[] LOOP
+    RAISE EXCEPTION 'unexpected iteration';
+  END LOOP;
+  RAISE NOTICE 'empty last=%, found=%', n, found;
+  FOREACH part SLICE 1 IN ARRAY a LOOP
+    RAISE NOTICE 'part=%', part;
+  END LOOP;
+END$$//
+DO $$
+DECLARE v text;
+BEGIN
+  FOREACH v IN ARRAY array['a,b','NULL',NULL,''] LOOP
+    RAISE NOTICE 'text=[%]', v;
+  END LOOP;
+END$$//
+--error 22004
+DO $$ DECLARE v int; BEGIN FOREACH v IN ARRAY NULL::int[] LOOP NULL; END LOOP; END$$//
+--error 42804
+DO $$ DECLARE v int; BEGIN FOREACH v IN ARRAY 123 LOOP NULL; END LOOP; END$$//
+--error 2202E
+DO $$ DECLARE v int; BEGIN FOREACH v SLICE 1 IN ARRAY '{}'::int[] LOOP NULL; END LOOP; END$$//
+--error 2202E
+DO $$ DECLARE v int[]; BEGIN FOREACH v SLICE 2 IN ARRAY array[1] LOOP NULL; END LOOP; END$$//
+--error 42804
+DO $$ DECLARE v int; BEGIN FOREACH v SLICE 1 IN ARRAY array[1] LOOP NULL; END LOOP; END$$//
+--error 42804
+DO $$ DECLARE v int[]; BEGIN FOREACH v IN ARRAY array[1] LOOP NULL; END LOOP; END$$//
+--error 42804
+DO $$ DECLARE v int; w int; BEGIN FOREACH v,w IN ARRAY array[1] LOOP NULL; END LOOP; END$$//
+--error 22P02
+DO $$ DECLARE v int; BEGIN FOREACH v IN ARRAY array['abc'] LOOP NULL; END LOOP; END$$//
+--error 42601
+DO $$ BEGIN FOREACH missing IN ARRAY array[1] LOOP NULL; END LOOP; END$$//
+--error 22005
+DO $$ DECLARE v constant int := 1; BEGIN FOREACH v IN ARRAY array[1] LOOP NULL; END LOOP; END$$//
+CREATE FUNCTION first_element(a int[]) RETURNS int AS $$
+DECLARE v int;
+BEGIN
+  FOREACH v IN ARRAY a LOOP
+    RETURN v;
+  END LOOP;
+  RETURN 0;
+END$$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT first_element(array[11,12]), first_element('{}'::int[]);
+DROP FUNCTION first_element(int[]);
+CREATE TYPE pair AS (i int, n text);
+--delimiter //
+DO $$
+DECLARE r record; x int; y text; a pair[];
+BEGIN
+  FOREACH r IN ARRAY ARRAY[ROW(1,'hi')::pair, ROW(3,'yo')::pair] LOOP
+    RAISE NOTICE 'row=%', r;
+  END LOOP;
+  FOREACH x, y IN ARRAY ARRAY[ROW(1,'hi')::pair, NULL, ROW(3,'yo')::pair] LOOP
+    RAISE NOTICE 'x=%, y=%', x, y;
+  END LOOP;
+  FOREACH a SLICE 1 IN ARRAY ARRAY[ROW(1,'hi')::pair, ROW(3,'yo')::pair] LOOP
+    RAISE NOTICE 'slice=%', a;
+  END LOOP;
+END$$//
+--delimiter ;
+DROP TYPE pair;
+--delimiter //
+DO $$
+DECLARE v int; t int := 0;
+BEGIN
+  <<items>>
+  FOREACH v IN ARRAY ARRAY[1,2,3,4,5] LOOP
+    CONTINUE items WHEN v = 2;
+    FOR j IN 1..2 LOOP
+      EXIT items WHEN v = 4;
+      t := t + v;
+    END LOOP;
+  END LOOP items;
+  RAISE NOTICE 'total %, last %, found %', t, v, found;
+END $$//
+--delimiter ;
+--enable_query_log

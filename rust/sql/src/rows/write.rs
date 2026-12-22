@@ -140,7 +140,7 @@ impl Writer<'_> {
             }
             let value = scalar::record::construct(fields, &types)?;
             scalar::with_standalone_context(|context| {
-                plan.execute(&mut action.writer, &action.target, &[value], context, Default::default())
+                plan.execute(&mut action.writer, &action.target, &[value], context, Default::default(), None)
             })?;
         }
         Ok(())
@@ -184,6 +184,7 @@ impl Writer<'_> {
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     writer: &'w mut Writer<'a>,
+    output: Option<crate::write::RowOutput<'w>>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
 
@@ -192,16 +193,24 @@ impl<'a> Writer<'a> {
         &'w mut self,
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
+        output: Option<crate::write::RowOutput<'w>>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, view: (!checks.is_empty()).then_some((checks, eval)) }
+        StatementRows { writer: self, output, view: (!checks.is_empty()).then_some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, view: None }
+        StatementRows { writer: self, output: None, view: None }
     }
 }
 
 impl StatementRows<'_, '_> {
+    fn returning(&mut self, row: &[ScalarValue]) -> error::Result<()> {
+        if let Some(output) = &mut self.output {
+            output.project(row)?;
+        }
+        Ok(())
+    }
+
     fn check_view(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         let Some((checks, context)) = self.view else { return Ok(()) };
         let parent = leaf.parent_values(row)?;
@@ -265,11 +274,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         let row = normalized.as_ref();
         storage.check_row(row, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
-        self.writer.references.record(None, Some(&storage.parent_values(row)?))?;
+        let tuple = storage.parent_values(row)?;
+        self.writer.references.record(None, Some(&tuple))?;
         self.writer.rows
             .insert(storage.leaf()?, row)
             .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row))?;
-        self.check_view(storage, row)
+        self.check_view(storage, row)?;
+        self.returning(&tuple)
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
@@ -284,8 +295,9 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.references.record(Some(row), None)?;
         self.writer.rows
             .delete(storage.leaf()?, &values)
-            .map(|_| true)
-            .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))
+            .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
+        self.returning(row)?;
+        Ok(true)
     }
 
     fn update(
@@ -315,7 +327,8 @@ impl StatementWriter for StatementRows<'_, '_> {
         let after = normalized.as_ref();
         dest.check_row(after, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
-        self.writer.references.record(Some(old), Some(&dest.parent_values(after)?))?;
+        let tuple = dest.parent_values(after)?;
+        self.writer.references.record(Some(old), Some(&tuple))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         // Temporary heaps have no concurrent readers in other sessions.
@@ -336,9 +349,8 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.check_view(dest, after)?;
         self.writer.capture_old(old)?;
         if self.writer.row_actions.iter().any(|action| !action.before) {
-            let new = dest.parent_values(after)?;
-            self.writer.fire_update(storage, false, old, &new)?;
+            self.writer.fire_update(storage, false, old, &tuple)?;
         }
-        Ok(())
+        self.returning(&tuple)
     }
 }

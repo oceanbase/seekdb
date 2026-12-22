@@ -53,9 +53,7 @@ pub(super) fn execute(
             } else {
                 parser::trigger_program(source).map(catalog::TriggerProgram::Statement)
                 .or_else(|| parser::row_trigger_inserts(source).map(catalog::TriggerProgram::UpdateRow))
-                .or_else(|| parser::anonymous_block(source.as_bytes(), parser::StackBounds {
-                    low: 0, high: usize::MAX,
-                }).map(|_| catalog::TriggerProgram::Block(source.into())))
+                .or_else(|| parser::anonymous_block(source.as_bytes(), super::block::stack_bounds()).ok().map(|_| catalog::TriggerProgram::Block(source.into())))
                 .ok_or_else(|| {
                 Diagnostic::error(
                     SqlState::FEATURE_NOT_SUPPORTED,
@@ -179,7 +177,7 @@ impl Session {
         for action in table.statement_triggers(event, before) {
             if let catalog::TriggerProgram::TransitionLoop { info, .. } = &action.program {
                 let report = reports.next().ok_or(catalog::Error::InvalidCatalog)?;
-                let severity = if *info { "INFO" } else { "NOTICE" };
+                let severity = if *info { sql_error::Severity::Info } else { sql_error::Severity::Notice };
                 for message in &report.messages {
                     self.notices.borrow_mut().push(super::super::Notice::new(
                         severity, SqlState::SUCCESSFUL_COMPLETION, message.clone(),
@@ -239,7 +237,7 @@ impl Session {
                     return Err(sql_error::unsupported());
                 }
                 let ddl = self.ddl_context(tx)?.within_statement(table.oid());
-                self.stage_utility(ddl, command, &mut super::Notices::default(), &mut None,
+                self.stage_utility(ddl, command, &mut super::Notices::default(), &Default::default(),
                     &mut crate::rows::DeferredChecks::default())?;
                 Ok(())
             })();

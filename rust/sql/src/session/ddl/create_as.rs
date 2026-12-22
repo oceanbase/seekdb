@@ -36,7 +36,7 @@ impl Session {
         unlogged: bool,
         options: &[catalog::RelationOption<'_>],
         notices: &mut super::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::super::functions::AttemptSettings,
     ) -> error::Result<u64> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
@@ -119,7 +119,7 @@ impl Session {
             let statement = engine.begin_statement(tx)?;
             let writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement));
             let mut count = 0;
-            let functions = super::super::functions::Calls::new(self, &access);
+            let functions = super::super::functions::Calls::new(self, &access).with_settings(settings);
             let result = functions.evaluate(|eval| {
                 plan.execute(&[], &access, Default::default(), eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
@@ -134,7 +134,6 @@ impl Session {
             });
             engine.end_statement(tx, &statement, result.is_err())?;
             result?;
-            *settings = functions.changes();
             Ok(count)
         });
         match result {

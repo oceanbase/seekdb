@@ -23,6 +23,7 @@ pub(crate) struct StackBounds {
 
 pub(crate) struct SyntaxError {
     pub token: Option<String>,
+    pub detail: String,
     pub kind: parser::ParseErrorKind,
     pub position: Option<usize>,
 }
@@ -56,6 +57,7 @@ pub(crate) struct QuerySource<'sql> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct WriteSource<'sql> {
+    pub(crate) returning: Option<&'sql Node>,
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
     pub(crate) settings: CompileSettings,
@@ -121,7 +123,7 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                 } else {
                     None
                 };
-                SyntaxError { kind: failure.kind, position, token }
+                SyntaxError { kind: failure.kind, position, token, detail: failure.diagnostic.detail }
             })?;
             match map_transaction(parsed.root().simple_transaction_command()) {
                 Some(transaction) => ParsedSyntax::Transaction(transaction),
@@ -173,10 +175,30 @@ impl ParsedStatement<'_> {
         }
     }
 
-    pub(crate) fn bind_locals(&mut self, names: &[String]) -> error::Result<Vec<usize>> {
+    pub(crate) fn bind_locals<T: PartialEq>(
+        &mut self, mode: parser::VariableConflict, lookup: impl Fn(Option<&str>, &str) -> Option<T>,
+    ) -> error::Result<Vec<T>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
-        if parsed.parameters() != 0 { return Err(sql_error::unsupported()); }
-        Ok(parsed.bind_locals(names))
+        parsed.bind_locals(mode, lookup).map_err(|(name, offset)| {
+            let mut diagnostic = sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_PARAMETER,
+                format!("there is no parameter {name}"));
+            diagnostic.position = character_position(self.source, self.leading, offset);
+            diagnostic.into()
+        })
+    }
+
+    pub(crate) fn check_block_parameters(&self, supplied: usize) -> error::Result<()> {
+        let count = self.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
+        if count <= supplied {
+            return Ok(());
+        }
+        let ParsedSyntax::Sql(parsed) = &self.syntax else { return Err(sql_error::unsupported()) };
+        let (index, offset) = parsed.first_unbound_parameter(supplied).ok_or_else(sql_error::invalid_row)?;
+        let mut report = sql_error::Diagnostic::error(
+            sql_error::SqlState::UNDEFINED_PARAMETER, format!("there is no parameter ${index}"),
+        );
+        report.position = character_position(self.source, self.leading, offset);
+        Err(report.into())
     }
 
     pub fn parameter_count(&self) -> Result<u16, PrepareError> {
@@ -219,7 +241,8 @@ impl ParsedStatement<'_> {
         if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
             return Ok(Statement::Ddl(command));
         }
-        Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
+        let (node, returning) = node.returning().map_or((node, None), |(write, targets)| (write, Some(targets)));
+        Ok(Statement::Write(WriteSource { node, returning, source: self.source, settings: self.settings }))
     }
 }
 
@@ -255,6 +278,7 @@ pub(crate) enum SavepointCommand<'sql> {
 }
 
 pub(crate) enum SessionCommand<'sql> {
+    Cursor(parser::CursorCommand<'sql>),
     LockRelation(parser::RelationLock<'sql>),
     ShowParameter(&'sql [u8]),
     DiscardSequences,
@@ -307,6 +331,8 @@ pub(crate) enum SessionValue<'sql> {
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
     match root.kind() {
+        NodeKind::PgCloseCursor | NodeKind::PgFetchCursor | NodeKind::PgMoveCursor =>
+            return root.cursor_command().map(SessionCommand::Cursor),
         NodeKind::PgSetRole | NodeKind::PgSetAuthorization => return Some(SessionCommand::Identity {
             local: root.local_identity(),
             authorization: root.kind() == NodeKind::PgSetAuthorization,

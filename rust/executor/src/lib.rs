@@ -24,7 +24,7 @@ mod operators;
 mod memory;
 mod spill;
 pub use memory::MemoryLimit;
-pub use execute::{execute, QueryBatches};
+pub use execute::{execute, QueryBatches, portal::{Portal, PortalReader, PortalScan}};
 pub use access::ScanBounds;
 
 mod reader;

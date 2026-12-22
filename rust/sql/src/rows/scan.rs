@@ -112,17 +112,75 @@ impl<'a> LeafCursor<'a> {
     }
 }
 
+fn endpoints(bounds: ScanBounds) -> (Option<i64>, Option<i64>) {
+    match bounds {
+        ScanBounds::Full => (None, None),
+        ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
+        ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
+    }
+}
+
+impl executor::PortalReader for Access<'_> {
+    fn portal_scan(
+        &self, version: &BindingId, slots: Option<&[usize]>, bounds: ScanBounds,
+    ) -> error::Result<executor::PortalScan<error::Error>> {
+        match self.open_base(version, slots)? {
+            BaseRead::Virtual { rows, .. } if matches!(bounds, ScanBounds::Full) =>
+                Ok(Box::new(rows.into_iter().map(Ok))),
+            BaseRead::Virtual { .. } => Err(sql_error::unsupported()),
+            BaseRead::Stored { table, reads, with_oid } => {
+                use std::ops::Bound::{Included, Excluded, Unbounded};
+                let (first, last) = endpoints(bounds);
+                let streams = reads.into_iter().map(|(index, read)| {
+                    let engine = self.instance.engine().clone();
+                    let snapshot = self.snapshot.clone();
+                    let columns = read.columns().map(<[u32]>::to_vec);
+                    let table = table.clone();
+                    let with_oid = with_oid.clone();
+                    let mut lower = first.map_or(Unbounded, |n| Included(row_store::key(n).to_vec()));
+                    let upper = last.map(row_store::key);
+                    // A tablet scan borrows MVCC pages on its worker. Suspend at the
+                    // exclusive physical key so the next command can run on any worker.
+                    std::iter::from_fn(move || {
+                        let next = || -> error::Result<Option<_>> {
+                            let leaf = &table.leaves()[index];
+                            let read = engine.read(leaf.leaf()?.base.tablet, &snapshot, columns.as_deref())?;
+                            let mut scan = read.scan(engine::ScanRange {
+                                lower: lower.as_ref().map(Vec::as_slice),
+                                upper: upper.as_ref().map_or(Unbounded, |key| Included(key.as_slice())),
+                                reverse: false,
+                                limit: 1,
+                            })?;
+                            let Some((key, value)) = scan.next().transpose()? else { return Ok(None) };
+                            let data = leaf.codec().decode(&key, &value.value, read.columns())?;
+                            let parent = table.codec().layout();
+                            let row = ScanRow {
+                                data: leaf.parent_row(parent, data)?,
+                                origin: with_oid.as_ref().map(|layout| (layout, leaf.oid())),
+                            };
+                            let values = row.into_row_values(with_oid.as_ref().unwrap_or(parent))
+                                .map_err(scalar::Error::from)?;
+                            Ok(Some((key, values)))
+                        };
+                        next().transpose().map(|record| record.map(|(key, values)| {
+                            lower = Excluded(key);
+                            values
+                        }))
+                    })
+                }).collect::<Vec<_>>();
+                Ok(Box::new(streams.into_iter().flatten()))
+            }
+        }
+    }
+}
+
 pub(super) fn scan<'a>(
     parent: &'a Relation,
     table: &'a Relation,
     read: &'a TabletRead,
     selection: ScanBounds,
 ) -> error::Result<LeafCursor<'a>> {
-    let (first, last) = match selection {
-        ScanBounds::Full => (None, None),
-        ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
-        ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
-    };
+    let (first, last) = endpoints(selection);
     Ok(LeafCursor {
         parent: parent.codec().layout(),
         table,

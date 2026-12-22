@@ -124,7 +124,7 @@ impl<'a> Tokens<'a> {
                     + self.pos
                     + 4;
                 self.pos = end;
-                if self.sql.get(start + 2) == Some(&b'!') {
+                if !self.mode.postgres && self.sql.get(start + 2) == Some(&b'!') {
                     return Ok(Some(Token {
                         start,
                         end,
@@ -139,7 +139,11 @@ impl<'a> Tokens<'a> {
         let Some(&byte) = self.sql.get(start) else {
             return Ok(None);
         };
-        self.pos = if matches!(byte, b'\'' | b'"' | b'`') {
+        self.pos = if let Some(token) =
+            crate::lex::postgres::string(&self.sql[start..], self.mode).map_err(|_| ())?
+        {
+            start + token.len
+        } else if matches!(byte, b'\'' | b'"' | b'`') {
             let escaped = byte != b'`'
                 && !(byte == b'"' && self.mode.ansi_quotes)
                 && !self.mode.no_backslash_escapes;

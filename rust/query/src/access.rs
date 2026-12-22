@@ -87,7 +87,7 @@ impl Expr {
     }
 
     fn requires_transaction(&self) -> bool {
-        matches!(self, Self::Call { sql: Some(def), .. } if matches!(def.body, crate::FunctionBody::Block { .. }))
+        matches!(self, Self::Call { sql: Some(def), .. } if def.uses_block())
             || matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
                 Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentXactId |

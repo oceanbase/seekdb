@@ -26,17 +26,19 @@ struct Notices(Vec<super::Notice>);
 
 impl Notices {
     fn push(&mut self, (state, message): (sql_error::SqlState, String)) {
-        self.0.push(super::Notice::new("NOTICE", state, message));
+        self.0.push(super::Notice::new(sql_error::Severity::Notice, state, message));
     }
 
     fn detail(&mut self, message: String, detail: String) {
-        let mut notice = super::Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message);
+        let mut notice = super::Notice::new(
+            sql_error::Severity::Notice, sql_error::SqlState::SUCCESSFUL_COMPLETION, message,
+        );
         notice.detail = Some(detail);
         self.0.push(notice);
     }
 
     fn warning(&mut self, state: sql_error::SqlState, message: String) {
-        self.0.push(super::Notice::new("WARNING", state, message));
+        self.0.push(super::Notice::new(sql_error::Severity::Warning, state, message));
     }
 }
 
@@ -131,6 +133,7 @@ mod routine;
 mod support;
 mod trigger;
 mod block;
+pub(super) use block::Portals;
 mod cast;
 mod opclass;
 mod range;
@@ -290,11 +293,11 @@ impl Session {
         // One statement may stage several DDL operations, e.g. create a
         // sequence before acquiring the OWNED BY relation lock. A stale
         // schema retry must not observe the previous attempt's objects.
-        let mut changes = None;
+        let attempt = super::functions::AttemptSettings::default();
         let reply = self.instance.engine().with_savepoint(tx, || {
-            self.stage_utility(ddl, command, notices, &mut changes, &mut pending)
+            self.stage_utility(ddl, command, notices, &attempt, &mut pending)
         })?;
-        *settings = changes;
+        *settings = attempt.changes();
         self.deferred.append(pending);
         Ok(reply)
     }
@@ -312,7 +315,7 @@ impl Session {
         ddl: Ddl<'_>,
         command: DdlStatement<'_>,
         notices: &mut Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::functions::AttemptSettings,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<super::Reply> {
         let tx = ddl.storage().transaction();
@@ -670,8 +673,9 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 opclass::execute(&ddl, resolver, syntax, behavior, notices)?
             }
-            Block(source) => {
-                self.run_block(&ddl, source, notices, settings)?;
+            Block(source, span) => {
+                self.run_block(&ddl, source, notices, settings, pending)
+                    .map_err(|error| block::locate_body(error, source, span))?;
                 "DO"
             }
             Trigger(syntax) => {

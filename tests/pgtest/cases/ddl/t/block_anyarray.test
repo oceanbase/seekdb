@@ -1,0 +1,63 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION array_count(a anyarray) RETURNS int AS $$
+DECLARE v text; n int := 0;
+BEGIN
+  FOREACH v IN ARRAY a LOOP
+    RAISE NOTICE 'element=[%]', v;
+    n := n + 1;
+  END LOOP;
+  RETURN n;
+END$$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT array_count(array[10,20]);
+SELECT array_count(array['abc',NULL,'NULL']);
+SELECT array_count('{}'::int[]);
+--error 22004
+SELECT array_count(NULL::int[]);
+--error 42804
+SELECT array_count(NULL);
+--error 42804
+SELECT array_count('{1,2}');
+--error 42883
+SELECT array_count(1);
+--delimiter //
+CREATE OR REPLACE FUNCTION array_count(a anyarray) RETURNS int AS $$
+DECLARE part int[];
+BEGIN
+  FOREACH part SLICE 1 IN ARRAY $1 LOOP
+    RAISE NOTICE 'part=%', part;
+  END LOOP;
+  RETURN 1;
+END$$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT array_count('[4:5]={7,8}'::int[]);
+--error 2202E
+SELECT array_count('{}'::int[]);
+CREATE TYPE array_pair AS (i int, n text);
+--delimiter //
+CREATE OR REPLACE FUNCTION array_count(a anyarray) RETURNS int AS $$
+DECLARE x int; y text; n int := 0;
+BEGIN
+  FOREACH x, y IN ARRAY a LOOP
+    RAISE NOTICE 'x=%, y=%', x, y;
+    n := n + 1;
+  END LOOP;
+  RETURN n;
+END$$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT array_count(ARRAY[ROW(1,'hi')::array_pair, ROW(3,'yo')::array_pair]);
+DROP FUNCTION array_count(anyarray);
+DROP TYPE array_pair;
+--delimiter //
+CREATE FUNCTION first_sum(a anyarray, b anyarray) RETURNS int AS $$
+BEGIN
+  RETURN a[1]+b[1];
+END$$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT first_sum(array[5], array[6]);
+SELECT first_sum(array[7], '{4}');
+--error 42883
+SELECT first_sum(array[1], array['x']);
+DROP FUNCTION first_sum(anyarray,anyarray);
+--enable_query_log

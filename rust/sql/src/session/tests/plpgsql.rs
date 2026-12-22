@@ -1,0 +1,324 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{query, Config, Instance, Session};
+use sql_error::SqlState;
+use std::sync::Arc;
+use values::ScalarValue;
+
+fn with_session(run: impl FnOnce(&mut Session)) {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    run(&mut session);
+}
+
+fn failure(session: &mut Session, source: &str) -> sql_error::Diagnostic {
+    crate::into_diagnostic(query(session, source).unwrap_err()).unwrap()
+}
+
+#[test]
+fn notices_capture_the_current_pl_stack_without_leaking_previous_frames() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION note() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE 'inside'; RETURN 1; END $$").unwrap();
+        query(session, "DO $$ DECLARE n int; BEGIN n := note(); END $$").unwrap();
+        let notices: Vec<_> = session.drain_notices().collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(
+            notices[0].context.as_deref(),
+            Some("PL/pgSQL function note() line 1 at RAISE\nPL/pgSQL function inline_code_block line 1 at assignment")
+        );
+        query(session, "SET plpgsql.extra_warnings = 'too_many_rows'").unwrap();
+        query(
+            session,
+            "DO $$ DECLARE n int; BEGIN SELECT g INTO n FROM generate_series(1,2) s(g); END $$",
+        )
+        .unwrap();
+        let warnings: Vec<_> = session.drain_notices().collect();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].state, SqlState::TOO_MANY_ROWS);
+        assert_eq!(
+            warnings[0].context.as_deref(),
+            Some("PL/pgSQL function inline_code_block line 1 at SQL statement")
+        );
+    });
+}
+
+#[test]
+fn validation_does_not_execute_expressions_or_replace_a_valid_definition() {
+    with_session(|session| {
+        query(
+            session,
+            "CREATE FUNCTION quotient() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 12 / 0;
+END $$",
+        )
+        .unwrap();
+        for (format, message) in [
+            (
+                "'no argument', 1",
+                "too many parameters specified for RAISE",
+            ),
+            ("'missing %'", "too few parameters specified for RAISE"),
+        ] {
+            let report = failure(
+                session,
+                &format!(
+                    "CREATE OR REPLACE FUNCTION quotient() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  IF false THEN RAISE NOTICE {format}; END IF;
+  RETURN 0;
+END $$"
+                ),
+            );
+            assert_eq!(report.state, SqlState::SYNTAX_ERROR);
+            assert_eq!(report.message, message);
+            assert_eq!(
+                report.context.as_deref(),
+                Some("compilation of PL/pgSQL function \"quotient\" near line 3")
+            );
+            let report = failure(session, "SELECT quotient()");
+            assert_eq!(report.state, SqlState::DIVISION_BY_ZERO);
+            assert_eq!(
+                report.context.as_deref(),
+                Some(
+                    "PL/pgSQL expression \"12 / 0\"\nPL/pgSQL function quotient() line 3 at RETURN"
+                )
+            );
+        }
+        let report = failure(
+            session,
+            "DO $$\nDECLARE x int := x + 1;\nBEGIN NULL; END $$",
+        );
+        assert_eq!(report.state, SqlState::UNDEFINED_COLUMN);
+        assert_eq!(report.internal_query, Some(("x + 1".to_owned(), 1)));
+        assert_eq!(report.context.as_deref(), Some("PL/pgSQL function inline_code_block line 2 during statement block local variable initialization"));
+        let report = failure(session, "DO $$ BEGIN RAISE NOTICE '%', $2; END $$");
+        assert_eq!(report.state, SqlState::UNDEFINED_PARAMETER);
+        assert_eq!(report.internal_query, Some(("$2".to_owned(), 1)));
+    });
+}
+
+#[test]
+fn loop_diagnostics_point_at_the_failing_statement() {
+    with_session(|session| {
+        for (sql, token) in [
+            ("DO $$ BEGIN EXIT; END $$", "EXIT"),
+            ("DO $$ <<b>> BEGIN CONTINUE b; END $$", "b;"),
+            ("DO $$ BEGIN LOOP EXIT absent; END LOOP; END $$", "absent"),
+            ("DO $$ BEGIN <<a>> LOOP EXIT; END LOOP b; END $$", "b;"),
+            (
+                "DO $$ DECLARE r record; BEGIN FOR r IN SELECT x alias unexpected LOOP NULL; END LOOP; END $$",
+                "unexpected",
+            ),
+        ] {
+            let report = failure(session, sql);
+            assert_eq!(report.state, SqlState::SYNTAX_ERROR);
+            assert_eq!(report.position, Some(sql.find(token).unwrap() + 1));
+        }
+        let report = failure(
+            session,
+            "DO $$ DECLARE x int; BEGIN
+                FOR x IN EXECUTE 'SELECT ''unused $2'', $2, $8' USING 1 LOOP NULL; END LOOP;
+             END $$",
+        );
+        assert_eq!(report.state, SqlState::UNDEFINED_PARAMETER);
+        assert_eq!(report.message, "there is no parameter $2");
+        assert_eq!(
+            report.internal_query,
+            Some(("SELECT 'unused $2', $2, $8".into(), 21))
+        );
+        assert_eq!(
+            report.context.as_deref(),
+            Some("PL/pgSQL function inline_code_block line 2 at FOR over EXECUTE statement")
+        );
+        let report = failure(
+            session,
+            "DO $$ DECLARE x int; BEGIN
+                FOR x IN SELECT 1 LOOP
+                    RAISE EXCEPTION 'body error';
+                END LOOP;
+             END $$",
+        );
+        assert_eq!(report.state, SqlState::RAISE_EXCEPTION);
+        assert_eq!(
+            report.context.as_deref(),
+            Some("PL/pgSQL function inline_code_block line 3 at RAISE")
+        );
+    });
+}
+
+#[test]
+fn recursion_limit_unwinds_frames_and_rolls_back_the_statement() {
+    with_session(|session| {
+        query(session, "CREATE TABLE visited(n int)").unwrap();
+        query(
+            session,
+            "CREATE FUNCTION visit(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO visited VALUES (n);
+  IF n = 0 THEN RETURN 1; END IF;
+  RETURN visit(n - 1) + 1;
+END $$",
+        )
+        .unwrap();
+        let report = failure(session, "SELECT visit(20)");
+        assert_eq!(report.state, SqlState::STATEMENT_TOO_COMPLEX);
+        assert_eq!(report.message, "stack depth limit exceeded");
+        assert!(query(session, "SELECT * FROM visited").unwrap().is_empty());
+        assert_eq!(
+            query(session, "SELECT visit(3)").unwrap(),
+            [vec![ScalarValue::bigint(4)]]
+        );
+        assert_eq!(
+            query(session, "SELECT count(*) FROM visited").unwrap(),
+            [vec![ScalarValue::bigint(4)]]
+        );
+        let nested = format!(
+            "DO $$ {} NULL; {} $$",
+            "BEGIN ".repeat(70),
+            "END; ".repeat(70)
+        );
+        assert_eq!(
+            failure(session, &nested).state,
+            SqlState::STATEMENT_TOO_COMPLEX
+        );
+        assert_eq!(
+            query(session, "SELECT 1").unwrap(),
+            [vec![ScalarValue::bigint(1)]]
+        );
+    });
+}
+
+#[test]
+fn stored_constraints_keep_a_session_free_projection() {
+    with_session(|session| {
+        query(
+            session,
+            "CREATE FUNCTION positive(n int) RETURNS bool STABLE LANGUAGE plpgsql AS $$
+BEGIN RETURN n > 0; END $$",
+        )
+        .unwrap();
+        query(session, "CREATE TABLE checked(n int CHECK(positive(n)))").unwrap();
+        query(session, "INSERT INTO checked VALUES (5)").unwrap();
+        assert_eq!(
+            failure(session, "INSERT INTO checked VALUES (-2)").state,
+            SqlState::CHECK_VIOLATION
+        );
+        let replacement =
+            "CREATE OR REPLACE FUNCTION positive(n int) RETURNS bool LANGUAGE plpgsql AS $$
+BEGIN IF n > 0 THEN RETURN true; END IF; RETURN false; END $$";
+        assert_eq!(
+            failure(session, replacement).state,
+            SqlState::FEATURE_NOT_SUPPORTED
+        );
+        query(session, "INSERT INTO checked VALUES (9)").unwrap();
+        assert_eq!(
+            failure(session, "INSERT INTO checked VALUES (-7)").state,
+            SqlState::CHECK_VIOLATION
+        );
+        query(session, "DROP TABLE checked").unwrap();
+        query(session, replacement).unwrap();
+        assert_eq!(
+            query(session, "SELECT positive(3)").unwrap(),
+            [vec![ScalarValue::bigint(1)]]
+        );
+        assert_eq!(
+            failure(session, "CREATE TABLE other(n int CHECK(positive(n)))").state,
+            SqlState::FEATURE_NOT_SUPPORTED
+        );
+    });
+}
+
+#[test]
+fn late_resolution_and_casting_use_the_calling_snapshot() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION outer_f() RETURNS int LANGUAGE plpgsql AS $$BEGIN RETURN inner_f(); END$$").unwrap();
+        assert_eq!(
+            failure(session, "SELECT outer_f()").state,
+            SqlState::UNDEFINED_FUNCTION
+        );
+        query(
+            session,
+            "CREATE FUNCTION inner_f() RETURNS int LANGUAGE plpgsql AS $$BEGIN RETURN 17; END$$",
+        )
+        .unwrap();
+        assert_eq!(
+            query(session, "SELECT outer_f()").unwrap(),
+            [vec![ScalarValue::bigint(17)]]
+        );
+        query(session, "CREATE OR REPLACE FUNCTION inner_f() RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$BEGIN RETURN 'wrong'; END$$").unwrap();
+        let report = failure(session, "SELECT inner_f()");
+        assert_eq!(report.state, SqlState::INVALID_TEXT_REPRESENTATION);
+        assert_eq!(
+            report.context.as_deref(),
+            Some(
+                "PL/pgSQL function inner_f() while casting return value to function's return type"
+            )
+        );
+    });
+}
+
+#[test]
+fn recursive_return_query_unwinds_frames_and_pending_writes() {
+    with_session(|session| {
+        query(session, "CREATE TABLE trace_srf (n int)").unwrap();
+        query(
+            session,
+            "CREATE FUNCTION visit_srf(n int) RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO trace_srf VALUES (n);
+  RETURN NEXT n;
+  IF n > 1 THEN RETURN QUERY SELECT * FROM visit_srf(n-1); END IF;
+END $$",
+        )
+        .unwrap();
+        let report = failure(session, "SELECT * FROM visit_srf(22)");
+        assert_eq!(report.state, SqlState::STATEMENT_TOO_COMPLEX);
+        assert!(query(session, "SELECT * FROM trace_srf")
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            query(session, "SELECT * FROM visit_srf(3)").unwrap(),
+            [3, 2, 1].map(|v| vec![ScalarValue::bigint(v)])
+        );
+        assert_eq!(
+            query(session, "SELECT count(*) FROM trace_srf").unwrap(),
+            [vec![ScalarValue::bigint(3)]]
+        );
+    });
+}
+
+#[test]
+fn plpgsql_sets_account_for_retained_values_before_sending_rows() {
+    with_session(|session| {
+        query(
+            session,
+            "CREATE FUNCTION wide_srf(t text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY SELECT t FROM generate_series(1,4096);
+END $$",
+        )
+        .unwrap();
+        let sql = format!("SELECT count(*) FROM wide_srf('{}')", "v".repeat(32768));
+        let report = failure(session, &sql);
+        assert_eq!(report.state, SqlState::OUT_OF_MEMORY);
+        assert_eq!(
+            query(session, "SELECT count(*) FROM wide_srf('v')").unwrap(),
+            [vec![ScalarValue::bigint(4096)]]
+        );
+    });
+}

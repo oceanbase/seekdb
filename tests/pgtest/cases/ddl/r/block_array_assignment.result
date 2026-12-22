@@ -1,0 +1,12 @@
+Warnings:
+NOTICE	00000	a=[0:2]={10,20,NULL}, first=10, last=<NULL>
+NOTICE	00000	changed=[-1:4]={7,10,99,NULL,NULL,42}
+Warnings:
+NOTICE	00000	new=[3:5]={7,NULL,1}
+NOTICE	00000	null=[3:5]={7,NULL,NULL}
+Warnings:
+NOTICE	00000	converted={2,3}
+arrayassign1
+{foo,replace,baz}
+arrayassign1
+{foo,replace,baz}

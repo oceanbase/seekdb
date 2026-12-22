@@ -177,6 +177,7 @@ types! {
     INTERVAL = 1186, "interval", 16;
     TIME_WITH_TIME_ZONE = 1266, "timetz", 12, catalog_only;
     NUMERIC = 1700, "numeric", -1;
+    REFCURSOR = 1790, "refcursor", -1;
     REGPROCEDURE = 2202, "regprocedure", 4;
     REGOPERATOR = 2204, "regoperator", 4;
     REGCLASS = 2205, "regclass", 4;
@@ -370,6 +371,7 @@ impl Oid {
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
+            Self::REFCURSOR => "U",
             Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",

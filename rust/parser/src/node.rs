@@ -224,7 +224,7 @@ impl Node {
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ast::Span { ast::Span { start: self.start, end: self.end } }
 
-    pub(crate) fn unparenthesized(&self) -> &Self {
+    pub fn unparenthesized(&self) -> &Self {
         let mut node = self;
         while node.kind == Kind::Parenthesized {
             node = crate::expression::parenthesized_expression(node);
@@ -235,6 +235,19 @@ impl Node {
     pub fn literal(&self) -> Option<ast::ExpressionLiteral<'_>> {
         let node = self.unparenthesized();
         crate::expression::is_literal(node).then(|| crate::expression::expression_literal(node))
+    }
+
+    pub fn pl_variable(&self) -> Option<(usize, &[Self], crate::VariableConflict)> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::PlVariable { return None; }
+        let [column, parameter] = node.children.as_slice() else { return None };
+        use crate::VariableConflict::*;
+        let mode = match node.value {
+            n if n == UseColumn as u64 => UseColumn,
+            n if n == UseVariable as u64 => UseVariable,
+            _ => Error,
+        };
+        Some((parameter.value as usize, column.column_path()?, mode))
     }
 
     pub fn column_path(&self) -> Option<&[Self]> {

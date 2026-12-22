@@ -1,0 +1,75 @@
+--disable_query_log
+--delimiter //
+DO $$
+DECLARE n integer := 0; t integer := 0; i int := 42;
+BEGIN
+  WHILE n < 4 LOOP
+    n := n + 1;
+    CONTINUE WHEN n = 2;
+    EXIT WHEN n = 4;
+    t := t + n;
+  END LOOP;
+  WHILE NULL LOOP RAISE EXCEPTION 'NULL entered'; END LOOP;
+  RAISE NOTICE 'while % % %', n,t,found;
+  <<outer>>
+  FOR i IN 1..4 LOOP
+    <<body>>
+    BEGIN
+      LOOP
+        CONTINUE outer WHEN i=1;
+        EXIT body WHEN i=2;
+        EXIT outer WHEN i=4;
+        EXIT WHEN NULL;
+        t := t + i;
+        EXIT;
+      END LOOP;
+      t := t + 10;
+    EXCEPTION WHEN OTHERS THEN RAISE EXCEPTION 'unexpected error';
+    END body;
+    t := t + 100;
+  END LOOP outer;
+  RAISE NOTICE 'loop % % %', i,t,found;
+  <<a>> LOOP
+    <<a>> LOOP EXIT a; END LOOP a;
+    RAISE NOTICE 'shadow';
+    EXIT a;
+  END LOOP a;
+  <<again>> FOR i IN REVERSE 3 .. 1 LOOP
+    CONTINUE WHEN again.i=2;
+    RAISE NOTICE 'index %', again.i;
+  END LOOP again;
+END $$//
+DO $$
+<<done>> BEGIN
+  BEGIN
+    RAISE EXCEPTION 'failure';
+  EXCEPTION WHEN OTHERS THEN EXIT done;
+  END;
+  RAISE EXCEPTION 'failed to leave handler';
+END done $$//
+DO $$ BEGIN PERFORM 1; LOOP EXIT WHEN found; END LOOP; RAISE NOTICE 'non-for %',found; END $$//
+--error 42601
+DO $$ BEGIN EXIT; END $$//
+--error 42601
+DO $$ BEGIN CONTINUE; END $$//
+--error 42601
+DO $$ BEGIN LOOP EXIT nosuch; END LOOP; END $$//
+--error 42601
+DO $$ <<b>> BEGIN CONTINUE b; END b $$//
+--error 42601
+DO $$ BEGIN LOOP NULL; END LOOP oops; END $$//
+--error 42601
+DO $$ BEGIN <<lab>> LOOP EXIT; END LOOP other; END $$//
+--error 42601
+DO $$ BEGIN NULL; END lab $$//
+--error 42601
+DO $$ <<lab>> BEGIN NULL; END other $$//
+DO $$ <<outer>> DECLARE n int;
+BEGIN
+  FOR outer.n IN SELECT 3 LOOP RAISE NOTICE 'quoted %', "outer".n; END LOOP;
+END outer $$//
+--error 42601
+DO $$ <<inner>> DECLARE n int := 2; BEGIN RAISE NOTICE '%', 1 + inner.n; END inner $$//
+--error 42601
+DO $$ <<full>> DECLARE n int := 2; BEGIN RAISE NOTICE '%', full  .n; END full $$//
+--delimiter ;

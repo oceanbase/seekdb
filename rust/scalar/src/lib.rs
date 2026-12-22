@@ -535,7 +535,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, notices: Vec<FunctionNotice>,
     },
-    SessionCall { function: SessionFunction, arguments: Vec<T> },
+    SessionCall { function: SessionFunction, arguments: Vec<T>, fields: Box<[(String, Oid)]> },
     StatementTimestamp { utc: bool, precision: sql_types::FractionalSecondsPrecision },
     MinMax {
         inputs: Vec<T>,
@@ -666,8 +666,8 @@ impl<T> PhysicalExprKind<T> {
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 body, returns_set, strict, notices,
             },
-            Self::SessionCall { function, arguments } => PhysicalExprKind::SessionCall {
-                function, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+            Self::SessionCall { function, arguments, fields } => PhysicalExprKind::SessionCall {
+                function, fields, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             },
             Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
             Self::MinMax { inputs, greatest, collation } => PhysicalExprKind::MinMax {
@@ -1121,16 +1121,17 @@ impl PhysicalExpr {
         &self,
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, Error> {
         let set = match self.kind() {
             PhysicalExprKind::Call { function, arguments, .. } =>
-                function.row_function().map(|function| (function, arguments.as_ref())),
-            PhysicalExprKind::SessionCall { function, arguments }
-                if function.returns_set() || !function.output_fields().is_empty() =>
-                Some((*function, arguments.as_slice())),
+                function.row_function().map(|function| (function, arguments.as_ref(), &[][..])),
+            PhysicalExprKind::SessionCall { function, arguments, fields }
+                if function.returns_set() || !fields.is_empty() || !function.output_fields().is_empty() =>
+                Some((*function, arguments.as_slice(), fields.as_ref())),
             _ => None,
         };
-        let Some((function, arguments)) = set else {
+        let Some((function, arguments, fields)) = set else {
             let value = self.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context)?;
             return Ok(Box::new(std::iter::once(vec![value])));
         };
@@ -1142,10 +1143,10 @@ impl PhysicalExpr {
             if function.returns_set() {
                 return Ok(Box::new(std::iter::empty()));
             }
-            let row = vec![ScalarValue::NULL; function.output_fields().len()];
+            let row = vec![ScalarValue::NULL; fields.len().max(function.output_fields().len())];
             return Ok(Box::new(std::iter::once(row)));
         }
-        Ok(context.functions.services.call_set(function, &args)?)
+        Ok(context.functions.services.call_set(function, &args, sql_function::SetContext { fields, reserve })?)
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
@@ -1249,7 +1250,7 @@ impl PhysicalExpr {
                 }
                 body.evaluate_with_context(&inputs, context)
             }
-            PhysicalExprKind::SessionCall { function, arguments } => {
+            PhysicalExprKind::SessionCall { function, arguments, .. } => {
                 let values = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if function.strict() && values.iter().any(ScalarValue::is_null) {
                     return Ok(ScalarValue::NULL);

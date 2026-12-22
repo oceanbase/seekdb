@@ -1,0 +1,12 @@
+Warnings:
+NOTICE	00000	inside; $1 $$ /* data */ $outer_1$
+value
+inner; $1 $$ /*!12345 text */
+Warnings:
+NOTICE	00000	argument 7
+value
+foo\bar!baz
+Warnings:
+NOTICE	00000	plain\\text\041
+bytes	chars
+A1BfAq	éé🙂🙂

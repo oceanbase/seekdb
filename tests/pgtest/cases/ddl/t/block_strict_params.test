@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE pl_params(v int);
+--delimiter //
+DO $$ DECLARE k int := 88; v1 int; d text; BEGIN
+ BEGIN
+ SELECT v FROM pl_params WHERE v=k INTO STRICT v1;
+ EXCEPTION WHEN no_data_found THEN
+ GET STACKED DIAGNOSTICS d = pg_exception_detail;
+ RAISE NOTICE 'private [%]', d;
+ END;
+END $$//
+--delimiter ;
+SET plpgsql.print_strict_params TO true;
+--delimiter //
+DO $$ DECLARE x int := 8; y text := 'Sue''s'; n int; d text; BEGIN
+ BEGIN
+ SELECT v FROM pl_params WHERE v::text=y OR v=x OR v=x INTO STRICT n;
+ EXCEPTION WHEN no_data_found THEN
+ GET STACKED DIAGNOSTICS d = pg_exception_detail;
+ RAISE NOTICE 'static [%]', d;
+ END;
+ BEGIN
+ EXECUTE 'SELECT v FROM pl_params WHERE v=$1' INTO STRICT n USING x;
+ EXCEPTION WHEN no_data_found THEN
+ GET STACKED DIAGNOSTICS d = pg_exception_detail;
+ RAISE NOTICE 'dynamic [%]', d;
+ END;
+END $$//
+--delimiter ;
+RESET plpgsql.print_strict_params;
+DROP TABLE pl_params;

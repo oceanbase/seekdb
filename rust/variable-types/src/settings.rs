@@ -42,7 +42,7 @@ struct Definition {
 macro_rules! settings {
     (@unit) => { None };
     (@unit $unit:literal) => { Some($unit) };
-    ($($key:ident => $name:ident: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)? $(, unit = $unit:literal)?;)+) => {
+    ($($key:ident => $name:ident $(.$suffix:ident)?: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)? $(, unit = $unit:literal)?;)+) => {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Key { $($key,)+ }
 
@@ -51,7 +51,7 @@ macro_rules! settings {
             description: $description,
             report: false $(|| $report)?,
             unit: settings!(@unit $($unit)?),
-            name: stringify!($name),
+            name: concat!(stringify!($name) $(, ".", stringify!($suffix))?),
             mode: Mode::$mode,
             default: Value::$ty($value),
             kind: Kind::$ty $({ $($field: $arg),+ })?,
@@ -126,6 +126,11 @@ settings! {
     QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false }, "query timeout in microseconds";
     TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1), "transaction lock timeout in microseconds";
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000), "transaction timeout in microseconds";
+    PlpgsqlCheckAsserts => plpgsql.check_asserts: SessionDefault, Bool(true), "check PL/pgSQL assertions";
+    PlpgsqlExtraErrors => plpgsql.extra_errors: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra error checks";
+    PlpgsqlExtraWarnings => plpgsql.extra_warnings: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra warning checks";
+    PlpgsqlPrintStrictParams => plpgsql.print_strict_params: SessionDefault, Bool(false), "show PL/pgSQL parameters on STRICT violations";
+    PlpgsqlVariableConflict => plpgsql.variable_conflict: SessionDefault, Text(Cow::Borrowed("error")), "resolve conflicting PL/pgSQL and SQL names";
     Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
@@ -230,6 +235,7 @@ impl Key {
     pub fn choices(self) -> Option<&'static [&'static str]> {
         match self {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read"]),
+            Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
@@ -289,6 +295,19 @@ impl Key {
         };
         if self.unit() == Some("ms") {
             return parse_millis(text).map(Value::Integer).ok_or_else(invalid);
+        }
+        if matches!(self, Self::PlpgsqlExtraErrors | Self::PlpgsqlExtraWarnings) {
+            let valid = |entry: &str| {
+                let entry = entry.trim();
+                let name = entry.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(entry);
+                ["shadowed_variables", "too_many_rows", "strict_multi_assignment"]
+                    .iter().any(|check| name.eq_ignore_ascii_case(check))
+            };
+            if !text.trim().is_empty() && !text.eq_ignore_ascii_case("all")
+                && !text.eq_ignore_ascii_case("none") && !text.split(',').all(valid)
+            {
+                return Err(invalid());
+            }
         }
         if self == Self::StandardStrings && self.definition().kind.parse(text) == Some(Value::Bool(false)) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));

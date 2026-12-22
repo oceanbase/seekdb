@@ -249,6 +249,13 @@ fn encode_value(
                     _ => encoder.encode_field(&text),
                 }
             }
+        ScalarValueView::Binary { bytes, .. } if oid == Oid::RECORD => {
+            if format != FieldFormat::Text {
+                return Err(sql_error::unsupported());
+            }
+            let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+            encoder.encode_field_with_type_and_format(&text, &Type::TEXT, format, &Default::default())
+        }
         ScalarValueView::Binary { bytes, .. } => encoder.encode_field(&bytes),
         ScalarValueView::NamedEnum { .. } => {
             encoder.encode_field(&value.named_enum_label().map_err(|_| sql_error::invalid_row())?)
