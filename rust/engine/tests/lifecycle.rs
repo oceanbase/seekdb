@@ -1822,3 +1822,50 @@ fn imported_row_ids_fence_cached_ranges_and_recover_to_the_signed_limit() {
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
 }
+
+/// Run with cargo test --release -p engine --test lifecycle benchmark_hidden_ids -- --ignored --nocapture.
+#[test]
+#[ignore = "microbenchmark including synchronous WAL on a local filesystem"]
+fn benchmark_hidden_ids() {
+    use std::hint::black_box;
+    use storage_row::StatementWrite;
+    const CALLS: u64 = 512;
+    for width in [1, 256] {
+        let count = NonZeroU64::new(width).unwrap();
+        let mut baseline = None;
+        for exact in [true, false] {
+            let dir = tempdir().unwrap();
+            let db = open(dir.path(), true);
+            let id = create(&db);
+            let tx = begin(&db);
+            let stmt = db.begin_statement(&tx).unwrap();
+            let writer = db.statement_writes(&tx, &stmt);
+            let start = db.current_wal_lsn().unwrap();
+            let now = Instant::now();
+            let mut consumed = 0;
+            for _ in 0..CALLS {
+                let batch = if exact {
+                    db.reserve_row_ids(&tx, id, count, None).unwrap()
+                } else {
+                    writer.reserve_row_ids(count).unwrap()
+                };
+                let batch = black_box(batch);
+                consumed += batch.end - batch.start;
+            }
+            let elapsed = now.elapsed();
+            let wal = db.current_wal_lsn().unwrap() - start;
+            assert_eq!(consumed, CALLS * width);
+            let mode = if exact { "tablet" } else { "leased" };
+            eprintln!("{mode} {CALLS}x{width} {:.1} ns/call {:.1} ns/id {wal} WAL bytes",
+                elapsed.as_nanos() as f64 / CALLS as f64,
+                elapsed.as_nanos() as f64 / consumed as f64);
+            if exact {
+                baseline = Some(wal);
+            } else {
+                assert!(wal > 0 && wal < baseline.unwrap());
+            }
+            db.end_statement(&tx, &stmt, false).unwrap();
+            db.abort(&tx).unwrap();
+        }
+    }
+}
