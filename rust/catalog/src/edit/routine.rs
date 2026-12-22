@@ -19,6 +19,7 @@ use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub struct FunctionDefinition {
     pub extension: Option<Oid>,
+    pub module: Option<String>,
     pub replace: bool,
     pub defaults: Vec<query::Expr>,
     pub standard: bool,
@@ -74,6 +75,9 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let wasm = matches!(def.body, query::FunctionBody::Wasm { .. });
+        if wasm != def.module.is_some() || (wasm && (!def.strict || def.returns_set || !self.superuser()?)) {
+            return Err(Error::UnsupportedConstraint);
+        }
         let (body, mut refs) = query::codec::encode_body(
             query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
@@ -123,7 +127,7 @@ impl CatalogEdit<'_> {
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
             prokind: sql_types::postgres::routines::ProcedureKind::Function,
-            prosrc, prosqlbody, pronargdefaults, proargdefaults,
+            prosrc, probin: def.module, prosqlbody, pronargdefaults, proargdefaults,
             _body: body,
         };
         let mut indexes = RecordIndexes::default();

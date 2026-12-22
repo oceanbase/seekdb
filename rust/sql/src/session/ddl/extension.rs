@@ -93,8 +93,15 @@ impl Session {
         }
         let mut start = 0;
         for end in splits.ends {
-            let parsed = crate::statement::parse_postgres(&script[start..end], crate::statement::StackBounds { low: 0, high: usize::MAX }, settings)
-                .map_err(|_| sql_error::syntax())?;
+            let parsed = crate::statement::parse_postgres(
+                &script[start..end],
+                crate::statement::StackBounds {
+                    low: 0,
+                    high: usize::MAX,
+                },
+                settings,
+            )
+            .map_err(|_| sql_error::syntax())?;
             start = end;
             let crate::Statement::Ddl(DdlStatement::Function(functions, behavior)) =
                 parsed.classify()?

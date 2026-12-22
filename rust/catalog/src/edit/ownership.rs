@@ -225,6 +225,14 @@ impl CatalogEdit<'_> {
                     writer.transfer_type(id, owner)?;
                 }
             }
+            kind if kind == Extension::DEF.oid => {
+                let old = self.lock_extension(id)?;
+                if let Some(owner) = target {
+                    let mut next = old.clone();
+                    next.extowner = owner;
+                    writer.change_owned(Some(&old), Some(&next))?;
+                }
+            }
             kind if kind == Proc::DEF.oid => {
                 self.edit_record_owner::<Proc>(
                     id,

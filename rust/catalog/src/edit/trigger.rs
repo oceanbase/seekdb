@@ -58,7 +58,7 @@ impl CatalogEdit<'_> {
             proretset: 0,
             provolatile: sql_types::postgres::routines::Volatility::Volatile,
             prokind: sql_types::postgres::routines::ProcedureKind::Function,
-            prosrc: source,
+            prosrc: source, probin: None,
             _body: serde_json::to_vec(commands).map_err(|_| Error::InvalidCatalog)?,
         };
         if let Some(old) = previous {

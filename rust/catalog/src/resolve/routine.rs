@@ -63,11 +63,12 @@ impl Resolver<'_, '_> {
         Ok(self.reader.lookup::<Extension>(Oid(3081), name.as_bytes())?.map(|e| e.oid))
     }
 
-    pub fn wasm_function(self, oid: Oid) -> Result<(String, Arc<SqlFunction>)> {
+    pub fn wasm_function(self, oid: Oid) -> Result<(String, String, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
         if proc.prolang != Proc::WASM { return Err(Error::WrongObjectType); }
-        Ok((proc.prosrc.clone(), self.load_function(proc)?))
+        let def = self.load_function(proc.clone())?;
+        Ok((proc.probin.ok_or(Error::InvalidCatalog)?, proc.prosrc, def))
     }
 
     pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
@@ -138,6 +139,7 @@ impl Resolver<'_, '_> {
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != Volatility::Volatile || !notices.is_empty()))
             || matches!(body, query::FunctionBody::Wasm { .. }) != (p.prolang == Proc::WASM)
+            || p.probin.is_some() != (p.prolang == Proc::WASM)
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {

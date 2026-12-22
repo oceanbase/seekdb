@@ -265,6 +265,7 @@ impl Session {
         } else {
             None
         };
+        let mut binding = None;
         let value = if let Some(module) = body.wasm_module {
             self.require_extension_admin(resolver)?;
             if !body.strict || body.returns_set || !defaults.is_empty() {
@@ -274,6 +275,7 @@ impl Session {
                 b"MODULE_PATHNAME" => installation.and_then(|i| i.module).ok_or_else(sql_error::unsupported)?,
                 path => std::str::from_utf8(path)?,
             };
+            binding = Some(module.to_owned());
             self.bind_wasm(module, std::str::from_utf8(body.source)?, &args, result.oid())?
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
@@ -353,6 +355,7 @@ impl Session {
         ddl.create_function(
             name,
             FunctionDefinition {
+                module: binding,
                 extension: installation.map(|i| i.oid),
                 replace: body.replace,
                 defaults,

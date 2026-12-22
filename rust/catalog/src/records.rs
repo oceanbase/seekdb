@@ -841,7 +841,7 @@ relations! {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
         proargtypes: OID_VECTOR, provariadic: OID, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR(Volatility), prokind: CHAR(ProcedureKind),
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
-        prolang: OID, prosrc: TEXT, proargnames: OptionalArray, pronargdefaults: INT2,
+        prolang: OID, prosrc: TEXT, probin: OptionalText, proargnames: OptionalArray, pronargdefaults: INT2,
         proargdefaults: OptionalNode, prosqlbody: OptionalNode, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);

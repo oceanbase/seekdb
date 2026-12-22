@@ -189,8 +189,7 @@ impl Resolver<'_, '_> {
         };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
         let body = if p.prolang == Proc::WASM {
-            let def = self.load_function(p.clone())?;
-            let query::FunctionBody::Wasm { module, .. } = &def.body else { return Err(Error::InvalidCatalog) };
+            let module = p.probin.as_deref().ok_or(Error::InvalidCatalog)?;
             format!("AS '{}', '{}'", module.replace('\'', "''"), p.prosrc.replace('\'', "''"))
         } else if p.prosqlbody.is_some() {
             let function = self.load_function(p.clone())?;

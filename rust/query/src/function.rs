@@ -75,7 +75,7 @@ pub struct SqlFunction {
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
     /// Catalog binding to a named component. The export is stored in prosrc.
-    Wasm { module: String, digest: [u8; 32], result: Oid },
+    Wasm { digest: [u8; 32], result: Oid },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block { result: Oid, outputs: Vec<(String, Oid)> },
 }

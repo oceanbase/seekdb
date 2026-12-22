@@ -49,7 +49,6 @@ impl Session {
                 .bind(&bytes, export, args.len(), result == Oid::BOOL)
                 .map_err(failure)?;
             Ok(query::FunctionBody::Wasm {
-                module: module.into(),
                 digest: wasm_runtime::Runtime::digest(&bytes),
                 result,
             })
@@ -75,16 +74,11 @@ impl Calls<'_> {
             let execution = match executions.entry(oid) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    let (export, def) = self.access.resolver()?.wasm_function(oid)?;
-                    let query::FunctionBody::Wasm {
-                        module,
-                        digest,
-                        result,
-                    } = &def.body
-                    else {
+                    let (module, export, def) = self.access.resolver()?.wasm_function(oid)?;
+                    let query::FunctionBody::Wasm { digest, result } = &def.body else {
                         return Err(sql_error::invalid_row());
                     };
-                    let bytes = crate::extensions::module(module)?;
+                    let bytes = crate::extensions::module(&module)?;
                     if Runtime::digest(&bytes) != *digest {
                         return Err(failure("component changed since registration"));
                     }
