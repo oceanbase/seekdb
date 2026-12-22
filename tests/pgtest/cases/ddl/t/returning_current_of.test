@@ -38,4 +38,6 @@ END $$//
 --delimiter ;
 SELECT * FROM receipts ORDER BY id;
 SELECT * FROM journal ORDER BY id;
+DROP TABLE receipts, journal;
+DROP FUNCTION adjust(), capture();
 --enable_query_log
