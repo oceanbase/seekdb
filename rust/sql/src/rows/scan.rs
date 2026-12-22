@@ -429,10 +429,6 @@ impl ScanReader for Access<'_> {
     }
 }
 
-fn locator_result(key: Result<row_store::RowKey, row_store::Error>) -> error::Result<row_store::RowKey> {
-    Ok(key?)
-}
-
 impl<'tx> IndexReader for Access<'tx> {
     type Index = Oid;
     type Probe = Probe;
@@ -772,6 +768,41 @@ impl<'tx> IndexReader for Access<'tx> {
         })))
     }
 
+    fn clustered_scan<'a>(
+        &'a self, base: &'a BaseRead, probe: &Probe, key: &executor::plan::IndexSearch,
+    ) -> error::Result<Option<QueryCursor<'a>>> {
+        use executor::plan::IndexSearch;
+        if !matches!(probe, Probe::Clustered) { return Ok(None); }
+        let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
+        let leaf = index_leaf(table, reads)?;
+        let codec = leaf.codec();
+        let (lower, upper) = match key {
+            IndexSearch::Point(value) => {
+                let values = std::slice::from_ref(value);
+                if codec.primary_slots().len() == 1 {
+                    return self.scan(base, ScanBounds::Point(values)).map(Some);
+                }
+                let prefix = codec.encode_primary(values)?;
+                let end = row_store::prefix_end(prefix.to_vec());
+                (prefix, end)
+            }
+            IndexSearch::SignedRange { lower, upper } => {
+                if codec.compact_primary() {
+                    return self.scan(base, ScanBounds::PrimaryRange { first: *lower, last: *upper }).map(Some);
+                }
+                let first = codec.encode_primary(&[ScalarValue::bigint(*lower)])?;
+                let last = codec.encode_primary(&[ScalarValue::bigint(*upper)])?;
+                (first, row_store::prefix_end(last.into_vec()))
+            }
+            _ => return Err(sql_error::invalid_row()),
+        };
+        let read = &reads[0].1;
+        let rows = row_store::scan_bytes(codec, read, read.columns(),
+            Included(&lower), upper.as_deref().map_or(Unbounded, Excluded))?;
+        let cursor = LeafCursor { parent: table, table: leaf, rows };
+        Ok(Some(QueryCursor::Stored(vec![cursor].into_iter(), extended.as_ref(), self.commands)))
+    }
+
     fn lookup<'a>(
         &self,
         base: &'a BaseRead,
@@ -782,27 +813,7 @@ impl<'tx> IndexReader for Access<'tx> {
             return Err(sql_error::invalid_row());
         };
         let (read, encoding, format) = match probe {
-            Probe::Clustered => {
-                let codec = index_leaf(table, reads)?.codec();
-                let (lower, upper) = match key {
-                    executor::plan::IndexSearch::Point(value) => {
-                        let prefix = codec.encode_primary(std::slice::from_ref(value))?;
-                        let end = row_store::prefix_end(prefix.to_vec());
-                        (prefix, end)
-                    }
-                    executor::plan::IndexSearch::SignedRange { lower, upper } => {
-                        let first = codec.encode_primary(&[ScalarValue::bigint(*lower)])?;
-                        let last = codec.encode_primary(&[ScalarValue::bigint(*upper)])?;
-                        (first, row_store::prefix_end(last.into_vec()))
-                    }
-                    _ => return Err(sql_error::invalid_row()),
-                };
-                let cursor = row_store::primary_locators(&reads[0].1, storage_row::ScanRange {
-                    lower: Included(&lower), upper: upper.as_deref().map_or(Unbounded, Excluded),
-                    reverse: false, limit: usize::MAX,
-                })?;
-                return Ok(cursor.locators(codec).map(locator_result));
-            }
+            Probe::Clustered => return Err(sql_error::invalid_row()),
             Probe::PackedCatalog => (
                 &reads.first().ok_or_else(sql_error::invalid_row)?.1,
                 IndexEncoding::PackedColumn,
@@ -819,7 +830,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 row_store::signed_range(read, *lower, *upper)?,
             _ => return Err(sql_error::invalid_row()),
         };
-        Ok(cursor.locators(index_leaf(table, reads)?.codec()).map(locator_result))
+        Ok(cursor.locators(index_leaf(table, reads)?.codec()).map(|key| key.map_err(Into::into)))
     }
 }
 

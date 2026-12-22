@@ -1486,14 +1486,20 @@ fn index_rows<'a, R: IndexReader>(
     control: ExecContext<'a>,
 ) -> Result<impl BatchSource<Row = Vec<ScalarValue>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
-    let mut keys = match key {
-        IndexSearch::Point(v) if v.is_null() => None,
-        IndexSearch::SignedRange { lower, upper } if lower > upper => None,
-        _ => Some(reader.lookup(table, index, key)?),
+    let (mut direct, mut keys) = match key {
+        IndexSearch::Point(v) if v.is_null() => (None, None),
+        IndexSearch::SignedRange { lower, upper } if lower > upper => (None, None),
+        _ => match reader.clustered_scan(table, index, key)? {
+            Some(cursor) => (Some(cursor), None),
+            None => (None, Some(reader.lookup(table, index, key)?)),
+        },
     };
     let layout = R::layout(table);
     Ok(Scan(move || loop {
         control.check()?;
+        if let Some(cursor) = &mut direct {
+            return Ok(cursor.advance()?.map(|row| row.into_row_values(layout).map_err(Error::from)).transpose()?);
+        }
         let Some(key) = keys.as_mut().and_then(Iterator::next).transpose()? else {
             return Ok(None);
         };

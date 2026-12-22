@@ -237,6 +237,14 @@ pub trait IndexReader: ScanReader {
     /// Bind once for the scan or the entire inner side of an index join.
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
 
+    /// Clustered indexes already yield base rows. Open that cursor once
+    /// instead of scanning locators and fetching each row again.
+    fn clustered_scan<'a>(
+        &'a self, _base: &'a Self::Storage, _probe: &Self::Probe, _key: &crate::plan::IndexSearch,
+    ) -> Result<Option<Self::Cursor<'a>>, Self::Error> {
+        Ok(None)
+    }
+
     fn index_endpoint(&self, _base: &Self::Storage, _probe: &Self::Probe, _bounds: &crate::plan::IndexEndpoint)
         -> Result<Option<i64>, Self::Error> {
         Err(Self::invalid_row())
