@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE old_login;
+--connect observer
+SET ROLE old_login;
+--switch default
+BEGIN;
+ALTER ROLE old_login RENAME TO next_login;
+SELECT rolname FROM pg_roles WHERE rolname IN ('old_login','next_login');
+--switch observer
+SELECT current_user AS identity, rolname FROM pg_roles WHERE rolname IN ('old_login','next_login');
+--switch default
+ROLLBACK;
+SELECT rolname FROM pg_roles WHERE rolname IN ('old_login','next_login');
+BEGIN;
+ALTER ROLE old_login RENAME TO next_login;
+COMMIT;
+CREATE ROLE old_login;
+--switch observer
+SELECT current_user AS identity;
+RESET ROLE;
+--disconnect observer
+--switch default
+DROP ROLE old_login, next_login;

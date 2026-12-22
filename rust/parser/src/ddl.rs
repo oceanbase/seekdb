@@ -2474,8 +2474,21 @@ impl Node {
         Some((roles.children.iter().map(Node::role_spec).collect::<Option<_>>()?, to))
     }
 
+    /// Preserve the distinction between a quoted identifier and a role keyword.
+    pub fn drop_role_targets(&self) -> Vec<Option<&str>> {
+        self.children.iter().map(|n| match n.role_spec() {
+            Some(RoleSpec::Named(name)) if name != "public" => Some(name),
+            _ => None,
+        }).collect()
+    }
+
     pub fn role_names(&self) -> Vec<&str> {
         self.children.iter().map(|n| n.text.as_str()).collect()
+    }
+
+    pub fn role_rename(&self) -> Option<(&str, &str)> {
+        let [dest] = self.children.as_slice() else { return None };
+        (self.kind == Kind::PgRenameRole).then_some((self.text.as_str(), dest.text.as_str()))
     }
 
     pub fn role_definition(&self) -> Option<RoleDefinition<'_>> {

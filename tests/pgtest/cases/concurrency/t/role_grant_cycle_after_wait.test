@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE ga;
+CREATE ROLE gb;
+CREATE ROLE gc;
+--source include/ddl_sessions.inc
+BEGIN;
+GRANT ga TO gb;
+GRANT gb TO gc;
+--switch waiter
+--send
+GRANT gb TO ga;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 0LP01
+--reap
+--switch default
+SELECT pg_has_role('ga','gb','MEMBER') AS rejected,pg_has_role('gc','ga','MEMBER') AS inherited;
+DROP ROLE ga,gb,gc;

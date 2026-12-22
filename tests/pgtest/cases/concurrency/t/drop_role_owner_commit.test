@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE old_owner;
+CREATE TABLE dep(i int);
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER TABLE dep OWNER TO old_owner;
+--switch waiter
+--send
+DROP ROLE old_owner;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 2BP01
+--reap
+--switch default
+SELECT pg_get_userbyid(relowner) AS owner_name FROM pg_class WHERE relname='dep';
+DROP TABLE dep;
+DROP ROLE old_owner;

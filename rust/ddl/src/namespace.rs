@@ -114,30 +114,34 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))
     }
 
+    pub fn rename_role(&self, session: catalog::Oid, name: &str, dest: &str) -> error::Result<()> {
+        self.execute_cluster(|catalog| Ok(catalog.rename_role(self.actor, session, name, dest)?))
+    }
+
     pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.alter_role(self.actor, name, options)?))
     }
 
-    pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[&'a str], if_exists: bool, path: catalog::SearchPath<'_>)
+    pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[Option<&'a str>], if_exists: bool, path: catalog::SearchPath<'_>)
         -> error::Result<Vec<&'a str>> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.drop_roles(self.actor, session, names, if_exists, self.catalog.database_oid(), path)?))
     }
 
+    fn pin_role_references<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> error::Result<()> {
+        self.execute_cluster(|catalog| Ok(catalog.pin_role_references(names)?))
+    }
+
     pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
+        self.pin_role_references([to])?;
         self.execute(|catalog| Ok(catalog.reassign_owned(roles, to)?))
     }
 
     pub fn drop_owned(
         &self, roles: &[&str], behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<String>> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| {
             let roots = catalog.prepare_drop_owned(roles)?;
             // A CASCADE may remove a relation whose ACL was just rewritten.
@@ -148,14 +152,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    // Waiting for the role lock can outlive a concurrent DROP or a
-    // replacement of the same name. Bind targets only after that wait.
+    // Function and type grants lock and revalidate their own targets.
     fn with_grant_targets<T>(
         &self,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
         apply: impl FnOnce(&catalog::CatalogEdit<'_>, &[catalog::Oid]) -> error::Result<T>,
     ) -> error::Result<T> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| {
             let ids = resolve(catalog.resolver())?;
             apply(&catalog, &ids)
@@ -186,7 +188,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, kind: catalog::AclKind, names: &[&str], grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| Ok(catalog.change_scope_privileges(kind, names, grantees, modes, change)?))
     }
 
@@ -194,7 +195,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, owners: &[&str], schemas: &[&str], kind: catalog::AclKind, grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| Ok(catalog.alter_default_privileges(owners, schemas, kind, grantees, modes, change)?))
     }
 
@@ -202,16 +202,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, roles: &[&str], members: &[&str], change: catalog::MembershipChange,
         grantor: Option<&str>, group: bool,
     ) -> error::Result<Vec<catalog::MembershipNotice>> {
-        // Take the shared-catalog writer lock before the snapshot. This
-        // serializes concurrent cycle checks even across different databases.
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.change_memberships(
-            self.actor, roles, members, change, grantor, group,
+        self.storage.with_savepoint(|| Ok(catalog::ClusterCatalog.change_memberships(
+            &self.storage, self.actor, roles, members, change, grantor, group,
         )?))
     }
 
     pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| Ok(catalog.change_owner(name, expected, to)?))
     }
 
@@ -225,12 +221,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn alter_defaults(&self, database: Option<&str>, role: Option<&str>,
         key: Option<&str>, value: Option<&str>) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
+        self.catalog.lock_settings(&self.storage, catalog_storage::ObjectLockMode::RowExclusive)?;
         self.execute_cluster(|catalog| Ok(catalog.alter_defaults(database, role, key, value)?))
     }
 
     pub fn drop_database(&self, name: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
+        self.catalog.lock_settings(&self.storage, catalog_storage::ObjectLockMode::ShareRowExclusive)?;
         self.execute_cluster(|catalog| {
             let drop = catalog.prepare_drop_database(name)?;
             self.retire(drop.tablets())?;

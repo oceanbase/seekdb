@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE ROLE g;
+CREATE ROLE m;
+CREATE ROLE x;
+CREATE ROLE y;
+GRANT g TO m,y;
+--source include/ddl_sessions.inc
+BEGIN;
+REVOKE g FROM m;
+--switch observer
+SET lock_timeout='3s';
+BEGIN;
+GRANT m TO x;
+--switch default
+--switch waiter
+--send
+GRANT g TO m WITH ADMIN OPTION;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--let $polls = 1000
+--let $ready = f
+while ($ready != t) {
+  --let $ready = `SELECT pg_catalog.pg_isolation_test_session_is_blocked($waiter_pid,'{$observer_pid}') OR EXISTS(SELECT 1 FROM pg_auth_members WHERE roleid='g'::regrole AND member='m'::regrole AND admin_option)`
+  if ($ready != t) {
+    --dec $polls
+    if ($polls == 0) {
+      --die grant did not reach the competing member or finish
+    }
+    --sleep 0.005
+  }
+}
+--switch observer
+REVOKE g FROM y;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT pg_has_role('x','m','MEMBER') AS kept,pg_has_role('y','g','MEMBER') AS removed,admin_option FROM pg_auth_members WHERE roleid='g'::regrole AND member='m'::regrole;
+DROP ROLE m,g,x,y;

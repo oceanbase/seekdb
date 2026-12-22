@@ -1,0 +1,4 @@
+rolname	initial_oid
+wanted	t
+relname	owner_name	dependency_matches
+first_table	wanted	t

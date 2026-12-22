@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE ROLE before_name;
+--connect reader
+SET default_transaction_isolation='repeatable read';
+BEGIN;
+--let $id = `SELECT oid FROM pg_roles WHERE rolname='before_name'`
+--switch default
+ALTER ROLE before_name RENAME TO middle_name;
+--switch reader
+SAVEPOINT s;
+--error 42704
+ALTER ROLE before_name RENAME TO stale_name;
+ROLLBACK TO SAVEPOINT s;
+ALTER ROLE middle_name RENAME TO final_name;
+COMMIT;
+--eval SELECT rolname,oid=$id AS same_oid FROM pg_roles WHERE rolname='final_name'
+DROP ROLE final_name;

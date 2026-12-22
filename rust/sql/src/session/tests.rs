@@ -1085,3 +1085,558 @@ fn insert_values_rebinds_after_a_target_lock_wait() {
     task.join().unwrap().unwrap();
     assert_eq!(query(&mut owner, "SELECT label FROM dst").unwrap(), [vec![text("x")]]);
 }
+
+#[test]
+fn role_rename_keeps_the_original_oid_across_name_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut admin = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    query(&mut admin, "CREATE ROLE first_name").unwrap();
+    query(&mut admin, "CREATE TABLE owned(i int)").unwrap();
+    query(&mut admin, "ALTER TABLE owned OWNER TO first_name").unwrap();
+    let initial = query(&mut admin, "SELECT oid FROM pg_roles WHERE rolname='first_name'").unwrap();
+    query(&mut peer, "SET SESSION AUTHORIZATION first_name").unwrap();
+
+    query(&mut admin, "BEGIN").unwrap();
+    query(&mut admin, "ALTER USER first_name RENAME TO second_name").unwrap();
+    assert_eq!(query(&mut admin, "SELECT oid FROM pg_roles WHERE rolname='second_name'").unwrap(), initial);
+    assert_eq!(query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname='first_name'").unwrap(), initial);
+    query(&mut admin, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut admin, "SELECT oid FROM pg_roles WHERE rolname='first_name'").unwrap(), initial);
+
+    query(&mut admin, "ALTER ROLE first_name RENAME TO second_name").unwrap();
+    query(&mut admin, "CREATE ROLE first_name").unwrap();
+    assert_ne!(query(&mut admin, "SELECT oid FROM pg_roles WHERE rolname='first_name'").unwrap(), initial);
+    assert_eq!(query(&mut admin, "SELECT relowner FROM pg_class WHERE relname='owned'").unwrap(), initial);
+    assert_eq!(query(&mut peer, "SELECT current_user, session_user").unwrap(),
+        query(&mut admin, "SELECT 'second_name'::name, 'second_name'::name").unwrap());
+}
+
+#[test]
+fn drop_role_distinguishes_current_and_session_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut client = Session::new(instance.main, config, || false, 1);
+    for sql in ["CREATE ROLE login_role SUPERUSER", "CREATE ROLE active_role SUPERUSER",
+        "SET SESSION AUTHORIZATION login_role", "SET ROLE active_role"] {
+        query(&mut client, sql).unwrap();
+    }
+    for (sql, message) in [("DROP USER active_role", "current user cannot be dropped"),
+        ("DROP ROLE login_role", "session user cannot be dropped")] {
+        let error = crate::into_diagnostic(query(&mut client, sql).unwrap_err()).unwrap();
+        assert_eq!(error.state, sql_error::SqlState::OBJECT_IN_USE);
+        assert_eq!(error.message, message);
+    }
+}
+
+fn concurrent_role_rename(finish: &str, reuse: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE old_name", "CREATE TABLE payload(i int)", "ALTER TABLE payload OWNER TO old_name"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let source = "SELECT oid FROM pg_roles WHERE rolname='old_name'";
+    let original = query(&mut holder, source).unwrap();
+    query(&mut holder, "BEGIN").unwrap();
+    query(&mut holder, "ALTER ROLE old_name RENAME TO held").unwrap();
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+        query(&mut waiter, "ALTER USER old_name RENAME TO wanted")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    let replacement = reuse.then(|| {
+        query(&mut holder, "CREATE ROLE old_name").unwrap();
+        let oid = query(&mut holder, source).unwrap();
+        assert_ne!(oid, original);
+        oid
+    });
+    query(&mut holder, finish).unwrap();
+    let result = job.join().unwrap();
+    if finish == "ROLLBACK" {
+        result.unwrap();
+        assert_eq!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='wanted'").unwrap(), original);
+    } else {
+        let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+        assert_eq!(diag.state, sql_error::SqlState::INTERNAL_ERROR);
+        assert_eq!(diag.message, "tuple concurrently updated");
+        assert_eq!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='held'").unwrap(), original);
+        assert!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='wanted'").unwrap().is_empty());
+    }
+    assert_eq!(query(&mut holder, source).unwrap(), replacement.unwrap_or_default());
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='payload'").unwrap(), original);
+    assert_eq!(query(&mut holder, "SELECT refobjid FROM pg_shdepend WHERE objid='payload'::regclass
+        AND classid=1259 AND refclassid=1260 AND deptype='o'").unwrap(), original);
+}
+
+#[test]
+fn waiting_role_rename_reports_committed_update() {
+    concurrent_role_rename("COMMIT", false);
+}
+
+#[test]
+fn waiting_role_rename_succeeds_after_rollback() {
+    concurrent_role_rename("ROLLBACK", false);
+}
+
+#[test]
+fn waiting_role_rename_leaves_same_name_replacement_alone() {
+    concurrent_role_rename("COMMIT", true);
+}
+
+#[test]
+fn unrelated_role_writes_commit_while_a_rename_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE alpha", "CREATE ROLE beta", "BEGIN", "ALTER ROLE alpha RENAME TO pending"] {
+        query(&mut holder, sql).unwrap();
+    }
+    for sql in ["SET lock_timeout='1s'", "BEGIN", "ALTER ROLE beta RENAME TO done",
+        "ALTER ROLE done LOGIN", "COMMIT"] {
+        query(&mut peer, sql).unwrap();
+    }
+    query(&mut holder, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut peer, "SELECT count(*) FROM pg_roles WHERE rolname='alpha' OR (rolname='done' AND rolcanlogin)").unwrap(),
+        query(&mut peer, "SELECT 2::bigint").unwrap());
+}
+
+#[test]
+fn drop_special_roles_checks_privileges_then_each_target() {
+    use sql_error::SqlState;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut client = Session::new(instance.main, config, || false, 1);
+    query(&mut client, "CREATE ROLE ordinary").unwrap();
+    query(&mut client, "SET ROLE ordinary").unwrap();
+    for (sql, state) in [("DROP ROLE CURRENT_USER", SqlState::INSUFFICIENT_PRIVILEGE),
+        ("DROP USER IF EXISTS none", SqlState::RESERVED_NAME)] {
+        assert_eq!(crate::into_diagnostic(query(&mut client, sql).unwrap_err()).unwrap().state, state);
+    }
+    query(&mut client, "RESET ROLE").unwrap();
+    for (sql, state) in [("DROP ROLE missing, SESSION_USER", SqlState::UNDEFINED_OBJECT),
+        ("DROP ROLE ordinary, PUBLIC", SqlState::INVALID_PARAMETER_VALUE)] {
+        assert_eq!(crate::into_diagnostic(query(&mut client, sql).unwrap_err()).unwrap().state, state);
+    }
+    query(&mut client, "DROP ROLE ordinary").unwrap();
+}
+
+#[test]
+fn repeatable_read_identity_follows_the_oid_while_role_scan_keeps_its_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut writer = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut reader = Session::new(instance.main, config, || false, 2);
+    query(&mut writer, "CREATE ROLE first_login").unwrap();
+    for sql in ["SET ROLE first_login", "SET default_transaction_isolation='repeatable read'", "BEGIN"] {
+        query(&mut reader, sql).unwrap();
+    }
+    let scan = "SELECT rolname FROM pg_roles WHERE rolname='first_login'";
+    let before = query(&mut reader, scan).unwrap();
+    assert_eq!(before.len(), 1);
+    query(&mut writer, "ALTER ROLE first_login RENAME TO next_login").unwrap();
+    assert_eq!(query(&mut reader, scan).unwrap(), before);
+    let observed = query(&mut reader,
+        "SELECT current_user='next_login',pg_get_userbyid(oid)='next_login' FROM pg_roles WHERE rolname='first_login'").unwrap();
+    assert_eq!(observed, query(&mut reader, "SELECT true,true").unwrap());
+}
+
+#[test]
+fn drop_waiting_on_rename_does_not_block_independent_role_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config.clone(), || false, 2);
+    let mut peer = Session::new(instance.main.clone(), config, || false, 3);
+    for sql in ["CREATE ROLE original", "CREATE ROLE grp", "CREATE ROLE mem", "BEGIN",
+        "ALTER ROLE original RENAME TO retained", "CREATE ROLE original"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let identities = "SELECT oid, rolname FROM pg_roles WHERE rolname IN ('original','retained') ORDER BY oid";
+    let expected = query(&mut holder, identities).unwrap();
+    assert_eq!(expected.len(), 2);
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+        query(&mut waiter, "DROP ROLE original")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut peer, "SET lock_timeout='2s'").unwrap();
+    query(&mut peer, "GRANT grp TO mem").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    let diag = crate::into_diagnostic(job.join().unwrap().unwrap_err()).unwrap();
+    assert_eq!(diag.state, sql_error::SqlState::INTERNAL_ERROR);
+    assert_eq!(query(&mut peer, identities).unwrap(), expected);
+}
+
+#[test]
+fn repeatable_read_rename_rechecks_a_transient_unique_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE first_role", "CREATE ROLE second_role", "BEGIN",
+        "ALTER ROLE first_role RENAME TO transient", "ALTER ROLE transient RENAME TO first_role"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+    query(&mut waiter, "SET default_transaction_isolation='repeatable read'").unwrap();
+    query(&mut waiter, "BEGIN").unwrap();
+    let expected = query(&mut waiter, "SELECT oid FROM pg_roles WHERE rolname='second_role'").unwrap();
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "ALTER ROLE second_role RENAME TO transient")?;
+        query(&mut waiter, "COMMIT")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut holder, "COMMIT").unwrap();
+    job.join().unwrap().unwrap();
+    assert_eq!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='transient'").unwrap(), expected);
+}
+
+// Drive the same wait edge as the two-session pgtest schedules. The caller
+// supplies the holder's final statements and checks the resulting identities or dependencies.
+fn concurrent_role_change(
+    setup: &[&str],
+    statement: &'static str,
+    finish: &[&str],
+    check: impl FnOnce(&mut Session, Result<Vec<Vec<ScalarValue>>, error::Error>),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut holder, "SET lock_timeout='3s'").unwrap();
+    query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+    for sql in setup {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || query(&mut waiter, statement));
+    assert!(wait_for_conflict(&instance, &job), "{statement}");
+    for sql in finish {
+        query(&mut holder, sql).unwrap();
+    }
+    check(&mut holder, job.join().unwrap());
+}
+
+#[test]
+fn drop_role_binds_later_names_after_waiting() {
+    concurrent_role_change(
+        &["CREATE ROLE a", "CREATE ROLE b", "CREATE TABLE dep(i int)", "BEGIN",
+          "ALTER TABLE dep OWNER TO a", "ALTER TABLE dep OWNER TO root"],
+        "DROP ROLE a,b",
+        &["ALTER ROLE b RENAME TO retained", "COMMIT"],
+        |session, result| {
+            let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+            assert_eq!(diag.state, sql_error::SqlState::UNDEFINED_OBJECT);
+            assert_eq!(query(session, "SELECT count(*) FROM pg_roles WHERE rolname IN ('a','retained')").unwrap(),
+                query(session, "SELECT 2::bigint").unwrap());
+        },
+    );
+}
+
+#[test]
+fn drop_role_refetches_later_tuples_by_selected_oid() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config.clone(), || false, 2);
+    let mut peer = Session::new(instance.main.clone(), config, || false, 3);
+    for sql in ["CREATE ROLE a", "CREATE ROLE b", "BEGIN", "ALTER ROLE a LOGIN"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || query(&mut waiter, "DROP ROLE a,b"));
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut peer, "SET lock_timeout='3s'").unwrap();
+    query(&mut peer, "ALTER ROLE b RENAME TO retained").unwrap();
+    query(&mut peer, "CREATE ROLE b").unwrap();
+    let replacement = query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname='b'").unwrap();
+    assert_eq!(replacement.len(), 1);
+    query(&mut holder, "ROLLBACK").unwrap();
+    job.join().unwrap().unwrap();
+    assert_eq!(query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname IN ('a','b','retained')").unwrap(),
+        replacement);
+}
+
+#[test]
+fn drop_role_sees_revoke_and_owner_transfer_after_commit() {
+    concurrent_role_change(
+        &["CREATE ROLE grp", "CREATE ROLE mem", "GRANT grp TO mem", "CREATE TABLE dep(i int)",
+          "ALTER TABLE dep OWNER TO grp", "BEGIN", "REVOKE grp FROM mem"],
+        "DROP ROLE grp",
+        &["ALTER TABLE dep OWNER TO root", "COMMIT"],
+        |session, result| {
+            result.unwrap();
+            assert!(query(session, "SELECT oid FROM pg_roles WHERE rolname='grp'").unwrap().is_empty());
+            assert_eq!(query(session, "SELECT relowner='root'::regrole FROM pg_class WHERE relname='dep'").unwrap(),
+                query(session, "SELECT true").unwrap());
+        },
+    );
+}
+
+#[test]
+fn drop_role_rolls_back_prior_deletes_on_dependency_failure() {
+    concurrent_role_change(
+        &["CREATE ROLE grp", "CREATE ROLE mem", "GRANT grp TO mem", "CREATE TABLE dep(i int)",
+          "ALTER TABLE dep OWNER TO mem", "BEGIN", "ALTER ROLE grp LOGIN"],
+        "DROP ROLE grp,mem",
+        &["ROLLBACK"],
+        |session, result| {
+            let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+            assert_eq!(diag.state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+            assert_eq!(query(session, "SELECT pg_has_role('mem','grp','MEMBER')").unwrap(),
+                query(session, "SELECT true").unwrap());
+        },
+    );
+}
+
+#[test]
+fn waiting_grant_leaves_unrelated_ddl_and_grants_free() {
+    concurrent_role_change(
+        &["CREATE ROLE a", "CREATE ROLE b", "CREATE ROLE c", "CREATE ROLE d", "BEGIN", "DROP ROLE a"],
+        "GRANT a TO b",
+        &["GRANT c TO d", "CREATE TABLE unrelated(i int)", "ROLLBACK"],
+        |session, result| {
+            result.unwrap();
+            assert_eq!(query(session, "SELECT pg_has_role('b','a','MEMBER'),pg_has_role('d','c','MEMBER')").unwrap(),
+                query(session, "SELECT true,false").unwrap());
+        },
+    );
+}
+
+#[test]
+fn concurrent_grants_cannot_close_a_membership_cycle() {
+    for (setup, grant) in [
+        (&["CREATE ROLE a", "CREATE ROLE b", "BEGIN", "GRANT a TO b"][..], "GRANT b TO a"),
+        (&["CREATE ROLE a", "CREATE ROLE b", "CREATE ROLE c", "CREATE ROLE d",
+           "GRANT b TO c", "GRANT d TO a", "BEGIN", "GRANT a TO b"][..], "GRANT c TO d"),
+    ] {
+        concurrent_role_change(setup, grant, &["COMMIT"], |session, result| {
+            let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+            assert_eq!(diag.state, sql_error::SqlState::INVALID_GRANT_OPERATION);
+            assert_eq!(query(session, "SELECT pg_has_role('b','a','MEMBER'),pg_has_role('a','b','MEMBER')").unwrap(),
+                query(session, "SELECT true,false").unwrap());
+        });
+    }
+}
+
+#[test]
+fn grant_resolves_later_targets_without_inheriting_the_old_owners_rights() {
+    concurrent_role_change(
+        &["CREATE ROLE first_r", "CREATE ROLE later_r", "CREATE ROLE mem", "CREATE ROLE holder_r",
+          "CREATE TABLE audit_data(i int)", "ALTER TABLE audit_data OWNER TO later_r",
+          "BEGIN", "GRANT first_r TO holder_r"],
+        "GRANT first_r,later_r TO mem",
+        &["ALTER ROLE later_r RENAME TO retained", "CREATE ROLE later_r", "COMMIT"],
+        |session, result| {
+            result.unwrap();
+            let status = query(session, "SELECT pg_has_role('mem','later_r','MEMBER'),
+                pg_has_role('mem','retained','MEMBER'),has_table_privilege('mem','audit_data','SELECT')").unwrap();
+            assert_eq!(status, query(session, "SELECT true,false,false").unwrap());
+        },
+    );
+}
+
+#[test]
+fn revoke_missing_later_target_restores_the_first_membership() {
+    concurrent_role_change(
+        &["CREATE ROLE first_r", "CREATE ROLE later_r", "CREATE ROLE mem", "CREATE ROLE holder_r",
+          "GRANT first_r,later_r TO mem", "BEGIN", "GRANT first_r TO holder_r"],
+        "REVOKE first_r,later_r FROM mem",
+        &["ALTER ROLE later_r RENAME TO retained", "COMMIT"],
+        |session, result| {
+            let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+            assert_eq!(diag.state, sql_error::SqlState::UNDEFINED_OBJECT);
+            let status = query(session, "SELECT pg_has_role('mem','first_r','MEMBER'),
+                pg_has_role('mem','retained','MEMBER')").unwrap();
+            assert_eq!(status, query(session, "SELECT true,true").unwrap());
+        },
+    );
+}
+
+#[test]
+fn drop_role_rescans_memberships_after_waiting_for_child_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config.clone(), || false, 2);
+    let mut peer = Session::new(instance.main.clone(), config, || false, 3);
+    for sql in ["CREATE ROLE grp", "CREATE ROLE memb", "CREATE ROLE child", "GRANT grp TO memb",
+        "GRANT memb TO child", "BEGIN", "DROP ROLE child"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || query(&mut waiter, "DROP ROLE memb"));
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut peer, "SET lock_timeout='3s'").unwrap();
+    query(&mut peer, "REVOKE grp FROM memb").unwrap();
+    query(&mut holder, "ROLLBACK").unwrap();
+    job.join().unwrap().unwrap();
+    assert!(query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname='memb'").unwrap().is_empty());
+    assert_eq!(query(&mut peer, "SELECT pg_has_role('child','grp','MEMBER')").unwrap(),
+        query(&mut peer, "SELECT false").unwrap());
+}
+
+#[test]
+fn grant_options_and_initial_members_do_not_lock_descendants() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE grp", "CREATE ROLE mem", "CREATE ROLE leaf_user", "GRANT grp TO mem",
+        "GRANT mem TO leaf_user"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut peer, "SET lock_timeout='2s'").unwrap();
+    for sql in ["GRANT grp TO mem", "GRANT grp TO mem WITH ADMIN OPTION", "CREATE ROLE new_group ROLE mem"] {
+        query(&mut holder, "BEGIN").unwrap();
+        query(&mut holder, sql).unwrap();
+        query(&mut peer, "BEGIN").unwrap();
+        query(&mut peer, "DROP ROLE leaf_user").unwrap();
+        assert!(query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname='leaf_user'").unwrap().is_empty());
+        query(&mut peer, "ROLLBACK").unwrap();
+        query(&mut holder, "ROLLBACK").unwrap();
+    }
+}
+
+#[test]
+fn role_settings_do_not_block_owner_transfer_or_hide_a_dependency() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE cfg", "CREATE ROLE victim", "CREATE TABLE dep(i int)",
+        "BEGIN", "ALTER ROLE cfg SET statement_timeout='4s'"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut peer, "SET lock_timeout='2s'").unwrap();
+    query(&mut peer, "ALTER TABLE dep OWNER TO victim").unwrap();
+    let err = query(&mut holder, "DROP ROLE victim").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+    query(&mut holder, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut peer, "SELECT relowner='victim'::regrole FROM pg_class WHERE relname='dep'").unwrap(),
+        query(&mut peer, "SELECT true").unwrap());
+}
+
+#[test]
+fn waiting_grant_uses_authority_checked_before_the_target_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE grp", "CREATE ROLE manager", "CREATE ROLE mem",
+        "GRANT grp TO manager WITH ADMIN OPTION", "BEGIN", "REVOKE ADMIN OPTION FOR grp FROM manager"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut waiter, "SET ROLE manager").unwrap();
+    let job = std::thread::spawn(move || query(&mut waiter, "GRANT grp TO mem"));
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut holder, "COMMIT").unwrap();
+    job.join().unwrap().unwrap();
+    assert_eq!(query(&mut holder, "SELECT pg_has_role('mem','grp','MEMBER')").unwrap(),
+        query(&mut holder, "SELECT true").unwrap());
+}
+
+#[test]
+fn creating_a_table_keeps_committed_default_grants_during_revoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE victim", "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO victim",
+        "BEGIN", "ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM victim"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut peer, "SET lock_timeout='2s'").unwrap();
+    query(&mut peer, "CREATE TABLE during_revoke(i int)").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    query(&mut peer, "CREATE TABLE after_revoke(i int)").unwrap();
+    let access = query(&mut peer, "SELECT has_table_privilege('victim','during_revoke','SELECT'),
+        has_table_privilege('victim','after_revoke','SELECT')").unwrap();
+    assert_eq!(access, query(&mut peer, "SELECT true,false").unwrap());
+    let err = query(&mut holder, "DROP ROLE victim").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+}
+
+#[test]
+fn role_guard_retry_keeps_earlier_memberships_atomic() {
+    for (first, second) in [("m", "g"), ("g", "m")] {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = Instance::open(dir.path()).unwrap();
+        let cfg = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+        let mut holder = Session::new(instance.main.clone(), cfg.clone(), || false, 1);
+        let mut waiter = Session::new(instance.main.clone(), cfg.clone(), || false, 2);
+        let mut peer = Session::new(instance.main.clone(), cfg, || false, 3);
+        for role in [first, second, "x", "y", "earlier"] {
+            query(&mut holder, &format!("CREATE ROLE {role}")).unwrap();
+        }
+        for sql in ["GRANT earlier TO m", "GRANT g TO m,y", "BEGIN", "REVOKE g FROM m"] {
+            query(&mut holder, sql).unwrap();
+        }
+        for sql in ["SET lock_timeout='4s'", "BEGIN", "GRANT m TO x"] {
+            query(&mut peer, sql).unwrap();
+        }
+        let job = std::thread::spawn(move || query(&mut waiter, "GRANT earlier,g TO m WITH ADMIN OPTION"));
+        assert!(wait_for_conflict(&instance, &job));
+        query(&mut holder, "COMMIT").unwrap();
+        let start = std::time::Instant::now();
+        while !instance.main.engine().client_is_blocked_by(2, &[3]) {
+            assert!(!job.is_finished() && start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        query(&mut peer, "REVOKE g FROM y").unwrap();
+        query(&mut peer, "COMMIT").unwrap();
+        job.join().unwrap().unwrap();
+        let roles = query(&mut holder, "SELECT pg_has_role('m','earlier','MEMBER'),
+            pg_has_role('x','g','MEMBER'),pg_has_role('y','g','MEMBER')").unwrap();
+        assert_eq!(roles, query(&mut holder, "SELECT true,true,false").unwrap());
+    }
+}
+
+#[test]
+fn drop_owned_waits_for_its_table_without_blocking_unrelated_acl_changes() {
+    concurrent_role_change(
+        &["CREATE ROLE owner_r", "CREATE ROLE cfg", "CREATE TABLE dep(i int)",
+          "ALTER TABLE dep OWNER TO owner_r", "BEGIN", "LOCK TABLE dep IN ACCESS EXCLUSIVE MODE"],
+        "DROP OWNED BY owner_r",
+        &["ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO cfg",
+          "GRANT CREATE ON DATABASE test TO cfg", "ROLLBACK"],
+        |session, result| {
+            result.unwrap();
+            assert!(query(session, "SELECT oid FROM pg_class WHERE relname='dep'").unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn default_acl_writers_change_independent_owners() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let cfg = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut a = Session::new(instance.main.clone(), cfg.clone(), || false, 1);
+    let mut b = Session::new(instance.main, cfg, || false, 2);
+    for sql in ["CREATE ROLE template_owner", "CREATE ROLE recipient", "BEGIN",
+        "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO recipient"] {
+        query(&mut a, sql).unwrap();
+    }
+    query(&mut b, "SET lock_timeout='3s'").unwrap();
+    query(&mut b, "ALTER DEFAULT PRIVILEGES FOR ROLE template_owner GRANT SELECT ON TABLES TO recipient").unwrap();
+    query(&mut a, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut b, "SELECT defaclrole='template_owner'::regrole FROM pg_default_acl").unwrap(),
+        query(&mut b, "SELECT true").unwrap());
+}

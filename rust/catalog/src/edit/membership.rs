@@ -212,6 +212,42 @@ fn revoke_downstream(rows: &mut Grants, member: Oid, cascade: bool) -> Result<()
 }
 
 impl Writer<'_> {
+    // Like AddRoleMems/DelRoleMems, serialize changes to one granted role.
+    // For a new edge, also protect the recipient's subtree against concurrent
+    // extensions. Otherwise two grants to different targets can close a cycle
+    // without either transaction seeing the other. Share conflicts with
+    // ShareUpdateExclusive, but independent subtrees can still be edited.
+    fn lock_memberships(self, targets: &BTreeSet<Oid>, recipients: BTreeSet<Oid>,
+        mut acquire: impl FnMut(Oid, catalog_storage::ObjectLockMode) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        use catalog_storage::ObjectLockMode::{Share, ShareUpdateExclusive};
+        let mut frontier = recipients;
+        let mut locked = BTreeSet::new();
+        for &id in targets.union(&frontier) {
+            acquire(id, if targets.contains(&id) { ShareUpdateExclusive } else { Share })?;
+            locked.insert(id);
+        }
+        while !frontier.is_empty() {
+            // Read children only after their parent is locked. A concurrent
+            // grant that finished during the wait can have added a new path.
+            let snapshot = self.tx.view()?;
+            let read = ClusterCatalog.shared(snapshot.as_ref());
+            let mut next = BTreeSet::new();
+            for id in frontier {
+                for edge in read.children::<Membership>(Oid(2694), id)? {
+                    if locked.insert(edge.member) {
+                        next.insert(edge.member);
+                    }
+                }
+            }
+            for &id in &next {
+                acquire(id, Share)?;
+            }
+            frontier = next;
+        }
+        Ok(())
+    }
+
     pub(super) fn initial_members(
         self,
         role: &Role,
@@ -236,20 +272,25 @@ impl Writer<'_> {
                 });
             }
         }
-        // The new role is not visible on this statement snapshot. A new
-        // cycle must run from a parent back to one of the initial members.
-        let mut seen = BTreeSet::new();
-        for &name in parents {
-            let parent = self.read.role_id(name)?;
-            if !seen.insert(parent) {
-                continue;
-            }
+        let parents = parents.iter().map(|name| self.read.role_id(name))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        // A newly created role with no parents cannot close a path.
+        if parents.is_empty() {
+            return self.save_grants(Grants::new(), rows);
+        }
+        let recipients = rows.values().map(|row| row.member).collect();
+        self.lock_memberships(&parents, recipients, |id, mode| self.lock_role_object(id, mode))?;
+        let snapshot = self.tx.view()?;
+        let read = ClusterCatalog.shared(snapshot.as_ref());
+        // A new cycle must run from a parent back to an initial member.
+        for parent in parents {
             for row in rows.values() {
-                if self.read.reaches(parent, row.member, Path::Member)? {
+                if read.reaches(parent, row.member, Path::Member)? {
                     let member = self.read.require::<Role>(row.member)?;
                     return Err(Error::MembershipCycle(role.rolname.clone(), member.rolname));
                 }
             }
+            self.pin_role(parent)?;
             self.insert(&Membership {
                 oid: self.oid()?,
                 roleid: parent,
@@ -264,6 +305,13 @@ impl Writer<'_> {
     }
 
     pub(super) fn remove_membership(self, row: &Membership) -> Result<(), Error> {
+        // Concurrent drops of the two endpoints may select the same grant.
+        let key = row_store::key(i64::from(row.oid));
+        match self.tx.lock_row(Membership::DEF.tablet(GLOBAL), &key, self.read.snapshot.version())? {
+            catalog_storage::RowLockResult::Locked => {}
+            catalog_storage::RowLockResult::Deleted => return Err(Error::TupleDeleted),
+            catalog_storage::RowLockResult::Updated => return Err(Error::TupleUpdated),
+        }
         if let Some(edge) = row.grant_dependency() {
             self.remove(&edge)?;
         }
@@ -281,13 +329,22 @@ impl Writer<'_> {
         Ok(())
     }
 
+    fn pin_membership(self, row: &Membership) -> Result<(), Error> {
+        for oid in BTreeSet::from([row.roleid, row.member, row.grantor]) {
+            self.pin_role(oid)?;
+        }
+        Ok(())
+    }
+
     fn save_grants(self, mut old: Grants, new: Grants) -> Result<(), Error> {
         for (key, row) in new {
             if let Some(before) = old.remove(&key) {
                 if before != row {
+                    self.pin_membership(&row)?;
                     self.change(Some(&before), Some(&row))?;
                 }
             } else {
+                self.pin_membership(&row)?;
                 self.insert(&row)?;
                 if let Some(edge) = row.grant_dependency() {
                     self.insert(&edge)?;
@@ -306,7 +363,7 @@ impl Reader<'_> {
         self,
         actor: Oid,
         role: &Role,
-        explicit: Option<&str>,
+        explicit: Option<Oid>,
         granting: bool,
         group: bool,
     ) -> Result<Oid, Error> {
@@ -330,10 +387,10 @@ impl Reader<'_> {
                 ),
             ));
         };
-        let Some(name) = explicit else {
+        let Some(id) = explicit else {
             return Ok(best);
         };
-        let id = self.role_id(name)?;
+        let name = self.get::<Role>(id)?.ok_or(Error::RoleNotFound)?.rolname;
         let action = if granting {
             format!(r#"grant privileges as role "{name}""#)
         } else {
@@ -368,9 +425,84 @@ impl Reader<'_> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("membership changed during role lock acquisition")]
+struct RetryRoleLocks;
+
 impl ClusterEdit<'_> {
+    fn lock_grant_target(
+        &self,
+        storage: &impl catalog_storage::SchemaChange,
+        read: Reader<'_>,
+        target: Oid,
+        grantor: Oid,
+        members: &[(&str, Oid)],
+        granting: bool,
+    ) -> Result<(Box<dyn View>, Grants), Error> {
+        // Keep the ordered acquisition for new edges. Updating options or
+        // repeating an existing grant does not extend the membership graph.
+        let mut guarded = BTreeSet::new();
+        if granting {
+            guarded.extend(members.iter().map(|&(_, id)| id));
+            for row in read.children::<Membership>(Oid(2694), target)? {
+                if row.grantor == grantor {
+                    guarded.remove(&row.member);
+                }
+            }
+        }
+        let writer = self.shared();
+        // Only the first acquisition may sleep. On contention unwind this
+        // attempt, then wait for that exact OID with no new guard held.
+        let mut first = (target, catalog_storage::ObjectLockMode::ShareUpdateExclusive);
+        loop {
+            // Roll back only this target's locks before retrying. Earlier
+            // targets and the OIDs selected by GrantRole stay bound.
+            let attempt = storage.with_savepoint(|| {
+                let mut blocked = None;
+                writer.lock_role_object(first.0, first.1)?;
+                let locks = writer.lock_memberships(&BTreeSet::from([target]), guarded.clone(), |id, mode| {
+                    let lock = catalog_storage::LockObject {
+                        kind: catalog_storage::ObjectLockKind::Role, id: GLOBAL.lock_key(id)?,
+                    };
+                    match storage.lock(lock, mode, true) {
+                        Err(e) if e.find::<error::transaction::Failure>() == Some(&error::transaction::Failure::Conflict) => {
+                            blocked = Some((id, mode));
+                            Err(e.into())
+                        }
+                        r => Ok(r?),
+                    }
+                });
+                if let Some(next) = blocked {
+                    first = next;
+                    return Err(RetryRoleLocks.into());
+                }
+                locks?;
+                let snapshot = self.tx.view()?;
+                let old: Grants = self.catalog.shared(snapshot.as_ref())
+                    .children::<Membership>(Oid(2694), target)?.into_iter()
+                    .map(|row| ((row.member, row.grantor), row)).collect();
+                if granting {
+                    let count = guarded.len();
+                    guarded.extend(members.iter().filter_map(|&(_, member)|
+                        (!old.contains_key(&(member, grantor))).then_some(member)));
+                    if guarded.len() != count {
+                        return Err(RetryRoleLocks.into());
+                    }
+                }
+                Ok((snapshot, old))
+            });
+            match attempt {
+                Err(e) if e.is::<RetryRoleLocks>() => continue,
+                result => return result.map_err(Error::from),
+            }
+        }
+    }
+}
+
+impl ClusterCatalog {
     pub fn change_memberships(
         &self,
+        storage: &impl catalog_storage::SchemaChange,
         actor: Oid,
         roles: &[&str],
         members: &[&str],
@@ -378,27 +510,39 @@ impl ClusterEdit<'_> {
         explicit: Option<&str>,
         group: bool,
     ) -> Result<Vec<MembershipNotice>, Error> {
-        let writer = self.shared();
+        let initial = storage.view()?;
+        let edit = self.edit(storage, initial.as_ref());
+        let writer = edit.shared();
         let read = writer.read;
         let mut notices = Vec::new();
         let mut targets = BTreeSet::new();
+        // GrantRole binds the grantor and grantees once, but resolves each
+        // granted role only when it reaches that target.
+        let explicit = explicit.map(|name| read.role_id(name)).transpose()?;
         let members = members
             .iter()
             .map(|&name| Ok((name, read.role_id(name)?)))
             .collect::<Result<Vec<_>, Error>>()?;
         for &name in roles {
+            let snapshot = storage.view()?;
+            let read = self.shared(snapshot.as_ref());
             let role = read.require::<Role>(read.role_id(name)?)?;
             if !targets.insert(role.oid) {
                 continue;
             }
             let granting = matches!(change, MembershipChange::Grant(_));
             let grantor = read.grantor(actor, &role, explicit, granting, group)?;
-            let by = read.require::<Role>(grantor)?.rolname;
-            let old: Grants = read
-                .children::<Membership>(Oid(2694), role.oid)?
-                .into_iter()
-                .map(|row| ((row.member, row.grantor), row))
-                .collect();
+            let (snapshot, old) = edit.lock_grant_target(storage, read, role.oid, grantor, &members, granting)?;
+            let current = self.edit(storage, snapshot.as_ref());
+            let writer = current.shared();
+            let read = writer.read;
+            let role = read.get::<Role>(role.oid)?.ok_or(Error::RoleNotFound)?;
+            for &(name, id) in &members {
+                if read.get::<Role>(id)?.is_none() {
+                    return Err(Error::MissingMember("role", name.into()));
+                }
+            }
+            let by = read.get::<Role>(grantor)?.ok_or(Error::RoleNotFound)?.rolname;
             let mut rows = old.clone();
             if let MembershipChange::Grant(options) = change {
                 for &(member_name, member) in &members {

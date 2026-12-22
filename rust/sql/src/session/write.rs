@@ -344,6 +344,7 @@ impl Session {
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
+                    role_catalog: Default::default(),
                     settings: Some((self.config.as_ref(), &self.settings)),
                     path: self.search_path(),
                     bindings: Default::default(),

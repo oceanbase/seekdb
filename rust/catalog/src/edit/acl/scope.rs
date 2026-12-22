@@ -179,6 +179,7 @@ impl CatalogEdit<'_> {
             let (allowed, name) = match kind {
                 AclKind::Database => {
                     let db = r.require::<Database>(id)?;
+                    self.writer().lock_acl_row(&db)?;
                     (
                         self.apply_privileges(&db, grantees, rights, change)?,
                         db.datname,
@@ -227,6 +228,7 @@ impl CatalogEdit<'_> {
             }
             kind if kind == Database::DEF.oid => {
                 let db = w.read.require::<Database>(id)?;
+                w.lock_acl_row(&db)?;
                 self.apply_privileges(&db, roles, Privileges::DATABASE, revoke)?;
             }
             kind if kind == DefaultAcl::DEF.oid => {

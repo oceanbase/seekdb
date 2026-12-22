@@ -52,6 +52,7 @@ impl Records<'_> {
     pub fn change(
         &self,
         tx: &dyn Edit,
+        observed: Option<u64>,
         key: &[u8],
         before: Option<&[u8]>,
         after: Option<&[u8]>,
@@ -62,6 +63,6 @@ impl Records<'_> {
             (Some(old), Some(value)) if old != value => Mutation::update(key, value, old),
             _ => return Ok(()),
         };
-        tx.change(self.tablet, change)
+        tx.change(self.tablet, observed, change)
     }
 }

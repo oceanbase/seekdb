@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE cfg;
+CREATE ROLE victim;
+CREATE TABLE dep(i int);
+--connect peer
+SET lock_timeout='2s';
+--switch default
+BEGIN;
+ALTER ROLE cfg SET statement_timeout='4s';
+--switch peer
+ALTER TABLE dep OWNER TO victim;
+--switch default
+ALTER ROLE victim RENAME TO retained;
+CREATE ROLE victim;
+COMMIT;
+SELECT pg_get_userbyid(relowner) AS owner_name FROM pg_class WHERE relname='dep';
+DROP TABLE dep;
+DROP ROLE victim,retained,cfg;

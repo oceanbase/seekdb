@@ -404,6 +404,7 @@ impl Session {
         let tx = ddl.storage().transaction();
         for statement in program {
             let access = Access {
+                role_catalog: Default::default(),
                 path: self.search_path(),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 bindings: Default::default(),

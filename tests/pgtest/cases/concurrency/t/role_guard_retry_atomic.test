@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE ROLE m;
+CREATE ROLE g;
+CREATE ROLE x;
+CREATE ROLE y;
+CREATE ROLE earlier;
+GRANT earlier TO m;
+GRANT g TO m,y;
+--source include/ddl_sessions.inc
+BEGIN;
+REVOKE g FROM m;
+--switch observer
+SET lock_timeout='3s';
+BEGIN;
+GRANT m TO x;
+--switch default
+--switch waiter
+--send
+GRANT earlier,g,missing_later TO m WITH ADMIN OPTION;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch observer
+REVOKE g FROM y;
+COMMIT;
+--switch waiter
+--error 42704
+--reap
+--switch default
+SELECT pg_has_role('m','g','MEMBER') AS g,admin_option AS earlier_admin FROM pg_auth_members WHERE roleid='earlier'::regrole AND member='m'::regrole;
+DROP ROLE m,g,x,y,earlier;

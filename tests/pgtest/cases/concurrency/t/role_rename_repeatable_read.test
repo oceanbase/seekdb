@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE first_login;
+--let $id = `SELECT oid FROM pg_roles WHERE rolname='first_login'`
+--connect reader
+SET SESSION AUTHORIZATION first_login;
+SET default_transaction_isolation='repeatable read';
+BEGIN;
+--eval SELECT rolname,current_user,session_user,pg_get_userbyid(oid) AS resolved FROM pg_roles WHERE oid=$id
+--switch default
+ALTER ROLE first_login RENAME TO next_login;
+CREATE ROLE first_login;
+--switch reader
+--eval SELECT rolname,current_user,session_user,pg_get_userbyid(oid) AS resolved FROM pg_roles WHERE oid=$id
+--eval SELECT oid::regrole AS original_role, to_regrole('next_login')::oid=oid AS new_name_resolves, to_regrole('first_login')::oid<>oid AS old_name_reused FROM pg_roles WHERE oid=$id
+COMMIT;
+--eval SELECT rolname,current_user,session_user,pg_get_userbyid(oid) AS resolved FROM pg_roles WHERE oid=$id
+RESET SESSION AUTHORIZATION;
+--switch default
+DROP ROLE first_login,next_login;

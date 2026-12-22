@@ -4046,7 +4046,11 @@ impl Engine {
                 return Err(Error::Finished);
             }
             self.validate_statement(&state, tx.id, statement)?;
-            let statement_version = matches!(mode, WriteMode::Write).then(|| statement.snapshot.version());
+            // A repeatable-read insert validates the same view as its physical base.
+            // For user DML this is the pinned transaction snapshot; catalog statements
+            // can instead carry the publication observed by their unique-key check.
+            let statement_version = (matches!(mode, WriteMode::Write) || tx.isolation == Isolation::RepeatableRead)
+                .then(|| statement.snapshot.version());
             let buffered = entry.workspace().writer.lock().unwrap().buffered_redo.clone();
             let records = buffered.as_ref().map_or(0, |redo| redo.lock().unwrap().records as u64);
             let part = entry.part.checked_add(records).and_then(|part| part.checked_add(1)).ok_or(Error::Exhausted)?;
@@ -4112,7 +4116,7 @@ impl Engine {
                 (read.version(), read.view_clock())
             };
             if let WriteMode::Insert(base) = mode {
-                let base_limit = reserved_version.unwrap_or(state.latest_version);
+                let base_limit = statement_version.unwrap_or(state.latest_version);
                 let discarded = state.discarded_through(tablet)?;
                 if state.required_root(tablet)?.is_some_and(|required| {
                     // Publishing pending images can advance the root beyond the

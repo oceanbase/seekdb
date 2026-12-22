@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE victim;
+CREATE ROLE member_a;
+CREATE ROLE grp;
+CREATE ROLE mem;
+CREATE TABLE dep(i int);
+--source include/ddl_sessions.inc
+SET lock_timeout='3s';
+BEGIN;
+DROP ROLE victim;
+--switch waiter
+--send
+ALTER TABLE dep OWNER TO victim;
+--source include/wait_for_ddl_lock.inc
+GRANT grp TO mem;
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT pg_get_userbyid(relowner) AS owner_name FROM pg_class WHERE relname='dep';
+ALTER TABLE dep OWNER TO root;
+DROP TABLE dep;
+DROP ROLE victim,member_a,grp,mem;

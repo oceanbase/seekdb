@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE cfg;
+ALTER ROLE cfg SET statement_timeout='4s';
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER ROLE cfg SET statement_timeout='2s';
+--switch waiter
+--send
+ALTER ROLE cfg SET lock_timeout='3s';
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+SELECT array_length(setconfig,1) AS keys_saved FROM pg_db_role_setting WHERE setrole='cfg'::regrole;
+DROP ROLE cfg;
+SELECT count(*) AS settings_left FROM pg_db_role_setting WHERE setrole<>0;

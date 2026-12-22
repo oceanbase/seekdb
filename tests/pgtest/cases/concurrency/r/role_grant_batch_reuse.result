@@ -1,0 +1,4 @@
+replacement	new_member
+t	t
+first_member	old_member	can_read
+t	f	f

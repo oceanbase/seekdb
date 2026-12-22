@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE ROLE a;
+CREATE ROLE b;
+CREATE ROLE seed;
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO a;
+--switch waiter
+--send
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO b;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 23505
+--reap
+--switch default
+CREATE TABLE dep(i int);
+SELECT has_table_privilege('a','dep','SELECT') AS a,has_table_privilege('b','dep','SELECT') AS b;
+DROP TABLE dep;
+ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM a,b,seed;
+DROP ROLE a,b,seed;

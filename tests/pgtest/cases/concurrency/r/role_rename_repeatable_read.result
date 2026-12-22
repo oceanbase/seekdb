@@ -1,0 +1,8 @@
+rolname	current_user	session_user	resolved
+first_login	first_login	first_login	first_login
+rolname	current_user	session_user	resolved
+first_login	next_login	next_login	next_login
+original_role	new_name_resolves	old_name_reused
+next_login	t	t
+rolname	current_user	session_user	resolved
+next_login	next_login	next_login	next_login

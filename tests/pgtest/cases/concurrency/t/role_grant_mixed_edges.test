@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE grp;
+CREATE ROLE existing;
+CREATE ROLE added;
+CREATE ROLE leaf_user;
+GRANT grp TO existing;
+GRANT existing TO leaf_user;
+--connect peer
+SET lock_timeout='2s';
+--switch default
+BEGIN;
+GRANT grp TO existing,added WITH ADMIN OPTION;
+--switch peer
+DROP ROLE leaf_user;
+--switch default
+COMMIT;
+SELECT member::regrole AS member_name,admin_option FROM pg_auth_members WHERE roleid='grp'::regrole ORDER BY member;
+DROP ROLE grp,existing,added;

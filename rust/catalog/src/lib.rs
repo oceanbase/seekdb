@@ -337,6 +337,20 @@ pub enum Error {
     RoleNotFound,
     #[error("role \"{0}\" already exists")]
     RoleExists(String),
+    #[error("cannot use special role specifier in DROP ROLE")]
+    SpecialDropRole,
+    #[error("tuple concurrently updated")]
+    TupleUpdated,
+    #[error("tuple concurrently deleted")]
+    TupleDeleted,
+    #[error("{0} user cannot be dropped")]
+    CannotDropActiveRole(&'static str),
+    #[error("{0} user cannot be renamed")]
+    CannotRenameActiveRole(&'static str),
+    #[error(r#"role name "{0}" is reserved"#)]
+    ReservedRoleName(String),
+    #[error(r#"role name "{0}" contains a newline or carriage return character"#)]
+    RoleNameNewline(String),
     #[error(r#"role "{0}" cannot be dropped because some objects depend on it"#)]
     RoleDependencies(String, String),
     #[error("cannot drop role {0} because it is required by the database system")]

@@ -40,6 +40,7 @@ impl ClusterEdit<'_> {
         }
         let shared = self.shared().read;
         let db = shared.database_by_name(name)?.ok_or(Error::DatabaseNotFound)?;
+        self.shared().lock_acl_row(&db)?;
         let reader = shared.open_database(&db)?;
         let mut tablets = bootstrap::roots(reader.db);
         for class in reader

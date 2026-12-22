@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE ROLE original;
+CREATE ROLE grp;
+CREATE ROLE mem;
+CREATE ROLE unused;
+--let $id = `SELECT oid FROM pg_roles WHERE rolname='original'`
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER ROLE original RENAME TO retained;
+CREATE ROLE original;
+--switch waiter
+--send
+DROP ROLE original;
+--source include/wait_for_ddl_lock.inc
+--switch observer
+SET lock_timeout='2s';
+GRANT grp TO mem;
+DROP ROLE unused;
+--switch default
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+--eval SELECT rolname,oid=$id AS original_oid FROM pg_roles WHERE rolname IN ('original','retained') ORDER BY rolname
+SELECT pg_has_role('mem','grp','MEMBER') AS granted;
+DROP ROLE grp,mem,original,retained;

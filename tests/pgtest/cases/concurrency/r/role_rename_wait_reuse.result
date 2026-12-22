@@ -1,0 +1,8 @@
+rolname	initial_oid
+original	f
+retained	t
+same_replacement
+t
+relname	owner_name	dependency_matches
+first_table	retained	t
+second_table	original	t

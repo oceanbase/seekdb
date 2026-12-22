@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE ROLE x;
+CREATE ROLE y;
+CREATE ROLE m;
+CREATE ROLE n;
+CREATE ROLE p;
+CREATE ROLE q;
+GRANT x TO m;
+GRANT y TO n;
+--source include/ddl_sessions.inc
+BEGIN;
+GRANT x TO m;
+--switch waiter
+SET lock_timeout='2s';
+BEGIN;
+GRANT y TO n;
+--switch default
+--send
+GRANT n TO p;
+--switch waiter
+GRANT m TO q;
+COMMIT;
+--switch default
+--reap
+COMMIT;
+SELECT pg_has_role('p','y','MEMBER') AS path_y,pg_has_role('q','x','MEMBER') AS path_x;
+DROP ROLE x,y,m,n,p,q;

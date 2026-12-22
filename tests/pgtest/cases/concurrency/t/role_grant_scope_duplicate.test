@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE ROLE u;
+CREATE ROLE v;
+CREATE ROLE w;
+CREATE ROLE leaf_user;
+GRANT u TO v;
+GRANT v TO w;
+GRANT w TO leaf_user;
+--connect peer
+SET lock_timeout='2s';
+--switch default
+BEGIN;
+GRANT u TO v;
+--switch peer
+DROP ROLE leaf_user;
+--switch default
+ROLLBACK;
+SELECT count(*) AS remaining FROM pg_roles WHERE rolname IN ('leaf_user','new_group');
+SELECT pg_has_role('v','u','MEMBER') AS kept;
+DROP ROLE u,v,w;

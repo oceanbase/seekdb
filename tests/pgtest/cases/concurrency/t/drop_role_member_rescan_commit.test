@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE ROLE grp;
+CREATE ROLE memb;
+CREATE ROLE child;
+GRANT grp TO memb;
+GRANT memb TO child;
+--source include/ddl_sessions.inc
+BEGIN;
+DROP ROLE child;
+--switch waiter
+--send
+DROP ROLE memb;
+--source include/wait_for_ddl_lock.inc
+--switch observer
+SET lock_timeout='2s';
+BEGIN;
+REVOKE grp FROM memb;
+COMMIT;
+--switch default
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT rolname FROM pg_roles WHERE rolname IN ('grp','memb','child') ORDER BY rolname;
+SELECT pg_has_role('child','grp','MEMBER') AS still_member;
+DROP ROLE grp,child;

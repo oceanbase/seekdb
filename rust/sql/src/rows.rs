@@ -98,6 +98,7 @@ pub(crate) struct Access<'a> {
     pub owner: Option<&'a Transaction>,
     pub reads: Option<&'a RefCell<catalog::StatementReads>>,
     pub instance: &'a RowStore,
+    pub role_catalog: std::cell::OnceCell<Snapshot>,
     pub snapshot: Snapshot,
 }
 
@@ -130,6 +131,20 @@ impl Access<'_> {
             Some((_, settings)) => Ok(Oid(settings.current_role())),
             None => Ok(self.resolver()?.current_role()?),
         }
+    }
+
+    /// Role identifiers use the catalog snapshot, including when a relation scan uses an older SQL snapshot.
+    pub(crate) fn role_resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
+        let Some(tx) = self.owner.filter(|t| t.isolation() == engine::Isolation::RepeatableRead) else {
+            return self.resolver();
+        };
+        let snapshot = if let Some(cached) = self.role_catalog.get() {
+            cached
+        } else {
+            let latest = self.instance.engine().catalog_snapshot(tx)?;
+            self.role_catalog.get_or_init(|| latest)
+        };
+        Ok(self.instance.catalog()?.resolver(snapshot).with_search_path(self.path))
     }
 
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
