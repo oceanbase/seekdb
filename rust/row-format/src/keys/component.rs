@@ -444,10 +444,15 @@ fn append_interval(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> 
 }
 
 pub(super) fn append_bytes(key: &mut Vec<u8>, bytes: &[u8]) {
-    for &byte in bytes {
-        key.push(byte);
-        if byte == 0 {
-            key.push(255);
+    key.reserve(bytes.len() + 2);
+    if !bytes.contains(&0) {
+        key.extend_from_slice(bytes);
+    } else {
+        for &byte in bytes {
+            key.push(byte);
+            if byte == 0 {
+                key.push(255);
+            }
         }
     }
     key.extend_from_slice(&[0, 0]);

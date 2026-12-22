@@ -204,7 +204,7 @@ impl RowCodec {
             let n = field.as_i64().map_err(|_| Error::InvalidRow)?.ok_or(Error::NotNull { slot })?;
             return Ok(RowKey::from_slice(&key(n)));
         }
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(16 * self.primary_slots.len());
         for (slot, field) in fields {
             if field.is_null() {
                 return Err(Error::NotNull { slot });

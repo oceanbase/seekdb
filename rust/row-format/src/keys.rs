@@ -194,6 +194,14 @@ impl IndexTarget {
                 _ => return Err(Error::InvalidRow),
             }
         }
+        if self.parts.is_empty() {
+            let Some(key) = codec.index_key(self.column, self.unique, primary, row)? else {
+                return Ok(Default::default());
+            };
+            return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow {
+                key, value: codec.index_payload(primary, !self.unique),
+            }]));
+        }
         if let super::IndexEncoding::ExclusionOps(ops) = self.encoding {
             let mut key = Vec::new();
             if self.parts.len() != ops.key_count() {
@@ -293,12 +301,6 @@ impl IndexTarget {
                 key.extend_from_slice(primary);
                 Ok(codec.posting(key, primary))
             }).collect();
-        }
-        if self.parts.is_empty() {
-            return Ok(codec.index_key(self.column, self.unique, primary, row)?
-                .map(|key| storage_row::IndexRow {
-                    key, value: codec.index_payload(primary, !self.unique),
-                }).into_iter().collect());
         }
         let mut key = Vec::with_capacity(16 + if self.unique { 0 } else { primary.len() });
         if self.encoding == super::IndexEncoding::TextRange {
