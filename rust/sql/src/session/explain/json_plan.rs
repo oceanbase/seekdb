@@ -198,15 +198,24 @@ fn describe(
     } else {
         super::physical::Description::build(access, &plan, &origins, verbose)
     };
-    let measured = analysis.is_some();
-    let metrics = PlanMetrics::default();
-    let rows = match analysis {
-        Some(run) => run.run(access, &plan, &metrics, materialize)?,
-        None => Vec::new(),
+    let measured = match analysis {
+        Some(run) => {
+            let metrics = PlanMetrics::default();
+            let rows = run.run(access, &plan, &metrics, materialize)?;
+            Some((metrics, rows))
+        }
+        None => None,
     };
-    if let Some(description) = description {
-        return Ok((description.json(measured.then_some(&metrics)), (plan.columns().to_vec(), rows)));
+    if let Some(mut description) = description {
+        let rows = if let Some((metrics, rows)) = measured {
+            description.attach(&metrics);
+            rows
+        } else {
+            Vec::new()
+        };
+        return Ok((description.json(), (plan.columns().to_vec(), rows)));
     }
+    let (metrics, rows) = measured.unwrap_or_default();
     let mut root = render(access, &metrics, plan.root())?;
     let text = |test: parser::AstExpr<'_>| {
         let span = test.span();

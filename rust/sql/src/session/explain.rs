@@ -230,7 +230,7 @@ pub(super) fn describe(
         Ok(())
     })?;
     if let Some(description) = physical::Description::build(access, &plan, &origins, verbose) {
-        return Ok((columns(), description.text(None).into_iter().map(|s| vec![system_view::text(s)]).collect()));
+        return Ok((columns(), description.text().into_iter().map(|s| vec![system_view::text(s)]).collect()));
     }
     // Render the worker's plan with the same relation labels and scan
     // details as a local query. Only a physical single-copy Gather wraps it.

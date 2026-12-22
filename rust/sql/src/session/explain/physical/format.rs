@@ -12,66 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Description, Id, Operator, Source, Step};
-use executor::PlanMetrics;
+use super::{Description, Id, Operator, Runtime, Step};
 use serde_json::{json, Value};
 use sql_types::postgres::identifier::quote;
 
-enum Runtime {
-    NotRequested,
-    Unavailable,
-    NeverExecuted,
-    Measured {
-        rows: u64,
-        loops: u64,
-        removed: Option<u64>,
-    },
-}
-
 impl Step<'_> {
-    fn runtime(&self, metrics: Option<&PlanMetrics>) -> Runtime {
-        let Some(metrics) = metrics else {
-            return Runtime::NotRequested;
-        };
-        match self.source {
-            Source::Unavailable => Runtime::Unavailable,
-            Source::InnerBuild(owner) => {
-                match metrics.get(owner).and_then(|s| s.hash) {
-                    Some(h) if h.fallbacks == 0 => Runtime::Measured {
-                        rows: h.build_rows,
-                        loops: h.attempts,
-                        removed: None,
-                    },
-                    // A partial build pass does not cover subsequent rescans.
-                    Some(_) => Runtime::Unavailable,
-                    None => Runtime::NeverExecuted,
-                }
-            }
-            Source::Node(node) => match metrics.get(self.filtered_by.unwrap_or(node)) {
-                Some(s) if s.loops > 0 => Runtime::Measured {
-                    rows: s.rows,
-                    loops: s.loops,
-                    removed: s.rows_removed,
-                },
-                Some(_) => Runtime::Unavailable,
-                None => Runtime::NeverExecuted,
-            },
-        }
-    }
-
-    fn fallbacks(&self, metrics: Option<&PlanMetrics>) -> u64 {
-        if let (Operator::Join { .. }, Source::Node(node), Some(metrics)) =
-            (&self.op, self.source, metrics)
-        {
-            metrics
-                .get(node)
-                .and_then(|s| s.hash)
-                .map_or(0, |hash| hash.fallbacks)
-        } else {
-            0
-        }
-    }
-
     fn label(&self) -> &'static str {
         match self.op {
             Operator::Result => "Result",
@@ -93,7 +38,7 @@ fn conjunction(terms: &[String]) -> String {
 }
 
 impl Description<'_> {
-    pub(in crate::session::explain) fn text(&self, metrics: Option<&PlanMetrics>) -> Vec<String> {
+    pub(in crate::session::explain) fn text(&self) -> Vec<String> {
         let mut todo = vec![(Id(self.steps.len() - 1), 0)];
         let mut lines = Vec::new();
         while let Some((id, depth)) = todo.pop() {
@@ -126,16 +71,15 @@ impl Description<'_> {
                 _ => line.push_str(step.label()),
             }
             let mut rejected = None;
-            match step.runtime(metrics) {
+            match step.runtime {
                 Runtime::NeverExecuted => line.push_str(" (never executed)"),
                 Runtime::Measured {
                     rows,
                     loops,
                     removed,
                 } => {
-                    let avg = rows as f64 / loops as f64;
-                    line.push_str(&format!(" (actual rows={avg:.2} loops={loops})"));
-                    rejected = removed.filter(|n| *n > 0).map(|n| n as f64 / loops as f64);
+                    line.push_str(&format!(" (actual rows={rows:.2} loops={loops})"));
+                    rejected = removed.filter(|n| *n > 0.0);
                 }
                 Runtime::NotRequested | Runtime::Unavailable => {}
             }
@@ -158,7 +102,7 @@ impl Description<'_> {
                 if !residual.is_empty() {
                     lines.push(format!("{detail}Join Filter: {}", conjunction(residual)));
                 }
-                let n = step.fallbacks(metrics);
+                let n = step.fallbacks;
                 if n > 0 {
                     lines.push(format!("{detail}Hash Build Fallbacks: {n} (rescan)"));
                 }
@@ -179,7 +123,7 @@ impl Description<'_> {
         lines
     }
 
-    pub(in crate::session::explain) fn json(&self, metrics: Option<&PlanMetrics>) -> Value {
+    pub(in crate::session::explain) fn json(&self) -> Value {
         let mut plans: Vec<Value> = Vec::with_capacity(self.steps.len());
         for step in &self.steps {
             let mut plan = json!({"Node Type":step.label()});
@@ -205,7 +149,7 @@ impl Description<'_> {
                     if !residual.is_empty() {
                         plan["Join Filter"] = json!(conjunction(residual));
                     }
-                    let n = step.fallbacks(metrics);
+                    let n = step.fallbacks;
                     if n > 0 {
                         plan["Hash Build Fallbacks"] = json!(n);
                         plan["Fallback Strategy"] = json!("Rescan");
@@ -231,16 +175,16 @@ impl Description<'_> {
             if !step.filter.is_empty() {
                 plan["Filter"] = json!(conjunction(&step.filter));
             }
-            match step.runtime(metrics) {
+            match step.runtime {
                 Runtime::Measured {
                     rows,
                     loops,
                     removed,
                 } => {
-                    plan["Actual Rows"] = json!(rows as f64 / loops as f64);
+                    plan["Actual Rows"] = json!(rows);
                     plan["Actual Loops"] = json!(loops);
                     if let Some(n) = removed {
-                        plan["Rows Removed by Filter"] = json!(n as f64 / loops as f64);
+                        plan["Rows Removed by Filter"] = json!(n);
                     }
                 }
                 Runtime::NeverExecuted => {

@@ -50,9 +50,10 @@ pub(in crate::session) fn analyze_text(
     let description = super::physical::Description::build(access, &plan, &origins, false);
     // Pick a complete renderer before executing volatile expressions.
     let metrics = PlanMetrics::default();
-    let lines = if let Some(description) = description {
+    let lines = if let Some(mut description) = description {
         analysis.run(access, &plan, &metrics, false)?;
-        description.text(Some(&metrics))
+        description.attach(&metrics);
+        description.text()
     } else {
         let labels = labels.ok_or_else(sql_error::unsupported)?;
         labels.render(access, plan.root(), None).ok_or_else(sql_error::unsupported)?;

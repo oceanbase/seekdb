@@ -65,6 +65,32 @@ enum Source<'a> {
 #[derive(Clone, Copy)]
 struct Id(usize);
 
+#[derive(Clone, Copy)]
+enum Runtime {
+    NotRequested,
+    Unavailable,
+    NeverExecuted,
+    Measured {
+        rows: f64,
+        loops: u64,
+        removed: Option<f64>,
+    },
+}
+
+impl Runtime {
+    fn measured(rows: u64, loops: u64, removed: Option<u64>) -> Self {
+        if loops == 0 {
+            return Self::Unavailable;
+        }
+        let average = |n: u64| n as f64 / loops as f64;
+        Self::Measured {
+            rows: average(rows),
+            loops,
+            removed: removed.map(average),
+        }
+    }
+}
+
 struct Step<'a> {
     op: Operator<'a>,
     source: Source<'a>,
@@ -72,6 +98,8 @@ struct Step<'a> {
     filter: Vec<String>,
     filtered_by: Option<&'a Node>,
     output: Vec<String>,
+    runtime: Runtime,
+    fallbacks: u64,
 }
 
 pub(super) struct Description<'a> {
@@ -93,6 +121,38 @@ enum Task<'a> {
 }
 
 impl<'a> Description<'a> {
+    // Every supported explicit node is instrumented by instantiate.
+    // Implicit operations must provide their own evidence of execution.
+    pub fn attach(&mut self, metrics: &executor::PlanMetrics) {
+        for step in &mut self.steps {
+            step.runtime = match step.source {
+                Source::Unavailable => Runtime::Unavailable,
+                Source::InnerBuild(owner) => match metrics.get(owner) {
+                    None => Runtime::NeverExecuted,
+                    Some(s) => match s.hash {
+                        Some(h) if h.fallbacks == 0 => {
+                            Runtime::measured(h.build_rows, h.attempts, None)
+                        }
+                        // Partial build reads do not cover subsequent rescans.
+                        _ => Runtime::Unavailable,
+                    },
+                },
+                Source::Node(node) => {
+                    if matches!(step.op, Operator::Join { .. }) {
+                        step.fallbacks = metrics
+                            .get(node)
+                            .and_then(|s| s.hash)
+                            .map_or(0, |h| h.fallbacks);
+                    }
+                    match metrics.get(step.filtered_by.unwrap_or(node)) {
+                        Some(s) => Runtime::measured(s.rows, s.loops, s.rows_removed),
+                        None => Runtime::NeverExecuted,
+                    }
+                }
+            };
+        }
+    }
+
     fn push(
         &mut self,
         op: Operator<'a>,
@@ -108,6 +168,8 @@ impl<'a> Description<'a> {
             filter: Vec::new(),
             filtered_by: None,
             output: Vec::new(),
+            runtime: Runtime::NotRequested,
+            fallbacks: 0,
         });
         Input { id, slots }
     }
@@ -135,36 +197,7 @@ impl<'a> Description<'a> {
                 return None;
             }
             match task {
-                Task::Table(id, source) => {
-                    let relation = origins.0.iter().find(|r| r.id == *id)?;
-                    let binding = access.binding(id).ok()?;
-                    let table = &binding.table;
-                    if table.is_partitioned()
-                        || table.has_descendants()
-                        || table.has_row_security()
-                        || table.name != relation.name
-                    {
-                        return None;
-                    }
-                    let slots = relation.slots(verbose || origins.0.len() > 1);
-                    let schema = if table.is_temporary() {
-                        "pg_temp"
-                    } else {
-                        relation.schema.as_str()
-                    };
-                    let input =
-                        result.push(Operator::Scan(relation, schema), source, vec![], slots);
-                    if verbose {
-                        let output = if origins.0.len() == 1 {
-                            &relation.columns
-                        } else {
-                            &input.slots
-                        };
-                        result.steps[input.id.0].output =
-                            output.iter().flatten().cloned().collect();
-                    }
-                    inputs.push(input);
-                }
+                Task::Table(id, source) => inputs.push(result.scan(access, origins, id, source)?),
                 Task::Visit(node) => match node {
                     Scan {
                         table,
@@ -235,105 +268,10 @@ impl<'a> Description<'a> {
                 },
                 Task::Finish(node) => {
                     let input = inputs.pop()?;
-                    let output = match node {
-                        Projection { expressions, .. } => {
-                            let (slots, computed) = expressions::project(expressions, input.slots)?;
-                            let out = if computed {
-                                result.push(
-                                    Operator::Result,
-                                    Source::Node(node),
-                                    vec![input.id],
-                                    slots,
-                                )
-                            } else {
-                                Input {
-                                    id: input.id,
-                                    slots,
-                                }
-                            };
-                            if verbose && !out.slots.is_empty() {
-                                result.steps[out.id.0].output =
-                                    out.slots.iter().cloned().collect::<Option<_>>()?;
-                            }
-                            out
-                        }
-                        Filter {
-                            predicates,
-                            input: child,
-                        } => {
-                            let step = &mut result.steps[input.id.0];
-                            if !step.filter.is_empty()
-                                || !matches!(
-                                    step.op,
-                                    Operator::Scan(..)
-                                        | Operator::Join { .. }
-                                        | Operator::Aggregate { .. }
-                                )
-                            {
-                                return None;
-                            }
-                            let slots = match (&step.op, child.as_ref()) {
-                                (Operator::Scan(relation, _), Scan { .. }) if !verbose => {
-                                    &relation.columns
-                                }
-                                _ => &input.slots,
-                            };
-                            step.filter = expressions::predicates(predicates, slots)?;
-                            step.filtered_by = Some(node);
-                            input
-                        }
-                        Limit { .. } => result.push(
-                            Operator::Limit,
-                            Source::Node(node),
-                            vec![input.id],
-                            input.slots,
-                        ),
-                        Aggregate {
-                            keys,
-                            sets,
-                            expressions,
-                            hashed,
-                            ..
-                        } if sets.is_empty() => {
-                            let slot = |i: scalar::InputSlot| input.slots.get(i.0)?.clone();
-                            let groups = keys
-                                .iter()
-                                .map(|key| slot(key.slot))
-                                .collect::<Option<_>>()?;
-                            let slots = expressions
-                                .iter()
-                                .map(|e| {
-                                    Some(Some(match e {
-                                        AggregateExpr::Call(call) if call.is_row_count() => {
-                                            "count(*)".to_owned()
-                                        }
-                                        AggregateExpr::CountAll => "count(*)".to_owned(),
-                                        AggregateExpr::Count(s) => format!("count({})", slot(*s)?),
-                                        AggregateExpr::GroupKey(s) => slot(*s)?,
-                                        AggregateExpr::Sum { slot: s, .. } => {
-                                            format!("sum({})", slot(*s)?)
-                                        }
-                                        _ => return None,
-                                    }))
-                                })
-                                .collect::<Option<_>>()?;
-                            let out = result.push(
-                                Operator::Aggregate {
-                                    hashed: *hashed,
-                                    groups,
-                                },
-                                Source::Node(node),
-                                vec![input.id],
-                                slots,
-                            );
-                            if verbose && !out.slots.is_empty() {
-                                result.steps[out.id.0].output =
-                                    out.slots.iter().cloned().collect::<Option<_>>()?;
-                            }
-                            out
-                        }
-                        Join { .. } => result.join(access, node, inputs.pop()?, input)?,
-                        _ => return None,
+                    let output = if matches!(node, Join { .. }) {
+                        result.join(access, node, inputs.pop()?, input)?
+                    } else {
+                        result.unary(node, input)?
                     };
                     inputs.push(output);
                 }
@@ -346,6 +284,151 @@ impl<'a> Description<'a> {
             return None;
         }
         Some(result)
+    }
+
+    fn scan(
+        &mut self,
+        access: &Access<'_>,
+        origins: &'a Origins,
+        id: &BindingId,
+        source: Source<'a>,
+    ) -> Option<Input> {
+        let relation = origins.0.iter().find(|r| r.id == *id)?;
+        let binding = access.binding(id).ok()?;
+        let table = &binding.table;
+        if table.is_partitioned()
+            || table.has_descendants()
+            || table.has_row_security()
+            || table.name != relation.name
+        {
+            return None;
+        }
+        let slots = relation.slots(self.verbose || origins.0.len() > 1);
+        let schema = if table.is_temporary() {
+            "pg_temp"
+        } else {
+            relation.schema.as_str()
+        };
+        let input = self.push(Operator::Scan(relation, schema), source, vec![], slots);
+        if self.verbose {
+            let output = if origins.0.len() == 1 {
+                &relation.columns
+            } else {
+                &input.slots
+            };
+            // A projection can be authorized for a subset of a table.
+            // Do not expand it to all columns under VERBOSE.
+            let columns = relation
+                .ids
+                .iter()
+                .zip(output)
+                .filter_map(|(&id, label)| label.as_ref().map(|_| id))
+                .collect::<Vec<_>>();
+            if access
+                .resolver()
+                .ok()?
+                .can_read_columns(id.version.oid, &columns)
+                .ok()?
+            {
+                self.steps[input.id.0].output = output.iter().flatten().cloned().collect();
+            }
+        }
+        Some(input)
+    }
+
+    fn unary(&mut self, node: &'a Node, input: Input) -> Option<Input> {
+        use PhysicalNode::*;
+        let verbose = self.verbose;
+        Some(match node {
+            Projection { expressions, .. } => {
+                let (slots, computed) = expressions::project(expressions, input.slots)?;
+                let out = if computed {
+                    self.push(Operator::Result, Source::Node(node), vec![input.id], slots)
+                } else {
+                    Input {
+                        id: input.id,
+                        slots,
+                    }
+                };
+                if verbose && !out.slots.is_empty() {
+                    self.steps[out.id.0].output =
+                        out.slots.iter().cloned().collect::<Option<_>>()?;
+                }
+                out
+            }
+            Filter {
+                predicates,
+                input: child,
+            } => {
+                let step = &mut self.steps[input.id.0];
+                if !step.filter.is_empty()
+                    || !matches!(
+                        step.op,
+                        Operator::Scan(..) | Operator::Join { .. } | Operator::Aggregate { .. }
+                    )
+                {
+                    return None;
+                }
+                let slots = match (&step.op, child.as_ref()) {
+                    (Operator::Scan(relation, _), Scan { .. }) if !verbose => &relation.columns,
+                    _ => &input.slots,
+                };
+                step.filter = expressions::predicates(predicates, slots)?;
+                step.filtered_by = Some(node);
+                input
+            }
+            Limit { .. } => self.push(
+                Operator::Limit,
+                Source::Node(node),
+                vec![input.id],
+                input.slots,
+            ),
+            Aggregate {
+                keys,
+                sets,
+                expressions,
+                hashed,
+                ..
+            } if sets.is_empty() => {
+                let slot = |i: scalar::InputSlot| input.slots.get(i.0)?.clone();
+                let groups = keys
+                    .iter()
+                    .map(|key| slot(key.slot))
+                    .collect::<Option<_>>()?;
+                let slots = expressions
+                    .iter()
+                    .map(|e| {
+                        Some(Some(match e {
+                            AggregateExpr::Call(call) if call.is_row_count() => {
+                                "count(*)".to_owned()
+                            }
+                            AggregateExpr::CountAll => "count(*)".to_owned(),
+                            AggregateExpr::Count(s) => format!("count({})", slot(*s)?),
+                            AggregateExpr::GroupKey(s) => slot(*s)?,
+                            AggregateExpr::Sum { slot: s, .. } => {
+                                format!("sum({})", slot(*s)?)
+                            }
+                            _ => return None,
+                        }))
+                    })
+                    .collect::<Option<_>>()?;
+                let out = self.push(
+                    Operator::Aggregate {
+                        hashed: *hashed,
+                        groups,
+                    },
+                    Source::Node(node),
+                    vec![input.id],
+                    slots,
+                );
+                if verbose && !out.slots.is_empty() {
+                    self.steps[out.id.0].output =
+                        out.slots.iter().cloned().collect::<Option<_>>()?;
+                }
+                out
+            }
+            _ => return None,
+        })
     }
 
     fn join(
