@@ -17,7 +17,7 @@
 use super::*;
 use query::{codec, Expr};
 use crate::expression::{load_expressions, store_expressions};
-use row_store::{KeyPart, RowCodec};
+use row_store::{KeyFormat, KeyPart, RowCodec};
 
 #[derive(Clone, PartialEq)]
 pub enum IndexPart {
@@ -85,16 +85,19 @@ pub fn compile_parts(
         .map(|part| match part {
             IndexPart::Included(id) if ids.contains(id) => Ok(KeyPart::Included(*id)),
             IndexPart::Included(_) => Err(Error::InvalidCatalog),
-            IndexPart::Column(id) => Ok(KeyPart::Column(
-                ids.iter()
-                    .position(|v| v == id)
-                    .ok_or(Error::InvalidCatalog)?,
-            )),
+            IndexPart::Column(id) => {
+                let slot = ids.iter().position(|v| v == id).ok_or(Error::InvalidCatalog)?;
+                let ty = &codec.layout().column(slot).ok_or(Error::InvalidCatalog)?.sql_type;
+                Ok(KeyPart::Column(slot, KeyFormat::new(ty)))
+            }
             IndexPart::Expression(expr) => {
                 let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expr.value, &ids)?;
                 Ok(match &expr.record {
                     Some(key) => KeyPart::Record(eval, key.clone()),
-                    None => KeyPart::Expression(eval),
+                    None => {
+                        let ty = expr.value.try_return_type().ok_or(Error::InvalidCatalog)?;
+                        KeyPart::Expression(eval, KeyFormat::new(ty))
+                    }
                 })
             }
         })

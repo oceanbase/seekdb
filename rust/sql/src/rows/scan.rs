@@ -26,7 +26,7 @@ use fulltext::{
 };
 use sql_types::RowLayout;
 use values::{RowAccess, ScalarValue};
-use row_store::IndexEncoding;
+use row_store::{IndexEncoding, KeyFormat};
 use std::ops::RangeInclusive;
 
 pub(crate) enum BaseRead {
@@ -36,7 +36,7 @@ pub(crate) enum BaseRead {
 
 pub(crate) enum Probe {
     Clustered,
-    Secondary(TabletRead, IndexEncoding, Oid),
+    Secondary { read: TabletRead, encoding: IndexEncoding, format: KeyFormat, id: Oid },
 }
 
 impl Access<'_> {
@@ -261,7 +261,12 @@ impl<'tx> IndexReader for Access<'tx> {
             .instance
             .engine()
             .read(target.tablet, &self.snapshot, None)?;
-        Ok(Probe::Secondary(read, target.encoding, *id))
+        Ok(Probe::Secondary {
+            read,
+            encoding: target.encoding,
+            format: target.key_format(0).unwrap_or_default(),
+            id: *id,
+        })
     }
 
     fn tuple_rows<'a>(
@@ -270,10 +275,11 @@ impl<'tx> IndexReader for Access<'tx> {
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
         use scalar::Comparison;
         let BaseRead::Stored { table, reads, with_oid } = base else { return Err(sql_error::invalid_row()) };
-        let Probe::Secondary(index, IndexEncoding::Tuple, id) = probe else { return Err(sql_error::invalid_row()) };
+        let Probe::Secondary { read: index, encoding: IndexEncoding::Tuple, id, .. } = probe else { return Err(sql_error::invalid_row()) };
         let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
-        let rows = row_store::tuple_range(index, lower, upper)?;
+        let target = table.index_target(*id)?;
+        let rows = row_store::tuple_range(index, target, lower, upper)?;
         let finish = move |mut values: Vec<ScalarValue>| {
             if with_oid.is_some() { values.push(ScalarValue::bigint(i64::from(table.oid()))); }
             values
@@ -291,7 +297,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 Ok(finish(row.into_values()))
             })));
         }
-        let covering = table.index_target(*id)?.covering_key(table.codec()).ok_or_else(sql_error::invalid_row)?;
+        let covering = target.covering_key(table.codec()).ok_or_else(sql_error::invalid_row)?;
         Ok(Box::new(rows.map(move |row| {
             let (key, payload) = row?;
             Ok(finish(covering.decode(table.codec(), &key, &payload)?))
@@ -307,16 +313,17 @@ impl<'tx> IndexReader for Access<'tx> {
         let BaseRead::Stored { reads, .. } = base else {
             return Err(sql_error::invalid_row());
         };
-        let (read, encoding) = match probe {
+        let (read, encoding, format) = match probe {
             Probe::Clustered => (
                 &reads.first().ok_or_else(sql_error::invalid_row)?.1,
                 IndexEncoding::PackedColumn,
+                KeyFormat::default(),
             ),
-            Probe::Secondary(read, encoding, _) => (read, *encoding),
+            Probe::Secondary { read, encoding, format, .. } => (read, *encoding, *format),
         };
         use executor::plan::IndexSearch;
         let cursor = match key {
-            IndexSearch::Point(value) => row_store::lookup(read, encoding, value)?,
+            IndexSearch::Point(value) => row_store::lookup(read, encoding, format, value)?,
             IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
                 row_store::signed_range(read, *lower, *upper)?,
             _ => return Err(sql_error::invalid_row()),
