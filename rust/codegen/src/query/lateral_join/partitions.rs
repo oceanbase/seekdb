@@ -207,7 +207,6 @@ pub(in super::super) fn count<C: PlanCatalog>(
         || !condition.on_probes.is_empty()
         || condition.parent_width != 0
         || condition.left_nulls.is_some()
-        || !qualify::unconditional(condition)
         || !matches!(
             condition.output,
             JoinOutput::PreserveLeft { .. } | JoinOutput::Matches
@@ -215,7 +214,18 @@ pub(in super::super) fn count<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Projection { input, expressions } = &q.root else {
+    // A memoized lateral projection keeps ON at the join and applies a
+    // copy of the strict WHERE equality to its output before caching.
+    // Keep this plan intact until the entire partition path is proven.
+    let (projection, copied) = match &q.root {
+        Node::Filter { input, predicates } if matches!(condition.reuse, InnerReuse::Memoize { .. }) => {
+            let [copy] = predicates.as_slice() else { return Ok(()) };
+            (input.as_ref(), Some(copy))
+        }
+        other if qualify::unconditional(condition) => (other, None),
+        _ => return Ok(()),
+    };
+    let Node::Projection { input, expressions } = projection else {
         return Ok(());
     };
     let Projection::Expressions {
@@ -228,31 +238,40 @@ pub(in super::super) fn count<C: PlanCatalog>(
     if !items.iter().all(|i| matches!(i, Item::Forward(_))) {
         return Ok(());
     }
-    let Node::Filter { input, predicates } = input.as_ref() else {
+    let width = driver.len();
+    let forward = |slot: usize| {
+        let Item::Forward(i) = items.get(slot)? else { return None };
+        Some(i.0)
+    };
+    let Some(filter) = remap(test, &|slot| forward(slot.checked_sub(width)?)) else {
         return Ok(());
     };
-    let [on] = predicates.as_slice() else {
+    let Some(keys @ (_, check)) = sides(&filter, width) else {
         return Ok(());
     };
-    let Node::BindOuter { input } = input.as_ref() else {
+    let (input, probe, key) = if let Some(copy) = copied {
+        // The cached filter uses projection-local slots. The WHERE above
+        // the join uses joined slots. Both must test exactly the same pair.
+        if remap(copy, &forward).and_then(|p| sides(&p, width)) != Some(keys) {
+            return Ok(());
+        }
+        let [on] = condition.predicates.as_slice() else { return Ok(()) };
+        let Some((probe, field)) = sides(on, width) else { return Ok(()) };
+        let Some(Item::Forward(key)) = items.get(field.0 - width) else { return Ok(()) };
+        if key.0 < width {
+            return Ok(());
+        }
+        (input.as_ref(), probe, *key)
+    } else {
+        let Node::Filter { input, predicates } = input.as_ref() else { return Ok(()) };
+        let [on] = predicates.as_slice() else { return Ok(()) };
+        let Some((probe, key)) = sides(on, width) else { return Ok(()) };
+        (input.as_ref(), probe, key)
+    };
+    let Node::BindOuter { input } = input else {
         return Ok(());
     };
     let (Some(left), Some(right)) = (table(outer), table(input)) else {
-        return Ok(());
-    };
-    let width = driver.len();
-    let Some((probe, key)) = sides(on, width) else {
-        return Ok(());
-    };
-    let Some(filter) = remap(test, &|slot| {
-        let Item::Forward(i) = items.get(slot.checked_sub(width)?)? else {
-            return None;
-        };
-        Some(i.0)
-    }) else {
-        return Ok(());
-    };
-    let Some((_, check)) = sides(&filter, width) else {
         return Ok(());
     };
     let Some(id) = catalog.stored_column(right, key.0 - width)? else {
