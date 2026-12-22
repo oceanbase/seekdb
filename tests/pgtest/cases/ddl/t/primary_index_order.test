@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE ordered_pk(tenant int, label text COLLATE "C", v text);
+INSERT INTO ordered_pk VALUES (10,'x','first'),(10,'y','second'),(20,'x','third');
+CREATE UNIQUE INDEX by_desc ON ordered_pk(label, tenant DESC);
+CREATE UNIQUE INDEX by_nulls ON ordered_pk(label NULLS FIRST, tenant);
+CREATE UNIQUE INDEX by_pattern ON ordered_pk(label text_pattern_ops, tenant);
+CREATE UNIQUE INDEX by_locale ON ordered_pk(label COLLATE "default", tenant);
+--error 42809
+ALTER TABLE ordered_pk ADD PRIMARY KEY USING INDEX by_desc;
+--error 42809
+ALTER TABLE ordered_pk ADD PRIMARY KEY USING INDEX by_nulls;
+--error 42809
+ALTER TABLE ordered_pk ADD PRIMARY KEY USING INDEX by_pattern;
+--error 42809
+ALTER TABLE ordered_pk ADD PRIMARY KEY USING INDEX by_locale;
+SELECT count(*) AS unchanged FROM pg_class WHERE relname IN ('by_desc','by_nulls','by_pattern','by_locale') AND relfilenode<>0;
+DROP INDEX by_desc,by_nulls,by_pattern,by_locale;
+CREATE UNIQUE INDEX by_label ON ordered_pk(label ASC NULLS LAST, tenant) INCLUDE(v);
+ALTER TABLE ordered_pk ADD PRIMARY KEY USING INDEX by_label;
+--error 23505
+INSERT INTO ordered_pk VALUES (10,'x','different');
+--kill
+--start
+SELECT pg_get_constraintdef(oid) AS keydef FROM pg_constraint WHERE conname='by_label';
+SELECT label,tenant,v FROM ordered_pk ORDER BY label,tenant;
+DROP TABLE ordered_pk;
