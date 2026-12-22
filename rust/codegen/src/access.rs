@@ -52,8 +52,17 @@ pub(super) fn read_access<I, E>(
     find_index: impl FnOnce() -> Result<Option<(I, IndexSearch)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
-    if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
-        return Ok(Some(AccessStrategy::Base(base)));
+    if matches!(policy, IndexPolicy::Automatic) {
+        // A range can cover almost the whole table. Keep an equality
+        // probe on another column eligible even with a primary bound.
+        let prefer_base = match base {
+            PrimaryKeySelection::Point(_) => true,
+            PrimaryKeySelection::Range { .. } => !filter.iter().any(|key| key.strategy == Comparison::Eq),
+            PrimaryKeySelection::Full => false,
+        };
+        if prefer_base {
+            return Ok(Some(AccessStrategy::Base(base)));
+        }
     }
     if let Some((storage, value)) = find_index()? {
         return Ok(Some(AccessStrategy::Index { storage, value }));

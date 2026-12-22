@@ -980,7 +980,8 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
 #[test]
 fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let compile = |sql: &[u8]| postgres_select(sql, 0);
-    let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
+    // Keep a residual expression so the reader must discard the first three rows.
+    let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id + 0 > 3 LIMIT 2");
     let reader = PointReader::default();
     limited.execute_test(&[], &reader, ExecContext::default(), None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![
