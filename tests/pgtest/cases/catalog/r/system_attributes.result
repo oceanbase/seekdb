@@ -1,10 +1,13 @@
+ctid
+42
+locators
+0
 relname	attnum	attname	atttypid	attnotnull	attisdropped	atthasdef
 attr_root	-6	tableoid	26	t	f	f
 attr_root	-5	cmax	29	t	f	f
 attr_root	-4	xmax	28	t	f	f
 attr_root	-3	cmin	29	t	f	f
 attr_root	-2	xmin	28	t	f	f
-attr_root	-1	ctid	27	t	f	f
 attr_root	1	i	23	f	f	f
 attr_root	2	j	23	f	f	t
 i	j
@@ -12,6 +15,6 @@ i	j
 relname	relnatts	system_attrs
 attr_leaf	2	6
 attr_plain	2	6
-attr_root	2	6
+attr_root	2	5
 system_attrs
-6
+5

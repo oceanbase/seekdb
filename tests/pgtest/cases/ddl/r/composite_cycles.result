@@ -4,6 +4,6 @@ cmax
 xmax
 cmin
 xmin
-ctid
+_rowid
 n
 b

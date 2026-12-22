@@ -105,7 +105,7 @@ cmax	cid
 xmax	xid
 cmin	cid
 xmin	xid
-ctid	tid
+_rowid	int8
 i	int2
 j	int4
 k	int8

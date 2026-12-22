@@ -11,7 +11,7 @@ demo_obj	one
 relname	attname
 app_obj	beta
 relname	attname
-app_obj	ctid
+app_obj	_rowid
 count
 0
 count

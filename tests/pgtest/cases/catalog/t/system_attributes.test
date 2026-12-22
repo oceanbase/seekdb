@@ -9,7 +9,18 @@ INSERT INTO attr_root VALUES (2);
 ALTER TABLE attr_root ADD j int DEFAULT 7;
 ALTER TABLE attr_plain DROP dead;
 --error 42701
-ALTER TABLE attr_plain ADD ctid int;
+ALTER TABLE attr_plain ADD _rowid int;
+--error 42701
+CREATE TABLE bad_attrs(k int PRIMARY KEY, _rowid bigint);
+--error 42701
+ALTER TABLE attr_plain RENAME i TO _rowid;
+CREATE TABLE own_ctid(ctid int PRIMARY KEY);
+INSERT INTO own_ctid VALUES(42);
+SELECT ctid FROM own_ctid;
+--error 42703
+SELECT _rowid FROM own_ctid;
+SELECT count(*) AS locators FROM pg_attribute WHERE attrelid='own_ctid'::regclass AND attname='_rowid';
+DROP TABLE own_ctid;
 --error 42701
 CREATE TABLE bad_attrs(tableoid int);
 --error 42701

@@ -10,7 +10,7 @@ attnum	attname
 -4	xmax
 -3	cmin
 -2	xmin
--1	ctid
+-1	_rowid
 1	v
 2	message
 v	message
