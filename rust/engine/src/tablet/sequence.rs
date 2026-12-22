@@ -181,10 +181,15 @@ impl TabletStore {
     // reservations belong to the bootstrap tablet in an independent commit.
     // Always use a fresh committed snapshot, never the allocating SQL view.
     pub fn sequence_upper_bound(&self, engine: &Engine, tablet: TabletId) -> Result<u64, Error> {
-        let snapshot = self.tables.registered_snapshot(tablet)?;
-        let base = next_sequence(&snapshot, tablet)?;
         let latest = engine.snapshot(None).map_err(Error::transaction)?;
-        self.row_id_bound(&latest, tablet, base)
+        self.sequence_upper_bound_at(&latest, tablet)
+    }
+
+    pub(crate) fn sequence_upper_bound_at(
+        &self, snapshot: &transaction::Snapshot, tablet: TabletId,
+    ) -> Result<u64, Error> {
+        let base = next_sequence(&self.tables.registered_snapshot(tablet)?, tablet)?;
+        self.row_id_bound(snapshot, tablet, base)
     }
 
     pub(super) fn row_id_bound(

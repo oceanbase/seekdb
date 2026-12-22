@@ -221,7 +221,7 @@ impl Snapshot {
     }
 
     pub fn allocated_heap_rows(&self, tablet: TabletId) -> Result<u64, TabletError> {
-        Ok(self.tablets.sequence_upper_bound(tablet)? - 1)
+        Ok(self.tablets.sequence_upper_bound_at(&self.view, tablet)? - 1)
     }
 
     pub fn transaction_status(&self, id: u64) -> Result<TransactionStatus, TransactionError> {
