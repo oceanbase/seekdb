@@ -31,19 +31,43 @@ pub(super) fn needed(spec: &ProjectionSpec<'_>) -> bool {
             || targets.any(Expr::contains_aggregate))
 }
 
-fn replace(expr: &mut Expr, inputs: &[TargetEntry<'_>]) -> Result<(), LoweringError> {
-    if let Some(index) = inputs.iter().position(|target| target.expression == *expr) {
-        *expr = Expr::Column(ColumnRef::Column(Var {
-            relation: RelationIndex(0),
-            identity: ColumnIdentity::Output(OutputOrdinal(index)),
-            column_type: target_column(&inputs[index])?,
-            width: expr.width(),
-            generated: false,
-        }));
-        Ok(())
-    } else {
-        expr.try_for_each_child_mut(|child| replace(child, inputs))
+fn target<'sql>(expression: Expr) -> TargetEntry<'sql> {
+    TargetEntry {
+        sql_type: expression.sql_type(),
+        expression,
+        source_name: Default::default(),
+        original_name: None,
+        display_name: Default::default(),
+        explicit_alias: false,
+        from_star: false,
+        parameter_template: None,
     }
+}
+
+// Allocate each volatile aggregate and bind its result in the same visit.
+// Equal calls can have different effects and must not read the first slot.
+fn bind_input(expr: &mut Expr, inputs: &mut Vec<TargetEntry<'_>>) -> Result<(), LoweringError> {
+    let existing = if matches!(expr, Expr::Aggregate(_)) && expr.is_volatile() {
+        None
+    } else {
+        inputs.iter().position(|t| t.expression == *expr)
+    };
+    let index = match existing {
+        Some(index) => index,
+        None if matches!(expr, Expr::Aggregate(_) | Expr::Subquery { .. }) => {
+            inputs.push(target(expr.clone()));
+            inputs.len() - 1
+        }
+        None => return expr.try_for_each_child_mut(|child| bind_input(child, inputs)),
+    };
+    *expr = Expr::Column(ColumnRef::Column(Var {
+        relation: RelationIndex(0),
+        identity: ColumnIdentity::Output(OutputOrdinal(index)),
+        column_type: target_column(&inputs[index])?,
+        width: expr.width(),
+        generated: false,
+    }));
+    Ok(())
 }
 
 pub(super) fn project<'sql, T, I>(
@@ -54,48 +78,23 @@ pub(super) fn project<'sql, T, I>(
     probes: Vec<(usize, executor::plan::ScalarProbe<T, I>)>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let mut keys = std::mem::take(&mut spec.group_keys);
-    let mut inputs = Vec::new();
+    let mut projection = Vec::with_capacity(keys.len());
     for key in &mut keys {
         if let Some(target) = spec.group_target(&key.expression)? {
             key.expression = target.expression.clone();
         }
-        inputs.push(key.expression.clone());
+        projection.push(target(key.expression.clone()));
     }
-    let mut aggregates = Vec::new();
-    let targets = spec
-        .projection
-        .iter()
-        .map(|t| &t.expression)
-        .chain(spec.order.iter().map(|k| &k.expression));
-    visit_group_inputs(&inputs, targets, &[], |expr| {
-        if !inputs.contains(expr) && !aggregates.contains(expr) {
-            aggregates.push(expr.clone());
-        }
-    });
-    inputs.extend(aggregates);
-    let projection = inputs
-        .into_iter()
-        .map(|expression| TargetEntry {
-            sql_type: expression.sql_type(),
-            expression,
-            source_name: Default::default(),
-            original_name: None,
-            display_name: Default::default(),
-            explicit_alias: false,
-            from_star: false,
-            parameter_template: None,
-        })
-        .collect::<Vec<_>>();
     let original = spec
         .projection
         .iter()
         .map(|t| t.expression.clone())
         .collect::<Vec<_>>();
     for target in &mut spec.projection {
-        replace(&mut target.expression, &projection)?;
+        bind_input(&mut target.expression, &mut projection)?;
     }
     for key in &mut spec.order {
-        replace(&mut key.expression, &projection)?;
+        bind_input(&mut key.expression, &mut projection)?;
     }
     let grouped = ProjectionSpec {
         projection,

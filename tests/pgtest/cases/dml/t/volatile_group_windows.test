@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TEMP SEQUENCE visits;
+CREATE TEMP TABLE samples(g int);
+INSERT INTO samples VALUES (1),(1),(2);
+SELECT count(nextval('visits')), count(nextval('visits')), row_number() OVER () FROM samples;
+SELECT last_value FROM visits;
+ALTER SEQUENCE visits RESTART;
+SELECT sum(nextval('visits')), sum(nextval('visits')), row_number() OVER () FROM samples WHERE g=2;
+SELECT last_value FROM visits;
+ALTER SEQUENCE visits RESTART;
+SELECT g, count(nextval('visits')), sum(count(nextval('visits'))) OVER (ORDER BY g) FROM samples GROUP BY g ORDER BY g;
+SELECT last_value FROM visits;
+ALTER SEQUENCE visits RESTART;
+SELECT count(*) FILTER (WHERE nextval('visits') % 2=0), count(*) FILTER (WHERE nextval('visits') % 2=0), row_number() OVER () FROM samples;
+SELECT last_value FROM visits;
