@@ -351,20 +351,22 @@ impl RowCodec {
         }
     }
 
-    pub fn backfill_key(
+    /// Preserve the complete entry. A projection can intentionally emit
+    /// an empty payload or store a variable-length locator and an image.
+    pub fn backfill_entry(
         &self,
         column: u64,
         unique: bool,
         primary: &[u8],
         row: &[u8],
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<storage_row::IndexRow>, Error> {
         let row = self.decode(primary, row, None)?;
         let (encoding, parts) = self.column_key(column)?;
         let index = crate::IndexTarget {
             tablet: storage_row::TabletId(0), column, encoding, parts, unique,
             predicate: None, nulls_not_distinct: false,
         };
-        Ok(index.entries(self, primary, row.values())?.pop().map(|entry| entry.key))
+        Ok(index.entries(self, primary, row.values())?.pop())
     }
 
     pub fn index_key(
