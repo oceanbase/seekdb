@@ -138,11 +138,11 @@ impl<C: PlanCatalog> Planner<'_, C> {
             let keys = conditions
                 .iter()
                 .chain(filters.iter().filter(|_| use_where))
-                .filter(|_| !preserve_right)
+                .filter(|_| kind != JoinKind::Right)
                 .filter_map(|p| keys::join_keys(p, RelationIndex(width)))
                 .take(if plain { usize::MAX } else { 1 });
             let rows = outer_rows.and_then(|n| estimates.get(width)?.probe_rows(n));
-            let method = method::join_method(self.catalog, self.optimizer.probe_cost, rows, &inner, keys)?;
+            let method = method::join_method(self.catalog, self.optimizer.probe_cost, rows, &inner, kind, keys)?;
             if !matches!(method, JoinMethod::Primary(_)) {
                 outer_rows = rows.map(|r| r.output);
             }

@@ -47,6 +47,7 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported>;
 
+    fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
     fn scan_rows(&self, table: &Self::Table) -> Result<Option<f64>, Self::Error>;
     fn join_stats(&self, source: &RelationRef<'_>) -> Result<Option<JoinStats>, Self::Error>;
     fn take_table(&mut self, source: &RelationRef<'_>) -> Result<ScanTable<Self::Table>, Self::Error>;

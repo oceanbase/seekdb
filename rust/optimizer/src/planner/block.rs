@@ -41,7 +41,8 @@ impl<'sql> Block<'sql> {
             node = *input;
         }
         match node {
-            LogicalPlan::Aggregate { input, keys, columns } => {
+            LogicalPlan::Aggregate { input, keys, columns, having } => {
+                spec.having = having;
                 spec.group_keys = keys;
                 spec.projection = columns;
                 node = *input;

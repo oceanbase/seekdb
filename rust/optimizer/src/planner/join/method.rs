@@ -33,6 +33,7 @@ pub(super) fn join_method<C: PlanCatalog>(
     estimate: crate::cost::ProbeCost,
     rows: Option<crate::cost::ProbeRows>,
     inner: &Input<'_, C::Table, C::Index>,
+    kind: query::JoinKind,
     keys: impl Iterator<Item = (Vec<query::Var>, u64)>,
 ) -> Result<JoinMethod<C::Index>, C::Error> {
     let Input::Table { table, slots, origin } = inner else {
@@ -44,6 +45,16 @@ pub(super) fn join_method<C: PlanCatalog>(
     let mut lookup = None;
     for (outer, key) in keys {
         let ty = &outer[0].column_type.sql_type;
+        // FULL must see unmatched inner rows. Only a single-key lookup
+        // over a complete build side can replace a nested loop here.
+        if kind == query::JoinKind::Full {
+            if outer.len() == 1 && ty.is_signed_integer() {
+                if let Some(inner) = slots.iter().position(|id| *id == key) {
+                    return Ok(JoinMethod::Lookup { outer, inner });
+                }
+            }
+            return Ok(JoinMethod::NestedLoop);
+        }
         if let [var] = outer.as_slice() {
             if origin.primary_key == Some(key) && ty.is_integer() {
                 return Ok(JoinMethod::Primary(var.clone()));

@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use codegen::{ColumnOrigin, ColumnOrigins};
+use optimizer::plan::{ColumnOrigin, ColumnOrigins};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::acl::Privileges;
 use values::ScalarValue;

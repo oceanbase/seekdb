@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use optimizer::catalog::IndexMeta;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
 use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
-use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
+use optimizer::{plan::{ColumnOrigin, ColumnOrigins}, PlanCatalog, ScanTable};
+use optimizer::prep::FoldIntegerKeys;
+
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
@@ -25,6 +28,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::{catalog::Snapshot, QuerySource, TableReference};
+
+pub(crate) static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(default_optimizer);
+
+pub(crate) fn default_optimizer() -> optimizer::Optimizer {
+    optimizer::Optimizer::new(&FoldIntegerKeys(|expr| constant_value(expr)?.as_i64().ok()?))
+}
 
 pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
     if expr.depends_on_row() || expr.uses_parameter()
@@ -93,16 +102,17 @@ pub(crate) trait ReadCatalog {
     fn restrict_scan(&mut self, _table: &Self::Table, _filters: &[query::Predicate]) -> error::Result<()> {
         Ok(())
     }
+    fn estimated_rows(&self, _table: &Self::Table) -> error::Result<Option<f64>> { Ok(None) }
+    fn indexed_columns(&self, _table: &Self::Table) -> error::Result<Vec<(u64, bool)>> { Ok(Vec::new()) }
+    fn prefer_index(&self) -> bool { false }
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn tuple_index(
         &mut self, _table: &Self::Table, _filter: &[query::Predicate],
-    ) -> error::Result<Option<(Self::Index, executor::plan::TupleSearch)>> { Ok(None) }
-    fn find_index<V>(
-        &mut self, table: &Self::Table, primary: u64,
-        allowed: impl Fn(&[u8]) -> bool,
-        match_column: impl FnMut(u64, bool) -> Option<V>,
-    ) -> error::Result<Option<(Self::Index, V)>>;
+    ) -> error::Result<Option<(Self::Index, optimizer::access::TupleSearch)>> { Ok(None) }
+    fn visit_indexes(
+        &mut self, table: &Self::Table, visit: impl FnMut(Self::Index, IndexMeta<'_>),
+    ) -> error::Result<()>;
 }
 
 /// Resolved table and the snapshot offered to the binder.
@@ -319,6 +329,8 @@ fn scan_explanation<'a, I>(
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (b"PRIMARY KEY LOOKUP", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (b"PRIMARY KEY RANGE SCAN", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (b"TABLE SCAN", None),
+        ScanAccess::Secondary { index, key: executor::plan::IndexSearch::CoveringPoint { .. } } =>
+            (b"INDEX ONLY LOOKUP", Some(index_name(index))),
         ScanAccess::Secondary { index, key: executor::plan::IndexSearch::SignedRange { .. } } =>
             (b"SECONDARY INDEX RANGE SCAN", Some(index_name(index))),
         ScanAccess::Secondary { index, .. } => (b"SECONDARY INDEX LOOKUP", Some(index_name(index))),
@@ -592,6 +604,37 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     analyzed: AnalyzedSelect<'_, C>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    let PlannedSelect { plan, requires_transaction, scalar_safety, expanded, timeout_hint_us } =
+        optimize_select(resolver, analyzed, &OPTIMIZER, observe)?;
+    let (physical, origins) = codegen::generate(plan, &|call| {
+        if call.function.operator.is_some() { return Err(sql_error::unsupported()); }
+        Ok(resolver.aggregate(call.function.oid)?)
+    })?;
+    let mut plan = make_plan(physical, origins)?;
+    plan.requires_transaction = requires_transaction;
+    if matches!(&plan.plan.root, PhysicalNode::Projection { input, .. } if matches!(&**input, PhysicalNode::OneRow)) {
+        plan.scalar_safety = scalar_safety;
+    }
+    plan.expanded = expanded;
+    plan.timeout_hint_us = timeout_hint_us;
+    Ok(plan)
+}
+
+pub(crate) struct PlannedSelect<'sql, T, I> {
+    scalar_safety: Option<query::ParallelSafety>,
+    pub plan: optimizer::plan::OptimizedPlan<'sql, T, I>,
+    requires_transaction: bool,
+    expanded: bool,
+    timeout_hint_us: Option<u64>,
+}
+
+/// Stop at a fully selected plan. Codegen only needs aggregate definitions from the resolver.
+pub(crate) fn optimize_select<'sql, C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    analyzed: AnalyzedSelect<'sql, C>,
+    optimizer: &optimizer::Optimizer,
+    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+) -> error::Result<PlannedSelect<'sql, C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
         views,
@@ -644,18 +687,10 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
     let scalar_safety = scalar_function_safety(&bound);
-    let logical = optimizer::logical_plan(bound)?;
     let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
-    let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
+    let plan = optimizer::optimize(bound, &mut storage, parallel, optimizer)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
-    let mut plan = make_plan(physical, origins)?;
-    plan.requires_transaction = requires_transaction;
-    if matches!(&plan.plan.root, PhysicalNode::Projection { input, .. } if matches!(&**input, PhysicalNode::OneRow)) {
-        plan.scalar_safety = scalar_safety;
-    }
-    plan.expanded = expanded;
-    plan.timeout_hint_us = timeout_hint_us;
-    Ok(plan)
+    Ok(PlannedSelect { plan, requires_transaction, scalar_safety, expanded, timeout_hint_us })
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
@@ -673,14 +708,22 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         Ok(self.resolver.function_type(oid)?)
     }
 
-    fn aggregate(
-        &self,
-        call: &query::Aggregate,
-    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
-        if call.function.operator.is_some() {
-            return Err(sql_error::unsupported());
-        }
-        Ok(self.resolver.aggregate(call.function.oid)?)
+    fn scan_rows(&self, table: &C::Table) -> error::Result<Option<f64>> {
+        if self.catalog.prefer_index() { return Ok(None); }
+        self.catalog.estimated_rows(table)
+    }
+
+    fn join_stats(&self, source: &RelationRef<'_>) -> error::Result<Option<optimizer::join::JoinStats>> {
+        // Search must not remove a binding or open a candidate's storage.
+        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
+            else { return Ok(None) };
+        let Some(primary) = table.primary_key else { return Ok(None) };
+        if !table.ordinary_columns { return Ok(None); }
+        Ok(Some(optimizer::join::JoinStats {
+            primary,
+            rows: self.catalog.estimated_rows(&table.handle)?,
+            indexes: self.catalog.indexed_columns(&table.handle)?,
+        }))
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
@@ -706,19 +749,22 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.require_base_storage(table)
     }
 
-    fn fulltext(&mut self, table: &C::Table) -> error::Result<Vec<FulltextIndex>> {
-        self.catalog.fulltext_indexes(table)
+    fn fulltext(&mut self, table: &C::Table) -> error::Result<Vec<optimizer::catalog::FulltextIndex>> {
+        Ok(self.catalog.fulltext_indexes(table)?.into_iter().map(|index| optimizer::catalog::FulltextIndex {
+            id: index.id, version: index.version, name: index.name, column: index.column,
+        }).collect())
     }
 
     fn tuple_index(
         &mut self, table: &C::Table, filter: &[query::Predicate],
-    ) -> error::Result<Option<(C::Index, executor::plan::TupleSearch)>> {
+    ) -> error::Result<Option<(C::Index, optimizer::access::TupleSearch)>> {
         self.catalog.tuple_index(table, filter)
     }
 
-    fn index<V>(&mut self, table: &C::Table, primary: u64, allowed: impl Fn(&[u8]) -> bool,
-        key: impl FnMut(u64, bool) -> Option<V>) -> error::Result<Option<(C::Index, V)>> {
-        self.catalog.find_index(table, primary, allowed, key)
+    fn visit_indexes(
+        &mut self, table: &C::Table, visit: impl FnMut(C::Index, IndexMeta<'_>),
+    ) -> error::Result<()> {
+        self.catalog.visit_indexes(table, visit)
     }
 }
 

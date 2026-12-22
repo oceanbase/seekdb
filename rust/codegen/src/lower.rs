@@ -26,10 +26,8 @@ use executor::plan::{
 };
 use sql_types::postgres::routines::AggregateDefinition;
 use sql_types::{ColumnDesc, Oid, RowLayout};
-use query::{
-    Expr, SortKey, Predicate, TargetEntry,
-};
-use super::access::AccessStrategy;
+use query::{Expr, TargetEntry};
+use optimizer::{path::AccessStrategy, plan::ProjectionSpec};
 mod projection;
 use projection::share_projection;
 use sql_types::SqlType;
@@ -74,21 +72,29 @@ pub(super) fn primary_selection(selection: optimizer::access::PrimaryKeySelectio
     }
 }
 
-#[derive(Default)]
-pub(super) struct ProjectionSpec<'sql> {
-    pub projection: Vec<TargetEntry<'sql>>,
-    pub filter: Vec<Predicate>,
-    pub final_outputs: Vec<usize>,
-    pub group_keys: Vec<SortKey>,
-    pub having: Vec<Predicate>,
-    pub order: Vec<SortKey>,
-    pub distinct: bool,
+fn index_search(search: optimizer::access::IndexSearch) -> executor::plan::IndexSearch {
+    use executor::plan::{IndexSearch as Search, TupleSearch};
+    use optimizer::access::{IndexKey, IndexSearch};
+    let scalar = |key| match key {
+        IndexKey::Signed(n) => scalar::ScalarValue::bigint(n),
+        IndexKey::Name(bytes) => scalar::ScalarValue::binary(bytes),
+    };
+    match search {
+        IndexSearch::Point(key) => Search::Point(scalar(key)),
+        IndexSearch::CoveringPoint { column, value } => Search::CoveringPoint { column, value: scalar(value) },
+        IndexSearch::SignedRange { lower, upper } => Search::SignedRange { lower, upper },
+        IndexSearch::Tuple(key) => Search::Tuple(TupleSearch {
+            comparison: key.comparison,
+            bound: key.bound.into_iter().map(scalar).collect(),
+            bitmap: key.bitmap,
+        }),
+    }
 }
 
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     match access {
-        AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
-        AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
+        AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(primary_selection(access))),
+        AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: index_search(value) },
         AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::ParallelRanges(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
         AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
             index_id: index.id,
@@ -379,6 +385,9 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     } else {
         None
     };
+    if query.skip_sort {
+        ordering = None;
+    }
     let mut root = input;
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
@@ -518,6 +527,31 @@ mod tests {
     use values::ScalarValue;
     use super::Lowering;
     use charset::TextCollation;
+
+    #[test]
+    fn tuple_scan_keeps_the_selected_index_and_typed_prefix() {
+        use executor::plan::{IndexSearch, ScanAccess};
+        use optimizer::{access::{self, IndexKey}, path::AccessStrategy};
+
+        let name = IndexKey::name(&Oid::NAME.sql_type(), "订单".as_bytes()).unwrap();
+        let access = AccessStrategy::Index {
+            storage: 17,
+            value: access::IndexSearch::Tuple(access::TupleSearch {
+                comparison: Comparison::Eq,
+                bound: vec![IndexKey::Signed(-7), name],
+                bitmap: false,
+            }),
+        };
+        let ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } = super::scan_access(access) else {
+            panic!("expected the selected tuple lookup");
+        };
+        assert_eq!(index, 17);
+        assert_eq!(key.comparison, Comparison::Eq);
+        assert!(!key.bitmap);
+        assert_eq!(key.bound.len(), 2);
+        assert_eq!(key.bound[0].as_i64().unwrap(), Some(-7));
+        assert_eq!(key.bound[1].as_bytes().unwrap(), Some("订单".as_bytes()));
+    }
 
     #[test]
     fn postgres_substring_uses_character_positions_and_strict_arguments() {

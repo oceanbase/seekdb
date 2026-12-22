@@ -109,7 +109,12 @@ impl<C: PlanCatalog> Planner<'_, C> {
                     origin: table.origin,
                 }
             }
-            LogicalPlan::FunctionScan { argument, ordinality } => Input::Function { argument, ordinality },
+            LogicalPlan::FunctionScan { argument, ordinality } => {
+                let fields = argument.output_fields().into_iter()
+                    .map(|(_, oid)| self.catalog.function_type(oid))
+                    .collect::<Result<_, _>>()?;
+                Input::Function { argument, ordinality, fields }
+            }
             LogicalPlan::Inline {
                 input,
                 schema,

@@ -25,6 +25,7 @@ pub struct ProjectionSpec<'sql> {
     pub filter: Vec<Predicate>,
     pub final_outputs: Vec<usize>,
     pub group_keys: Vec<SortKey>,
+    pub having: Vec<Predicate>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
     /// Keep hidden ORDER BY expressions for binding even if no sort is needed.
@@ -76,6 +77,7 @@ pub enum Input<'sql, T, I> {
         origin: ColumnOrigin,
     },
     Function {
+        fields: Vec<sql_types::SqlType>,
         argument: Expr,
         ordinality: bool,
     },
