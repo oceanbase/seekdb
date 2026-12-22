@@ -480,6 +480,8 @@ pub(crate) enum Source {
 }
 
 impl ReadCatalog for &Access<'_> {
+    fn languages(&self) -> crate::LanguageRegistry { self.instance.languages }
+
     type Metadata = Source;
     type Table = BindingId;
     type Index = Oid;

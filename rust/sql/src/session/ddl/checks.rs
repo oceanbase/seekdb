@@ -138,7 +138,7 @@ impl Session {
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
             Parameters::Simple,
             resolver,
-        );
+        ).with_languages(self.instance.languages);
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);

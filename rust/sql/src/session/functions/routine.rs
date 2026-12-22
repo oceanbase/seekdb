@@ -17,19 +17,6 @@
 use super::{Calls, ScalarValue};
 use sql_types::postgres::routines::{RoutineCall, RoutineLanguage};
 
-impl crate::session::Session {
-    pub(crate) fn unresolved_routine_argument(
-        call: RoutineCall,
-        name: &str,
-        ty: sql_types::Oid,
-    ) -> error::Error {
-        match crate::languages::handler(call.language) {
-            Ok(handler) => handler.unresolved_argument(name, ty),
-            Err(error) => error,
-        }
-    }
-}
-
 impl Calls<'_> {
     pub(super) fn invoke_routine(
         &self,

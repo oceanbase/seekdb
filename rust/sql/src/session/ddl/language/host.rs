@@ -103,7 +103,7 @@ impl Host for Invocation<'_, '_> {
         let env = self.environment();
         let access = env.access()?;
         let resolver = access.resolver()?;
-        let catalog = crate::catalog::Snapshot::new((), Parameters::Simple, resolver);
+        let catalog = crate::catalog::Snapshot::new((), Parameters::Simple, resolver).with_languages(self.session.instance.languages);
         if !binding::can_assign(&catalog, source, target)? {
             return Ok(None);
         }

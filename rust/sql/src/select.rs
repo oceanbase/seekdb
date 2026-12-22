@@ -72,6 +72,8 @@ impl ColumnChecks {
 
 /// Schema lookup and explicit authorization against one statement catalog.
 pub(crate) trait ReadCatalog {
+    fn languages(&self) -> crate::LanguageRegistry { Default::default() }
+
     type Metadata;
     type Table;
     type Index;
@@ -455,6 +457,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let mut views = std::collections::BTreeSet::new();
     let mut checks = ColumnChecks::default();
     let bound = {
+        let languages = catalog.languages();
         let snapshot = Snapshot::new(
             |name: &catalog_types::TableName<'_>| {
                 let Some(source) = catalog.lookup_source(TableReference {
@@ -479,7 +482,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             },
             parameters,
             resolver,
-        );
+        ).with_languages(languages);
         binding::bind_native_read(node, sql, context, &snapshot)
     };
     // Check privilege even when binding rejected a column on a table it resolved.

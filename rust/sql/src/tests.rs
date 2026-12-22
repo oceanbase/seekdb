@@ -76,7 +76,7 @@ fn prepare_select(
     let directory = tempfile::tempdir().unwrap();
     let rows = crate::RowDirectory::open(directory.path(), true).unwrap();
     let metadata = kv::KVStore::open(directory.path().join("kv")).unwrap();
-    let store = rows.start(kv_api::Store::new(metadata)).unwrap();
+    let store = rows.start(kv_api::Store::new(metadata), Default::default()).unwrap();
     store.initialize().unwrap();
     let snapshot = store.engine().snapshot(None).unwrap();
     let resolver = store.catalog().unwrap().resolver(&snapshot);

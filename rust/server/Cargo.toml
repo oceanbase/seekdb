@@ -9,6 +9,7 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+plpgsql = { workspace = true }
 charset = { workspace = true }
 kv-api = { workspace = true }
 pg_interval = "0.6"

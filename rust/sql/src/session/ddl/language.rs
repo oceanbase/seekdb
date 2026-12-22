@@ -100,7 +100,7 @@ impl Session {
                 _ => (&[][..], &[][..]),
             };
 
-            let handler = crate::languages::handler(language)?;
+            let handler = self.instance.languages.handler(language)?;
             let notice = |message| self.function_notice(message);
             let ddl = self.ddl_context(owner)?.with_notice(&notice);
             let mut notices = Notices::default();
@@ -155,9 +155,9 @@ impl Session {
         let handler = match language {
             Some(name) => {
                 let env = self.environment(ddl.storage().transaction(), settings);
-                crate::languages::resolve(env.access()?.resolver()?, name)?
+                self.instance.languages.resolve(env.access()?.resolver()?, name)?
             }
-            None => crate::languages::default_handler()?,
+            None => self.instance.languages.default_handler()?,
         };
         let probe = self.cancellation_probe();
         let host = Invocation {

@@ -73,7 +73,7 @@ impl WritePlan {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
             let mut family = Vec::new();
             let recurse = !target.source.only && !matches!(target.kind, crate::WriteKind::Insert);
-            let root = crate::prepare_write(access.resolver()?, write, types, None, |name, kind| {
+            let root = crate::prepare_write(access.instance.languages, access.resolver()?, write, types, None, |name, kind| {
                 access.write_target(name, kind, recurse.then_some(&mut family))
             })?;
             // Bind against each physical layout before writing anything. Child
@@ -95,7 +95,7 @@ impl WritePlan {
                     }
                     table.catalog.schema = parent.schema_name.as_bytes().to_vec();
                     table.name = target.source.name.as_text().to_vec();
-                    let plan = crate::prepare_write(access.resolver()?, write, types, None, |_, _| Ok(table))?;
+                    let plan = crate::prepare_write(access.instance.languages, access.resolver()?, write, types, None, |_, _| Ok(table))?;
                     children.push(plan);
                 }
             }
@@ -116,7 +116,7 @@ impl WritePlan {
             }
         }
         let node = write.node.insert_parameter_row(columns.len()).ok_or_else(sql_error::unsupported)?;
-        let target = crate::prepare_write(access.resolver()?, crate::WriteSource { node: &node, ..write },
+        let target = crate::prepare_write(access.instance.languages, access.resolver()?, crate::WriteSource { node: &node, ..write },
             types, Some(&row_types), |table, kind| access.write_target(table, kind, None))?;
         Ok(Self {target, source: Some(source), children: Vec::new()})
     }

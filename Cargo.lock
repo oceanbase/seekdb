@@ -1407,6 +1407,7 @@ dependencies = [
  "logger",
  "pg_interval",
  "pgwire",
+ "plpgsql",
  "postgres-protocol",
  "postgres-types",
  "rand",

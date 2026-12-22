@@ -12,52 +12,67 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The only SQL module that links a procedural language implementation.
-//! Build the registry once at startup. Embedded sessions can use it directly
-//! without relying on a particular server initialization order.
+//! Immutable handlers supplied by the embedding application. A registry
+//! belongs to the SQL instance and never retains invocation state.
 use sql_spi::Language;
 use sql_types::postgres::routines::RoutineLanguage;
-use std::sync::LazyLock;
+use std::io;
 
+#[derive(Clone, Copy, Default)]
+pub struct LanguageRegistry {
+    default: Option<&'static dyn Language>,
+    others: &'static [&'static dyn Language],
+}
 
-static BUILTINS: &[&dyn Language] = &[&plpgsql::Handler];
-
-static REGISTRY: LazyLock<Vec<(RoutineLanguage, &'static dyn Language)>> = LazyLock::new(|| {
-    BUILTINS
-        .iter()
-        .map(|&handler| (handler.language(), handler))
-        .collect()
-});
-
-pub(super) fn initialize() -> error::Result<()> {
-    for (index, (id, _)) in REGISTRY.iter().enumerate() {
-        if *id == RoutineLanguage::Sql || REGISTRY[..index].iter().any(|(other, _)| other == id) {
-            return Err(std::io::Error::other(format!(
-                "invalid or duplicate procedural language {id:?}"
-            ))
-            .into());
+impl LanguageRegistry {
+    /// A missing default disables unqualified DO without affecting named calls.
+    pub fn new(
+        default: Option<&'static dyn Language>,
+        others: &'static [&'static dyn Language],
+    ) -> io::Result<Self> {
+        let registry = Self { default, others };
+        for (index, handler) in registry.handlers().enumerate() {
+            let id = handler.language();
+            if !id.is_procedural()
+                || registry
+                    .handlers()
+                    .take(index)
+                    .any(|other| other.language() == id)
+            {
+                return Err(io::Error::other(format!(
+                    "invalid or duplicate procedural language {id:?}"
+                )));
+            }
         }
+        Ok(registry)
     }
-    default_handler().map(|_| ())
-}
 
-// The current inline and trigger syntax uses the default procedural language.
-pub(super) fn default_handler() -> error::Result<&'static dyn Language> {
-    BUILTINS.first().copied().ok_or_else(sql_error::unsupported)
-}
+    fn handlers(self) -> impl Iterator<Item = &'static dyn Language> {
+        self.default.into_iter().chain(self.others.iter().copied())
+    }
 
-pub(super) fn handler(language: RoutineLanguage) -> error::Result<&'static dyn Language> {
-    REGISTRY
-        .iter()
-        .find_map(|&(id, handler)| (id == language).then_some(handler))
-        .ok_or_else(sql_error::unsupported)
-}
+    pub(super) fn default_handler(self) -> error::Result<&'static dyn Language> {
+        self.default.ok_or_else(sql_error::unsupported)
+    }
 
-pub(super) fn resolve(resolver: catalog::Resolver<'_, '_>, name: &[u8]) -> error::Result<&'static dyn Language> {
-    let name = std::str::from_utf8(name)?;
-    let oid = resolver.procedural_language(name)?.ok_or_else(|| {
-        sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT,
-            format!(r#"language "{name}" does not exist"#))
-    })?;
-    handler(RoutineLanguage::Procedural(oid))
+    pub(super) fn handler(self, language: RoutineLanguage) -> error::Result<&'static dyn Language> {
+        self.handlers()
+            .find(|h| h.language() == language)
+            .ok_or_else(sql_error::unsupported)
+    }
+
+    pub(super) fn resolve(
+        self,
+        resolver: catalog::Resolver<'_, '_>,
+        name: &[u8],
+    ) -> error::Result<&'static dyn Language> {
+        let name = std::str::from_utf8(name)?;
+        let oid = resolver.procedural_language(name)?.ok_or_else(|| {
+            sql_error::Diagnostic::error(
+                sql_error::SqlState::UNDEFINED_OBJECT,
+                format!(r#"language "{name}" does not exist"#),
+            )
+        })?;
+        self.handler(RoutineLanguage::Procedural(oid))
+    }
 }

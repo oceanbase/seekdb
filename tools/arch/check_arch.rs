@@ -34,10 +34,11 @@ type Name = &'static str;
 #[rustfmt::skip]
 const CRATES: &[Crate] = &[
     member("server"),
+    member("plpgsql").used_by(&["server"]),
+    member("sql_spi").used_and_exposed_by(&["plpgsql", "sql"]).used_by(&["server"]),
+    member("parser").used_by(&["plpgsql", "sql", "server"]).used_and_exposed_by(&["binding", "sql_spi"]),
     member("sql").used_by(&["server"])
         .private(&[
-            member("plpgsql"),
-            member("sql_spi").used_and_exposed_by(&["plpgsql"]),
             member("sql_session").used_by(&["binding", "scalar", "executor", "codegen"]).used_and_exposed_by(&["sql_function"]),
             // Executor re-exports the same interruption reason as ReadInterruption.
             member("sql_function").used_by(&["codegen"]).used_and_exposed_by(&["binding", "scalar", "executor"]),
@@ -47,7 +48,6 @@ const CRATES: &[Crate] = &[
             member("optimizer").used_and_exposed_by(&["codegen"]),
             member("rewrite"),
             member("binding"),
-            member("parser").used_by(&["plpgsql"]).used_and_exposed_by(&["binding", "sql_spi"]),
         ]),
     member("ddl").used_by(&["sql"]),
     member("catalog").used_by(&["sql"]).used_and_exposed_by(&["ddl"]),
@@ -280,9 +280,9 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         return Err(format!("register {remaining:?} in tools/arch/check_arch.rs").into());
     }
 
-    rule("only the language registry may link the PL/pgSQL interpreter")
+    rule("only server startup may link the PL/pgSQL interpreter")
         .modules(any_of(["plpgsql", "plpgsql::**"]))
-        .must_only_be_used_by(any_of(["plpgsql", "plpgsql::**", "sql::languages"]))
+        .must_only_be_used_by(any_of(["plpgsql", "plpgsql::**", "server::instance"]))
         .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::DevDependency, Kind::TransitiveDependency])
         .except_in_test_code()
         .verify(workspace)?;

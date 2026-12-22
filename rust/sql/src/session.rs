@@ -164,7 +164,7 @@ fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
     -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>
 {
-    crate::prepare_write(access.resolver()?, source, parameters, None, |table, kind| access.write_target(table, kind, None))
+    crate::prepare_write(access.instance.languages, access.resolver()?, source, parameters, None, |table, kind| access.write_target(table, kind, None))
 }
 
 struct RoutineLocation {

@@ -66,6 +66,7 @@ pub(crate) struct CompiledWrite<T> {
 }
 
 pub fn prepare_write<T>(
+    languages: crate::LanguageRegistry,
     resolver: ::catalog::Resolver<'_, '_>,
     statement: WriteSource<'_>, parameters: crate::catalog::Parameters<'_>,
     input_types: Option<&[Option<SqlType>]>,
@@ -88,8 +89,8 @@ pub fn prepare_write<T>(
             catalog_types::RelationLookup::Missing
         })
     };
-    let snapshot = Snapshot::new(lookup, parameters, resolver);
-    let row = input_types.map(|types| Snapshot::new(lookup, crate::catalog::Parameters::Prepared(types), resolver));
+    let snapshot = Snapshot::new(lookup, parameters, resolver).with_languages(languages);
+    let row = input_types.map(|types| Snapshot::new(lookup, crate::catalog::Parameters::Prepared(types), resolver).with_languages(languages));
     let mut bound = target.bind(node, source, context, row.as_ref().unwrap_or(&snapshot))?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;

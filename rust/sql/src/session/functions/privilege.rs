@@ -70,7 +70,7 @@ impl Calls<'_> {
                 (),
                 crate::catalog::Parameters::Simple,
                 resolver,
-            );
+            ).with_languages(self.session.instance.languages);
             let raw = text_arg(relation)?;
             if kind == catalog::AclKind::Function {
                 binding::procedure_input(&snapshot, raw)?

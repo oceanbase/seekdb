@@ -30,6 +30,7 @@ pub(crate) enum Parameters<'a> {
 }
 
 pub(crate) struct Snapshot<'a, F> {
+    languages: crate::LanguageRegistry,
     resolver: ::catalog::Resolver<'a, 'a>,
     lookup: RefCell<F>,
     inference: ParameterInference,
@@ -37,6 +38,11 @@ pub(crate) struct Snapshot<'a, F> {
 }
 
 impl<'a, F> Snapshot<'a, F> {
+    pub(crate) fn with_languages(mut self, languages: crate::LanguageRegistry) -> Self {
+        self.languages = languages;
+        self
+    }
+
     pub(crate) fn new(
         lookup: F,
         parameters: Parameters<'a>,
@@ -44,6 +50,7 @@ impl<'a, F> Snapshot<'a, F> {
     ) -> Self {
         Self {
             resolver,
+            languages: Default::default(),
             lookup: RefCell::new(lookup),
             parameters,
             inference: ParameterInference::default(),
@@ -142,7 +149,10 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         name: &str,
         ty: Oid,
     ) -> error::Error {
-        crate::session::Session::unresolved_routine_argument(call, name, ty)
+        match self.languages.handler(call.language) {
+            Ok(handler) => handler.unresolved_argument(name, ty),
+            Err(error) => error,
+        }
     }
 
     fn function_candidates(

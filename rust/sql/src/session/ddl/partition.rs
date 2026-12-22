@@ -87,7 +87,7 @@ impl Session {
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
             Parameters::Simple,
             resolver,
-        );
+        ).with_languages(self.instance.languages);
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);
@@ -258,7 +258,7 @@ impl Session {
                     |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
                     Parameters::Simple,
                     resolver,
-                );
+                ).with_languages(self.instance.languages);
                 let context = Self::compile_settings_for(env.settings())
                     .binding(parent.schema.as_bytes(), false);
                 let eval_datum = |item: &Node, i: usize| {

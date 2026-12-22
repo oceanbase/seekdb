@@ -196,7 +196,7 @@ pub(super) fn assignment(
     target: catalog::Oid,
     value: &ScalarValue,
 ) -> error::Result<ScalarValue> {
-    let catalog = crate::catalog::Snapshot::new((), Parameters::Simple, access.resolver()?);
+    let catalog = crate::catalog::Snapshot::new((), Parameters::Simple, access.resolver()?).with_languages(session.instance.languages);
     let input = query::Expr::Parameter(query::BoundParameter::Value {
         index: 0,
         parameter_type: source.sql_type(),

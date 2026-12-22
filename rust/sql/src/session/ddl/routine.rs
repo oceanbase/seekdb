@@ -150,7 +150,7 @@ impl Session {
             name: syntax.name.table.as_text(),
         })?;
         let handler = syntax.body.as_ref().and_then(|body| body.language)
-            .map(|name| crate::languages::resolve(resolver, name)).transpose()?;
+            .map(|name| self.instance.languages.resolve(resolver, name)).transpose()?;
         let allow_polymorphic = syntax.body.is_none() || handler.is_some();
         let mut args = Vec::with_capacity(syntax.args.len());
         let mut output_types = Vec::new();

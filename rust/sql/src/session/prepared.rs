@@ -107,7 +107,7 @@ impl Session {
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
             crate::catalog::Parameters::Simple,
             resolver,
-        );
+        ).with_languages(self.instance.languages);
         let context = self.compile_settings().binding(b"", false);
         let mut programs = Vec::with_capacity(args.len());
         for (slot, (node, ty)) in args.iter().zip(&metadata.parameters).enumerate() {

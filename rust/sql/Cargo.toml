@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-plpgsql = { workspace = true }
 sql-spi = { workspace = true }
 charset = { workspace = true }
 catalog-storage = { workspace = true }
@@ -39,6 +38,7 @@ storage-row = { workspace = true }
 variables = { workspace = true }
 
 [dev-dependencies]
+plpgsql = { workspace = true }
 scalar = { workspace = true, features = ["test-support"] }
 engine = { workspace = true, features = ["test-support"] }
 catalog = { workspace = true, features = ["catalog-test"] }
