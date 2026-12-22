@@ -111,22 +111,8 @@ impl<'p> Frame<'p> {
 
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         let mut value = value.cast(self.program.namespace.types[slot])?;
-        let length = self
-            .program
-            .namespace
-            .declared
-            .get(&slot)
-            .and_then(|ty| Some((ty.max_chars()?, ty.typmod())));
-        if let (Datum::Scalar(oid, scalar), Some((width, modifier))) = (&mut value, length) {
-            let text = scalar::postgres_text(scalar, *oid)?;
-            if text.chars().skip(width as usize).any(|c| c != ' ') {
-                return Err(Diagnostic::error(
-                    SqlState::STRING_DATA_RIGHT_TRUNCATION,
-                    format!("value too long for type {}({width})", oid.display_name()),
-                )
-                .into());
-            }
-            *scalar = scalar::postgres_input(text, *oid, modifier)?;
+        if let Some(target) = self.program.namespace.declared.get(&slot) {
+            value = value.apply_character_typmod(target)?;
         }
         if matches!(value, Datum::Null) {
             if let Some(name) = self.program.namespace.not_null.get(&slot) {
@@ -141,6 +127,26 @@ impl<'p> Frame<'p> {
         }
         self.slots[slot] = value;
         Ok(())
+    }
+}
+
+impl Datum {
+    fn apply_character_typmod(self, target: &SqlType) -> error::Result<Self> {
+        let (Self::Scalar(oid, value), Some(width)) = (&self, target.max_chars()) else {
+            return Ok(self);
+        };
+        let text = scalar::postgres_text(value, *oid)?;
+        if text.chars().skip(width as usize).any(|c| c != ' ') {
+            return Err(Diagnostic::error(
+                SqlState::STRING_DATA_RIGHT_TRUNCATION,
+                format!("value too long for type {}({width})", oid.display_name()),
+            )
+            .into());
+        }
+        Ok(Self::Scalar(
+            *oid,
+            scalar::postgres_input(text, *oid, target.typmod())?,
+        ))
     }
 }
 
@@ -648,6 +654,12 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         self.frame.assign(slot, value)
     }
 
+    fn assign_field(&self, value: Datum, target: &SqlType) -> error::Result<Datum> {
+        value
+            .assignment(self.session, &self.access()?, target.oid())?
+            .apply_character_typmod(target)
+    }
+
     fn assign_row(&mut self, target: &IntoTarget, row: Datum, present: bool) -> error::Result<()> {
         let slots = target.slots.as_slice();
         let named = if let [slot] = slots {
@@ -678,11 +690,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         if let Some((slot, ty, layout)) = named {
             let mut columns = Vec::with_capacity(layout.len());
             for (name, field_ty) in layout {
-                let value = values.next().unwrap_or(Datum::Null).assignment(
-                    self.session,
-                    &self.access()?,
-                    field_ty.oid(),
-                )?;
+                let value = values.next().unwrap_or(Datum::Null);
+                let value = self.assign_field(value, &field_ty)?;
                 columns.push(super::Field {
                     name,
                     ty: field_ty,

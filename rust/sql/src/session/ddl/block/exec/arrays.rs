@@ -194,60 +194,56 @@ impl Execution<'_, '_> {
 }
 
 impl Execution<'_, '_> {
-    fn assignment_target<'a>(
+    fn field_target<'a>(
         &self,
         slot: usize,
-        key: &AssignmentPath,
+        name: &str,
         result: &'a mut Datum,
-    ) -> error::Result<(&'a mut Datum, Oid)> {
-        Ok(if let Some(name) = &key.field {
-            let namespace = &self.frame.program.namespace;
-            let variable = namespace
-                .parameter_name(slot)
-                .ok_or_else(sql_error::invalid_row)?;
-            let missing = || {
-                Diagnostic::error(
-                    SqlState::UNDEFINED_COLUMN,
-                    format!(r#"record "{variable}" has no field "{name}""#),
+    ) -> error::Result<(&'a mut Datum, SqlType)> {
+        let namespace = &self.frame.program.namespace;
+        let variable = namespace
+            .parameter_name(slot)
+            .ok_or_else(sql_error::invalid_row)?;
+        let missing = || {
+            Diagnostic::error(
+                SqlState::UNDEFINED_COLUMN,
+                format!(r#"record "{variable}" has no field "{name}""#),
+            )
+        };
+        if matches!(result, Datum::Null) {
+            let ty = namespace.types[slot];
+            if ty == Oid::RECORD {
+                return Err(super::unassigned_record(variable));
+            }
+            let width = self.access()?.resolver()?.composite_slots(ty)?.len();
+            *result = Datum::Named(ty, vec![Datum::Null; width]);
+        }
+        Ok(match result {
+            Datum::Named(oid, fields) => {
+                let (index, ty) = self
+                    .access()?
+                    .resolver()?
+                    .composite_slots(*oid)?
+                    .into_iter()
+                    .enumerate()
+                    .find_map(|(index, field)| {
+                        let (field, ty) = field?;
+                        (field == name).then_some((index, ty))
+                    })
+                    .ok_or_else(missing)?;
+                (
+                    fields.get_mut(index).ok_or_else(sql_error::invalid_row)?,
+                    ty,
                 )
-            };
-            if matches!(result, Datum::Null) {
-                let ty = namespace.types[slot];
-                if ty == Oid::RECORD {
-                    return Err(super::unassigned_record(variable));
-                }
-                let width = self.access()?.resolver()?.composite_slots(ty)?.len();
-                *result = Datum::Named(ty, vec![Datum::Null; width]);
             }
-            match result {
-                Datum::Named(oid, fields) => {
-                    let (index, ty) = self
-                        .access()?
-                        .resolver()?
-                        .composite_slots(*oid)?
-                        .into_iter()
-                        .enumerate()
-                        .find_map(|(index, field)| {
-                            let (field, ty) = field?;
-                            (field == *name).then_some((index, ty.oid()))
-                        })
-                        .ok_or_else(missing)?;
-                    (
-                        fields.get_mut(index).ok_or_else(sql_error::invalid_row)?,
-                        ty,
-                    )
-                }
-                Datum::Row(_, fields) => {
-                    let field = fields
-                        .iter_mut()
-                        .find(|field| &field.name == name)
-                        .ok_or_else(missing)?;
-                    (&mut field.value, field.ty.oid())
-                }
-                _ => return Err(missing().into()),
+            Datum::Row(_, fields) => {
+                let field = fields
+                    .iter_mut()
+                    .find(|field| field.name == name)
+                    .ok_or_else(missing)?;
+                (&mut field.value, field.ty.clone())
             }
-        } else {
-            (result, self.frame.program.namespace.types[slot])
+            _ => return Err(missing().into()),
         })
     }
 
@@ -309,18 +305,26 @@ impl Execution<'_, '_> {
             let rhs = String::from_utf8_lossy(&value.sql["SELECT ".len()..]);
             (format!("{lhs}{rhs}"), lhs.chars().count() + 1)
         };
-        let (array, ty) = self
-            .assignment_target(slot, key, &mut result)
-            .map_err(|error| {
-                annotate(error, |report| {
-                    super::add_context(report, format!(r#"PL/pgSQL assignment "{}""#, query().0))
-                })
-            })?;
-        if key.indices.is_empty() {
-            let input = self.evaluate(value, scope, run)?;
-            *array = input.assignment(self.session, &self.access()?, ty)?;
-            return Ok(result);
-        }
+        let (array, ty) = if let Some(name) = &key.field {
+            let (field, target) = self
+                .field_target(slot, name, &mut result)
+                .map_err(|error| {
+                    annotate(error, |report| {
+                        super::add_context(
+                            report,
+                            format!(r#"PL/pgSQL assignment "{}""#, query().0),
+                        )
+                    })
+                })?;
+            if key.indices.is_empty() {
+                let input = self.evaluate(value, scope, run)?;
+                *field = self.assign_field(input, &target)?;
+                return Ok(result);
+            }
+            (field, target.oid())
+        } else {
+            (&mut result, self.frame.program.namespace.types[slot])
+        };
         let Some(element) = ty.array_element() else {
             let name = self.access()?.resolver()?.format_type(ty, None)?;
             let mut report = Diagnostic::error(
