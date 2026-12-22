@@ -1,0 +1,16 @@
+seq	tenant	ref	n
+one	7	abc	4.00
+two	7	xx	2.1
+seq	tenant	ref	n
+two	7	xx	2.1
+n	k	id	v
+1	ab	2	other
+id	v
+1	old
+id	v
+1	old
+id	v
+3	new
+n	k	id	v
+1	ab	2	other
+2	a	3	new

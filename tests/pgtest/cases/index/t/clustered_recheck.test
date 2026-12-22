@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TABLE parents(t int, code text, n numeric, PRIMARY KEY (code,t), UNIQUE(n));
+CREATE TABLE children(seq text PRIMARY KEY, tenant int, ref text, n numeric,
+    FOREIGN KEY(tenant,ref) REFERENCES parents(t,code) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY(n) REFERENCES parents(n) ON UPDATE CASCADE);
+INSERT INTO parents VALUES(7,'x',1.00),(7,'xx',2.10),(8,'x',NULL);
+INSERT INTO children VALUES('one',7,'x',1),('two',7,'xx',2.1);
+--error 23503
+INSERT INTO children VALUES('bad',7,'z',1);
+UPDATE parents SET code='abc',n=4.00 WHERE n=1;
+SELECT seq,tenant,ref,n FROM children ORDER BY seq;
+DELETE FROM parents WHERE t=7 AND code='abc';
+SELECT seq,tenant,ref,n FROM children ORDER BY seq;
+DROP TABLE children,parents;
+CREATE TABLE pending(k text, id int, n int, v text, PRIMARY KEY(k,id), UNIQUE(n) DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO pending VALUES ('a',1,1,'old'),('ab',2,2,'other');
+CREATE INDEX pending_lookup ON pending (n,k,id) INCLUDE(v);
+BEGIN;
+UPDATE pending SET n=1 WHERE k='ab';
+--error 23505
+COMMIT;
+BEGIN;
+UPDATE pending SET n=1 WHERE k='ab';
+UPDATE pending SET n=2 WHERE k='a';
+COMMIT;
+SET enable_seqscan=off;
+SELECT n,k,id,v FROM pending WHERE n=1;
+--connect reader
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SELECT id,v FROM pending WHERE k='a';
+--switch default
+UPDATE pending SET id=3,v='new' WHERE k='a';
+--switch reader
+SELECT id,v FROM pending WHERE k='a';
+COMMIT;
+--disconnect reader
+--switch default
+SELECT id,v FROM pending WHERE k='a';
+--kill
+--start
+SET enable_seqscan=off;
+SELECT n,k,id,v FROM pending ORDER BY n,k,id;
+DROP TABLE pending;
