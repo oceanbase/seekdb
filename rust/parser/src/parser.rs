@@ -71,6 +71,7 @@ impl Parsed {
             mode: crate::VariableConflict,
             lookup: &impl Fn(Option<&str>, &str) -> Option<T>,
             used: &mut Vec<T>,
+            sort_key: bool,
         ) -> Result<(), (String, usize)> {
             let Some(slot) = local_slot(node, lookup) else {
                 if node.kind == Kind::Parameter {
@@ -83,7 +84,7 @@ impl Parsed {
                         (Kind::ArrayTarget, 0) => continue,
                         _ => {}
                     }
-                    bind(child, mode, lookup, used)?;
+                    bind(child, mode, lookup, used, node.kind == Kind::SortKey && index == 0)?;
                 }
                 return Ok(());
             };
@@ -95,12 +96,14 @@ impl Parsed {
             parameter.text = format!("${}", index + 1).into();
             parameter.start = node.start;
             parameter.end = node.end;
-            if mode != crate::VariableConflict::UseVariable && node.column_path().is_some() {
+            if node.column_path().is_some_and(|path| {
+                mode != crate::VariableConflict::UseVariable || (sort_key && path.len() == 1)
+            }) {
                 let original = std::mem::replace(node, Node::new(Kind::PlVariable, Vec::new()));
                 node.start = original.start;
                 node.end = original.end;
                 node.children = vec![original, parameter];
-                node.value = u64::from(mode == crate::VariableConflict::UseColumn);
+                node.value = mode as u64;
             } else {
                 *node = parameter;
             }
@@ -144,7 +147,7 @@ impl Parsed {
             self.root.kind,
             Kind::Select | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
         ) {
-            bind(&mut self.root, mode, &lookup, &mut used)?;
+            bind(&mut self.root, mode, &lookup, &mut used, false)?;
         }
         self.parameters.count = used.len();
         self.parameters.ordinal = !used.is_empty();
