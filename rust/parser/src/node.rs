@@ -610,8 +610,13 @@ impl Node {
     }
 
     pub fn joined_write_target(&self) -> Option<crate::query::NamedTable<'_>> {
-        if !matches!(self.kind, Kind::Update | Kind::Delete) || !self.children.iter().any(|n|
-            n.kind == Kind::WriteSources || matches!(n.kind, Kind::AssignList | Kind::Where) && n.contains_subquery())
+        // A physical row's tableoid is supplied by the scan of the actual
+        // leaf. Reuse the scan-and-route plan to preserve it through writes.
+        let needs_scan = |n: &Self| n.kind == Kind::WriteSources
+            || matches!(n.kind, Kind::AssignList | Kind::Where)
+                && (n.contains_subquery() || n.find_column_reference(|path|
+                    path.last().is_some_and(|column| column.as_text() == b"tableoid")).is_some());
+        if !matches!(self.kind, Kind::Update | Kind::Delete) || !self.children.iter().any(needs_scan)
             || !self.children.iter().all(|n| matches!(n.kind,
                 Kind::FromList | Kind::AssignList | Kind::WriteSources | Kind::JoinOn | Kind::Where | Kind::WithClause)) {
             return None;
