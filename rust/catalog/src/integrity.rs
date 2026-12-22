@@ -271,6 +271,14 @@ impl Reader<'_> {
             } else if row.classoid == Trigger::DEF.oid && row.objsubid == 0 {
                 let trigger = self.require::<Trigger>(row.objoid)?;
                 Address::whole(Trigger::DEF.oid, trigger.oid)
+            } else if row.classoid == Proc::DEF.oid && row.objsubid == 0 {
+                let routine = self.require::<Proc>(row.objoid)?;
+                ensure(routine.prokind == sql_types::postgres::routines::ProcedureKind::Aggregate)?;
+                self.require::<Aggregate>(routine.oid)?;
+                Address::procedure(routine.oid)
+            } else if row.classoid == TypeDefinition::DEF.oid && row.objsubid == 0 {
+                ensure(self.require::<TypeDefinition>(row.objoid)?.typtype == "d")?;
+                Address::row_type(row.objoid)
             } else if row.classoid == Statistics::DEF.oid && row.objsubid == 0 {
                 self.require::<Statistics>(row.objoid)?.address()
             } else {

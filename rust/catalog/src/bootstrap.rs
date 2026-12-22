@@ -358,15 +358,23 @@ impl Reader<'_> {
     fn verify_seed_inventory(self) -> Result<()> {
         let first = Oid(FIRST);
         let namespaces = self.all::<Namespace>()?;
+        let procedures = self.all::<Proc>()?;
+        // seed() verifies every builtin tuple. Each additional aggregate
+        // must correspond to exactly one user aggregate procedure.
+        let mut aggregate_ids: std::collections::BTreeSet<_> = aggregate::entries()
+            .into_iter().map(|a| a.aggfnoid).collect();
+        aggregate_ids.extend(procedures.iter()
+            .filter(|p| p.user_defined() && p.prokind == ProcedureKind::Aggregate)
+            .map(|p| p.oid));
         if namespaces.iter().filter(|n| n.oid < first).count() != NAMESPACES.len()
             || namespaces.iter().any(|n| {
                 (n.oid < first && n.nspowner != Oid(10))
                     || n.nspname.is_empty()
                     || (n.oid >= first && n.nspname.starts_with("pg_") && !temporary_schema(&n.nspname))
             })
-            || self.all::<Proc>()?.iter().filter(|p| !p.user_defined()).count()
-                != builtin_procedures().count()
-            || self.all::<Aggregate>()?.len() != aggregate::entries().len()
+            || procedures.iter().filter(|p| !p.user_defined()).count() != builtin_procedures().count()
+            || self.all::<Aggregate>()?.iter().any(|a| !aggregate_ids.remove(&a.aggfnoid))
+            || !aggregate_ids.is_empty()
             || self.all::<Collation>()?.len() != COLLATIONS.len()
             || self.all::<AccessMethod>()?.len() != METHODS.len()
             || self.all::<AccessOperator>()?.iter().filter(|row| row.oid < first).count() != index::members().count()

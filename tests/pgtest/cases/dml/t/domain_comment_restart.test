@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE DOMAIN reviewed_amount AS int;
+COMMENT ON DOMAIN reviewed_amount IS 'meter units';
+CREATE DOMAIN reviewed_subtype AS reviewed_amount;
+CREATE TABLE saved_type AS SELECT oid AS id FROM pg_type WHERE typname='reviewed_amount';
+--kill
+--start
+SELECT description FROM pg_description WHERE classoid='pg_type'::regclass AND objoid IN (SELECT id FROM saved_type);
+DROP DOMAIN reviewed_amount CASCADE;
+--kill
+--start
+SELECT count(*) FROM pg_description WHERE classoid='pg_type'::regclass AND objoid IN (SELECT id FROM saved_type);
+DROP TABLE saved_type;

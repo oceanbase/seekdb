@@ -1235,7 +1235,8 @@ impl Writer<'_> {
             self.remove(&dep)?;
         }
         if classid == Class::DEF.oid || classid == Constraint::DEF.oid
-            || classid == Statistics::DEF.oid || classid == Trigger::DEF.oid {
+            || classid == Statistics::DEF.oid || classid == Trigger::DEF.oid
+            || classid == Proc::DEF.oid || classid == TypeDefinition::DEF.oid {
             self.remove_comments(object)?;
         }
         if object.sub_id != 0 {
