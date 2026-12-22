@@ -77,7 +77,7 @@ mod ownership;
 pub(crate) use ownership::OwnedRecord;
 pub use role::{RoleDefinition, RoleOptions};
 mod membership;
-pub use membership::{MemberOptions, MembershipChange, MembershipNotice};
+pub use membership::{MemberOptions, MembershipChange, MembershipNotice, MembershipRequest};
 mod index_tree;
 mod statistics;
 pub use statistics::{StatisticsDefinition, StatisticsSample};

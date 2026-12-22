@@ -88,19 +88,10 @@ impl Reader<'_> {
 }
 
 impl CatalogEdit<'_> {
-    pub fn alter_default_privileges(
-        &self,
-        owners: &[&str],
-        schemas: &[&str],
-        kind: AclKind,
-        grantees: &[&str],
-        requested: Option<Privileges>,
-        change: PrivilegeChange,
-    ) -> Result<(), Error> {
-        let w = self.writer();
-        let read = w.read;
-        let rights = requested.unwrap_or_else(|| kind.modes());
-        kind.validate(rights)?;
+    fn default_acl_targets(
+        &self, owners: &[&str], schemas: &[&str], kind: AclKind,
+    ) -> Result<(BTreeSet<Oid>, BTreeSet<Oid>), Error> {
+        let read = self.writer().read;
         let mut roles = BTreeSet::new();
         for &owner in owners {
             let id = read.role_id(owner)?;
@@ -128,6 +119,36 @@ impl CatalogEdit<'_> {
         if namespaces.is_empty() {
             namespaces.insert(Oid::INVALID);
         }
+        Ok((roles, namespaces))
+    }
+
+    pub fn lock_default_acls(&self, owners: &[&str], schemas: &[&str], kind: AclKind) -> Result<(), Error> {
+        let writer = self.writer();
+        let (roles, namespaces) = self.default_acl_targets(owners, schemas, kind)?;
+        for role in roles {
+            for &ns in &namespaces {
+                if let Some(row) = writer.read.default_acl(role, ns, kind)? {
+                    writer.lock_catalog_row(DefaultAcl::DEF.tablet(writer.read.db), row.oid)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn alter_default_privileges(
+        &self,
+        owners: &[&str],
+        schemas: &[&str],
+        kind: AclKind,
+        grantees: &[&str],
+        requested: Option<Privileges>,
+        change: PrivilegeChange,
+    ) -> Result<(), Error> {
+        let w = self.writer();
+        let read = w.read;
+        let rights = requested.unwrap_or_else(|| kind.modes());
+        kind.validate(rights)?;
+        let (roles, namespaces) = self.default_acl_targets(owners, schemas, kind)?;
         for &name in grantees {
             if !name.is_empty() {
                 read.role_id(name)?;
@@ -170,6 +191,9 @@ impl Writer<'_> {
         rights: Privileges,
         change: PrivilegeChange,
     ) -> Result<(), Error> {
+        if let Some(row) = old {
+            self.lock_catalog_row(DefaultAcl::DEF.tablet(self.read.db), row.oid)?;
+        }
         let initial = self.read.initial_acl(owner, kind, namespace)?;
         let mut acl = match old {
             Some(row) => Acl::load(self.read, row)?,

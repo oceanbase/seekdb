@@ -4269,7 +4269,11 @@ peg::parser! {
         rule pg_role_attribute() -> Node
             = pair:(kw("login") { ("login", true) } / kw("nologin") { ("login", false) }
                 / kw("inherit") { ("inherit", true) } / kw("noinherit") { ("inherit", false) }
-                / kw("superuser") { ("superuser", true) } / kw("nosuperuser") { ("superuser", false) }) {
+                / kw("superuser") { ("superuser", true) } / kw("nosuperuser") { ("superuser", false) }
+                / kw("createrole") { ("createrole", true) } / kw("nocreaterole") { ("createrole", false) }
+                / kw("createdb") { ("createdb", true) } / kw("nocreatedb") { ("createdb", false) }
+                / kw("replication") { ("replication", true) } / kw("noreplication") { ("replication", false) }
+                / kw("bypassrls") { ("bypassrls", true) } / kw("nobypassrls") { ("bypassrls", false) }) {
                 Node::new(Kind::Privilege,vec![]).text(pair.0.into()).value(pair.1.into())
             }
 

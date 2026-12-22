@@ -94,6 +94,593 @@ pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarVa
 }
 
 #[test]
+fn createdb_pins_the_owner_until_the_dependency_commits() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let engine = instance.main.engine().clone();
+    let mut admin = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    query(&mut admin, "CREATE ROLE builder CREATEDB").unwrap();
+    query(&mut admin, "CREATE ROLE unrelated").unwrap();
+    query(&mut admin, "SET lock_timeout='100ms'").unwrap();
+    let owner = database(&engine).resolver(&engine.snapshot(None).unwrap()).role_id("builder").unwrap();
+    // SQL disallows CREATE DATABASE in a transaction block. Hold its DDL
+    // transaction open here to test the interval before the commit.
+    let waiter = run_ddl(&engine, |ddl| {
+        ddl.as_role(owner).create_database("building")?;
+        query(&mut admin, "DROP ROLE unrelated").unwrap();
+        let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
+
+        // The waiting statement must see the dependency committed after its
+        // initial lookup. The internal run_ddl transaction has client ID 0.
+        let waiter = std::thread::spawn(move || {
+            let mut dropper = Session::new(instance.main, config, || false, 2);
+            query(&mut dropper, "SET lock_timeout='10s'").unwrap();
+            let err = query(&mut dropper, "DROP ROLE builder").unwrap_err();
+            crate::into_diagnostic(err).unwrap().state
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !engine.client_is_blocked_by(2, &[0]) {
+            assert!(Instant::now() < deadline, "DROP ROLE did not wait for CREATE DATABASE");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(waiter)
+    }).unwrap();
+    assert_eq!(waiter.join().unwrap(), sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+}
+
+fn with_role_waiter(
+    before: &[&str], waiting: &[&'static str], during: &[&str], expected: Option<sql_error::SqlState>,
+    check: impl FnOnce(&mut Session),
+) {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let engine = instance.main.engine().clone();
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    for sql in ["SET lock_timeout='5s'", "CREATE ROLE donor", "CREATE ROLE recipient",
+        "CREATE ROLE spare", "CREATE TABLE moved(i int)", "ALTER TABLE moved OWNER TO donor",
+        "GRANT CREATE ON DATABASE test TO donor", "BEGIN"]
+        .into_iter().chain(before.iter().copied())
+    {
+        query(&mut holder, sql).unwrap();
+    }
+    let statements = waiting.to_vec();
+    let waiter = std::thread::spawn(move || {
+        let mut session = Session::new(instance.main, config, || false, 2);
+        query(&mut session, "SET lock_timeout='10s'").unwrap();
+        let (statement, setup) = statements.split_last().unwrap();
+        for sql in setup {
+            query(&mut session, sql).unwrap();
+        }
+        let state = query(&mut session, statement).err().map(|err| crate::into_diagnostic(err).unwrap().state);
+        if !setup.is_empty() {
+            query(&mut session, "ROLLBACK").unwrap();
+        }
+        state
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine.client_is_blocked_by(2, &[1]) {
+        assert!(Instant::now() < deadline, "{waiting:?} did not block");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for sql in during {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut holder, "COMMIT").unwrap();
+    assert_eq!(waiter.join().unwrap(), expected);
+    check(&mut holder);
+}
+
+fn assert_moved_owner(session: &mut Session, owner: &str) {
+    let roles = query(session, &format!("SELECT oid FROM pg_roles WHERE rolname='{owner}'")).unwrap();
+    assert_eq!(roles.len(), 1);
+    assert_eq!(query(session, "SELECT relowner FROM pg_class WHERE relname='moved'").unwrap(), roles);
+}
+
+#[test]
+fn role_drop_never_waits_with_the_other_cleanup_lock_held() {
+    let transfer = "REASSIGN OWNED BY donor TO recipient";
+    let unrelated = "CREATE TABLE unrelated(i int)";
+    for (first, next) in [(transfer, unrelated), (unrelated, transfer)] {
+        with_role_waiter(&[first], &["DROP ROLE recipient"], &[next],
+            Some(sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST), |s| assert_moved_owner(s, "recipient"));
+    }
+}
+
+#[test]
+fn reassign_keeps_the_original_source_oids_after_waiting() {
+    with_role_waiter(
+        &["LOCK TABLE moved IN ACCESS EXCLUSIVE MODE"],
+        &["REASSIGN OWNED BY donor, spare TO recipient"],
+        &["DROP ROLE spare", "CREATE ROLE spare", "CREATE TABLE later(i int)", "ALTER TABLE later OWNER TO spare"],
+        None,
+        |session| {
+            assert_moved_owner(session, "recipient");
+            assert_eq!(query(session, "SELECT relowner FROM pg_class WHERE relname='later'").unwrap(),
+                query(session, "SELECT oid FROM pg_roles WHERE rolname='spare'").unwrap());
+        },
+    );
+}
+
+#[test]
+fn ownership_waiters_leave_unrelated_ddl_unblocked() {
+    for (statement, owner) in [
+        ("DROP OWNED BY donor", "recipient"),
+        ("ALTER TABLE moved OWNER TO spare", "spare"),
+    ] {
+        with_role_waiter(
+            &["REASSIGN OWNED BY donor TO recipient"],
+            &[statement],
+            &["CREATE TABLE unrelated(i int)"],
+            None,
+            |s| assert_moved_owner(s, owner),
+        );
+    }
+}
+
+#[test]
+fn drop_owned_rechecks_the_selected_dependency_even_if_the_owner_returns() {
+    with_role_waiter(
+        &["REASSIGN OWNED BY donor TO recipient"],
+        &["DROP OWNED BY donor"],
+        &["REASSIGN OWNED BY recipient TO donor"],
+        None,
+        |s| assert_moved_owner(s, "donor"),
+    );
+}
+
+#[test]
+fn membership_waiters_leave_unrelated_ddl_unblocked() {
+    for statement in [
+        "REVOKE recipient FROM spare GRANTED BY donor",
+        "GRANT recipient TO spare WITH SET FALSE GRANTED BY donor",
+        "DROP ROLE spare",
+    ] {
+        with_role_waiter(
+            &["GRANT recipient TO donor WITH ADMIN OPTION", "GRANT recipient TO spare GRANTED BY donor",
+              "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+            &[statement],
+            &["CREATE TABLE unrelated(i int)"],
+            Some(sql_error::SqlState::INTERNAL_ERROR),
+            |s| {
+                assert_eq!(query(s, "SELECT pg_has_role('spare','recipient','MEMBER')").unwrap(),
+                    query(s, "SELECT false").unwrap());
+                // Also checks that the shared grantor dependency was removed.
+                query(s, "DROP ROLE donor").unwrap();
+            },
+        );
+    }
+}
+
+#[test]
+fn membership_row_waiters_do_not_pin_the_member_or_grantor() {
+    for statement in [
+        "REVOKE recipient FROM spare GRANTED BY donor",
+        "GRANT recipient TO spare WITH SET FALSE GRANTED BY donor",
+        "GRANT recipient TO spare, fresh WITH SET FALSE GRANTED BY donor",
+    ] {
+        for dropped in ["spare", "donor"] {
+            with_role_waiter(
+                &["CREATE ROLE fresh", "GRANT recipient TO donor WITH ADMIN OPTION",
+                  "GRANT recipient TO spare GRANTED BY donor", "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+                &[statement],
+                &[&format!("DROP ROLE {dropped}")],
+                Some(sql_error::SqlState::INTERNAL_ERROR),
+                |s| {
+                    assert!(query(s, &format!("SELECT oid FROM pg_roles WHERE rolname='{dropped}'")).unwrap().is_empty());
+                    assert_eq!(query(s, "SELECT pg_has_role('fresh','recipient','MEMBER')").unwrap(),
+                        query(s, "SELECT false").unwrap());
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn earlier_membership_statement_does_not_block_unrelated_ddl() {
+    for prior in [
+        "GRANT x TO z",
+        "GRANT x TO y",
+        "GRANT x TO y WITH SET FALSE",
+        "REVOKE x FROM y",
+        "REVOKE x FROM z",
+    ] {
+        with_role_waiter(
+            &["CREATE ROLE x", "CREATE ROLE y", "CREATE ROLE z", "GRANT x TO y",
+              "GRANT recipient TO donor WITH ADMIN OPTION", "GRANT recipient TO spare GRANTED BY donor",
+              "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+            &["BEGIN", prior, "REVOKE recipient FROM spare GRANTED BY donor"],
+            &["CREATE TABLE unrelated(i int)"],
+            Some(sql_error::SqlState::INTERNAL_ERROR),
+            |s| {
+                assert_eq!(query(s, "SELECT pg_has_role('y','x','SET'), pg_has_role('z','x','MEMBER')").unwrap(),
+                    query(s, "SELECT true, false").unwrap());
+                query(s, "DROP ROLE donor").unwrap();
+            },
+        );
+    }
+}
+
+#[test]
+fn membership_row_wait_does_not_block_a_disjoint_path() {
+    for (prior, grant, expected) in [("GRANT x TO z", "GRANT x TO y", "SELECT true, false"),
+                                    ("GRANT x TO y", "REVOKE x FROM y", "SELECT false, false")] {
+        with_role_waiter(
+            &["CREATE ROLE x", "CREATE ROLE y", "CREATE ROLE z", "CREATE ROLE u", "CREATE ROLE v", prior,
+              "GRANT recipient TO donor WITH ADMIN OPTION", "GRANT recipient TO spare GRANTED BY donor",
+              "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+            &["BEGIN", "GRANT u TO v", "REVOKE recipient FROM spare GRANTED BY donor"],
+            &[grant],
+            Some(sql_error::SqlState::INTERNAL_ERROR),
+            |s| {
+                assert_eq!(query(s, "SELECT pg_has_role('y','x','MEMBER'), pg_has_role('v','u','MEMBER')").unwrap(),
+                    query(s, expected).unwrap());
+                query(s, "DROP ROLE donor").unwrap();
+            },
+        );
+    }
+}
+
+fn with_disjoint_roles(test: impl FnOnce(&mut Session, &mut Session)) {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut a = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut b = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE x", "CREATE ROLE y", "CREATE ROLE z",
+                "CREATE ROLE recipient", "CREATE ROLE donor", "CREATE ROLE spare"] {
+        query(&mut a, sql).unwrap();
+    }
+    for s in [&mut a, &mut b] {
+        query(s, "SET lock_timeout='2s'").unwrap();
+    }
+    test(&mut a, &mut b);
+}
+
+#[test]
+fn membership_revoke_then_grant_avoids_lock_upgrade() {
+    // Disjoint transactions must now make progress before either commits.
+    with_disjoint_roles(|a, b| {
+        query(a, "GRANT x TO y").unwrap();
+        query(b, "GRANT recipient TO spare").unwrap();
+        query(a, "BEGIN").unwrap();
+        query(b, "BEGIN").unwrap();
+        query(a, "REVOKE x FROM y").unwrap();
+        query(b, "REVOKE recipient FROM spare").unwrap();
+        query(a, "GRANT x TO z").unwrap();
+        query(b, "GRANT recipient TO donor").unwrap();
+        query(a, "COMMIT").unwrap();
+        query(b, "ROLLBACK").unwrap();
+        assert_eq!(query(a, "SELECT pg_has_role('y','x','MEMBER'), pg_has_role('z','x','MEMBER')").unwrap(),
+            query(a, "SELECT false, true").unwrap());
+        assert_eq!(query(a, "SELECT pg_has_role('spare','recipient','MEMBER'), pg_has_role('donor','recipient','MEMBER')").unwrap(),
+            query(a, "SELECT true, false").unwrap());
+    });
+}
+
+#[test]
+fn membership_and_settings_can_be_changed_in_either_order() {
+    for (first, second) in [
+        ("CREATE ROLE local_holder", "CREATE TABLE unrelated(i int)"),
+        ("CREATE TABLE local_hold(i int)", "CREATE ROLE unrelated"),
+    ] {
+        with_disjoint_roles(|a, b| {
+            query(a, "BEGIN").unwrap();
+            query(a, "GRANT x TO y").unwrap();
+            query(b, "BEGIN").unwrap();
+            query(b, first).unwrap();
+            query(b, "GRANT recipient TO spare").unwrap();
+            query(a, second).unwrap();
+            query(a, "COMMIT").unwrap();
+            query(b, "COMMIT").unwrap();
+            assert_eq!(query(a, "SELECT pg_has_role('y','x','MEMBER'), pg_has_role('spare','recipient','MEMBER')").unwrap(),
+                query(a, "SELECT true, true").unwrap());
+        });
+    }
+}
+
+#[test]
+fn membership_creation_checks_creator_and_name_before_parents() {
+    with_disjoint_roles(|a, b| {
+        query(a, "BEGIN").unwrap();
+        query(a, "GRANT x TO y").unwrap();
+        let err = query(b, "CREATE ROLE z IN ROLE missing").unwrap_err();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DUPLICATE_OBJECT);
+        query(b, "SET ROLE spare").unwrap();
+        for sql in ["CREATE ROLE child IN ROLE missing", "CREATE ROLE child IN ROLE x"] {
+            let err = query(b, sql).unwrap_err();
+            assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+        }
+        query(a, "ROLLBACK").unwrap();
+    });
+}
+
+#[test]
+fn membership_creation_does_not_upgrade_a_settings_pin_on_drop() {
+    for (left, right) in [
+        ("CREATE ROLE a", "CREATE ROLE b"),
+        ("CREATE ROLE a IN ROLE x", "CREATE ROLE b IN ROLE recipient"),
+    ] {
+        with_disjoint_roles(|a, b| {
+            query(a, "BEGIN").unwrap();
+            query(a, left).unwrap();
+            query(b, "BEGIN").unwrap();
+            query(b, right).unwrap();
+            query(a, "DROP ROLE a").unwrap();
+            query(a, "COMMIT").unwrap();
+            query(b, "DROP ROLE b").unwrap();
+            query(b, "COMMIT").unwrap();
+            assert!(query(b, "SELECT oid FROM pg_roles WHERE rolname IN ('a','b')").unwrap().is_empty());
+        });
+    }
+}
+
+#[test]
+fn membership_paths_protect_a_cycle_with_four_distinct_endpoints() {
+    for commit in [true, false] {
+        with_role_waiter(
+            &["CREATE ROLE fourth", "GRANT recipient TO donor", "GRANT fourth TO spare",
+              "COMMIT", "BEGIN", "GRANT spare TO recipient"],
+            &["GRANT donor TO fourth"],
+            if commit { &[] } else { &["ROLLBACK", "BEGIN"] },
+            commit.then_some(sql_error::SqlState::INVALID_GRANT_OPERATION),
+            |s| {
+                let expected = if commit { "SELECT true, false" } else { "SELECT false, true" };
+                assert_eq!(query(s, "SELECT pg_has_role('donor','fourth','MEMBER'), pg_has_role('fourth','donor','MEMBER')").unwrap(),
+                    query(s, expected).unwrap());
+            },
+        );
+    }
+}
+
+#[test]
+fn initial_members_cannot_bridge_a_concurrent_grant_into_a_cycle() {
+    with_role_waiter(
+        &["GRANT donor TO recipient"],
+        &["CREATE ROLE bridge IN ROLE recipient ROLE donor"],
+        &["CREATE TABLE unrelated(i int)"],
+        Some(sql_error::SqlState::INVALID_GRANT_OPERATION),
+        |s| assert!(query(s, "SELECT oid FROM pg_roles WHERE rolname='bridge'").unwrap().is_empty()),
+    );
+}
+
+#[test]
+fn mixed_membership_batch_rolls_back_options_and_new_dependencies() {
+    with_role_waiter(
+        &["CREATE ROLE fresh", "CREATE ROLE bad", "GRANT recipient TO donor WITH ADMIN OPTION",
+          "GRANT recipient TO spare GRANTED BY donor", "COMMIT", "BEGIN", "GRANT bad TO recipient"],
+        &["GRANT recipient TO spare, fresh, bad WITH SET FALSE GRANTED BY donor"],
+        &[],
+        Some(sql_error::SqlState::INVALID_GRANT_OPERATION),
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('spare','recipient','SET'), pg_has_role('fresh','recipient','MEMBER')").unwrap(),
+                query(s, "SELECT true, false").unwrap());
+            query(s, "REVOKE recipient FROM spare GRANTED BY donor").unwrap();
+            query(s, "DROP OWNED BY donor").unwrap();
+            query(s, "DROP ROLE donor").unwrap();
+        },
+    );
+}
+
+#[test]
+fn concurrent_opposite_grants_cannot_close_a_cycle() {
+    with_role_waiter(
+        &["GRANT donor TO recipient"],
+        &["GRANT recipient TO donor"],
+        &[],
+        Some(sql_error::SqlState::INVALID_GRANT_OPERATION),
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('recipient','donor','MEMBER'), pg_has_role('donor','recipient','MEMBER')").unwrap(),
+                query(s, "SELECT true, false").unwrap());
+        },
+    );
+}
+
+#[test]
+fn failed_membership_batch_preserves_earlier_member_and_dependency() {
+    with_role_waiter(
+        &["CREATE ROLE first_member", "CREATE ROLE other_grantor",
+          "GRANT recipient TO donor, other_grantor WITH ADMIN OPTION",
+          "GRANT recipient TO first_member GRANTED BY other_grantor",
+          "GRANT recipient TO spare GRANTED BY donor",
+          "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+        &["DROP ROLE first_member, spare"],
+        &["CREATE TABLE unrelated(i int)"],
+        Some(sql_error::SqlState::INTERNAL_ERROR),
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('first_member','recipient','MEMBER')").unwrap(),
+                query(s, "SELECT true").unwrap());
+            let err = query(s, "DROP ROLE other_grantor").unwrap_err();
+            assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+            query(s, "DROP ROLE first_member, other_grantor, spare, donor").unwrap();
+        },
+    );
+}
+
+#[test]
+fn membership_waiter_can_update_the_original_row_after_rollback() {
+    with_role_waiter(
+        &["GRANT recipient TO donor WITH ADMIN OPTION", "GRANT recipient TO spare GRANTED BY donor",
+          "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+        &["GRANT recipient TO spare WITH SET FALSE GRANTED BY donor"],
+        &["CREATE TABLE unrelated(i int)", "ROLLBACK", "BEGIN"],
+        None,
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('spare','recipient','MEMBER'), pg_has_role('spare','recipient','SET')").unwrap(),
+                query(s, "SELECT true, false").unwrap());
+            assert_moved_owner(s, "donor");
+        },
+    );
+}
+
+#[test]
+fn drop_owned_does_not_rebind_sources_or_expand_the_current_scan() {
+    for alter in ["ALTER TABLE moved RENAME TO renamed", "ALTER TABLE moved ADD COLUMN j int"] {
+        with_role_waiter(
+            &["LOCK TABLE moved IN ACCESS EXCLUSIVE MODE"],
+            &["DROP OWNED BY donor, spare"],
+            &[alter, "DROP ROLE spare", "CREATE ROLE spare",
+              "CREATE TABLE kept(i int)", "ALTER TABLE kept OWNER TO spare",
+              "CREATE TABLE later(i int)", "ALTER TABLE later OWNER TO donor"],
+            None,
+            |s| {
+                assert!(query(s, "SELECT oid FROM pg_class WHERE relname IN ('moved','renamed')").unwrap().is_empty());
+                for (table, role) in [("kept", "spare"), ("later", "donor")] {
+                    assert_eq!(query(s, &format!("SELECT relowner FROM pg_class WHERE relname='{table}'")).unwrap(),
+                        query(s, &format!("SELECT oid FROM pg_roles WHERE rolname='{role}'")).unwrap());
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn drop_owned_scans_the_next_role_only_after_waiting() {
+    with_role_waiter(
+        &["LOCK TABLE moved IN ACCESS EXCLUSIVE MODE"],
+        &["DROP OWNED BY donor, recipient"],
+        &["ALTER TABLE moved OWNER TO recipient", "CREATE TABLE later(i int)",
+          "ALTER TABLE later OWNER TO recipient", "GRANT CREATE ON DATABASE test TO recipient"],
+        None,
+        |s| {
+            assert!(query(s, "SELECT oid FROM pg_class WHERE relname IN ('moved','later')").unwrap().is_empty());
+            query(s, "DROP ROLE donor, recipient").unwrap();
+        },
+    );
+}
+
+#[test]
+fn drop_role_rejects_dependencies_before_waiting_for_alter() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut dropper = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE donor", "CREATE TABLE held(i int)", "ALTER TABLE held OWNER TO donor",
+                "BEGIN", "ALTER ROLE donor LOGIN"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut dropper, "SET lock_timeout='1s'").unwrap();
+    let err = query(&mut dropper, "DROP ROLE donor").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+    query(&mut holder, "GRANT CREATE ON DATABASE test TO donor").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+}
+
+#[test]
+fn acl_waiter_does_not_block_unrelated_object_creation() {
+    for (grant, waiting) in [
+        ("GRANT CREATE ON SCHEMA public TO donor", "GRANT CREATE ON SCHEMA public TO recipient"),
+        ("ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO donor",
+         "ALTER DEFAULT PRIVILEGES GRANT INSERT ON TABLES TO recipient"),
+    ] {
+        with_role_waiter(
+            &[grant, "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+            &[waiting],
+            &["CREATE TABLE unrelated(i int)"],
+            Some(sql_error::SqlState::INTERNAL_ERROR),
+            |s| { query(s, "DROP ROLE donor, recipient").unwrap(); },
+        );
+    }
+}
+
+#[test]
+fn drop_owned_does_not_overwrite_a_concurrent_database_grant() {
+    with_role_waiter(
+        &["GRANT CREATE ON DATABASE test TO recipient"],
+        &["DROP OWNED BY donor"],
+        &["CREATE TABLE unrelated(i int)"],
+        Some(sql_error::SqlState::INTERNAL_ERROR),
+        |s| {
+            for role in ["donor", "recipient"] {
+                let sql = format!("SELECT has_database_privilege('{role}','test','CREATE')");
+                assert_eq!(query(s, &sql).unwrap(), query(s, "SELECT true").unwrap());
+            }
+        },
+    );
+}
+
+#[test]
+fn alter_role_does_not_hold_the_settings_lock_while_dropping_another_role() {
+    for statement in ["REASSIGN OWNED BY donor TO recipient", "GRANT CREATE ON DATABASE test TO recipient"] {
+        with_role_waiter(
+            &[statement],
+            &["BEGIN", "ALTER ROLE spare LOGIN", "DROP ROLE recipient"],
+            &["CREATE TABLE unrelated(i int)"],
+            Some(sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
+            |s| {
+                assert_eq!(query(s, "SELECT rolcanlogin FROM pg_roles WHERE rolname='spare'").unwrap(),
+                    query(s, "SELECT false").unwrap());
+            },
+        );
+    }
+}
+
+#[test]
+fn reassign_database_requires_createdb_before_transferring_local_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE ROLE donor CREATEDB").unwrap();
+    run("CREATE ROLE recipient").unwrap();
+    run("GRANT recipient TO donor WITH SET TRUE").unwrap();
+    run("GRANT CREATE ON SCHEMA public TO donor").unwrap();
+    run("SET ROLE donor").unwrap();
+    run("CREATE TABLE donor_table(i int)").unwrap();
+    run("CREATE DATABASE donor_db").unwrap();
+    run("RESET ROLE").unwrap();
+    run("ALTER ROLE donor NOCREATEDB").unwrap();
+    run("SET ROLE donor").unwrap();
+    let err = run("REASSIGN OWNED BY donor TO recipient").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    let table = run("SELECT relowner FROM pg_class WHERE relname='donor_table'").unwrap();
+    let db = run("SELECT datdba FROM pg_database WHERE datname='donor_db'").unwrap();
+    assert_eq!(table, run("SELECT oid FROM pg_roles WHERE rolname='donor'").unwrap());
+    assert_eq!(db, table);
+    // Without a shared database to transfer, CREATEDB is not required.
+    run("DROP DATABASE donor_db").unwrap();
+    run("REASSIGN OWNED BY donor TO recipient").unwrap();
+    assert_eq!(run("SELECT relowner FROM pg_class WHERE relname='donor_table'").unwrap(),
+        run("SELECT oid FROM pg_roles WHERE rolname='recipient'").unwrap());
+}
+
+#[test]
+fn reassign_rolls_back_database_transfer_when_a_local_lock_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE donor CREATEDB", "CREATE ROLE dest", "CREATE ROLE table_owner",
+        "SET ROLE donor", "CREATE DATABASE moving_db", "RESET ROLE",
+        "CREATE TABLE moving(i int)", "ALTER TABLE moving OWNER TO table_owner", "BEGIN",
+        "LOCK TABLE moving IN ACCESS EXCLUSIVE MODE"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut waiter, "BEGIN").unwrap();
+    query(&mut waiter, "SAVEPOINT pre").unwrap();
+    query(&mut waiter, "SET LOCAL lock_timeout='100ms'").unwrap();
+    let err = query(&mut waiter, "REASSIGN OWNED BY donor, table_owner TO dest").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
+    query(&mut waiter, "ROLLBACK TO pre").unwrap();
+    query(&mut waiter, "COMMIT").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    let donor = query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='donor'").unwrap();
+    assert_eq!(query(&mut holder, "SELECT datdba FROM pg_database WHERE datname='moving_db'").unwrap(), donor);
+    let original = query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='table_owner'").unwrap();
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='moving'").unwrap(), original);
+    query(&mut holder, "DROP ROLE dest").unwrap();
+}
+
+#[test]
 fn failed_statement_does_not_publish_partial_writes() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

@@ -56,8 +56,7 @@ impl Reader<'_> {
 }
 
 impl DatabaseCatalog<'_> {
-    // Serialize edits and database drops before acquiring the catalog snapshot.
-    // Otherwise DROP can miss a newly inserted settings row for the old OID.
+    // Serialize edits before reading the settings to be changed or removed.
     pub fn lock_settings(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
         self.lock_relation(
             tx,
@@ -67,8 +66,23 @@ impl DatabaseCatalog<'_> {
         )
     }
 
-    /// Stabilize role membership before acquiring the snapshot used for
-    /// DDL. Role removal takes the conflicting shared-catalog writer lock.
+    // Role and database cleanup also remove settings. Take the settings
+    // writer only after locking their targets, without waiting under them.
+    pub fn lock_drop_targets<T>(
+        &self, tx: &impl catalog_storage::SchemaChange, acquire: impl Fn() -> Result<T>,
+    ) -> error::Result<T> {
+        with_lock_retry(tx, || {
+            let target = acquire()?;
+            let settings = catalog_storage::LockObject {
+                kind: catalog_storage::ObjectLockKind::Table,
+                id: self.db.relation_lock(DbRoleSetting::DEF.oid)?,
+            };
+            lock_or_retry(tx, settings, catalog_storage::ObjectLockMode::ShareRowExclusive)?;
+            Ok(target)
+        })
+    }
+
+    /// Pin roles referenced by DDL against concurrent removal.
     pub fn pin_roles(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
         self.lock_relation(tx, DbRoleSetting::DEF.oid, catalog_storage::ObjectLockMode::Share, false)
     }

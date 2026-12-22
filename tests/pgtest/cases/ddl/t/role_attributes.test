@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE ROLE db_builder CREATEDB CREATEROLE REPLICATION BYPASSRLS NOLOGIN;
+CREATE ROLE db_member IN ROLE db_builder;
+BEGIN;
+ALTER ROLE db_builder NOCREATEDB NOREPLICATION LOGIN;
+SELECT rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin
+FROM pg_roles WHERE rolname = 'db_builder';
+ROLLBACK;
+SELECT rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin
+FROM pg_authid WHERE rolname = 'db_builder';
+
+-- Membership alone does not confer CREATEDB.
+SET SESSION AUTHORIZATION db_member;
+--error 42501
+CREATE DATABASE attr_db;
+SET ROLE db_builder;
+CREATE DATABASE attr_db;
+RESET SESSION AUTHORIZATION;
+--kill
+--start
+SELECT datname, pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = 'attr_db';
+--error 2BP01
+DROP ROLE db_builder;
+ALTER ROLE db_builder NOCREATEDB;
+SET SESSION AUTHORIZATION db_builder;
+--error 42501
+CREATE DATABASE attr_db;
+--error 42501
+CREATE DATABASE denied_db;
+RESET SESSION AUTHORIZATION;
+DROP DATABASE attr_db;
+DROP ROLE db_member, db_builder;

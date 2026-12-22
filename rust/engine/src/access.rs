@@ -331,6 +331,7 @@ impl StorageEngine {
             ObjectLockKind::OperatorFamily => transaction::ObjectLockKind::OperatorFamily,
             ObjectLockKind::Publication => transaction::ObjectLockKind::Publication,
             ObjectLockKind::SchemaMember => transaction::ObjectLockKind::SchemaMember,
+            ObjectLockKind::Role => transaction::ObjectLockKind::Role,
         };
         let object = transaction::LockObject {
             kind,

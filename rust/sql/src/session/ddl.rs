@@ -447,7 +447,10 @@ impl Session {
                     catalog::MembershipChange::Revoke { options, cascade: syntax.cascade }
                 };
                 let grantor = syntax.grantor.map(|role| self.role_name(role));
-                for notice in ddl.change_memberships(&syntax.roles, &syntax.members, change, grantor, syntax.group)? {
+                let request = catalog::MembershipRequest {
+                    roles: &syntax.roles, members: &syntax.members, change, grantor, group: syntax.group,
+                };
+                for notice in ddl.change_memberships(request)? {
                     match notice {
                         catalog::MembershipNotice::AlreadyGranted(message) =>
                             notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, message)),
