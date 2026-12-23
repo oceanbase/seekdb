@@ -160,6 +160,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok((schema.nspname, self.resolve_type(oid, -1, row.typcollation)?))
     }
 
+    pub fn is_domain(self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<TypeDefinition>(oid)?.typtype == "d")
+    }
+
     pub fn is_base_definition(self, oid: Oid) -> Result<bool> {
         Ok(self.reader.require::<TypeDefinition>(oid)?.is_base_definition())
     }

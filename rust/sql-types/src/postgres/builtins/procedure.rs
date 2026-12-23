@@ -103,6 +103,8 @@ macro_rules! builtin_procedures {
     ($callback:ident) => {
         $callback! {
             // Session functions
+            EQSEL = 101: eqsel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;
+            NEQSEL = 102: neqsel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;
             SCALARLTSEL = 103: scalarltsel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;
             SCALARGTSEL = 104: scalargtsel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;
             SCALARLESEL = 336: scalarlesel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;

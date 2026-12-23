@@ -77,7 +77,7 @@ pub(super) fn execute(
             .ok_or_else(sql_error::unsupported)?;
             ddl.create_cast(source, target, function, context, CastMethod::Function)?;
             for (oid, side) in [(source, "source"), (target, "target")] {
-                if resolver.domain_type(oid)?.is_some() {
+                if resolver.is_domain(oid)? {
                     notices.warning(SqlState::WARNING, format!(
                         "cast will be ignored because the {side} data type is a domain"));
                     break;

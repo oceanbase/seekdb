@@ -43,7 +43,8 @@ impl Operator {
         use sql_types::postgres::builtins::procedure;
         (p.user_defined() || procedure::signature(p.oid).is_some_and(|s| !s.support_only))
             && (self.oprrest == Oid::INVALID || (self.oprresult == Oid::BOOL
-                && matches!(self.oprrest, procedure::SCALARLTSEL | procedure::SCALARGTSEL
+                && matches!(self.oprrest, procedure::EQSEL | procedure::NEQSEL
+                    | procedure::SCALARLTSEL | procedure::SCALARGTSEL
                     | procedure::SCALARLESEL | procedure::SCALARGESEL)))
             && p.proretset == 0
             && p.prorettype == self.oprresult
