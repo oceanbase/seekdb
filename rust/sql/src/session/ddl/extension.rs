@@ -110,10 +110,7 @@ impl Session {
             };
             for syntax in functions {
                 if syntax.name.schema.is_some()
-                    || syntax
-                        .body
-                        .as_ref()
-                        .is_none_or(|body| body.replace || body.plpgsql)
+                    || syntax.body.as_ref().is_none_or(|body| body.replace)
                 {
                     return Err(sql_error::unsupported());
                 }
