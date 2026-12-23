@@ -210,8 +210,8 @@ def run_streamed_lobs(binary, work):
     payload = b"\x00\xff" * (4 * 1024 * 1024)
     with server(binary, directory, password, log) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
-            literal = "X'" + payload.hex() + "'"
+            cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data BYTEA)")
+            literal = "'\\x" + payload.hex() + "'::bytea"
             for number in range(1, 4):
                 cursor.execute(f"INSERT INTO payloads VALUES ({number}, {literal})")
 
@@ -237,13 +237,13 @@ def run_streamed_lobs(binary, work):
 
             with closing(connect(port, password)) as abandoned:
                 abandoned.execute("BEGIN")
-                abandoned.execute("INSERT INTO payloads VALUES (4, X'01')")
+                abandoned.execute("INSERT INTO payloads VALUES (4, '\\x01'::bytea)")
                 # Send the statement and disconnect without draining the result.
                 abandoned.pgconn.send_query(read.encode())
                 with socket.fromfd(abandoned.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as fd:
                     fd.shutdown(socket.SHUT_RDWR)
             with client.cursor() as cursor:
-                cursor.execute("INSERT INTO payloads VALUES (4, X'02')")
+                cursor.execute("INSERT INTO payloads VALUES (4, '\\x02'::bytea)")
                 cursor.execute("SELECT data FROM payloads WHERE id=4")
                 assert cursor.fetchall() == [(b"\x02",),]
 
@@ -982,7 +982,7 @@ def run_prepared_statements(binary, work):
             retained = observer.pgconn.exec_prepared(b"named", [])
             assert retained.get_value(0, 0) == b"1"
             with connection.cursor(binary=True) as prepared, observer.cursor() as read:
-                connection.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload LONGBLOB)")
+                connection.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload BYTEA)")
                 connection.execute("INSERT INTO prepared_rows VALUES (1, NULL)")
                 query = "SELECT p.id, p.payload FROM prepared_rows AS p WHERE p.id=%s"
                 prepared.execute(query, (1,), prepare=True)
@@ -1068,8 +1068,8 @@ def run_text_restart(binary, work, reader=None):
     first = (1, "中😀", "好", b"\xff\x00", "好  ", 1, 5)
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client:
-            client.execute("CREATE TABLE texts(id BIGINT PRIMARY KEY, s VARCHAR(2), b BLOB)")
-            client.execute("INSERT INTO texts VALUES (1, '中😀', X'FF00')")
+            client.execute("CREATE TABLE texts(id BIGINT PRIMARY KEY, s VARCHAR(2), b BYTEA)")
+            client.execute("INSERT INTO texts VALUES (1, '中😀', '\\xFF00'::bytea)")
             client.execute("ALTER TABLE texts ADD COLUMN c CHAR(3) DEFAULT '好 '")
             expect_error(client, "INSERT INTO texts(id,s) VALUES (2,'x'), (3,'中😀é')", "22001")
     # Verify the pre-ALTER row, then write a new row and force crash recovery.
@@ -1095,41 +1095,42 @@ def run_utf8_collations(binary, work):
             assert second.execute("SHOW client_encoding").fetchone() == ("UTF8",)
             for name in ("character_set_client", "character_set_results", "collation_connection",
                          "collation_server", "default_collation_for_utf8mb4"):
-                expect_error(first, f"SELECT @@{name}", "42704")
+                expect_error(first, f"SHOW {name}", "42704")
+                expect_error(first, f"SELECT @@{name}", "42601")
                 expect_error(first, f"SET {name} = DEFAULT", "42704")
             for name in ("utf8mb4_general_ci", "utf8mb4_bin", "utf8mb4_unicode_ci", "utf8mb4_name_case",
                          "utf8_general_ci", "utf8_bin", "utf8_unicode_ci", "utf8mb3_bin",
                          "utf8mb3_general_ci", "utf8mb3_unicode_ci", "binary"):
-                expect_error(first, f"SET NAMES utf8 COLLATE {name}", "0A000")
+                expect_error(first, f"SET NAMES utf8 COLLATE {name}", "42601")
                 expect_error(first, f"SELECT 'a' COLLATE {name}", "42704")
-                expect_error(first, f"CREATE DATABASE bad COLLATE {name}", "0A000")
+                expect_error(first, f"CREATE DATABASE bad COLLATE {name}", "42601")
                 expect_error(first, f"CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) COLLATE {name})", "42704")
             expect_error(first, "SET NAMES binary", "22023")
             assert first.execute("SHOW client_encoding").fetchone() == ("LATIN1",)
             first.execute("SET NAMES 'UTF8'")
             assert first.execute("SHOW client_encoding").fetchone() == ("UTF8",)
+            expect_error(first, "SELECT _binary'x'", "42704")
             for statement in [
-                "SELECT _binary'x'",
                 "SELECT _binary X'FF'",
                 "SELECT CONVERT('a' USING binary)",
                 "CREATE DATABASE bad CHARACTER SET binary",
                 "CREATE TABLE bad(id INT PRIMARY KEY) CHARACTER SET binary",
                 "CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) CHARACTER SET binary)",
             ]:
-                expect_error(first, statement, "0A000")
+                expect_error(first, statement, "42601")
             assert first.execute("SELECT COLLATION('a'), 'straße' = 'STRASSE'").fetchone() == (
                 "C", 0,
             )
-            first.execute("CREATE DATABASE words CHARACTER SET utf8 COLLATE C")
+            first.execute("CREATE DATABASE words")
             # The qualifier in a two-part name is now a schema. Open the
             # target database explicitly to exercise its own catalog.
             with closing(connect(port, password, "words")) as words:
-                words.execute("CREATE TABLE raw_bytes(id INT PRIMARY KEY, b VARBINARY(4))")
+                words.execute("CREATE TABLE raw_bytes(id INT PRIMARY KEY, b BYTEA)")
                 words.execute(r"INSERT INTO raw_bytes VALUES (1, '\xff00'::bytea), (2, '\xff0020'::bytea)")
                 words.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, "
                               'name VARCHAR(12), code VARCHAR(4) COLLATE "C")')
                 words.execute("INSERT INTO items VALUES (1, 'straße', 'A'), (2, 'STRASSE', 'a')")
-                words.execute("CREATE TABLE labels(id INT PRIMARY KEY) COLLATE C")
+                words.execute("CREATE TABLE labels(id INT PRIMARY KEY)")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password, "words")) as client:
@@ -1140,7 +1141,7 @@ def run_utf8_collations(binary, work):
             assert client.execute("SELECT id FROM items WHERE name = 'straße'").fetchall() == [(1,)]
             assert client.execute("SELECT COLLATION('a')").fetchone() == ("C",)
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
-            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "0A000")
+            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "42601")
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "42704")
             client.execute("ALTER TABLE labels ADD COLUMN code VARCHAR(4)")
             client.execute('ALTER TABLE labels ADD COLUMN name VARCHAR(12) COLLATE "C"')
@@ -1360,7 +1361,7 @@ def run_row_lock_waits(binary, work):
             holder.execute("CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT)")
             holder.execute("INSERT INTO locked_rows VALUES (1,10),(2,20)")
             check_transaction_timeout(port, password)
-            waiter.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            waiter.execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED")
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")
             waiter.execute("BEGIN")

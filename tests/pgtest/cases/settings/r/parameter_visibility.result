@@ -8,11 +8,6 @@ superuser_status	login
 on	root
 unavailable
 t
-automatic
-0
-automatic
-1
-Variable_name	Value
 client_encoding
 LATIN1
 client_encoding
