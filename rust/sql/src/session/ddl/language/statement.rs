@@ -219,6 +219,22 @@ impl Invocation<'_, '_> {
         .with_snapshot(self.caller_snapshot)
     }
 
+    fn check_locking_read(&self, node: &parser::Node) -> error::Result<()> {
+        if self.caller_snapshot.is_some() && node.contains_query_lock() {
+            use parser::query::LockClause::*;
+            let tag = match node.as_query().and_then(|query| query.lock()) {
+                Some(KeyShare | KeyShareNoWait | KeyShareSkipLocked) => "SELECT FOR KEY SHARE",
+                Some(Share | ShareNoWait | ShareSkipLocked) => "SELECT FOR SHARE",
+                Some(NoKeyUpdate | NoKeyUpdateNoWait | NoKeyUpdateSkipLocked) => "SELECT FOR NO KEY UPDATE",
+                Some(Wait | NoWait | SkipLocked | Duration(_)) => "SELECT FOR UPDATE",
+                None => "SELECT",
+            };
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                format!("{tag} is not allowed in a non-volatile function")).into());
+        }
+        Ok(())
+    }
+
     fn prepare_read(
         &self,
         access: &Access<'_>,
@@ -243,6 +259,7 @@ impl Invocation<'_, '_> {
             return ReadPlan::materialized(columns, rows).map(Some);
         }
         if let crate::Statement::Select { query, explain: None } = command {
+            self.check_locking_read(query.node)?;
             if query.node.requires_cte_materialization() {
                 if query.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()) {
                     self.writable(&command)?;
@@ -510,6 +527,7 @@ impl Statements for Invocation<'_, '_> {
             let ordinary = explain.is_none() && !query.node.requires_cte_materialization();
             let execute = |access: &Access<'_>, checks: &mut DeferredChecks| {
                 let plan = if ordinary && dynamic && !capture {
+                    self.check_locking_read(query.node)?;
                     spi::prepare_select(access, query, mode).map_err(|error| parsed.locate(error))
                 } else {
                     self.prepare_read(
