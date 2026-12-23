@@ -50,6 +50,7 @@ pub(super) struct Cursor {
     at: usize,
     scroll: bool,
     position: Option<Position>,
+    command_mark: usize,
     command_source: Option<(engine::TabletId, Vec<usize>)>,
     current: Option<i64>,
 }
@@ -71,7 +72,7 @@ impl Cursor {
         let (tablet, _) = self.command_source.as_ref()?;
         let row = self.rows.get(self.at.checked_sub(1)?)?;
         let id = u64::try_from(row.last()?.as_i64().ok()??).ok()?;
-        Some((*tablet, commands.page(*tablet, id)?))
+        Some((*tablet, commands.page_at(*tablet, id, self.command_mark)?))
     }
 
     fn move_to(&mut self, motion: parser::CursorMotion) -> error::Result<std::ops::Range<usize>> {
@@ -414,7 +415,9 @@ impl Session {
             // The cursor keeps its visible row versions. The physical command
             // word of each version can still change after DECLARE.
             if let Some((tablet, slots)) = &cursor.command_source {
-                Cursor::resolve_commands(&mut rows, *tablet, slots, &self.commands.borrow())?;
+                let commands = self.commands.borrow();
+                let view = commands.cursor_view(cursor.command_mark);
+                Cursor::resolve_commands(&mut rows, *tablet, slots, view.as_ref().unwrap_or(&commands))?;
             }
             emit(&cursor.columns, rows, ObjectNames(None))?;
             Ok(Reply::Rows)
@@ -449,7 +452,9 @@ impl Session {
                 .and_then(Portal::cursor_mut).ok_or_else(|| missing(&name))?;
             cursor.relations.clear();
             if let Some((tablet, slots)) = cursor.command_source.take() {
-                Cursor::resolve_commands(&mut cursor.rows, tablet, &slots, &self.commands.borrow())?;
+                let commands = self.commands.borrow();
+                let view = commands.cursor_view(cursor.command_mark);
+                Cursor::resolve_commands(&mut cursor.rows, tablet, &slots, view.as_ref().unwrap_or(&commands))?;
             }
         }
         Ok(())
@@ -481,7 +486,7 @@ impl Session {
             columns.extend_from_slice(read.plan.columns());
             Some(read)
         };
-        let mut cursor = Self::ready_cursor(node, scroll, tracked.map(|(tablet, _)| tablet), pending, columns, rows);
+        let mut cursor = self.ready_cursor(node, scroll, tracked.map(|(tablet, _)| tablet), pending, columns, rows);
         let columns = &cursor.columns;
         let mut position = None;
         if node.contains_query_lock() {
@@ -525,6 +530,7 @@ impl Session {
     }
 
     fn ready_cursor(
+        &self,
         node: &Node, scroll: Option<bool>, tracked: Option<engine::TabletId>, pending: Option<Box<PendingRead>>,
         mut columns: Vec<crate::SelectColumn>, rows: Vec<Vec<ScalarValue>>,
     ) -> Cursor {
@@ -540,7 +546,7 @@ impl Session {
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, position: None, command_source, current: None }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, position: None, command_mark: self.commands.borrow().mark(), command_source, current: None }
     }
 
     fn buffer_limit(&self) -> error::Result<usize> {
@@ -572,7 +578,7 @@ impl Session {
                 let plan = super::compile_read(&view, query, super::Parameters::Simple)?;
                 let columns = plan.columns().to_vec();
                 let read = PendingRead { plan, bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
-                Ok(Self::ready_cursor(node, command.cursor_scroll(), tracked.map(|(tablet, _)| tablet),
+                Ok(self.ready_cursor(node, command.cursor_scroll(), tracked.map(|(tablet, _)| tablet),
                     Some(Box::new(read)), columns, Vec::new()))
             })();
             self.activity.cursors.borrow_mut().finish(name, result)?;
@@ -613,7 +619,9 @@ impl Session {
         };
         let result = (|| {
             let read = cursor.pending.take().ok_or_else(sql_error::invalid_row)?;
+            let metadata = self.commands.borrow().cursor_view(cursor.command_mark).map(std::cell::RefCell::new);
             let mut view = access.with_common(&[]);
+            if let Some(commands) = &metadata { view.commands = Some(commands); }
             view.snapshot = read.snapshot;
             view.bindings.replace(read.bindings);
             let mut functions = super::functions::Calls::new(self, &view);

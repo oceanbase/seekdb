@@ -109,7 +109,7 @@ impl ViewRows<'_, '_, '_> {
             output.push(ReturnedRow {
                 row: Row::from_values(values),
                 event,
-                old_xmin: None,
+                old_heap: None, old_xmin: None,
                 old_table: view.metadata.id,
                 table: view.metadata.id,
             });

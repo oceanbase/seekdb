@@ -1580,6 +1580,8 @@ impl ReadCatalog for &Access<'_> {
 
 // Only heap leaves have an independent physical locator. Never expose
 // user-supplied clustered keys as tuple identifiers.
+pub(crate) const CTID_COLUMN: u64 = catalog_types::ROWID_ATTRIBUTE as u64;
+
 pub(crate) fn has_heap_locator(table: &Relation) -> bool {
     !table.is_partitioned() && !table.has_descendants() && table.codec().columns().first().is_some_and(|column| {
         column.id == 1 && column.visibility == catalog_types::ColumnVisibility::Hidden
@@ -1715,6 +1717,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     system(catalog::TABLE_OID_COLUMN, catalog::TABLE_OID_NAME, sql_types::Oid::OID)?;
     system(catalog::XMIN_COLUMN, catalog::XMIN_NAME, sql_types::Oid::XID)?;
     if has_rowid && primary_key.is_some() && !partitioned && temporary {
+        system(CTID_COLUMN, "ctid", sql_types::Oid::TID)?;
         system(catalog::CMIN_COLUMN, "cmin", sql_types::Oid::CID)?;
         system(catalog::CMAX_COLUMN, "cmax", sql_types::Oid::CID)?;
     }

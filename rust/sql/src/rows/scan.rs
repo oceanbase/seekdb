@@ -120,6 +120,7 @@ impl Access<'_> {
                 columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::XID.sql_type(), nullable: false });
             }
             if need_cid {
+                columns.push(sql_types::ColumnDesc::new(sql_types::Oid::TID.sql_type(), false));
                 columns.extend((0..2).map(|_| sql_types::ColumnDesc::new(sql_types::Oid::CID.sql_type(), false)));
             }
             RowLayout::new(columns)
@@ -507,7 +508,7 @@ pub(crate) enum QueryCursor<'a> {
 /// stored row or growing its value buffer.
 struct ScanRow<'a> {
     data: values::Row,
-    origin: Option<(&'a RowLayout, Oid, Option<u32>, Option<u32>)>,
+    origin: Option<(&'a RowLayout, Oid, Option<u32>, Option<(i64, u32)>)>,
 }
 
 impl RowAccess for ScanRow<'_> {
@@ -520,8 +521,13 @@ impl RowAccess for ScanRow<'_> {
         ty: &'a sql_types::SqlType,
     ) -> Result<values::ScalarValueView<'a>, values::Error> {
         if let Some((layout, oid, writer, command)) = self.origin {
-            if slot > self.data.column_count() && layout.column(slot).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::CID) {
-                return values::ScalarValueView::signed_with_type(ty, i64::from(command.ok_or(values::Error::InvalidRow)?));
+            if let Some((tid, word)) = command {
+                if slot == self.data.column_count() + 2 {
+                    return values::ScalarValueView::signed_with_type(ty, tid);
+                }
+                if slot > self.data.column_count() + 2 && slot < layout.len() {
+                    return values::ScalarValueView::signed_with_type(ty, word.into());
+                }
             }
             if slot == self.data.column_count() {
                 return values::ScalarValueView::signed_with_type(ty, oid.into());
@@ -561,10 +567,13 @@ fn has_command(layout: &RowLayout) -> bool {
 pub(crate) fn command_word(
     commands: Option<&std::cell::RefCell<super::commands::HeapCommands>>,
     table: &Relation, row: &[ScalarValue],
-) -> error::Result<u32> {
+) -> error::Result<(i64, u32)> {
     let key = row[table.codec().primary_slot()].as_i64().map_err(scalar::Error::from)?
         .ok_or_else(sql_error::invalid_row)?;
-    Ok(commands.ok_or_else(sql_error::unsupported)?.borrow().raw(table.leaf()?.base.tablet, key))
+    let state = commands.ok_or_else(sql_error::unsupported)?.borrow();
+    let tablet = table.leaf()?.base.tablet;
+    let tid = state.tuple_id(tablet, key.try_into()?).ok_or_else(sql_error::invalid_row)?;
+    Ok((tid.packed(), state.raw(tablet, key)))
 }
 
 pub(crate) struct StoredCursor<'a> {
@@ -829,7 +838,8 @@ impl<'tx> IndexReader for Access<'tx> {
                 values.push(ScalarValue::bigint(i64::from(writer.ok_or_else(sql_error::invalid_row)?)));
             }
             if need_cid {
-                let word = command_word(self.commands, leaf, &values)?;
+                let (tid, word) = command_word(self.commands, leaf, &values)?;
+                values.push(ScalarValue::bigint(tid));
                 values.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
             }
             Ok(values)

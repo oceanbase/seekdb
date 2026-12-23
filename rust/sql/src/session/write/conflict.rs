@@ -666,7 +666,7 @@ impl Conflict {
                     values.extend_from_within(..width);
                 }
                 writer.writer.returned.as_mut().ok_or_else(sql_error::unsupported)?.push(crate::rows::write::ReturnedRow {
-                    row: values::Row::from_values(values), event: catalog::TriggerEvent::Update, old_xmin: None, old_table: leaf, table: leaf,
+                    row: values::Row::from_values(values), event: catalog::TriggerEvent::Update, old_heap: None, old_xmin: None, old_table: leaf, table: leaf,
                 });
                 return Ok(true);
             }

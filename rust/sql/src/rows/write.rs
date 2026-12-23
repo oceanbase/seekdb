@@ -56,6 +56,7 @@ pub(crate) struct Writer<'a> {
 pub(crate) struct ReturnedRow {
     pub row: Row,
     pub event: catalog::TriggerEvent,
+    pub old_heap: Option<(i64, u32)>,
     pub old_xmin: Option<u32>,
     pub old_table: catalog::Oid,
     pub table: catalog::Oid,
@@ -463,7 +464,7 @@ impl StatementRows<'_, '_> {
             }
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Insert,
-                old_table: storage.oid(), old_xmin: None, table: storage.oid(),
+                old_heap: None, old_table: storage.oid(), old_xmin: None, table: storage.oid(),
             });
         }
         Ok(true)
@@ -845,7 +846,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Delete,
-                old_table: storage.oid(), old_xmin, table: storage.oid(),
+                old_heap: None, old_table: storage.oid(), old_xmin, table: storage.oid(),
             });
         }
         Ok(true)
@@ -977,15 +978,16 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
         };
-        {
+        let old_heap = {
             let mut commands = self.writer.session.commands.borrow_mut();
             commands.retire(source, before)?;
             if moved || changed {
                 commands.insert(dest, &physical_key)?;
+                None
             } else {
-                commands.replace(dest, &physical_key)?;
+                commands.replace(dest, &physical_key, after)?
             }
-        }
+        };
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own };
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, dest, moved, Some(old), Some(written))?;
         self.check_view(dest, after)?;
@@ -1010,7 +1012,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Update,
-                old_table: source.oid(), old_xmin: None, table: dest.oid(),
+                old_heap, old_table: source.oid(), old_xmin: None, table: dest.oid(),
             });
         }
         Ok(true)
