@@ -57,6 +57,8 @@ pub(super) struct Cursor {
     scroll: bool,
     binary: bool,
     position: Option<Position>,
+    // Keep repeated OIDs: each locked alias is a separate row reference.
+    lock_targets: Option<Vec<catalog::Oid>>,
     command_mark: usize,
     command_source: Option<(engine::TabletId, Vec<usize>)>,
     current: Option<i64>,
@@ -517,8 +519,13 @@ impl Session {
         let mut cursor = self.ready_cursor(node, scroll, tracked, pending, columns, rows);
         cursor.relations.extend(locked_relations);
         let columns = &cursor.columns;
-        if cursor.position.is_none() && node.contains_query_lock() {
-            let select = node.as_query().ok_or_else(sql_error::unsupported)?;
+        if node.contains_query_lock() {
+            let Some(select) = node.as_query() else { return Ok(cursor) };
+            if select.lock().is_none() || select.with_clause().definitions().len() != 0 {
+                return Ok(cursor);
+            }
+            cursor.lock_targets = Self::locked_targets(&self.read_access()?, select);
+            if cursor.position.is_some() || select.sources().len() != 1 { return Ok(cursor); }
             let table = self.cursor_table(select.sources())?;
             let codec = table.codec();
             let key = if table.primary_name.is_some() {
@@ -542,6 +549,22 @@ impl Session {
         Ok(cursor)
     }
 
+    fn locked_targets(access: &super::Access<'_>, select: parser::query::Query<'_>) -> Option<Vec<catalog::Oid>> {
+        let mut targets = Vec::new();
+        for source in select.sources() {
+            let table = source.as_named_query_table()?;
+            let name = table.alias.unwrap_or(table.name).as_text();
+            if !select.lock_targets().is_empty() && !select.lock_targets().iter().any(|t| t.as_text() == name) {
+                continue;
+            }
+            let relation = access.table(crate::TableReference {
+                name: table.name.as_text(), schema: table.schema.map(Node::as_text),
+            }).ok()?;
+            targets.push(relation.oid());
+        }
+        Some(targets)
+    }
+
     fn track_heap(access: &super::Access<'_>, node: &Node) -> Option<HeapScan> {
         let q = node.as_query()?;
         // A CTE can shadow a catalog table. Never derive a write target
@@ -556,8 +579,15 @@ impl Session {
             let expr = p.expression().as_node();
             expr.column_path().is_some() || expr.wildcard_path().is_some()
         }) { return None; }
-        let [source] = q.sources() else { return None };
-        let name = source.as_named_query_table()?;
+        let (name, qualifier) = match (q.sources(), q.lock_targets()) {
+            ([source], _) => (source.as_named_query_table()?, None),
+            (sources, [target]) => {
+                let table = sources.iter().filter_map(Node::as_named_query_table)
+                    .find(|t| t.alias.unwrap_or(t.name).as_text() == target.as_text())?;
+                (table, Some(target))
+            }
+            _ => return None,
+        };
         if !name.columns.is_empty() || name.snapshot.is_some() || name.sampling.is_some() { return None; }
         let table = access.table(crate::TableReference {
             name: name.name.as_text(), schema: name.schema.map(Node::as_text),
@@ -568,7 +598,7 @@ impl Session {
         Some(HeapScan {
             relation: table.oid(),
             tablet: table.leaf().ok()?.base.tablet,
-            query: node.with_cursor_column(catalog::ROWID_NAME)?,
+            query: node.with_cursor_column(qualifier, catalog::ROWID_NAME)?,
         })
     }
 
@@ -594,7 +624,7 @@ impl Session {
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, position, command_mark: self.commands.borrow().mark(), command_source, current: None }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, position, lock_targets: None, command_mark: self.commands.borrow().mark(), command_source, current: None }
     }
 
     fn buffer_limit(&self) -> error::Result<usize> {
@@ -716,7 +746,20 @@ impl Session {
         let mutation = returning.as_ref().map_or(node, |(write, _)| write);
         let sources = mutation.as_update().map(|u| u.sources())
             .or_else(|| mutation.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
-        let table = self.cursor_table(sources)?;
+        let [source] = sources else { return Err(sql_error::unsupported()) };
+        let target = source.as_named_query_table().ok_or_else(sql_error::unsupported)?;
+        let table = self.read_access()?.positioned_table(crate::TableReference {
+            name: target.name.as_text(), schema: target.schema.map(Node::as_text),
+        })?;
+        if let Some(targets) = &cursor.lock_targets {
+            let count = targets.iter().filter(|oid| **oid == table.oid()).count();
+            if count != 1 {
+                let reason = if count == 0 { "does not have a FOR UPDATE/SHARE reference" }
+                    else { "has multiple FOR UPDATE/SHARE references" };
+                return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+                    format!(r#"cursor "{name}" {reason} to table "{}""#, table.name)).into());
+            }
+        }
         let Some(key) = cursor.position.as_ref().filter(|p| p.relation == table.oid()) else {
             return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
                 format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name)).into());

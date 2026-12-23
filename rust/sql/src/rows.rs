@@ -513,8 +513,20 @@ impl Access<'_> {
     }
 
     pub(crate) fn table(&self, source: TableReference<'_>) -> error::Result<Relation> {
+        self.open_table(source, false)
+    }
+
+    pub(crate) fn positioned_table(&self, source: TableReference<'_>) -> error::Result<Relation> {
+        self.open_table(source, true)
+    }
+
+    fn open_table(&self, source: TableReference<'_>, positioned: bool) -> error::Result<Relation> {
         self.read_relation(table_name(source)?, |r| {
             r.authorize(self.actor()?, None, Privileges::SELECT)?;
+            if positioned && r.is_view() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    "WHERE CURRENT OF on a view is not implemented").into());
+            }
             require_populated(&r)?;
             Ok(r.open()?)
         })
