@@ -98,6 +98,9 @@ fn apply_conversion(
         ArgumentConversion::Unknown(target) if !target.is_builtin() && catalog.is_enum(target)? => {
             coerce(catalog, value, catalog.enum_type(target)?, Coercion::Implicit)
         }
+        ArgumentConversion::Derived(target) if !target.is_builtin() => {
+            coerce(catalog, value, catalog.declaration(target)?, Coercion::Implicit)
+        }
         ArgumentConversion::Derived(target) | ArgumentConversion::Unknown(target) => {
             let ty = result_collation(target.sql_type(), std::iter::once(&value))?;
             coerce(catalog, value, ty, Coercion::Implicit)
