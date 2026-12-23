@@ -1,0 +1,23 @@
+--disable_query_log
+create temp table numbers(i int);
+insert into numbers values(1);
+begin;
+declare c no scroll cursor for select * from numbers;
+fetch relative 0 from c;
+fetch next from c;
+move relative 0 from c;
+--error 55000
+fetch relative 0 from c;
+rollback;
+begin;
+declare c cursor for select * from numbers for update;
+fetch next from c;
+--error 55000
+fetch forward 0 from c;
+rollback;
+begin;
+declare c no scroll cursor for select * from numbers;
+fetch all from c;
+fetch relative 0 from c;
+rollback;
+drop table numbers;

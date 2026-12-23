@@ -81,9 +81,13 @@ impl Cursor {
         Some((*tablet, commands.page_at(*tablet, id, self.command_mark)?))
     }
 
-    fn move_to(&mut self, motion: parser::CursorMotion) -> error::Result<std::ops::Range<usize>> {
+    fn move_to(&mut self, motion: parser::CursorMotion, move_only: bool) -> error::Result<std::ops::Range<usize>> {
         use parser::CursorMotion::*;
         let target = match motion {
+            // MOVE 0 only tests the position. FETCH 0 must revisit the
+            // current tuple, which a forward-only scan cannot do.
+            Traverse(0) | Relative(0) if !move_only && !self.scroll
+                && (1..=self.rows.len()).contains(&self.at) => return Err(Self::forward_only()),
             Traverse(n) => return self.move_by(n.unsigned_abs() as usize, n < 0),
             Relative(n) => self.at.saturating_add_signed(n as isize),
             Absolute(n) if n < 0 => (self.rows.len() + 1).saturating_add_signed(n as isize),
@@ -198,9 +202,9 @@ impl Portals {
         self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
     }
 
-    fn advance(&mut self, name: &str, motion: parser::CursorMotion, limit: usize, commands: &crate::rows::commands::HeapCommands) -> error::Result<std::ops::Range<usize>> {
+    fn advance(&mut self, name: &str, motion: parser::CursorMotion, move_only: bool, limit: usize, commands: &crate::rows::commands::HeapCommands) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
-        let rows = cursor.move_to(motion)?;
+        let rows = cursor.move_to(motion, move_only)?;
         // Positions belong to portals. CLOSE, rollback and end-of-scan release
         // their page automatically. Readers on the same block share a buffer.
         if cursor.pinned_page(commands).is_some() {
@@ -413,7 +417,7 @@ impl Session {
                 self.materialize_cursor(name)?;
             }
             let limit = self.buffer_limit()?;
-            let span = self.activity.cursors.get_mut().advance(name, motion, limit, &self.commands.borrow())?;
+            let span = self.activity.cursors.get_mut().advance(name, motion, command.move_only(), limit, &self.commands.borrow())?;
             if command.move_only() {
                 return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
             }
@@ -617,7 +621,7 @@ impl Session {
                     *settings = Some(changed);
                 }
             }
-            let rows = self.activity.cursors.borrow_mut().advance(name, motion, self.buffer_limit()?, &self.commands.borrow())?;
+            let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), self.buffer_limit()?, &self.commands.borrow())?;
             return Ok(rows.len() as u64);
         } else {
             self.activity.cursors.borrow_mut().close(name)?;
