@@ -870,6 +870,7 @@ enum Operator {
         launched: Option<usize>,
     },
     Function {
+        table: bool,
         name: String,
         schema: Option<String>,
         alias: String,

@@ -93,7 +93,7 @@ impl Plan {
     ) -> error::Result<QueryRows> {
         let times = summary.map(Summary::times);
         if json {
-            json_plan::output(self.json(), reads, times)
+            json_plan::output(self.json(), reads, times, self.has_table_function())
         } else {
             let (columns, mut lines) = text(self);
             if let Some((planning, execution)) = times {

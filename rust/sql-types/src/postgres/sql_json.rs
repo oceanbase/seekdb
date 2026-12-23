@@ -61,6 +61,39 @@ pub struct PathSpec {
 }
 
 impl PathSpec {
+    pub fn render_options(self, fields: &[String]) -> Option<String> {
+        let mut result = String::new();
+        match self.wrapper {
+            Wrapper::None if self.function == PathFunction::Query => {
+                result.push_str(" WITHOUT WRAPPER")
+            }
+            Wrapper::None => (),
+            Wrapper::Always => result.push_str(" WITH UNCONDITIONAL WRAPPER"),
+            Wrapper::Conditional => result.push_str(" WITH CONDITIONAL WRAPPER"),
+        }
+        if self.omit_quotes {
+            result.push_str(" OMIT QUOTES");
+        } else if self.function == PathFunction::Query {
+            result.push_str(" KEEP QUOTES");
+        }
+        let mut defaults = fields.iter();
+        for (behavior, clause) in [(self.empty, "EMPTY"), (self.error, "ERROR")] {
+            let behavior = match behavior {
+                Behavior::Null => continue,
+                Behavior::Error => "ERROR",
+                Behavior::True => "TRUE",
+                Behavior::False if self.function == PathFunction::Exists => continue,
+                Behavior::False => "FALSE",
+                Behavior::Unknown => "UNKNOWN",
+                Behavior::Array => "EMPTY ARRAY",
+                Behavior::Object => "EMPTY OBJECT",
+                Behavior::Default => &format!("DEFAULT {}", defaults.next()?),
+            };
+            result.push_str(&format!(" {behavior} ON {clause}"));
+        }
+        Some(result)
+    }
+
     // The first two arguments are the context item and path, then each
     // PASSING name/value pair. DEFAULT expressions must be evaluated lazily.
     pub fn inputs(self) -> usize {
@@ -230,34 +263,7 @@ impl SqlJson {
                 if spec.function != PathFunction::Exists {
                     result.push_str(&format!(" RETURNING {ty}"));
                 }
-                match spec.wrapper {
-                    Wrapper::None if spec.function == PathFunction::Query => {
-                        result.push_str(" WITHOUT WRAPPER")
-                    }
-                    Wrapper::None => (),
-                    Wrapper::Always => result.push_str(" WITH UNCONDITIONAL WRAPPER"),
-                    Wrapper::Conditional => result.push_str(" WITH CONDITIONAL WRAPPER"),
-                }
-                if spec.omit_quotes {
-                    result.push_str(" OMIT QUOTES");
-                } else if spec.function == PathFunction::Query {
-                    result.push_str(" KEEP QUOTES");
-                }
-                let mut defaults = fields[spec.inputs()..].iter();
-                for (behavior, clause) in [(spec.empty, "EMPTY"), (spec.error, "ERROR")] {
-                    let behavior = match behavior {
-                        Behavior::Null => continue,
-                        Behavior::Error => "ERROR",
-                        Behavior::True => "TRUE",
-                        Behavior::False if spec.function == PathFunction::Exists => continue,
-                        Behavior::False => "FALSE",
-                        Behavior::Unknown => "UNKNOWN",
-                        Behavior::Array => "EMPTY ARRAY",
-                        Behavior::Object => "EMPTY OBJECT",
-                        Behavior::Default => &format!("DEFAULT {}", defaults.next()?),
-                    };
-                    result.push_str(&format!(" {behavior} ON {clause}"));
-                }
+                result.push_str(&spec.render_options(&fields[spec.inputs()..])?);
                 result.push(')');
                 return Some(result);
             }

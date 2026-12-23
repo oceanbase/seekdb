@@ -14,6 +14,7 @@
 
 //! Render stored definitions with names from the very snapshot that restored
 //! their OIDs and column identities. Never rebind an original SQL spelling.
+mod json_table;
 use super::{Class, Error, Oid, Operator, Proc, Resolver, Result};
 use query::{
     ColumnIdentity, ColumnRef, Expr, Function, JoinKind, LiteralForm, LogicalOperator, Predicate, Query,
@@ -1162,6 +1163,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     RangeTableEntry::Derived { query, .. } => format!("({})", self.select(query, None)?),
                     RangeTableEntry::Generator { argument, cast, ordinality, columns, .. } => {
                         let mut text = self.expr(argument)?;
+                        if matches!(argument, Expr::Call{ function:Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)),..}){
+                            if self.pretty && argument.any_child(json_table::references_column) {text.insert_str(0,"LATERAL ");}
+                            if entry.visible_name()!=b"json_table" {
+                                text.push(' ');
+                                text.push_str(&self.visible_alias(0,index.0)?);
+                            }
+                            return Ok(text);
+                        }
                         if *cast {
                             let ty = argument.sql_type().ok_or(Error::InvalidCatalog)?;
                             let target = self.resolver.format_type(ty.oid(), Some(ty.typmod()))?;
@@ -1937,6 +1946,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     call
                 }
+                Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)) =>
+                    self.json_table(e, 12, &mut 0)?,
                 Function::SqlJson(op) => {
                     use sql_types::postgres::sql_json::SqlJson;
                     let mut fields = operands.iter().map(|field| self.expr(field)).collect::<Result<Vec<_>>>()?;

@@ -1540,9 +1540,15 @@ impl Calls<'_> {
 
 impl ExecutionServices for Calls<'_> {
     fn json_path(&self, spec:sql_types::postgres::sql_json::PathSpec, args:&[(ScalarValue,Oid)],
-        result:&sql_types::SqlType, context:sql_function::FunctionContext<'_>)
+        result:&sql_types::SqlType, context:sql_function::FunctionContext<'_>, column:Option<&str>)
         -> Result<sql_function::JsonPathOutput, FunctionError> {
-        self.query_json_path(spec,args,result,context).map_err(|e|self.service_failure(e))
+        self.query_json_path(spec,args,result,context).map_err(|e| {
+            let err = match column {
+                Some(name) => json_path::column_error(e,name),
+                None => e,
+            };
+            self.service_failure(err)
+        })
     }
 
     fn json_default(&self, spec:sql_types::postgres::sql_json::PathSpec, index:usize,

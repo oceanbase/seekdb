@@ -40,6 +40,7 @@ struct Scan<'a, 'b> {
     passing: Vec<(ScalarValue, Oid)>,
     raise: bool,
     reserve: &'b mut dyn FnMut(usize) -> bool,
+    fields: &'a [(String, SqlType)],
     current: Vec<ScalarValue>,
     rows: Vec<Vec<ScalarValue>>,
 }
@@ -87,7 +88,19 @@ impl Scan<'_, '_> {
                         values.extend_from_slice(&self.passing);
                         let svc = self.context.functions.services;
                         let ty = col.result_type();
-                        match svc.json_path(spec, &values, ty, self.context.functions)? {
+                        let name = self
+                            .fields
+                            .get(slot)
+                            .ok_or(Error::InvalidProgram)?
+                            .0
+                            .as_str();
+                        match svc.json_path(
+                            spec,
+                            &values,
+                            ty,
+                            self.context.functions,
+                            Some(name),
+                        )? {
                             sql_function::JsonPathOutput::Value(value) => value,
                             sql_function::JsonPathOutput::Default(i) => {
                                 let default = args
@@ -155,6 +168,7 @@ pub(super) fn evaluate(
         passing: vec![],
         raise: error == Behavior::Error,
         reserve,
+        fields,
         current: vec![ScalarValue::NULL; fields.len()],
         rows: vec![],
     };

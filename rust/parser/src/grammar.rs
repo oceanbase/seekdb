@@ -1112,6 +1112,9 @@ peg::parser! {
                 Node::column(vec![Name { text:text.to_owned(),quoted:false,start,end }],false,start,end)
             }
         rule valid_function(parts: &[Name], start: usize) = failure:position!() {?
+            if mode.postgres && parts.len()==1 && !parts[0].quoted && parts[0].text.eq_ignore_ascii_case("json_table"){
+                return Err(diagnostics.record("invalid function name",crate::Span { start:failure,end:failure+1 },failure));
+            }
             if parts.len()!=1 || parts[0].quoted || (valid_function_name(&parts[0].text)
                 && (mode.postgres || !parts[0].text.eq_ignore_ascii_case("unnest"))) { Ok(()) }
             else { Err(diagnostics.record("invalid function name",crate::Span { start,end:parts[0].end },failure)) }

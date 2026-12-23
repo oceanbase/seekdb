@@ -41,7 +41,7 @@ pub enum JsonPathOutput {
 
 pub trait ExecutionServices {
     fn json_path(&self, spec: sql_types::postgres::sql_json::PathSpec, inputs:&[(ScalarValue,Oid)],
-        result:&sql_types::SqlType, context:FunctionContext<'_>) -> Result<JsonPathOutput, FunctionError> {
+        result:&sql_types::SqlType, context:FunctionContext<'_>, _column:Option<&str>) -> Result<JsonPathOutput, FunctionError> {
         crate::builtins::jsonpath::stored_path(spec, inputs, result, context)
     }
 

@@ -39,6 +39,7 @@ impl Step {
             Operator::MergeOrder { .. } | Operator::Sort { presorted: 0, .. } => "Sort",
             Operator::Sort { .. } => "Incremental Sort",
             Operator::SetOp { .. } => "SetOp",
+            Operator::Function { table:true,.. } => "Table Function Scan",
             Operator::Function { .. } => "Function Scan",
             Operator::Values(_) => "Values Scan",
             Operator::Append { .. } => "Append",
@@ -167,12 +168,13 @@ impl Plan {
                     }
                 }
                 Operator::Function {
+                    table,
                     name,
                     schema,
                     alias,
                     ..
                 } => {
-                    line.push_str("Function Scan on ");
+                    line.push_str(if *table {"Table Function Scan on "} else {"Function Scan on "});
                     if let Some(schema) = schema {
                         line.push_str(&quote(schema.clone()));
                         line.push('.');
@@ -368,6 +370,10 @@ impl Plan {
         lines
     }
 
+    pub(in crate::session) fn has_table_function(&self) -> bool {
+        self.steps.iter().any(|step| matches!(step.op, Operator::Function { table: true, .. }))
+    }
+
     pub(in crate::session) fn json(&self) -> Value {
         let steps = &self.steps;
         let mut plans: Vec<Value> = Vec::with_capacity(steps.len());
@@ -484,12 +490,18 @@ impl Plan {
                     plan["Alias"] = json!(alias);
                 }
                 Operator::Function {
+                    table,
                     name,
                     schema,
                     alias,
                     ..
                 } => {
-                    plan["Function Name"] = json!(name);
+                    if *table {
+                        plan["Parallel Aware"] = json!(false);
+                        plan["Async Capable"] = json!(false);
+                        plan["Disabled"] = json!(false);
+                    }
+                    plan[if *table {"Table Function Name"} else {"Function Name"}] = json!(name);
                     plan["Alias"] = json!(alias);
                     if let Some(schema) = schema {
                         plan["Schema"] = json!(schema);

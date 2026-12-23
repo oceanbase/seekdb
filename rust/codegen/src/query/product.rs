@@ -202,10 +202,6 @@ pub(super) fn build<C: PlanCatalog>(
     }
     // A factor absent from the key only repeats existing values. Without
     // estimated fan-out, one sort followed by Unique is cheaper.
-    fn uses(expr: &Expr, pos: usize) -> bool {
-        matches!(expr, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == pos)
-            || expr.any_child(|child| uses(child, pos))
-    }
     spec.hash_distinct = catalog.hash_aggregation_enabled() && inputs.iter().any(|(rows, pos, _)| {
         *rows > 1.0 && !spec.projection.iter().any(|t| uses(&t.expression, *pos))
     });
@@ -741,4 +737,31 @@ pub(super) fn lateral_row<T, I>(inner: &Inner<T, I>, width: usize) -> Option<Pro
         items: fields,
         memo_slots: *memo_slots,
     })
+}
+
+fn uses(expr: &Expr, pos: usize) -> bool {
+    matches!(expr, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == pos)
+        || expr.any_child(|child| uses(child, pos))
+}
+
+/// Consider the second series as the driver of a parameterized join.
+/// Both leading functions must be independent, bounded and interchangeable.
+/// PG builds a parameterized path for the first relation and the dependent
+/// function, with the other parameter supplied by the outer loop.
+pub(super) fn lateral_driver(left:&LogicalPlan<'_>,right:&LogicalPlan<'_>,child:&LogicalPlan<'_>)->bool{
+    let (Some(a),Some(b))=(cardinality(left),cardinality(right)) else{return false};
+    let (LogicalPlan::FunctionScan{argument:x,..},LogicalPlan::FunctionScan{argument:y,..},
+        LogicalPlan::FunctionScan{argument:dependent,probes,..})=(left,right,child) else{return false};
+    a>=b && b>1 && x.sql_type()==y.sql_type() && probes.is_empty() && uses(dependent,0) && uses(dependent,1)
+}
+
+pub(super) fn drive_second_series<T,I>(mut root:PhysicalNode<T,I>)->PhysicalNode<T,I>{
+    use executor::plan::PhysicalNode as Node;
+    let Node::Join{outer,inner:Inner::Query(plan),method:JoinMethod::NestedLoop{probe:None},condition}=&mut root else{return root};
+    if condition.lateral || !condition.predicates.is_empty() || !matches!(&**outer,Node::FunctionScan{input:None,..})
+        || !matches!(&plan.root,Node::FunctionScan{input:None,..}) {return root}
+    std::mem::swap(outer.as_mut(),&mut plan.root);
+    // The caller still addresses the two series in FROM order.
+    let items=[1,0].into_iter().map(|i|ProjectionItem::Forward(scalar::InputSlot(i))).collect();
+    Node::Projection{input:Box::new(root),expressions:Projection::Expressions{items,memo_slots:0}}
 }

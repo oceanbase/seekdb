@@ -114,6 +114,14 @@ pub(super) fn bind(
         if oid == Oid::TEXT && matches!(value, Expr::Literal(_)) {
             continue;
         }
+        if oid == Oid::JSONB && matches!(InputType::of(value), InputType::String(_)) {
+            *value = coerce(
+                catalog,
+                std::mem::replace(value, Expr::Null),
+                Oid::TEXT.sql_type(),
+                Coercion::Explicit,
+            )?;
+        }
         *value = coerce(
             catalog,
             std::mem::replace(value, Expr::Null),
@@ -121,6 +129,7 @@ pub(super) fn bind(
             Coercion::Explicit,
         )?;
     }
+    path::normalize_constants(&mut values[..op.inputs()]);
     let ty = match op {
         TableOp::Ordinality => Oid::INT4.sql_type(),
         TableOp::Column(mut spec) => {

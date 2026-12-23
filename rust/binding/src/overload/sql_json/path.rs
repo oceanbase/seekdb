@@ -217,9 +217,20 @@ pub(super) fn bind_path(
             )?;
         }
     }
+    normalize_constants(&mut values[..2]);
+    Ok(Expr::Call {
+        function: Function::SqlJson(SqlJson::Path(spec)),
+        operands: values.into(),
+        return_type: result,
+        sql: None,
+        nullable: true,
+    })
+}
+
+pub(super) fn normalize_constants(fields: &mut [Expr]) {
     // Store typed constants in their PostgreSQL output form. Expressions
     // such as a dynamically assembled path must still be evaluated at runtime.
-    for field in &mut values[..2] {
+    for field in fields {
         let Expr::Call {
             function: Function::Cast | Function::CatalogCast { .. },
             operands,
@@ -248,11 +259,4 @@ pub(super) fn bind_path(
             }
         }
     }
-    Ok(Expr::Call {
-        function: Function::SqlJson(SqlJson::Path(spec)),
-        operands: values.into(),
-        return_type: result,
-        sql: None,
-        nullable: true,
-    })
 }

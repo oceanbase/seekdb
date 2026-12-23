@@ -88,6 +88,13 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         for item in &mut query.projection {
             projected_membership(&mut item.expression);
         }
+        // Function arguments consume values. Convert IN/ANY sublinks into
+        // array probes before collecting the scan's scalar dependencies.
+        for relation in &mut query.relations {
+            if let RangeTableEntry::Generator { argument, .. } = relation {
+                projected_membership(argument);
+            }
+        }
     }
     let mut row_tests = std::collections::BTreeMap::new();
     if !query.subqueries.is_empty() {

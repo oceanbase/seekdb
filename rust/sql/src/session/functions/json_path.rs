@@ -23,6 +23,19 @@ use sql_types::{
     Oid, SqlType,
 };
 
+pub(super) fn column_error(err: error::Error, name: &str) -> error::Error {
+    let mut d = match crate::into_diagnostic(err) {
+        Ok(d) => d,
+        Err(e) => return e.into(),
+    };
+    if d.state == SqlState::NO_SQL_JSON_ITEM {
+        d.message = format!("no SQL/JSON item found for specified path of column \"{name}\"");
+    } else if d.state == SqlState::MORE_THAN_ONE_SQL_JSON_ITEM {
+        d.message=format!("JSON path expression for column \"{name}\" must return single item when no wrapper is requested");
+    }
+    d.into()
+}
+
 pub(super) fn behavior_error(
     err: error::Error,
     empty: bool,
@@ -39,7 +52,8 @@ pub(super) fn behavior_error(
     // Failures while checking a DEFAULT domain or evaluating its expression
     // are hard errors. Literal typmod errors retain the input routine detail.
     if !matches!(&reason.state.code()[..2], "22" | "23")
-        || matches!(reason.state.code(), "22001" | "22003" | "22012" | "22026")
+        || label == "DEFAULT"
+            && matches!(reason.state.code(), "22001" | "22003" | "22012" | "22026")
     {
         return reason.into();
     }
@@ -93,6 +107,7 @@ impl Calls<'_> {
                 serde_json::from_str::<String>(raw).map_err(|_| scalar::Error::InvalidText)?;
             decoded.as_str()
         } else if value
+            && !ty.is_domain()
             && matches!(oid, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)
             && matches!(raw, "true" | "false")
         {
@@ -146,9 +161,15 @@ impl Calls<'_> {
                 )
                 .into())
             }
-            Behavior::True | Behavior::False => {
-                self.path_result(spec,if behavior==Behavior::True {"true"}else{"false"},ty)
-            }
+            Behavior::True | Behavior::False => self.path_result(
+                spec,
+                if behavior == Behavior::True {
+                    "true"
+                } else {
+                    "false"
+                },
+                ty,
+            ),
             Behavior::Array | Behavior::Object => self.path_result(
                 spec,
                 if behavior == Behavior::Object {

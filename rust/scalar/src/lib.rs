@@ -1566,7 +1566,7 @@ impl PhysicalExpr {
                 let inputs = arguments.get(..spec.inputs()).ok_or(Error::InvalidProgram)?;
                 let values = inputs.iter().map(|arg| child(arg).map(|v| (v,arg.result_type().base_type().oid())))
                     .collect::<Result<Vec<_>,_>>()?;
-                match services.json_path(*spec, &values, self.result_type(), context.functions)? {
+                match services.json_path(*spec, &values, self.result_type(), context.functions, None)? {
                     JsonPathOutput::Value(value) => Ok(value),
                     JsonPathOutput::Default(index) => {
                         let arg = arguments.get(index).ok_or(Error::InvalidProgram)?;
