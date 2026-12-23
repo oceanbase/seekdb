@@ -1783,7 +1783,7 @@ impl Session {
         let statement = self
             .timeout(variables::Key::StatementTimeout)
             .and_then(|timeout| Instant::now().checked_add(timeout));
-        let transaction = self.active.as_ref().and_then(engine::Transaction::deadline);
+        let transaction = self.active.as_ref().map_or(self.implicit_deadline, engine::Transaction::deadline);
         let control = match (statement, transaction) {
             (Some(end), Some(transaction)) if transaction <= end => {
                 ExecContext::transaction_deadline(transaction, None)

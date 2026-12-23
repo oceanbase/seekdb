@@ -687,7 +687,7 @@ fn transaction(failure: Failure) -> Diagnostic {
             SqlState::QUERY_CANCELED,
             "canceling statement due to user request",
         ),
-        TimedOut => (SqlState::QUERY_CANCELED, "transaction timeout"),
+        TimedOut => return Diagnostic::transaction_timeout(),
         Conflict => (SqlState::LOCK_NOT_AVAILABLE, "row lock conflict"),
         StaleSchema | StaleWrite => (
             SqlState::SERIALIZATION_FAILURE,

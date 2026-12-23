@@ -264,7 +264,22 @@ impl Connection {
                 State::AwaitingStartup | State::AuthenticationInProgress => {
                     timeout_at(deadline, socket.next()).await.unwrap_or(None)
                 }
-                _ => socket.next().await,
+                _ => {
+                    let end = self.query.session.lock().unwrap().transaction_deadline();
+                    if let Some(end) = end {
+                        let next = timeout_at(Instant::from_std(end), socket.next()).await;
+                        // A buffered command can win the poll even after expiry.
+                        if next.is_err() || std::time::Instant::now() >= end {
+                            let mut error = errors::diagnostic(sql_error::Diagnostic::transaction_timeout());
+                            errors::ProtocolErrors.on_error(&socket, &mut error);
+                            process_error(&mut socket, error, true).await?;
+                            break;
+                        }
+                        next.unwrap()
+                    } else {
+                        socket.next().await
+                    }
+                }
             };
             let Some(Ok(message)) = next else { break };
             if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
@@ -292,7 +307,8 @@ impl Connection {
             if let Err(mut error) = result {
                 self.query.on_error(&socket, &mut error);
                 let fatal = error.is_fatal();
-                process_error(&mut socket, error, extended).await?;
+                // A fatal error closes the socket without ReadyForQuery.
+                process_error(&mut socket, error, extended || fatal).await?;
                 if fatal { break; }
             }
             if cancelling { break; }

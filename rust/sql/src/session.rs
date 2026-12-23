@@ -308,6 +308,7 @@ pub struct Session {
     sequences: std::cell::RefCell<catalog::SequenceSession>,
     large_objects: RefCell<functions::Descriptors>,
     transaction_timestamp: i64,
+    implicit_deadline: Option<Instant>,
     // A READ COMMITTED query need not leave an engine snapshot behind.
     mode_fixed: bool,
     settings: SessionSettings,
@@ -413,6 +414,7 @@ impl Session {
             sequences: Default::default(),
             large_objects: Default::default(),
             transaction_timestamp: 0,
+            implicit_deadline: None,
             mode_fixed: false,
             settings: SessionSettings::inherit(snapshot),
             next: TransactionOverrides::default(),
@@ -584,7 +586,7 @@ impl Session {
                     self.portals.restore(name, true);
                 self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
-                    return Ok(());
+                    return self.refresh_transaction_timeout();
                 }
             }
             self.failed_mode = Some(Self::transaction_mode(tx));
@@ -635,13 +637,29 @@ impl Session {
     }
 
     fn timeout(&self, key: Key) -> Option<Duration> {
-        match (key, self.settings.get(key)?) {
-            (Key::StatementTimeout | Key::LockTimeout, Setting::Integer(ms)) =>
-                (*ms != 0).then(|| Duration::from_millis(*ms)),
-            (Key::TransactionTimeout, Setting::Signed(us)) =>
-                u64::try_from(*us).ok().map(Duration::from_micros),
-            _ => unreachable!("invalid timeout setting"),
+        let Setting::Integer(ms) = self.settings.get(key)? else { unreachable!("invalid timeout setting") };
+        (*ms != 0).then(|| Duration::from_millis(*ms))
+    }
+
+    /// Only an open transaction can expire while waiting for the frontend.
+    pub fn transaction_deadline(&self) -> Option<Instant> {
+        self.active.as_ref().and_then(Transaction::deadline)
+    }
+
+    fn new_deadline(&self) -> Option<Instant> {
+        self.timeout(Key::TransactionTimeout).and_then(|limit| Instant::now().checked_add(limit))
+    }
+
+    fn refresh_transaction_timeout(&mut self) -> error::Result<()> {
+        let Some(tx) = self.active.as_ref() else { return Ok(()) };
+        let armed = tx.deadline().is_some();
+        // PostgreSQL keeps the original timer on a positive-to-positive
+        // change. Enabling it inside a transaction starts it at SET time.
+        if armed != self.timeout(Key::TransactionTimeout).is_some() {
+            let deadline = self.new_deadline();
+            self.instance.engine().set_deadline(self.active.as_mut().unwrap(), deadline)?;
         }
+        Ok(())
     }
 
     fn reset_wait_limits(&mut self) {
@@ -715,6 +733,7 @@ impl Session {
     }
 
     fn set_transaction_timestamp(&mut self) -> error::Result<()> {
+        self.implicit_deadline = self.new_deadline();
         self.transaction_timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?.as_micros().try_into()?;
         Ok(())
@@ -973,7 +992,7 @@ impl Session {
         if let Some((metadata, _)) = prepared {
             metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
         }
-        match statement {
+        let reply = match statement {
             Statement::Transaction(TransactionCommand::Chain { commit }) => {
                 let failed = self.failed_mode.take();
                 let mode = failed.or_else(|| self.active.as_ref().map(Self::transaction_mode))
@@ -1328,7 +1347,9 @@ impl Session {
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),
-        }
+        }?;
+        self.refresh_transaction_timeout()?;
+        Ok(reply)
     }
 
     fn read(
@@ -1926,9 +1947,8 @@ impl Session {
     fn begin_transaction(&mut self, explicit: bool) -> error::Result<Transaction> {
         let isolation = self.next_isolation();
         let read_only = self.next.read_only.unwrap_or(self.read_only());
-        let deadline = self.timeout(Key::TransactionTimeout).and_then(|timeout| Instant::now().checked_add(timeout));
         let mut tx = self.instance.engine().begin_client_transaction(
-            isolation, read_only, deadline, self.client_id, explicit,
+            isolation, read_only, self.implicit_deadline, self.client_id, explicit,
         )?;
         if let Some(namespace) = self.temporary.get() {
             namespace.reset_access();

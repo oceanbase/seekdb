@@ -1263,6 +1263,42 @@ def run_catalog_contention(binary, work):
             a.execute("ROLLBACK")
 
 
+def check_transaction_timeout(port, password):
+    with closing(connect(port, password)) as client:
+        assert client.execute("SHOW transaction_timeout").fetchone() == ("0",)
+        client.execute("SET transaction_timeout='300ms'")
+        client.execute("BEGIN")
+        client.execute("SAVEPOINT before_disable")
+        client.execute("SET LOCAL transaction_timeout=0")
+        client.execute("SELECT pg_sleep(0.4)")
+        client.execute("ROLLBACK TO before_disable")
+        client.execute("UPDATE locked_rows SET value=99 WHERE id=2")
+        # No further frontend message should be necessary to trigger the
+        # timeout, and ReadyForQuery must not follow a fatal error.
+        with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+            sock.settimeout(5)
+            with sock.makefile("rb") as reader:
+                tag, length = struct.unpack("!cI", reader.read(5))
+                assert tag == b"E", tag
+                fields = reader.read(length - 4).split(b"\0")
+                assert b"SFATAL" in fields and b"C25P04" in fields, fields
+                assert reader.read(1) == b""
+
+    with closing(connect(port, password)) as client:
+        row = client.execute("SELECT value FROM locked_rows WHERE id=2 FOR UPDATE NOWAIT")
+        assert row.fetchone() == (20,)
+        client.execute("BEGIN")
+        client.execute("SET LOCAL transaction_timeout='200ms'")
+        client.execute("COMMIT")
+        assert client.execute("SHOW transaction_timeout").fetchone() == ("0",)
+        client.execute("SELECT pg_sleep(0.3)")
+        client.execute("SET transaction_timeout='200ms'")
+        client.execute("SET statement_timeout='200ms'")
+        diag = expect_error(client, "SELECT pg_sleep(1)", "25P04",
+                            "terminating connection due to transaction timeout")
+        assert diag.severity == "FATAL" and client.closed
+
+
 def run_row_lock_waits(binary, work):
     password = secrets.token_hex(16)
 
@@ -1274,6 +1310,7 @@ def run_row_lock_waits(binary, work):
             pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))
             holder.execute("CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT)")
             holder.execute("INSERT INTO locked_rows VALUES (1,10),(2,20)")
+            check_transaction_timeout(port, password)
             waiter.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")
@@ -1316,13 +1353,13 @@ def run_row_lock_waits(binary, work):
             expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", "57014",
                          "canceling statement due to statement timeout")
             waiter.execute("RESET statement_timeout")
-            waiter.execute("SET ob_trx_timeout=500000")
+            waiter.execute("SET transaction_timeout='500ms'")
             waiter.execute("BEGIN")
             waiter.execute("UPDATE locked_rows SET value=29 WHERE id=2")
-            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", '57014', "transaction timeout")
-            waiter.execute("ROLLBACK")
-            waiter.execute("SET ob_trx_timeout=86400000000")
-            observer.execute("SELECT value FROM locked_rows WHERE id=2")
+            diag = expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", "25P04",
+                                "terminating connection due to transaction timeout")
+            assert diag.severity == "FATAL" and connections[1].closed
+            observer.execute("SELECT value FROM locked_rows WHERE id=2 FOR UPDATE NOWAIT")
             assert observer.fetchall() == [(26,),]
             holder.execute("ROLLBACK")
 

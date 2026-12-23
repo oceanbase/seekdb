@@ -45,10 +45,7 @@ const STARTUP_SETTINGS: &[(Key, &str)] = &[
     ),
     (Key::StatementTimeout, "statement timeout in milliseconds"),
     (Key::LockTimeout, "lock timeout in milliseconds"),
-    (
-        Key::TransactionTimeout,
-        "transaction timeout in microseconds",
-    ),
+    (Key::TransactionTimeout, "transaction timeout in milliseconds"),
     (Key::Port, "PostgreSQL port"),
     (Key::SyslogLevel, "server log level"),
     (Key::TransactionIsolation, "transaction isolation level"),
