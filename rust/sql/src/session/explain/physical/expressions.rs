@@ -1149,6 +1149,7 @@ pub(super) fn term(
                 RegexpMatches => "regexp_matches",
                 RegexpSplitTable => "regexp_split_to_table",
                 StringToTable => "string_to_table",
+                TextSearchDebug => "ts_debug",
                 AclExplode => "aclexplode",
                 AclContains => "aclcontains",
                 OptionsToTable => "pg_options_to_table",

@@ -475,10 +475,20 @@ trait Seed: Copy {
             prsstart: Oid(3717), prstoken: Oid(3718), prsend: Oid(3719),
             prsheadline: Oid(3720), prslextype: Oid(3721),
         })?;
-        for (oid, name, init, lexize) in [(3727, "simple", 3725, 3726), (3733, "ispell", 3731, 3732)] {
+        for (oid, name, init, lexize) in [(3727, "simple", 3725, 3726), (3733, "ispell", 3731, 3732), (13394, "snowball", 13392, 13393)] {
             self.accept(&TextTemplate {
                 oid: Oid(oid), tmplname: name.into(), tmplnamespace: PG_CATALOG,
                 tmplinit: Oid(init), tmpllexize: Oid(lexize),
+            })?;
+        }
+        use sql_types::postgres::SearchDictionary;
+        for (dictionary, template, options) in [
+            (SearchDictionary::Simple, 3727, None),
+            (SearchDictionary::EnglishStem, 13394, Some("language = 'english', stopwords = 'english'".into())),
+        ] {
+            self.accept(&TextDictionary {
+                oid: Oid(dictionary as u32), dictname: dictionary.name().into(), dictnamespace: PG_CATALOG,
+                dictowner: Oid(10), dicttemplate: Oid(template), dictinitoption: options,
             })?;
         }
         for (oid, name) in [(3748, "simple"), (13408, "english")] {
@@ -787,6 +797,8 @@ fn procedure(p: &ProcedureSignature) -> Proc {
                     | SessionFunction::JsonEach | SessionFunction::JsonEachText | SessionFunction::JsonbArrayElementsText
                     | SessionFunction::JsonbArrayElements | SessionFunction::JsonbEach
                     | SessionFunction::JsonbEachText) => &["from_json"],
+                Implementation::Session(SessionFunction::TextSearchDebug) if p.args.len() == 2 => &["config", "document"],
+                Implementation::Session(SessionFunction::TextSearchDebug) => &["document"],
                 Implementation::Session(SessionFunction::AclExplode) => &["acl"],
                 Implementation::Session(SessionFunction::OptionsToTable) => &["options_array"],
                 Implementation::Session(SessionFunction::SequenceParameters | SessionFunction::SequenceData) => &["sequence_oid"],
@@ -817,6 +829,8 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (3731, "dispell_init", "2281", 2281, 12),
         (3732, "dispell_lexize", "2281 2281 2281 2281", 2281, 12),
         (3721, "prsd_lextype", "2281", 2281, 12),
+        (13392, "dsnowball_init", "2281", 2281, 12),
+        (13393, "dsnowball_lexize", "2281 2281 2281 2281", 2281, 12),
         (3725, "dsimple_init", "2281", 2281, 12),
         (3726, "dsimple_lexize", "2281 2281 2281 2281", 2281, 12),
         (4374, "iso8859_1_to_utf8", "23 23 2275 2281 23 16", 23, 13),

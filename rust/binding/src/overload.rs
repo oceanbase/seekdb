@@ -788,7 +788,7 @@ pub(crate) fn validate_literal(
     if !target.is_true_array() && !matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) && !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::BYTEA
         | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
         | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
-        | Oid::FLOAT4 | Oid::FLOAT8 | Oid::NUMERIC | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::REGCONFIG
+        | Oid::FLOAT4 | Oid::FLOAT8 | Oid::NUMERIC | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::REGDICTIONARY | Oid::REGCONFIG
         | Oid::INTERVAL | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::BIT | Oid::VARBIT | Oid::MACADDR | Oid::MACADDR8 | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
     {
         return Ok(());

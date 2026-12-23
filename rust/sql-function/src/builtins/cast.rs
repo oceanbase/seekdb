@@ -413,6 +413,8 @@ fn render(
             None => sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned(),
         },
         ScalarValueView::NamedEnum { .. } => value.named_enum_label()?.to_owned(),
+        ScalarValueView::Signed { value, .. } if source == Oid::REGDICTIONARY =>
+            sql_types::postgres::SearchDictionary::label(value as u32),
         ScalarValueView::Signed { value, .. } if source == Oid::REGCONFIG =>
             sql_types::postgres::SearchConfig::label(value as u32),
         ScalarValueView::Signed { value: 0, .. } if source == Oid::REGTYPE => "-".into(),
@@ -991,6 +993,16 @@ fn convert_representation(
             .parse::<sql_types::postgres::acl::AclItem>()
             .map(|item| text(item.to_string()))
             .map_err(FunctionError::InvalidAclItem),
+        Oid::REGDICTIONARY if value.as_bytes().is_ok() => {
+            let raw = render(context, view, source)?;
+            let oid = sql_types::postgres::SearchDictionary::parse_oid(&raw).ok_or_else(||
+                FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+                    sql_error::SqlState::UNDEFINED_OBJECT,
+                    format!(r#"text search dictionary "{raw}" does not exist"#),
+                )))
+            )?;
+            Ok(ScalarValue::bigint(oid.into()))
+        }
         Oid::REGCONFIG if value.as_bytes().is_ok() => {
             let raw = render(context, view, source)?;
             let oid = sql_types::postgres::SearchConfig::parse_oid(&raw).ok_or_else(||

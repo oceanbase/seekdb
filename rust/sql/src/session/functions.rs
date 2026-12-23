@@ -1416,6 +1416,20 @@ impl Calls<'_> {
                 ]);
                 Ok(Box::new(rows))
             }
+            (SessionFunction::TextSearchDebug, [config @ .., document]) => {
+                let config = match config {
+                    [] => self.text_search_config(),
+                    [value] => {
+                        let oid = oid_arg(value).map_err(function_error)?;
+                        sql_types::postgres::SearchConfig::by_oid(oid.0).ok_or_else(|| function_error(
+                            Diagnostic::error(SqlState::UNDEFINED_OBJECT,
+                                format!("text search configuration with OID {} does not exist", oid.0)).into()))?
+                    }
+                    _ => return Err(scalar::Error::InvalidProgram),
+                };
+                let input = text_arg(document).map_err(function_error)?;
+                Ok(Box::new(sql_function::debug_document(config, input).into_iter()))
+            }
             (SessionFunction::AclExplode, [raw]) => {
                 let rows = self.explode_acl(raw).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))

@@ -69,7 +69,7 @@ impl SqlType {
             Some(Oid::BOOL) => Some(IntegerWidth::I8),
             Some(Oid::INT2) => Some(IntegerWidth::I16),
             Some(Oid::INT4) => Some(IntegerWidth::I32),
-            Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGCONFIG
+            Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGDICTIONARY | Oid::REGCONFIG
                 | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_LSN | Oid::CID | Oid::TID | Oid::MONEY | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => Some(IntegerWidth::I64),
             _ => None,
         }
@@ -136,7 +136,7 @@ impl SqlType {
                 | Oid::PG_NODE_TREE
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
-                | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::TID_ARRAY | Oid::UUID_ARRAY | Oid::BYTEA_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::INT2_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::NAME_ARRAY
+                | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::TID_ARRAY | Oid::UUID_ARRAY | Oid::BYTEA_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::INT2_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGDICTIONARY_ARRAY | Oid::REGTYPE_ARRAY | Oid::NAME_ARRAY
                 | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY
                 | Oid::REFCURSOR | Oid::POINT_ARRAY | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
                 | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY

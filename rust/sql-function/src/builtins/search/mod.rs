@@ -116,3 +116,75 @@ pub(crate) fn headline(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     };
     Ok(text(out))
 }
+
+/// Include skipped spans alongside the tokens used by document_vector.
+/// Hyphenated tokens overlap their component words, whose ranges restart
+/// at the beginning of the compound.
+pub fn debug_document(config: SearchConfig, input: &str) -> Vec<Vec<ScalarValue>> {
+    use sql_types::postgres::{encode_text_array, SearchDictionary};
+    let mut rows = Vec::new();
+    let mut end = 0;
+    let mut compound_end = 0;
+    let blank = |span: &str| vec![
+        text("blank".into()), text("Space symbols".into()), text(span.into()),
+        text("{}".into()), ScalarValue::NULL, ScalarValue::NULL,
+    ];
+    dictionary::tokens(input, |word, range| {
+        if range.start > end {
+            rows.push(blank(&input[end..range.start]));
+        }
+        let part = range.start < compound_end;
+        end = range.end;
+        let (alias, description, language) = token_class(word, part);
+        if word.contains('-') && !word.contains(['.', '@']) && !word.starts_with('-') {
+            compound_end = end;
+        }
+        let dictionary = if language && config == SearchConfig::English {
+            SearchDictionary::EnglishStem
+        } else {
+            SearchDictionary::Simple
+        };
+        let term = dictionary::lexeme(config, word);
+        rows.push(vec![
+            text(alias.into()), text(description.into()), text(word.into()),
+            text(encode_text_array([dictionary.name().into()])),
+            ScalarValue::bigint(dictionary as i64), text(encode_text_array(term)),
+        ]);
+    });
+    if end < input.len() {
+        rows.push(blank(&input[end..]));
+    }
+    rows
+}
+
+fn token_class(word: &str, part: bool) -> (&'static str, &'static str, bool) {
+    if word.contains('@') {
+        return ("email", "Email address", false);
+    }
+    if word.parse::<f64>().is_ok() && word.contains(|c: char| c.is_ascii_digit()) {
+        return if word.contains(['e', 'E']) {
+            ("sfloat", "Scientific notation", false)
+        } else if word.contains('.') {
+            ("float", "Decimal notation", false)
+        } else if word.starts_with(['+', '-']) {
+            ("int", "Signed integer", false)
+        } else {
+            ("uint", "Unsigned integer", false)
+        };
+    }
+    if word.contains('.') {
+        return ("host", "Host", false);
+    }
+    let mixed = word.chars().any(char::is_numeric);
+    match (part, word.contains('-'), mixed, word.is_ascii()) {
+        (true, _, true, _) => ("hword_numpart", "Hyphenated word part, letters and digits", false),
+        (true, _, _, true) => ("hword_asciipart", "Hyphenated word part, all ASCII", true),
+        (true, _, _, _) => ("hword_part", "Hyphenated word part, all letters", true),
+        (_, true, true, _) => ("numhword", "Hyphenated word, letters and digits", false),
+        (_, true, _, true) => ("asciihword", "Hyphenated word, all ASCII", true),
+        (_, true, _, _) => ("hword", "Hyphenated word, all letters", true),
+        (_, _, true, _) => ("numword", "Word, letters and digits", false),
+        (_, _, _, true) => ("asciiword", "Word, all ASCII", true),
+        _ => ("word", "Word, all letters", true),
+    }
+}

@@ -55,3 +55,36 @@ impl SearchConfig {
         }
     }
 }
+
+/// Dictionaries used by the built-in simple and English configurations.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum SearchDictionary {
+    Simple = 3765,
+    EnglishStem = 13407,
+}
+
+impl SearchDictionary {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::EnglishStem => "english_stem",
+        }
+    }
+
+    pub fn parse_oid(raw: &str) -> Option<u32> {
+        let name = raw.trim().to_ascii_lowercase();
+        match name.strip_prefix("pg_catalog.").unwrap_or(&name) {
+            "-" => Some(0),
+            "simple" => Some(Self::Simple as u32),
+            "english_stem" => Some(Self::EnglishStem as u32),
+            _ => name.parse().ok(),
+        }
+    }
+
+    pub fn label(id: u32) -> String {
+        if id == 0 { return "-".into(); }
+        [Self::Simple, Self::EnglishStem].into_iter()
+            .find(|d| *d as u32 == id).map_or_else(|| id.to_string(), |d| d.name().into())
+    }
+}
