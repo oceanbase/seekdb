@@ -47,6 +47,19 @@ impl Calls<'_> {
         let resolver = self.access.resolver()?;
         let catalog = binding::state::Binder::simple(resolver);
         let (oid, modifier) = binding::input_type(&catalog, text_arg(name)?)?;
+        if oid == Oid::ACLITEM {
+            let item = match text_arg(value)?.parse::<sql_types::postgres::acl::AclItem>() {
+                Ok(item) => item,
+                Err(message) => return Ok(Some(Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, message))),
+            };
+            for name in [item.grantee, item.grantor] {
+                if !name.is_empty() && name.parse::<u32>().is_err() && resolver.role_oid(&name)?.is_none() {
+                    return Ok(Some(Diagnostic::error(SqlState::UNDEFINED_OBJECT,
+                        format!(r#"role "{name}" does not exist"#))));
+                }
+            }
+            return Ok(None);
+        }
         let target = if oid.is_builtin() {
             SqlType::from_catalog(oid, modifier, oid.default_collation())
                 .ok_or_else(sql_error::unsupported)?

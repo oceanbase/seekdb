@@ -88,7 +88,6 @@ impl Class {
             relispartition: 0,
             relhassubclass: 0,
             relpartbound: None,
-            relispopulated: 1,
             relhasrules: (kind == "v").into(),
             relispopulated: 1,
             _revision: 1,
@@ -532,7 +531,7 @@ impl Reader<'_> {
         }
         Ok(Table {
             index_owner: indexes.iter().any(|index| index.predicate.is_some()
-                || index.parts.iter().any(|key| matches!(key, IndexPart::Expression(_))))
+                || index.parts.iter().any(|key| matches!(key, IndexPart::Expression(..))))
                 .then(|| self.resolver().user_name(c.relowner)).transpose()?,
             compiler: self.compiler,
             record_types,

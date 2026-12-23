@@ -82,8 +82,6 @@ fn function_volatility(value: &parser::FunctionVolatility) -> Volatility {
     }
 }
 
-// Accept an expression or a complete decision tree of expression returns.
-// The general PL interpreter also supports writes and dynamic SQL.
 pub(super) fn resolve_function(
     resolver: Resolver<'_, '_>,
     name: catalog::TableName<'_>,
@@ -811,7 +809,21 @@ impl Session {
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || result.is_domain() || !query.sources().is_empty() || query.limit().is_some()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
-        let value = if let Some(sql_spi::Projection::Row(columns)) = offered {
+        let script = (!body.language_c && !body.plpgsql && !body.internal && !body.standard && !procedure)
+            .then(|| parser::routine_commands(body.source, stack())).flatten()
+            .filter(|commands| body.security_definer || body.errors_only || commands.len() > 1
+                || (result.oid() == Oid::VOID && !query_body));
+        if body.security_definer || body.errors_only {
+            // Expressions run without a session. Keep the routine boundary for identity changes.
+            offered = None;
+        }
+        let value = if let Some(commands) = script {
+            if body.returns_set || !outputs.is_empty() || volatility != Volatility::Volatile {
+                return Err(sql_error::unsupported());
+            }
+            self.validate_sql_body(&commands, result.oid())?;
+            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new(), select: None }
+        } else if let Some(sql_spi::Projection::Row(columns)) = offered {
             let fields = resolver.composite_fields(result.oid())?;
             if body.returns_set || fields.len() != columns.len() {
                 return Err(sql_error::invalid_row());
@@ -977,7 +989,6 @@ impl Session {
                 errors_only: body.errors_only,
                 strict: body.strict,
                 assertions,
-                parallel: body.parallel,
                 leakproof: body.leakproof,
                 parallel: body.parallel,
                 cost,

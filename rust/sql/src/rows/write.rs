@@ -264,13 +264,7 @@ impl Writer<'_> {
         }
     }
 
-    pub(crate) fn insert_checked(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<()> {
-        self.references.record(None, Some(&storage.parent_values(row)?))?;
-        self.rows.insert(storage.leaf()?, row)
-            .map_err(|error| crate::diagnostic::write_failure(&self.details, self.date_style, error, storage, row))
-    }
-
-    pub(crate) fn normalize<'a>(
+    fn normalize<'a>(
         &mut self,
         mut row: std::borrow::Cow<'a, [ScalarValue]>,
         storage: &Relation,

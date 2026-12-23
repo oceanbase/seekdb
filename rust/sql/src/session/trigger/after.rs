@@ -235,6 +235,7 @@ impl AfterQueue {
         for event in separate {
             match event {
                 Event::Trigger(_, table, row) => {
+                    session.check_restricted("fire deferred trigger")?;
                     constraints.record_trigger(table.oid(), row.constraint, row);
                 }
                 Event::Reference(action) if action.deferred(session) => action.defer(constraints),

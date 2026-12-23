@@ -947,7 +947,7 @@ pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
         "date" => "date", "time" => "time", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
         "smallint" => "int2", "int" => "int4", "bigint" => "int8", "decimal" => "numeric",
         "bool" | "boolean" => "bool", "char" => "bpchar",
-        "varchar" => "varchar", "text" => "text", "decimal" => "numeric", "json" => "json",
+        "varchar" => "varchar", "text" => "text", "json" => "json",
         "bit" => "bit", "varbit" => "varbit",
         _ => return None,
     };

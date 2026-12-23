@@ -253,7 +253,7 @@ impl<'a> Calls<'a> {
     }
 
     pub(super) fn restrict_search_path(&self) {
-        let mut settings = self.session.settings.clone();
+        let mut settings = self.session.execution_settings().clone();
         let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
         settings.assign(Key::SearchPath, Some(path), true, true);
         *self.pending().borrow_mut() = Some(Box::new(settings));
@@ -562,7 +562,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                         }))
                     }).collect();
                     let call = query::Expr::Call {
-                        function: query::Function::Sql { oid, supplied: 2 }, operands,
+                        function: query::Function::Sql { oid, supplied: 2, operator: None }, operands,
                         return_type: def.result.clone(), nullable: true, sql: Some(def),
                     };
                     let program = codegen::session_expression(&call, &[1, 2]).map_err(|_| sql_error::unsupported())?;
@@ -574,7 +574,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             (Native { oid, element, .. }, args) => {
                 let owner = self.access.owner.ok_or_else(sql_error::unsupported)?;
                 let resolver = self.access.resolver()?;
-                let (symbol, _, def) = resolver.block_function(oid)?;
+                let catalog::BlockFunction { source: symbol, definition: def, .. } = resolver.block_function(oid)?;
                 self.session.native_scalar(owner, resolver, &symbol, &def, element, args)
             }
             (Stored(call), args) => self.invoke_routine(call, args),

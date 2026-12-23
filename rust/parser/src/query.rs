@@ -127,7 +127,6 @@ pub struct JsonTable<'a> {
 
 #[derive(Clone, Copy)]
 pub struct NamedTable<'a> {
-    pub columns: &'a [Node],
     pub only: bool,
     pub schema: Option<&'a Node>,
     pub name: &'a Node,

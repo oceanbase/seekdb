@@ -74,37 +74,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_insert_rule(view, rule, target, update, expressions, images)?))
     }
 
-    pub fn materialize(
-        &self, name: TableName<'_>, query: query::Query<'_>, populated: bool,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.materialize(name, query, populated)?))
-    }
-
-    pub fn refresh_materialized_view(
-        &self, name: TableName<'_>, populated: bool,
-    ) -> error::Result<(catalog::Oid, query::Query<'static>)> {
-        self.execute(|catalog| {
-            let (mut edit, query) = catalog.lock_refresh(name)?;
-            let table = edit.table();
-            let oid = table.oid;
-            let old = table.tablets().collect::<Vec<_>>();
-            let roots = self.stage_table_roots(&catalog, table.schema(), table.indexes.len())?;
-            edit.replace_tablets(&roots)?;
-            catalog.stage_table(edit, catalog::TableChange::Storage)?;
-            self.retire(&old)?;
-            self.with_catalog(|edit| Ok(edit.set_populated(oid, populated)?))?;
-            Ok((oid, query))
-        })
-    }
-
-    pub fn drop_materialized_views(
-        &self, names: Vec<TableName<'_>>, if_exists: bool, behavior: DropBehavior, path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<String>> {
-        self.drop_relations(names, if_exists, behavior, path, |catalog, name| {
-            catalog.lock_materialized_view_for_drop(name)
-        })
-    }
-
     pub fn materialize_view(&self, name: TableName<'_>, query: query::Query<'_>, data: bool) -> error::Result<()> {
         self.execute(|edit| Ok(edit.materialize_view(name, query, data)?))
     }
@@ -115,7 +84,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| {
             let (mut edit, owner, definition, populated) = catalog.refresh_target(name, concurrently)?;
             let table = edit.table();
-            self.check_pending_triggers(table.oid, name.table, "REFRESH MATERIALIZED VIEW")?;
+            self.check_relation_use(table.oid, name.table, "REFRESH MATERIALIZED VIEW")?;
             self.retire(&table.tablets().collect::<Vec<_>>())?;
             let new = self.stage_table_roots(&catalog, table.schema(), table.indexes.len())?;
             edit.replace_tablets(&new)?;

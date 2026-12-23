@@ -1205,13 +1205,6 @@ impl Resolver<'_, '_> {
         Ok(Some(sql))
     }
 
-    pub fn unique_constraint_index(self, relation: Oid, name: &str) -> Result<Option<Oid>> {
-        Ok(self.reader.children::<Constraint>(Oid(2665), relation)?.into_iter()
-            .find(|c| c.conname == name && matches!(c.contype.as_str(), "u" | "p")
-                && c.condeferrable == 0)
-            .map(|c| c.conindid))
-    }
-
     pub fn describe_object(self, class: Oid, oid: Oid, sub: i64) -> Result<Option<String>> {
         use sql_types::postgres::identifier::quote;
         if oid == Oid::INVALID { return Ok(None); }

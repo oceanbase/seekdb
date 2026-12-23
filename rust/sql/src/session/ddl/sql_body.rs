@@ -18,7 +18,7 @@ use super::{
     Notices, Session,
     routine::{check_routine_kind, resolve_function},
 };
-use crate::session::{Access, Parameters, compile_read, functions, parse};
+use crate::session::{Access, Parameters, compile_read, functions, nested::NestedSql, parse};
 use crate::rows::DeferredChecks;
 use catalog::Oid;
 use std::cell::RefCell;
@@ -36,28 +36,13 @@ impl Session {
         let access = self.read_access()?;
         let resolver = access.resolver()?;
         let name = super::opclass::object_name(&target)?;
-        // Arguments resolve in the caller's scope. The routine itself may
-        // be unqualified, in which case resolution must search the full path.
-        let caller = catalog::TableName {
-            schema: resolver.current_schema()?.unwrap_or("pg_catalog"),
-            table: name.table,
-        };
+        let context = self.compile_settings().binding(b"", false);
+        let catalog = binding::state::Binder::simple(resolver);
         let mut types = Vec::new();
         let mut parameters = Vec::new();
         for arg in arguments {
-            let scope = catalog_types::Table {
-                id: catalog::Oid::INVALID,
-                schema: caller.schema.as_bytes().to_vec(),
-                version: std::num::NonZeroU64::MIN,
-                has_triggers: false,
-                columns: Vec::new(),
-            };
-            let value = self.bind_row_expression(
-                caller,
-                resolver,
-                scope,
-                arg,
-                ddl::ExpressionUse::Routine,
+            let value = binding::bind_scalar_expression(
+                arg, context, &catalog, binding::ScalarUse::ExecuteArgument,
             )?;
             types.push(value.sql_type().ok_or_else(sql_error::unsupported)?);
             parameters
@@ -140,19 +125,15 @@ impl Session {
         let access = Access {
             path,
             settings: Some((self.config.as_ref(), &settings)),
-            bindings: Default::default(),
-            owner: Some(tx),
-            memory: outer.memory,
-            parallel_worker: outer.parallel_worker,
-            transitions: outer.transitions.clone(),
             reads: outer.reads,
-            instance: &self.instance,
-            snapshot: self.instance.engine().snapshot(Some(tx))?,
+            ..self.access_for(Some(tx), None)?
         };
         let start = self.notices.borrow().len();
         // Keep events local until the complete routine has succeeded.
         let checks = RefCell::default();
-        let result = self.run_sql_commands(&access, block, args, commands, &checks);
+        let result = self.with_execution_role(tx, block.role, || {
+            self.run_sql_commands(&access, block, args, commands, &checks)
+        });
         if block.errors_only {
             self.notices.borrow_mut().truncate(start);
         }
@@ -161,7 +142,7 @@ impl Session {
         if let Some(pending) = pending {
             pending.append(checks);
         } else {
-            self.validate_pending(tx, &checks)?;
+            checks.validate(self, &self.instance, tx, access.path)?;
         }
         Ok(value)
     }
@@ -284,15 +265,13 @@ impl Session {
             }
             crate::Statement::Write(write) => {
                 let types = function.args.iter().cloned().map(Some).collect::<Vec<_>>();
-                let settings = super::super::AttemptSettings::default();
-                settings.restore(Some(self.routine_settings(access, role)?.into()));
-                self.block_write(
-                    access,
+                let tx = access.owner.ok_or_else(sql_error::unsupported)?;
+                let probe = self.cancellation_probe();
+                let control = self.nested_control(tx, &probe)?;
+                NestedSql::new(self, tx, control).write(
                     &mut checks.borrow_mut(),
-                    (write, None),
+                    write,
                     (Parameters::Prepared(&types), args),
-                    None,
-                    &settings,
                 )?;
                 Ok(ScalarValue::binary(Default::default()))
             }
@@ -308,12 +287,14 @@ impl Session {
                     .ddl_context(tx)?
                     .with_search_path(access.path)
                     .as_role(role);
-                self.stage_utility(
-                    ddl,
+                let probe = self.cancellation_probe();
+                let control = self.nested_control(tx, &probe)?;
+                NestedSql::new(self, tx, control).utility(
+                    &ddl,
                     command,
                     &mut notices,
-                    &Default::default(),
-                    &mut Default::default(),
+                    &mut None,
+                    &mut checks.borrow_mut(),
                 )?;
                 self.notices.borrow_mut().extend(notices.0);
                 Ok(ScalarValue::binary(Default::default()))

@@ -890,8 +890,8 @@ impl Session {
                 ddl.set_sequence_persistence(self.lookup_name(tx, target)?, unlogged)?;
                 "ALTER SEQUENCE"
             }
-            RefreshMaterializedView(target, data) => {
-                self.refresh_materialized_view(ddl, self.lookup_name(tx, target)?, data)?;
+            RefreshMaterializedView(target, data, concurrently) => {
+                self.refresh_materialized_view(ddl, self.lookup_name(tx, target)?, data, concurrently)?;
                 "REFRESH MATERIALIZED VIEW"
             }
             CreateAs {
@@ -1068,7 +1068,7 @@ impl Session {
             CommentFunction(reference, text) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                let oid = routine::grant_function(resolver, reference, notices)?;
+                let oid = routine::function_reference(resolver, reference, notices)?;
                 ddl.alter_function(oid, catalog::FunctionChange::CommentFunction(text))?;
                 "COMMENT"
             }
@@ -1105,19 +1105,6 @@ impl Session {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 trigger::execute(self, ddl, resolver, syntax, notices)?
-            }
-            Aggregate(name, input, transition, state) => {
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                let name = resolver.creation_target(opclass::object_name(&name)?)?;
-                let input = routine::signature_type(resolver, input)?;
-                let state = routine::signature_type(resolver, state)?;
-                let transition = routine::resolve_function(
-                    resolver, opclass::object_name(&transition)?, &[state.clone(), input.base_type().clone()],
-                    sql_types::postgres::routines::RoutineTarget::Function, false, false, notices,
-                )?.ok_or_else(sql_error::unsupported)?;
-                ddl.create_aggregate(name, input.oid(), state.oid(), transition)?;
-                "CREATE AGGREGATE"
             }
             Call(name, args) => {
                 self.call_procedure(name, args, notices)?;

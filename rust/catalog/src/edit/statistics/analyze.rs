@@ -165,7 +165,8 @@ impl CatalogEdit<'_> {
             }
         }
         if sample.rows.is_empty() {
-            return Ok(self.publish_cardinality(edit, 0, Some(Vec::new()))?);
+            edit.ranges = Some(Vec::new());
+            return Ok(());
         }
         let columns = sample.relation.codec().columns();
         let mut changed = None;

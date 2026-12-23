@@ -92,7 +92,6 @@ pub struct References {
     pub relations: BTreeMap<Oid, BTreeSet<i16>>,
     pub operators: BTreeSet<Oid>,
     pub procedures: BTreeSet<Oid>,
-    pub operators: BTreeSet<Oid>,
     pub constraints: BTreeSet<Oid>,
     pub row_types: BTreeSet<Oid>,
 }
@@ -103,7 +102,6 @@ impl References {
         self.row_types.extend(extra.row_types);
         self.operators.extend(extra.operators);
         self.procedures.extend(extra.procedures);
-        self.operators.extend(extra.operators);
         for (rel, columns) in extra.relations {
             self.relations.entry(rel).or_default().extend(columns);
         }

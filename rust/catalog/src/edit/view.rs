@@ -182,7 +182,7 @@ impl CatalogEdit<'_> {
         for edge in rule.dependencies(&refs)? {
             w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         }
-        Ok(())
+        w.invalidate_relation(class.oid)
     }
 
     pub fn refresh_target(&self, name: TableName<'_>, concurrently: bool)
@@ -196,11 +196,6 @@ impl CatalogEdit<'_> {
         let (definition, _) = self.writer().read.view_definition(&class)?;
         let populated = class.relispopulated != 0;
         Ok((self.open_locked(class, name.schema)?, owner, definition, populated))
-    }
-
-    pub fn lock_materialized_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
-        let class = self.lock_class(name, "m", catalog_storage::ObjectLockMode::AccessExclusive)?;
-        Ok(ObjectAddress::relation(class.oid))
     }
 
     pub fn stage_alter_view(
@@ -262,53 +257,6 @@ impl CatalogEdit<'_> {
             w.rename_row_type(&new)?;
         }
         w.change(Some(&old), Some(&new))
-    }
-
-    /// Attach the SELECT rule after the heap and its row type are staged.
-    pub fn materialize(
-        &self, name: TableName<'_>, query: Query<'_>, populated: bool,
-    ) -> Result<(), Error> {
-        let w = self.writer();
-        let old = self.lock_class(name, "r", catalog_storage::ObjectLockMode::AccessExclusive)?;
-        w.read.resolver().render_view(&query, false)?;
-        let (bytes, references) = codec::encode_definition(query, &w.read.resolver()).map_err(|error| match error {
-            codec::Error::Catalog(e) => e,
-            _ => Error::UnsupportedView,
-        })?;
-        self.lock_references(&references)?;
-        let rule = Rewrite::select(w.oid()?, old.oid, String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?);
-        let mut next = old.clone();
-        next.relkind = "m".into();
-        next.relhasrules = 1;
-        next.relispopulated = populated.into();
-        w.change(Some(&old), Some(&next))?;
-        w.insert(&rule)?;
-        for edge in rule.dependencies(&references)? {
-            w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
-        }
-        w.invalidate_relation(old.oid)
-    }
-
-    pub fn lock_refresh(
-        &self, name: TableName<'_>,
-    ) -> Result<(TableEdit, Query<'static>), Error> {
-        let class = self.lock_with_privilege(name, &["m"], catalog_storage::ObjectLockMode::AccessExclusive,
-            sql_types::postgres::acl::Privileges::MAINTAIN)?;
-        let (query, _) = self.writer().read.view_definition(&class)?;
-        Ok((self.open_locked(class, name.schema)?, query))
-    }
-
-    pub fn set_populated(&self, oid: Oid, populated: bool) -> Result<(), Error> {
-        let w = self.writer();
-        let old = w.read.require::<Class>(oid)?;
-        if old.relkind != "m" { return Err(Error::WrongObjectType); }
-        let mut next = old.clone();
-        next.relispopulated = populated.into();
-        if old != next {
-            w.change(Some(&old), Some(&next))?;
-            w.invalidate_relation(oid)?;
-        }
-        Ok(())
     }
 
     pub fn lock_materialized_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {

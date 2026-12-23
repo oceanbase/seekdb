@@ -412,6 +412,8 @@ pub enum Error {
     PinnedOwnership(&'static str, String),
     #[error("cannot drop desired object(s) because other objects depend on them")]
     ObjectsInUse(Vec<Dependent>),
+    #[error("only superuser can define a leakproof function")]
+    LeakproofRequiresSuperuser,
     #[error("permission denied to {0}")]
     RolePermission(String, String),
     #[error(r#"must inherit privileges of role "{0}""#)]

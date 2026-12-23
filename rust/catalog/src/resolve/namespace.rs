@@ -189,7 +189,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         // Retain its type in the stored expression and pg_depend. A constrained
         // domain must not bypass the normal volatility checks.
         if let query::Expr::Call { function, .. } = &mut value {
-            if let query::Function::DomainCast(oid) = *function {
+            if let query::Function::DomainCast(oid, _) = *function {
                 if self.domain_input_checks(oid)?.is_empty() {
                     *function = query::Function::Cast;
                 }
@@ -246,14 +246,6 @@ impl<'s, 'p> Resolver<'s, 'p> {
             explicit_alias: false, parameter_template: None,
         }];
         Ok(query)
-    }
-
-    pub fn security_barrier(self, view: Oid) -> Result<bool> {
-        let class = self.reader.require::<Class>(view)?;
-        Ok(class.reloptions.as_deref().is_some_and(|options|
-            options.trim_matches(['{', '}']).split(',').any(|item|
-                item.strip_prefix("security_barrier=").is_some_and(|value|
-                    matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")))))
     }
 
     pub fn relation_type_oid(self, relation: Oid) -> Result<Oid> {

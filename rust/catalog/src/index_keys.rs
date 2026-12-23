@@ -349,6 +349,14 @@ impl Reader<'_> {
                 .collect::<Option<Vec<_>>>().ok_or(Error::InvalidCatalog)?;
             return Ok(crate::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or(Error::InvalidCatalog)?));
         }
+        if method == crate::IndexAccess::Brin.oid() {
+            let class = self.require::<OperatorClass>(entry.single_class()?)?;
+            return match class.opcintype {
+                Oid::TEXT => Ok(crate::IndexAccess::BrinText),
+                Oid::INT2 | Oid::INT4 | Oid::INT8 => Ok(crate::IndexAccess::Brin),
+                _ => Err(Error::InvalidCatalog),
+            };
+        }
         if method == crate::opclass::HASH {
             let class = self.require::<OperatorClass>(entry.single_class()?)?;
             return match class.opcintype {

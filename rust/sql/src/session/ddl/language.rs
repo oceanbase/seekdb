@@ -85,10 +85,19 @@ impl Session {
         self.with_block_depth(|| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let current = settings.borrow().clone();
-            let path = self.path_for(current.as_deref().unwrap_or(&self.settings));
+            let caller = access.settings.map_or(self.execution_settings(), |(_, settings)| settings);
+            let path = self.path_for(current.as_deref().unwrap_or(caller));
             let resolver = access.resolver()?.with_search_path(path);
             let name = resolver.function_scan_name(oid, false)?;
-            let (source, names, mut def) = resolver.block_function(oid)?;
+            let block = resolver.block_function(oid)?;
+            let local;
+            let settings = if block.definer || block.errors_only {
+                local = RefCell::new(Some(Box::new(self.invocation_settings(access, &block)?)));
+                &local
+            } else {
+                settings
+            };
+            let catalog::BlockFunction { source, names, definition: mut def, role, .. } = block;
             if def.language != language {
                 return Err(catalog::Error::InvalidCatalog.into());
             }
@@ -107,7 +116,7 @@ impl Session {
 
             let handler = self.instance.languages.handler(language)?;
             let notice = |message| self.function_notice(message);
-            let ddl = self.ddl_context(owner)?.with_notice(&notice);
+            let ddl = self.ddl_context(owner)?.as_role(role).with_notice(&notice);
             let mut notices = Notices::default();
             let probe = self.cancellation_probe();
             let host = Invocation {
@@ -123,7 +132,7 @@ impl Session {
                 caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
             };
             let _entry = self.enter_language(handler, &signature);
-            let result = handler.call(
+            let result = self.with_execution_role(owner, role, || handler.call(
                 &host,
                 sql_spi::Invocation::Function(
                     Call {
@@ -144,7 +153,7 @@ impl Session {
                     },
                     set,
                 ),
-            );
+            ));
             self.notices.borrow_mut().extend(notices.0);
             match result? {
                 sql_spi::Returned::Value(value) => Ok(value),

@@ -312,9 +312,9 @@ impl Node {
         ))
     }
 
-    pub fn refresh_materialized_view(&self) -> Option<(TableNameSyntax<'_>, bool)> {
+    pub fn refresh_materialized_view(&self) -> Option<(TableNameSyntax<'_>, bool, bool)> {
         (self.kind == Kind::RefreshMaterializedView).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), self.value != 0,
+            TableNameSyntax::from_relation(&self.children[0]), self.value & 1 != 0, self.value & 2 != 0,
         ))
     }
 
@@ -3162,7 +3162,6 @@ pub enum FunctionAlter<'a> {
 pub struct FunctionSyntax<'a> {
     parameters: &'a [Node],
     pub target: RoutineTarget,
-    parameters: &'a [Node],
     pub omitted_signature: bool,
     pub alter: Option<FunctionAlter<'a>>,
     pub name: TableNameSyntax<'a>,
@@ -3178,6 +3177,8 @@ impl<'a> FunctionSyntax<'a> {
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub security_definer: bool,
+    pub errors_only: bool,
     pub settings: &'a [Node],
     pub cost: Option<&'a [u8]>,
     pub leakproof: bool,
@@ -3211,13 +3212,6 @@ pub enum FunctionVolatility {
 }
 
 impl Node {
-    pub fn pg_aggregate(&self) -> Option<(TableNameSyntax<'_>, &Node, TableNameSyntax<'_>, &Node)> {
-        (self.kind == Kind::PgCreateAggregate).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), &self.children[1],
-            TableNameSyntax::from_relation(&self.children[2]), &self.children[3],
-        ))
-    }
-
     pub fn pg_call(&self) -> Option<(TableNameSyntax<'_>, &[Node])> {
         (self.kind == Kind::PgCall).then(|| (TableNameSyntax::from_relation(&self.children[0]), self.children[1].children.as_slice()))
     }
@@ -3273,6 +3267,8 @@ impl Node {
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
+                security_definer: self.value & (1 << 13) != 0,
+                errors_only: self.value & (1 << 14) != 0,
                 source_offset: self.children[3].start,
                 language: match self.value {
                     v if v & 16 != 0 => Some(self.children[3].children.first().map_or(&b"plpgsql"[..], Node::as_text)),

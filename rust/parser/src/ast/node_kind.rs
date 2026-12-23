@@ -454,7 +454,6 @@ pub enum NodeKind {
     CreateTriggerFunction,
     CreateStatementTrigger,
     DropStatementTrigger,
-    PgCreateAggregate,
     PgCall,
     RenameTrigger,
     AlterTriggerMode,

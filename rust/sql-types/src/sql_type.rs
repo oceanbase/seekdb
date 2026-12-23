@@ -136,7 +136,6 @@ impl SqlType {
                 | Oid::PG_NODE_TREE
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
-                | Oid::INT2_ARRAY | Oid::REGCLASS_ARRAY | Oid::NAME_ARRAY | Oid::POINT_ARRAY | Oid::NUMERIC_ARRAY
                 | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::TID_ARRAY | Oid::UUID_ARRAY | Oid::BYTEA_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::INT2_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::NAME_ARRAY
                 | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY
                 | Oid::REFCURSOR | Oid::POINT_ARRAY | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM

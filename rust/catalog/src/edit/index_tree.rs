@@ -569,7 +569,7 @@ impl CatalogEdit<'_> {
                         _ => 0,
                     };
                     if edit.table.index_owner.is_none() && (definition.predicate.is_some()
-                        || definition.parts.iter().any(|key| matches!(key, IndexPart::Expression(_)))) {
+                        || definition.parts.iter().any(|key| matches!(key, IndexPart::Expression(..)))) {
                         edit.table.index_owner = Some(w.read.resolver().user_name(base.relowner)?);
                     }
                     edit.add_index(Index {

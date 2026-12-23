@@ -384,7 +384,6 @@ impl<C: Catalog> Context<'_, C> {
                     TypeOid::ANYELEMENT => arg.sql_type().is_none_or(|ty| ty.oid() != expected),
                     TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || Some(input.oid()) != enum_type),
                     TypeOid::ANYARRAY => arg.sql_type().is_none_or(|input| input.base_type().oid() != expected),
-                    TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || input.oid() != expected),
                     TypeOid::ANYNONARRAY => arg.sql_type().is_none_or(|input| input.oid().category() == "A"),
                     _ => arg.sql_type().is_some_and(|input| input.base_type().oid() != ty),
                 }

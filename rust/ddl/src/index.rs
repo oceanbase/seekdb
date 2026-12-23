@@ -17,7 +17,6 @@ use catalog::{CatalogEdit, Index, RelationVersion, TableChange, TableName};
 use catalog::{ObjectAddress, TableEdit};
 use catalog_storage::IndexSource;
 use std::collections::BTreeSet;
-use storage_row::RowRead;
 
 /// Projected key and optional covering value for index backfill.
 pub struct IndexProjection {
@@ -155,14 +154,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 return Err(catalog::Error::UnsupportedConstraint.into());
             }
             let mut project = checked_projection(&source, index, self.notice);
-            self.backfill_index(
-                target, IndexSource {
-                    tablet: table.tablet,
-                    revision: table.revision,
-                    concurrent_lock: concurrent.then(|| catalog.index_build_lock(table.oid)).transpose()?,
-                }, index.unique, index.unique.then_some(table), exclusion,
-                &mut project,
-            )?;
+            let input = IndexSource {
+                tablet: table.tablet,
+                revision: table.revision,
+                concurrent_lock: concurrent.then(|| catalog.index_build_lock(table.oid)).transpose()?,
+            };
+            if index.encoding == row_store::IndexEncoding::Brin {
+                self.backfill_brin(catalog, target, input, index.tablet, &mut project)?;
+            } else {
+                self.backfill_index(target, input, index.unique, index.unique.then_some(table), exclusion, &mut project)?;
+            }
             catalog.publish_rebuilt_index(id)?;
         }
         catalog.stage_table(edit, TableChange::Storage)?;
@@ -451,7 +452,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 } else {
                     None
                 };
-                if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate) {
+                if access == catalog::IndexAccess::Brin {
+                    self.backfill_brin(&catalog, target, source, tablet, &mut project)?;
+                } else if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate) {
                     let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
                     let index = relation.index_target(oid)?;
                     self.backfill_index(target, source, false, None, None, &mut checked_projection(&relation, index, self.notice))?;

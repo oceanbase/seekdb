@@ -61,14 +61,15 @@ impl CatalogEdit<'_> {
         };
         records.range(&[], None, |primary, row| -> Result<(), Error> {
             if range_id(primary).map_err(|_| Error::InvalidCatalog)? == range {
-                let entry = target
+                for entry in target
                     .backfill(table.codec(), primary, row)
                     .map_err(error::Error::from)?
-                    .ok_or(Error::InvalidCatalog)?;
-                summaries
-                    .add(primary, &entry.key)
-                    .map_err(error::Error::from)?;
-                found = true;
+                {
+                    summaries
+                        .add(primary, &entry.key)
+                        .map_err(error::Error::from)?;
+                    found = true;
+                }
             }
             Ok(())
         })?;

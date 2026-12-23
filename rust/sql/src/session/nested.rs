@@ -220,6 +220,10 @@ impl<'a> NestedSql<'a> {
             | Trigger(_)
             | Function(..)
             | Privileges(_)
+            | DatabaseOwner(..)
+            | RoleMembership(..)
+            | CreateEnum(..)
+            | CreateRange(..)
             | CreateExtension { .. }
             | DropExtension { .. }
             | Comment(..)

@@ -90,7 +90,6 @@ mod membership;
 pub use membership::{MemberOptions, MembershipChange, MembershipNotice, MembershipRequest};
 mod index_tree;
 mod statistics;
-mod policy;
 pub use statistics::{StatisticsDefinition, StatisticsSample};
 mod like;
 mod ordinary;

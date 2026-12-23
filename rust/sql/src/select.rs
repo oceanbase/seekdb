@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod associate;
+mod joins;
 mod geqo;
 mod prune;
 mod self_join;
@@ -1273,6 +1274,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     optimizer::collapse_from(&mut bound, collapse.from);
     prune::suffix(resolver, &mut bound, &mut discarded, has_write_target)?;
     if bound.relations.len() <= collapse.join {
+        if !has_write_target { joins::reorder(resolver, &mut bound)?; }
         associate::left_inputs(&mut bound);
     }
     for child in &mut bound.subqueries {

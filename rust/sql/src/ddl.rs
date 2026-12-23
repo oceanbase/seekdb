@@ -117,7 +117,6 @@ pub(crate) enum DdlStatement<'sql> {
     OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
     Block(Option<&'sql [u8]>, &'sql [u8], parser::Span),
     Trigger(parser::StatementTrigger<'sql>),
-    Aggregate(parser::TableNameSyntax<'sql>, &'sql parser::Node, parser::TableNameSyntax<'sql>, &'sql parser::Node),
     Call(parser::TableNameSyntax<'sql>, &'sql [parser::Node]),
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     CreateRange(TableReference<'sql>, &'sql [Node]),
@@ -153,7 +152,7 @@ pub(crate) enum DdlStatement<'sql> {
         target: TableReference<'sql>,
         unlogged: bool,
     },
-    RefreshMaterializedView(TableReference<'sql>, bool),
+    RefreshMaterializedView(TableReference<'sql>, bool, bool),
     CreateAs {
         explain: Option<parser::query::PgExplainOptions>,
         materialized: bool,
@@ -468,10 +467,6 @@ pub(crate) fn prepare_ddl<'a>(
             let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
             DdlStatement::Maintenance { table, vacuum, analyze, full, columns }
         }
-        NodeKind::PgCreateAggregate => {
-            let (name, input, transition, state) = node.pg_aggregate().ok_or_else(sql_error::syntax)?;
-            DdlStatement::Aggregate(name, input, transition, state)
-        }
         NodeKind::PgCall => {
             let (name, args) = node.pg_call().ok_or_else(sql_error::syntax)?;
             DdlStatement::Call(name, args)
@@ -669,10 +664,10 @@ pub(crate) fn prepare_ddl<'a>(
             }
         }
         NodeKind::RefreshMaterializedView => {
-            let (name, data) = node.refresh_materialized_view().ok_or_else(sql_error::syntax)?;
+            let (name, data, concurrently) = node.refresh_materialized_view().ok_or_else(sql_error::syntax)?;
             DdlStatement::RefreshMaterializedView(TableReference {
                 schema: name.schema.map(Node::as_text), name: name.table.as_text(),
-            }, data)
+            }, data, concurrently)
         }
         NodeKind::ReindexSchema => DdlStatement::ReindexSchema(std::str::from_utf8(node.as_text())?),
         NodeKind::ReindexIndex | NodeKind::ReindexTable => {

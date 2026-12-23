@@ -71,6 +71,9 @@ impl CatalogEdit<'_> {
     }
 
     pub(super) fn insert_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(Oid, RecordIndexes), Error> {
+        if def.leakproof && !self.superuser()? {
+            return Err(Error::LeakproofRequiresSuperuser);
+        }
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
@@ -130,7 +133,7 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let needs_session = matches!(&def.body,
-            query::FunctionBody::SqlSource(_) | query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. });
+            query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. });
         let probin = match &def.body {
             query::FunctionBody::Native { library, .. } => {
                 if def.language.is_procedural() || def.internal || def.standard || def.returns_set
@@ -141,17 +144,10 @@ impl CatalogEdit<'_> {
             }
             _ => None,
         };
-        let (body, mut refs) = if matches!(&def.body, query::FunctionBody::SqlSource(_)) {
-            if def.standard || def.language.is_procedural() || def.returns_set || def.source.is_empty() || !def.notices.is_empty() {
-                return Err(Error::UnsupportedConstraint);
-            }
-            (Vec::new(), query::codec::References::default())
-        } else {
-            query::codec::encode_body(
+        let (body, mut refs) = query::codec::encode_body(
             query::codec::RoutineBody { assertions: def.assertions, cost: Some(def.cost), result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
-        ).map_err(|_| Error::UnsupportedConstraint)?
-        };
+        ).map_err(|_| Error::UnsupportedConstraint)?;
         let immutable_defaults = def.defaults.iter()
             .all(|value| !value.exceeds_volatility(Volatility::Immutable));
         let pronargdefaults = def.defaults.len().try_into()?;

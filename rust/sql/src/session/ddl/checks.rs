@@ -128,6 +128,8 @@ impl Session {
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);
-        binding::bind_row_expression(expression, table, name.table.as_bytes(), context, &lookup, usage)
+        let index = matches!(usage, ddl::ExpressionUse::Index | ddl::ExpressionUse::IndexPredicate);
+        let value = binding::bind_row_expression(expression, table, name.table.as_bytes(), context, &lookup, usage)?;
+        if index { Ok(resolver.prepare_index_expression(value)?) } else { Ok(value) }
     }
 }

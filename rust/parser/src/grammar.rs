@@ -2468,28 +2468,16 @@ peg::parser! {
             source:(enabled(mode.postgres) kw("from") items:(table(0) ++ ("," _)) { items })?
             filter:(kw("where") value:write_filter() { value })?
             order:(kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
-            limit:limit()? {?
+            limit:limit()? {
                 let mut children=vec![Node::new(Kind::FromList,tables),Node::new(Kind::AssignList,values)];
                 if let Some(items) = source { children.push(Node::new(Kind::WriteSources, items)); }
                 children.extend(with);
-                let mut filter = filter;
-                let source = if let Some(from) = from {
-                    let mut query = Box::<Select>::default();
-                    query.from = from;
-                    query.filter = filter.take();
-                    query.projection.push(Node::projection(Node::new(Kind::Null,vec![]), None));
-                    Some(Node::select(query)?)
-                } else { None };
                 if let Some(filter)=filter { children.push(Node::new(Kind::Where,vec![filter])); }
                 if let Some(order)=order { children.push(Node::new(Kind::Order,order)); }
                 children.extend(limit);
                 if let Some(hints)=hints { children.push(Node::new(Kind::Hints,hints)); }
                 if ignore.is_some() { children.push(Node::new(Kind::Ignore,vec![])); }
-                let target = Node::new(Kind::Update, children);
-                Ok(match source {
-                    Some(source) => Node::new(Kind::Update, vec![target, source]),
-                    None => target,
-                })
+                Node::new(Kind::Update,children)
             }
         rule delete_target() -> Node = name:name() ("." _ "*" _)? {? Node::relation(name) }
         rule delete_tables() -> Node
@@ -3828,6 +3816,8 @@ peg::parser! {
             }
             / kw("immutable") { (2,None) }
             / kw("cost") cost:number() { (11, Some(cost)) }
+            / definer:trigger_security() { (if definer { 18 } else { 19 }, None) }
+            / kw("set") kw("client_min_messages") ("=" _ / kw("to")) kw("error") { (20, None) }
             / kw("set") setting:parameter_assignment() { (15, Some(setting)) }
             / kw("leakproof") { (12, None) }
             / kw("not") kw("leakproof") { (17, None) }
@@ -4484,13 +4474,6 @@ peg::parser! {
                 args.extend(exists);
                 Ok(Node::new(kind,args).value(behavior))
             }
-            / enabled(mode.postgres) kw("create") kw("aggregate") name:relation_name()
-                "(" _ input:data_type() ")" _ "(" _ kw("sfunc") "=" _ transition:relation_name()
-                "," _ kw("stype") "=" _ state:data_type() ")" _ {?
-                Ok(Node::new(Kind::PgCreateAggregate, vec![
-                    Node::relation(name)?, input, Node::relation(transition)?, state,
-                ]))
-            }
             / enabled(mode.postgres) kw("call") name:relation_name() "(" _ args:(expr(0) ** ("," _)) ")" _ {?
                 Ok(Node::new(Kind::PgCall, vec![Node::relation(name)?, Node::new(Kind::ExprList,args)]))
             }
@@ -4535,6 +4518,8 @@ peg::parser! {
                 let mut cost = None;
                 let mut leakproof = None;
                 let mut window = false;
+                let mut security_definer = None;
+                let mut errors_only = false;
                 let mut settings = Vec::new();
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 let mut handler = None;
@@ -4552,6 +4537,8 @@ peg::parser! {
                         12 | 17 if leakproof.is_none() => leakproof = Some(key == 12),
                         15 => settings.extend(value),
                         16 if !window => window = true,
+                        18 | 19 if security_definer.is_none() => security_definer = Some(key == 18),
+                        20 => errors_only = true,
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
@@ -4568,13 +4555,16 @@ peg::parser! {
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
                 children.extend(settings);
-                Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10 | u64::from(window) << 12))
+                let flags = mode | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10
+                    | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13
+                    | u64::from(errors_only) << 14;
+                Ok(Node::new(Kind::CreateSqlFunction, children).value(flags))
             }
             / enabled(mode.postgres) kw("alter") kw("function") target:pg_function_reference(Kind::AlterSqlFunction)
                 kw("owner") kw("to") owner:ident() {
                 let mut target = target;
                 target.children.push(Node::name(owner).with_kind(Kind::PgOwner));
-                target
+                target.value(3)
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
                 "(" _ args:(sql_argument(true) ** ("," _)) ")" _
@@ -4738,9 +4728,10 @@ peg::parser! {
                 Ok(Node::new(Kind::CreateMaterializedView, children)
                     .value(u64::from(data.unwrap_or(true)) | (u64::from(absent.is_some()) << 1)))
             }
-            / enabled(mode.postgres) kw("refresh") kw("materialized") kw("view") name:relation_name()
+            / enabled(mode.postgres) kw("refresh") kw("materialized") kw("view") concurrent:kw("concurrently")? name:relation_name()
               data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? {?
-                Ok(Node::new(Kind::RefreshMaterializedView, vec![Node::relation(name)?]).value(data.unwrap_or(true).into()))
+                Ok(Node::new(Kind::RefreshMaterializedView, vec![Node::relation(name)?])
+                    .value(u64::from(data.unwrap_or(true)) | (u64::from(concurrent.is_some()) << 1)))
             }
             / kw("drop") materialized:(enabled(mode.postgres) kw("materialized"))? kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let views=names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?;
