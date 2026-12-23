@@ -12,12 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Transaction-local cursors with materialized row positions. The locking read retains the
-//! original projection while positioned writes use the locked row's key.
+//! Transaction-local cursors retain row identity separately from the FETCH projection.
 use super::{ObjectNames, Reply, Session};
 use parser::Node;
 use sql_error::{Diagnostic, SqlState};
 use values::ScalarValue;
+
+struct HeapScan {
+    relation: catalog::Oid,
+    tablet: engine::TabletId,
+    query: Node,
+}
 
 struct Position {
     relation: catalog::Oid,
@@ -463,13 +468,12 @@ impl Session {
     fn declare_cursor(&mut self, node: &Node, source: &[u8], scroll: Option<bool>) -> error::Result<Cursor> {
         let tracked = Self::track_heap(&self.read_access()?, node);
         let query = crate::QuerySource {
-            node: tracked.as_ref().map_or(node, |(_, read)| read), source, settings: self.compile_settings(),
+            node: tracked.as_ref().map_or(node, |scan| &scan.query), source, settings: self.compile_settings(),
         };
         self.mode_fixed = true;
         let mut columns = Vec::new();
         let mut rows = Vec::new();
         let pending = if node.contains_query_lock() {
-            // Positioned updates still require a locking statement and key.
             self.read(query, None, None, &mut |fields, batch, _| {
                 if columns.is_empty() { columns.extend_from_slice(fields); }
                 rows.extend(batch);
@@ -486,10 +490,9 @@ impl Session {
             columns.extend_from_slice(read.plan.columns());
             Some(read)
         };
-        let mut cursor = self.ready_cursor(node, scroll, tracked.map(|(tablet, _)| tablet), pending, columns, rows);
+        let mut cursor = self.ready_cursor(node, scroll, tracked, pending, columns, rows);
         let columns = &cursor.columns;
-        let mut position = None;
-        if node.contains_query_lock() {
+        if cursor.position.is_none() && node.contains_query_lock() {
             let select = node.as_query().ok_or_else(sql_error::unsupported)?;
             let table = self.cursor_table(select.sources())?;
             let codec = table.codec();
@@ -505,48 +508,68 @@ impl Session {
                 let key = &codec.columns()[slot];
                 if let Some(slot) = columns.iter().position(|c|
                     !c.computed && (c.original_name == key.name || (c.original_name.is_empty() && c.name == key.name))) {
-                    position = Some(Position {
+                    cursor.position = Some(Position {
                         relation: table.oid(), column: String::from_utf8(key.name.clone())?, slot,
                     });
                 }
             }
         }
-        cursor.position = position;
         Ok(cursor)
     }
 
-    fn track_heap(access: &super::Access<'_>, node: &Node) -> Option<(engine::TabletId, Node)> {
+    fn track_heap(access: &super::Access<'_>, node: &Node) -> Option<HeapScan> {
         let q = node.as_query()?;
-        if !q.projections().all(|p| p.expression().as_node().column_path().is_some()) { return None; }
+        // A CTE can shadow a catalog table. Never derive a write target
+        // from a name unless the projection is over the base scan itself.
+        if q.with_clause().definitions().len() != 0
+            || q.order().any(|key| key.expression.column_path().is_none())
+            || (q.order().len() != 0 && !node.contains_query_lock())
+        {
+            return None;
+        }
+        if !q.projections().all(|p| {
+            let expr = p.expression().as_node();
+            expr.column_path().is_some() || expr.wildcard_path().is_some()
+        }) { return None; }
         let [source] = q.sources() else { return None };
         let name = source.as_named_query_table()?;
+        if !name.columns.is_empty() || name.snapshot.is_some() || name.sampling.is_some() { return None; }
         let table = access.table(crate::TableReference {
             name: name.name.as_text(), schema: name.schema.map(Node::as_text),
         }).ok()?;
-        if !table.is_temporary() || table.has_descendants() || !crate::rows::has_heap_locator(&table) {
+        if !table.has_rowid() || !crate::rows::has_heap_locator(&table) {
             return None;
         }
-        Some((table.leaf().ok()?.base.tablet, node.with_cursor_column(catalog::ROWID_NAME)?))
+        Some(HeapScan {
+            relation: table.oid(),
+            tablet: table.leaf().ok()?.base.tablet,
+            query: node.with_cursor_column(catalog::ROWID_NAME)?,
+        })
     }
 
     fn ready_cursor(
         &self,
-        node: &Node, scroll: Option<bool>, tracked: Option<engine::TabletId>, pending: Option<Box<PendingRead>>,
+        node: &Node, scroll: Option<bool>, tracked: Option<HeapScan>, pending: Option<Box<PendingRead>>,
         mut columns: Vec<crate::SelectColumn>, rows: Vec<Vec<ScalarValue>>,
     ) -> Cursor {
         let relations = pending.iter().flat_map(|r| r.bindings.iter().map(|b| b.table.oid())).collect();
-        let command_source = tracked.map(|tablet| {
+        // The last slot stays in the snapshot for MOVE and repeated writes.
+        // FETCH and hold promotion remove it from client-visible rows.
+        let position = tracked.as_ref().map(|scan| Position {
+            relation: scan.relation, column: catalog::ROWID_NAME.to_owned(), slot: columns.len() - 1,
+        });
+        let command_source = tracked.map(|scan| {
             columns.pop();
             let slots = columns.iter().enumerate().filter_map(|(slot, column)| {
                 let name = if column.original_name.is_empty() { &column.name } else { &column.original_name };
                 (!column.computed && column.descriptor.sql_type.oid() == sql_types::Oid::CID
                     && matches!(name.as_slice(), b"cmin" | b"cmax")).then_some(slot)
             }).collect();
-            (tablet, slots)
+            (scan.tablet, slots)
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, position: None, command_mark: self.commands.borrow().mark(), command_source, current: None }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, position, command_mark: self.commands.borrow().mark(), command_source, current: None }
     }
 
     fn buffer_limit(&self) -> error::Result<usize> {
@@ -572,13 +595,13 @@ impl Session {
             let result = (|| {
                 let tracked = Self::track_heap(access, node);
                 let query = crate::QuerySource {
-                    node: tracked.as_ref().map_or(node, |(_, read)| read), source, settings: self.compile_settings(),
+                    node: tracked.as_ref().map_or(node, |scan| &scan.query), source, settings: self.compile_settings(),
                 };
                 let view = access.with_common(&[]);
                 let plan = super::compile_read(&view, query, super::Parameters::Simple)?;
                 let columns = plan.columns().to_vec();
                 let read = PendingRead { plan, bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
-                Ok(self.ready_cursor(node, command.cursor_scroll(), tracked.map(|(tablet, _)| tablet),
+                Ok(self.ready_cursor(node, command.cursor_scroll(), tracked,
                     Some(Box::new(read)), columns, Vec::new()))
             })();
             self.activity.cursors.borrow_mut().finish(name, result)?;
@@ -652,8 +675,10 @@ impl Session {
             return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
                 format!(r#"cursor "{name}" is held from a previous transaction"#)).into());
         }
-        let sources = node.as_update().map(|u| u.sources())
-            .or_else(|| node.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
+        let returning = node.returning_projection();
+        let mutation = returning.as_ref().map_or(node, |(write, _)| write);
+        let sources = mutation.as_update().map(|u| u.sources())
+            .or_else(|| mutation.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
         let table = self.cursor_table(sources)?;
         let Some(key) = cursor.position.as_ref().filter(|p| p.relation == table.oid()) else {
             return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
