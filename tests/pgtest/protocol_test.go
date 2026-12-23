@@ -169,6 +169,8 @@ func TestPortalLifetime(t *testing.T) {
 	exchange("ROLLBACK I", rollback)
 	exchange("34000 I", runNamed, sync)
 
+	exchange("42P02 I", &pgproto3.Query{String: "SELECT $1, $2"})
+
 	// Invalid Bind must fail without Execute and must not install the portal.
 	exchange("08P01 I", &pgproto3.Bind{PreparedStatement: "s", DestinationPortal: "bad", Parameters: [][]byte{[]byte("1")}}, sync)
 	exchange("34000 I", &pgproto3.Execute{Portal: "bad"}, sync)

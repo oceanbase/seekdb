@@ -911,6 +911,9 @@ impl Session {
         if failed_transaction {
             check_transaction_exit(&statement)?;
         }
+        if prepared.is_none() && matches!(&statement, Statement::Select { .. } | Statement::Write(_)) {
+            parsed.check_parameters(0)?;
+        }
         let rewritten;
         if let Statement::Select { query, .. } = &mut statement {
             rewritten = self.read_cte_policy(*query, execution_parameters(prepared).0).map_err(|e| parsed.locate(e))?;
