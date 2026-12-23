@@ -180,17 +180,64 @@ def exercise(binary, directory, port, empty_base):
         check_query(cursor, expected)
 
 
+def exercise_deletes(binary, directory, port):
+    # A Delta with only tombstones has no graph bytes to deserialize.
+    with server(binary, directory, port, True) as cursor:
+        cursor.execute("CREATE TABLE items(id INT PRIMARY KEY, v VECTOR(3)) ORGANIZATION INDEX")
+        insert_batch(cursor, 1)
+        cursor.execute("INSERT INTO items VALUES (1025,'[1025,0,0]'),(1026,'[1026,0,0]'),"
+                       "(1027,'[1027,0,0]'),(1028,'[1028,0,0]')")
+        cursor.execute("CREATE VECTOR INDEX vi ON items(v) WITH(distance=l2,type=hnsw,lib=vsag)")
+        cursor.execute("DELETE FROM items WHERE id<=1024")
+        generation = wait_for_checkpoint(cursor)
+
+    with server(binary, directory, port, True) as cursor:
+        check_query(cursor, (1025, 1026, 1027, 1028))
+        verify_replay(directory, generation, 0)
+
+
+def exercise_async(binary, directory, port):
+    with server(binary, directory, port, True) as cursor:
+        cursor.execute("CREATE TABLE items(id INT PRIMARY KEY, v VECTOR(3)) ORGANIZATION HEAP")
+        cursor.execute("CREATE VECTOR INDEX vi ON items(v) "
+                       "WITH(distance=l2,type=hnsw,lib=vsag,sync_mode=async)")
+        insert_batch(cursor, 1)
+        generation = wait_for_checkpoint(cursor)
+
+    with server(binary, directory, port, True) as cursor:
+        check_query(cursor, (1, 2, 3, 4))
+        verify_replay(directory, generation, 0)
+        # Crash before waiting for consumption. A restored graph must not
+        # advance the change stream past these new committed rows.
+        cursor.execute("INSERT INTO items VALUES (2000,'[0.1,0,0]'),(2001,'[0.2,0,0]')")
+
+    expected = (2000, 2001, 1, 2)
+    with server(binary, directory, port, True) as cursor:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            cursor.execute(QUERY)
+            if tuple(row[0] for row in cursor.fetchall()) == expected:
+                break
+            time.sleep(0.25)
+        check_query(cursor, expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
-    for empty_base in (False, True):
+    for name, scenario, options in (
+        ("nonempty Base", exercise, (False,)),
+        ("empty Base", exercise, (True,)),
+        ("deletes only", exercise_deletes, ()),
+        ("async consumption", exercise_async, ()),
+    ):
         with tempfile.TemporaryDirectory(prefix="delta-checkpoint-") as directory:
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
             try:
-                exercise(args.binary.resolve(), directory, port, empty_base)
+                scenario(args.binary.resolve(), directory, port, *options)
             except Exception:
                 log = Path(directory, "log", "seekdb.log")
                 if log.is_file():
@@ -198,7 +245,7 @@ def main():
                         recent = deque((line for line in events if "HNSW delta checkpoint" in line), 12)
                     print("".join(recent))
                 raise
-            print(f"PASS empty_base={empty_base}")
+            print(f"PASS {name}")
 
 
 if __name__ == "__main__":
