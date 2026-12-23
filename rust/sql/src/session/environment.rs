@@ -88,25 +88,14 @@ impl Session {
         Ok(Some(name))
     }
 
-    // MySQL system variables use @@ and SHOW VARIABLES. They share storage
-    // with session parameters but do not participate in the PG GUC interface.
-    fn is_parameter(key: &Key) -> bool {
-        use Key::*;
-        !matches!(key,
-            Autocommit | CharacterSetClient | CharacterSetConnection | CharacterSetDatabase |
-            CharacterSetFilesystem | CharacterSetResults | CharacterSetServer | CharacterSetSystem |
-            CollationConnection | CollationDatabase | CollationServer | DefaultCollationForUtf8mb4 |
-            NcharacterSetConnection | Version | VersionComment)
-    }
-
     pub(super) fn parameter_key(name: &[u8]) -> Option<Key> {
-        Key::named(name).filter(Self::is_parameter)
+        Key::named(name).filter(|key| *key != Key::Autocommit)
     }
 
     fn listed_parameters() -> impl Iterator<Item = Key> {
         // Identity parameters can be queried individually and reported on login.
-        Key::all().filter(Self::is_parameter).filter(|key| {
-            !matches!(key, Key::Role | Key::SessionAuthorization | Key::IsSuperuser)
+        Key::all().filter(|key| {
+            !matches!(key, Key::Autocommit | Key::Role | Key::SessionAuthorization | Key::IsSuperuser)
         })
     }
 
@@ -285,9 +274,6 @@ impl Session {
         }
         if nodes[0].kind() == parser::NodeKind::Null {
             return match key {
-                Key::CharacterSetResults | Key::NcharacterSetConnection => {
-                    super::Input::Null.parse(key).map(Some).map_err(crate::diagnostic::configuration)
-                }
                 Key::SearchPath => Self::parse_parameter(&self.settings, key, "").map(Some),
                 // An empty list specifies neither format nor field order.
                 Key::DateStyle => Ok(self.settings.get(key).cloned()),

@@ -20,4 +20,12 @@ SET @@session.autocommit=0;
 SELECT @@autocommit AS automatic;
 SET @@session.autocommit=1;
 SELECT @@autocommit AS automatic;
+--error 42704
+SELECT @@character_set_client;
+--error 42704
+SELECT @@version;
 SHOW VARIABLES LIKE 'character_set_client';
+SET NAMES 'LATIN1';
+SHOW client_encoding;
+SET NAMES 'UTF8';
+SHOW client_encoding;

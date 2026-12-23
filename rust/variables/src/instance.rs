@@ -398,26 +398,14 @@ mod tests {
             assert!(Config::open(&path, Values::new()).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), option);
         }
-        fs::write(
-            &path,
-            "collation_connection = C\ncharacter_set_client = utf8\n",
-        )
-        .unwrap();
+        let key = Key::ClientEncoding;
+        fs::write(&path, "client_encoding = UNICODE\n").unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
-        let key = Key::CollationConnection;
-        config
-            .update(&[Change::new(key, Some(Input::Text("c".to_owned())))])
-            .unwrap();
+        config.update(&[Change::new(key, Some(Input::Text("utf-8".to_owned())))]).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.lines().any(|line| line == "collation_connection = C"));
-        assert!(saved
-            .lines()
-            .any(|line| line == "character_set_client = utf8mb4"));
+        assert!(saved.lines().any(|line| line == "client_encoding = UTF8"));
         let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(
-            reopened.snapshot().effective.get(key),
-            &key.parse("C").unwrap()
-        );
+        assert_eq!(reopened.snapshot().effective.get(key), &key.parse("UTF8").unwrap());
     }
 
     #[test]

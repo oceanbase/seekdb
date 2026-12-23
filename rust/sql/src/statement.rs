@@ -457,14 +457,8 @@ pub(crate) enum VariableValue<'sql> {
 }
 
 pub(crate) struct VariableProjection<'sql> {
-    pub value: Option<SessionValue<'sql>>,
+    pub value: Option<(&'sql [u8], VariableScope)>,
     pub name: Option<&'sql [u8]>,
-}
-
-pub(crate) enum SessionValue<'sql> {
-    Variable(&'sql [u8], VariableScope),
-    Version,
-    VersionComment,
 }
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
@@ -587,13 +581,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         let expression = projection.expression().as_node();
         let value = if expression.kind() == NodeKind::SystemVariable {
             let name = parser::expression::variable_name(expression).as_bytes();
-            if name.eq_ignore_ascii_case(b"version_comment") {
-                Some(SessionValue::VersionComment)
-            } else if name.eq_ignore_ascii_case(b"version") {
-                Some(SessionValue::Version)
-            } else {
-                Some(SessionValue::Variable(name, parser::expression::variable_scope(expression)))
-            }
+            Some((name, parser::expression::variable_scope(expression)))
         } else {
             None
         };

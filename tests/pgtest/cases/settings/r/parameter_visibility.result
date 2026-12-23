@@ -13,4 +13,7 @@ automatic
 automatic
 1
 Variable_name	Value
-character_set_client	utf8mb4
+client_encoding
+LATIN1
+client_encoding
+UTF8

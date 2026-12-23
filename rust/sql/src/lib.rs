@@ -149,7 +149,7 @@ use settings::CompileSettings;
 use statement::parse_statement;
 use statement::{
     ParsedStatement, PrepareError, QuerySource, SavepointCommand, SessionCommand,
-    SessionValue, StackBounds, Statement, TableReference, TransactionCommand,
+    StackBounds, Statement, TableReference, TransactionCommand,
     VariableAssignment, VariableProjection, VariableValue, WriteSource,
 };
 use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};

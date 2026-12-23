@@ -28,7 +28,7 @@ use crate::{PointRead, RowStore};
 use crate::{
     SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
-    SessionValue, VariableAssignment, VariableProjection, VariableScope, VariableValue,
+    VariableAssignment, VariableProjection, VariableScope, VariableValue,
 };
 use engine::{Isolation, Transaction};
 
@@ -564,9 +564,6 @@ impl Session {
         settings.parallel_scan = matches!(current.get(Key::MaxParallelWorkersPerGather),
             Some(Setting::Integer(workers)) if *workers >= 2);
         settings.sql_mode = settings.sql_mode.with_pipes_as_concat();
-        if let Some(Setting::Collation(rule)) = current.get(Key::CollationConnection) {
-            settings.connection_collation = *rule;
-        }
         settings.date_order = crate::temporal::DateOrder::from_style(style);
         settings.has_zone_history = matches!(current.get(Key::TimeZone),
             Some(Setting::TimeZone(variables::TimeZone::Named { .. })));
@@ -995,7 +992,7 @@ impl Session {
                     TransactionCommand::Start(_) => (command, "START TRANSACTION"),
                     TransactionCommand::PrepareTransaction if !failed_transaction && !self.implicit_block && self.active.is_some() => {
                         use sql_error::{Diagnostic, SqlState};
-                        // With no prepared slots, PREPARE ends the block by aborting it.
+                        // Unsupported PREPARE ends the block by aborting it.
                         // Temporary object access is rejected before reserving a slot.
                         let temporary = self.temporary.get().is_some_and(catalog::TemporaryNamespace::was_accessed);
                         self.transaction(TransactionCommand::Rollback)?;
@@ -1003,10 +1000,8 @@ impl Session {
                             return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                                 "cannot PREPARE a transaction that has operated on temporary objects").into());
                         }
-                        let mut error = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                            "prepared transactions are disabled");
-                        error.hint = Some(r#"Set "max_prepared_transactions" to a nonzero value."#.into());
-                        return Err(error.into());
+                        return Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                            "prepared transactions are disabled").into());
                     }
                     TransactionCommand::Commit if !failed_transaction => (command, "COMMIT"),
                     _ => (TransactionCommand::Rollback, "ROLLBACK"),
@@ -1219,24 +1214,14 @@ impl Session {
                 Ok(Reply::DeallocateAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::UseDatabase(_)) => Err(sql_error::unsupported()),
-            Statement::Session(SessionCommand::SetNames { charset, collation: None })
-                if !charset.eq_ignore_ascii_case(b"utf8mb4") =>
-            {
+            Statement::Session(SessionCommand::SetNames { charset, collation: None }) => {
                 let charset = std::str::from_utf8(charset).map_err(|_| sql_error::syntax())?;
                 let key = Key::ClientEncoding;
                 let value = key.parse(charset).map_err(crate::diagnostic::configuration)?;
                 self.apply_setting(key, Some(value), false)?;
                 Ok(Reply::Command("SET", None))
             }
-            Statement::Session(SessionCommand::SetNames { charset, collation }) => {
-                let rule = charset::TextCollation::resolve(Some(charset), collation, charset::TextCollation::DEFAULT)
-                    .ok_or_else(sql_error::unsupported)?;
-                for key in [Key::CharacterSetClient, Key::CharacterSetConnection, Key::CharacterSetResults] {
-                    self.apply_setting(key, Some(Setting::Charset(Some(rule.charset()))), false)?;
-                }
-                self.apply_setting(Key::CollationConnection, Some(Setting::Collation(rule)), false)?;
-                Ok(Reply::Command("SET", None))
-            }
+            Statement::Session(SessionCommand::SetNames { .. }) => Err(sql_error::unsupported()),
             Statement::Session(SessionCommand::SetVariable(Some(variable))) => {
                 self.set_session(variable).map(|()| Reply::Command("SET", None))
             }
@@ -1611,10 +1596,7 @@ impl Session {
 
     fn setting_input(&self, value: VariableValue<'_>, global: &variables::Settings) -> error::Result<Option<Input>> {
         let text = match value {
-            VariableValue::Reference(name, scope) => match self.variable(name, scope, global)? {
-                Setting::Charset(None) => return Ok(Some(Input::Null)),
-                value => value.to_string(),
-            },
+            VariableValue::Reference(name, scope) => self.variable(name, scope, global)?.to_string(),
             VariableValue::Default => return Ok(None),
             VariableValue::Null => return Ok(Some(Input::Null)),
             VariableValue::Integer(value) => value.to_string(),
@@ -1705,11 +1687,8 @@ impl Session {
         let mut columns = Vec::with_capacity(projections.len());
         let mut row = Vec::with_capacity(projections.len());
         for projection in projections {
-            let (ty, value) = match projection.value.ok_or_else(sql_error::unsupported)? {
-                SessionValue::Version => sql_value(snapshot.effective.get(Key::Version)),
-                SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VersionComment)),
-                SessionValue::Variable(name, scope) => sql_value(self.variable(name, scope, &snapshot.effective)?),
-            }?;
+            let (name, scope) = projection.value.ok_or_else(sql_error::unsupported)?;
+            let (ty, value) = sql_value(self.variable(name, scope, &snapshot.effective)?)?;
             columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, ty));
             row.push(value);
         }
@@ -2132,7 +2111,6 @@ fn sql_value(value: &Setting) -> error::Result<(Oid, ScalarValue)> {
                     .map_err(|_| sql_error::invalid_row())?,
             ),
         },
-        Setting::Charset(None) => (Oid::TEXT, ScalarValue::NULL),
         Setting::Text(value) => (Oid::TEXT, system_view::text(value.as_bytes())),
         other => (Oid::TEXT, system_view::text(other.to_string())),
     })

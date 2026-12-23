@@ -1090,55 +1090,24 @@ def run_utf8_collations(binary, work):
     log = work / "collations.log"
     with server(binary, directory, password, log) as port:
         with closing(connect(port, password)) as first, closing(connect(port, password)) as second:
-            settings = ("SELECT @@character_set_client, @@character_set_connection, "
-                        "@@character_set_results, @@character_set_filesystem, @@collation_connection")
-            defaults = ("utf8mb4", "utf8mb4", "utf8mb4", "utf8mb4", "C")
-            assert first.execute(settings).fetchone() == defaults
-            assert first.execute("SELECT @@collation_database, @@collation_server, "
-                                 "@@default_collation_for_utf8mb4, @@ncharacter_set_connection").fetchone() == (
-                "C", "C", "C", None,
-            )
-            first.execute("SET @@character_set_results = @@ncharacter_set_connection")
-            assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
-            first.execute("SET character_set_results = DEFAULT")
-            assert first.execute(settings).fetchone() == defaults
-            first.execute("SET character_set_results = NULL")
-            expect_error(first, "SET character_set_results = 'NULL'", "22023")
-            expect_error(first, 'SET character_set_results = "NULL"', "22023")
-            assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
+            first.execute("SET NAMES 'LATIN1'")
+            assert first.execute("SHOW client_encoding").fetchone() == ("LATIN1",)
+            assert second.execute("SHOW client_encoding").fetchone() == ("UTF8",)
+            for name in ("character_set_client", "character_set_results", "collation_connection",
+                         "collation_server", "default_collation_for_utf8mb4"):
+                expect_error(first, f"SELECT @@{name}", "42704")
+                expect_error(first, f"SET {name} = DEFAULT", "42704")
             for name in ("utf8mb4_general_ci", "utf8mb4_bin", "utf8mb4_unicode_ci", "utf8mb4_name_case",
                          "utf8_general_ci", "utf8_bin", "utf8_unicode_ci", "utf8mb3_bin",
                          "utf8mb3_general_ci", "utf8mb3_unicode_ci", "binary"):
                 expect_error(first, f"SET NAMES utf8 COLLATE {name}", "0A000")
-                expect_error(first, f"SET collation_connection = '{name}'", "22023")
                 expect_error(first, f"SELECT 'a' COLLATE {name}", "42704")
                 expect_error(first, f"CREATE DATABASE bad COLLATE {name}", "0A000")
                 expect_error(first, f"CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) COLLATE {name})", "42704")
-            for number in (45, 46, 224, 63):
-                expect_error(first, f"SET collation_connection = {number}", "22023")
-                expect_error(first, f"SET GLOBAL collation_server = {number}", "22023")
-                expect_error(first, f"SET character_set_connection = {number}", "22023")
-            # A failed SET NAMES must not reset the previous NULL result charset.
-            assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
-            assert second.execute(settings).fetchone() == defaults
-            first.execute("SET NAMES utf8mb4 COLLATE C")
-            assert first.execute(settings).fetchone() == defaults
-            first.execute("SET character_set_connection = 'utf8'")
-            first.execute("SET collation_connection = 'C'")
-            first.execute("SET collation_connection = DEFAULT")
-            first.execute("SET GLOBAL collation_server = 'C'")
-            first.execute("SET NAMES utf8mb3 COLLATE C")
-            for statement in [
-                "SET character_set_client = 63",
-                "SET character_set_connection = 'binary'",
-                "SET character_set_results = 63",
-                "SET character_set_filesystem = 63",
-                "SET collation_connection = 63",
-                "SET GLOBAL character_set_server = 63",
-            ]:
-                expect_error(first, statement, "22023")
-            assert first.execute(settings).fetchone() == defaults
             expect_error(first, "SET NAMES binary", "22023")
+            assert first.execute("SHOW client_encoding").fetchone() == ("LATIN1",)
+            first.execute("SET NAMES 'UTF8'")
+            assert first.execute("SHOW client_encoding").fetchone() == ("UTF8",)
             for statement in [
                 "SELECT _binary'x'",
                 "SELECT _binary X'FF'",
@@ -1156,7 +1125,7 @@ def run_utf8_collations(binary, work):
             # target database explicitly to exercise its own catalog.
             with closing(connect(port, password, "words")) as words:
                 words.execute("CREATE TABLE raw_bytes(id INT PRIMARY KEY, b VARBINARY(4))")
-                words.execute("INSERT INTO raw_bytes VALUES (1, X'FF00'), (2, X'FF0020')")
+                words.execute(r"INSERT INTO raw_bytes VALUES (1, '\xff00'::bytea), (2, '\xff0020'::bytea)")
                 words.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, "
                               'name VARCHAR(12), code VARCHAR(4) COLLATE "C")')
                 words.execute("INSERT INTO items VALUES (1, 'straße', 'A'), (2, 'STRASSE', 'a')")
@@ -1164,12 +1133,12 @@ def run_utf8_collations(binary, work):
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password, "words")) as client:
-            raw = client.execute("SELECT b, CHARSET(b), COLLATION(b) FROM raw_bytes WHERE b = X'FF00'")
+            raw = client.execute(r"SELECT b, CHARSET(b), COLLATION(b) FROM raw_bytes WHERE b = '\xff00'::bytea")
             assert raw.fetchall() == [(b"\xff\x00", None, "binary")]
             rows = client.execute("SELECT id FROM items WHERE name = 'strasse' ORDER BY id")
             assert rows.fetchall() == []
             assert client.execute("SELECT id FROM items WHERE name = 'straße'").fetchall() == [(1,)]
-            assert client.execute("SELECT @@collation_server").fetchone() == ("C",)
+            assert client.execute("SELECT COLLATION('a')").fetchone() == ("C",)
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "0A000")
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "42704")
@@ -1214,7 +1183,7 @@ def run_c_ordering(binary, work):
             ]
             assert client.execute("SELECT CHAR_LENGTH(s) FROM samples WHERE s = '猫'").fetchall() == []
             assert client.execute("SELECT CHAR_LENGTH(%s)", ("中😀",), prepare=True).fetchone() == (2,)
-            expect_error(client, "SELECT CONVERT(X'410042' USING utf8)", "22000")
+            expect_error(client, r"SELECT convert_from('\x410042'::bytea, 'UTF8')", "22021")
             for s in ordered + [None]:
                 result = client.execute("SELECT s FROM samples WHERE s=%s", (s,), prepare=True)
                 assert result.fetchall() == ([] if s is None else [(s,), (s,)])

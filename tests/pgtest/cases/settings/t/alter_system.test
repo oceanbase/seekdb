@@ -21,7 +21,7 @@ ALTER SYSTEM SET syslog_level='bogus';
 --error 42704
 ALTER SYSTEM SET missing_parameter=1;
 --error 22023
-ALTER SYSTEM SET version='bogus';
+ALTER SYSTEM SET server_version='bogus';
 --error 22023
 ALTER SYSTEM SET syslog_level=NULL;
 --error 22023

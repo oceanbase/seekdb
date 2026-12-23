@@ -169,7 +169,7 @@ impl SessionSettings {
             .unwrap_or_else(|| self.inherited.effective.get(key))
     }
 
-    pub fn configured(&self, key: Key) -> bool {
+    fn configured(&self, key: Key) -> bool {
         self.values.local.contains_key(&key)
             || self.values.session.contains_key(&key)
             || self.defaults.contains_key(&key)

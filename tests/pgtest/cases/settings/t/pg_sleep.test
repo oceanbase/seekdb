@@ -13,6 +13,8 @@ SELECT pg_sleep(0.001) IS NOT NULL AS awake;
 -- Cancelling a write must leave both the connection and row usable.
 CREATE TABLE timed_write (id int primary key, n int);
 INSERT INTO timed_write VALUES (1, 0);
+SET statement_timeout = '2s';
+SELECT pg_sleep(0.05) IS NOT NULL AS within_limit;
 SET statement_timeout = '100ms';
 --error 57014
 UPDATE timed_write SET n=1 WHERE id=1 AND pg_sleep(2) IS NOT NULL;
