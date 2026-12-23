@@ -19,6 +19,8 @@
 #include "ob_vsag_adaptor.h"
 #include <inttypes.h>
 #include <map>
+#include <istream>
+#include <ostream>
 #include "vsag/vsag.h"
 #include "vsag/errors.h"
 #include "vsag/dataset.h"
@@ -1256,6 +1258,149 @@ int knn_search(obvsag::VectorIndexPtr &index_handler, uint32_t len, uint32_t *di
                             result_size, valid_ratio, index_type, bitmap,
                             reverse_filter, need_extra_info, extra_infos, allocator))) {
       }
+    }
+  }
+  return ret;
+}
+
+namespace {
+class GraphOutputBuffer final : public std::streambuf
+{
+public:
+  GraphOutputBuffer(char *buffer, int64_t capacity) { setp(buffer, buffer + capacity); }
+  int64_t written() const { return pptr() - pbase(); }
+};
+
+class GraphInputBuffer final : public std::streambuf
+{
+public:
+  GraphInputBuffer(const char *buffer, int64_t length)
+  {
+    // std::streambuf has no const get area. The input stream never writes.
+    char *begin = const_cast<char *>(buffer);
+    setg(begin, begin, begin + length);
+  }
+  bool consumed() const { return gptr() == egptr(); }
+
+protected:
+  pos_type seekoff(off_type offset, std::ios_base::seekdir direction, std::ios_base::openmode) override
+  {
+    const off_type length = egptr() - eback();
+    const off_type base = direction == std::ios_base::end ? length :
+                          direction == std::ios_base::cur ? gptr() - eback() : 0;
+    if (offset < -base || offset > length - base) {
+      return pos_type(off_type(-1));
+    }
+    setg(eback(), eback() + (base + offset), egptr());
+    return pos_type(base + offset);
+  }
+  pos_type seekpos(pos_type position, std::ios_base::openmode mode) override
+  {
+    return seekoff(off_type(position), std::ios_base::beg, mode);
+  }
+};
+
+int get_checkpoint_index(VectorIndexPtr index_handler, vsag::Index *&index)
+{
+  int ret = OB_SUCCESS;
+  HnswIndexHandler *handler = static_cast<HnswIndexHandler *>(index_handler);
+  if (OB_ISNULL(handler) || !handler->get_index()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (HNSW_TYPE != handler->get_index_type()) {
+    ret = OB_NOT_SUPPORTED;
+  } else {
+    index = handler->get_index().get();
+  }
+  return ret;
+}
+} // namespace
+
+int get_serialize_size(VectorIndexPtr index_handler, int64_t &size)
+{
+  int ret = OB_SUCCESS;
+  size = 0;
+  vsag::Index *index = nullptr;
+  if (OB_FAIL(get_checkpoint_index(index_handler, index))) {
+  } else if (index->GetNumElements() > 0) {
+    // Only nonempty HNSW with use_old_serial_format maps GetMemoryUsage to
+    // calcSerializeSize. The caller still checks the actual stream length.
+    size = index->GetMemoryUsage();
+    if (size <= 0) {
+      ret = OB_SERIALIZE_ERROR;
+    }
+  }
+  return ret;
+}
+
+int check_id_exists(VectorIndexPtr index_handler, int64_t vid, bool &exists)
+{
+  int ret = OB_SUCCESS;
+  exists = false;
+  vsag::Index *index = nullptr;
+  if (OB_FAIL(get_checkpoint_index(index_handler, index))) {
+  } else {
+    try {
+      exists = index->CheckIdExist(vid);
+    } catch (...) {
+      ret = OB_ERR_VSAG_RETURN_ERROR;
+    }
+  }
+  return ret;
+}
+
+int serialize_to_buffer(VectorIndexPtr index_handler, char *buffer, int64_t capacity, int64_t &written)
+{
+  int ret = OB_SUCCESS;
+  written = 0;
+  vsag::Index *index = nullptr;
+  if (OB_ISNULL(buffer) || capacity <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(get_checkpoint_index(index_handler, index))) {
+  } else {
+    try {
+      GraphOutputBuffer sink(buffer, capacity);
+      std::ostream stream(&sink);
+      const auto result = index->Serialize(stream);
+      // VSAG can report success on a short write. Never publish a prefix.
+      if (!stream.good()) {
+        ret = OB_SIZE_OVERFLOW;
+      } else if (!result.has_value()) {
+        ret = vsag_errcode2ob(result.error().type);
+      } else {
+        written = sink.written();
+      }
+    } catch (const std::bad_alloc &) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } catch (...) {
+      ret = OB_SERIALIZE_ERROR;
+    }
+  }
+  return ret;
+}
+
+int deserialize_from_buffer(VectorIndexPtr index_handler, const char *buffer, int64_t length)
+{
+  int ret = OB_SUCCESS;
+  vsag::Index *index = nullptr;
+  if (OB_ISNULL(buffer) || length <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(get_checkpoint_index(index_handler, index))) {
+  } else if (index->GetNumElements() != 0) {
+    ret = OB_INIT_TWICE;
+  } else {
+    try {
+      GraphInputBuffer source(buffer, length);
+      std::istream stream(&source);
+      const auto result = index->Deserialize(stream);
+      if (!result.has_value()) {
+        ret = vsag_errcode2ob(result.error().type);
+      } else if (!stream.good() || !source.consumed()) {
+        ret = OB_DESERIALIZE_ERROR;
+      }
+    } catch (const std::bad_alloc &) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } catch (...) {
+      ret = OB_DESERIALIZE_ERROR;
     }
   }
   return ret;

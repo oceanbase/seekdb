@@ -230,6 +230,26 @@ int fdeserialize(obvsag::VectorIndexPtr& index_handler, std::istream& in_stream)
     return obvsag::fdeserialize(index_handler,in_stream);
 }
 
+int get_serialize_size(obvsag::VectorIndexPtr index_handler, int64_t &size)
+{
+  return obvsag::get_serialize_size(index_handler, size);
+}
+
+int check_id_exists(obvsag::VectorIndexPtr index_handler, int64_t vid, bool &exists)
+{
+  return obvsag::check_id_exists(index_handler, vid, exists);
+}
+
+int serialize_to_buffer(obvsag::VectorIndexPtr index_handler, char *buffer, int64_t capacity, int64_t &written)
+{
+  return obvsag::serialize_to_buffer(index_handler, buffer, capacity, written);
+}
+
+int deserialize_from_buffer(obvsag::VectorIndexPtr &index_handler, const char *buffer, int64_t length)
+{
+  return obvsag::deserialize_from_buffer(index_handler, buffer, length);
+}
+
 int delete_index(obvsag::VectorIndexPtr& index_handler)
 {
     return obvsag::delete_index(index_handler);

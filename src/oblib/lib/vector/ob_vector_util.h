@@ -142,6 +142,13 @@ int knn_search(obvsag::VectorIndexPtr index_handler, uint32_t len, uint32_t *dim
 int fserialize(obvsag::VectorIndexPtr index_handler, std::ostream& out_stream);
 
 int fdeserialize(obvsag::VectorIndexPtr& index_handler, std::istream& in_stream);
+// Checkpoint callers exclude mutations across sizing and writing. A zero
+// size represents an empty graph, with no VSAG stream to write or read.
+int get_serialize_size(obvsag::VectorIndexPtr index_handler, int64_t &size);
+int check_id_exists(obvsag::VectorIndexPtr index_handler, int64_t vid, bool &exists);
+int serialize_to_buffer(obvsag::VectorIndexPtr index_handler, char *buffer, int64_t capacity, int64_t &written);
+// The target must be a private, freshly created index. Discard it on failure.
+int deserialize_from_buffer(obvsag::VectorIndexPtr &index_handler, const char *buffer, int64_t length);
 int delete_index(obvsag::VectorIndexPtr& index_handler);
 void delete_iter_ctx(void *iter_ctx);
 int immutable_optimize(obvsag::VectorIndexPtr& index_handler);
