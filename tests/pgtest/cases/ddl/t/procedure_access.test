@@ -23,6 +23,15 @@ CALL call_ns.consume(2);
 CALL call_ns.consume(0);
 --enable_result_log
 RESET ROLE;
+REVOKE USAGE ON SCHEMA call_ns FROM call_reader;
+SET ROLE call_reader;
+--error 42501
+CALL call_ns.consume(2);
+RESET ROLE;
+GRANT USAGE ON SCHEMA call_ns TO call_reader;
+SET ROLE call_reader;
+CALL call_ns.consume(2);
+RESET ROLE;
 DROP PROCEDURE call_ns.consume(integer);
 DROP SCHEMA call_ns;
 CREATE PROCEDURE consume(integer) AS 'SELECT $1' LANGUAGE SQL;

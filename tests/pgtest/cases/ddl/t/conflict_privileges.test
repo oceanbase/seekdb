@@ -35,5 +35,12 @@ SET ROLE conflict_writer;
 --error 42501
 INSERT INTO cases_conflict(code) VALUES(3) ON CONFLICT ON CONSTRAINT cases_conflict_code_key DO UPDATE SET amount=6;
 RESET ROLE;
+SELECT count(*) AS rejected_insert FROM cases_conflict WHERE code=3;
+GRANT SELECT(code) ON cases_conflict TO conflict_writer;
+SET ROLE conflict_writer;
+INSERT INTO cases_conflict(code) VALUES(3) ON CONFLICT(code) DO UPDATE SET amount=6 RETURNING code;
+--error 42501
+SELECT amount FROM cases_conflict WHERE code=3;
+RESET ROLE;
 DROP TABLE cases_conflict;
 DROP ROLE conflict_writer;

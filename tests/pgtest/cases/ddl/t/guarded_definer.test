@@ -24,4 +24,10 @@ SET ROLE pg_signal_backend;
 SELECT pg_terminate_backend(pg_backend_pid());
 --enable_result_log
 RESET ROLE;
+CREATE ROLE guarded_reader;
+SET ROLE guarded_reader;
+SELECT guarded_identity() AS inside_call, current_user AS outside_call;
+SELECT safe_divide(0) AS caught, current_user AS after_exception;
+RESET ROLE;
+DROP ROLE guarded_reader;
 DROP FUNCTION guarded_identity(), safe_divide(int), guarded_setting();

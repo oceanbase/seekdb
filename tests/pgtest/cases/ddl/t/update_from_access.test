@@ -18,5 +18,11 @@ SET ROLE upd_writer;
 UPDATE upd_target SET v=8 FROM upd_sources WHERE upd_sources.k=1;
 RESET ROLE;
 SELECT v FROM upd_target ORDER BY v;
+REVOKE SELECT(k) ON upd_sources FROM upd_writer;
+SET ROLE upd_writer;
+--error 42501
+UPDATE upd_target SET v=9 FROM upd_sources WHERE upd_sources.k=8;
+RESET ROLE;
+SELECT v AS retained FROM upd_target ORDER BY v;
 DROP TABLE upd_sources, upd_target;
 DROP ROLE upd_writer;

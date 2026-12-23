@@ -19,6 +19,16 @@ SELECT current_user AS caller;
 SELECT * FROM protected_records;
 --enable_result_log
 RESET ROLE;
+BEGIN;
+REVOKE EXECUTE ON FUNCTION fetch_label(boolean) FROM sql_caller;
+SET ROLE sql_caller;
+--error 42501
+SELECT fetch_label(false);
+ROLLBACK;
+SET ROLE sql_caller;
+SELECT fetch_label(false) AS restored_execute;
+SELECT current_user AS restored_caller;
+RESET ROLE;
 DROP FUNCTION fetch_label(boolean);
 DROP TABLE protected_records;
 DROP ROLE sql_caller;

@@ -8,4 +8,10 @@ WHERE c.relname='pg_tablespace';
 --error 42501
 UPDATE pg_toast.pg_toast_1213 SET chunk_id = 1;
 RESET ROLE;
+REVOKE pg_write_all_data FROM catalog_writer;
+SELECT pg_has_role('catalog_writer','pg_write_all_data','MEMBER') AS still_member;
+SET ROLE catalog_writer;
+--error 42501
+UPDATE pg_toast.pg_toast_1213 SET chunk_id=2;
+RESET ROLE;
 DROP ROLE catalog_writer;

@@ -26,5 +26,11 @@ UPDATE rowmarks SET payload=30;
 --switch default
 --disconnect writer
 SELECT * FROM rowmarks;
+REVOKE UPDATE(payload) ON rowmarks FROM mark_reader;
+SET ROLE mark_reader;
+SELECT id FROM rowmarks;
+--error 42501
+SELECT id FROM rowmarks FOR UPDATE;
+RESET ROLE;
 DROP TABLE rowmarks;
 DROP ROLE mark_reader;

@@ -15,5 +15,10 @@ SELECT total_i4(i) IS NULL AS empty_result FROM (VALUES (1)) AS n(i) WHERE i=2;
 --error 42501
 DROP AGGREGATE total_i4(integer);
 RESET ROLE;
+REVOKE EXECUTE ON FUNCTION total_i4(integer) FROM total_reader;
+SET ROLE total_reader;
+--error 42501
+SELECT total_i4(i) FROM (VALUES (3)) AS n(i);
+RESET ROLE;
 DROP AGGREGATE total_i4(integer);
 DROP ROLE total_reader;

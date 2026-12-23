@@ -21,6 +21,16 @@ BEGIN;
 REFRESH MATERIALIZED VIEW mv_values WITH NO DATA;
 ROLLBACK;
 SELECT count(*) AS retained FROM mv_values;
+REVOKE MAINTAIN ON mv_values FROM mv_viewer;
+GRANT SELECT ON mv_values TO mv_viewer;
+INSERT INTO mv_input VALUES (3);
+SET ROLE mv_viewer;
+--error 42501
+REFRESH MATERIALIZED VIEW mv_values;
+SELECT count(*) AS stale_rows FROM mv_values;
+RESET ROLE;
+REFRESH MATERIALIZED VIEW mv_values;
+SELECT count(*) AS refreshed_rows FROM mv_values;
 --error 2BP01
 DROP TABLE mv_input;
 DROP MATERIALIZED VIEW mv_values;

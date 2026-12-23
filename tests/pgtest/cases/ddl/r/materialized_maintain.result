@@ -9,5 +9,9 @@ indexed
 2
 retained
 2
+stale_rows
+2
+refreshed_rows
+3
 i
 1

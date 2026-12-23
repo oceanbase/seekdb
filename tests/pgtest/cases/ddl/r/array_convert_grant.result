@@ -1,2 +1,4 @@
 int8
 [2:4]={1,NULL,-2}
+restored_cast
+{1,NULL,3}

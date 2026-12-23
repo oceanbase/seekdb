@@ -17,6 +17,13 @@ INSERT INTO k_table VALUES (1);
 INSERT INTO k_table VALUES (1);
 SELECT id FROM k_table;
 RESET ROLE;
+REVOKE USAGE ON DOMAIN k_domain FROM k_owner;
+SET ROLE k_owner;
+--error 42501
+CREATE INDEX k_denied ON k_table ((id::k_domain));
+--error 23505
+INSERT INTO k_table VALUES (1);
+RESET ROLE;
 --error 2BP01
 DROP DOMAIN k_domain;
 DROP TABLE k_table;

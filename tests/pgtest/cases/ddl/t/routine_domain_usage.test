@@ -14,6 +14,12 @@ SET ROLE routine_user;
 CREATE FUNCTION routine_ns.to_int(routine_i) RETURNS int LANGUAGE sql AS 'SELECT $1';
 CREATE FUNCTION routine_ns.to_i(int) RETURNS routine_i LANGUAGE sql AS 'SELECT $1::routine_i';
 SELECT routine_ns.to_int(42::routine_i) AS value_from_domain;
+RESET ROLE;
+REVOKE USAGE ON DOMAIN routine_i FROM routine_user;
+SET ROLE routine_user;
+SELECT routine_ns.to_i(7) AS existing_return;
+--error 42501
+CREATE FUNCTION routine_ns.another(int) RETURNS routine_i LANGUAGE sql AS 'SELECT $1::routine_i';
 DROP FUNCTION routine_ns.to_int(routine_i);
 DROP FUNCTION routine_ns.to_i(int);
 RESET ROLE;

@@ -4,3 +4,5 @@ owner
 alias_owner
 restored
 t
+owner_can_execute
+t

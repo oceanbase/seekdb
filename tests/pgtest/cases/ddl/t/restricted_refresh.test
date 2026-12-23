@@ -15,6 +15,9 @@ CREATE OR REPLACE FUNCTION refresh_action() RETURNS bool LANGUAGE sql AS $$CREAT
 --delimiter ;
 --error 42501
 REFRESH MATERIALIZED VIEW guarded_mv;
+SELECT relispopulated AS after_rejection FROM pg_class WHERE relname='guarded_mv';
+--error 55000
+SELECT b FROM guarded_mv;
 CREATE OR REPLACE FUNCTION refresh_action() RETURNS bool LANGUAGE sql AS 'SELECT true';
 REFRESH MATERIALIZED VIEW guarded_mv;
 SELECT b FROM guarded_mv;

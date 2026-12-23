@@ -16,6 +16,17 @@ SELECT has_language_privilege('sql','USAGE') AS allowed;
 CREATE FUNCTION lang_denied(int) RETURNS int AS 'SELECT $1' LANGUAGE sql;
 SELECT lang_inc(2) AS n;
 RESET ROLE;
+GRANT USAGE ON LANGUAGE sql TO lang_user;
+SET ROLE lang_user;
+CREATE FUNCTION lang_allowed(int) RETURNS int AS 'SELECT $1' LANGUAGE sql;
+RESET ROLE;
+REVOKE USAGE ON LANGUAGE sql FROM lang_user;
+SET ROLE lang_user;
+SELECT lang_allowed(7) AS existing_function;
+--error 42501
+CREATE FUNCTION lang_after_revoke(int) RETURNS int AS 'SELECT $1' LANGUAGE sql;
+DROP FUNCTION lang_allowed(int);
+RESET ROLE;
 DROP FUNCTION lang_inc(int);
 GRANT USAGE ON LANGUAGE sql TO PUBLIC;
 REVOKE USAGE ON LANGUAGE sql FROM lang_author;

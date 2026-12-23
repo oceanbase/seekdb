@@ -1,2 +1,4 @@
 value_as_json
 "a"
+allowed_json	allowed_jsonb
+"a"	"a"

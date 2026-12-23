@@ -16,3 +16,5 @@ WARNING	01006	not all privileges could be revoked for column "ctid" of relation 
 WARNING	01006	not all privileges could be revoked for column "k" of relation "delegated"
 grantor	privilege_type
 delegate_c	UPDATE
+lost_select	retains_update
+f	t

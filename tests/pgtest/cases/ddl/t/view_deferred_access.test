@@ -28,6 +28,13 @@ SET ROLE v_reader;
 SELECT a FROM delayed_access;
 --enable_result_log
 RESET ROLE;
+GRANT SELECT(a) ON private_source TO v_author;
+REVOKE SELECT ON private_source FROM v_reader;
+SET ROLE v_reader;
+SELECT a AS via_view FROM delayed_access;
+--error 42501
+SELECT a FROM private_source;
+RESET ROLE;
 DROP VIEW delayed_access;
 DROP TABLE private_source;
 REVOKE CREATE ON SCHEMA public FROM v_author;

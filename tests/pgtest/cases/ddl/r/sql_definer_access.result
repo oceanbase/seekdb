@@ -2,3 +2,7 @@ permitted
 red
 caller
 sql_caller
+restored_execute
+blue
+restored_caller
+sql_caller

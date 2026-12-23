@@ -9,4 +9,7 @@ SET ROLE widen_reader;
 SELECT '{1}'::int4[]::int8[];
 --enable_result_log
 ROLLBACK;
+SET ROLE widen_reader;
+SELECT '{1,NULL,3}'::int4[]::int8[] AS restored_cast;
+RESET ROLE;
 DROP ROLE widen_reader;

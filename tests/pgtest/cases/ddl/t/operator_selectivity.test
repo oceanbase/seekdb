@@ -18,6 +18,12 @@ SELECT * FROM costs x, costs y WHERE x.a=y.b and abs(y.a) <<< 5;
 SELECT * FROM filtered x, filtered y WHERE x.a=y.b;
 SELECT * FROM guarded x, guarded y WHERE x.a=y.b AND abs(y.a) <<< 5;
 RESET ROLE;
+REVOKE SELECT(b) ON costs FROM stats_viewer;
+SET ROLE stats_viewer;
+--error 42501
+SELECT * FROM costs x, costs y WHERE x.a=y.b AND abs(y.a) <<< 5;
+SELECT b FROM guarded ORDER BY b;
+RESET ROLE;
 DROP VIEW guarded, filtered;
 DROP TABLE costs;
 DROP OPERATOR <<< (integer,integer);

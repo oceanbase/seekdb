@@ -10,6 +10,8 @@ SET ROLE range_guest;
 --disable_result_log
 --error 42501
 SELECT brin_desummarize_range('range_ix', 0);
+--error 42501
+SELECT brin_summarize_range('range_ix', 0);
 --enable_result_log
 RESET ROLE;
 SET ROLE range_owner;

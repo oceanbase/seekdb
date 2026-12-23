@@ -6,3 +6,7 @@ inner_setting
 error
 client_min_messages
 warning
+inside_call	outside_call
+pg_signal_backend	guarded_reader
+caught	after_exception
+-1	guarded_reader

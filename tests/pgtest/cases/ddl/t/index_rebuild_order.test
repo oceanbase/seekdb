@@ -9,7 +9,15 @@ BEGIN;
 --error 25001
 REINDEX INDEX CONCURRENTLY order_ix;
 ROLLBACK;
+CREATE ROLE heap_reader;
+GRANT SELECT ON order_heap TO heap_reader;
+SET ROLE heap_reader;
+--error 42501
+REINDEX INDEX order_ix;
+SELECT i FROM order_heap ORDER BY i;
+RESET ROLE;
 DROP TABLE order_heap;
+DROP ROLE heap_reader;
 CREATE TABLE re_parent(i int) PARTITION BY RANGE(i);
 CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
 INSERT INTO re_parent VALUES (4),(5);

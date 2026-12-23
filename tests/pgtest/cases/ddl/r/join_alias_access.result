@@ -2,3 +2,5 @@ id
 1
 all_null	all_set
 f	f
+alias_visible
+t

@@ -4,6 +4,11 @@ GRANT CREATE ON SCHEMA public TO alias_owner;
 CREATE FUNCTION alias_less(integer, integer) RETURNS boolean
   AS 'int4lt' LANGUAGE internal IMMUTABLE STRICT;
 SELECT alias_less(1,2) AS lt, alias_less(4,3) AS gt, alias_less(NULL,1) AS unknown_value;
+REVOKE EXECUTE ON FUNCTION alias_less(integer,integer) FROM PUBLIC;
+SET ROLE alias_owner;
+--error 42501
+SELECT alias_less(1,2);
+RESET ROLE;
 BEGIN;
 ALTER FUNCTION alias_less(integer, integer) OWNER TO alias_owner;
 SELECT pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE proname='alias_less';
@@ -13,6 +18,7 @@ ALTER FUNCTION alias_less OWNER TO alias_owner;
 SET ROLE alias_owner;
 --error 42501
 CREATE FUNCTION cannot_alias(integer, integer) RETURNS boolean AS 'int4lt' LANGUAGE internal;
+SELECT alias_less(1,2) AS owner_can_execute;
 DROP FUNCTION alias_less(integer, integer);
 RESET ROLE;
 REVOKE CREATE ON SCHEMA public FROM alias_owner;

@@ -17,6 +17,12 @@ ROLLBACK;
 CREATE POLICY visible_items ON policy_items USING (id > ('(2,3)'::policy_pair).x);
 SELECT polname, polcmd, polpermissive FROM pg_policy WHERE polname='visible_items';
 RESET ROLE;
+REVOKE USAGE ON TYPE policy_pair FROM policy_owner;
+SET ROLE policy_owner;
+--error 42501
+CREATE POLICY denied_items ON policy_items USING (id > ('(4,5)'::policy_pair).y);
+SELECT polname FROM pg_policy WHERE polname IN ('visible_items','denied_items') ORDER BY polname;
+RESET ROLE;
 --error 2BP01
 DROP TYPE policy_pair;
 --error 2BP01

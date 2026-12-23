@@ -13,6 +13,10 @@ SELECT to_json('a'::eventkind);
 SELECT to_jsonb('a'::eventkind);
 --enable_result_log
 RESET ROLE;
+GRANT EXECUTE ON FUNCTION event_json(eventkind) TO event_reader;
+SET ROLE event_reader;
+SELECT to_json('a'::eventkind) AS allowed_json, to_jsonb('a'::eventkind) AS allowed_jsonb;
+RESET ROLE;
 DROP CAST (eventkind AS json);
 DROP FUNCTION event_json(eventkind);
 DROP TYPE eventkind;

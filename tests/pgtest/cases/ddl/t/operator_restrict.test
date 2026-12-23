@@ -16,6 +16,15 @@ GRANT SELECT ON small_measurements TO measure_reader;
 SET ROLE measure_reader;
 SELECT * FROM small_measurements;
 RESET ROLE;
+SET ROLE measure_reader;
+--error 42501
+SELECT m FROM measurements WHERE m <<< 3;
+RESET ROLE;
+REVOKE SELECT ON small_measurements FROM measure_reader;
+SET ROLE measure_reader;
+--error 42501
+SELECT m FROM small_measurements;
+RESET ROLE;
 DROP VIEW small_measurements;
 DROP TABLE measurements;
 DROP OPERATOR <<< (integer,integer);
