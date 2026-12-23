@@ -1,6 +1,6 @@
 {
   "name": "serde_json",
-  "version": "1.0.151",
+  "version": "1.0.157",
   "source": "https://github.com/serde-rs/json",
   "packaged_as": "Rust crate linked into native engine artifacts",
   "license": "MIT",
