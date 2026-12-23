@@ -43,7 +43,8 @@ impl Environment<'_> {
         Access {
             memory: &self.session.memory,
             statement: None, prepared: Some(&self.session.statements),
-            cursors: Some(&self.session.activity.cursors), commands: Some(&self.session.commands),
+            cursors: Some(crate::session::cursor::View { sql: &self.session.activity.cursors, procedural: &self.session.portals }),
+            commands: Some(&self.session.commands),
             common: &[], transition_tables: self.transitions,
             statement_settings: Some(self.attempt),
             path: self.session.path_for(settings),

@@ -169,7 +169,7 @@ impl Plan for Prepared<'_, '_, '_> {
         .map_err(|error| shift_position(error, self.prefix))
     }
 
-    fn open(self: Box<Self>, name: &str, scroll: Option<bool>, pinned: bool) -> error::Result<u64> {
+    fn open(self: Box<Self>, name: &str, source: &[u8], scroll: Option<bool>, pinned: bool) -> error::Result<u64> {
         let Self {
             host,
             env,
@@ -184,6 +184,7 @@ impl Plan for Prepared<'_, '_, '_> {
         access.bindings = bindings;
         host.session.portals.open_query(
             name,
+            source,
             plan,
             args.values,
             access,

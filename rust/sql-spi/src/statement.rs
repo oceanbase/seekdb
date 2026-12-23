@@ -80,7 +80,7 @@ pub trait Plan {
     fn read(&self, demand: Demand) -> Result<Output>;
     /// Return false to stop pulling. A loop can execute nested SQL per row.
     fn stream(&self, mode: StreamMode, receive: &mut dyn FnMut(Row) -> Result<bool>) -> Result<()>;
-    fn open(self: Box<Self>, name: &str, scroll: Option<bool>, pinned: bool) -> Result<u64>;
+    fn open(self: Box<Self>, name: &str, source: &[u8], scroll: Option<bool>, pinned: bool) -> Result<u64>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

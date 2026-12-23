@@ -159,7 +159,7 @@ pub(crate) struct Access<'a> {
     pub statement_settings: Option<&'a RefCell<Option<Box<variables::SessionSettings>>>>,
     pub prepared: Option<&'a crate::session::prepared::Statements>,
     pub commands: Option<&'a RefCell<commands::HeapCommands>>,
-    pub cursors: Option<&'a RefCell<crate::session::cursor::Portals>>,
+    pub cursors: Option<crate::session::cursor::View<'a>>,
     pub common: &'a [CommonRows],
     pub transition_tables: &'a [CommonRows],
     pub settings: Option<(

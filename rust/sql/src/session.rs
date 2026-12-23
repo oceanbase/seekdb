@@ -816,7 +816,9 @@ impl Session {
         Ok(Access {
             memory: &self.memory,
             statement,
-            prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
+            prepared: Some(&self.statements),
+            cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
+            commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             path: self.search_path(),
             statement_settings: None,
@@ -1373,7 +1375,9 @@ impl Session {
             let access = Access {
                 memory: &self.memory,
                 statement: None,
-                prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
+                prepared: Some(&self.statements),
+                cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
+                commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
@@ -1440,7 +1444,9 @@ impl Session {
             let mut access = Access {
                 memory: &self.memory,
                 statement: None,
-                prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
+                prepared: Some(&self.statements),
+                cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
+                commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),

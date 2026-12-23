@@ -33,7 +33,7 @@ impl Session {
             statement: None,
             path: self.search_path(),
             prepared: Some(&self.statements),
-            cursors: Some(&self.activity.cursors),
+            cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
             commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             statement_settings: None,

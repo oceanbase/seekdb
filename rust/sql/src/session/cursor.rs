@@ -95,10 +95,31 @@ impl Cursor {
     }
 }
 
-struct Portal {
-    serial: u64,
+pub(super) struct Info {
     statement: String,
     created: i64,
+}
+
+impl Info {
+    pub(super) fn new(source: &[u8]) -> error::Result<Self> {
+        let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_micros();
+        let created = sql_types::postgres::timestamp::from_unix(micros.try_into()?)
+            .ok_or_else(sql_error::invalid_row)?;
+        Ok(Self { statement: std::str::from_utf8(source)?.to_owned(), created })
+    }
+
+    pub(super) fn row(&self, name: &str, scroll: bool) -> Vec<ScalarValue> {
+        use crate::system_view::text;
+        vec![
+            text(name), text(&self.statement), ScalarValue::boolean(false), ScalarValue::boolean(false),
+            ScalarValue::boolean(scroll), ScalarValue::bigint(self.created),
+        ]
+    }
+}
+
+struct Portal {
+    serial: u64,
+    info: Info,
     state: State,
 }
 
@@ -193,12 +214,9 @@ impl Portals {
             return Err(Diagnostic::error(SqlState::DUPLICATE_CURSOR,
                 format!(r#"cursor "{name}" already exists"#)).into());
         }
-        let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_micros();
-        let created = sql_types::postgres::timestamp::from_unix(micros.try_into()?)
-            .ok_or_else(sql_error::invalid_row)?;
-        let statement = std::str::from_utf8(source)?.to_owned();
+        let info = Info::new(source)?;
         self.serial += 1;
-        self.entries.insert(name.to_owned(), Portal { serial: self.serial, created, statement, state: State::Opening });
+        self.entries.insert(name.to_owned(), Portal { serial: self.serial, info, state: State::Opening });
         Ok(())
     }
 
@@ -229,13 +247,23 @@ impl Portals {
         }
         Ok(())
     }
+}
 
+// SQL and procedural portals retain their own execution state. Read both
+// registries at scan time so OPEN, CLOSE and rollback are visible immediately.
+#[derive(Clone, Copy)]
+pub(crate) struct View<'a> {
+    pub(super) sql: &'a std::cell::RefCell<Portals>,
+    pub(super) procedural: &'a super::portal::Portals,
+}
+
+impl View<'_> {
     pub(crate) fn rows(&self) -> Vec<Vec<ScalarValue>> {
-        use crate::system_view::text;
-        self.entries.iter().map(|(name, portal)| vec![
-            text(name), text(&portal.statement), ScalarValue::boolean(false), ScalarValue::boolean(false),
-            ScalarValue::boolean(portal.cursor().is_some_and(|cursor| cursor.scroll)), ScalarValue::bigint(portal.created),
-        ]).collect()
+        let mut rows = self.sql.borrow().entries.iter().map(|(name, portal)| {
+            portal.info.row(name, portal.cursor().is_some_and(|cursor| cursor.scroll))
+        }).collect();
+        self.procedural.append_rows(&mut rows);
+        rows
     }
 }
 

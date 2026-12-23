@@ -32,6 +32,7 @@ impl Portals {
     pub(in crate::session) fn open_query(
         &self,
         name: &str,
+        source: &[u8],
         plan: ReadPlan,
         parameters: Vec<ScalarValue>,
         access: Access<'_>,
@@ -44,7 +45,7 @@ impl Portals {
         let bindings = access.bindings.into_inner();
         let bytes =
             size_of::<Query>() + super::row_bytes(&parameters) + bindings.capacity() * size_of::<Binding>();
-        let id = self.open(name, plan.columns(), locator, scroll, pinned, control)?;
+        let id = self.open(name, source, plan.columns(), locator, scroll, pinned, control)?;
         // A failed OPEN must not reserve a name or leak the entry's charge.
         let result = self.with_rows(name, id, |rows| {
             self.charge(bytes, control)?;
@@ -88,7 +89,8 @@ impl Rows {
         let settings = current.as_deref().unwrap_or(&session.settings);
         let access = Access {
             memory: &session.memory,
-            statement: None, prepared: Some(&session.statements), cursors: Some(&session.activity.cursors),
+            statement: None, prepared: Some(&session.statements),
+            cursors: Some(crate::session::cursor::View { sql: &session.activity.cursors, procedural: &session.portals }),
             commands: Some(&session.commands), common: &[], transition_tables: &[],
             statement_settings: Some(run.settings),
             settings: Some((session.config.as_ref(), settings)),

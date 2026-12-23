@@ -32,6 +32,7 @@ pub(in crate::session) struct Portals {
 
 struct Entry {
     id: u64,
+    info: super::cursor::Info,
     pinned: bool,
     data: Option<Rows>,
 }
@@ -70,6 +71,12 @@ fn busy(name: &str) -> error::Error {
 }
 
 impl Portals {
+    pub(super) fn append_rows(&self, rows: &mut Vec<Row>) {
+        rows.extend(self.entries.borrow().iter().map(|(name, entry)| {
+            entry.info.row(name, entry.data.as_ref().is_some_and(|data| data.scroll))
+        }));
+    }
+
     pub(super) fn contains(&self, name: &str) -> bool { self.entries.borrow().contains_key(name) }
 
     pub(in crate::session) fn positioned_row(
@@ -113,6 +120,7 @@ impl Portals {
     fn open(
         &self,
         name: &str,
+        source: &[u8],
         columns: &[SelectColumn],
         locator: Option<catalog::RelationVersion>,
         scroll: bool,
@@ -121,7 +129,7 @@ impl Portals {
     ) -> error::Result<u64> {
         self.available(name)?;
         let bytes = columns.iter().fold(
-            size_of::<Entry>() + size_of::<String>() + name.len(),
+            size_of::<Entry>() + size_of::<String>() + name.len() + source.len(),
             |n, c| {
                 n.saturating_add(
                     size_of::<SelectColumn>()
@@ -133,6 +141,7 @@ impl Portals {
                 )
             },
         );
+        let info = super::cursor::Info::new(source)?;
         let id = self.serial.get().checked_add(1).ok_or(MemoryLimit)?;
         self.charge(bytes, control)?;
         let data = Rows {
@@ -151,6 +160,7 @@ impl Portals {
             name.into(),
             Entry {
                 id,
+                info,
                 pinned,
                 data: Some(data),
             },
@@ -368,8 +378,8 @@ mod tests {
                 data.advance(&portals, control, Motion::Traverse(count), true, row)
             })
         };
-        let first = portals.open("first", &[], None, false, false, control).unwrap();
-        let second = portals.open("second", &[], None, true, false, control).unwrap();
+        let first = portals.open("first", b"SELECT 1", &[], None, false, false, control).unwrap();
+        let second = portals.open("second", b"SELECT 1", &[], None, true, false, control).unwrap();
         assert_eq!(advance("first", first, 100).unwrap(), 100);
         let error = advance("second", second, 1).unwrap_err();
         assert_eq!(
@@ -378,7 +388,7 @@ mod tests {
         );
         portals.close("first", false).unwrap();
         portals.close("second", false).unwrap();
-        let third = portals.open("third", &[], None, true, false, control).unwrap();
+        let third = portals.open("third", b"SELECT 1", &[], None, true, false, control).unwrap();
         assert_eq!(advance("third", third, 1).unwrap(), 1);
         let error = advance("third", third, 1).unwrap_err();
         assert_eq!(

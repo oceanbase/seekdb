@@ -89,7 +89,7 @@ impl Execution<'_> {
                     Source::Query(query) => (query, stmt.scope),
                 };
 
-                let Prepared { plan, .. } = self.prepare_cursor_query(query, scope, true)?;
+                let Prepared { source, plan } = self.prepare_cursor_query(query, scope, true)?;
                 let name = name.unwrap_or_else(|| portals.generate());
                 if generated {
                     if self.frame.program.namespace.constants.contains(&open.slot) {
@@ -104,7 +104,7 @@ impl Execution<'_> {
                     }
                     self.frame.assign(open.slot, diagnostics::text(&name))?;
                 }
-                let id = plan.open(&name, open.scroll, loop_body.is_some())?;
+                let id = plan.open(&name, &source, open.scroll, loop_body.is_some())?;
                 opened = Some((name, id, generated));
                 Ok(())
             })
