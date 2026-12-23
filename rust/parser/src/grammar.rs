@@ -3760,7 +3760,7 @@ peg::parser! {
                 if value.has_returning() { crate::fragment::Statement::Returning }
                 else { crate::fragment::Statement::Command }
             }
-            / _ (ddl() / pg_set_constraints() / pg_maintenance()) { crate::fragment::Statement::Command }
+            / _ (ddl() / pg_set_constraints() / pg_maintenance() / pg_setting()) { crate::fragment::Statement::Command }
 
         rule sql_body() -> Node = string()
 
@@ -3820,7 +3820,6 @@ peg::parser! {
             / kw("immutable") { (2,None) }
             / kw("cost") cost:number() { (11, Some(cost)) }
             / definer:trigger_security() { (if definer { 18 } else { 19 }, None) }
-            / kw("set") kw("client_min_messages") ("=" _ / kw("to")) kw("error") { (20, None) }
             / kw("set") setting:parameter_assignment() { (15, Some(setting)) }
             / kw("leakproof") { (12, None) }
             / kw("not") kw("leakproof") { (17, None) }
@@ -4524,7 +4523,6 @@ peg::parser! {
                 let mut leakproof = None;
                 let mut window = false;
                 let mut security_definer = None;
-                let mut errors_only = false;
                 let mut settings = Vec::new();
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 let mut handler = None;
@@ -4543,7 +4541,6 @@ peg::parser! {
                         15 => settings.extend(value),
                         16 if !window => window = true,
                         18 | 19 if security_definer.is_none() => security_definer = Some(key == 18),
-                        20 => errors_only = true,
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
@@ -4561,8 +4558,7 @@ peg::parser! {
                 children.extend(cost);
                 children.extend(settings);
                 let flags = mode | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10
-                    | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13
-                    | u64::from(errors_only) << 14;
+                    | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13;
                 Ok(Node::new(Kind::CreateSqlFunction, children).value(flags))
             }
             / enabled(mode.postgres) kw("alter") kw("function") target:pg_function_reference(Kind::AlterSqlFunction)
@@ -4579,7 +4575,8 @@ peg::parser! {
                     / definer:trigger_security() { (4 + u64::from(definer), None) }
                     / kw("immutable") { (6, None) }
                     / kw("stable") { (7, None) }
-                    / kw("volatile") { (8, None) }) {?
+                    / kw("volatile") { (8, None) }
+                    / action:parameter_action() { (9, Some(action)) }) {?
                 let mut nodes = vec![Node::relation(name)?, Node::new(Kind::ExprList,args)];
                 nodes.extend(action.1);
                 Ok(Node::new(Kind::AlterSqlFunction, nodes).value(action.0))
@@ -5034,6 +5031,7 @@ peg::parser! {
         rule pg_setting() -> Node
             = pg_set_constraints()
             / kw("set") kw("transaction") kw("snapshot") id:string() { id.with_kind(Kind::SetTransactionSnapshot) }
+            / kw("load") name:string() { name.with_kind(Kind::LoadLibrary) }
             / kw("discard") kind:(kw("sequences") { Kind::DiscardSequences }
                 / (kw("temporary") / kw("temp")) { Kind::DiscardTemp }
                 / kw("all") { Kind::DiscardAll }) { Node::new(kind, vec![]) }

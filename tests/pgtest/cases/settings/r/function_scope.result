@@ -1,0 +1,14 @@
+inner_limit	outer_limit
+1MB	6MB
+reset_limit
+6MB
+inner_limit	outer_limit
+3MB	7MB
+role
+none
+work_mem
+6MB
+name	flags
+default_statistics_target	{}
+server_version	{NOT_IN_SAMPLE}
+work_mem	{EXPLAIN}

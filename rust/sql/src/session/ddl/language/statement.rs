@@ -598,6 +598,27 @@ impl Statements for Invocation<'_, '_> {
                 error
             }
         })?;
+        if let crate::Statement::Session(crate::SessionCommand::SetParameter(action)) = &command {
+            let key = Session::session_key(action.as_text())?;
+            use variables::Key;
+            if matches!(key, Key::TransactionDeferrable | Key::TransactionIsolation
+                | Key::TransactionReadOnly | Key::Autocommit)
+            {
+                return Err(sql_error::unsupported());
+            }
+            let value = self.session.parameter_input(key, action)?;
+            if key == Key::TempBuffers {
+                self.session.check_local_buffers(value.as_ref().unwrap_or_else(|| env.settings().reset_value(key)))?;
+            }
+            let local = action.kind() == parser::NodeKind::SetLocalParameter;
+            let mut pending = self.run.settings.borrow_mut();
+            let settings = pending.get_or_insert_with(|| Box::new(env.settings().clone()));
+            settings.assign(key, value, local, true);
+            return Ok(Executed {
+                kind: CommandKind::Utility, columns: Vec::new(), row: None,
+                arguments: args, processed: 0,
+            });
+        }
         // Closing a portal needs no write queue. A volatile function may
         // be called from a read plan that has no deferred checks to publish.
         if let crate::Statement::Session(crate::SessionCommand::Cursor(node)) = &command {

@@ -68,7 +68,7 @@ impl Session {
         catalog::SearchPath::new(self.settings.search_path(), self.execution_settings().current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
     }
 
-    pub(super) fn custom_name(name: &[u8]) -> error::Result<Option<&str>> {
+    pub(super) fn custom_name<'a>(&self, name: &'a [u8]) -> error::Result<Option<&'a str>> {
         if !name.contains(&b'.') || Key::named(name).is_some() { return Ok(None); }
         let name = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
         if !name.split('.').all(|part| !part.is_empty() && part.bytes().enumerate().all(|(i, c)|
@@ -77,6 +77,12 @@ impl Session {
             let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
                 format!(r#"invalid configuration parameter name "{name}""#));
             error.detail = Some("Custom parameter names must be two or more simple identifiers separated by dots.".into());
+            return Err(error.into());
+        }
+        if self.settings.plpgsql_loaded() && name.split('.').next().is_some_and(|n| n.eq_ignore_ascii_case("plpgsql")) {
+            let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
+                format!(r#"invalid configuration parameter name "{name}""#));
+            error.detail = Some(r#""plpgsql" is a reserved prefix."#.into());
             return Err(error.into());
         }
         Ok(Some(name))
@@ -127,6 +133,7 @@ impl Session {
         config: &dyn variables::instance::Configuration,
         settings: &variables::SessionSettings,
         owner: Option<&engine::Transaction>,
+        project: impl Fn(Key, [values::ScalarValue; 13]) -> Vec<values::ScalarValue>,
     ) -> Vec<Vec<values::ScalarValue>> {
         use system_view::text;
         use values::ScalarValue;
@@ -139,7 +146,7 @@ impl Session {
                 } else {
                     &value
                 };
-                vec![
+                project(key, [
                     text(key.name()),
                     text(key.raw(&value)),
                     text(key.context()),
@@ -159,7 +166,7 @@ impl Session {
                             choices.iter().map(|s| s.to_string()),
                         ))
                     }),
-                ]
+                ])
             })
             .collect()
     }
@@ -190,8 +197,9 @@ impl Session {
         ))
     }
 
-    pub(super) fn check_function_settings(&self, settings: &[parser::Node]) -> error::Result<()> {
+    pub(super) fn function_settings(&self, settings: &[parser::Node]) -> error::Result<Vec<(Key, String)>> {
         use sql_error::{Diagnostic, SqlState};
+        let mut options = Vec::new();
         for action in settings {
             let name = if action.as_text().eq_ignore_ascii_case(b"seed") {
                 "seed"
@@ -207,8 +215,20 @@ impl Session {
                             }
                         }
                     }
-                })?;
-                let Some(value) = value else { continue };
+                });
+                options.retain(|(existing, _)| *existing != key);
+                // A dump can reference a text search configuration created later.
+                if value.is_err() && key == Key::DefaultTextSearchConfig
+                    && !self.settings.boolean(Key::CheckFunctionBodies)
+                {
+                    if let [node] = parser::setting_assignments(action) {
+                        if node.kind() != parser::NodeKind::Null {
+                            options.push((key, std::str::from_utf8(node.as_text())?.to_owned()));
+                            continue;
+                        }
+                    }
+                }
+                let Some(value) = value? else { continue };
                 // Function definition runs with a statement snapshot. Check
                 // transaction mode changes before testing function-local scope.
                 match key {
@@ -217,18 +237,17 @@ impl Session {
                     Key::TransactionIsolation if value != *self.parameter(key, &self.config.snapshot().effective) =>
                         return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                             "SET TRANSACTION ISOLATION LEVEL must be called before any query").into()),
-                    Key::TransactionIsolation | Key::TransactionReadOnly => key.name(),
-                    _ => continue,
+                    Key::TransactionIsolation | Key::TransactionReadOnly | Key::Autocommit => key.name(),
+                    _ => {
+                        options.push((key, key.show(&value)));
+                        continue;
+                    }
                 }
             };
             return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                 format!(r#"parameter "{name}" cannot be set locally in functions"#)).into());
         }
-        if !settings.is_empty() {
-            // Do not create a routine whose per-call environment cannot be restored.
-            return Err(sql_error::unsupported());
-        }
-        Ok(())
+        Ok(options)
     }
 
     pub(super) fn invalid_null_parameter(name: &str) -> error::Error {

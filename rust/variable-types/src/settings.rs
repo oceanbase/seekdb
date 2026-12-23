@@ -104,6 +104,7 @@ settings! {
     CharacterSetResults => character_set_results: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set results";
     CharacterSetServer => character_set_server: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set server";
     CharacterSetSystem => character_set_system: ReadOnly, Charset(Some(CharacterSet::Utf8mb4)), "character set system";
+    CheckFunctionBodies => check_function_bodies: SessionDefault, Bool(true), "validate function definitions at creation";
     ClientEncoding => client_encoding: SessionDefault, Text(Cow::Borrowed("UTF8")), "client character encoding", report = true;
     ClientMinMessages => client_min_messages: SessionDefault, Text(Cow::Borrowed("notice")), "minimum severity sent to the client";
     CollationConnection => collation_connection: SessionDefault, Collation(TextCollation::DEFAULT), "collation connection";
@@ -232,6 +233,62 @@ impl Key {
             Self::DateStyle => "DateStyle",
             Self::IntervalStyle => "IntervalStyle",
             _ => self.definition().name,
+        }
+    }
+
+    pub fn category(self) -> &'static str {
+        use Key::*;
+        match self {
+            AllowInPlaceTablespaces | AllowSystemTableMods | DebugParallelQuery => "Developer Options",
+            ApplicationName => "Reporting and Logging / What to Log",
+            BlockSize | IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
+            ByteaOutput | CheckFunctionBodies | ClientMinMessages | DefaultToastCompression |
+                DefaultDeferrable | DefaultIsolation | DefaultReadOnly | LockTimeout |
+                RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
+                StatementTimeout | TransactionDeferrable | TransactionIsolation |
+                TransactionReadOnly => "Client Connection Defaults / Statement Behavior",
+            ClientEncoding | DateStyle | DefaultTextSearchConfig | ExtraFloatDigits |
+                IntervalStyle | LcNumeric | TimeZone => "Client Connection Defaults / Locale and Formatting",
+            ComputeQueryId => "Statistics / Monitoring",
+            ConstraintExclusion | DefaultStatisticsTarget | FromCollapseLimit | Jit |
+                JoinCollapseLimit | PlanCacheMode => "Query Tuning / Other Planner Options",
+            DataDirectory => "File Locations",
+            EnableBitmapscan | EnableEagerAggregate | EnableHashagg | EnableHashjoin |
+                EnableIncrementalSort | EnableIndexonlyscan | EnableIndexscan | EnableMemoize |
+                EnableMergejoin | EnableNestloop | EnablePartitionwiseAggregate |
+                EnablePartitionwiseJoin | EnablePresortedAggregate | EnableSeqscan | EnableSort => "Query Tuning / Planner Method Configuration",
+            Geqo | GeqoThreshold => "Query Tuning / Genetic Query Optimizer",
+            JitAboveCost | MinParallelIndexScanSize | MinParallelTableScanSize |
+                ParallelSetupCost | ParallelTupleCost => "Query Tuning / Planner Cost Constants",
+            LoCompatPrivileges | StandardStrings => "Version and Platform Compatibility / Previous PostgreSQL Versions",
+            LogMinMessages => "Reporting and Logging / When to Log",
+            MaxParallelWorkersPerGather | ParallelLeaderParticipation => "Resource Usage / Worker Processes",
+            MaxPreparedTransactions | MaxStackDepth | TempBuffers | WorkMem => "Resource Usage / Memory",
+            Port => "Connections and Authentication / Connection Settings",
+            SynchronousCommit => "Write-Ahead Log / Settings",
+            TrackActivities => "Statistics / Cumulative Query and Index Statistics",
+            VacuumCostDelay | VacuumCostLimit => "Vacuuming / Cost-Based Vacuum Delay",
+            _ => "Other",
+        }
+    }
+
+    pub fn flags(self) -> &'static [&'static str] {
+        use Key::*;
+        match self {
+            AllowInPlaceTablespaces | AllowSystemTableMods | ApplicationName | BlockSize |
+                IntegerDatetimes | RestrictNonsystemRelationKind | ServerEncoding |
+                ServerVersion | ServerVersionNum | StandardStrings => &["NOT_IN_SAMPLE"],
+            ConstraintExclusion | EnableBitmapscan | EnableEagerAggregate | EnableHashagg |
+                EnableHashjoin | EnableIncrementalSort | EnableIndexonlyscan | EnableIndexscan |
+                EnableMemoize | EnableMergejoin | EnableNestloop | EnablePartitionwiseAggregate
+                | EnablePartitionwiseJoin | EnablePresortedAggregate | EnableSeqscan |
+                EnableSort | FromCollapseLimit | Geqo | GeqoThreshold | Jit | JitAboveCost |
+                JoinCollapseLimit | MaxParallelWorkersPerGather | MinParallelIndexScanSize |
+                MinParallelTableScanSize | ParallelLeaderParticipation | ParallelSetupCost |
+                ParallelTupleCost | PlanCacheMode | SearchPath | TempBuffers | WorkMem => &["EXPLAIN"],
+            DebugParallelQuery => &["EXPLAIN", "NOT_IN_SAMPLE"],
+            TransactionDeferrable | TransactionIsolation | TransactionReadOnly => &["NO_RESET", "NO_RESET_ALL", "NOT_IN_SAMPLE"],
+            _ => &[],
         }
     }
 

@@ -3156,6 +3156,7 @@ impl Node {
 }
 
 pub enum FunctionAlter<'a> {
+    Setting(&'a Node),
     Strict(bool),
     Volatility(FunctionVolatility),
     SetSchema(&'a [u8]),
@@ -3182,7 +3183,6 @@ impl<'a> FunctionSyntax<'a> {
 
 pub struct SqlBodySyntax<'a> {
     pub security_definer: bool,
-    pub errors_only: bool,
     pub settings: &'a [Node],
     pub cost: Option<&'a [u8]>,
     pub leakproof: bool,
@@ -3259,6 +3259,7 @@ impl Node {
                 6 => FunctionAlter::Volatility(FunctionVolatility::Immutable),
                 7 => FunctionAlter::Volatility(FunctionVolatility::Stable),
                 8 => FunctionAlter::Volatility(FunctionVolatility::Volatile),
+                9 => FunctionAlter::Setting(&self.children[2]),
                 _ => FunctionAlter::Strict(self.value != 0),
             }),
             name: TableNameSyntax::from_relation(&self.children[0]),
@@ -3272,7 +3273,6 @@ impl Node {
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
                 security_definer: self.value & (1 << 13) != 0,
-                errors_only: self.value & (1 << 14) != 0,
                 source_offset: self.children[3].start,
                 language: match self.value {
                     v if v & 16 != 0 => Some(self.children[3].children.first().map_or(&b"plpgsql"[..], Node::as_text)),

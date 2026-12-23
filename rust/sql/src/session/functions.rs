@@ -1257,6 +1257,17 @@ Ok(self.access.resolver()?.constraint_definition(
                     .iter().any(|id| owners.contains(id));
                 Ok(ScalarValue::bigint(blocked.into()))
             }
+            (SettingsFlags, [name]) => {
+                if name.is_null() {
+                    return Ok(ScalarValue::NULL);
+                }
+                let Some(key) = Key::named(text_arg(name)?.as_bytes()) else {
+                    return Ok(ScalarValue::NULL);
+                };
+                Ok(text(sql_types::postgres::encode_text_array(
+                    key.flags().iter().map(|flag| flag.to_string()),
+                )))
+            }
             (CurrentSetting, [name, ..]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let Some(key) = Key::named(name) else {
@@ -1271,7 +1282,8 @@ Ok(self.access.resolver()?.constraint_definition(
                     return Err(crate::diagnostic::unknown_variable(name));
                 };
                 let pending = self.pending().borrow();
-                Ok(self.setting(key, pending.as_deref().unwrap_or(&self.session.settings)))
+                let caller = self.access.settings.map_or(&self.session.settings, |(_, settings)| settings);
+                Ok(self.setting(key, pending.as_deref().unwrap_or(caller)))
 
             }
             (SetConfig,[v,..]) if v.is_null()=> Err(Diagnostic::error(
@@ -1282,7 +1294,7 @@ Ok(self.access.resolver()?.constraint_definition(
             (SetConfig, [name, value, local]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 if self.session.in_parallel() {
-                    let key = match Session::custom_name(name)? {
+                    let key = match self.session.custom_name(name)? {
                         Some(custom) => custom.to_string(),
                         None => Session::session_key(name)?.name().to_string(),
                     };
@@ -1291,7 +1303,7 @@ Ok(self.access.resolver()?.constraint_definition(
                         format!(r#"parameter "{key}" cannot be set during a parallel operation"#),
                     ).into());
                 }
-                if let Some(name) = Session::custom_name(name)? {
+                if let Some(name) = self.session.custom_name(name)? {
                     let value = value.as_bytes().map_err(scalar::Error::from)?.unwrap_or_default();
                     let value = std::str::from_utf8(value).map_err(|_| sql_error::invalid_row())?;
                     let mut pending = self.pending().borrow_mut();
@@ -1394,6 +1406,20 @@ impl Calls<'_> {
                     Ok(sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, true)?)
                 })().map_err(function_error)?;
                 Ok(Box::new(rows.into_iter().map(|group| vec![scalar::text_array(group)])))
+            }
+            (SessionFunction::ShowAllSettings, []) => {
+                let pending = self.pending().borrow();
+                let caller = self.access.settings.map_or(&self.session.settings, |(_, settings)| settings);
+                let rows = Session::settings_rows(
+                    self.session.config.as_ref(), pending.as_deref().unwrap_or(caller), self.access.owner,
+                    |key, [name, value, context, kind, source, restart, unit, description,
+                        boot, reset, min, max, choices]| {
+                        vec![name, value, unit, system_view::text(key.category()), description,
+                            ScalarValue::NULL, context, kind, source, min, max, choices, boot, reset,
+                            ScalarValue::NULL, ScalarValue::NULL, restart]
+                    },
+                );
+                Ok(Box::new(rows.into_iter()))
             }
             (SessionFunction::Keywords, []) => {
                 use system_view::text;

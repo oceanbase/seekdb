@@ -67,6 +67,7 @@ struct Overrides {
     custom_local: BTreeMap<String, String>,
     session: BTreeMap<Key, Value>,
     local: BTreeMap<Key, Value>,
+    function_scopes: Vec<BTreeMap<Key, Option<Value>>>,
     authorization: RoleSetting,
     role: RoleSetting,
 }
@@ -78,6 +79,7 @@ pub struct SessionSettings {
     // PostgreSQL retains the name of a placeholder after its first
     // assignment, even if a rollback removes its value.
     placeholders: Arc<BTreeMap<String, String>>,
+    plpgsql_loaded: bool,
     inherited: Arc<Snapshot>,
     defaults: BTreeMap<Key, (Source, Value)>,
     values: Arc<Overrides>,
@@ -92,6 +94,7 @@ impl SessionSettings {
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
             placeholders: Arc::default(),
+            plpgsql_loaded: false,
             inherited: global,
             defaults: BTreeMap::new(),
             values: Arc::default(),
@@ -244,6 +247,10 @@ impl SessionSettings {
         let target = if local {
             &mut changes.local
         } else {
+            // A plain SET supersedes every enclosing function's SET option.
+            for scope in &mut changes.function_scopes {
+                scope.remove(&key);
+            }
             changes.local.remove(&key);
             &mut changes.session
         };
@@ -252,6 +259,48 @@ impl SessionSettings {
         } else {
             target.remove(&key);
         }
+    }
+
+    pub fn enter_function(&mut self, options: Vec<(Key, Value)>) {
+        let mut saved = BTreeMap::new();
+        for (key, value) in options {
+            saved.entry(key).or_insert_with(|| self.values.local.get(&key).cloned());
+            self.assign(key, Some(value), true, true);
+        }
+        self.edit(true).function_scopes.push(saved);
+    }
+
+    pub fn exit_function(&mut self) {
+        let saved = self.edit(true).function_scopes.pop().expect("function settings scope");
+        for (key, value) in saved {
+            self.report_pending |= key.report();
+            if key == Key::SearchPath {
+                self.path.take();
+            }
+            if let Some(value) = value {
+                self.edit(true).local.insert(key, value);
+            } else {
+                self.edit(true).local.remove(&key);
+            }
+        }
+    }
+
+    pub fn load_plpgsql(&mut self) -> Vec<String> {
+        self.plpgsql_loaded = true;
+        let mut removed = Vec::new();
+        Arc::make_mut(&mut self.placeholders).retain(|name, label| {
+            if name.starts_with("plpgsql.") {
+                removed.push(label.clone());
+                false
+            } else {
+                true
+            }
+        });
+        removed
+    }
+
+    pub fn plpgsql_loaded(&self) -> bool {
+        self.plpgsql_loaded
     }
 
     pub fn current_role(&self) -> u32 {
@@ -433,6 +482,30 @@ pub(crate) fn parse_path(mut input: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_function_options_restore_local_overrides_unless_set_for_the_session() {
+        let mut settings = SessionSettings::inherit(Arc::new(Snapshot::default()));
+        let key = Key::WorkMem;
+        settings.assign(key, Some(Value::Integer(500)), true, true);
+        settings.enter_function(vec![(key, Value::Integer(400))]);
+        settings.enter_function(vec![(key, Value::Integer(300))]);
+        settings.assign(key, Some(Value::Integer(200)), true, true);
+        assert_eq!(settings.get(key), Some(&Value::Integer(200)));
+        settings.exit_function();
+        assert_eq!(settings.get(key), Some(&Value::Integer(400)));
+        settings.exit_function();
+        assert_eq!(settings.get(key), Some(&Value::Integer(500)));
+
+        settings.enter_function(vec![(key, Value::Integer(400))]);
+        settings.enter_function(vec![(key, Value::Integer(300))]);
+        settings.assign(key, Some(Value::Integer(100)), false, true);
+        settings.exit_function();
+        settings.exit_function();
+        assert_eq!(settings.get(key), Some(&Value::Integer(100)));
+        settings.finish(false);
+        assert_eq!(settings.get(key), Some(key.default_value()));
+    }
 
     #[test]
     fn a_registered_variable_inherits_and_is_owned_by_each_session() {

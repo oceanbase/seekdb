@@ -1,0 +1,25 @@
+--disable_query_log
+SET work_mem = '6MB';
+CREATE FUNCTION read_limit() RETURNS text AS $$ SELECT current_setting('work_mem') $$ LANGUAGE sql;
+ALTER FUNCTION read_limit() SET work_mem = '1MB';
+SELECT read_limit() AS inner_limit, current_setting('work_mem') AS outer_limit;
+ALTER FUNCTION read_limit() RESET work_mem;
+SELECT read_limit() AS reset_limit;
+--delimiter //
+CREATE FUNCTION scoped_limit() RETURNS text AS $$
+BEGIN
+  SET LOCAL work_mem = '3MB';
+  RETURN current_setting('work_mem');
+END $$ LANGUAGE plpgsql SET work_mem = '2MB'//
+--delimiter ;
+BEGIN;
+SET LOCAL work_mem = '7MB';
+SELECT scoped_limit() AS inner_limit, current_setting('work_mem') AS outer_limit;
+SHOW role;
+ROLLBACK;
+SHOW work_mem;
+SELECT name, pg_settings_get_flags(name) AS flags FROM pg_show_all_settings()
+WHERE name IN ('work_mem', 'default_statistics_target', 'server_version') ORDER BY name;
+DROP FUNCTION scoped_limit(), read_limit();
+RESET work_mem;
+--enable_query_log

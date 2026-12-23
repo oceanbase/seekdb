@@ -385,9 +385,18 @@ impl Session {
             super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
             return Ok(drop_tag);
         }
-        if let Some(body) = &syntax.body {
-            self.check_function_settings(body.settings)?;
-        }
+        let config = match &syntax.body {
+            Some(body) => {
+                let config = self.function_settings(body.settings)?;
+                if !config.is_empty() && (body.standard || body.internal || body.language_c
+                    || syntax.target != RoutineTarget::Function)
+                {
+                    return Err(sql_error::unsupported());
+                }
+                config
+            }
+            None => Vec::new(),
+        };
         // A C input function may introduce its own shell return type.
         // Its byte layout and permitted host signature are checked together
         // when CREATE TYPE completes the shell.
@@ -503,6 +512,19 @@ impl Session {
                 use catalog::FunctionChange;
                 use parser::FunctionAlter;
                 match alter {
+                    FunctionAlter::Setting(action) => {
+                        let change = if action.kind() == parser::NodeKind::ResetParameter
+                            && action.as_text().eq_ignore_ascii_case(b"all")
+                        {
+                            FunctionChange::ResetSettings
+                        } else {
+                            let key = Self::session_key(action.as_text())?;
+                            let mut options = self.function_settings(std::slice::from_ref(action))?;
+                            let value = options.pop().map(|(_, value)| value);
+                            FunctionChange::Setting { name: key.name(), value }
+                        };
+                        ddl.alter_function(oid, change)?;
+                    }
                     FunctionAlter::SetSchema(schema) =>
                         ddl.transfer(catalog::SchemaObject::Procedure(oid), std::str::from_utf8(schema)?)?,
                     FunctionAlter::Volatility(value) =>
@@ -856,9 +878,9 @@ impl Session {
                 });
         let script = (!body.language_c && !body.plpgsql && !body.internal && !body.standard && !procedure)
             .then(|| parser::routine_commands(body.source, stack())).flatten()
-            .filter(|commands| body.security_definer || body.errors_only || commands.len() > 1
+            .filter(|commands| body.security_definer || !config.is_empty() || commands.len() > 1
                 || (result.oid() == Oid::VOID && !query_body));
-        if body.security_definer || body.errors_only {
+        if body.security_definer || !config.is_empty() {
             // Expressions run without a session. Keep the routine boundary for identity changes.
             offered = None;
         }
@@ -1086,7 +1108,7 @@ impl Session {
                 language: handler.map_or(sql_types::postgres::routines::RoutineLanguage::Sql, |h| h.language()),
                 internal: body.internal,
                 security_definer: body.security_definer,
-                errors_only: body.errors_only,
+                config: config.into_iter().map(|(key, value)| format!("{}={value}", key.name())).collect(),
                 strict: body.strict,
                 assertions,
                 leakproof: body.leakproof,

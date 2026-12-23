@@ -76,36 +76,33 @@ impl Session {
         })
     }
 
-    pub(super) fn routine_settings(
-        &self,
-        outer: &Access<'_>,
-        role: Oid,
-    ) -> error::Result<variables::SessionSettings> {
-        let resolver = outer.resolver()?;
-        let user = resolver.user_name(role)?;
-        let (id, superuser) = resolver.role_identity(&user)?;
-        if id != role {
-            return Err(catalog::Error::RoleNotFound.into());
-        }
-        let mut settings = outer
-            .settings
-            .map_or(&self.settings, |(_, settings)| settings)
-            .clone();
-        settings.set_identity(false, Some((id.0, user, superuser)), false, false);
-        Ok(settings)
-    }
-
     pub(super) fn invocation_settings(
         &self,
         outer: &Access<'_>,
         block: &catalog::BlockFunction,
+        caller: &variables::SessionSettings,
     ) -> error::Result<variables::SessionSettings> {
-        let mut settings = self.routine_settings(outer, block.role)?;
-        if block.errors_only {
-            let key = variables::Key::ClientMinMessages;
-            let value = settings.parse(key, "error").map_err(crate::diagnostic::configuration)?;
-            settings.assign(key, Some(value), false, false);
+        let mut settings = caller.clone();
+        if block.definer {
+            let resolver = outer.resolver()?;
+            let user = resolver.user_name(block.role)?;
+            let (id, superuser) = resolver.role_identity(&user)?;
+            if id != block.role {
+                return Err(catalog::Error::RoleNotFound.into());
+            }
+            settings.set_identity(false, Some((id.0, user, superuser)), false, false);
         }
+        let mut options = Vec::with_capacity(block.config.len());
+        for item in &block.config {
+            let (name, raw) = item.split_once('=').ok_or(catalog::Error::InvalidCatalog)?;
+            let key = Self::session_key(name.as_bytes())?;
+            let value = Self::parse_parameter(&settings, key, raw)?;
+            if key == variables::Key::TempBuffers {
+                self.check_local_buffers(&value)?;
+            }
+            options.push((key, value));
+        }
+        settings.enter_function(options);
         Ok(settings)
     }
 
@@ -120,7 +117,8 @@ impl Session {
         pending: Option<&mut DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
-        let settings = self.invocation_settings(outer, block)?;
+        let caller = outer.settings.map_or(self.execution_settings(), |(_, settings)| settings);
+        let settings = self.invocation_settings(outer, block, caller)?;
         let path = self.path_for(&settings);
         let access = Access {
             path,
@@ -134,7 +132,9 @@ impl Session {
         let result = self.with_execution_role(tx, block.role, || {
             self.run_sql_commands(&access, block, args, commands, &checks)
         });
-        if block.errors_only {
+        if matches!(settings.get(variables::Key::ClientMinMessages),
+            Some(variables::Value::Text(level)) if level.eq_ignore_ascii_case("error"))
+        {
             self.notices.borrow_mut().truncate(start);
         }
         let value = result?;

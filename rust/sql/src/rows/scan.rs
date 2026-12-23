@@ -84,7 +84,7 @@ impl Access<'_> {
                     self.instance.backends.rows(&waiting, settings)
                 }
                 VirtualSource::System(SystemView::Settings) => {
-                    crate::Session::settings_rows(config, settings, self.owner)
+                    crate::Session::settings_rows(config, settings, self.owner, |_, row| row.into())
                 }
                 VirtualSource::System(SystemView::FileSettings) => crate::system_view::file_settings(config)?,
                 _ => {

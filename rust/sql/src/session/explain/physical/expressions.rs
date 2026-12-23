@@ -1152,6 +1152,8 @@ pub(super) fn term(
                 TextSearchDebug => "ts_debug",
                 AclExplode => "aclexplode",
                 AclContains => "aclcontains",
+                ShowAllSettings => "pg_show_all_settings",
+                SettingsFlags => "pg_settings_get_flags",
                 OptionsToTable => "pg_options_to_table",
                 PartitionTree => "pg_partition_tree",
                 PartitionAncestors => "pg_partition_ancestors",
