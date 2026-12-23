@@ -6,6 +6,7 @@ SELECT id FROM ci_messages WHERE body NOT ILIKE 'aBc%' ORDER BY id;
 SELECT id FROM ci_messages WHERE body ILIKE 'abc!_%' ESCAPE '!' ORDER BY id;
 SELECT id FROM ci_messages WHERE body ILIKE 'ABC-%!%' ESCAPE '!' ORDER BY id;
 SELECT id FROM ci_messages WHERE body ILIKE 'äP_EL' ORDER BY id;
+SELECT id FROM ci_messages WHERE body COLLATE pg_unicode_fast ILIKE 'äP_EL' ORDER BY id;
 SELECT id FROM ci_messages WHERE body ILIKE 'AB_C' ORDER BY id;
 SELECT 'A' ILIKE 'a' AS folded,'A' LIKE 'a' AS exact,NULL::text ILIKE '%' AS missing;
 SELECT 'A_b' ILIKE 'a\_B' AS escaped,'A_b' ILIKE 'a\_B' ESCAPE '' AS unescaped;

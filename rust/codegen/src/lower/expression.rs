@@ -988,12 +988,13 @@ impl<'a> Lowering<'a> {
                     return Ok(result);
                 }
             }
-            Predicate::Like { operands: [value, pattern, escape], insensitive } => PhysicalExprKind::Like {
+            Predicate::Like { operands: operands @ [value, pattern, escape], insensitive } => PhysicalExprKind::Like {
                 insensitive: *insensitive,
                 input: self.expression(value)?,
                 pattern: self.expression(pattern)?,
                 escape: self.expression(escape)?,
-                cache: Default::default(),
+                binary: value.try_return_type().is_some_and(|t| t.oid() == Oid::BYTEA),
+                collation: query::input_collation(&operands[..2]),
             },
             Predicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
             Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),

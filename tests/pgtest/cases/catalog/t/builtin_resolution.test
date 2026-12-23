@@ -5,7 +5,8 @@ SELECT lower('ABC') AS lower_text,upper('abc') AS upper_text,870::regproc AS low
 SELECT 'lower'::regproc;
 SELECT lower(NULL::text) IS NULL AS strict_call,concat('a',NULL,'b') AS pieces,'a'||NULL::text IS NULL AS strict_operator;
 SELECT lower(substr('ABCDE',2,3)) AS nested,substr('ABC',2) AS suffix,1+1 AS addition,int4pl(1,1) AS direct;
-SELECT lower('É中') AS folded, upper('é') || '中' AS joined, concat('é',NULL,'中') AS pieces, length('é中') AS chars, octet_length('é中') AS octets;
+SELECT lower('É中') AS default_lower, upper('é') AS default_upper;
+SELECT lower('É中' COLLATE pg_unicode_fast) AS folded, upper('é' COLLATE pg_unicode_fast) || '中' AS joined, concat('é',NULL,'中') AS pieces, length('é中') AS chars, octet_length('é中') AS octets;
 SELECT pg_typeof(NULL::int4) AS null_type,pg_typeof('x'::text) AS text_type,pg_typeof(sqrt(9)) AS promoted;
 --error 22012
 SELECT pg_typeof(1/0);

@@ -102,7 +102,7 @@ impl SqlType {
         if !valid
             || collation != Oid::INVALID
                 && (oid.default_collation() == Oid::INVALID
-                    || !matches!(collation, Oid::DEFAULT_COLLATION | Oid::C_COLLATION | Oid(951)))
+                    || !matches!(collation, Oid::DEFAULT_COLLATION | Oid::C_COLLATION | Oid::POSIX_COLLATION | Oid::UNICODE_FAST_COLLATION))
         {
             return None;
         }

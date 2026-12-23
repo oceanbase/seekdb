@@ -19,11 +19,23 @@ use sql_types::Oid;
 use values::{ScalarValue, ScalarValueView};
 
 pub(crate) fn lower(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    call.text_result(&call.text(0)?.to_lowercase())
+    let text = call.text(0)?;
+    let result = if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) {
+        text.to_lowercase()
+    } else {
+        text.to_ascii_lowercase()
+    };
+    call.text_result(&result)
 }
 
 pub(crate) fn upper(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    call.text_result(&call.text(0)?.to_uppercase())
+    let text = call.text(0)?;
+    let result = if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) {
+        text.to_uppercase()
+    } else {
+        text.to_ascii_uppercase()
+    };
+    call.text_result(&result)
 }
 
 pub(crate) fn reverse_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -312,12 +324,30 @@ pub(crate) fn rtrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 }
 
 pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let text = call.text(0)?;
+    if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) && !text.is_ascii() {
+        let mut out = String::with_capacity(text.len());
+        for part in text.split_inclusive(|c: char| !c.is_alphanumeric()) {
+            let Some(first) = part.chars().next() else { continue };
+            if !first.is_alphanumeric() {
+                out.push_str(part);
+                continue;
+            }
+            // Lower the entire word to retain contextual mappings (e.g. final sigma).
+            let lower = part.to_lowercase();
+            let skip = first.to_lowercase().count();
+            let mut head = first.to_uppercase();
+            if let Some(initial) = head.next() { out.push(initial); }
+            out.extend(head.flat_map(char::to_lowercase));
+            out.extend(lower.chars().skip(skip));
+        }
+        return call.text_result(&out);
+    }
     // The default database uses C character classification. Non-ASCII
     // bytes do not start or continue a word in that locale.
     let mut inside = false;
-    let source = call.text(0)?;
-    let mut out = String::with_capacity(source.len());
-    for ch in source.chars() {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
         out.push(if inside {
             ch.to_ascii_lowercase()
         } else {

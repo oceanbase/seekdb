@@ -294,12 +294,16 @@ impl Pattern {
                 .map_err(|_| invalid("invalid regular expression"))
         };
         let expression = build(&pattern)?;
-        let alternatives = if expression.captures_len() == 1 && !expanded && !pattern.contains("(?")
-        {
-            branches(&pattern)
-                .iter()
-                .map(|p| build(p))
-                .collect::<Result<_, _>>()?
+        // A single enclosing capture retains the same group numbers in
+        // every branch. Do not split across repetitions or nested captures.
+        let alternatives = if expanded || !pattern.contains('|') || pattern.contains("(?") {
+            Vec::new()
+        } else if expression.captures_len() == 1 {
+            branches(&pattern).iter().map(|p| build(p)).collect::<Result<_, _>>()?
+        } else if expression.captures_len() == 2 {
+            let group = pattern.strip_prefix('(').and_then(|s| s.strip_suffix(')'));
+            group.map(branches).unwrap_or_default().iter()
+                .map(|p| build(&format!("({p})"))).collect::<Result<_, _>>()?
         } else {
             Vec::new()
         };

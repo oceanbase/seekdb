@@ -433,7 +433,12 @@ peg::parser! {
         rule ident() -> Name
             = quiet!{ unicode_value(<"\"">)
             / start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
-                { Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end } }
+                {?
+                    if text.len() == 2 {
+                        return Err(diagnostics.record("zero-length delimited identifier at or near \"\"\"\"", crate::Span { start, end }, end));
+                    }
+                    Ok(Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end })
+                }
             / !(unicode_prefix() ("'" / "\"")) !(([b'e'|b'E'] "'" / "$" [b'0'..=b'9'])) !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
                 { Name { text: text.to_ascii_lowercase(), quoted: false, start, end } }
             } / expected!("identifier")
@@ -567,7 +572,8 @@ peg::parser! {
             }
             / start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz")
                 / kw("char") / kw("character") / kw("varchar") / kw("numeric") / kw("decimal")
-                / kw("bit") / kw("varbit") / ident() [b'\'']) target:pg_cast_type() value:string() {?
+                / kw("double") kw("precision") / kw("float") / kw("bit") / kw("varbit")
+                / ident() ("." _ qualified_ident())? [b'\'']) target:pg_cast_type() value:string() {?
                 let end=value.end;
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
@@ -693,17 +699,6 @@ peg::parser! {
             keyword("nfc") / keyword("nfkc") / keyword("nfd") / keyword("nfkd"))>) end:position!() _ {
             Node::new(Kind::String,vec![]).text(form.to_ascii_uppercase()).at(start,end)
         }
-        rule trim_arguments(level: usize) -> Vec<Node>
-            = direction:(kw("both") { 0 } / kw("leading") { 1 } / kw("trailing") { 2 })
-                remove:expr(level)? kw("from") value:expr(level) {
-                    let mut args=vec![Node::new(Kind::DefaultInt,vec![]).value(direction)];
-                    args.extend(remove);args.push(value);args
-                }
-            / direction:(kw("both") { 0 } / kw("leading") { 1 } / kw("trailing") { 2 })
-                value:expr(level) { vec![Node::new(Kind::DefaultInt,vec![]).value(direction),value] }
-            / first:expr(level) rest:(kw("from") value:expr(level) { value })? {
-                match rest { Some(value) => vec![Node::new(Kind::DefaultInt,vec![]),first,value],None => vec![first] }
-            }
         rule json_query_response() -> Node
             = kw("error") { Node::new(Kind::HiddenInt,vec![]) }
             / start:position!() kw("null") { Node::new(Kind::NullClause,vec![]).value(1).at(start,start+4) }
@@ -767,7 +762,29 @@ peg::parser! {
                 let length = Node::named_call(Kind::Cast, cast, vec![length, int4]).expression(start, end)?;
                 Ok((Node::number("1", start, start)?, Some(length)))
             }
-        rule string_function(level: usize) -> Node = postgres_substring(level) / start:position!() function:(
+        rule pg_trim_list(level: usize) -> Vec<Node>
+            = kw("from") values:expr_list(level) { values }
+            / first:expr(level) tail:(
+                kw("from") values:expr_list(level) { (true, values) }
+                / "," _ rest:expr_list(level) { (false, rest) }
+            )? {
+                match tail {
+                    Some((true, mut values)) => { values.push(first); values }
+                    Some((false, rest)) => { let mut v = vec![first]; v.extend(rest); v }
+                    None => vec![first],
+                }
+            }
+        rule postgres_trim(level: usize) -> Node
+            = start:position!() keyword("trim") name_end:position!() _ "(" _
+                direction:(kw("both") { "btrim" } / kw("leading") { "ltrim" } / kw("trailing") { "rtrim" })?
+                arguments:pg_trim_list(level) ")" end:position!() _ {?
+                let name = vec![
+                    Name { text: "pg_catalog".into(), quoted: false, start, end: start },
+                    Name { text: direction.unwrap_or("btrim").into(), quoted: false, start, end: name_end },
+                ];
+                Node::named_function(name, None, arguments, None, start, end)
+            }
+        rule string_function(level: usize) -> Node = postgres_substring(level) / postgres_trim(level) / start:position!() function:(
                 kw("position") "(" _ needle:bit_or(level) kw("in") haystack:expr(level) {
                     ("position",vec![haystack,needle])
                 }
@@ -778,16 +795,17 @@ peg::parser! {
                     kw("from") at:expr(level) len:(kw("for") n:expr(level) { n })? {
                     let mut args = vec![value,sub,at]; args.extend(len); ("overlay",args)
                 }
-                / kw("trim") "(" _ args:trim_arguments(level) {
-                    if args.len() == 1 {
-                        ("btrim", args)
-                    } else {
-                        let name = match args[0].value { 1 => "ltrim", 2 => "rtrim", _ => "btrim" };
-                        (name, args.into_iter().skip(1).rev().collect())
-                    }
-                }
             ) ")" end:position!() _ {?
-                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.0.into()),function.1).expression(start,end)
+                if matches!(function.0, "position" | "normalize" | "overlay") {
+                    // SQL grammar rewrites these constructs to system functions.
+                    let name = vec![
+                        Name { text: "pg_catalog".into(), quoted: false, start, end: start },
+                        Name { text: function.0.into(), quoted: false, start, end: start },
+                    ];
+                    Node::named_function(name, None, function.1, None, start, end)
+                } else {
+                    Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.0.into()),function.1).expression(start,end)
+                }
             }
         rule date_unit() -> Node = start:position!() name:syntax_text(<$(
             keyword("microsecond") / keyword("second") / keyword("minute") / keyword("hour") / keyword("day")
@@ -865,7 +883,7 @@ peg::parser! {
         }
         rule angle_operator() = [b'<'|b'>'] [b'<'|b'>'] [b'<'|b'>']+
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~~*" / "!~~" / "~~*" / "~~" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
@@ -875,7 +893,7 @@ peg::parser! {
                 Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
             }
             left:(@) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~~*" / "!~~" / "~~*" / "~~" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -939,7 +957,7 @@ peg::parser! {
                     Node::new(kind,vec![query]).value(pos as u64).expression(start,end)
                         .map(|right| Tail::OperatorQuery(op.into(), right))
                 }
-            / pos:position!() op:syntax_text(<$("!~*" / "!~" / "~*" / "~" / "*<>" / "*=" / "*" / "/" / "%" / "+" / "-")>) _
+            / pos:position!() op:syntax_text(<$("!~~*" / "!~~" / "~~*" / "~~" / "!~*" / "!~" / "~*" / "~" / "*<>" / "*=" / "*" / "/" / "%" / "+" / "-")>) _
                 all:(kw("all") { true } / (kw("some") / kw("any")) { false })
                 "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end, pos) }
             / kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
@@ -1008,11 +1026,7 @@ peg::parser! {
                 {? Node::callable(Kind::ArrayConstructor, args.unwrap_or_default()).expression(start, end) }
 
         rule expr_list(level: usize) -> Vec<Node> = values:(expr(level) ++ ("," _)) { values }
-        rule projection_label() -> Node
-             = start:position!() text:$("\"" ("\"\"" / !"\"" [_])* "\"") end:position!() _ {
-                Node::new(Kind::Ident,vec![]).bytes(decode(text,true)).value(1).at(start,end)
-            }
-            / name:ident() { Node::name(name) }
+        rule projection_label() -> Node = name:ident() { Node::name(name) }
         rule item(level: usize) -> Node = expression:(star() / expr(level)) alias:(enabled(!expression.is_wildcard()) value:(
                 kw("as") name:qualified_ident() { Node::name(name) }
                 / (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
@@ -1795,11 +1809,19 @@ peg::parser! {
                 if let Some(schema) = schema { children.insert(0, Node::name(schema)); }
                 Node::new(Kind::CastType,children).text(name).value(rank as u64).at(start,end)
             }
+        rule pg_float_type() -> &'static str
+            = kw("float") precision:("(" _ n:type_size() ")" _ { n })? {?
+                match precision.as_ref().map(|n| n.text.as_str().parse::<u32>()) {
+                    Some(Ok(1..=24)) => Ok("float4"),
+                    None | Some(Ok(25..=53)) => Ok("float8"),
+                    _ => Err("FLOAT precision between 1 and 53"),
+                }
+            }
         rule pg_type_alias() -> String
             = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
-                / kw("float") !"(" { "float8".into() }
+                / name:pg_float_type() { name.into() }
                 / kw("decimal") { "numeric".into() }
                 / kw("bit") kw("varying") { "varbit".into() }
                 / (kw("character") / kw("char")) kw("varying") { "varchar".into() }
@@ -1840,7 +1862,12 @@ peg::parser! {
             }
             / name:type_name() { (name, None) }
         rule scalar_type() -> Node
-            = start:position!() declaration:declared_type() name:({ declaration.0 })
+            = start:position!() target:pg_float_type() end:position!() {
+                let physical = if target == "float4" { "float" } else { "double" };
+                let reference = Node::new(Kind::TypeReference, vec![]).text(target.into());
+                Node::new(Kind::DataType, vec![reference]).text(physical.into()).at(start, end)
+            }
+            / start:position!() declaration:declared_type() name:({ declaration.0 })
             parameters:("(" _ values:(enabled(name=="decimal") v:(numeric_modifier() ++ ("," _)) { v }
                 / enabled(matches!(name,"char"|"varchar"))
                 value:string_length() { vec![value] } / enabled(name=="float") value:fractional_type_size() { vec![value] }

@@ -58,7 +58,7 @@ mod arrays;
 pub(crate) use arrays::*;
 mod postgres;
 pub(crate) mod like;
-pub(crate) use like::text_like;
+pub(crate) use like::{like_escape, text_like};
 pub(crate) mod regexp;
 pub(crate) use regexp::{regexp_like, regexp_count, regexp_search, replace_at, split_array, similar_substring, similar_to_escape};
 mod statistics;

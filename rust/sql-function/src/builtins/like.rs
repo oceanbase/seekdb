@@ -13,61 +13,136 @@
 // limitations under the License.
 
 use crate::{FunctionCall, FunctionError as Error};
+use sql_types::{postgres::builtins::procedure::*, Oid};
+use std::borrow::Cow;
 use values::ScalarValue;
 
-pub fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Result<String, Error> {
-    let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
-        return Err(Error::TypeMismatch);
-    };
-    let mut escape = charset::decode_utf8(escape)
-        .map_err(|_| Error::InvalidText)?
-        .chars();
-    let marker = escape.next();
-    let invalid = || {
-        Error::Function(Box::new(sql_error::Diagnostic::error(
+fn utf8(bytes: &[u8]) -> Result<&str, Error> {
+    charset::decode_utf8(bytes).map_err(|_| Error::InvalidText)
+}
+
+/// As in PG like_escape, convert an explicit ESCAPE to the internal backslash
+/// form before case conversion. An unmatched escape is handled by the matcher.
+fn normalize<'a>(pattern: &'a [u8], escape: &[u8], binary: bool) -> Result<Cow<'a, [u8]>, Error> {
+    if escape == b"\\" {
+        return Ok(Cow::Borrowed(pattern));
+    }
+    if if binary { escape.len() > 1 } else { utf8(escape)?.chars().nth(1).is_some() } {
+        let mut error = sql_error::Diagnostic::error(
             sql_error::SqlState::INVALID_ESCAPE_SEQUENCE,
-            "invalid escape sequence",
-        )))
+            "invalid escape string",
+        );
+        error.hint = Some("Escape string must be empty or one character.".into());
+        return Err(Error::Function(Box::new(error)));
+    }
+    let mut result = Vec::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while !rest.is_empty() {
+        if !escape.is_empty() && rest.starts_with(escape) {
+            result.push(b'\\');
+            rest = &rest[escape.len()..];
+            if rest.is_empty() {
+                break;
+            }
+        } else if rest[0] == b'\\' {
+            result.push(b'\\');
+        }
+        result.push(rest[0]);
+        rest = &rest[1..];
+    }
+    Ok(Cow::Owned(result))
+}
+
+pub(crate) fn like_escape(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let pattern = call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let escape = call.value(1)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let binary = call.info.description.function_oid == LIKE_ESCAPE_BYTEA;
+    Ok(ScalarValue::binary(normalize(pattern, escape, binary)?.into_owned().into()))
+}
+
+fn dangling_escape() -> Error {
+    Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INVALID_ESCAPE_SEQUENCE,
+        "LIKE pattern must not end with escape character",
+    )))
+}
+
+/// Match bytes for bytea and characters for text. Only the last '%' needs a
+/// retry position: it can absorb any extra input consumed by an earlier '%'.
+fn matches<I: Iterator<Item = u32> + Clone>(mut text: I, mut pattern: I) -> Result<bool, Error> {
+    const MANY: u32 = '%' as u32;
+    const ONE: u32 = '_' as u32;
+    const ESCAPE: u32 = '\\' as u32;
+    let mut retry = None;
+    while let Some(c) = text.clone().next() {
+        match pattern.next() {
+            Some(MANY) => {
+                // PG consumes adjacent wildcards before looking ahead to
+                // the first literal, including an escaped literal.
+                loop {
+                    match pattern.clone().next() {
+                        Some(MANY) => (),
+                        Some(ONE) => {
+                            if text.next().is_none() {
+                                return Ok(false);
+                            }
+                        }
+                        None => return Ok(true),
+                        Some(ESCAPE) if pattern.clone().nth(1).is_none() => return Err(dangling_escape()),
+                        _ => break,
+                    }
+                    pattern.next();
+                }
+                retry = Some((text.clone(), pattern.clone()));
+                continue;
+            }
+            Some(p) if p == ONE || (if p == ESCAPE { pattern.next().ok_or_else(dangling_escape)? } else { p }) == c => {
+                text.next();
+                continue;
+            }
+            _ => (),
+        }
+        let Some((start, suffix)) = &mut retry else { return Ok(false) };
+        start.next();
+        text = start.clone();
+        pattern = suffix.clone();
+    }
+    Ok(pattern.all(|p| p == MANY))
+}
+
+pub fn match_like(
+    input: &ScalarValue,
+    pattern: &ScalarValue,
+    escape: &ScalarValue,
+    binary: bool,
+    insensitive: bool,
+    collation: Option<Oid>,
+) -> Result<ScalarValue, Error> {
+    let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
+        return Ok(ScalarValue::NULL);
     };
-    if escape.next().is_some() {
-        return Err(invalid());
-    }
-    let mut chars = charset::decode_utf8(pattern)
-        .map_err(|_| Error::InvalidText)?
-        .chars();
-    let mut out = String::from(r"\A");
-    while let Some(c) = chars.next() {
-        let literal = match c {
-            c if Some(c) == marker => chars.next().ok_or_else(invalid)?,
-            '%' => {
-                out.push_str(".*");
-                continue;
-            }
-            '_' => {
-                out.push('.');
-                continue;
-            }
-            c => c,
-        };
-        out.push_str(&regex::escape(literal.encode_utf8(&mut [0; 4])));
-    }
-    out.push_str(r"\z");
-    Ok(out)
+    let pattern = normalize(pattern, escape, binary)?;
+    let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
+    let matched = if binary {
+        matches(input.iter().copied().map(u32::from), pattern.iter().copied().map(u32::from))?
+    } else {
+        let (input, pattern) = (utf8(input)?, utf8(&pattern)?);
+        if insensitive && collation == Some(Oid::UNICODE_FAST_COLLATION) {
+            matches(input.to_lowercase().chars().map(u32::from), pattern.to_lowercase().chars().map(u32::from))?
+        } else {
+            let fold = |c: char| u32::from(if insensitive { c.to_ascii_lowercase() } else { c });
+            matches(input.chars().map(fold), pattern.chars().map(fold))?
+        }
+    };
+    Ok(ScalarValue::boolean(matched))
 }
 
 pub(crate) fn text_like(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    use sql_types::postgres::builtins::procedure::*;
     let op = call.info.description.function_oid;
-    let insensitive = matches!(op, TEXTICLIKE | TEXTICNLIKE);
-    let negate = matches!(op, TEXTNLIKE | TEXTICNLIKE);
-    let escape = super::cast::text("\\".to_owned());
-    let pattern = like_pattern(call.value(1)?, &escape)?;
-    let matcher = regex::RegexBuilder::new(&pattern)
-        .case_insensitive(insensitive)
-        .dot_matches_new_line(true)
-        .build()
-        .map_err(|_| Error::InvalidRegularExpression)?;
-    Ok(ScalarValue::boolean(
-        matcher.is_match(&call.text(0)?) != negate,
-    ))
+    let insensitive = matches!(op, TEXTICLIKE | TEXTICNLIKE | NAMEICLIKE | NAMEICNLIKE | BPCHARICLIKE | BPCHARICNLIKE);
+    let negate = matches!(op, TEXTNLIKE | TEXTICNLIKE | NAMENLIKE | NAMEICNLIKE | BPCHARNLIKE | BPCHARICNLIKE | BYTEANLIKE);
+    let binary = matches!(op, BYTEALIKE | BYTEANLIKE);
+    let escape = ScalarValue::binary(b"\\"[..].into());
+    let result = match_like(call.value(0)?, call.value(1)?, &escape, binary, insensitive, call.input_collation())?;
+    Ok(ScalarValue::boolean((result == ScalarValue::boolean(true)) != negate))
 }

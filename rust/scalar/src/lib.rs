@@ -641,7 +641,8 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         pattern: T,
         escape: T,
         insensitive: bool,
-        cache: std::sync::OnceLock<regex::Regex>,
+        binary: bool,
+        collation: Option<Oid>,
     },
     ArrayComparison {
         input: T,
@@ -782,8 +783,8 @@ impl<T> PhysicalExprKind<T> {
             Self::OuterInput(value) => PhysicalExprKind::OuterInput(value),
             Self::InvalidAttribute { number, current } => PhysicalExprKind::InvalidAttribute { number, current },
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
-            Self::Like { input, pattern, escape, cache, insensitive } => PhysicalExprKind::Like {
-                input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, cache, insensitive,
+            Self::Like { input, pattern, escape, binary, collation, insensitive } => PhysicalExprKind::Like {
+                input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, binary, collation, insensitive,
             },
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,
@@ -1480,22 +1481,9 @@ impl PhysicalExpr {
                 };
                 Err(Error::Function(Box::new(diagnostic)))
             }
-            PhysicalExprKind::Like { input, pattern, escape, cache, insensitive } => {
+            PhysicalExprKind::Like { input, pattern, escape, binary, collation, insensitive } => {
                 let (input, pattern, escape) = (child(input)?, child(pattern)?, child(escape)?);
-                if pattern.is_null() || escape.is_null() { return Ok(ScalarValue::NULL); }
-                let pattern = sql_function::like_pattern(&pattern, &escape)?;
-                let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
-                let input = std::str::from_utf8(input).map_err(|_| Error::InvalidText)?;
-                let compiled;
-                let regex = if let Some(re) = cache.get().filter(|re| re.as_str() == pattern) {
-                    re
-                } else {
-                    compiled = regex::RegexBuilder::new(&pattern).case_insensitive(*insensitive).dot_matches_new_line(true)
-                        .build().map_err(|_| FunctionError::InvalidRegularExpression)?;
-                    cache.get_or_init(|| compiled.clone());
-                    &compiled
-                };
-                Ok(ScalarValue::boolean(regex.is_match(input)))
+                Ok(sql_function::match_like(&input, &pattern, &escape, *binary, *insensitive, *collation)?)
             }
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];

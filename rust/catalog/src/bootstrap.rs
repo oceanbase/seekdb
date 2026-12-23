@@ -501,8 +501,8 @@ trait Seed: Copy {
                 oid, collname: name.into(), collnamespace: PG_CATALOG, collowner: Oid(10),
                 collcollate: (provider == "c").then(|| name.into()),
                 collctype: (provider == "c").then(|| name.into()),
-                colllocale: None, collicurules: None,
-                collprovider: provider.into(), collencoding: -1, collisdeterministic: 1,
+                colllocale: (provider == "b").then(|| "PG_UNICODE_FAST".into()), collicurules: None,
+                collprovider: provider.into(), collencoding: if provider == "b" { 6 } else { -1 }, collisdeterministic: 1,
             })?;
         }
         self.accept(&RangeDefinition {

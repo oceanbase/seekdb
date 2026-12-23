@@ -1545,6 +1545,30 @@ impl resolve::Signature for Signature {
     }
 }
 
+/// Keep the predicate node for index planning, but resolve its SQL operands
+/// with the same catalog, privileges and type inference as the operator form.
+pub(super) fn like_operands(
+    catalog: &dyn Builtins,
+    symbol: &str,
+    [subject, mut pattern]: [Expr; 2],
+    escape: Option<Expr>,
+) -> error::Result<[Expr; 2]> {
+    if let Some(escape) = escape {
+        let mut call = crate::function::CallInput::keyword("like_escape");
+        call.schema = Some("pg_catalog");
+        let BoundCall::Scalar(normalized) = bind_function(catalog, &call, vec![pattern, escape])? else {
+            return Err(sql_error::unsupported());
+        };
+        pattern = normalized;
+    }
+    crate::type_rules::explicit_collation([&subject, &pattern])?;
+    let selected = resolve_operator(catalog, symbol, &[input(&subject), input(&pattern)])?;
+    Ok([
+        apply_conversion(catalog, selected.conversions[0], subject)?,
+        apply_conversion(catalog, selected.conversions[1], pattern)?,
+    ])
+}
+
 fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>, positions: &[usize]) -> error::Result<Expr> {
     let inputs = values.iter().map(input).collect::<Vec<_>>();
     let selected = resolve_operator(catalog, symbol, &inputs)?;
@@ -1812,7 +1836,9 @@ pub(super) fn bind_function(
             } else {
                 NoMatch::Types
             };
-            return Err(resolution_error(catalog, error, CallName::Function(name), &inputs, miss));
+            let qualified = syntax.schema.map(|schema| format!("{schema}.{name}"));
+            let display = qualified.as_deref().unwrap_or(name);
+            return Err(resolution_error(catalog, error, CallName::Function(display), &inputs, miss));
         }
     };
     let selected = match resolved {

@@ -418,7 +418,8 @@ fn catalog_and_direct_builtins_normalize_to_the_same_declaration() {
         let restored = SqlType::from_catalog(builtin, -1, builtin.default_collation()).unwrap();
         assert!(!variants.insert(restored));
         if builtin.default_collation() != Oid::INVALID {
-            for collation in [Oid::INVALID, Oid::DEFAULT_COLLATION, Oid::C_COLLATION] {
+            let registered = crate::postgres::COLLATIONS;
+            for collation in std::iter::once(Oid::INVALID).chain(registered.iter().map(|c| c.0)) {
                 let other = original.with_collation_oid(collation).unwrap();
                 assert_eq!(other.collation_oid(), collation);
                 assert_eq!(
@@ -427,7 +428,7 @@ fn catalog_and_direct_builtins_normalize_to_the_same_declaration() {
                 );
                 variants.insert(other);
             }
-            assert_eq!(variants.len(), 3);
+            assert_eq!(variants.len(), registered.len() + 1);
         }
     }
 }

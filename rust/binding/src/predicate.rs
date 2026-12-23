@@ -646,6 +646,17 @@ impl<'sql> PredicateInput<'sql> {
                     Some(escape) => Some(bind!(escape)),
                     None => None,
                 };
+                let (operands, escape) = if let Some(catalog) = parameters.builtins() {
+                    let symbol = match (*negated, *insensitive) {
+                        (false, false) => "~~",
+                        (true, false) => "!~~",
+                        (false, true) => "~~*",
+                        (true, true) => "!~~*",
+                    };
+                    (crate::overload::like_operands(catalog, symbol, operands, escape)?, None)
+                } else {
+                    (operands, escape)
+                };
                 return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, *insensitive, context));
             }
             Self::Between([subject, lower, upper_input], negated, symmetric) => {
