@@ -189,20 +189,6 @@ fn relation_exists(
     Ok(())
 }
 
-/// `IF [NOT] EXISTS` suppresses only the expected object error, never
-/// storage, permission or constraint failures from the same operation.
-fn conditional<T>(
-    result: error::Result<T>,
-    enabled: bool,
-    expected: impl FnOnce(&catalog::Error) -> bool,
-) -> error::Result<()> {
-    match result {
-        Ok(_) => Ok(()),
-        Err(error) if enabled && error.downcast_ref().is_some_and(expected) => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
 impl Session {
     pub(super) fn ddl<'s>(
         &mut self,
@@ -765,13 +751,8 @@ impl Session {
                 }
                 "DROP TABLESPACE"
             }
-            CreateDatabase {
-                name,
-                if_not_exists,
-            } => {
-                conditional(ddl.create_database(name), if_not_exists, |e| {
-                    matches!(e, catalog::Error::DatabaseExists)
-                })?;
+            CreateDatabase { name } => {
+                ddl.create_database(name)?;
                 "CREATE DATABASE"
             }
             DropDatabase { name, if_exists, .. } => {
@@ -1396,10 +1377,6 @@ impl Session {
                 };
                 let build = self.create_index(ddl, index, kind, notices)?;
                 return Ok((super::Reply::Command("CREATE INDEX", None), build));
-            }
-            DropIndex { table, name } => {
-                ddl.drop_index(self.lookup_name(tx, table)?, name)?;
-                "DROP INDEX"
             }
             DropRelations {
                 concurrently,

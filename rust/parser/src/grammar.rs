@@ -1974,8 +1974,8 @@ peg::parser! {
             / begin:position!() kw("default") value:column_default_expr() end:position!() { Node::new(Kind::ColumnDefault, vec![value]).at(begin,end) }
             / kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) }
         rule primary_key_header() -> String
-            = kw("constraint") name:ident()? kw("primary") kw("key") { name.map(|n| n.text).unwrap_or_default() }
-            / kw("primary") kw("key") name:ident()? { name.map(|n| n.text).unwrap_or_default() }
+            = kw("constraint") name:ident() kw("primary") kw("key") { name.text }
+            / kw("primary") kw("key") { String::new() }
         rule like_option() -> u64
             = kw("defaults") { 1 } / kw("constraints") { 2 } / kw("indexes") { 4 }
             / kw("generated") { 8 } / kw("identity") { 16 } / kw("comments") { 32 }
@@ -2016,8 +2016,8 @@ peg::parser! {
             }
             / index_definition()
             / column_definition()
-        rule constraint_name() -> Node = kw("constraint") name:ident()? {
-            Node::new(Kind::CheckConstraint,vec![name.map(Node::name).unwrap_or_else(Node::missing)])
+        rule constraint_name() -> Node = kw("constraint") name:ident() {
+            Node::new(Kind::CheckConstraint,vec![Node::name(name)])
         }
         rule reference_option() -> Node = start:position!() kw("on") delete:(kw("update") { false } / kw("delete") { true })
             action:(kw("restrict") { Kind::Restrict } / kw("cascade") { Kind::Cascade }
@@ -2045,14 +2045,14 @@ peg::parser! {
                 Ok(ddl::ForeignKey {
                     columns:Vec::new(), parent:Node::relation(table)?,
                     parent_columns:parent.unwrap_or_default().into_iter().map(Node::name).collect(),
-                    properties, actions:options, constraint:None, index_name:None, match_full:full.unwrap_or(false),
+                    properties, actions:options, constraint:None, match_full:full.unwrap_or(false),
                 })
             }
-        rule foreign_key() -> Node = constraint:constraint_name()? kw("foreign") kw("key") index:ident()?
+        rule foreign_key() -> Node = constraint:constraint_name()? kw("foreign") kw("key")
             "(" _ columns:(ident() ++ ("," _)) ")" _ key:reference_clause() {
                 ddl::ForeignKey {
                     columns:columns.into_iter().map(Node::name).collect(),
-                    constraint, index_name:index.map(Node::name), ..key
+                    constraint, ..key
                 }.into_node()
             }
         rule check_state() -> Kind
@@ -2190,8 +2190,8 @@ peg::parser! {
             include:index_include()? props:constraint_property()* {
                 let mut index = ddl::Index {
                     kind:1 | (u64::from(nnd.unwrap_or(false)) << 3), name:constraint.map(Node::name), table:None, columns,
-                    options:Node::missing(), method:None, partition:None, predicate:None, include:include.unwrap_or_default(),
-                    if_not_exists:false, hints:vec![],
+                    method:None, predicate:None, include:include.unwrap_or_default(),
+                    if_not_exists:false,
                 }.into_node();
                 index.children.extend(props);
                 index
@@ -2366,25 +2366,14 @@ peg::parser! {
                 value.value(flags)
             }
             / validate_constraint()
-            / kw("drop") (kw("check") / kw("constraint")) "(" _ names:(ident() ++ ("," _)) ")" _ {
-                Node::new(Kind::CheckConstraintDrop,names.into_iter().map(Node::name).collect())
-            }
-            / kw("drop") kw("check") name:ident() { Node::new(Kind::CheckConstraintDrop,vec![Node::name(name)]) }
-            / kw("alter") check_only:(kw("check") { true } / kw("constraint") { false })
-                name:ident() state:check_state() {
-                Node::new(Kind::AlterCheckConstraint,vec![Node::name(name),Node::new(state,vec![])]).value(u64::from(check_only))
-            }
-            / value:(kw("add") value:foreign_key()
-                invalid:(kw("not") kw("valid") rest:constraint_property()* { rest })? {
-                    let mut key = value;
-                    if let Some(properties) = invalid {
-                        key.children.extend(properties);
-                        key = key.value(1);
-                    }
-                    key
+            / kw("add") key:foreign_key()
+              invalid:(kw("not") kw("valid") rest:constraint_property()* { rest })? {
+                let mut key = key;
+                if let Some(properties) = invalid {
+                    key.children.extend(properties);
+                    key = key.value(1);
                 }
-                / kw("drop") kw("foreign") kw("key") name:ident() { Node::new(Kind::ForeignKeyDrop,vec![Node::name(name)]) }) {
-                value
+                key
             }
             / drop_constraint()
             / alter_index()
@@ -3538,7 +3527,7 @@ peg::parser! {
                 name:relation_name() "(" _ elements:(table_element() ** ("," _)) ")" _ kw("server") server:ident() {?
                 let mut table = ddl::CreateTable {
                     relation:Node::relation(name)?, elements, storage:None, inherits:None,
-                    options:Vec::new(), partition:None, query:None, temporary:false, if_not_exists:absent.is_some(),
+                    partition:None, query:None, temporary:false, if_not_exists:absent.is_some(),
                 }.into_node();
                 table.children.push(Node::new(Kind::ForeignServerName, vec![]).text(server.text));
                 Ok(table)
@@ -3583,8 +3572,8 @@ peg::parser! {
             / kw("drop") kw("tablespace") present:if_exists()? name:ident() {
                 Node::new(Kind::DropTablespace, vec![]).text(name.text).value(present.is_some() as u64)
             }
-            / kw("create") kw("database") absent:if_not_exists()? name:ident() {
-                Node::new(Kind::CreateDatabase, vec![Node::optional(absent), Node::name(name), Node::missing()])
+            / kw("create") kw("database") name:ident() {
+                Node::name(name).with_kind(Kind::CreateDatabase)
             }
             / kw("alter") kw("database") name:ident() kw("owner") kw("to") role:pg_role_spec() {
                 Node::new(Kind::PgDatabaseOwner, vec![Node::name(name), role])
@@ -3597,13 +3586,13 @@ peg::parser! {
                 storage:pg_relation_options()?
                 action:on_commit()?
                 query:(kw("as") query:(execute_named() / select(0))
-                    data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? { (None,query,data.unwrap_or(true)) })? {?
+                    data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? { (query,data.unwrap_or(true)) })? {?
                 if aliases.is_some() && query.is_none() { return Err("AS SELECT"); }
                 if elements.is_none() && query.is_none() { return Err("table columns or SELECT"); }
                 Ok(ddl::CreateTable {
                     relation:Node::relation(name)?, elements:elements.unwrap_or_default(), storage, inherits,
-                    options:vec![], partition,
-                    query:query.map(|(modifier,query,data)| ddl::TableQuery { query, modifier, data, aliases:aliases.unwrap_or_default().into_iter().map(Node::name).collect(), hints:vec![] }),
+                    partition,
+                    query:query.map(|(query,data)| ddl::TableQuery { query, data, aliases:aliases.unwrap_or_default().into_iter().map(Node::name).collect() }),
                     temporary:temporary.is_some(), if_not_exists:absent.is_some(),
                 }.into_node().value(u64::from(unlogged.is_some()) | (action.unwrap_or(0) << 1)))
             }
@@ -3619,11 +3608,8 @@ peg::parser! {
                 predicate:(kw("where") e:expr(0) { e })? {?
                 Ok(ddl::Index {
                     kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3) | (u64::from(concurrent.is_some()) << 4) | (u64::from(only.is_some()) << 5), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
-                    columns, include:include.unwrap_or_default(), options:Node::missing(), method:pg_method, partition:None, predicate, if_not_exists:absent.is_some(), hints:vec![],
+                    columns, include:include.unwrap_or_default(), method:pg_method, predicate, if_not_exists:absent.is_some(),
                 }.into_node())
-            }
-            / kw("drop") kw("index") name:ident() kw("on") table:relation_name() {?
-                Ok(Node::new(Kind::DropIndex,vec![Node::name(name),Node::relation(table)?]))
             }
             / kw("drop") kind:(kw("index") { Kind::DropNamedIndex } / kw("sequence") { Kind::DropSequence })
                 concurrent:(enabled(kind == Kind::DropNamedIndex) kw("concurrently"))?
@@ -3638,9 +3624,9 @@ peg::parser! {
               force:(kw("with")? "(" _ kw("force") ")" _)? {
                 Node::new(Kind::DropDatabase, vec![Node::optional(exists), Node::name(name)]).value(force.is_some().into())
             }
-            / kw("drop") temporary:temporary()? foreign:(enabled(temporary.is_none()) kw("foreign"))? (kw("table") / kw("tables")) exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
+            / kw("drop") foreign:kw("foreign")? kw("table") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let tables=names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
-                Ok(Node::new(Kind::DropTable, vec![Node::optional(temporary), Node::optional(exists), Node::new(Kind::TableList, tables)]).value(behavior | (u64::from(foreign.is_some()) << 2)))
+                Ok(Node::new(Kind::DropTable, vec![Node::optional(exists), Node::new(Kind::TableList, tables)]).value(behavior | (u64::from(foreign.is_some()) << 2)))
             }
             / kw("cluster") name:relation_name()
               index:(kw("using") idx:ident() { Node::name(idx) })? {?

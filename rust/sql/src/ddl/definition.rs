@@ -331,8 +331,6 @@ pub(crate) fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>,
 pub(super) fn table_index(table: &[u8], index: TableIndexSyntax<'_>) -> error::Result<InlineIndex> {
     check_properties(index.property_error)?;
     if index.method != IndexMethod::Default
-        || index.partition.is_some()
-        || !index.options.is_empty()
         || index
             .name
             .is_some_and(|name| name.is_empty() || name.len() > 64 || name.contains(&0))

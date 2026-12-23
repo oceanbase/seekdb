@@ -164,14 +164,6 @@ pub struct AnalyzeDefinition<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TableSelectMode {
-    None,
-    Select,
-    Ignore,
-    Replace,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColumnGeneration {
     None,
     Virtual,
@@ -196,62 +188,12 @@ pub enum PartitionKind {
     ListColumns,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TableOrganization {
-    Index,
-    Heap,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TableRowFormat {
-    Redundant,
-    Compact,
-    Dynamic,
-    Compressed,
-    Condensed,
-}
-
-pub struct JsonStorageDefinition<'a> {
-    pub column: &'a Node,
-    pub chunks: &'a [Node],
-}
-
-pub struct TableDefinition<'a> {
-    pub relation: &'a Node,
-    pub elements: &'a [Node],
-    pub options: &'a [Node],
-    pub hints: &'a [Node],
-    pub temporary: bool,
-    pub if_not_exists: bool,
-    pub select_mode: TableSelectMode,
-    pub has_partition: bool,
-}
-
 pub struct ColumnDefinition<'a> {
     pub name: &'a Node,
     pub data_type: &'a Node,
     pub attributes: &'a [Node],
     pub generation: ColumnGeneration,
     pub position: ColumnPosition,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum IndexParserPropertyKind {
-    MinTokenSize,
-    MaxTokenSize,
-    NgramTokenSize,
-    MinNgramSize,
-    MaxNgramSize,
-    StopwordTable,
-    DictTable,
-    QuantifierTable,
-    IkMode,
-}
-
-pub struct IndexParserProperty<'a> {
-    pub kind: IndexParserPropertyKind,
-    pub number: i64,
-    pub text: &'a [u8],
 }
 
 pub struct LiteralReference<'a> {

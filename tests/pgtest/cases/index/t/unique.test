@@ -27,7 +27,7 @@ SELECT id FROM events WHERE value=30;
 ROLLBACK TO SAVEPOINT before_transfer;
 COMMIT;
 SELECT id FROM events WHERE value=30;
-DROP INDEX by_value ON events;
+DROP INDEX by_value;
 INSERT INTO events VALUES (9, 30);
 SELECT id FROM events WHERE value=30 ORDER BY id;
 

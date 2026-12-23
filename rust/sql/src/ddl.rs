@@ -19,7 +19,7 @@ pub(crate) use options::{bind_alter_options, partition_options_error};
 pub(crate) mod defaults;
 pub(crate) mod definition;
 pub(crate) use create::CreateTable;
-use parser::{DatabaseDefinitionSyntax, Node, NodeKind, TableMutationSyntax, TableNameSyntax};
+use parser::{Node, NodeKind, TableMutationSyntax, TableNameSyntax};
 
 pub(crate) use binding::ddl::CreateIndex;
 
@@ -193,10 +193,6 @@ pub(crate) enum DdlStatement<'sql> {
     CreateExtension { name: &'sql str, schema: Option<&'sql str>, if_absent: bool },
     DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateIndex(CreateIndex<'sql>),
-    DropIndex {
-        table: TableReference<'sql>,
-        name: &'sql [u8],
-    },
     CreateSchema {
         name: &'sql str,
         owner: Option<&'sql str>,
@@ -238,10 +234,7 @@ pub(crate) enum DdlStatement<'sql> {
     DatabaseOwner(&'sql str, parser::RoleSpec<'sql>),
     CreateTablespace { name: &'sql str, location: &'sql str },
     DropTablespace { name: &'sql str, if_exists: bool },
-    CreateDatabase {
-        name: &'sql str,
-        if_not_exists: bool,
-    },
+    CreateDatabase { name: &'sql str },
     DropDatabase {
         force: bool,
         name: &'sql str,
@@ -613,12 +606,9 @@ pub(crate) fn prepare_ddl<'a>(
                     "ON COMMIT can only be used on temporary tables").into());
             }
             if let Some(as_query) = syntax.query {
-                if !syntax.options.is_empty()
-                    || !syntax.hints.is_empty()
-                    || syntax.partition.is_some()
+                if syntax.partition.is_some()
                     || !syntax.elements.is_empty()
                     || !syntax.inherits.is_empty()
-                    || as_query.insert_mode != parser::TableSelectMode::Select
                 {
                     return Err(sql_error::unsupported());
                 }
@@ -752,7 +742,6 @@ pub(crate) fn prepare_ddl<'a>(
                 let Some(TableMutationSyntax::Drop {
                     relations,
                     view,
-                    temporary: false,
                     if_exists,
                 }) = node.table_mutation()
                 else {
@@ -805,16 +794,6 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreateIndex => DdlStatement::CreateIndex(
             binding::ddl::create_index(node).ok_or_else(sql_error::unsupported)?,
         ),
-        NodeKind::DropIndex => {
-            let syntax = node.drop_index().ok_or_else(sql_error::unsupported)?;
-            DdlStatement::DropIndex {
-                table: TableReference {
-                    schema: syntax.table.schema.map(Node::as_text),
-                    name: syntax.table.table.as_text(),
-                },
-                name: syntax.index.as_text(),
-            }
-        }
         NodeKind::CreateSchema | NodeKind::RenameSchema | NodeKind::PgSchemaOwner | NodeKind::PgRenameRole => {
             let (name, dest, optional) = node.schema_change().ok_or_else(sql_error::unsupported)?;
             let name = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
@@ -863,24 +842,9 @@ pub(crate) fn prepare_ddl<'a>(
             name: std::str::from_utf8(node.as_text())?,
             if_exists: node.drop_tablespace_if_exists(),
         },
-        NodeKind::CreateDatabase => {
-            let Some(definition @ DatabaseDefinitionSyntax::Create {
-                name,
-                if_not_exists,
-                ..
-            }) = node.database_definition()
-            else {
-                return Err(sql_error::unsupported());
-            };
-            // All databases in this catalog use UTF-8 with C collation.
-            // Validate explicit declarations before the catalog edit.
-            binding::ddl::default_text_collation(definition.options())
-                .map_err(|_| sql_error::unsupported())?;
-            DdlStatement::CreateDatabase {
-                name: std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
-                if_not_exists,
-            }
-        }
+        NodeKind::CreateDatabase => DdlStatement::CreateDatabase {
+            name: std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?,
+        },
         NodeKind::DropDatabase => {
             let syntax = node.drop_database().ok_or_else(sql_error::unsupported)?;
             DdlStatement::DropDatabase {
