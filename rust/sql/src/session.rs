@@ -1061,7 +1061,7 @@ impl Session {
                             return Err(Self::invalid_null_parameter(name));
                         }
                         [node] if node.kind() == parser::NodeKind::ParameterFromCurrent => {
-                            self.settings.custom(name).ok_or_else(crate::diagnostic::unknown_variable)?
+                            self.settings.custom(name).ok_or_else(|| crate::diagnostic::unknown_variable(name.as_bytes()))?
                         }
                         [node] => std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?,
                         _ => return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
@@ -1564,7 +1564,7 @@ impl Session {
     fn set_globals(&self, assignments: Vec<VariableAssignment<'_>>) -> error::Result<()> {
         let snapshot = self.config.snapshot();
         let changes = assignments.into_iter().map(|assignment| {
-            let key = Key::named(assignment.name).ok_or_else(crate::diagnostic::unknown_variable)?;
+            let key = Key::named(assignment.name).ok_or_else(|| crate::diagnostic::unknown_variable(assignment.name))?;
             let value = self.setting_input(assignment.value, &snapshot.effective)?;
             Ok(Change::new(key, value))
         }).collect::<error::Result<Vec<_>>>()?;
@@ -1578,10 +1578,10 @@ impl Session {
     fn variable<'a>(&'a self, name: &[u8], scope: VariableScope, global: &'a variables::Settings)
         -> error::Result<&'a Setting>
     {
-        let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
+        let key = Key::named(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
         match scope {
             VariableScope::Global => Ok(global.get(key)),
-            VariableScope::Session => self.settings.get(key).ok_or_else(crate::diagnostic::unknown_variable),
+            VariableScope::Session => self.settings.get(key).ok_or_else(|| crate::diagnostic::unknown_variable(name)),
             VariableScope::Default => Ok(self.settings.get(key).unwrap_or_else(|| global.get(key))),
         }
     }

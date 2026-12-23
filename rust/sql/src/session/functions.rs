@@ -1263,7 +1263,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     if arguments.get(1).is_some_and(|v|v.as_i64()==Ok(Some(1))) {
                         return Ok(ScalarValue::NULL);
                     }
-                    return Err(crate::diagnostic::unknown_variable());
+                    return Err(crate::diagnostic::unknown_variable(name));
                 };
                 let pending = self.pending().borrow();
                 Ok(self.setting(key, pending.as_deref().unwrap_or(&self.session.settings)))

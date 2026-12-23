@@ -81,7 +81,7 @@ impl Session {
     }
 
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {
-        let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
+        let key = Key::named(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
         if !key.session() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::CANT_CHANGE_RUNTIME_PARAM,
@@ -178,10 +178,10 @@ impl Session {
             ));
         }
         if let Some(label) = std::str::from_utf8(name).ok().and_then(|n| self.settings.custom_label(n)) {
-            let value = self.settings.custom(label).ok_or_else(crate::diagnostic::unknown_variable)?;
+            let value = self.settings.custom(label).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
             return Ok((vec![column(label.as_bytes(), Oid::TEXT)], vec![vec![text(value)]]));
         }
-        let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
+        let key = Key::named(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
         Ok((
             vec![column(key.name().as_bytes(), Oid::TEXT)],
             vec![vec![text(show(key))]],

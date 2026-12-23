@@ -2073,3 +2073,21 @@ func TestBatchSyntaxPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownParameterNames(t *testing.T) {
+	ctx, c := connect(t)
+	for query, name := range map[string]string{
+		"show Missing_Option":                           "missing_option",
+		"reset Missing_Option":                          "missing_option",
+		"set Missing_Option=1":                          "missing_option",
+		"set Missing.Example from current":              "missing.example",
+		"select current_setting('Missing_Option')":      "Missing_Option",
+		"select set_config('Missing_Option','1',false)": "Missing_Option",
+	} {
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42704" || pg.Message != "unrecognized configuration parameter \""+name+"\"" {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+}
