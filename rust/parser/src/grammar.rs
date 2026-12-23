@@ -15,7 +15,7 @@
 use crate::{access, ddl, load_data, select_into, lex::{decode_string as decode, reserved}, node::*, SqlMode};
 use std::borrow::Cow;
 use crate::budget::Budget;
-use sql_types::postgres::sql_json::{JsonKind, SqlJson};
+use sql_types::postgres::sql_json::{Behavior as JsonBehavior, JsonKind, PathFunction, PathSpec, SqlJson, Wrapper as JsonWrap};
 use sql_types::postgres::interval::Range as IntervalRange;
 use crate::diagnostic::Diagnostics;
 use crate::query::explain::Setting as ExplainSetting;
@@ -760,6 +760,56 @@ peg::parser! {
                 result.children.push(fmt);
                 result.expression(pos,end)
             }
+        rule pg_json_behavior(level: usize) -> (JsonBehavior, Option<Node>, usize)
+            = at:position!() choice:(
+                kw("default") value:expr(level) { (JsonBehavior::Default,Some(value)) }
+                / kw("empty") kw("object") { (JsonBehavior::Object,None) }
+                / kw("empty") kw("array")? { (JsonBehavior::Array,None) }
+                / kw("true") { (JsonBehavior::True,None) }
+                / kw("false") { (JsonBehavior::False,None) }
+                / kw("unknown") { (JsonBehavior::Unknown,None) }
+                / kw("null") { (JsonBehavior::Null,None) }
+                / kw("error") { (JsonBehavior::Error,None) }
+            ) { (choice.0,choice.1,at) }
+        rule pg_json_path_function(level: usize) -> Node
+            = start:position!() function:(kw("json_exists") { PathFunction::Exists }
+                / kw("json_value") { PathFunction::Value } / kw("json_query") { PathFunction::Query })
+              "(" _ context:pg_json_value(level) "," _ path:expr(level)
+              vars:(kw("passing") pairs:((v:pg_json_value(level) kw("as") name:ident() { (name,v) }) ++ ("," _)) { pairs })?
+              output:(enabled(function != PathFunction::Exists) kw("returning") ty:pg_cast_type()
+                fmt:pg_json_format()? { (ty,fmt) })?
+              wrapper:(enabled(function == PathFunction::Query) w:(
+                kw("without") kw("array")? kw("wrapper") { JsonWrap::None }
+                / kw("with") kw("conditional") kw("array")? kw("wrapper") { JsonWrap::Conditional }
+                / kw("with") kw("unconditional")? kw("array")? kw("wrapper") { JsonWrap::Always }) { w })?
+              quotes:(enabled(function == PathFunction::Query) q:(kw("omit") { true } / kw("keep") { false })
+                kw("quotes") (kw("on") kw("scalar") kw("string"))? { q })?
+              empty:(enabled(function != PathFunction::Exists) e:pg_json_behavior(level) kw("on") kw("empty") { e })?
+              error:(e:pg_json_behavior(level) kw("on") kw("error") { e })?
+              ")" end:position!() _ {?
+                let mut args = vec![context,path];
+                let vars = vars.unwrap_or_default();
+                let spec = PathSpec { function, mutable:true, wrapper:wrapper.unwrap_or(JsonWrap::None), omit_quotes:quotes.unwrap_or(false),
+                    passing:u16::try_from(vars.len()).map_err(|_| "too many PASSING arguments")?,
+                    empty:empty.as_ref().map_or(JsonBehavior::Null, |e|e.0),
+                    error:error.as_ref().map_or(if function==PathFunction::Exists {
+                        JsonBehavior::False } else { JsonBehavior::Null }, |e|e.0) };
+                for (name,value) in vars {
+                    args.push(Node::new(Kind::String,vec![]).bytes(name.text.into_bytes()).expression(name.start,name.end)?);
+                    args.push(value);
+                }
+                let mut options = Vec::new();
+                if let Some((ty,format)) = output { options.push(ty); options.extend(format); }
+                for (is_empty,choice) in [(true,empty),(false,error)] {
+                    if let Some((_,value,at)) = choice {
+                        args.extend(value);
+                        options.push(Node::new(Kind::JsonBehavior(is_empty),vec![]).at(at,at));
+                    }
+                }
+                let mut node = Node::callable(Kind::SqlJson(SqlJson::Path(spec)),args);
+                node.children.extend(options);
+                node.expression(start,end)
+            }
         rule pg_json_pair(level: usize) -> [Node;2]
             = !kw("returning") key:expr(level) (":" _ / kw("value")) value:pg_json_value(level) { [key,value] }
         // Route SQL/JSON aggregates through the same transition and final
@@ -863,7 +913,7 @@ peg::parser! {
             / depth(level) value:collection_expression(level+1) { value }
             / depth(level) value:date_function(level+1) { value }
             / depth(level) value:string_function(level+1) { value }
-            / depth(level) value:json_function(level+1) { value }
+            / enabled(!mode.postgres) depth(level) value:json_function(level+1) { value }
             / depth(level) start:position!() value:(kw("cast") "(" _ value:expr(level+1) kw("as") target:(enabled(mode.postgres) &kw("time") ty:pg_cast_type() { ty } / cast_type() / pg_cast_type()) array:kw("array")? ignore:kw("ignore")? { (value,target,ignore.is_some(),array.is_some()) }
                 / kw("convert") "(" _ value:expr(level+1) "," _ target:cast_type() { (value,target,false,false) }) ")" end:position!() _ failure:position!() {?
                 let result=Node::named_call(Kind::Cast,Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start+4),vec![value.0,value.1])
@@ -894,6 +944,7 @@ peg::parser! {
                 query:select(level+1) fmt:pg_json_format()?
                 output:(kw("returning") ty:pg_cast_type() format:pg_json_format()? { (ty,format) })?
                 ")" end:position!() _ {? crate::sql_json::array_query(query,fmt,output,start,end) }
+            / enabled(mode.postgres) depth(level) value:pg_json_path_function(level+1) { value }
             / enabled(mode.postgres) depth(level) value:pg_json_constructor(level+1) { value }
             / enabled(mode.postgres) depth(level) start:position!() kw("array") value:array_brackets(level+1) end:position!()
                 {? value.expression(start, end) }

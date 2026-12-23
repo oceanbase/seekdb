@@ -495,6 +495,15 @@ impl<'sql> OperandInput<'sql> {
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog,
     ) -> error::Result<Option<Expr>> {
+        if let Self::SqlJson(node,_) = self {
+            if let Some((sql_types::postgres::sql_json::SqlJson::Path(spec),args)) = node.sql_json() {
+                if let Some(arg)=args.iter().skip(spec.inputs()).find(|a|a.contains_subquery()) {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                        "can only specify a constant, non-aggregate function, or operator expression for DEFAULT")
+                        .at_offset(arg.span().start).into());
+                }
+            }
+        }
         let value = match self {
             Self::InsertedColumn(path) => {
                 let Some(duplicate) = scope.duplicate_key else {

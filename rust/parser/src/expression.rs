@@ -524,6 +524,10 @@ impl Node {
         Some((schema, target.text.as_str(), modifiers))
     }
 
+    pub fn json_behavior_offset(&self, empty: bool) -> Option<usize> {
+        child(self.unparenthesized(), Kind::JsonBehavior(empty)).map(|node| node.start)
+    }
+
     pub fn json_format(&self) -> Option<(usize, Option<&Node>)> {
         let format = child(self.unparenthesized(), Kind::JsonFormat)?;
         Some((format.start, format.children.first()))

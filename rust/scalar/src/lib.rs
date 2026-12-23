@@ -1553,6 +1553,23 @@ impl PhysicalExpr {
                     Error::Function(Box::new(report))
                 })
             }
+            PhysicalExprKind::SessionCall {
+                function: SessionFunction::SqlJson(sql_types::postgres::sql_json::SqlJson::Path(spec), _),
+                arguments, ..
+            } => {
+                use sql_function::JsonPathOutput;
+                let services = context.functions.services;
+                let inputs = arguments.get(..spec.inputs()).ok_or(Error::InvalidProgram)?;
+                let values = inputs.iter().map(child).collect::<Result<Vec<_>,_>>()?;
+                match services.json_path(*spec, &values, self.result_type())? {
+                    JsonPathOutput::Value(value) => Ok(value),
+                    JsonPathOutput::Default(index) => {
+                        let arg = arguments.get(index).ok_or(Error::InvalidProgram)?;
+                        let value = child(arg).map_err(diagnostic::diagnostic);
+                        Ok(services.json_default(*spec,index,value,arg.result_type(),self.result_type())?)
+                    }
+                }
+            }
             PhysicalExprKind::SessionCall { function, arguments, .. } => {
                 let values = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if function.strict() && values.iter().any(ScalarValue::is_null) {

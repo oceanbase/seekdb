@@ -32,7 +32,25 @@ pub struct SetContext<'a> {
     pub reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 
+/// DEFAULT is an expression, not a precomputed argument. The evaluator
+/// executes only the selected arm after path and target coercion.
+pub enum JsonPathOutput {
+    Value(ScalarValue),
+    Default(usize),
+}
+
 pub trait ExecutionServices {
+    fn json_path(&self, _spec: sql_types::postgres::sql_json::PathSpec, _inputs:&[ScalarValue], _result:&sql_types::SqlType)
+        -> Result<JsonPathOutput, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+
+    fn json_default(&self, _spec:sql_types::postgres::sql_json::PathSpec, _index:usize,
+        _value:Result<ScalarValue,sql_error::Diagnostic>, _source:&sql_types::SqlType, _result:&sql_types::SqlType)
+        -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.
     fn session_value(

@@ -415,6 +415,7 @@ impl Function {
                 procedure::signature(cast.function)
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
+            Self::SqlJson(sql_types::postgres::sql_json::SqlJson::Path(spec)) if !spec.mutable => Volatility::Immutable,
             Self::JsonRecord { .. } | Self::SqlJson(_) | Self::JsonArray { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
             Self::Sql { .. } | Self::ViewPredicate(_) | Self::NullIf(ComparisonOperator::UserComparison(_)) => Volatility::Volatile,
             _ => Volatility::Immutable,

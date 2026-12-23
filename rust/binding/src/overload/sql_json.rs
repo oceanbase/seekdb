@@ -53,6 +53,31 @@ fn encoding(node: &Node, target: Oid, input: bool) -> error::Result<()> {
     Ok(())
 }
 
+fn returning_type(
+    catalog: &dyn Builtins,
+    oid: Oid,
+    name: &str,
+    modifiers: &[Node],
+) -> error::Result<sql_types::SqlType> {
+    let result = if oid.is_builtin() {
+        let sizes = modifiers
+            .iter()
+            .map(|m| {
+                std::str::from_utf8(m.as_text())
+                    .ok()
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .ok_or_else(sql_error::invalid_row)
+            })
+            .collect::<error::Result<Vec<_>>>()?;
+        builtin_declaration(oid, name, &sizes)?
+    } else {
+        catalog.declaration(oid)?
+    };
+    Ok(result)
+}
+
+mod path;
+
 pub(crate) fn bind(
     catalog: &dyn Builtins,
     tables: &crate::Scope<'_>,
@@ -60,6 +85,9 @@ pub(crate) fn bind(
     mut values: Vec<Expr>,
 ) -> error::Result<Expr> {
     let (op, args) = node.sql_json().ok_or_else(sql_error::invalid_row)?;
+    if let SqlJson::Path(spec) = op {
+        return path::bind_path(catalog, node, spec, args, values);
+    }
     if let SqlJson::ArrayQuery { .. } = op {
         let ty = values
             .first()
@@ -204,20 +232,7 @@ pub(crate) fn bind(
     .sql_type();
     if let Some((schema, name, modifiers)) = node.json_returning() {
         let oid = cast_type_oid(catalog, schema, name)?;
-        result = if oid.is_builtin() {
-            let sizes = modifiers
-                .iter()
-                .map(|m| {
-                    std::str::from_utf8(m.as_text())
-                        .ok()
-                        .and_then(|s| s.parse::<i32>().ok())
-                        .ok_or_else(sql_error::invalid_row)
-                })
-                .collect::<error::Result<Vec<_>>>()?;
-            builtin_declaration(oid, name, &sizes)?
-        } else {
-            catalog.declaration(oid)?
-        };
+        result = returning_type(catalog, oid, name, modifiers)?;
         encoding(node, result.base_type().oid(), false)?;
         if op == SqlJson::Serialize
             && !matches!(

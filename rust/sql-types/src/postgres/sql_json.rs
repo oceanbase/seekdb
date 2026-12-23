@@ -24,6 +24,56 @@ pub enum JsonKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PathFunction {
+    Exists,
+    Value,
+    Query,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Wrapper {
+    None,
+    Conditional,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Behavior {
+    Error,
+    Null,
+    True,
+    False,
+    Unknown,
+    Array,
+    Object,
+    Default,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PathSpec {
+    pub function: PathFunction,
+    pub wrapper: Wrapper,
+    pub omit_quotes: bool,
+    pub passing: u16,
+    pub mutable: bool,
+    pub empty: Behavior,
+    pub error: Behavior,
+}
+
+impl PathSpec {
+    // The first two arguments are the context item and path, then each
+    // PASSING name/value pair. DEFAULT expressions must be evaluated lazily.
+    pub fn inputs(self) -> usize {
+        2 + 2 * usize::from(self.passing)
+    }
+    pub fn arity(self) -> usize {
+        self.inputs()
+            + usize::from(self.empty == Behavior::Default)
+            + usize::from(self.error == Behavior::Default)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SqlJson {
     Parse {
         unique: bool,
@@ -53,11 +103,17 @@ pub enum SqlJson {
         unique: bool,
         negated: bool,
     },
+    Path(PathSpec),
 }
 
 impl SqlJson {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Path(spec) => match spec.function {
+                PathFunction::Exists => "json_exists",
+                PathFunction::Value => "json_value",
+                PathFunction::Query => "json_query",
+            },
             Self::Parse { .. } => "json",
             Self::Scalar => "json_scalar",
             Self::Serialize => "json_serialize",
@@ -74,6 +130,7 @@ impl SqlJson {
             Self::Object { .. } => count.is_multiple_of(2),
             Self::Array { .. } => true,
             Self::ArrayQuery { .. } => count == 2,
+            Self::Path(spec) => spec.arity() == count,
             _ => count == 1,
         }
     }
@@ -124,6 +181,51 @@ impl SqlJson {
         let mut options = Vec::new();
         let ty = returning.display_name();
         match self {
+            Self::Path(spec) => {
+                let mut result = format!(
+                    "{}({}, {}",
+                    self.name().to_ascii_uppercase(),
+                    fields[0],
+                    fields[1]
+                );
+                for (i, pair) in fields[2..spec.inputs()].chunks_exact(2).enumerate() {
+                    result.push_str(if i == 0 { " PASSING " } else { ", " });
+                    result.push_str(&pair[1]);
+                    result.push_str(" AS ");
+                    let name = pair[0].strip_suffix("::text").unwrap_or(&pair[0]);
+                    result.push_str(&super::identifier::quote(
+                        name.trim_matches(char::from(39)).to_owned(),
+                    ));
+                }
+                if spec.function != PathFunction::Exists {
+                    result.push_str(&format!(" RETURNING {ty}"));
+                }
+                match spec.wrapper {
+                    Wrapper::None => (),
+                    Wrapper::Always => result.push_str(" WITH UNCONDITIONAL WRAPPER"),
+                    Wrapper::Conditional => result.push_str(" WITH CONDITIONAL WRAPPER"),
+                }
+                if spec.omit_quotes {
+                    result.push_str(" OMIT QUOTES");
+                }
+                let mut defaults = fields[spec.inputs()..].iter();
+                for (behavior, clause) in [(spec.empty, "EMPTY"), (spec.error, "ERROR")] {
+                    let behavior = match behavior {
+                        Behavior::Null => continue,
+                        Behavior::Error => "ERROR",
+                        Behavior::True => "TRUE",
+                        Behavior::False if spec.function == PathFunction::Exists => continue,
+                        Behavior::False => "FALSE",
+                        Behavior::Unknown => "UNKNOWN",
+                        Behavior::Array => "EMPTY ARRAY",
+                        Behavior::Object => "EMPTY OBJECT",
+                        Behavior::Default => &format!("DEFAULT {}", defaults.next()?),
+                    };
+                    result.push_str(&format!(" {behavior} ON {clause}"));
+                }
+                result.push(')');
+                return Some(result);
+            }
             Self::Is {
                 kind,
                 unique,

@@ -804,8 +804,14 @@ fn convert_representation(
             Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
         }
         Oid::INT4_RANGE => {
-            let range = sql_types::postgres::Int4Range::parse(&render(context, view, source)?)
-                .ok_or(FunctionError::InvalidText)?;
+            let raw = render(context, view, source)?;
+            if !raw.trim_start().starts_with(['[','(']) && !raw.trim().eq_ignore_ascii_case("empty") {
+                let mut d=sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+                    format!(r#"malformed range literal: "{raw}""#));
+                d.detail=Some("Missing left parenthesis or bracket.".into());
+                return Err(FunctionError::Function(Box::new(d)));
+            }
+            let range = sql_types::postgres::Int4Range::parse(&raw).ok_or(FunctionError::InvalidText)?;
             Ok(text(range.to_string()))
         }
         Oid::INET | Oid::CIDR => {

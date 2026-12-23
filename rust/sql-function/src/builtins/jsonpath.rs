@@ -26,6 +26,8 @@ use values::{Decimal, ScalarValue};
 
 mod datetime;
 mod methods;
+mod mutability;
+pub use mutability::path_is_mutable;
 mod predicate;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -542,6 +544,20 @@ fn execute(
         Err(e) if silent && soft(&e) => Ok((None, silent)),
         Err(e) => Err(e),
     }
+}
+
+/// SQL/JSON distinguishes no match, a JSON null and a path error.
+/// Preserve all three until the caller handles ON EMPTY / ON ERROR.
+pub fn sql_path_items(
+    args: &[ScalarValue],
+    exists: bool,
+    control: &dyn ExecutionControl,
+    services: &dyn crate::ExecutionServices,
+    warn: &dyn Fn(String),
+) -> Result<Vec<String>> {
+    let items = execute(args, true, control, services, warn, exists, false)?
+        .0.ok_or(Error::InvalidProgram)?;
+    Ok(items.values.into_iter().map(|v|v.raw).collect())
 }
 
 pub fn jsonb_path_rows(

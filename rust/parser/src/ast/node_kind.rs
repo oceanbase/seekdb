@@ -206,6 +206,7 @@ pub enum NodeKind {
     ArrayConstructor,
     SqlJson(sql_types::postgres::sql_json::SqlJson),
     JsonFormat,
+    JsonBehavior(bool),
     JsonArrayColumn,
     ArrayTarget,
     ArraySlice,

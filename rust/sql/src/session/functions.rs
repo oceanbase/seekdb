@@ -29,6 +29,7 @@ use values::ScalarValue;
 mod format;
 mod input;
 mod json;
+mod json_path;
 mod populate;
 pub(super) use json::json_value;
 mod privilege;
@@ -1538,6 +1539,20 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn json_path(&self, spec:sql_types::postgres::sql_json::PathSpec, args:&[ScalarValue], result:&sql_types::SqlType)
+        -> Result<sql_function::JsonPathOutput, FunctionError> {
+        self.query_json_path(spec,args,result).map_err(|e|self.service_failure(e))
+    }
+
+    fn json_default(&self, spec:sql_types::postgres::sql_json::PathSpec, index:usize,
+        value:Result<ScalarValue,Diagnostic>, source:&sql_types::SqlType, result:&sql_types::SqlType)
+        -> Result<ScalarValue, FunctionError> {
+        let converted = value.map_err(|d| self.execution_error(d.into()))
+            .and_then(|value| self.convert_json_default(spec,&value,source,result));
+        let empty = spec.empty==sql_types::postgres::sql_json::Behavior::Default && index==spec.inputs();
+        converted.map_err(|e|self.service_failure(json_path::behavior_error(e,empty,"DEFAULT",spec)))
+    }
+
     fn mark_sleeping(&self, sleeping: bool) {
         if let Some(activity) = self.session.backend_activity.as_ref() {
             activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);

@@ -832,7 +832,13 @@ impl<C: Catalog> Context<'_, C> {
                 return Err(Error::InvalidDefinition)
             }
             Function::SqlJson(op) => {
-                if !op.accepts_arity(operands.len()) || matches!(op, sql_types::postgres::sql_json::SqlJson::Is { .. }) != (result.oid() == TypeOid::BOOL) {
+                use sql_types::postgres::sql_json::{SqlJson,PathFunction};
+                let valid = match op {
+                    SqlJson::Path(spec) => spec.function != PathFunction::Exists || result.oid() == TypeOid::BOOL,
+                    SqlJson::Is { .. } => result.oid() == TypeOid::BOOL,
+                    _ => result.oid() != TypeOid::BOOL,
+                };
+                if !op.accepts_arity(operands.len()) || !valid {
                     return Err(Error::InvalidDefinition);
                 }
             }

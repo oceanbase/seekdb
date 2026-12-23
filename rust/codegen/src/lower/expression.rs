@@ -693,6 +693,8 @@ impl<'a> Lowering<'a> {
                     let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
                     let raw = self.expression(field)?;
                     let function = match op {
+                        SqlJson::Path(spec) if (2..spec.inputs()).contains(&i) && i % 2 == 1 =>
+                            SessionFunction::ToJson(Some(ty)),
                         SqlJson::Object { .. } if i % 2 == 0 => SessionFunction::JsonKey(ty),
                         SqlJson::Object { .. } | SqlJson::Array { .. } | SqlJson::Scalar => SessionFunction::ToJson(Some(ty)),
                         _ => { arguments.push(raw); continue; }

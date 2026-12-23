@@ -290,7 +290,7 @@ impl Calls<'_> {
         Ok(row)
     }
 
-    fn populate_field(
+    pub(super) fn populate_field(
         &self,
         ty: &SqlType,
         key: &str,

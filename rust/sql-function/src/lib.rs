@@ -33,7 +33,7 @@ pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::Moments;
 pub use context::{
     with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
-    FunctionContext, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,
+    FunctionContext, JsonPathOutput, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,
 };
 pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
@@ -54,7 +54,7 @@ pub mod test_support;
 mod tests;
 
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
-pub use builtins::jsonpath::jsonb_path_rows;
+pub use builtins::jsonpath::{jsonb_path_rows, path_is_mutable, sql_path_items};
 pub use builtins::numeric::numeric_series;
 pub use builtins::range_bound::RangeBound;
 pub use builtins::timestamp_ops::timestamp_series;

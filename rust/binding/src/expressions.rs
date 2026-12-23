@@ -306,11 +306,14 @@ pub fn bind_row_expression(
             } else {
                 "partition key"
             };
-            Err(Diagnostic::error(
+            let error = Diagnostic::error(
                 SqlState::INVALID_OBJECT_DEFINITION,
                 format!("functions in {name} expression must be marked IMMUTABLE"),
-            )
-            .into())
+            );
+            if node.sql_json().is_some() {
+                return Err(error.at_offset(node.span().start).into());
+            }
+            Err(error.into())
         }
         _ => Ok(value),
     }
