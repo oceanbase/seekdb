@@ -215,7 +215,9 @@ impl Execution<'_> {
         };
         if matches!(result, Datum::Null) {
             let ty = namespace.types[slot];
-            if ty == Oid::RECORD {
+            if ty == Oid::RECORD || self.frame.images.as_ref()
+                .and_then(|images| images.get(slot)).is_some_and(|image| !image.assigned)
+            {
                 return Err(super::unassigned_record(variable));
             }
             let width = self.host.types().composite_slots(ty)?.len();

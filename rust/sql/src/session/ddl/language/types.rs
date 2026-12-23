@@ -44,6 +44,16 @@ macro_rules! implement_types {
                 Ok(scalar::postgres_input(text, ty, typmod)?)
             }
             fn output(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
+                if matches!(
+                    ty,
+                    Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE
+                        | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR
+                ) {
+                    if let Some(id) = value.as_i64().map_err(scalar::Error::from)? {
+                        let oid = Oid(id.try_into().map_err(|_| sql_error::invalid_row())?);
+                        return self.lookup(|r| Ok(r.object_name(ty, oid)?));
+                    }
+                }
                 Ok(scalar::postgres_text(value, ty)?)
             }
             fn diagnostic_value(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {

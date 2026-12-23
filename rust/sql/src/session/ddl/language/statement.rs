@@ -277,6 +277,7 @@ impl Invocation<'_, '_> {
         match bind {
             Bind::Named(locals) => {
                 let policy = locals.conflict();
+                parsed.expand_record_stars(|name| locals.record_fields(name));
                 let ids = parsed.bind_external_parameters(policy, |path| locals.resolve(path))?;
                 for id in ids {
                     let (ty, value) = locals.value(id)?;

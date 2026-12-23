@@ -17,6 +17,11 @@ use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::Array, SqlType};
 use values::ScalarValue;
 
+pub(super) struct Image {
+    pub table_oid: Datum,
+    pub assigned: bool,
+}
+
 fn image(
     resolver: Resolver<'_>,
     ty: Oid,
@@ -150,6 +155,21 @@ pub(super) fn invoke(
     let layout = &program.namespace.layouts[&row_oid];
     frame.slots[0] = image(resolver, row_oid, layout, call.old.as_deref())?;
     frame.slots[1] = image(resolver, row_oid, layout, call.new.as_deref())?;
+    // A missing image starts with a known tuple descriptor. Assigning
+    // NULL to the entire variable later discards that descriptor.
+    let relation = |present: bool, stored: bool| Image {
+        table_oid: if present {
+            let id = if stored { call.table_oid.0 } else { 0 };
+            Datum::Scalar(Oid::OID, ScalarValue::bigint(i64::from(id)))
+        } else {
+            Datum::Null
+        },
+        assigned: true,
+    };
+    frame.images = Some([
+        relation(call.old.is_some(), true),
+        relation(call.new.is_some(), matches!(call.timing, sql_spi::TriggerTiming::After)),
+    ]);
     frame.routine_oid = call.oid;
     let signature = format!("{}()", call.function);
     let result = Execution {

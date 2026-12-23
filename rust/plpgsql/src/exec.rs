@@ -34,6 +34,7 @@ pub(super) struct Frame<'p> {
     processed: u64,
     pub(super) current_error: Option<Diagnostic>,
     pub(super) routine_oid: Oid,
+    pub(super) images: Option<[super::trigger::Image; 2]>,
 }
 
 impl<'p> Frame<'p> {
@@ -59,6 +60,7 @@ impl<'p> Frame<'p> {
             processed: 0,
             current_error: None,
             routine_oid: Oid::INVALID,
+            images: None,
         })
     }
 
@@ -138,6 +140,9 @@ impl<'p> Frame<'p> {
                 )
                 .into());
             }
+        }
+        if let Some(image) = self.images.as_mut().and_then(|images| images.get_mut(slot)) {
+            image.assigned = !matches!(value, Datum::Null);
         }
         self.slots[slot] = value;
         Ok(())

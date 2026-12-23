@@ -203,6 +203,35 @@ impl Parsed {
         Ok(used)
     }
 
+    /// Expand qualified wildcards only in lists that consume separate fields.
+    /// Preserve the column path for the usual parameter conflict checks.
+    pub fn expand_record_stars(&mut self, mut fields: impl FnMut(&str) -> Option<Vec<String>>) {
+        let mut pending = vec![&mut self.root];
+        while let Some(node) = pending.pop() {
+            if matches!(node.kind, Kind::ExprList | Kind::ValueVector)
+                && node.children.iter().any(|item| item.wildcard_path().is_some())
+            {
+                for child in std::mem::take(&mut node.children) {
+                    if let Some([row]) = child.wildcard_path() {
+                        if let Some(names) = std::str::from_utf8(row.as_text()).ok().and_then(&mut fields) {
+                            for name in names {
+                                let field = Node::new(Kind::Ident, vec![]).text(name.into())
+                                    .value(1).at(child.start, child.end);
+                                let qualifier = Node::new(Kind::Ident, vec![]).text(row.text.as_str().to_owned())
+                                    .value(row.value).at(row.start, row.end);
+                                node.children.push(Node::new(Kind::Column, vec![qualifier, field])
+                                    .at(child.start, child.end));
+                            }
+                            continue;
+                        }
+                    }
+                    node.children.push(child);
+                }
+            }
+            pending.extend(node.children.iter_mut());
+        }
+    }
+
     /// Turn external references into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
     pub fn bind_external_parameters<T: PartialEq>(

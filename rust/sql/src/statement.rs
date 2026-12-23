@@ -249,6 +249,12 @@ impl ParsedStatement<'_> {
         }
     }
 
+    pub(crate) fn expand_record_stars(&mut self, fields: impl FnMut(&str) -> Option<Vec<String>>) {
+        if let ParsedSyntax::Sql(parsed) = &mut self.syntax {
+            parsed.expand_record_stars(fields);
+        }
+    }
+
     pub(crate) fn bind_external_parameters<T: PartialEq>(
         &mut self, mode: parser::NameConflict<'_>, lookup: impl FnMut(&[&str]) -> Option<T>,
     ) -> error::Result<Vec<T>> {

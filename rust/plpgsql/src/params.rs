@@ -16,7 +16,13 @@ use super::*;
 use sql_spi::{Bind, Parameters};
 use sql_types::query::NameConflict;
 
-type SlotRef = (usize, Option<usize>);
+#[derive(Clone, Copy, PartialEq)]
+enum Member {
+    Field(usize),
+    TableOid,
+}
+
+type SlotRef = (usize, Option<Member>);
 
 pub(crate) enum Bindings<'a, 'p> {
     Locals(&'a Frame<'p>, Scope),
@@ -65,6 +71,16 @@ impl Parameters for Locals<'_, '_> {
             ),
         }
     }
+    fn record_fields(&self, name: &str) -> Option<Vec<String>> {
+        let ns = &self.frame.program.namespace;
+        let slot = ns.lookup(self.scope, None, name)?;
+        if let Datum::Row(_, fields) = &self.frame.slots[slot] {
+            return Some(fields.iter().map(|f| f.name.clone()).collect());
+        }
+        let layout = ns.layouts.get(&ns.types[slot])?;
+        Some(layout.iter().flatten().map(|(name, _)| name.clone()).collect())
+    }
+
     fn resolve(&mut self, path: &[&str]) -> Option<usize> {
         let slot = match path {
             [name] => self.lookup(None, name, None),
@@ -85,7 +101,12 @@ impl Parameters for Locals<'_, '_> {
         let ns = &frame.program.namespace;
         let value = &frame.slots[slot];
         let (ty, value) = match field {
-            Some(index) => {
+            Some(Member::TableOid) => {
+                let image = frame.images.as_ref().and_then(|images| images.get(slot))
+                    .ok_or_else(sql_error::invalid_row)?;
+                (Oid::OID.sql_type(), &image.table_oid)
+            }
+            Some(Member::Field(index)) => {
                 let (_, ty, value) = frame.field(slot, index)?;
                 (ty.clone(), value)
             }
@@ -121,7 +142,8 @@ impl Parameters for Locals<'_, '_> {
         Ok((
             order,
             match field {
-                Some(i) => format!("{name}.{}", self.frame.field(slot, i)?.0),
+                Some(Member::TableOid) => format!("{name}.tableoid"),
+                Some(Member::Field(i)) => format!("{name}.{}", self.frame.field(slot, i)?.0),
                 None => name.to_owned(),
             },
         ))
@@ -144,7 +166,7 @@ impl Locals<'_, '_> {
         let ns = &frame.program.namespace;
         if let Some(field) = field {
             let slot = ns.lookup(scope, label, name)?;
-            return Some((slot, Some(frame.field_index(slot, field)?)));
+            return self.member(slot, field);
         }
         if let Some(slot) = ns.lookup(scope, label, name) {
             if slot < frame.program.inputs && ns.layouts.contains_key(&ns.types[slot]) {
@@ -155,6 +177,15 @@ impl Locals<'_, '_> {
             .then_some((slot, None));
         }
         let slot = ns.lookup(scope, None, label?)?;
-        Some((slot, Some(frame.field_index(slot, name)?)))
+        self.member(slot, name)
+    }
+
+    fn member(&self, slot: usize, name: &str) -> Option<SlotRef> {
+        let member = match self.frame.field_index(slot, name) {
+            Some(index) => Member::Field(index),
+            None if name == "tableoid" && self.frame.images.as_ref()?.get(slot).is_some() => Member::TableOid,
+            None => return None,
+        };
+        Some((slot, Some(member)))
     }
 }
