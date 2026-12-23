@@ -976,15 +976,31 @@ impl Session {
                     // CALL arguments. Its discarded expression has no side effects.
                     query::Expr::Null
                 } else {
-                    let expr = parsed
-                        .sql_function_body(&aliases)
-                        .ok_or_else(sql_error::unsupported)?;
-                    if procedure {
+                    let mut fields = parsed.sql_function_projection(&aliases).ok_or_else(sql_error::unsupported)?;
+                    if fields.len() > 1 && result.is_composite() && !body.returns_set && !body.plpgsql {
+                        let attributes = resolver.composite_fields(result.oid())?;
+                        if attributes.len() != fields.len() {
+                            return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                                "return type mismatch in function declared to return a composite type").into());
+                        }
+                        let values = fields.zip(attributes).map(|(field, (_, ty))| {
+                            self.bind_row_expression(name, resolver, scope.clone(), field,
+                                ddl::ExpressionUse::Assignment(ty))
+                        }).collect::<error::Result<Vec<_>>>()?;
+                        query::Expr::Call {
+                            function: query::Function::Record, return_type: result.clone(),
+                            operands: values.into(), nullable: false, sql: None,
+                        }
+                    } else if fields.len() != 1 {
+                        return Err(sql_error::unsupported());
+                    } else if procedure {
+                        let expr = fields.next().ok_or_else(sql_error::unsupported)?;
                         // CALL evaluates its projection but discards the result.
                         let binder = binding::state::Binder::simple(resolver);
                         let context = self.compile_settings().binding(name.schema.as_bytes(), false);
                         binding::bind_table_expression(expr, scope, name.table.as_bytes(), context, &binder)?
                     } else {
+                        let expr = fields.next().ok_or_else(sql_error::unsupported)?;
                         self.bind_row_expression(
                             name, resolver, scope, expr, ddl::ExpressionUse::Assignment(result.clone()),
                         )?

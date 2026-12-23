@@ -80,6 +80,12 @@ impl Parsed {
     /// Restrict an inline SQL function to one projection. Positional
     /// parameters and named arguments then share the same binding scope.
     pub fn sql_function_body(&mut self, names: &[String]) -> Option<&Node> {
+        let mut fields = self.sql_function_projection(names)?;
+        (fields.len() == 1).then(|| fields.next()).flatten()
+    }
+
+    /// Return positional result fields of a single, source-free SELECT.
+    pub fn sql_function_projection(&mut self, names: &[String]) -> Option<impl ExactSizeIterator<Item = &Node>> {
         fn rewrite(node: &mut Node, names: &[String]) -> Option<()> {
             if node.kind == Kind::Parameter {
                 if !node.as_text().starts_with(b"$") { return None; }
@@ -110,8 +116,7 @@ impl Parsed {
             return None;
         }
         rewrite(&mut self.root, names)?;
-        let [item] = crate::query::query_projection(&self.root) else { return None };
-        Some(crate::query::projection_expression(item))
+        Some(crate::query::query_projection(&self.root).iter().map(crate::query::projection_expression))
     }
 
     /// Turn references to local variables into bind slots. Values never
