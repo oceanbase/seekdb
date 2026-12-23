@@ -96,6 +96,10 @@ pub trait ExecutionServices {
     ) -> Result<crate::SetRows, FunctionError> {
         self.call_set_typed(function, arguments, result)
     }
+    /// Resolve domain storage without losing the declared pg_range subtype.
+    fn range_base_type(&self, oid: Oid) -> Result<Oid, FunctionError> {
+        Ok(oid)
+    }
     /// Live, non-dropped fields of a named row type in the execution snapshot.
     fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
         Err(FunctionError::MissingInput)

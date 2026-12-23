@@ -496,7 +496,7 @@ impl Session {
             .zip(&body.output_bindings).zip(output_types)
         {
             bindings.push(query::PlOutput { position, inout });
-            if !name.is_empty() && (!used.insert(name) || (!inout && syntax.args.iter().any(|(arg, _)| *arg == Some(name)))) {
+            if !name.is_empty() && (!used.insert(name) || (!inout && !body.returns_set && syntax.args.iter().any(|(arg, _)| *arg == Some(name)))) {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                     format!("parameter name \"{}\" used more than once", std::str::from_utf8(name)?)).into());
             }
@@ -514,7 +514,7 @@ impl Session {
                 SqlState::INVALID_FUNCTION_DEFINITION,"VARIADIC parameter must be an array"))?
         } else { Oid::INVALID };
         let array_signature = args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY));
-        let polymorphic_sql = (array_signature || args.iter().any(|ty| matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE)))
+        let polymorphic_sql = args.iter().any(|ty|ty.oid().family().is_some())
             && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
         let polymorphic_block = handler.is_some() && args.iter().any(|ty| ty.oid().pseudo());
         if array_signature && !polymorphic_sql && !polymorphic_block {
@@ -529,7 +529,7 @@ impl Session {
             referenced_column_type(resolver, body.result, false, notices)?
         };
         let result = match declared {
-            _ if !procedure && handler.is_some() && (implicit_output || body.result.kind() == parser::NodeKind::Missing) => {
+            _ if !procedure && (handler.is_some() || polymorphic_sql || !outputs.is_empty() && outputs.iter().any(|(_,oid)|oid.family().is_some())) && (implicit_output || body.result.kind() == parser::NodeKind::Missing) => {
                 match outputs.as_slice() {
                     [(_, ty)] => ty.sql_type(),
                     _ => Oid::RECORD.sql_type(),
@@ -555,7 +555,7 @@ impl Session {
                 ty
             }
             Some(oid) if handler.is_some() && outputs.is_empty() && oid.family().is_some() => oid.sql_type(),
-            Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY | Oid::ANYCOMPATIBLE | Oid::ANYCOMPATIBLEARRAY)) if (polymorphic_sql || polymorphic_block) && outputs.is_empty() => oid.sql_type(),
+            Some(oid) if oid.family().is_some() && !body.language_c && !body.internal && outputs.is_empty() => oid.sql_type(),
             Some(Oid::ANYELEMENT) if (body.language_c || body.window) && outputs.is_empty() => {
                 if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                     return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
@@ -585,7 +585,7 @@ impl Session {
                 resolver.require_type_usage(ty.oid())?;
             }
         }
-        if handler.is_some() {
+        if handler.is_some() || !body.language_c && !body.internal {
             for oid in std::iter::once(result.oid()).chain(outputs.iter().map(|(_, ty)| *ty)) {
                 if let Some(required) = oid.missing_polymorphic_input(&args) {
                     let mut error = Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
@@ -889,7 +889,9 @@ impl Session {
             if !matches!(parsed.classify()?, crate::Statement::Select { explain: None, .. }) {
                 return Err(sql_error::unsupported());
             }
-            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new(), select: None }
+            // A single OUT parameter is a scalar return, not a record.
+            if !body.returns_set && result.oid()!=Oid::RECORD {outputs.clear()}
+            query::FunctionBody::SqlQuery { result: result.oid(), outputs, updates: Vec::new(), select: None }
         } else if query_body || row_query || (!body.plpgsql && !outputs.is_empty()) {
             let tx = ddl.storage().transaction();
             let access = crate::session::Access {

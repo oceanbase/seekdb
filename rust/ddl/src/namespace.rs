@@ -64,6 +64,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.rename_type(oid, domain, dest)?))
     }
 
+    pub fn change_type_owner(&self, oid: catalog::Oid, owner: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.change_type_owner(oid, owner)?))
+    }
+
     pub fn change_schema_owner(&self, name: &str, owner: &str) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.change_schema_owner(name, owner)?))
     }

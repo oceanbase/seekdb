@@ -208,7 +208,7 @@ fn ordered(function: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 150] {
+pub(super) fn entries() -> [Aggregate; 154] {
     [
         ordered(PERCENTILE_DISC),
         ordered(PERCENTILE_CONT_FLOAT8),
@@ -221,6 +221,16 @@ pub(super) fn entries() -> [Aggregate; 150] {
         ordered(HYPOTHETICAL_PERCENT_RANK),
         ordered(HYPOTHETICAL_CUME_DIST),
         ordered(HYPOTHETICAL_DENSE_RANK),
+        Aggregate {
+            aggfinalfn:RANGE_AGG_FINALFN, aggfinalextra:1,
+            ..ordinary(RANGE_AGG,RANGE_AGG_TRANSFN,Oid::INVALID,Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn:MULTIRANGE_AGG_FINALFN, aggfinalextra:1,
+            ..ordinary(MULTIRANGE_AGG,MULTIRANGE_AGG_TRANSFN,Oid::INVALID,Oid::INTERNAL)
+        },
+        ordinary(RANGE_INTERSECT_AGG,RANGE_INTERSECT_AGG_TRANSFN,Oid::INVALID,Oid::ANY_RANGE),
+        ordinary(MULTIRANGE_INTERSECT_AGG,MULTIRANGE_INTERSECT_AGG_TRANSFN,Oid::INVALID,Oid::ANY_MULTIRANGE),
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
         boolean(EVERY, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),

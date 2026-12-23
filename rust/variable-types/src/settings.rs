@@ -648,8 +648,8 @@ impl Kind {
     fn parse(&self, text: &str) -> Option<Value> {
         Some(match *self {
             Self::Bool => Value::Bool(match text.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "on" | "1" => true,
-                "false" | "no" | "off" | "0" => false,
+                "t" | "tr" | "tru" | "true" | "y" | "ye" | "yes" | "on" | "1" => true,
+                "f" | "fa" | "fal" | "fals" | "false" | "n" | "no" | "of" | "off" | "0" => false,
                 _ => return None,
             }),
             Self::Signed => Value::Signed(text.parse().ok()?),

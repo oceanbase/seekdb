@@ -56,6 +56,8 @@ impl IndexExpression {
     pub fn supports_access(&self, method: crate::IndexAccess) -> bool {
         self.value.try_return_type().is_some_and(|ty| match method {
             crate::IndexAccess::HashRecord => ty.is_composite(),
+            crate::IndexAccess::Spgist => ty.oid().is_range(),
+            crate::IndexAccess::Gist => ty.oid().range_family().is_some(),
             crate::IndexAccess::GinRecordArray => ty.record_element().is_some(),
             _ => false,
         })
@@ -345,7 +347,16 @@ impl Reader<'_> {
                 .find(|c| c.contype == "x" && c.conindid == entry.indexrelid).ok_or(Error::InvalidCatalog)?;
             let codes = constraint.conexclop.as_deref().and_then(|s| s.strip_prefix('{')?.strip_suffix('}'))
                 .ok_or(Error::InvalidCatalog)?;
-            let operators = codes.split(',').map(|s| ExclusionOperator::from_oid(Oid(s.parse().ok()?)))
+            // The range overlap operator has one polymorphic OID. Restore
+            // its physical bound representation from the index attribute.
+            let attrs=self.attributes(entry.indexrelid)?;
+            let operators = codes.split(',').enumerate().map(|(i,s)| {
+                let op=ExclusionOperator::from_oid(Oid(s.parse().ok()?))?;
+                Some(match (op,attrs.get(i)?.atttypid) {
+                    (ExclusionOperator::Overlaps,Oid::TS_RANGE)=>ExclusionOperator::TimestampOverlap,
+                    _=>op
+                })
+            })
                 .collect::<Option<Vec<_>>>().ok_or(Error::InvalidCatalog)?;
             return Ok(crate::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or(Error::InvalidCatalog)?));
         }

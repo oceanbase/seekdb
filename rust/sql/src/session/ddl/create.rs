@@ -405,6 +405,7 @@ impl Session {
                     };
                     operators.push(match (ty, key.exclusion_operator) {
                         (Some(sql_types::Oid::INT4_RANGE), b"=") => ExclusionOperator::Equal,
+                        (Some(sql_types::Oid::TS_RANGE), b"&&") => ExclusionOperator::TimestampOverlap,
                         (Some(sql_types::Oid::INT4_RANGE), b"&&") => ExclusionOperator::Overlaps,
                         (Some(sql_types::Oid::INT4_RANGE), b"-|-") => ExclusionOperator::Adjacent,
                         (Some(sql_types::Oid::BOX), b"&&") => ExclusionOperator::BoxOverlap,
@@ -423,9 +424,12 @@ impl Session {
                     return Err(sql_error::unsupported());
                 }
                 let key = &index.keys[0];
-                let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
-                if def.column_type.sql_type.builtin() != Some(sql_types::Oid::BOX) {
-                    return Err(sql_error::unsupported());
+                if let Some(name) = key.plain_name {
+                    let def = column(name,key.expression)?;
+                    let ty=def.column_type.sql_type.oid();
+                    if ty != sql_types::Oid::BOX && !ty.is_range() && !(ty.is_multirange() && index.method==IndexMethod::Gist) {
+                        return Err(sql_error::unsupported());
+                    }
                 }
                 if index.method == IndexMethod::Spgist { catalog::IndexAccess::Spgist } else { catalog::IndexAccess::Gist }
             }

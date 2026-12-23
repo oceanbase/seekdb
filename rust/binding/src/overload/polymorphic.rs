@@ -69,7 +69,9 @@ impl Signature {
         if !self.accepts(values.len()) || (self.1.is_none() && def.variadic != Oid::INVALID && values.len() != def.args.len()) {
             return Ok(false);
         }
-        if !def.uses_block() || !def.args.iter().any(|ty| ty.oid().family().is_some()) {
+        let range_sql=matches!(def.body,FunctionBody::SqlQuery{..}) && def.args.iter().any(|ty|
+            matches!(ty.oid(),Oid::ANY_RANGE|Oid::ANY_MULTIRANGE|Oid::ANYCOMPATIBLERANGE|Oid::ANYCOMPATIBLEMULTIRANGE));
+        if (!def.uses_block() && !range_sql) || !def.args.iter().any(|ty| ty.oid().family().is_some()) {
             return Ok(true);
         }
 
@@ -108,11 +110,15 @@ impl Signature {
                     };
                     element
                 }
-                Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE => {
-                    let Some(subtype) = catalog.range_type(actual)?.and_then(|ty| ty.range_subtype()) else {
-                        return Ok(false);
-                    };
-                    if !agree(&mut slot.range, actual) {
+                Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE | Oid::ANY_MULTIRANGE | Oid::ANYCOMPATIBLEMULTIRANGE => {
+                    let range=if matches!(declared,Oid::ANY_MULTIRANGE | Oid::ANYCOMPATIBLEMULTIRANGE){
+                        let Some(owner)=catalog.multirange_owner(actual)? else{return Ok(false)};
+                        if !agree(&mut slot.multirange,actual){return Ok(false)}
+                        owner
+                    }else{actual};
+                    let Some(subtype)=catalog.range_subtype(range)? else{return Ok(false)};
+                    if let Some(multi)=catalog.multirange_type(range)?{slot.multirange=multi;}
+                    if !agree(&mut slot.range, range) {
                         return Ok(false);
                     }
                     if family == Family::Compatible {
@@ -157,7 +163,7 @@ pub(super) fn specialize(
     name: &str,
 ) -> error::Result<()> {
     let outputs = match &def.body {
-        FunctionBody::Block { outputs, .. } => outputs.as_slice(),
+        FunctionBody::Block { outputs, .. } | FunctionBody::SqlQuery{outputs,..} => outputs.as_slice(),
         _ => &[],
     };
     if types.exact.array == Oid::ANYARRAY {
@@ -200,7 +206,7 @@ pub(super) fn specialize(
             )
             .into());
         }
-        if matches!(oid, Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE) {
+        if matches!(oid, Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE | Oid::ANY_MULTIRANGE | Oid::ANYCOMPATIBLEMULTIRANGE) {
             return Err(Diagnostic::error(
                 SqlState::DATATYPE_MISMATCH,
                 format!(

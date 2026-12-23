@@ -31,9 +31,14 @@ pub(super) fn bind<'a>(
             RangeOption::SubtypeDiff(name) => diff.replace(object_name(&name)?).is_some(),
             RangeOption::OperatorClass(name) => class.replace(object_name(&name)?).is_some(),
             RangeOption::Collation(name) => collation.replace(object_name(&name)?).is_some(),
-            RangeOption::Multirange(name) => multirange
-                .replace(resolver.creation_target(object_name(&name)?)?)
-                .is_some(),
+            RangeOption::Multirange(name) => {
+                let target = object_name(&name)?;
+                // A SQL type keyword such as INT denotes pg_catalog.int4.
+                if target.schema == "pg_catalog" && resolver.type_oid(Some(target.schema), target.table)?.is_some() {
+                    return Err(catalog::Error::TypeExists(target.table.to_owned()).into());
+                }
+                multirange.replace(resolver.creation_target(target)?).is_some()
+            }
         };
         if duplicate {
             return Err(Diagnostic::error(
@@ -64,6 +69,8 @@ pub(super) fn bind<'a>(
     }
     let input = if row.typtype == "d" {
         resolver.domain_type(subtype)?.ok_or(catalog::Error::InvalidCatalog)?.base_type().oid()
+    } else if row.typtype == "c" {
+        Oid::RECORD
     } else {
         subtype
     };

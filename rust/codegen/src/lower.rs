@@ -257,6 +257,7 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
         | STDDEV_FLOAT4 | STDDEV_FLOAT8 | REGR_COUNT | REGR_SXX | REGR_SYY
         | REGR_SXY | REGR_AVGX | REGR_AVGY | REGR_R2 | REGR_SLOPE
         | REGR_INTERCEPT | COVAR_POP | COVAR_SAMP | CORR => Statistic,
+        RANGE_AGG | MULTIRANGE_AGG | RANGE_INTERSECT_AGG | MULTIRANGE_INTERSECT_AGG |
         ANY_VALUE | BIT_AND_INT2 | BIT_OR_INT2 | BIT_XOR_INT2
         | BIT_AND_INT4 | BIT_OR_INT4 | BIT_XOR_INT4
         | BIT_AND_INT8 | BIT_OR_INT8 | BIT_XOR_INT8
@@ -884,8 +885,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     && !aggregate.distinct && !(condition.is_some() && aggregate.arguments.is_empty()) {
                     let proc = aggregate.function.ok_or(LoweringError::Unsupported)?;
                     let def = query.definitions.get(&proc.oid).ok_or(LoweringError::Unsupported)?;
-                    if let Some(call) = executor::plan::AggregateCall::with_arguments(def.clone(), slot, aggregate.arguments.len())
-                        .filter(|_| def.result_type == descriptor.sql_type.oid() || def.result_type == Oid::ANYELEMENT) {
+                    let call = if matches!(def.result_type, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE) {
+                        let [input]=aggregate.arguments.as_slice() else{return Err(LoweringError::Unsupported)};
+                        executor::plan::AggregateCall::range(def,slot,&output_column(input)?.sql_type)
+                    }else{
+                        executor::plan::AggregateCall::with_arguments(def.clone(), slot, aggregate.arguments.len())
+                            .filter(|_| def.result_type == descriptor.sql_type.oid() || def.result_type == Oid::ANYELEMENT)
+                    };
+                    if let Some(call) = call {
                         aggregates.push(AggregateExpr::Call(call));
                         for input in &aggregate.arguments {
                             let value = lowering.expression(input)?;
@@ -1262,6 +1269,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             sum_expression(slot, &column.sql_type, columns[output.0].sql_type.clone())?
                         }
                     }
+                    AggregateFunction::ScalarTransition if matches!(def.result_type,Oid::ANY_RANGE|Oid::ANY_MULTIRANGE) =>
+                        AggregateExpr::Call(executor::plan::AggregateCall::range(&def,slot,&column.sql_type).ok_or(LoweringError::Unsupported)?),
                     AggregateFunction::Average | AggregateFunction::Statistic | AggregateFunction::ScalarTransition => AggregateExpr::Call(
                         executor::plan::AggregateCall::new(def.clone(), Some(slot)).ok_or(LoweringError::Unsupported)?
                     ),
@@ -1502,8 +1511,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
         // The index may deliver more keys than the first window needs.
         // Keep all of them until an actual sort replaces the ordering.
         let mut sorted_by = Vec::<PhysicalSortKey>::new();
-        if let Some((_, _, _, _, _, keys, _)) = window_plans.first() {
-            if query.window_presorted || grouped_window::ordered_input(&root, keys) {
+        if let Some((_, _, _, partition, _, keys, _)) = window_plans.first() {
+            // Only infer a global order here. Keep the explicit partition sort
+            // unless the planner has verified its partition keys as well.
+            if query.window_presorted || partition.is_empty() && grouped_window::ordered_input(&root, keys) {
                 sorted_by.clone_from(keys);
             }
         }

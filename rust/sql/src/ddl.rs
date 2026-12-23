@@ -46,6 +46,7 @@ fn drop_behavior(node: &Node) -> DropBehavior {
 
 pub(crate) enum TypeNameChange<'a> {
     Rename(&'a str),
+    Owner(&'a str),
     SetSchema(&'a str),
 }
 
@@ -499,17 +500,19 @@ pub(crate) fn prepare_ddl<'a>(
         | NodeKind::AlterDomain
         | NodeKind::CreateDomain
         | NodeKind::CreateComposite
-        | NodeKind::MoveComposite | NodeKind::MoveDomain
+        | NodeKind::TypeOwner | NodeKind::MoveComposite | NodeKind::MoveDomain
         | NodeKind::RenameType | NodeKind::RenameDomain | NodeKind::AlterComposite => {
             let (name, elements) = node.type_statement().ok_or_else(sql_error::syntax)?;
             let target = TableReference {
                 schema: name.schema.map(Node::as_text),
                 name: name.table.as_text(),
             };
-            if matches!(node.kind(), NodeKind::MoveComposite | NodeKind::MoveDomain
+            if matches!(node.kind(), NodeKind::TypeOwner | NodeKind::MoveComposite | NodeKind::MoveDomain
                 | NodeKind::RenameType | NodeKind::RenameDomain) {
                 let dest = std::str::from_utf8(elements[0].as_text())?;
-                let change = if matches!(node.kind(), NodeKind::RenameType | NodeKind::RenameDomain) {
+                let change = if node.kind() == NodeKind::TypeOwner {
+                    TypeNameChange::Owner(dest)
+                } else if matches!(node.kind(), NodeKind::RenameType | NodeKind::RenameDomain) {
                     TypeNameChange::Rename(dest)
                 } else {
                     TypeNameChange::SetSchema(dest)
@@ -1081,14 +1084,14 @@ fn resolve_signature_type(
     if aggregate_identity && declared == Some(catalog::Oid::ANY) {
         return Ok(catalog::Oid::ANY.sql_type());
     }
-    if let Some(oid @ (catalog::Oid::ANYELEMENT | catalog::Oid::ANYARRAY | catalog::Oid::ANYENUM | catalog::Oid::ANYCOMPATIBLE | catalog::Oid::ANYCOMPATIBLEARRAY)) = declared {
+    if let Some(oid) = declared.filter(|oid|oid.family().is_some()) {
         return Ok(oid.sql_type());
     }
     let mut column = binding::ddl::bind_column_type(1, b"arg", node, true, true)
         .map_err(crate::ddl::column_error)?;
     crate::ddl::resolve_column_type(resolver, node, &mut column)?;
     let ty = column.sql_type.ok_or_else(sql_error::unsupported)?;
-    if ty.is_domain() || ty.is_named_enum() { return Ok(ty); }
+    if ty.is_domain() || ty.is_named_enum() || ty.range_subtype().is_some() { return Ok(ty); }
     if let Some(t) = ty.builtin() {
         if ty.is_domain() && resolver.type_definition(ty.oid())?.is_some_and(|row| row.is_base_definition()) { return Ok(ty); }
         if t.pseudo() || t != ty.oid() { return Err(sql_error::unsupported()); }

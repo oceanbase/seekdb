@@ -1432,7 +1432,7 @@ peg::parser! {
         }
         rule angle_operator() = [b'<'|b'>'] [b'<'|b'>'] [b'<'|b'>']+
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) enabled(mode.postgres) symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) enabled(mode.postgres) symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "-|-" / "&<" / "&>" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
@@ -1442,7 +1442,7 @@ peg::parser! {
                 Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
             }
             left:(@) enabled(mode.postgres) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "-|-" / "&<" / "&>" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -2873,7 +2873,7 @@ peg::parser! {
                 if let Some(schema) = schema { children.insert(0, Node::name(schema)); }
                 Node::new(Kind::CastType,children).text(name).value(rank as u64).at(start,end)
             }
-        rule pg_type_alias() -> String
+        rule pg_type_keyword() -> String
             = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
@@ -2882,7 +2882,9 @@ peg::parser! {
                 / kw("bit") kw("varying") { "varbit".into() }
                 / (kw("character") / kw("char")) kw("varying") { "varchar".into() }
                 / "\"char\"" _ { "\"char\"".into() }
-                / (kw("char") / kw("character")) { "char".into() }
+                / (kw("char") / kw("character")) { "char".into() })
+        rule pg_type_alias() -> String
+            = (pg_type_keyword()
                 / value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() }
                 / value:ident() { value.text })
         rule cast_type() -> Node
@@ -3069,6 +3071,11 @@ peg::parser! {
         rule range_option() -> Node
             = start:position!() kw("subtype") "=" _ ty:data_type() end:position!() {
                 Node::new(Kind::RangeSubtype, vec![ty]).at(start, end)
+            }
+            / start:position!() kw("multirange_type_name") "=" _ at:position!() !"\"" ty:pg_type_keyword() !"." end:position!() {?
+                let schema = Name { text: "pg_catalog".to_owned(), quoted: false, start: at, end };
+                let name = Name { text: ty, quoted: false, start: at, end };
+                Ok(Node::new(Kind::MultirangeName, vec![Node::relation(vec![schema, name])?]).at(start, end))
             }
             / start:position!() kind:(kw("subtype_opclass") { Kind::RangeOperatorClass }
                 / kw("subtype_diff") { Kind::RangeSubtypeDiff }
@@ -4808,6 +4815,9 @@ peg::parser! {
             / enabled(mode.postgres) kw("alter") kind:(kw("type") { Kind::RenameType } / kw("domain") { Kind::RenameDomain })
                 name:relation_name() kw("rename") kw("to") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))
+            }
+            / enabled(mode.postgres) kw("alter") kw("type") name:relation_name() kw("owner") kw("to") dest:ident() {?
+                Ok(Node::new(Kind::TypeOwner, vec![Node::relation(name)?, Node::name(dest)]))
             }
             / enabled(mode.postgres) kw("alter") kind:(kw("type") { Kind::MoveComposite } / kw("domain") { Kind::MoveDomain })
                 name:relation_name() kw("set") kw("schema") dest:ident() {?

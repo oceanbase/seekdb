@@ -342,18 +342,39 @@ types! {
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
     INT4_RANGE = 3904, "int4range", -1;
-    INT4_MULTIRANGE = 4451, "int4multirange", -1, catalog_only;
-    INT4_RANGE_ARRAY = 3905, "_int4range", -1, catalog_only;
-    INT4_MULTIRANGE_ARRAY = 6150, "_int4multirange", -1, catalog_only;
+    INT4_RANGE_ARRAY = 3905, "_int4range", -1;
+    INT4_MULTIRANGE = 4451, "int4multirange", -1;
+    INT4_MULTIRANGE_ARRAY = 6150, "_int4multirange", -1;
+    NUM_RANGE = 3906, "numrange", -1;
+    NUM_RANGE_ARRAY = 3907, "_numrange", -1;
+    NUM_MULTIRANGE = 4532, "nummultirange", -1;
+    NUM_MULTIRANGE_ARRAY = 6151, "_nummultirange", -1;
+    TS_RANGE = 3908, "tsrange", -1;
+    TS_RANGE_ARRAY = 3909, "_tsrange", -1;
+    TS_MULTIRANGE = 4533, "tsmultirange", -1;
+    TS_MULTIRANGE_ARRAY = 6152, "_tsmultirange", -1;
+    TSTZ_RANGE = 3910, "tstzrange", -1;
+    TSTZ_RANGE_ARRAY = 3911, "_tstzrange", -1;
+    TSTZ_MULTIRANGE = 4534, "tstzmultirange", -1;
+    TSTZ_MULTIRANGE_ARRAY = 6153, "_tstzmultirange", -1;
+    DATE_RANGE = 3912, "daterange", -1;
+    DATE_RANGE_ARRAY = 3913, "_daterange", -1;
+    DATE_MULTIRANGE = 4535, "datemultirange", -1;
+    DATE_MULTIRANGE_ARRAY = 6155, "_datemultirange", -1;
+    INT8_RANGE = 3926, "int8range", -1;
+    INT8_RANGE_ARRAY = 3927, "_int8range", -1;
+    INT8_MULTIRANGE = 4536, "int8multirange", -1;
+    INT8_MULTIRANGE_ARRAY = 6157, "_int8multirange", -1;
     ANY_RANGE = 3831, "anyrange", -1;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGROLE = 4096, "regrole", 4;
-    ANY_MULTIRANGE = 4537, "anymultirange", -1, catalog_only;
+    ANY_MULTIRANGE = 4537, "anymultirange", -1;
     OID8 = 6437, "oid8", 8;
     XID8 = 5069, "xid8", 8;
     ANYCOMPATIBLE = 5077, "anycompatible", 4;
     ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
     ANYCOMPATIBLENONARRAY = 5079, "anycompatiblenonarray", 4;
+    ANYCOMPATIBLEMULTIRANGE = 4538, "anycompatiblemultirange", -1;
     ANYCOMPATIBLERANGE = 5080, "anycompatiblerange", -1;
 }
 
@@ -491,8 +512,8 @@ impl Oid {
 
     pub const fn type_kind(self) -> &'static str {
         match self {
-            Self::INT4_RANGE => "r",
-            Self::INT4_MULTIRANGE => "m",
+            Self::INT4_RANGE | Self::NUM_RANGE | Self::TS_RANGE | Self::TSTZ_RANGE | Self::DATE_RANGE | Self::INT8_RANGE => "r",
+            Self::INT4_MULTIRANGE | Self::NUM_MULTIRANGE | Self::TS_MULTIRANGE | Self::TSTZ_MULTIRANGE | Self::DATE_MULTIRANGE | Self::INT8_MULTIRANGE => "m",
             _ if self.pseudo() => "p",
             _ => "b",
         }
@@ -515,6 +536,7 @@ impl Oid {
                 | Self::ANYCOMPATIBLE
                 | Self::ANYCOMPATIBLEARRAY
                 | Self::ANYCOMPATIBLENONARRAY
+                | Self::ANYCOMPATIBLEMULTIRANGE
                 | Self::ANYCOMPATIBLERANGE
                 | Self::TABLE_AM_HANDLER
                 | Self::INDEX_AM_HANDLER
@@ -585,8 +607,8 @@ impl Oid {
             Self::UNKNOWN => "X",
             _ if self.pseudo() => "P",
             Self::CIRCLE | Self::POINT | Self::LINE | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
-            Self::INT4_RANGE | Self::INT4_MULTIRANGE => "R",
-            Self::INT4_RANGE_ARRAY | Self::INT4_MULTIRANGE_ARRAY => "A",
+            _ if self.range_family().is_some() => "R",
+            _ if matches!(self.array_element(), Some(oid) if oid.range_family().is_some()) => "A",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",

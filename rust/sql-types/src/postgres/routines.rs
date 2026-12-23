@@ -244,6 +244,7 @@ pub enum SessionFunction {
     Keywords,
     AvailableExtensions,
     Unnest(Oid),
+    RangeRows,
     CurrentSchemas,
     Stored(RoutineCall),
     RangeConstructor(Oid),
@@ -413,7 +414,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::SqlJson(super::sql_json::SqlJson::Table(super::sql_json::TableOp::Root { .. }), _) | Self::Stored(RoutineCall { returns_set: true, .. }) | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
+        matches!(self, Self::SqlJson(super::sql_json::SqlJson::Table(super::sql_json::TableOp::Root { .. }), _) | Self::Stored(RoutineCall { returns_set: true, .. }) | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::RangeRows | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
             | Self::JsonbPathQuery | Self::JsonbPathQueryTz
             | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }

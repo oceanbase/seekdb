@@ -482,6 +482,7 @@ pub enum NodeKind {
     CreateTypedTable,
     TableOf,
     SetSchema,
+    TypeOwner,
     MoveComposite,
     MoveDomain,
     RenameType,

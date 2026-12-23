@@ -32,6 +32,10 @@ impl AggregateCall {
         Self::with_arguments(definition, input.unwrap_or(InputSlot(0)), usize::from(input.is_some()))
     }
 
+    pub fn range(definition:&AggregateDefinition, input:InputSlot, ty:&sql_types::SqlType)->Option<Self>{
+        Some(Self {input:Some(input),second:None,function:FunctionManager::prepare_range_aggregate(definition,ty)?})
+    }
+
     pub fn with_arguments(definition: AggregateDefinition, start: InputSlot, arity: usize) -> Option<Self> {
         Some(Self {
             input: (arity > 0).then_some(start),

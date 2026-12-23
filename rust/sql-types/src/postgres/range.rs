@@ -12,9 +12,52 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL discrete integer ranges use inclusive lower and exclusive upper bounds.
+//! PostgreSQL range type families, bounds and text I/O.
+use super::Oid;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Builtin {
+    pub range: Oid,
+    pub multi: Oid,
+    pub subtype: Oid,
+    pub opclass: Oid,
+}
+
+pub const BUILTINS: &[Builtin] = &[
+    Builtin { range: Oid::INT4_RANGE, multi: Oid::INT4_MULTIRANGE, subtype: Oid::INT4, opclass: Oid(1978) },
+    Builtin { range: Oid::NUM_RANGE, multi: Oid::NUM_MULTIRANGE, subtype: Oid::NUMERIC, opclass: Oid(3125) },
+    Builtin { range: Oid::TS_RANGE, multi: Oid::TS_MULTIRANGE, subtype: Oid::TIMESTAMP, opclass: Oid(3128) },
+    Builtin { range: Oid::TSTZ_RANGE, multi: Oid::TSTZ_MULTIRANGE, subtype: Oid::TIMESTAMPTZ, opclass: Oid(3127) },
+    Builtin { range: Oid::DATE_RANGE, multi: Oid::DATE_MULTIRANGE, subtype: Oid::DATE, opclass: Oid(3122) },
+    Builtin { range: Oid::INT8_RANGE, multi: Oid::INT8_MULTIRANGE, subtype: Oid::INT8, opclass: Oid(3124) },
+];
+
+impl Oid {
+    pub const fn range_family(self) -> Option<Builtin> {
+        let mut i = 0;
+        while i < BUILTINS.len() {
+            let family = BUILTINS[i];
+            if self.0 == family.range.0 || self.0 == family.multi.0 {
+                return Some(family);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn is_range(self) -> bool {
+        self.range_family().is_some_and(|family| self == family.range)
+    }
+
+    pub fn is_multirange(self) -> bool {
+        self.range_family().is_some_and(|family| self == family.multi)
+    }
+}
+
 use std::fmt;
 mod literal;
+mod ops;
+pub mod timestamp;
 pub use literal::{Range,LiteralError,parse_range,parse_multirange};
 
 /// Empty precedes every nonempty range. The wider internal limits represent

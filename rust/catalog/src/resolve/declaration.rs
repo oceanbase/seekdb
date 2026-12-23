@@ -34,10 +34,10 @@ impl Resolver<'_, '_> {
     }
 
     pub fn range_type(self, oid: Oid) -> Result<Option<SqlType>> {
-        if oid == Oid::INT4_RANGE {
+        if oid.is_range() {
             return Ok(Some(oid.sql_type()));
         }
-        if oid < Oid(crate::FIRST) || !self.type_definition(oid)?.is_some_and(|t| t.typtype == "r") {
+        if oid < Oid(crate::FIRST) || !self.type_definition(oid)?.is_some_and(|t| matches!(t.typtype.as_str(), "r" | "m")) {
             return Ok(None);
         }
         self.resolve_type(oid, -1, Oid::INVALID).map(Some)
@@ -145,22 +145,28 @@ impl Resolver<'_, '_> {
             match element.typtype.as_str() {
                 "e" if typmod == -1 && collation == Oid::INVALID =>
                     SqlType::enum_array(oid, self.reader.named_enum(row.typelem)?),
-                "c" | "d" if typmod == -1 && (collation == Oid::INVALID || collation == row.typcollation) => {
+                "c" | "d" | "r" | "m" if typmod == -1 && (collation == Oid::INVALID || collation == row.typcollation) => {
                     // A domain uses its underlying scalar order. A domain
                     // over a nested array has only a text image here.
                     let storage = if element.typtype == "d" {
                         let domains = self.reader.domain_chain(element)?;
                         let base = domains.last().ok_or(Error::InvalidCatalog)?.typbasetype;
                         Some(base.array_type().unwrap_or(Oid::TEXT_ARRAY))
+                    } else if matches!(element.typtype.as_str(), "r" | "m") {
+                        // Like a domain, this has a named element but no composite descriptor.
+                        Some(Oid::TEXT_ARRAY)
                     } else { None };
                     SqlType::named_array(oid, row.typelem, storage)
                 }
-                "c" | "d" | "e" => return Err(Error::InvalidCatalog),
+                "c" | "d" | "e" | "r" | "m" => return Err(Error::InvalidCatalog),
                 _ => SqlType::opaque(oid, typmod, collation),
             }
         } else if row.typtype == "r" {
             let range = self.reader.require::<RangeDefinition>(oid)?;
             SqlType::range(oid, range.rngsubtype)
+        } else if row.typtype == "m" {
+            let owner=self.multirange_owner(oid)?.ok_or(Error::InvalidCatalog)?;
+            SqlType::range(oid,self.reader.require::<RangeDefinition>(owner)?.rngsubtype)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);

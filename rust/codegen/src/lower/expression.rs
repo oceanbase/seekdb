@@ -566,7 +566,14 @@ impl<'a> Lowering<'a> {
                                             family.element = element;
                                         }
                                     }
-                                    Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE => family.range = oid,
+                                    Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE | Oid::ANY_MULTIRANGE | Oid::ANYCOMPATIBLEMULTIRANGE => {
+                                        if let Some(f)=oid.range_family(){
+                                            family.range=f.range;
+                                            family.multirange=f.multi;
+                                            family.element=f.subtype;
+                                        }else if matches!(ty.oid(),Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE){family.range=oid}
+                                        else{family.multirange=oid}
+                                    }
                                     _ => family.element = oid,
                                 }
                             }

@@ -1251,6 +1251,17 @@ impl Session {
                     return Err(catalog::Error::NotDomain(name.table.into()).into());
                 }
                 match change {
+                    TypeNameChange::Owner(owner) => {
+                        if let Some(range) = resolver.multirange_owner(oid)? {
+                            let label = resolver.format_type(oid, None)?;
+                            let parent = resolver.format_type(range, None)?;
+                            let mut error = sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
+                                format!("cannot alter multirange type {label}"));
+                            error.hint = Some(format!("You can alter type {parent}, which will alter the multirange type as well."));
+                            return Err(error.into());
+                        }
+                        ddl.change_type_owner(oid, owner)?;
+                    }
                     TypeNameChange::Rename(dest) => {
                         if row.typelem != catalog::Oid::INVALID || (row.typtype == "c"
                             && !resolver.relation(name)?.is_some_and(|r| r.is_composite() && r.oid() == row.typrelid))

@@ -57,6 +57,9 @@ pub fn compare_for_ordering(
         ).map_err(|_| Error::InvalidText);
     }
     if let (ScalarValueView::Text { declaration, bytes: a, .. }, ScalarValueView::Text { bytes: b, .. }) = (left, right) {
+        if declaration.range_subtype().is_some() || declaration.oid().is_multirange() {
+            return Ok(sql_function::range_compare(declaration,a,b)?)
+        }
         if let Some(fields) = declaration.record_fields() {
             return record::field_order(a, b, fields.iter().map(|(_, ty)| ty));
         }

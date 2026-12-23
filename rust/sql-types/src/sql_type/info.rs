@@ -226,7 +226,7 @@ impl SqlType {
     pub fn range_subtype(&self) -> Option<Oid> {
         match self.type_info() {
             Some(TypeInfo::Range { subtype, .. }) => Some(*subtype),
-            _ if self.builtin() == Some(Oid::INT4_RANGE) => Some(Oid::INT4),
+            _ if self.oid().is_range() => self.oid().range_family().map(|f| f.subtype),
             _ => None,
         }
     }
@@ -307,7 +307,7 @@ impl SqlType {
         // its base identity for catalog lookup and dependency tracking.
         let valid_base = base.builtin().is_some() || base.is_named_enum()
             || matches!(base.type_info(), Some(
-                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::EnumArray { .. } | TypeInfo::Opaque { .. }
+                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::EnumArray { .. } | TypeInfo::Opaque { .. } | TypeInfo::Range { .. }
             ));
         (user_defined(oid) && oid != base.oid() && valid_base)
             .then(|| Self::shared(TypeInfo::Domain { oid, base, native_size: None }))

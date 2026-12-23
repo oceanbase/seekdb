@@ -124,6 +124,9 @@ impl SqlType {
     }
     /// Variable character semantics include catalog types such as NAME.
     pub fn is_varchar(&self) -> bool {
+        if self.oid().range_family().is_some() || self.oid().array_element().is_some_and(|e| e.range_family().is_some()) {
+            return true;
+        }
         matches!(
             self.oid(),
             Oid::TEXT
@@ -141,7 +144,7 @@ impl SqlType {
                 | Oid::REFCURSOR | Oid::POINT_ARRAY | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
                 | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
                 | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
-                | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
+                | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
                 | Oid::POLYGON | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::JSONPATH_ARRAY | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::RECORD_ARRAY | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::VOID
         ) && !self.is_lob()
     }

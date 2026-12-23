@@ -645,6 +645,13 @@ impl<C: Catalog> Context<'_, C> {
                     array.oid().array_element().or(array.record_element())
                         .or_else(|| array.enum_element().map(SqlType::oid))
                         .ok_or(Error::InvalidDefinition)?
+                } else if routine.result == Oid::ANYELEMENT
+                    && matches!(routine.args, [Oid::ANY_RANGE] | [Oid::ANY_MULTIRANGE])
+                {
+                    let arg = operands.first().and_then(Expr::sql_type).ok_or(Error::InvalidDefinition)?;
+                    let arg = arg.base_type();
+                    arg.oid().range_family().map(|f| f.subtype).or_else(|| arg.range_subtype())
+                        .ok_or(Error::InvalidDefinition)?
                 } else if routine.result == Oid::ANYCOMPATIBLEARRAY {
                     result.oid().array_element().or(result.record_element()).ok_or(Error::InvalidDefinition)?;
                     result.oid()
@@ -663,6 +670,17 @@ impl<C: Catalog> Context<'_, C> {
                         let actual = || v.sql_type().and_then(|t| t.base_type().builtin());
                         if *ty == Oid::ANY {
                             return false;
+                        }
+                        if matches!(*ty, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE) {
+                            return v.sql_type().is_none_or(|arg| {
+                                let arg = arg.base_type();
+                                if arg.oid().is_builtin() {
+                                    if *ty == Oid::ANY_RANGE { !arg.oid().is_range() }
+                                    else { !arg.oid().is_multirange() }
+                                } else {
+                                    arg.range_subtype().is_none()
+                                }
+                            });
                         }
                         if *ty == Oid::ANYCOMPATIBLEARRAY {
                             return v.sql_type().is_none_or(|t| t.base_type().oid() != expected);

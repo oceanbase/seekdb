@@ -1595,7 +1595,7 @@ impl Node {
                 | Kind::CreateDomain
                 | Kind::AlterDomain
                 | Kind::CreateComposite
-                | Kind::AlterComposite | Kind::MoveComposite | Kind::MoveDomain
+                | Kind::AlterComposite | Kind::TypeOwner | Kind::MoveComposite | Kind::MoveDomain
                 | Kind::RenameType | Kind::RenameDomain
         )
         .then(|| {

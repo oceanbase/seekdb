@@ -28,6 +28,7 @@ use call::FunctionCall;
 use info::ScalarFunction;
 use registry::FunctionRegistry;
 
+pub use builtins::ranges::{RangeProbe, construct_range, range_input, range_compare, range_rows};
 pub use builtins::cast::{bytea_output, literal_output};
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::Moments;
@@ -41,7 +42,7 @@ pub use manager::{FunctionManager, PrepareError};
 
 /// Value conversions shared with the scalar evaluator.
 pub mod conversion {
-    pub use crate::builtins::timestamp_input::{timestamp_literal, validate_timestamp};
+    pub use crate::builtins::timestamp_input::{timestamp_constant, timestamp_literal, validate_timestamp};
     pub use crate::builtins::encoding::{decode_bytes, encode_text};
     pub use crate::builtins::bits::check_bit_length;
     pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date};

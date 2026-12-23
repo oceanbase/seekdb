@@ -556,6 +556,8 @@ pub enum Error {
     DuplicateConstraint(String, String),
     #[error("cannot set privileges of array types")]
     ArrayPrivilege,
+    #[error(r#"type "{0}" already exists"#)]
+    MultirangeNameExists(String, String),
     #[error("cannot set privileges of multirange types")]
     MultirangePrivilege,
     #[error(r#"duplicate key value violates unique constraint "pg_type_typname_nsp_index""#)]

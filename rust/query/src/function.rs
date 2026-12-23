@@ -211,7 +211,7 @@ impl SqlFunction {
                 *ty = declaration(types.resolve(ty.oid()))?;
             }
         }
-        if let FunctionBody::Block { result, outputs, .. } = &mut self.body {
+        if let FunctionBody::Block { result, outputs, .. } | FunctionBody::SqlQuery { result, outputs, .. } = &mut self.body {
             *result = self.result.oid();
             for (_, oid) in outputs {
                 *oid = types.resolve(*oid);

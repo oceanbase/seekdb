@@ -222,6 +222,13 @@ impl FunctionCatalog for Binder<'_> {
         Ok(self.resolver.range_subtype(oid)?)
     }
 
+    fn multirange_type(&self,oid:Oid)->error::Result<Option<Oid>> {
+        Ok(self.resolver.multirange_type(oid)?)
+    }
+    fn multirange_owner(&self,oid:Oid)->error::Result<Option<Oid>> {
+        if oid.is_builtin(){return Ok(oid.range_family().filter(|f| f.multi==oid).map(|f|f.range))}
+        Ok(self.resolver.multirange_owner(oid)?)
+    }
     fn named_array_element(&self, array: Oid) -> error::Result<Option<Oid>> {
         Ok(crate::catalog::Builtins::named_array_type(self, array)?.and_then(|ty| ty.record_element()))
     }

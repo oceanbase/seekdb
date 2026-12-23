@@ -97,6 +97,8 @@ impl CatalogEdit<'_> {
         let class = w.read.require::<OperatorClass>(spec.opclass)?;
         let input = if base.typtype == "d" {
             w.read.resolver().domain_type(base.oid)?.ok_or(Error::InvalidCatalog)?.base_type().oid()
+        } else if base.typtype == "c" {
+            Oid::RECORD
         } else {
             base.oid
         };
@@ -134,7 +136,7 @@ impl CatalogEdit<'_> {
                 return Err(Error::ConflictingTypeName(multi, multi_ns));
             }
             if spec.multirange.is_none() {
-                return Err(Error::TypeExists(multi));
+                return Err(Error::MultirangeNameExists(multi, name.table.into()));
             }
         }
         current.insert_type_pair(
