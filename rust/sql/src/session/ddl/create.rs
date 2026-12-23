@@ -56,7 +56,10 @@ impl Session {
                     if columns.indexes.iter().any(|i| i.primary)
                         || columns.columns.iter().any(|c| c.key_position != 0)
                     {
-                        return Err(catalog::Error::MultiplePrimaryKeys.into());
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                            format!(r#"multiple primary keys for table "{}" are not allowed"#, name.table),
+                        ).into());
                     }
                     columns.indexes.push(key);
                 }
