@@ -669,7 +669,10 @@ impl Statements for Invocation<'_, '_> {
             crate::Statement::Ddl(command) => {
                 let nested = self.nested();
                 let mut settings = self.run.settings.take();
-                let result = nested.utility(self.ddl, command, notices, &mut settings, pending);
+                // Publish utility notices before the next PL statement can emit its own.
+                let mut emitted = Notices::default();
+                let result = nested.utility(self.ddl, command, &mut emitted, &mut settings, pending);
+                self.session.notices.borrow_mut().append(&mut emitted.0);
                 self.run.settings.replace(settings);
                 result.map_err(|error| parsed.locate(error))?;
                 Ok(0)
