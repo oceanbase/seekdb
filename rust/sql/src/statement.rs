@@ -22,7 +22,7 @@ pub(crate) struct StackBounds {
 }
 
 pub(crate) struct SyntaxError {
-    pub description: &'static str,
+    pub description: String,
     pub token: Option<String>,
     pub kind: parser::ParseErrorKind,
     pub position: Option<usize>,
@@ -143,23 +143,24 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                     None
                 };
                 let description = match failure.diagnostic.detail.as_str() {
-                    "invalid Unicode escape in E string" => "invalid Unicode escape in E string",
-                    "invalid Unicode escape" => "invalid Unicode escape",
-                    "invalid Unicode escape value" => "invalid Unicode escape value",
-                    "invalid Unicode surrogate pair" => "invalid Unicode surrogate pair",
-                    "invalid Unicode escape character" => "invalid Unicode escape character",
-                    "UESCAPE must be followed by a simple string literal" => "UESCAPE must be followed by a simple string literal",
-                    "invalid binary integer" => "invalid binary integer",
-                    "invalid octal integer" => "invalid octal integer",
-                    "invalid hexadecimal integer" => "invalid hexadecimal integer",
-                    "trailing junk after numeric literal" => "trailing junk after numeric literal",
-                    "trailing junk after parameter" => "trailing junk after parameter",
-                    "parameter number too large" => "parameter number too large",
-                    "WITH clause containing a data-modifying statement must be at the top level" => "WITH clause containing a data-modifying statement must be at the top level",
-                    "views must not contain SELECT INTO" => "views must not contain SELECT INTO",
-                    "SELECT ... INTO is not allowed here" => "SELECT ... INTO is not allowed here",
-                    "duplicate trigger events specified" => "duplicate trigger events specified",
-                    _ => "syntax error",
+                    "invalid Unicode escape in E string"
+                    | "invalid Unicode escape"
+                    | "invalid Unicode escape value"
+                    | "invalid Unicode surrogate pair"
+                    | "invalid Unicode escape character"
+                    | "UESCAPE must be followed by a simple string literal"
+                    | "invalid binary integer"
+                    | "invalid octal integer"
+                    | "invalid hexadecimal integer"
+                    | "trailing junk after numeric literal"
+                    | "trailing junk after parameter"
+                    | "parameter number too large"
+                    | "WITH clause containing a data-modifying statement must be at the top level"
+                    | "views must not contain SELECT INTO"
+                    | "SELECT ... INTO is not allowed here"
+                    | "duplicate trigger events specified" => failure.diagnostic.detail,
+                    _ if failure.kind == parser::ParseErrorKind::Syntax => "syntax error".into(),
+                    _ => failure.diagnostic.detail,
                 };
                 SyntaxError { kind: failure.kind, position, token, description }
             })?;
@@ -239,6 +240,39 @@ impl ParsedStatement<'_> {
             return Err(sql_error::unsupported());
         }
         parsed.bind_locals(names).map_err(|err| sql_error::missing_record_field(&err.record, &err.field))
+    }
+
+    pub(crate) fn take_current_of(&mut self) -> Option<String> {
+        match &mut self.syntax {
+            ParsedSyntax::Sql(parsed) => parsed.root().current_of().map(|name| String::from_utf8_lossy(name).into_owned()),
+            ParsedSyntax::Transaction(_) => None,
+        }
+    }
+
+    pub(crate) fn bind_external_parameters<T: PartialEq>(
+        &mut self, mode: parser::NameConflict<'_>, lookup: impl FnMut(&[&str]) -> Option<T>,
+    ) -> error::Result<Vec<T>> {
+        let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
+        parsed.bind_external_parameters(mode, lookup).map_err(|(name, offset)| {
+            let mut diagnostic = sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_PARAMETER,
+                format!("there is no parameter {name}"));
+            diagnostic.position = character_position(self.source, self.leading, offset);
+            diagnostic.into()
+        })
+    }
+
+    pub(crate) fn check_parameters(&self, supplied: usize) -> error::Result<()> {
+        let count = self.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
+        if count <= supplied {
+            return Ok(());
+        }
+        let ParsedSyntax::Sql(parsed) = &self.syntax else { return Err(sql_error::unsupported()) };
+        let (index, offset) = parsed.first_unbound_parameter(supplied).ok_or_else(sql_error::invalid_row)?;
+        let mut report = sql_error::Diagnostic::error(
+            sql_error::SqlState::UNDEFINED_PARAMETER, format!("there is no parameter ${index}"),
+        );
+        report.position = character_position(self.source, self.leading, offset);
+        Err(report.into())
     }
 
     pub fn parameter_count(&self) -> Result<u16, PrepareError> {

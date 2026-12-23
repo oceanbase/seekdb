@@ -30,11 +30,16 @@ impl Session {
         // Trigger utilities can run with the transaction owned by the
         // enclosing statement rather than the session's active slot.
         let tx = ddl.storage().transaction();
+        // A nested utility can follow set_config in the same PL statement.
+        // Keep its binding snapshot stable if the ALTER changes settings.
+        let current = settings.clone();
+        let effective = current.as_deref().unwrap_or_else(|| self.execution_settings());
         let access = crate::rows::Access {
+            memory: &self.memory,
             statement: None,
-            path: self.search_path(),
+            path: self.path_for(effective),
             prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
-            settings: Some((self.config.as_ref(), self.execution_settings())),
+            settings: Some((self.config.as_ref(), effective)),
             statement_settings: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],

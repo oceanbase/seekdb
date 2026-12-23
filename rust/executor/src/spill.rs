@@ -14,7 +14,7 @@
 
 //! Temporary storage for byte payloads that do not participate in sort keys.
 
-use std::cell::Cell;
+use std::sync::Arc;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::mem::size_of_val;
@@ -207,39 +207,40 @@ fn eligible(slot: usize, value: &ScalarValue, keys: &[BoundSortKey<'_>]) -> bool
         && !keys.iter().any(|key| key.key.slot.0 == slot)
 }
 
+#[derive(Clone)]
 pub(super) struct SpillBudget {
     limit: u64,
-    used: Cell<u64>,
+    used: Arc<AtomicU64>,
 }
 
 impl SpillBudget {
     pub(super) fn new(limit: u64) -> Self {
         Self {
             limit,
-            used: Cell::new(0),
+            used: Arc::default(),
         }
     }
 
+    pub(super) fn capped(self, limit: u64) -> Self {
+        Self { limit: self.limit.min(limit), ..self }
+    }
+
     fn reserve(&self, bytes: u64) -> Result<(), Error> {
-        let used = self
-            .used
-            .get()
-            .checked_add(bytes)
-            .filter(|used| *used <= self.limit)
-            .ok_or(Error::SpillLimit)?;
-        self.used.set(used);
+        self.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            used.checked_add(bytes).filter(|n| *n <= self.limit)
+        }).map_err(|_| Error::SpillLimit)?;
         Ok(())
     }
 
     fn release(&self, bytes: u64) {
-        self.used.set(self.used.get() - bytes);
+        self.used.fetch_sub(bytes, Ordering::Relaxed);
     }
 }
 
-pub(super) struct Spill<'a> {
+pub(super) struct Spill {
     file: Option<File>,
     path: Option<PathBuf>,
-    budget: &'a SpillBudget,
+    budget: SpillBudget,
     length: u64,
 }
 
@@ -247,8 +248,8 @@ fn io_error(error: io::Error) -> Error {
     Error::SpillIo(error.kind())
 }
 
-impl<'a> Spill<'a> {
-    pub(super) fn create(budget: &'a SpillBudget) -> Result<Self, Error> {
+impl Spill {
+    pub(super) fn create(budget: &SpillBudget) -> Result<Self, Error> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir();
         let mut options = OpenOptions::new();
@@ -266,7 +267,7 @@ impl<'a> Spill<'a> {
                     let mut spill = Self {
                         file: Some(file),
                         path: Some(path),
-                        budget,
+                        budget: budget.clone(),
                         length: 0,
                     };
                     if cfg!(unix) {
@@ -305,7 +306,7 @@ impl<'a> Spill<'a> {
     }
 }
 
-impl Drop for Spill<'_> {
+impl Drop for Spill {
     fn drop(&mut self) {
         drop(self.file.take());
         if let Some(path) = &self.path {
@@ -346,6 +347,6 @@ mod tests {
             assert_eq!(row.get(slot, declaration).unwrap(), value.view(declaration).unwrap());
         }
         drop(file);
-        assert_eq!(budget.used.get(), 0);
+        assert_eq!(budget.used.load(Ordering::Relaxed), 0);
     }
 }

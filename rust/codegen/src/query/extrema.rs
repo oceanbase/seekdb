@@ -221,7 +221,7 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
         Node::Scan { table, access: ScanAccess::Secondary { index: path.storage, key: IndexSearch::Endpoint(bounds) } }
     } else if op == Comparison::Eq {
         let Some(output) = lower.expression(left)?.input_slot() else { return Ok(None) };
-        let nonnull = Predicate::NullTest { operand: left.clone(), negated: true };
+        let nonnull = Predicate::NullTest { row_width: None, operand: left.clone(), negated: true };
         let predicates = vec![lower.predicate(&nonnull)?, lower.predicate(predicate)?];
         let input = Box::new(std::mem::replace(root, Node::OneRow));
         Node::Projection {

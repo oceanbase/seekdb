@@ -3073,7 +3073,7 @@ pub struct ConstraintTrigger<'a> {
 }
 
 pub enum TriggerBody<'a> {
-    Block(&'a [u8]),
+    Block { language: &'a [u8], source: &'a [u8] },
     Native { library: &'a [u8], symbol: Option<&'a [u8]> },
 }
 
@@ -3094,13 +3094,18 @@ impl Node {
         Some((mode, self.children.first().map(Node::as_text), self.value != 0))
     }
 
+    pub fn inline_language(&self) -> Option<&[u8]> {
+        debug_assert!(self.kind == Kind::PgDo);
+        self.children.first().map(Node::as_text)
+    }
+
     pub fn statement_trigger(&self) -> Option<StatementTrigger<'_>> {
         let relation = |i: usize| TableNameSyntax::from_relation(&self.children[i]);
         Some(match self.kind {
             Kind::CreateTriggerFunction => StatementTrigger::Function {
                 name: relation(0), replace: self.value & 1 != 0, definer: self.value & 2 != 0,
                 body: if self.value & 4 == 0 {
-                    TriggerBody::Block(self.children[1].as_text())
+                    TriggerBody::Block { language: self.children[2].as_text(), source: self.children[1].as_text() }
                 } else {
                     TriggerBody::Native { library: self.children[1].as_text(), symbol: self.children.get(2).map(Node::as_text) }
                 },
@@ -3155,6 +3160,7 @@ pub enum FunctionAlter<'a> {
 }
 
 pub struct FunctionSyntax<'a> {
+    parameters: &'a [Node],
     pub target: RoutineTarget,
     parameters: &'a [Node],
     pub omitted_signature: bool,
@@ -3167,7 +3173,7 @@ pub struct FunctionSyntax<'a> {
 
 impl<'a> FunctionSyntax<'a> {
     pub fn parameter_types(&self) -> impl Iterator<Item = (&'a Node, bool, bool)> {
-        self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, matches!(arg.value, 1 | 2)))
+        self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, matches!(arg.value, 1 | 3)))
     }
 }
 
@@ -3191,6 +3197,8 @@ pub struct SqlBodySyntax<'a> {
     pub parallel: &'static str,
     pub source: &'a [u8],
     pub source_span: crate::Span,
+    pub language: Option<&'a [u8]>,
+    pub output_bindings: Vec<(usize, bool)>,
     pub result: &'a Node,
     pub returns_set: bool,
     pub volatility: FunctionVolatility,
@@ -3266,7 +3274,15 @@ impl Node {
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
                 source_offset: self.children[3].start,
-                outputs: self.children[1].children.iter().filter(|arg| arg.value == 1)
+                language: match self.value {
+                    v if v & 16 != 0 => Some(self.children[3].children.first().map_or(&b"plpgsql"[..], Node::as_text)),
+                    v if v & 128 != 0 => Some(b"internal"),
+                    v if v & 256 != 0 => Some(b"c"),
+                    _ => Some(b"sql"),
+                },
+                output_bindings: self.children[1].children.iter().enumerate()
+                    .filter_map(|(i, arg)| matches!(arg.value, 1 | 3).then_some((i, arg.value == 3))).collect(),
+                outputs: self.children[1].children.iter().filter(|arg| matches!(arg.value, 1 | 3))
                     .map(|arg| (arg.children[1].as_text(), &arg.children[0])).collect(),
                 replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
@@ -3277,7 +3293,7 @@ impl Node {
                 internal: self.value & 128 != 0,
                 window: self.value & 4096 != 0,
                 language_c: self.value & 256 != 0,
-                symbol: self.children[3].children.first().map(Node::as_text),
+                symbol: (self.value & 256 != 0).then(|| self.children[3].children.first().map(Node::as_text)).flatten(),
                 parallel: match (self.value >> 10) & 3 { 1 => "s", 2 => "r", _ => "u" },
                 leakproof: self.value & 512 != 0,
                 cost: self.children.get(4).filter(|n| n.kind != Kind::SetParameter).map(Node::as_text),
@@ -3336,7 +3352,6 @@ pub enum SupportCommand<'a> {
 pub enum RangeOption<'a> {
     SubtypeDiff(TableNameSyntax<'a>),
     Subtype(&'a Node),
-    SubtypeDiff(TableNameSyntax<'a>),
     OperatorClass(TableNameSyntax<'a>),
     Collation(TableNameSyntax<'a>),
     Multirange(TableNameSyntax<'a>),

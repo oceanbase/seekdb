@@ -194,7 +194,7 @@ impl ColumnEncoding {
             Oid::TIME | Oid::TIME_WITH_TIME_ZONE => TextOutput::Clock,
             Oid::INTERVAL => TextOutput::Interval,
             Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT => TextOutput::Snapshot,
-            Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES => TextOutput::TextOnly,
+            Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES | Oid::RECORD => TextOutput::TextOnly,
             Oid::LINE => TextOutput::Line,
             Oid::POINT => TextOutput::Point,
             _ if base.record_element().is_some() || base.record_fields().is_some() || base.is_composite() => TextOutput::TextOnly,

@@ -272,7 +272,7 @@ pub(super) fn mutation_error(error: ::json::postgres::MutationError, scalar_mess
 pub(super) fn iterate(
     op: sql_types::postgres::routines::SessionFunction,
     input: &str,
-) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
+) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, scalar::Error> {
     use super::system_view::text;
     use ::json::postgres::ObjectOutput;
     use sql_types::postgres::routines::SessionFunction::*;

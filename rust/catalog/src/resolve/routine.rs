@@ -14,8 +14,17 @@
 
 use super::*;
 use query::{Candidate, SqlFunction};
-use sql_types::SqlType;
+use sql_types::{postgres::routines::RoutineLanguage, SqlType};
 use std::sync::Arc;
+
+impl Reader<'_> {
+    pub(crate) fn check_procedural_language(self, oid: Oid) -> Result<()> {
+        if self.require::<Language>(oid)?.lanispl == 0 {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
+    }
+}
 
 impl Proc {
     pub(super) fn unqualified_label(&self) -> String {
@@ -32,7 +41,7 @@ impl Proc {
 
     pub(crate) const C: Oid = Oid(13);
     pub(crate) const SQL: Oid = Oid(14);
-    pub(crate) const PLPGSQL: Oid = Oid(14534);
+    pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
     pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
 
     pub(crate) fn user_defined(&self) -> bool {
@@ -90,6 +99,18 @@ pub struct BlockFunction {
 }
 
 impl Resolver<'_, '_> {
+    pub fn procedure_name_exists(self, name: &str) -> Result<bool> {
+        Ok(!self.reader.procedures_named(name)?.is_empty())
+    }
+
+    pub fn function_scan_name(self, oid: Oid, verbose: bool) -> Result<String> {
+        let p = self.reader.require::<Proc>(oid)?;
+        let name = p.unqualified_label();
+        if !verbose { return Ok(name) }
+        let schema = self.reader.require::<Namespace>(p.pronamespace)?;
+        Ok(format!("{}.{name}", identifier::quote(schema.nspname)))
+    }
+
     pub fn fixed_io(self, proc: Oid, size: i16) -> Result<crate::TypeIo> {
         let entry = self.reader.require::<Proc>(proc)?;
         let Some((_, Oid::BYTEA, input)) = entry.base_io() else { return Err(Error::UnsupportedConstraint) };
@@ -131,7 +152,7 @@ impl Resolver<'_, '_> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
         let definition = self.load_function(proc.clone())?;
-        if matches!(definition.body, query::FunctionBody::Expression(_)) {
+        if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
             return Err(Error::InvalidCatalog);
         }
         let errors_only = match proc.proconfig.as_deref() {
@@ -244,8 +265,13 @@ impl Resolver<'_, '_> {
                 }
             }
         }
+        if matches!(&body, query::FunctionBody::Block { .. })
+            && (p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty())
+        {
+            return Err(Error::InvalidCatalog);
+        }
         // Named result types follow the relation's current live attributes.
-        if let query::FunctionBody::Block { result, outputs }
+        if let query::FunctionBody::Block { result, outputs, .. }
             | query::FunctionBody::SqlQuery { result, outputs, .. } = &mut body
         {
             if result.as_builtin().is_none() && p.proretset != 0 {
@@ -254,9 +280,7 @@ impl Resolver<'_, '_> {
                 if outputs.iter().any(|(_, ty)| ty.as_builtin().is_none()) { return Err(Error::UnsupportedConstraint); }
             }
         }
-        if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
-                p.prolang != Proc::PLPGSQL || (p.proretset == 0 && p.prorettype != Oid::RECORD && !outputs.is_empty()) || !notices.is_empty()))
-            || matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
+        if matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
                 p.prolang != Proc::SQL || (p.proretset == 0 && p.prorettype != Oid::RECORD && !outputs.is_empty()) || !notices.is_empty())
             || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::C)
             || matches!(&body, query::FunctionBody::Native { library, .. } if
@@ -295,7 +319,12 @@ impl Resolver<'_, '_> {
         Ok((Arc::new(SqlFunction {
             result_fields,
             variadic: p.provariadic,
-            plpgsql: p.prolang == Proc::PLPGSQL,
+            language: if p.prolang == Proc::PLPGSQL {
+                RoutineLanguage::Procedural(p.prolang)
+            } else {
+                RoutineLanguage::Sql
+            },
+            polymorphic: Default::default(),
             parallel: match p.proparallel.as_str() {
                 "s" => query::ParallelSafety::Safe,
                 "r" => query::ParallelSafety::Restricted,

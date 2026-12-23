@@ -45,7 +45,7 @@ fn key(
     if !column.not_null_for_read
         && !predicates
             .iter()
-            .any(|p| matches!(p,Predicate::NullTest{operand,negated:true} if operand==expr))
+            .any(|p| matches!(p,Predicate::NullTest{ row_width: None,operand,negated:true} if operand==expr))
     {
         return None;
     }
@@ -82,7 +82,7 @@ pub(super) fn method<T, I>(
         );
     if !(ordered || (!negated && !*any && op == Comparison::Ne))
         || !matches!(inner.source,Inner::Table(_)) || fields(left).len()!=fields(right).len()
-        || predicates.iter().any(|p| !matches!(p,Predicate::NullTest{operand,negated:true} if fields(right).contains(operand)))
+        || predicates.iter().any(|p| !matches!(p,Predicate::NullTest{ row_width: None,operand,negated:true} if fields(right).contains(operand)))
     {return None;}
     let keys = fields(left)
         .iter()

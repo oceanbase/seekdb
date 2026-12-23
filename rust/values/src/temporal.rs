@@ -60,7 +60,7 @@ pub enum DateRepresentation {
 }
 
 /// Resolve seconds east of UTC at an instant or at a local wall time.
-pub trait TimestampTimeZone {
+pub trait TimestampTimeZone: Send {
     fn abbreviation_at_utc(&self, seconds: i64) -> Option<String>;
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error>;
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;

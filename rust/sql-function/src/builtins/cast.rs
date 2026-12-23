@@ -918,6 +918,7 @@ fn convert_representation(
         | Oid::OID_ARRAY
         | Oid::REGCLASS_ARRAY
         | Oid::REGTYPE_ARRAY
+        | Oid::POINT_ARRAY
         | Oid::NUMERIC_ARRAY
         | Oid::BOOL_ARRAY
         | Oid::NAME_ARRAY
@@ -1192,7 +1193,7 @@ fn convert_representation(
             };
             Ok(ScalarValue::from_bytes(result, &[byte])?)
         }
-        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
+        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR | Oid::REFCURSOR => {
             let mut s = render(context, view, source)?;
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());

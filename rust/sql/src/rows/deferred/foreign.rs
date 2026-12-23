@@ -85,7 +85,7 @@ impl Probe {
                 control.check()?;
                 let mut values = references::project(row.values(), &physical);
                 references::coerce_parent_key(&self.parent, &target, &mut values);
-                let Some(key) = row_store::equality_key(&values)? else {
+                let Some(key) = self.parent.codec().reference_key(&target, &values)? else {
                     continue;
                 };
                 if let Some(slot) = keys.get_mut(key.as_slice()).filter(|slot| slot.is_none()) {

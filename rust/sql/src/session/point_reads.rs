@@ -359,7 +359,9 @@ mod tests {
             ))
             .unwrap();
         let names = vec!["public".to_string()];
+        let memory = executor::MemoryBudget::default();
         let access = || Access {
+            memory: &memory,
             statement: None,
             prepared: None, cursors: None, commands: None,
             settings: None,

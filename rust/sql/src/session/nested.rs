@@ -66,6 +66,7 @@ pub(super) struct NestedSql<'a> {
     control: ExecContext<'a>,
     relations: &'a [crate::rows::CommonRows],
     caller_snapshot: Option<&'a engine::Snapshot>,
+    settings: Option<&'a functions::AttemptSettings>,
 }
 
 impl<'a> NestedSql<'a> {
@@ -76,11 +77,17 @@ impl<'a> NestedSql<'a> {
             control,
             relations: &[],
             caller_snapshot: None,
+            settings: None,
         }
     }
 
     pub(super) fn with_relations(mut self, relations: &'a [crate::rows::CommonRows]) -> Self {
         self.relations = relations;
+        self
+    }
+
+    pub(super) fn with_settings(mut self, settings: &'a functions::AttemptSettings) -> Self {
+        self.settings = Some(settings);
         self
     }
 
@@ -106,8 +113,19 @@ impl<'a> NestedSql<'a> {
             self.control.check()?;
             let statement = engine.begin_statement(self.tx)?;
             let mut read_version = None;
+            // Retried statements must see the caller's settings, without
+            // publishing changes from an abandoned attempt.
+            let initial = self.settings.and_then(|s| s.borrow().clone());
+            let changes = RefCell::new(initial.clone());
             let attempt: error::Result<_> = self.session.activity.constraints.attempt(|| {
                 let mut access = self.session.access_for(Some(self.tx), Some(&statement))?;
+                if self.settings.is_some() {
+                    if let Some(settings) = initial.as_deref() {
+                        access.path = self.session.path_for(settings);
+                        access.settings = Some((self.session.config.as_ref(), settings));
+                    }
+                    access.statement_settings = Some(&changes);
+                }
                 if let Some(snapshot) = self.caller_snapshot {
                     access.snapshot = snapshot.clone();
                 }
@@ -150,7 +168,13 @@ impl<'a> NestedSql<'a> {
                         && engine::transaction_failure(err)
                             == Some(error::transaction::Failure::StaleWrite)
                         && self.session.can_refresh_snapshot(read_version)? => {}
-                other => return other,
+                Ok(result) => {
+                    if let Some(settings) = self.settings {
+                        settings.replace(changes.into_inner());
+                    }
+                    return Ok(result);
+                }
+                Err(error) => return Err(error),
             }
         }
     }
@@ -200,6 +224,7 @@ impl<'a> NestedSql<'a> {
             | DropExtension { .. }
             | Comment(..)
             | CommentDomain(..)
+            | CommentFunction(..)
             | CreateDomain(..) => {}
             _ => return Err(sql_error::unsupported()),
         }
@@ -274,7 +299,7 @@ impl<'a> NestedSql<'a> {
         query: QuerySource<'_>,
         format: parser::query::ExplainFormat,
         params: (Parameters<'_>, &[ScalarValue]),
-        pending: Option<&RefCell<DeferredChecks>>,
+        pending: Option<&mut DeferredChecks>,
     ) -> error::Result<QueryRows> {
         use super::explain;
         let options = explain::options(format)?;
@@ -321,7 +346,7 @@ impl<'a> NestedSql<'a> {
             }
         })?;
         if let Some(pending) = pending {
-            pending.borrow_mut().append(checks);
+            pending.append(checks);
         }
         Ok(result)
     }

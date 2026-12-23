@@ -330,7 +330,6 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             having: query.having,
             sets: query.grouping.as_mut().map(|g| std::mem::take(&mut g.sets)).unwrap_or_default(),
             keys: query.grouping.map(|g| g.keys).unwrap_or_default(),
-            having: query.having,
             columns,
         }
     } else if columns

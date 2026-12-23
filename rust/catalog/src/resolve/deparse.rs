@@ -495,12 +495,6 @@ impl<'s> Resolver<'s, '_> {
         })
     }
 
-    pub fn plan_expression(self, expr: &Expr, inputs: &[Vec<String>]) -> Result<String> {
-        let mut sql = Definition::new(self, None);
-        sql.plan_inputs = Some(inputs);
-        sql.expr(expr)
-    }
-
     /// Bind base columns or the projected expressions of an inline query.
     /// Only EXPLAIN exposes the expanded row.
     pub fn plan_renderer<'q>(
@@ -525,6 +519,7 @@ impl<'s> Resolver<'s, '_> {
             }
             fields
         };
+        let resolver = self.reader.resolver();
         Ok(move |expr: &Expr| {
             let mut sql = Definition::new(resolver, Some(&fields));
             sql.scopes.push(query);
@@ -769,7 +764,6 @@ struct Definition<'a, 's, 'p> {
     joins: Vec<JoinNames>,
     windows: Vec<Vec<(String, String)>>,
     fields: Option<&'a BTreeMap<u64, String>>,
-    plan_inputs: Option<&'a [Vec<String>]>,
     pretty: bool,
     keep_predicate_parens: bool,
     rebind: bool,
@@ -1654,13 +1648,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("({lhs} {op} {rhs})")
                 }
             }
-            NullTest { operand: Expr::Call { function: query::Function::WholeRow(..), operands, .. }, negated }
+            NullTest { operand: Expr::Call { function: query::Function::WholeRow(..), operands, .. }, negated, .. }
                 if self.expand_rows && self.plan_aliases.is_some() && !operands.is_empty() => {
                     let tests = operands.iter().map(|v| Ok(format!("({} IS {}NULL)", self.expr(v)?, not(*negated))))
                         .collect::<Result<Vec<_>>>()?;
                     format!("({})", tests.join(" AND "))
                 }
-            NullTest { operand, negated } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
+            NullTest { operand, negated, .. } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
             Exists { query, negated } if self.pretty => format!("{}(EXISTS {})", not(*negated), self.expr(query)?),
             Exists { query, negated } => format!("{}EXISTS {}", not(*negated), self.expr(query)?),
             Logical { operator, operands } => {
@@ -1907,6 +1901,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 format!("{sql} ELSE {} END", self.expr(&c.otherwise)?)
             }
             Expr::Call { function, operands, return_type: result, .. } => match function {
+                Function::RangeConstructor(oid) => format!("{}({})", self.resolver.format_type(*oid, None)?, self.args(operands)?),
                 Function::ViewPredicate(_) => return Err(Error::UnsupportedView),
                 Function::Sql { operator: Some(oid), .. } => {
                     let [left, right] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
@@ -1915,8 +1910,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
-                Function::RangeConstructor(oid) => format!("{}({})",
-                    self.resolver.format_type(*oid, None)?, self.args(operands)?),
                 Function::JsonArray { absent, returning } => {
                     let ty = match *returning {
                         Oid::JSON => "json", Oid::JSONB => "jsonb", Oid::TEXT => "text", Oid::BYTEA => "bytea",
@@ -1967,13 +1960,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     };
                     let key = self.expr(key)?;
                     if matches!(function, Function::ArrayMember) {
-                        let [key] = keys else { return Err(Error::InvalidCatalog) };
-                        format!("({} = ANY ({array}))", self.expr(key)?)
+                        format!("({key} = ANY ({array}))")
                     } else {
-                        for key in keys {
-                            array.push_str(&format!("[{}]", self.expr(key)?));
-                        }
-                        array
+                        format!("{array}[{key}]")
                     }
                 }
                 Function::Field(slot) => {

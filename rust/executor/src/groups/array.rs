@@ -24,7 +24,7 @@ pub(super) struct ArrayState {
     keys: Vec<SortRow>,
 }
 
-pub(super) fn reserve<T>(buffer: &mut Vec<T>, memory: &mut Reservation<'_>) -> Result<(), MemoryLimit> {
+pub(super) fn reserve<T>(buffer: &mut Vec<T>, memory: &mut Reservation) -> Result<(), MemoryLimit> {
     if buffer.len() == buffer.capacity() {
         let before = buffer.capacity();
         let extra = before.max(4);
@@ -41,7 +41,7 @@ impl ArrayState {
         item: Option<String>,
         row: &[ScalarValue],
         order: &[SortKey],
-        memory: &mut Reservation<'_>,
+        memory: &mut Reservation,
     ) -> Result<(), E> {
         if !order.is_empty() {
             let values = super::group_keys(row, order)?;

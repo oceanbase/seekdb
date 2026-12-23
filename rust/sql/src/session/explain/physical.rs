@@ -815,6 +815,10 @@ enum Operator {
         name: String,
         alias: String,
     },
+    Transition {
+        name: String,
+        alias: String,
+    },
     Cte {
         name: String,
         alias: String,
@@ -1035,6 +1039,48 @@ pub(in crate::session) struct Plan {
 }
 
 impl Description<'_> {
+    // A session worker executes the whole scalar plan. The Gather owns
+    // the delivery count even when worker launch falls back to the leader.
+    pub(super) fn finish_read(
+        self,
+        mode: crate::session::parallel::Mode,
+        delivery: Option<(usize, u64)>,
+        skipped: bool,
+    ) -> Plan {
+        let mut plan = self.finish();
+        if matches!(
+            mode,
+            crate::session::parallel::Mode::SingleCopy { invisible: false }
+        ) {
+            let child = Id(plan.steps.len() - 1);
+            let output = plan.steps[child.0]
+                .output
+                .iter()
+                .map(|s| format!("({s})"))
+                .collect();
+            let runtime = match delivery {
+                Some((_, rows)) => Runtime::measured(rows, 1, None),
+                None if skipped => Runtime::NeverExecuted,
+                None => Runtime::NotRequested,
+            };
+            plan.step(
+                Operator::Gather {
+                    merge: false,
+                    single: true,
+                    planned: 1,
+                    launched: delivery.map(|d| d.0),
+                },
+                vec![Edge {
+                    child,
+                    role: Role::Outer,
+                }],
+                output,
+                runtime,
+            );
+        }
+        plan
+    }
+
     pub(in crate::session) fn finish(self) -> Plan {
         Plan { steps: self.steps }
     }
@@ -2268,7 +2314,11 @@ impl<'a> Description<'a> {
     ) -> Option<Input> {
         let relation = origins.relation(id)?;
         if let Some(slot) = id.common_slot() {
-            let definition = access.common.get(slot)?;
+            let definition = access
+                .common
+                .iter()
+                .chain(access.transition_tables)
+                .nth(slot)?;
             if definition.name != relation.name.as_bytes() {
                 return None;
             }
@@ -2280,7 +2330,9 @@ impl<'a> Description<'a> {
             let name = relation.name.clone();
             // A working table is scoped to one iteration of the actual
             // materializer, including when it has no generated columns.
-            let op = if definition.implicit_suffix.is_some() {
+            let op = if slot >= access.common.len() {
+                Operator::Transition { name, alias }
+            } else if definition.implicit_suffix.is_some() {
                 Operator::WorkTable { name, alias }
             } else {
                 Operator::Cte { name, alias }
@@ -2985,6 +3037,7 @@ impl<'a> Description<'a> {
                 // the scan. Its filter owns the loop, not the skipped child.
                 if let (
                     Operator::Scan { alias, .. }
+                    | Operator::Transition { alias, .. }
                     | Operator::Cte { alias, .. }
                     | Operator::WorkTable { alias, .. },
                     [test],
@@ -3005,6 +3058,7 @@ impl<'a> Description<'a> {
                 let can_attach = matches!(
                     step.op,
                     Operator::Scan { .. }
+                        | Operator::Transition { .. }
                         | Operator::Cte { .. }
                         | Operator::WorkTable { .. }
                         | Operator::Subquery(_)
@@ -3030,7 +3084,10 @@ impl<'a> Description<'a> {
                         &origins.function_origin(function)?.columns
                     }
                     (
-                        Operator::Scan { .. } | Operator::Cte { .. } | Operator::WorkTable { .. },
+                        Operator::Scan { .. }
+                        | Operator::Transition { .. }
+                        | Operator::Cte { .. }
+                        | Operator::WorkTable { .. },
                         Scan { table, .. },
                     ) if !verbose => &origins.relation(table)?.columns,
                     _ => &input.slots,

@@ -81,10 +81,6 @@ pub(super) fn take_info(diagnostic: &mut Diagnostic) -> ErrorInfo {
     info.detail = diagnostic.detail.take();
     info.hint = diagnostic.hint.take();
     info.where_context = diagnostic.context.take();
-    if let Some((query, position)) = diagnostic.internal_query.take() {
-        info.internal_query = Some(query);
-        info.internal_position = Some(position.to_string());
-    }
     info.position = diagnostic.position.map(|offset| offset.to_string());
     if let Some(query) = diagnostic.internal_query.take() {
         info.internal_position = Some(query.position.to_string());

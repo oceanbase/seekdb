@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 pg_interval = { version = "0.6", default-features = false }
 json = { workspace = true }
+sql-spi = { workspace = true }
 charset = { workspace = true }
 catalog-storage = { workspace = true }
 kv-api = { workspace = true }
@@ -39,6 +40,7 @@ variables = { workspace = true }
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+plpgsql = { workspace = true }
 scalar = { workspace = true, features = ["test-support"] }
 engine = { workspace = true, features = ["test-support"] }
 catalog = { workspace = true, features = ["catalog-test"] }

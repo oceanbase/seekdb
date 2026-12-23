@@ -1628,7 +1628,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
 fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), LoweringError> {
     if ty.oid() == Oid::RECORD
         && matches!(expression, Expr::Call { sql: Some(def), .. }
-            if def.plpgsql && !def.returns_set && def.result.oid() == ty.oid())
+            if def.routine_call().is_some() && def.result.oid() == ty.oid()
+                && (!def.returns_set || !expression.output_fields().is_empty()))
     {
         return Ok(());
     }

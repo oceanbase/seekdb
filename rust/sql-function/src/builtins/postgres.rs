@@ -29,6 +29,9 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         return Err(Error::InvalidProgram);
     };
     let function = match function {
+        SessionFunction::RangeBound { upper, .. } => {
+            SessionFunction::RangeBound { upper, subtype: call.return_type().oid() }
+        }
         SessionFunction::ToJson(_) => {
             SessionFunction::ToJson(Some(call.argument_type(0)?.base_type().oid()))
         }
@@ -257,12 +260,14 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
                 Contains | Overlap => (values, other),
             };
             // NULL never compares equal, including to another NULL.
-            let set: std::collections::HashSet<_> = haystack.into_iter().flatten().collect();
+            let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+            let set: std::collections::HashSet<_> = haystack.iter().flatten()
+                .map(|s| Array::element_key(element, s)).collect();
+            let matches = |item: &Option<String>| item.as_ref()
+                .is_some_and(|s| set.contains(Array::element_key(element, s)));
             let found = match predicate {
-                Overlap => needles.iter().flatten().any(|item| set.contains(item)),
-                Contains | ContainedBy => needles
-                    .iter()
-                    .all(|item| item.as_ref().is_some_and(|value| set.contains(value))),
+                Overlap => needles.iter().any(matches),
+                Contains | ContainedBy => needles.iter().all(matches),
             };
             Ok(ScalarValue::bigint(found.into()))
         }

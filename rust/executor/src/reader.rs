@@ -363,7 +363,7 @@ impl<'a> ExecContext<'a> {
         self.spill_limit
     }
 
-    pub(crate) fn memory_budget_bytes(self) -> usize {
+    pub fn memory_budget_bytes(self) -> usize {
         self.execution.memory_budget_bytes()
     }
 
@@ -397,9 +397,7 @@ pub trait Cursor {
 }
 
 pub trait ReadTypes {
-    fn memory_budget(&self) -> Option<&crate::MemoryBudget> {
-        None
-    }
+    fn memory_budget(&self) -> Option<&crate::MemoryBudget> { None }
 
     type Table;
     type Error: From<scalar::Error> + From<ReadInterruption> + From<MemoryLimit>;

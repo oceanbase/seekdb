@@ -386,18 +386,35 @@ fn array_push(
     let ty = if result.record_element().is_some() { Oid::TEXT_ARRAY } else { result.oid() };
     let mut array = Array::parse(raw, ty).ok_or(Error::InvalidText)?;
     let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+    if array.dimensions.len() > 1 {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::DATA_EXCEPTION, "argument must be empty or one-dimensional array",
+        ))));
+    }
+    let lower = array.lower();
+    if prepend && lower == i32::MIN {
+        return Err(Error::SignedOutOfRange {
+            width: sql_types::IntegerWidth::I32,
+            value: i128::from(lower) - 1,
+        });
+    }
+    let len = i32::try_from(array.elements.len() + 1).map_err(|_| Error::ProgramLimit)?;
+    if lower.checked_add(len).is_none() {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, format!("array lower bound is too large: {lower}"),
+        ))));
+    }
     let value = if item.is_null() {
         None
     } else {
         Some(render(item, element)?)
     };
-    if array.dimensions.len() > 1 { return Err(Error::InvalidText); }
     if prepend {
         array.elements.insert(0, value);
     } else {
         array.elements.push(value);
     }
-    let output = Array::vector(array.lower(), array.elements).to_string();
+    let output = Array::vector(lower, array.elements).to_string();
     if result.oid() == Oid::RECORD_ARRAY && item_type.record_fields().is_some() {
         if let Some(types) = input.record_array_types() {
             let mut layouts = types.to_vec();

@@ -37,7 +37,7 @@ pub(super) fn advance<E: From<Error> + From<MemoryLimit>>(
     expr: &AggregateExpr,
     state: &mut State,
     row: &[ScalarValue],
-    memory: &mut Reservation<'_>,
+    memory: &mut Reservation,
 ) -> Result<(), E> {
     let get = |slot: scalar::InputSlot| row.get(slot.0).ok_or(Error::InvalidRow);
     let bytes = |slot| get(slot)?.as_bytes().map_err(Error::from);

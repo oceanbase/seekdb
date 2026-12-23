@@ -123,12 +123,9 @@ pub(super) fn execute(
         } => {
             let target = resolver.creation_target(object(name)?)?;
             let program = match body {
-                parser::TriggerBody::Block(source) => {
-                    parser::anonymous_block(source, parser::StackBounds {
-                        low: 0, high: usize::MAX,
-                    }).ok_or_else(|| Diagnostic::error(
-                        SqlState::FEATURE_NOT_SUPPORTED, "unsupported PL/pgSQL trigger body",
-                    ))?;
+                parser::TriggerBody::Block { language, source } => {
+                    session.instance.languages.resolve(resolver, language)?
+                        .validate(sql_spi::Validation::Trigger(source))?;
                     catalog::TriggerProgram::Block(text(source)?.into())
                 }
                 parser::TriggerBody::Native { library, symbol } => {

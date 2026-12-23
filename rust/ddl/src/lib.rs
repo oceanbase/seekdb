@@ -46,7 +46,7 @@ pub use catalog::DropBehavior;
 pub use relation::CreateTable;
 pub use columns::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterNotices, AlterMode, LockedTable};
 pub use constraint::{CheckChange, GeneratedColumn, TableExpressions};
-pub use index::IndexKind;
+pub use index::{IndexKind, IndexProjection};
 pub use partition::{PartitionKey, PartitionOptions};
 
 /// Session-local uses are invisible to the transaction's own lock requests.

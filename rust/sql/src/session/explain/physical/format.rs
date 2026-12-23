@@ -43,6 +43,7 @@ impl Step {
             Operator::ProjectSet => "ProjectSet",
             Operator::Sample { .. } => "Sample Scan",
             Operator::Subquery(_) => "Subquery Scan",
+            Operator::Transition { .. } => "Named Tuplestore Scan",
             Operator::Cte { .. } => "CTE Scan",
             Operator::WorkTable { .. } => "WorkTable Scan",
             Operator::Recursive(_) => "Recursive Union",
@@ -75,7 +76,9 @@ impl Step {
                     "Index Scan"
                 }
             }
-            Operator::Scan { index: None, path, .. } => match path {
+            Operator::Scan {
+                index: None, path, ..
+            } => match path {
                 TablePath::Sequential => "Seq Scan",
                 TablePath::Lookup => "Primary Key Lookup",
                 TablePath::Range => "Primary Key Range Scan",
@@ -684,6 +687,10 @@ impl Plan {
                     for (key, value) in &union.traversal {
                         plan[*key] = json!(value);
                     }
+                }
+                Operator::Transition { name, alias } => {
+                    plan["Tuplestore Name"] = json!(name);
+                    plan["Alias"] = json!(alias);
                 }
                 Operator::Cte { name, alias } | Operator::WorkTable { name, alias } => {
                     plan["CTE Name"] = json!(name);

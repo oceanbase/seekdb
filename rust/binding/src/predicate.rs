@@ -138,7 +138,7 @@ impl BindPredicate for Predicate {
         // Stored predicates can run without a session or catalog at evaluation time.
         let row_width = match &operand {
             Expr::Call {
-                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(_),
+                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(..),
                 operands, ..
             } => Some(operands.len()),
             _ => match operand.sql_type() {
@@ -384,7 +384,7 @@ impl<'sql> PredicateInput<'sql> {
                 };
                 let left = boolean(bind!(value), label, *pos)?;
                 let Some(expected) = expected else {
-                    return Ok(Some(Predicate::NullTest { operand: left, negated: *negated }));
+                    return Ok(Some(Predicate::null_test(left, *negated, location, scope, context.sql_auto_is_null, parameters)?));
                 };
                 let test = Predicate::Compare {
                     operator: query::ComparisonOperator::Native(Comparison::NullSafeEq),

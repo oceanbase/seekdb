@@ -67,6 +67,7 @@ mod write;
 
 #[derive(Clone)]
 pub struct RowStore {
+    languages: LanguageRegistry,
     engine: std::sync::Arc<engine::DatabaseStore>,
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,
@@ -74,6 +75,8 @@ pub struct RowStore {
     connection: Option<std::sync::Arc<::catalog::Connection>>,
 }
 mod instance;
+mod languages;
+pub use languages::LanguageRegistry;
 pub use instance::RowDirectory;
 pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 

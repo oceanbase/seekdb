@@ -19,6 +19,7 @@ use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub enum FunctionChange<'a> {
     RenameAggregate(&'a str),
+    CommentFunction(Option<&'a str>),
     CommentAggregate(Option<&'a str>),
     Strict(bool),
     Volatility(Volatility),
@@ -30,6 +31,7 @@ pub struct FunctionDefinition {
     pub security_definer: bool,
     pub errors_only: bool,
     pub cost: f32,
+    pub variadic: Oid,
     pub leakproof: bool,
     pub parallel: &'static str,
     pub kind: sql_types::postgres::routines::ProcedureKind,
@@ -38,10 +40,9 @@ pub struct FunctionDefinition {
     pub standard: bool,
     pub atomic: bool,
     pub args: Vec<SqlType>,
-    pub variadic: Oid,
     pub names: Vec<String>,
     pub result: sql_types::SqlType,
-    pub plpgsql: bool,
+    pub language: sql_types::postgres::routines::RoutineLanguage,
     pub internal: bool,
     pub strict: bool,
     pub assertions: Vec<query::FunctionAssertion>,
@@ -73,7 +74,15 @@ impl CatalogEdit<'_> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
-        let language = if matches!(&def.body, query::FunctionBody::Native { .. }) { Proc::C } else if def.internal { Oid(12) } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL };
+        let language = if matches!(&def.body, query::FunctionBody::Native { .. }) { Proc::C } else if def.internal { Oid(12) } else {
+            match def.language {
+                sql_types::postgres::routines::RoutineLanguage::Sql => Proc::SQL,
+                sql_types::postgres::routines::RoutineLanguage::Procedural(oid) => {
+                    w.read.check_procedural_language(oid)?;
+                    oid
+                }
+            }
+        };
         self.require_language(language)?;
         use sql_types::postgres::routines::ProcedureKind;
         let procedure = def.kind == ProcedureKind::Procedure;
@@ -95,7 +104,7 @@ impl CatalogEdit<'_> {
             if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
-            if def.plpgsql && old.prorettype == Oid::RECORD {
+            if def.language.is_procedural() && old.prorettype == Oid::RECORD {
                 let resolver = self.resolver();
                 let previous = resolver.function_definition(old.clone())?.0;
                 if let (query::FunctionBody::Block { outputs: before, .. },
@@ -106,13 +115,13 @@ impl CatalogEdit<'_> {
                 }
             }
         }
-        if (matches!(&def.body, query::FunctionBody::Block { outputs, .. } if
-                !def.plpgsql || (!def.returns_set && def.result.oid() != Oid::RECORD && !outputs.is_empty()) || !def.notices.is_empty()))
+        if (matches!(&def.body, query::FunctionBody::Block { .. } if
+                !def.language.is_procedural() || !def.body.valid_pl_outputs(&def.args, def.returns_set) || !def.notices.is_empty()))
             || matches!(&def.body, query::FunctionBody::SqlQuery { .. } if
-                def.plpgsql || (!def.returns_set && def.result.is_composite()) || !def.notices.is_empty())
+                def.language.is_procedural() || (!def.returns_set && def.result.is_composite()) || !def.notices.is_empty())
             || def.args.len() != def.names.len()
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
-            || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
+            || (def.standard && def.language.is_procedural()) || (def.atomic && !def.standard)
             || def
                 .body
                 .sql_type()
@@ -120,10 +129,11 @@ impl CatalogEdit<'_> {
         {
             return Err(Error::UnsupportedConstraint);
         }
-        let needs_session = !matches!(&def.body, query::FunctionBody::Expression(_));
+        let needs_session = matches!(&def.body,
+            query::FunctionBody::SqlSource(_) | query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. });
         let probin = match &def.body {
             query::FunctionBody::Native { library, .. } => {
-                if def.plpgsql || def.internal || def.standard || def.returns_set
+                if def.language.is_procedural() || def.internal || def.standard || def.returns_set
                     || !def.notices.is_empty() || library.is_empty() || def.source.is_empty() {
                     return Err(Error::UnsupportedConstraint);
                 }
@@ -132,7 +142,7 @@ impl CatalogEdit<'_> {
             _ => None,
         };
         let (body, mut refs) = if matches!(&def.body, query::FunctionBody::SqlSource(_)) {
-            if def.standard || def.plpgsql || def.returns_set || def.source.is_empty() || !def.notices.is_empty() {
+            if def.standard || def.language.is_procedural() || def.returns_set || def.source.is_empty() || !def.notices.is_empty() {
                 return Err(Error::UnsupportedConstraint);
             }
             (Vec::new(), query::codec::References::default())
@@ -154,6 +164,8 @@ impl CatalogEdit<'_> {
             refs.merge(dependencies);
             Some(String::from_utf8(encoded).map_err(|_| Error::InvalidCatalog)?)
         };
+        // SQL-standard bodies are stored once as analyzed trees. Quoted
+        // functions retain prosrc and the engine's compiled representation.
         let (prosrc, prosqlbody, body) = if def.standard {
             (String::new(), Some(String::from_utf8(body).map_err(|_| Error::InvalidCatalog)?), Vec::new())
         } else {
@@ -198,6 +210,8 @@ impl CatalogEdit<'_> {
             if old.proargnames.is_some() && old.proargnames != row.proargnames {
                 return Err(Error::InvalidFunctionReplacement("name of input parameter"));
             }
+            // A stored expression must still be evaluable without a session
+            // after replacing its function under the same OID.
             if needs_session && w.read.incoming(ObjectAddress::procedure(oid))?.iter().any(|dep| {
                 [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
                     .contains(&dep.classid)
@@ -273,6 +287,9 @@ impl CatalogEdit<'_> {
         }
         let mut next = old.clone();
         match change {
+            FunctionChange::CommentFunction(text) => {
+                return w.set_comment(ObjectAddress::procedure(oid), text);
+            }
             FunctionChange::CommentAggregate(text) => {
                 if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {
                     return Err(Error::WrongObjectType);
@@ -357,17 +374,8 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn stage_function_comment(&self, oid: Oid, text: Option<&str>) -> Result<(), Error> {
-        let address = self.owned_function(oid, ObjectLockMode::ShareUpdateExclusive)?;
-        self.writer().set_comment(address, text)
-    }
-
     pub fn function_for_drop(&self, oid: Oid) -> Result<ObjectAddress, Error> {
-        self.owned_function(oid, ObjectLockMode::AccessExclusive)
-    }
-
-    fn owned_function(&self, oid: Oid, mode: ObjectLockMode) -> Result<ObjectAddress, Error> {
-        self.lock_procedure(oid, mode)?;
+        self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let read = self.writer().read;
         let row = read.require::<Proc>(oid)?;
         if !read.role_privilege(self.actor, row.proowner, "USAGE")? {

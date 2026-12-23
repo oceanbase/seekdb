@@ -37,7 +37,7 @@ impl Accumulator {
         row: &[ScalarValue],
         layout: &RowLayout,
         eval: EvalContext<'_>,
-        memory: &mut Reservation<'_>,
+        memory: &mut Reservation,
     ) -> Result<(), E> {
         let AggregateExpr::JsonAgg { kind, key, slot, structured, .. } = expr else {
             return Err(Error::InvalidProgram.into());

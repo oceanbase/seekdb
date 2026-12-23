@@ -112,6 +112,8 @@ impl ScalarEntry {
                 signature.args[index]
             };
             if expected == Oid::ANY_RANGE && argument.range_subtype() == Some(result) {
+                continue;
+            }
             if expected == Oid::RECORD && argument.base_type().is_composite() {
                 continue;
             }

@@ -699,7 +699,7 @@ impl<'sql> SourceInput<'sql> {
                             catalog.builtins().ok_or_else(sql_error::unsupported)?)?;
                     }
                     let sql_type = if table.function_source {
-                        bind_record_columns(&table, &mut argument, catalog)?;
+
                         argument.sql_type().ok_or_else(sql_error::unsupported)?
                     } else {
                         sql_types::postgres::Oid::INT8.sql_type()
@@ -727,14 +727,13 @@ impl<'sql> SourceInput<'sql> {
                         let default = if table.function_source { alias.as_ref() } else { b"COLUMN_VALUE" };
                         let (name, ty) = if table.ordinality && i + 1 == width {
                             (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
+                        } else if let Some((name, ty)) = argument.scan_record_fields().and_then(|fields| fields.get(i)) {
+                            (name.as_bytes(), ty.clone())
                         } else if let Some((name, oid)) = fields.get(i) {
                             let types = catalog.builtins().ok_or_else(sql_error::unsupported)?;
                             (name.as_bytes(), types.declaration(*oid)?)
                         } else {
-                            argument.scan_record_fields().and_then(|fields| fields.get(i))
-                                .map(|(name, ty)| (name.as_bytes(), ty.clone()))
-                                .unwrap_or_else(|| fields.get(i).map_or((default, sql_type.clone()),
-                                |(name, ty)| (name.as_bytes(), ty.sql_type())))
+                            (default, sql_type.clone())
                         };
                         columns.push(Column {
                             width:catalog_types::ColumnWidth::Default,
@@ -1084,66 +1083,6 @@ pub(crate) fn bind_hybrid_search_argument(syntax: &Node) -> HybridSearchArgument
         LiteralKind::Boolean => InvalidType,
         _ => Constant,
     }
-}
-
-fn bind_record_columns(
-    table: &GeneratorTable<'_>,
-    argument: &mut Expr,
-    catalog: &impl CatalogSnapshot,
-) -> error::Result<()> {
-    use query::FunctionBody;
-    use sql_error::{Diagnostic, SqlState};
-    let syntax = |message: &'static str, node: &Node| {
-        error::Error::from(Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(node.span().start))
-    };
-    let anonymous = matches!(argument, Expr::Call { sql: Some(f), .. }
-        if f.plpgsql && f.result.oid() == Oid::RECORD && matches!(&f.body, FunctionBody::Block { outputs, .. } if outputs.is_empty()));
-    let Some((first, _)) = table.column_definitions().next() else {
-        if anonymous {
-            return Err(syntax(r#"a column definition list is required for functions returning "record""#, table.argument));
-        }
-        return Ok(());
-    };
-    if table.ordinality {
-        let mut error = Diagnostic::error(SqlState::SYNTAX_ERROR,
-            "WITH ORDINALITY cannot be used with a column definition list");
-        error.hint = Some("Put the column definition list inside ROWS FROM().".into());
-        return Err(error.at_offset(first.span().start).into());
-    }
-    if !anonymous {
-        let message = match argument.sql_type() {
-            Some(ty) if ty.oid() == Oid::RECORD => "a column definition list is redundant for a function with OUT parameters",
-            Some(ty) if ty.is_composite() => "a column definition list is redundant for a function returning a named composite type",
-            _ => r#"a column definition list is only allowed for functions returning "record""#,
-        };
-        return Err(syntax(message, first));
-    }
-    let Expr::Call { sql: Some(f), .. } = argument else { return Err(sql_error::unsupported()) };
-    let FunctionBody::Block { outputs, .. } = &mut std::sync::Arc::make_mut(f).body else {
-        return Err(sql_error::unsupported());
-    };
-    let mut names = HashSet::new();
-    for (i, (column, ty)) in table.column_definitions().enumerate() {
-        let name = column.as_text();
-        if !names.insert(name) {
-            return Err(Diagnostic::error(SqlState::DUPLICATE_COLUMN,
-                format!(r#"column name "{}" specified more than once"#, std::str::from_utf8(name)?)).into());
-        }
-        let oid = if let Some((schema, name)) = parser::expression::declared_type_name(ty) {
-            let builtins = catalog.builtins().ok_or_else(sql_error::unsupported)?;
-            let oid = builtins.type_oid(schema, name)?.ok_or_else(|| {
-                Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!(r#"type "{name}" does not exist"#))
-                    .at_offset(ty.span().start)
-            })?;
-            oid.as_builtin().filter(|ty| !ty.pseudo() && ty.supports_value()).ok_or_else(sql_error::unsupported)?
-        } else {
-            let field = crate::ddl::bind_column_type(i as i64 + 1, name, ty, true, true)
-                .map_err(|_| sql_error::unsupported())?;
-            field.sql_type.and_then(|ty| ty.builtin()).ok_or_else(sql_error::unsupported)?
-        };
-        outputs.push((std::str::from_utf8(name)?.to_owned(), oid));
-    }
-    Ok(())
 }
 
 fn generator_argument<'sql>(
@@ -1645,6 +1584,7 @@ fn bind_function_columns(
     let query::Expr::Call {
         function,
         return_type,
+        sql,
         ..
     } = argument
     else {
@@ -1654,7 +1594,13 @@ fn bind_function_columns(
             Ok(())
         };
     };
-    if !matches!(
+    let anonymous = matches!(sql, Some(f) if f.result.oid() == Oid::RECORD
+        && matches!(&f.body, query::FunctionBody::Block { outputs, .. } if outputs.is_empty()));
+    if anonymous && !typed {
+        return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+            r#"a column definition list is required for functions returning "record""#).into());
+    }
+    if !anonymous && !matches!(
         function.implementation(),
         Some(Implementation::Session(
             SessionFunction::JsonPopulate { .. }
@@ -1741,6 +1687,12 @@ fn bind_function_columns(
                 ))
                 .into());
             }
+        }
+    }
+    if anonymous {
+        let def = std::sync::Arc::make_mut(sql.as_mut().ok_or_else(sql_error::unsupported)?);
+        if let query::FunctionBody::Block { outputs, .. } = &mut def.body {
+            outputs.extend(fields.iter().map(|(name, ty)| (name.clone(), ty.oid())));
         }
     }
     *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;

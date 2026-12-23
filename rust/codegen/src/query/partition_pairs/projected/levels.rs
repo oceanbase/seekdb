@@ -148,7 +148,7 @@ impl Request {
                     Predicate::Logical { .. } => {
                         Some(field(access::integer_intervals(p)?.0)?.relation.0)
                     }
-                    Predicate::NullTest {
+                    Predicate::NullTest { row_width: None,
                         operand: Expr::Column(ColumnRef::Column(v)),
                         negated: false,
                     } => Some(v.relation.0),

@@ -82,7 +82,7 @@ impl<'a> RelationNames<'a> {
         Ok(label)
     }
 
-    pub(crate) fn convert(&self, value: &ScalarValue) -> Result<ScalarValue, scalar::Error> {
+    pub(crate) fn convert(&self, value: &ScalarValue) -> error::Result<ScalarValue> {
         use scalar::Error;
         match (value.as_i64(),value.as_bytes()) {
             (Ok(Some(n)),_) => {
@@ -100,12 +100,10 @@ impl<'a> RelationNames<'a> {
                     .ok_or(Error::MissingInput)?
                     .resolver()
                     .map_err(|_| Error::InvalidRow)?;
-                let oid = lookup(resolver, text)
-                    .map_err(|_| Error::InvalidText)?
-                    .ok_or(Error::UndefinedRelation)?;
+                let oid = lookup(resolver, text)?;
                 Ok(ScalarValue::bigint(oid.into()))
             }
-            _ => Err(Error::TypeMismatch),
+            _ => Err(Error::TypeMismatch.into()),
         }
     }
 }

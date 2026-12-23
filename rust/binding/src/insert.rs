@@ -678,7 +678,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Constant(_) | OperandInput::BitString(..)
         | OperandInput::Temporal(..) | OperandInput::StatementTimestamp { .. }
         | OperandInput::Parameter(_)
-        | OperandInput::PlVariable { .. }
+        | OperandInput::ParameterCandidate { .. }
         | OperandInput::Column(_)
         | OperandInput::InsertedColumn(_) => true,
         OperandInput::BinaryOperator { operands, .. } => operands

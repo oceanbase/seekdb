@@ -31,6 +31,7 @@ fn argument(item: &ProjectionItem) -> Option<usize> {
             let Kind::SessionCall {
                 function: SessionFunction::DomainInput(oid, _),
                 arguments,
+                ..
             } = expr.kind()
             else {
                 return None;

@@ -99,7 +99,7 @@ pub(super) fn exclusion<C: PlanCatalog>(
 ) -> Result<bool, C::Error> {
     let (
         Inner::Table(table),
-        [Predicate::NullTest {
+        [Predicate::NullTest { row_width: None,
             operand: Expr::Column(ColumnRef::Column(v)),
             negated: false,
         }],

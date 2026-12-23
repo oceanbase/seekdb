@@ -1,0 +1,83 @@
+--disable_query_log
+CREATE TABLE handler_log(k int PRIMARY KEY, n int);
+--delimiter //
+CREATE FUNCTION handler_next(v int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  IF v = 2 THEN RAISE EXCEPTION 'rejected'; END IF;
+  RETURN v + 10;
+END $$//
+CREATE FUNCTION handler_sql(int) RETURNS int LANGUAGE sql AS $$
+  SELECT handler_next($1) LIMIT 1
+$$//
+CREATE FUNCTION handler_adjust() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.n := handler_sql(NEW.k);
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER adjust BEFORE INSERT ON handler_log FOR EACH ROW EXECUTE FUNCTION handler_adjust();
+BEGIN;
+--delimiter //
+DO $$
+DECLARE i int; c refcursor := 'inside_error';
+BEGIN
+  FOR i IN SELECT g FROM generate_series(1,3) g LOOP
+    BEGIN
+      IF i = 2 THEN
+        INSERT INTO handler_log VALUES (9,0);
+        OPEN c FOR SELECT k FROM handler_log;
+      END IF;
+      INSERT INTO handler_log VALUES (i,0);
+    EXCEPTION WHEN raise_exception THEN
+      OPEN c FOR SELECT k,n FROM handler_log ORDER BY k;
+    END;
+  END LOOP;
+END $$//
+--delimiter ;
+FETCH ALL FROM inside_error;
+COMMIT;
+SELECT k,n FROM handler_log ORDER BY k;
+DROP TABLE handler_log;
+DROP FUNCTION handler_adjust(), handler_sql(int), handler_next(int);
+
+--error 42704
+DO LANGUAGE missing_language $$ this is not a PL body $$;
+--error 42704
+CREATE FUNCTION missing_fn() RETURNS int AS $$ invalid $$ LANGUAGE missing_language;
+--error 42704
+CREATE FUNCTION missing_trg() RETURNS trigger LANGUAGE missing_language AS $$ invalid $$;
+CREATE TABLE inline_log (v int);
+--delimiter //
+DO LANGUAGE "plpgsql" $$ BEGIN INSERT INTO inline_log VALUES (1); END $$//
+DO $$ BEGIN INSERT INTO inline_log VALUES (2); END $$ LANGUAGE PLPGSQL//
+--delimiter ;
+SELECT v FROM inline_log ORDER BY v;
+DROP TABLE inline_log;
+CREATE TABLE iface_log(k int PRIMARY KEY, v text);
+--delimiter //
+DO $pl$
+DECLARE n int; msg text; cnt int;
+BEGIN
+    INSERT INTO iface_log VALUES (1,'into; using') RETURNING k INTO STRICT n;
+    SELECT /* into ; */ v INTO STRICT msg FROM iface_log WHERE k = n;
+    EXECUTE 'UPDATE iface_log SET v = $1 WHERE k = $2 RETURNING k' INTO STRICT n USING msg || '; done', n;
+    GET DIAGNOSTICS cnt := ROW_COUNT;
+    INSERT INTO iface_log VALUES (n+1, cnt::text);
+    SELECT $q$; into ;$q$ INTO msg;
+    INSERT INTO iface_log VALUES (3,msg);
+END $pl$//
+--delimiter ;
+SELECT * FROM iface_log ORDER BY k;
+CREATE TABLE coords(x int,y text);
+--delimiter //
+CREATE FUNCTION point_info(n int) RETURNS coords LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE p coords;
+BEGIN p.y := 'axis'; p.x := n+1; RETURN p; END $$//
+--delimiter ;
+SELECT (point_info(4)).x AS x, (point_info(2)).y AS y;
+CREATE UNIQUE INDEX iface_coords ON iface_log (((point_info(k)).x));
+INSERT INTO iface_log VALUES (5,'last');
+SELECT (point_info(k)).x AS x FROM iface_log ORDER BY k;
+DROP TABLE iface_log;
+DROP FUNCTION point_info(int);
+DROP TABLE coords;

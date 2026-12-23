@@ -114,14 +114,6 @@ pub enum Error {
     RemoveFunctionDefaults,
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
     TriggerExists(String, String),
-    #[error("cannot drop trigger {0} on table {1} because trigger {0} on table {2} requires it")]
-    InheritedTrigger(String, String, String),
-    #[error(r#""{0}" is a partitioned table"#)]
-    PartitionedRowTransition(String),
-    #[error("ROW triggers with transition tables are not supported on partitions")]
-    PartitionRowTransition,
-    #[error(r#"trigger "{0}" prevents table "{1}" from becoming a partition"#)]
-    AttachRowTransition(String, String),
     #[error(r#"trigger "{trigger}" prevents table "{table}" from becoming {kind}"#,
         kind = if *.partition { "a partition" } else { "an inheritance child" })]
     TransitionTriggerOnChild { trigger: String, table: String, partition: bool },
@@ -420,8 +412,6 @@ pub enum Error {
     PinnedOwnership(&'static str, String),
     #[error("cannot drop desired object(s) because other objects depend on them")]
     ObjectsInUse(Vec<Dependent>),
-    #[error("only superuser can define a leakproof function")]
-    LeakproofRequiresSuperuser,
     #[error("permission denied to {0}")]
     RolePermission(String, String),
     #[error(r#"must inherit privileges of role "{0}""#)]

@@ -15,6 +15,7 @@
 //! Boundaries are typed once at DDL time. The same comparison handles
 //! overlap, validation of existing tuples, direct leaf writes and routing.
 use super::*;
+mod array_hash;
 mod attributes;
 mod conflict;
 mod tree;
@@ -22,7 +23,6 @@ mod join;
 pub use join::JoinRestriction;
 pub(crate) use tree::Dispatch;
 mod keys;
-mod array_hash;
 mod record;
 pub(crate) use record::RecordOrder;
 pub(crate) use attributes::AttributeMap;
@@ -51,7 +51,7 @@ impl KeyOrder {
             return Ok(Self::Int4Range);
         }
         if class.opcintype == Oid::ANYARRAY {
-            return values::order_key::ArrayOrder::new(input).map(Self::Array).ok_or(Error::InvalidCatalog);
+            return Ok(Self::Array(input));
         }
         if class.oid >= Oid(crate::FIRST) {
             let method = IndexMethod::from_oid(class.opcmethod)?;
@@ -89,6 +89,10 @@ impl KeyOrder {
             (Self::Int4Range, Datum::Text(a), Datum::Text(b)) => {
                 let parse = |v: &[u8]| sql_types::postgres::Int4Range::from_bytes(v).ok_or(Error::InvalidCatalog);
                 parse(a)?.cmp(&parse(b)?)
+            }
+            (Self::Array(Oid::NUMERIC_ARRAY), Datum::Text(a), Datum::Text(b)) => {
+                let order = values::order_key::ArrayOrder::new(Oid::NUMERIC_ARRAY).ok_or(Error::InvalidCatalog)?;
+                order.compare(a, b).map_err(|_| Error::InvalidCatalog)?
             }
             (Self::Array(ty), Datum::Text(a), Datum::Text(b)) => {
                 let parse = |bytes: &[u8]| std::str::from_utf8(bytes).ok()
@@ -296,8 +300,11 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
                 let key = (*n as u32) ^ if *n >= 0 { high } else { !high };
                 hash_bytes(&key.to_le_bytes())
             }
-            (KeyOrder::Array(order), Datum::Text(value)) => array_hash::hash(*order, value)?,
             (KeyOrder::BlankPadded, Datum::Text(value)) => hash_bytes(unpad(value)),
+            (KeyOrder::Array(ty @ (Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)), Datum::Text(value)) => {
+                let order = values::order_key::ArrayOrder::new(*ty).ok_or(Error::InvalidCatalog)?;
+                array_hash::hash(order, value)?
+            }
             (_, Datum::Text(value)) => hash_bytes(value),
         };
         hash ^= part

@@ -19,6 +19,12 @@ use catalog_storage::IndexSource;
 use std::collections::BTreeSet;
 use storage_row::RowRead;
 
+/// Projected key and optional covering value for index backfill.
+pub struct IndexProjection {
+    pub key: Vec<u8>,
+    pub value: Option<Vec<u8>>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexKind {
     Ordinary,
@@ -341,7 +347,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         column: u64,
         kind: IndexKind,
         concurrently: bool,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<IndexProjection>>,
     ) -> error::Result<()> {
         self.build_projected_index(
             name.into(),
@@ -353,7 +359,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             catalog::IndexAccess::Btree,
             Vec::new(),
             None,
-            |key, row| Ok(project(key, row)?.into_iter().collect()),
+            |key, row| Ok(project(key, row)?.into_iter()
+                .map(|entry| storage_row::IndexRow { key: entry.key, value: entry.value })
+                .collect()),
         ).map(|_| ())
     }
 

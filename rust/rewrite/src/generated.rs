@@ -68,7 +68,7 @@ fn expand<'a>(
         use query::{ColumnRef, Expr, LogicalOperator, Predicate};
         let Predicate::Logical { operator: LogicalOperator::Or, operands } = predicate else { continue };
         let impossible = |e: &Expr| matches!(e, Expr::Predicate(test) if matches!(test.as_ref(),
-            Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: false }
+            Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: false, row_width: None }
             if !v.generated && !v.column_type.nullable && !nullable.contains(&v.relation.0)
                 && matches!(q.relations.get(v.relation.0), Some(RangeTableEntry::Table(_)))));
         operands.retain(|e| !impossible(e));

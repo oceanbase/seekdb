@@ -301,7 +301,7 @@ impl References {
                 let name = if new.is_some() { &action.events.on_update } else { &action.events.on_delete };
                 let Some(name) = name.clone() else { continue };
                 let previous = project(old, &action.slots);
-                let Some(key) = row_store::equality_key(&previous)? else {
+                let Some(key) = leaf.codec().reference_key(&action.slots, &previous)? else {
                     continue;
                 };
                 let next = new.map(|row| project(row.image, &action.slots));
@@ -349,7 +349,7 @@ impl Writer<'_> {
                 }
                 let slots = key.slots(source, true)?;
                 let values = project(before, &slots);
-                let Some(encoded) = row_store::equality_key(&values)? else { continue };
+                let Some(encoded) = source.codec().reference_key(&slots, &values)? else { continue };
                 catalog.lock_relation(&self.engine.catalog_transaction(self.tx), key.child, ObjectLockMode::RowExclusive, false)?;
                 let action = self.references.departures.entry(key.oid).or_insert_with(|| ActionPlan {
                     events, key: Arc::new(key), slots, validation: None,
@@ -603,7 +603,7 @@ impl Action {
                 let old = projected.as_ref();
                 let mut compared = project(old, &slots);
                 coerce_parent_key(&parent, &target, &mut compared);
-                let Some(key) = row_store::equality_key(&compared)? else {
+                let Some(key) = parent.codec().reference_key(&target, &compared)? else {
                     continue;
                 };
                 let Some((source, next)) = self.changes.get(&key) else {

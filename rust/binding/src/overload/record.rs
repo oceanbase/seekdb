@@ -161,7 +161,13 @@ pub(super) fn array(
     };
     if let Expr::Call { function: Function::ArrayConstructor, operands, .. } = value {
         let fields = operands.into_vec().into_iter()
-            .map(|row| convert(row, context))
+            .map(|row| {
+                if matches!(row, Expr::Call { function: Function::ArrayConstructor, .. }) {
+                    array(catalog, row, target.clone(), element, context)
+                } else {
+                    convert(row, context)
+                }
+            })
             .collect::<error::Result<Vec<_>>>()?;
         return Ok(Expr::Call {
             sql: None, function: Function::ArrayConstructor, operands: fields.into(),

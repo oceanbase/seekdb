@@ -98,7 +98,7 @@ pub(in crate::session::write) fn inline_values(
     // Every match has a non-NULL key. Only the null-extended row can
     // trigger WHEN NOT MATCHED, even if several targets match the key.
     *kind = JoinKind::Left;
-    q.filter.insert(0, Predicate::NullTest { operand: left.clone(), negated: false });
+    q.filter.insert(0, Predicate::NullTest { row_width: None, operand: left.clone(), negated: false });
     *conditions = terms;
     Some(())
 }

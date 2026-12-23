@@ -54,7 +54,7 @@ pub(super) fn expand<'a>(
         return None;
     };
     if !def.returns_set
-        || def.plpgsql
+        || def.language.is_procedural()
         || def.strict
         || def.volatility == Volatility::Volatile
         || !def.notices.is_empty()

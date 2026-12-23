@@ -254,7 +254,6 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         catalog,
     ).map(|result| result.map(|mut query| {
         query.options = value_options;
-        query.options.values_list = set.values_list;
         query
     }))
 }

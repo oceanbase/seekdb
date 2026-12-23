@@ -186,7 +186,7 @@ impl Ordered {
         slot: InputSlot,
         filter: Option<InputSlot>,
         order: &[SortKey],
-        memory: &mut Reservation<'_>,
+        memory: &mut Reservation,
     ) -> Result<(), E> {
         if Accumulator::input(program, row, slot, filter)?.is_none() {
             return Ok(());
@@ -201,7 +201,7 @@ impl Ordered {
     pub(super) fn store<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         tuple: &[ScalarValue],
-        memory: &mut Reservation<'_>,
+        memory: &mut Reservation,
     ) -> Result<(), E> {
         let entry = SortRow::new(tuple.to_vec(), self.rows.len(), false)?;
         memory.grow(entry.retained_bytes())?;
@@ -218,7 +218,7 @@ impl Ordered {
         distinct: bool,
         layout: &RowLayout,
         eval: EvalContext<'_>,
-        memory: &mut Reservation<'_>,
+        memory: &mut Reservation,
         check: &dyn Fn() -> Result<(), E>,
     ) -> Result<Accumulator, E> {
         let mut acc = Accumulator::new(program);
@@ -248,9 +248,9 @@ impl Ordered {
         distinct: bool,
         presorted: bool,
         layout: &RowLayout,
-        memory: &mut Reservation<'_>,
+        memory: &mut Reservation,
         check: &dyn Fn() -> Result<(), E>,
-        mut advance: impl FnMut(&[ScalarValue], &mut Reservation<'_>) -> Result<(), E>,
+        mut advance: impl FnMut(&[ScalarValue], &mut Reservation) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut keys = SortKey::bind_all(order, layout)?;
         for key in &mut keys {

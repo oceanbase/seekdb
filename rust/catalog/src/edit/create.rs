@@ -118,7 +118,6 @@ impl CatalogEdit<'_> {
             class.relpersistence = "u".into();
         }
         if let Some((owner, bound, _)) = parent {
-            w.inherit_triggers(owner, &mut class, None)?;
             w.inherit(owner, &mut class, bound)?;
         }
         let primary = schema.primary_key().is_some();

@@ -42,10 +42,9 @@ pub(crate) enum OperandInput<'sql> {
     NumericOverflow(usize),
     BitString(&'sql [u8], bool, usize),
     Parameter(usize),
-    PlVariable { path: &'sql [Node], index: usize, mode: parser::VariableConflict },
+    ParameterCandidate { path: &'sql [Node], index: usize, mode: parser::NameConflict<'sql> },
     ViewVariable,
     BinaryOperator {
-        offset: Option<usize>,
         schema: Option<&'sql str>,
         symbol: &'sql str,
         offset: Option<usize>,
@@ -170,7 +169,7 @@ impl<'sql> OperandInput<'sql> {
                 if name.eq_ignore_ascii_case("element_at") && args.len() >= 2 {
                     return Some(Self::Array(
                         query::Function::ArrayElement, crate::boolean::offset(node),
-                        Box::new([read(array)?, read(key)?]),
+                        args.iter().map(read).collect::<Option<_>>()?,
                     ));
                 }
             }
@@ -208,6 +207,10 @@ impl<'sql> OperandInput<'sql> {
         }
         if let Some(call) = node.function_syntax() {
             return crate::function::CallInput::read(call, crate::boolean::offset(node), context, depth);
+        }
+
+        if let Some((index, path, mode)) = node.external_parameter() {
+            return Some(Self::ParameterCandidate { path, index, mode });
         }
 
         if let Some(literal) = node.literal() {
@@ -430,7 +433,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::WholeRow(_) | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            Self::ParameterCandidate { .. } | Self::WholeRow(_) | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
             Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
@@ -460,20 +463,39 @@ impl<'sql> OperandInput<'sql> {
         context: BindingContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog,
-        target: &SqlType,
+        target: &sql_types::SqlType,
     ) -> error::Result<Option<Expr>> {
-        let Self::Array(query::Function::ArrayConstructor, _, operands) = self else {
+        let Self::Array(query::Function::ArrayConstructor, _, items) = self else {
             return self.bind(scope, context, location, parameters);
         };
         let Some(catalog) = parameters.builtins() else { return Ok(None) };
-        let mut values = Vec::with_capacity(operands.len());
-        for operand in operands {
-            let Some(value) = operand.bind_array_input(scope, context, location, parameters, target)? else {
+        let element = if let Some(oid) = target.record_element() {
+            catalog.declaration(oid)?
+        } else {
+            let oid = target.oid().array_element().ok_or_else(sql_error::unsupported)?;
+            sql_types::SqlType::from_catalog(oid, target.typmod(), oid.default_collation())
+                .ok_or_else(sql_error::unsupported)?
+        };
+        let mut operands = Vec::with_capacity(items.len());
+        for item in items.iter() {
+            let Some(expr) = item.bind_array_input(scope, context, location, parameters, target)? else {
                 return Ok(None);
             };
-            values.push(value);
+            let nested = expr.try_return_type().is_some_and(|ty| {
+                ty.oid().is_true_array() || ty.record_element().is_some()
+            });
+            let destination = if nested { target } else { &element };
+            operands.push(crate::overload::coerce(
+                catalog, expr, destination.clone(), sql_types::postgres::routines::Coercion::Explicit,
+            )?);
         }
-        crate::overload::array_constructor(catalog, values, Some(target)).map(Some)
+        Ok(Some(Expr::Call {
+            function: query::Function::ArrayConstructor,
+            operands: operands.into(),
+            return_type: target.clone(),
+            nullable: false,
+            sql: None,
+        }))
     }
 
     pub(crate) fn bind(
@@ -637,6 +659,37 @@ impl<'sql> OperandInput<'sql> {
             Self::StatementTimestamp { utc, with_zone, precision, keyword, explicit_precision } =>
                 Expr::StatementTimestamp { utc:*utc, with_zone:*with_zone, precision:*precision,
                     keyword:*keyword, explicit_precision:*explicit_precision },
+            Self::ParameterCandidate { path, index, mode } => {
+                if *mode == parser::NameConflict::PreferParameter {
+                    return Self::Parameter(*index).bind(scope, context, location, parameters);
+                }
+                let input = Namespace {
+                    output: if location == ColumnScope::Order { None } else { scope.output },
+                    ..*scope
+                };
+                match Self::Column(path).bind(&input, context, location, parameters) {
+                    Ok(Some(column)) if *mode == parser::NameConflict::PreferColumn => return Ok(Some(column)),
+                    Ok(Some(_)) => {
+                        let name = path.iter().map(|n| String::from_utf8_lossy(n.as_text())).collect::<Vec<_>>().join(".");
+                        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::AMBIGUOUS_COLUMN,
+                            format!(r#"column reference "{name}" is ambiguous"#));
+                        if let parser::NameConflict::Error(detail) = mode {
+                            report.detail = Some((*detail).into());
+                        }
+                        return Err(report.at_offset(path[0].span().start).into());
+                    }
+                    Ok(None) => return Ok(None),
+                    // A qualified PL record field may have no matching FROM
+                    // entry. Only a resolved parameter candidate can fall back.
+                    Err(error) if matches!(error.downcast_ref::<LookupError>(),
+                        Some(LookupError::UnknownColumn(..) | LookupError::MissingTable(..) | LookupError::MissingField(..)))
+                        || error.downcast_ref::<sql_error::LocatedDiagnostic>().is_some_and(|e|
+                            e.diagnostic.state == sql_error::SqlState::UNDEFINED_COLUMN
+                                || (path.len() > 1 && e.diagnostic.state == sql_error::SqlState::UNDEFINED_TABLE)) =>
+                        return Self::Parameter(*index).bind(scope, context, location, parameters),
+                    Err(error) => return Err(error),
+                }
+            }
             Self::Parameter(index) => {
                 let index = *index;
                 let parameter = match parameters.parameter(index) {
@@ -659,6 +712,16 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 let ty = value.sql_type().ok_or_else(sql_error::unsupported)?;
+                if ty.oid() == Oid::RECORD && matches!(&value, Expr::Call { sql: Some(f), .. } if f.routine_call().is_some() && !f.returns_set) {
+                    let (slot, (_, result)) = value.output_fields().into_iter().enumerate()
+                        .find(|(_, (field, _))| field == name)
+                        .ok_or_else(|| sql_error::Diagnostic::error(
+                            sql_error::SqlState::UNDEFINED_COLUMN,
+                            format!(r#"could not identify column "{name}" in record data type"#),
+                        ).at_offset(*offset))?;
+                    let ty = parameters.builtins().ok_or_else(sql_error::unsupported)?.declaration(result)?;
+                    return crate::overload::call(query::Function::Field(slot), vec![value], ty).map(Some);
+                }
                 if ty.builtin().is_some() || ty.record_element().is_some() {
                     let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
                     // SQL field notation also admits unary routines and type
@@ -739,33 +802,24 @@ impl<'sql> OperandInput<'sql> {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 // An explicit target supplies the element type before unknown
                 // literals and parameters default to text, even for ARRAY[].
-                if let (Self::Array(query::Function::ArrayConstructor, _, items), []) =
-                    (&**value, modifiers.as_ref())
-                {
+                if matches!(&**value, Self::Array(query::Function::ArrayConstructor, _, _)) {
                     let oid = crate::overload::cast_type_oid(catalog, *schema, name)?;
-                    if let Some(element) = oid.as_builtin().and_then(|ty| ty.array_element()) {
-                        use sql_types::postgres::routines::Coercion;
-                        let mut operands = Vec::with_capacity(items.len());
-                        for item in items.iter() {
-                            let Some(expr) = item.bind(scope, context, location, parameters)? else {
-                                return Ok(None);
-                            };
-                            let target = if expr.try_return_type().is_some_and(|ty| ty.oid().is_true_array()) {
-                                oid
-                            } else {
-                                element
-                            };
-                            operands.push(crate::overload::coerce(
-                                catalog, expr, target.sql_type(), Coercion::Explicit,
-                            )?);
-                        }
-                        return Ok(Some(Expr::Call {
-                            function: query::Function::ArrayConstructor,
-                            operands: operands.into(),
-                            return_type: oid.sql_type(),
-                            nullable: false,
-                            sql: None,
-                        }));
+                    let target = if oid.is_true_array() {
+                        let sizes = modifiers.iter().map(|m| {
+                            std::str::from_utf8(m.as_text()).ok().and_then(|s| s.parse::<i32>().ok())
+                                .ok_or_else(|| sql_error::Diagnostic::error(
+                                    sql_error::SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier",
+                                ))
+                        }).collect::<Result<Vec<_>, _>>()?;
+                        Some(crate::overload::builtin_declaration(oid, name, &sizes)?)
+                    } else if !oid.is_builtin() && modifiers.is_empty() {
+                        catalog.named_array_type(oid)?
+                    } else {
+                        None
+                    };
+                    if let Some(target) = target {
+                        return value.bind_array_input(scope, context, location, parameters, &target)
+                            .map_err(|err| crate::diagnostic::locate(err, *cast_offset));
                     }
                 }
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };

@@ -9,6 +9,7 @@ NOTICE	00000	read 1 first
 k	v
 1	first
 2	new
+Warnings:
 NOTICE	00000	id 1 now 5, rows 1
 NOTICE	00000	missing <NULL> rows 0
 id	n

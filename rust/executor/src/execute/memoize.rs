@@ -18,7 +18,7 @@ use super::*;
 use crate::{memory::Reservation, plan::InnerReuse};
 use std::{collections::HashMap, rc::Rc};
 
-type Batch<'m> = (Vec<Vec<ScalarValue>>, Reservation<'m>);
+type Batch = (Vec<Vec<ScalarValue>>, Reservation);
 
 #[derive(PartialEq, Eq, Hash)]
 enum Key {
@@ -48,13 +48,13 @@ impl Key {
     }
 }
 
-pub(super) struct Cache<'m> {
+pub(super) struct Cache {
     strategy: InnerReuse,
-    entries: HashMap<[Key; 2], Rc<Batch<'m>>>,
+    entries: HashMap<[Key; 2], Rc<Batch>>,
     remaining: usize,
 }
 
-impl<'m> Cache<'m> {
+impl Cache {
     pub(super) fn new(strategy: InnerReuse, memory: &MemoryBudget) -> Self {
         Self {
             strategy,
@@ -69,8 +69,8 @@ impl<'m> Cache<'m> {
         &mut self,
         outer: &[ScalarValue],
         mut stats: Option<&mut crate::CacheStats>,
-        run: impl FnOnce() -> Result<Batch<'m>, E>,
-    ) -> Result<Rows<'m>, E> {
+        run: impl FnOnce() -> Result<Batch, E>,
+    ) -> Result<Rows, E> {
         let read = |slot: scalar::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
         let key = match self.strategy {
             InnerReuse::Memoize { slot, .. } => {
@@ -113,13 +113,13 @@ impl<'m> Cache<'m> {
     }
 }
 
-pub(super) enum Rows<'m> {
-    Owned(std::vec::IntoIter<Vec<ScalarValue>>, Reservation<'m>),
-    Shared(Rc<Batch<'m>>, usize),
+pub(super) enum Rows {
+    Owned(std::vec::IntoIter<Vec<ScalarValue>>, Reservation),
+    Shared(Rc<Batch>, usize),
 }
 
-impl<'m> Rows<'m> {
-    fn consume((values, reservation): Batch<'m>) -> Self {
+impl Rows {
+    fn consume((values, reservation): Batch) -> Self {
         Self::Owned(values.into_iter(), reservation)
     }
 

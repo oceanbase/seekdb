@@ -511,7 +511,7 @@ impl WriteView {
                 if let Some((_, old)) = self.rule.as_ref().and_then(|a| a.key) {
                     let operand = self.columns.get(old as usize - 1)
                         .ok_or(catalog::Error::InvalidCatalog)?.expression.clone();
-                    filter.push(query::Predicate::NullTest { operand, negated: true });
+                    filter.push(query::Predicate::NullTest { row_width: None, operand, negated: true });
                 }
                 if let BoundWrite::Update { assignments, .. } = write {
                     self.assignments(destination, assignments, false, &mut calls)?;

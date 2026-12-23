@@ -1708,8 +1708,10 @@ macro_rules! builtin_procedures {
 
             // Overloads that participate in SQL resolution and regproc name
             // qualification, even without local value representations.
-            LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
-            UPPER_RANGE = 3849: upper(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
+            INT4_RANGE_2 = 3840: int4range(INT4, INT4) -> INT4_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::INT4_RANGE));
+            INT4_RANGE_3 = 3841: int4range(INT4, INT4, TEXT) -> INT4_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::INT4_RANGE));
+            LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RangeBound { upper: false, subtype: Oid::INVALID });
+            UPPER_RANGE = 3849: upper(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RangeBound { upper: true, subtype: Oid::INVALID });
             LOWER_MULTIRANGE = 4235: lower(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
             UPPER_MULTIRANGE = 4236: upper(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
 

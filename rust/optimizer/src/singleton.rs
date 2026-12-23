@@ -276,6 +276,7 @@ fn push_union_filter(q: &mut Query<'_>) -> Option<()> {
         [Predicate::NullTest {
             operand: Expr::Column(ColumnRef::Column(v)),
             negated: true,
+            row_width: None,
         }] => (v, true),
         _ => return None,
     };
@@ -344,6 +345,7 @@ fn push_union_filter(q: &mut Query<'_>) -> Option<()> {
                 branch.query.filter.push(Predicate::NullTest {
                     operand: expr.clone(),
                     negated: true,
+                    row_width: None,
                 });
             }
         } else if !matches!(expr, Expr::Boolean(true)) {

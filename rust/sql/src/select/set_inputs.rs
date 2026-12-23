@@ -251,7 +251,7 @@ fn add_filter(filters: &mut Vec<Predicate>, predicate: Predicate) {
                 .is_some_and(|t| t.is_signed_integer())
             && codegen::key_comparison(operator) == Some(query::Comparison::Eq) =>
         {
-            filters.push(Predicate::NullTest {
+            filters.push(Predicate::NullTest { row_width: None,
                 operand: left,
                 negated: true,
             });

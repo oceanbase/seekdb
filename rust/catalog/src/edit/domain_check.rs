@@ -298,7 +298,7 @@ impl CatalogEdit<'_> {
             return Ok(None);
         }
         let check = (row.contype != "n")
-            .then(|| read.compile_domain_check(row, 0, &domain.typname)).transpose()?;
+            .then(|| read.compile_domain_check(row, 0, &domain.typname, domain.typnamespace)).transpose()?;
         Ok(Some(DomainValidation { scans, check }))
     }
 }

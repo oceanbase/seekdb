@@ -45,7 +45,14 @@ impl Expansion {
                 // A function scan exposes each column separately. In a
                 // target list each row occupies a single composite slot.
                 let ty = expr.result_type().base_type();
-                let fields = if ty.is_composite() {
+                // Stored routines without a scan descriptor already return
+                // one record value per row, including a typed NULL record.
+                let packed = matches!(expr.kind(), scalar::PhysicalExprKind::SessionCall {
+                    function: sql_types::postgres::routines::SessionFunction::Stored(_), fields, ..
+                } if fields.is_empty());
+                let fields = if packed {
+                    None
+                } else if ty.is_composite() {
                     Some(eval.functions.services.composite_types(ty.oid())?)
                 } else {
                     ty.record_fields().filter(|fields| !fields.is_empty()).map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())

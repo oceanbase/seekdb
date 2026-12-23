@@ -97,10 +97,10 @@ struct Entry<V> {
     values: V,
 }
 
-pub(super) struct Table<'a, V> {
+pub(super) struct Table<V> {
     slots: Vec<Option<Entry<V>>>,
     members: usize,
-    retained: Reservation<'a>,
+    retained: Reservation,
     key: Vec<u8>,
 }
 
@@ -131,8 +131,8 @@ fn insert<V>(slots: &mut [Option<Entry<V>>], mut index: usize, mut entry: Entry<
     }
 }
 
-impl<'a, V: 'a> Table<'a, V> {
-    pub(super) fn new(budget: &'a MemoryBudget) -> Self {
+impl<V> Table<V> {
+    pub(super) fn new(budget: &MemoryBudget) -> Self {
         Self {
             slots: Vec::new(),
             members: 0,
@@ -192,7 +192,7 @@ impl<'a, V: 'a> Table<'a, V> {
             .values)
     }
 
-    pub(super) fn into_groups(self) -> impl Iterator<Item = V> + 'a {
+    pub(super) fn into_groups(self) -> impl Iterator<Item = V> {
         // Iterate backwards starting at the first empty bucket, so a probe
         // chain that wraps around bucket zero stays contiguous.
         let start = self.slots.iter().position(Option::is_none).unwrap_or(0);

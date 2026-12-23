@@ -165,16 +165,9 @@ pub struct GeneratorTable<'a> {
     pub function_source: bool,
     pub ordinality: bool,
     pub columns: &'a [Node],
-    definitions: &'a [Node],
     pub argument: &'a Node,
     pub alias: Option<&'a Node>,
     pub name: &'a [u8],
-}
-
-impl<'a> GeneratorTable<'a> {
-    pub fn column_definitions(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
-        self.definitions.iter().map(|arg| (&arg.children[1], &arg.children[0]))
-    }
 }
 
 pub struct HybridSearchTable<'a> {
@@ -272,7 +265,6 @@ impl CommonTable<'_> {
 }
 
 pub struct SetQuery<'a> {
-    pub values_list: bool,
     pub operator: SetOperator,
     pub operands: &'a [Node],
 }
@@ -596,30 +588,6 @@ impl Node {
         node
     }
 
-    pub(crate) fn with_returning(self, projection: Vec<Node>) -> Result<Self, &'static str> {
-        let table = match self.kind {
-            Kind::Insert => insert_target(&self),
-            Kind::Update | Kind::Delete => match list(&self, Kind::FromList) {
-                [table] => table,
-                _ => return Err("single RETURNING target"),
-            },
-            _ => return Err("RETURNING target"),
-        };
-        let targets = Node::select(Box::new(crate::node::Select {
-            from: vec![table.copy_subtree()],
-            projection,
-            ..Default::default()
-        }))?;
-        Ok(Node::new(Kind::Returning, vec![self, targets]))
-    }
-
-    pub fn returning(&self) -> Option<(&Node, &Node)> {
-        match (self.kind, self.children.as_slice()) {
-            (Kind::Returning, [write, targets]) => Some((write, targets)),
-            _ => None,
-        }
-    }
-
     pub fn as_delete(&self) -> Option<Delete<'_>> {
         if self.kind != Kind::Delete
             || !self.children.iter().all(|node| {
@@ -816,7 +784,6 @@ impl Node {
             return Some(GeneratorTable {
                 function_source: true,
                 ordinality: self.value == 2,
-                definitions: child(self, Kind::ExprList).map_or(&[], |n| &n.children),
                 columns: child(self, Kind::DerivedColumns).map_or(&[], |n| &n.children),
                 argument: call,
                 alias: table_has_alias(self).then(|| table_alias(self)),
@@ -833,7 +800,6 @@ impl Node {
         Some(GeneratorTable {
             function_source: false,
             ordinality: false,
-            definitions: &[],
             columns: &[],
             argument,
             alias: table_has_alias(self).then(|| table_alias(self)),
@@ -1170,7 +1136,6 @@ impl<'a> Query<'a> {
     pub fn set_query(self) -> Option<SetQuery<'a>> {
         let operator = query_set_operator(self.0);
         (operator != SetOperator::None).then(|| SetQuery {
-            values_list: set(self.0).is_some_and(|node| node.value == 1),
             operator,
             operands: query_set_operands(self.0),
         })

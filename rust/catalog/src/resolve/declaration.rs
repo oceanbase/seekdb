@@ -34,12 +34,13 @@ impl Resolver<'_, '_> {
     }
 
     pub fn range_type(self, oid: Oid) -> Result<Option<SqlType>> {
+        if oid == Oid::INT4_RANGE {
+            return Ok(Some(oid.sql_type()));
+        }
         if oid < Oid(crate::FIRST) || !self.type_definition(oid)?.is_some_and(|t| t.typtype == "r") {
             return Ok(None);
         }
-        let ty = self.resolve_type(oid, -1, Oid::INVALID)?;
-        let subtype = ty.range_subtype().ok_or(Error::InvalidCatalog)?;
-        Ok((self.resolve_type(subtype, -1, Oid::INVALID)?.base_type().oid() == Oid::INT4).then_some(ty))
+        self.resolve_type(oid, -1, Oid::INVALID).map(Some)
     }
 
     pub fn type_preference(self, ty: Oid) -> Result<(u8, bool)> {
@@ -186,15 +187,6 @@ impl Resolver<'_, '_> {
 }
 
 impl TypeDefinition {
-    pub(crate) fn builtin_kind(ty: Oid) -> &'static str {
-        match ty {
-            Oid::INT4_RANGE => "r",
-            Oid::INT4_MULTIRANGE => "m",
-            _ if ty.pseudo() => "p",
-            _ => "b",
-        }
-    }
-
     fn validate(&self, reader: Reader<'_>) -> Result<()> {
         check_name(&self.typname)?;
         if self.oid == Oid::INVALID
@@ -209,7 +201,7 @@ impl TypeDefinition {
         if let Some(ty) = self.oid.as_builtin() {
             if self.typnamespace != PG_CATALOG
                 || self.typname != ty.name()
-                || self.typtype != Self::builtin_kind(ty)
+                || self.typtype != ty.type_kind()
                 || self.typlen != i64::from(ty.len_bytes())
                 || self.typcollation != ty.default_collation()
             {

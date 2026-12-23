@@ -22,15 +22,15 @@ use std::collections::HashSet;
 
 type Key = Option<i64>;
 
-pub(super) struct Index<'a> {
+pub(super) struct Index {
     pairs: HashSet<(Key, Key)>,
     first: HashSet<Key>,
     second: HashSet<Key>,
-    budget: Reservation<'a>,
+    budget: Reservation,
 }
 
-impl<'a> Index<'a> {
-    fn new(memory: &'a MemoryBudget) -> Self {
+impl Index {
+    fn new(memory: &MemoryBudget) -> Self {
         Self {
             pairs: HashSet::new(),
             first: HashSet::new(),
@@ -86,9 +86,9 @@ pub(super) fn build<'a, R: StatementReader>(
     reader: &R,
     slots: [InputSlot; 2],
     control: ExecContext<'_>,
-    memory: &'a MemoryBudget,
+    memory: &MemoryBudget,
     mut read: Option<&mut u64>,
-) -> Result<Option<Index<'a>>, R::Error> {
+) -> Result<Option<Index>, R::Error> {
     let mut rows = storage.scan(reader, ScanBounds::Full, None)?;
     let mut index = Index::new(memory);
     while let Some(row) = rows.advance()? {

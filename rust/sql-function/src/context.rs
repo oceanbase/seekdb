@@ -66,6 +66,15 @@ pub trait ExecutionServices {
         -> Result<crate::SetRows, FunctionError> {
         self.call_set(function, arguments)
     }
+    fn call_set_in(
+        &self,
+        function: SessionFunction,
+        arguments: &[ScalarValue],
+        result: &sql_types::SqlType,
+        _set: SetContext<'_>,
+    ) -> Result<crate::SetRows, FunctionError> {
+        self.call_set_typed(function, arguments, result)
+    }
     /// Live, non-dropped fields of a named row type in the execution snapshot.
     fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
         Err(FunctionError::MissingInput)

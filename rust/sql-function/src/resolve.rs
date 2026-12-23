@@ -36,6 +36,9 @@ pub trait FunctionCatalog {
     /// pg_type.typcategory and pg_type.typispreferred.
     fn preference(&self, oid: Oid) -> Result<(u8, bool), Self::Error>;
     fn lookup_type(&self, name: &str) -> Result<Option<Oid>, Self::Error>;
+    fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
+        Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
+    }
     fn named_array_element(&self, _array: Oid) -> Result<Option<Oid>, Self::Error> {
         Ok(None)
     }
@@ -60,6 +63,14 @@ impl<E> From<E> for ResolutionError<E> {
 pub trait Signature: Clone {
     fn builtin(&self) -> Option<Routine>;
     fn accepts(&self, count: usize) -> bool;
+    fn expands_variadic(&self) -> bool {
+        self.builtin().is_some_and(Routine::expands_variadic)
+    }
+
+    fn checked_polymorphic(&self) -> bool {
+        false
+    }
+
     fn input_type(&self, index: usize) -> Oid;
 
     fn category_type(&self, index: usize) -> Oid {
@@ -230,9 +241,9 @@ fn prefer_known_type<C: FunctionCatalog + ?Sized, S: Signature>(
 
 fn hidden_by_fixed_signature<S: Signature>(routine: &S, candidates: &[S], arity: usize) -> bool {
     // A fixed signature hides an identical variadic expansion in the same namespace.
-    routine.builtin().is_some_and(Routine::expands_variadic)
+    routine.expands_variadic()
         && candidates.iter().any(|other| {
-            !other.builtin().is_some_and(Routine::expands_variadic)
+            !other.expands_variadic()
                 && other.accepts(arity)
                 && (0..arity).all(|index| other.input_type(index) == routine.input_type(index))
         })
@@ -275,6 +286,13 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         for (index, &source) in inputs.iter().enumerate() {
             let target = routine.input_type(index);
             conversions.push(match source {
+                _ if routine.checked_polymorphic() && target.family().is_some() => ArgumentConversion::Any,
+                Some(ty) if target == Oid::ANY_RANGE => {
+                    if catalog.range_subtype(ty)?.is_none() {
+                        continue 'candidate;
+                    }
+                    ArgumentConversion::Any
+                }
                 _ if target == Oid::ANYCOMPATIBLE && is_operator => {
                     let Some(ty) = source else { continue 'candidate };
                     if ty.array_element().is_some() { continue 'candidate; }

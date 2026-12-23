@@ -153,6 +153,7 @@ pub(crate) struct CommonRows {
 }
 
 pub(crate) struct Access<'a> {
+    pub memory: &'a executor::MemoryBudget,
     /// One pending settings image for the whole write attempt, including
     /// the statements executed to materialize WITH definitions.
     pub statement_settings: Option<&'a RefCell<Option<Box<variables::SessionSettings>>>>,
@@ -319,6 +320,7 @@ impl Access<'_> {
     /// view. Only the preceding definitions are visible in the namespace.
     pub(crate) fn with_common<'a>(&'a self, common: &'a [CommonRows]) -> Access<'a> {
         Access {
+            memory: self.memory,
             prepared: self.prepared, cursors: self.cursors, commands: self.commands,
             statement_settings: self.statement_settings,
             statement: self.statement,
@@ -603,6 +605,12 @@ impl Access<'_> {
         command: crate::write::ViewCommand,
     ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
+        if source.schema.is_none() && self.transition_tables.iter().any(|t| t.name == source.name) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!(r#"relation "{}" cannot be the target of a modifying statement"#, name.table),
+            ).into());
+        }
         // Read-only binding only needs to pin the definition. The executor
         // limits writes to this session's private temporary relations.
         let mode = if self.owner.is_some_and(|tx| tx.is_read_only()) {
@@ -809,6 +817,8 @@ pub(crate) enum Source {
 }
 
 impl ReadCatalog for &Access<'_> {
+    fn languages(&self) -> crate::LanguageRegistry { self.instance.languages }
+
     type Metadata = Source;
     type Table = BindingId;
     type Index = Oid;
@@ -1594,7 +1604,7 @@ pub(crate) fn heap_locator(table: &Relation) -> Option<catalog_types::Column> {
 fn partition_choices(filters: &[query::Predicate]) -> Vec<catalog::partition::JoinRestriction<'_>> {
     use catalog::partition::{Datum, JoinRestriction};
     filters.iter().filter_map(|test| match test {
-        query::Predicate::NullTest { operand, negated: false } => Some(JoinRestriction::Values(operand, vec![Datum::Null])),
+        query::Predicate::NullTest { operand, negated: false, row_width: None } => Some(JoinRestriction::Values(operand, vec![Datum::Null])),
         query::Predicate::Membership { subject, values, operator, negated: false, .. }
             if codegen::key_comparison(*operator) == Some(sql_types::postgres::Comparison::Eq)
                 && test.is_immutable() => {

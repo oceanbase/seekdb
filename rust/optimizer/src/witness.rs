@@ -173,6 +173,7 @@ pub fn prove(mut q: &Query<'_>) -> Option<Path> {
             Predicate::NullTest {
                 operand,
                 negated: true,
+                row_width: None,
             } if child.relations.len() == 1 => {
                 let test = var(operand)?;
                 if test.relation.0 != 0 || test.identity != key.identity {

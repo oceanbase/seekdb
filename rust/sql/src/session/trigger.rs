@@ -396,10 +396,17 @@ pub(crate) struct AfterRow {
     timing: catalog::ConstraintTiming,
     actor: catalog::Oid,
     event: TriggerEvent,
-    assigned: Option<Arc<[u64]>>,
-    old: Option<Arc<[ScalarValue]>>,
-    new: Option<Arc<[ScalarValue]>>,
+    _event_memory: executor::Reservation,
+    images: Arc<AfterImages>,
     trigger: catalog::Oid,
+}
+
+struct AfterImages {
+    _memory: executor::Reservation,
+    _captured: transition::Captured,
+    assigned: Option<Box<[u64]>>,
+    old: Option<Box<[ScalarValue]>>,
+    new: Option<Box<[ScalarValue]>>,
 }
 
 impl AfterRow {
@@ -420,9 +427,9 @@ impl AfterRow {
             relations: tables.bindings(self.event, trigger)?,
             trigger,
             event: self.event,
-            assigned: self.assigned.as_deref().unwrap_or_default(),
-            old: self.old.as_deref(),
-            new: self.new.as_deref(),
+            assigned: self.images.assigned.as_deref().unwrap_or_default(),
+            old: self.images.old.as_deref(),
+            new: self.images.new.as_deref(),
         };
         session.with_execution_role(tx, self.actor, || session.invoke_trigger(tx, call, checks))?;
         Ok(())
@@ -484,6 +491,7 @@ impl Writer<'_> {
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
         assigned: &[u64],
+        captured: transition::Captured,
     ) -> error::Result<()> {
         let start = self.after_rows.len();
         self.queue_references();
@@ -513,22 +521,36 @@ impl Writer<'_> {
             }
             // The trigger's function can be replaced before deferred execution.
             // Freeze images and updated columns once for all qualifying triggers.
-            let (old, new, updated) = images.get_or_insert_with(|| {
-                (
-                    old.map(Arc::<[ScalarValue]>::from),
-                    new.map(Arc::<[ScalarValue]>::from),
-                    (event == TriggerEvent::Update && !assigned.is_empty())
-                        .then(|| Arc::<[u64]>::from(assigned.as_ref())),
-                )
-            });
+            if images.is_none() {
+                let mut memory = self.session.memory.reserve();
+                for (row, shared) in [(old, &captured.old), (new, &captured.new)] {
+                    let Some(row) = row else { continue };
+                    memory.grow(std::mem::size_of_val(row))?;
+                    if shared.is_none() {
+                        for value in row {
+                            memory.grow(value.retained_payload_bytes())?;
+                        }
+                    }
+                }
+                memory.grow(std::mem::size_of_val(assigned.as_ref()))?;
+                images = Some(Arc::new(AfterImages {
+                    _memory: memory,
+                    _captured: captured.clone(),
+                    old: old.map(Box::from),
+                    new: new.map(Box::from),
+                    assigned: (event == TriggerEvent::Update && !assigned.is_empty())
+                        .then(|| Box::from(assigned.as_ref())),
+                }));
+            }
+            let mut event_memory = self.session.memory.reserve();
+            event_memory.grow(std::mem::size_of::<RowEvent>())?;
             let row = AfterRow {
                 constraint: trigger.constraint,
                 timing: trigger.constraint_timing,
                 actor: catalog::Oid(self.session.execution_settings().current_role()),
                 event,
-                assigned: updated.clone(),
-                old: old.clone(),
-                new: new.clone(),
+                _event_memory: event_memory,
+                images: images.as_ref().unwrap().clone(),
                 trigger: trigger.oid,
             };
             self.after_rows.push(RowEvent::Trigger(leaf.clone(), row));

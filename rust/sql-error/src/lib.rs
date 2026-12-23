@@ -18,6 +18,7 @@
 pub struct SqlState([u8; 5]);
 
 impl SqlState {
+    pub const UNDEFINED_CURSOR: Self = Self::INVALID_CURSOR_NAME;
     pub const fn from_code(code: &str) -> Option<Self> {
         let bytes = code.as_bytes();
         if bytes.len() != 5 {
@@ -40,7 +41,7 @@ impl SqlState {
 macro_rules! sql_states {
     ($($name:ident => $code:literal;)+) => {
         impl SqlState {
-            $(pub const $name: Self = Self(*$code.as_bytes().first_chunk::<5>().unwrap());)+
+            $(pub const $name: Self = Self::from_code($code).expect("invalid SQLSTATE");)+
 
             pub fn code(&self) -> &str {
                 std::str::from_utf8(&self.0).expect("SQLSTATE is ASCII")
@@ -50,8 +51,8 @@ macro_rules! sql_states {
             pub fn from_condition(value: &str) -> Option<Self> {
                 // PL functions can raise application-defined codes. Keep
                 // them inline so user input never needs to be interned.
-                if valid_code(value) {
-                    return Some(Self(value.as_bytes().try_into().ok()?));
+                if let Some(code) = Self::from_code(value) {
+                    return Some(code);
                 }
                 match value.to_ascii_uppercase().as_str() {
                     $(stringify!($name) => Some(Self::$name),)+
@@ -84,7 +85,6 @@ sql_states! {
     CARDINALITY_VIOLATION => "21000";
     ERROR_IN_ASSIGNMENT => "22005";
     NO_DATA_FOUND => "P0002";
-    TOO_MANY_ROWS => "P0003";
     ASSERT_FAILURE => "P0004";
     STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER => "0Z002";
     DATA_EXCEPTION => "22000";
@@ -116,11 +116,9 @@ sql_states! {
     INVALID_TABLESAMPLE_ARGUMENT => "2202H";
     INVALID_TABLESAMPLE_REPEAT => "2202G";
     INVALID_PARAMETER_VALUE => "22023";
-    ARRAY_SUBSCRIPT_ERROR => "2202E";
     SEQUENCE_GENERATOR_LIMIT_EXCEEDED => "2200H";
     BAD_COPY_FILE_FORMAT => "22P04";
     INVALID_TEXT_REPRESENTATION => "22P02";
-    CHARACTER_NOT_IN_REPERTOIRE => "22021";
     UNTRANSLATABLE_CHARACTER => "22P05";
     INVALID_BINARY_REPRESENTATION => "22P03";
     NOT_NULL_VIOLATION => "23502";
@@ -133,7 +131,6 @@ sql_states! {
     INVALID_CURSOR_STATE => "24000";
     INVALID_TRANSACTION_STATE => "25000";
     NO_ACTIVE_SQL_TRANSACTION => "25P01";
-    INVALID_TRANSACTION_STATE => "25000";
     ACTIVE_SQL_TRANSACTION => "25001";
     READ_ONLY_SQL_TRANSACTION => "25006";
     IN_FAILED_SQL_TRANSACTION => "25P02";
@@ -144,11 +141,8 @@ sql_states! {
     PRIVILEGE_NOT_REVOKED => "01006";
     INVALID_GRANT_OPERATION => "0LP01";
     DEPENDENT_OBJECTS_STILL_EXIST => "2BP01";
-    FUNCTION_EXECUTED_NO_RETURN_STATEMENT => "2F005";
     RAISE_EXCEPTION => "P0001";
-    UNDEFINED_CURSOR => "34000";
     INVALID_SAVEPOINT_SPECIFICATION => "3B001";
-    INVALID_CURSOR_STATE => "24000";
     INVALID_CURSOR_NAME => "34000";
     INVALID_CATALOG_NAME => "3D000";
     INVALID_SCHEMA_NAME => "3F000";
@@ -157,8 +151,6 @@ sql_states! {
     STATEMENT_COMPLETION_UNKNOWN => "40003";
     DEADLOCK_DETECTED => "40P01";
     INSUFFICIENT_PRIVILEGE => "42501";
-    STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER => "0Z002";
-    RAISE_EXCEPTION => "P0001";
     INVALID_COLUMN_REFERENCE => "42P10";
     SYNTAX_ERROR => "42601";
     DUPLICATE_COLUMN => "42701";
@@ -235,6 +227,8 @@ impl Severity {
             Self::Fatal => "FATAL",
         }
     }
+}
+
 /// One-based character location inside a command submitted by a routine.
 /// This is independent of the client statement's error position.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -252,7 +246,6 @@ pub struct Diagnostic {
     pub detail: Option<String>,
     pub hint: Option<String>,
     pub context: Option<String>,
-    pub internal_query: Option<(String, usize)>,
     /// One-based character offset in the original statement.
     pub position: Option<usize>,
     pub internal_query: Option<Box<InternalQuery>>,
@@ -275,9 +268,6 @@ pub struct LocatedDiagnostic {
 }
 
 impl Diagnostic {
-    pub fn from_error(error: &error::Error) -> Option<&Self> {
-        error.downcast_ref::<Self>()
-            .or_else(|| error.downcast_ref::<LocatedDiagnostic>().map(|located| &located.diagnostic))
     /// Inspect a binding error before the parser resolves its byte offset.
     /// The offset carries no change of outcome. Other error wrappers, such
     /// as transaction failures, must still take precedence over their cause.
@@ -303,7 +293,6 @@ impl Diagnostic {
             detail: None,
             hint: None,
             context: None,
-            internal_query: None,
             position: None,
             internal_query: None,
             schema: None,

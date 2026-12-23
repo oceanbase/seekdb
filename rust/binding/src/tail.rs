@@ -262,7 +262,7 @@ impl<'sql> TailInput<'sql> {
                         OperandInput::Column([name]) => {
                             catalog_output_column(scope, name.as_text(), ColumnScope::Order, parameters)?
                         }
-                        OperandInput::PlVariable { path: [name], .. } => {
+                        OperandInput::ParameterCandidate { path: [name], .. } => {
                             find_output_column(scope, name.as_text(), ColumnScope::Order,
                                 |left, right| parameters.identifier_names_equal(left, right), false)?
                         }

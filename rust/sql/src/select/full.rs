@@ -81,7 +81,7 @@ impl Input {
     fn rejected_by(&self, p: &Predicate) -> bool {
         let strict = |e: &Expr| self.null_extended(e);
         match p {
-            Predicate::NullTest {
+            Predicate::NullTest { row_width: None,
                 operand,
                 negated: true,
             } => strict(operand),

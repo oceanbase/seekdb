@@ -139,7 +139,7 @@ pub(super) fn restrict(
         bounds(&binding.table, predicate, &mut ranges);
     }
     let nulls = filters.iter().filter_map(|p| {
-        let Predicate::NullTest { operand, negated: false } = p else { return None };
+        let Predicate::NullTest { operand, negated: false, row_width: None } = p else { return None };
         subject_column(&binding.table, operand)
     }).collect::<Vec<_>>();
     if ranges.is_empty() && nulls.is_empty() {

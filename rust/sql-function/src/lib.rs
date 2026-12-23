@@ -33,7 +33,7 @@ pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::Moments;
 pub use context::{
     with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
-    FunctionContext, DEFAULT_MEMORY_BUDGET_BYTES,
+    FunctionContext, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,
 };
 pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
@@ -53,7 +53,7 @@ pub mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>>>;
+pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
 pub use builtins::numeric::numeric_series;
 pub use builtins::range_bound::RangeBound;
 pub use builtins::timestamp_ops::timestamp_series;

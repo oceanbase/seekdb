@@ -14,7 +14,7 @@
 
 //! PostgreSQL record text I/O. An empty field is NULL. A quoted empty
 //! string is a non-NULL field. Types come from the snapshot's descriptor.
-use super::{postgres, Error, ScalarValue, ScalarValueView};
+use super::{postgres, Error, ScalarValue};
 use sql_types::{Oid, SqlType};
 
 fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
@@ -23,8 +23,12 @@ fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
 
 /// SQL row null tests look only at the immediate fields. A mixture
 /// of null and nonnull fields satisfies neither predicate.
-pub(super) fn null_test(bytes: Option<&[u8]>, negated: bool) -> Result<bool, Error> {
+pub(super) fn null_test(bytes: Option<&[u8]>, negated: bool, row_width: Option<usize>) -> Result<bool, Error> {
     let Some(bytes) = bytes else { return Ok(!negated) };
+    // Both an empty record and a single NULL field are encoded as "()".
+    if row_width == Some(0) && bytes == b"()" {
+        return Ok(true);
+    }
     Ok(parse(bytes)?.iter().all(|field| field.is_some() == negated))
 }
 
@@ -135,7 +139,7 @@ pub fn assign<E>(
                 let Element { index, .. } = &change.path[0] else { return Err(Error::InvalidProgram) };
                 Ok((evaluate(index)?, evaluate(&change.value)?))
             });
-            return postgres::assign_array(base, *array, max_bytes, edits);
+            return postgres::assign_array_1d(base, *array, max_bytes, edits);
         }
     }
 
@@ -211,7 +215,7 @@ pub fn assign<E>(
                     crate::json_subscript::assign(&base, &keys, &current, max_bytes)?,
                 Parent::Subscripts(base, array, spec, keys) =>
                     crate::subscript::assign(&base, array, &spec, &keys, current, max_bytes)?,
-                Parent::Array(value, array, key) => postgres::assign_array(
+                Parent::Array(value, array, key) => postgres::assign_array_1d(
                     &value, array, max_bytes, std::iter::once(Ok((key, current))),
                 )?,
             };

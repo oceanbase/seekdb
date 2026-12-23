@@ -32,7 +32,7 @@ fn scan(n: &LogicalPlan<'_>) -> bool {
 }
 
 pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Option<Path> {
-    let [Predicate::NullTest {
+    let [Predicate::NullTest { row_width: None,
         operand: Expr::Column(ColumnRef::Column(key)),
         negated: true,
     }] = spec.filter.as_slice()

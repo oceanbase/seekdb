@@ -119,33 +119,7 @@ pub(crate) fn simple_predicate(expr: &PhysicalExpr) -> bool {
     }
 }
 
-pub(super) struct Project<'a> {
-    projection: &'a Projection,
-    computed: Vec<(usize, &'a PhysicalExpr)>,
-}
-
-impl<'a> Project<'a> {
-    pub(super) fn new(projection: &'a Projection) -> Self {
-        let computed = match projection {
-            Projection::Expressions { items, .. } => items
-                .iter()
-                .enumerate()
-                .filter_map(|(index, item)| {
-                    if let ProjectionItem::Compute { expr, .. } = item {
-                        Some((index, expr.as_ref()))
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
-            Projection::Prefix(_) => Vec::new(),
-        };
-        Self {
-            projection,
-            computed,
-        }
-    }
-
+impl Projection {
     pub(super) fn apply(
         &self,
         rows: Vec<Vec<ScalarValue>>,
@@ -167,7 +141,7 @@ impl<'a> Project<'a> {
         params: &[ScalarValue],
         eval: EvalContext<'_>,
     ) -> Result<Vec<ScalarValue>, Error> {
-        if let Projection::Prefix(width) = self.projection {
+        if let Projection::Prefix(width) = self {
             if *width > row.len() {
                 return Err(Error::InvalidRow);
             }
@@ -183,7 +157,7 @@ impl<'a> Project<'a> {
         params: &[ScalarValue],
         eval: EvalContext<'_>,
     ) -> Result<Vec<ScalarValue>, Error> {
-        let (items, memo) = match self.projection {
+        let (items, memo) = match self {
             Projection::Prefix(width) => return (0..*width).map(|i|get(i).cloned()).collect(),
             Projection::Expressions { items, memo_slots } => (items, *memo_slots),
         };
@@ -197,7 +171,10 @@ impl<'a> Project<'a> {
             result.push(value);
         }
         PhysicalExpr::evaluate_projection_into(
-            self.computed.iter().copied(),
+            items.iter().enumerate().filter_map(|(index, item)| match item {
+                ProjectionItem::Compute { expr, .. } => Some((index, expr.as_ref())),
+                _ => None,
+            }),
             memo,
             |slot| get(slot.0),
             params,

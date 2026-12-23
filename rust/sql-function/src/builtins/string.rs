@@ -26,64 +26,6 @@ pub(crate) fn upper(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErro
     call.text_result(&call.text(0)?.to_uppercase())
 }
 
-pub(crate) fn sha256(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    use sha2::{Digest, Sha256};
-    let bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-    let mut digest = Sha256::new();
-    for chunk in bytes.chunks(65536) {
-        call.context().control.check()?;
-        digest.update(chunk);
-    }
-    Ok(ScalarValue::binary(digest.finalize().to_vec().into()))
-}
-
-pub(crate) fn binary_encode(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    use base64::{engine::general_purpose, Engine};
-    let bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-    let name = call.text(1)?;
-    let mut result = String::new();
-    match name.to_ascii_lowercase().as_str() {
-        "hex" => result = hex::encode(bytes),
-        "base64url" => general_purpose::URL_SAFE_NO_PAD.encode_string(bytes, &mut result),
-        "base64" => {
-            for line in bytes.chunks(57) {
-                general_purpose::STANDARD.encode_string(line, &mut result);
-                if line.len() == 57 {
-                    result.push('\n');
-                }
-            }
-        }
-        "escape" => {
-            for &byte in bytes {
-                match byte {
-                    b'\\' => result.push_str("\\\\"),
-                    0 | 128.. => result.push_str(&format!("\\{byte:03o}")),
-                    _ => result.push(char::from(byte)),
-                }
-            }
-        }
-        "base32hex" => {
-            const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
-            let mut bits = 0u16;
-            let mut count = 0;
-            for &byte in bytes {
-                bits = (bits << 8) | u16::from(byte);
-                count += 8;
-                while count >= 5 {
-                    count -= 5;
-                    result.push(ALPHABET[usize::from((bits >> count) & 31)] as char);
-                }
-            }
-            if count > 0 {
-                result.push(ALPHABET[usize::from((bits << (5 - count)) & 31)] as char);
-            }
-            while !result.len().is_multiple_of(8) {
-                result.push('=');
-            }
-        }
-        _ => return Err(FunctionError::UnknownEncoding(name.into_owned())),
-    }
-    call.text_result(&result)
 pub(crate) fn reverse_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let value = call.value(0)?;
     if value.is_native_text() {

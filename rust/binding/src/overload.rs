@@ -113,6 +113,7 @@ fn apply_conversion(
 }
 
 enum NoMatch {
+    SearchPath,
     Name,
     Arity,
     Types,
@@ -163,6 +164,7 @@ fn resolution_error(
     let mut report = Diagnostic::error(state, format!("{kind} {name}({types}) {reason}"));
     if state == SqlState::UNDEFINED_FUNCTION {
         report.detail = Some(match miss {
+            NoMatch::SearchPath => format!("A {kind} of that name exists, but it is not in the search_path."),
             NoMatch::Name => format!("There is no {kind} of that name."),
             NoMatch::Arity => format!("No {kind} of that name accepts the given number of arguments."),
             NoMatch::Types => {
@@ -585,10 +587,16 @@ pub(crate) fn coerce(
     if target.record_fields().is_some() && value.sql_type().as_ref() == Some(&target) {
         return Ok(value);
     }
-    if target.range_subtype().is_some() {
+    // Built-in int4range uses its canonicalizing input function. User-defined
+    // integer ranges keep their declared inclusive and exclusive endpoints.
+    if target.builtin().is_none() && target.range_subtype().is_some() {
         if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
         if matches!(value, Expr::Null) { return Ok(value); }
         if let Expr::Literal(text) = &value {
+            let subtype = target.range_subtype().ok_or_else(sql_error::invalid_row)?;
+            if catalog.declaration(subtype)?.base_type().oid() != Oid::INT4 {
+                return Err(sql_error::unsupported());
+            }
             let input = std::str::from_utf8(&text.bytes).map_err(|_| sql_error::invalid_row())?;
             if input == "empty" {
                 return call(Function::Range, vec![], target);
@@ -834,7 +842,7 @@ pub(crate) fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> er
             }
             builtin.declared(*n as u32)
         }
-        (Oid::NUMERIC, [p] | [p, _]) => {
+        (Oid::NUMERIC | Oid::NUMERIC_ARRAY, [p] | [p, _]) => {
             let scale = sizes.get(1).copied().unwrap_or(0);
             if !(1..=1000).contains(p) {
                 return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
@@ -844,9 +852,11 @@ pub(crate) fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> er
                 return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
                     format!("NUMERIC scale {scale} must be between -1000 and 1000")).into());
             }
-            SqlType::numeric(*p as u16, scale as i16)
+            SqlType::numeric(*p as u16, scale as i16).and_then(|number| {
+                SqlType::from_catalog(builtin, number.typmod(), builtin.default_collation())
+            })
         }
-        (Oid::NUMERIC, _) => return Err(Diagnostic::error(
+        (Oid::NUMERIC | Oid::NUMERIC_ARRAY, _) => return Err(Diagnostic::error(
             SqlState::INVALID_PARAMETER_VALUE, "invalid NUMERIC type modifier").into()),
         _ => None,
     }.ok_or_else(|| invalid().into())
@@ -1464,7 +1474,7 @@ pub(super) enum BoundCall {
 }
 
 #[derive(Clone)]
-struct Signature(Candidate, Option<(usize, Oid)>);
+struct Signature(Candidate, Option<(usize, Oid)>, Option<sql_types::postgres::polymorphic::PolymorphicTypes>);
 
 /// Resolve expanded variadic arguments by element type. The selected
 /// signature receives a single packed array at execution, just like a
@@ -1499,6 +1509,14 @@ impl resolve::Signature for Signature {
             Candidate::Sql(def) => def.omitted_arguments(count).is_some(),
             Candidate::Aggregate {inputs,..} => count == inputs.len(),
         }
+    }
+
+    fn expands_variadic(&self) -> bool {
+        self.1.is_some() || self.builtin().is_some_and(Routine::expands_variadic)
+    }
+
+    fn checked_polymorphic(&self) -> bool {
+        self.2.is_some()
     }
 
     fn input_type(&self, index: usize) -> Oid {
@@ -1551,38 +1569,6 @@ pub(crate) fn function(catalog: &dyn Builtins, name: &str, values: Vec<Expr>) ->
     Ok(value)
 }
 
-fn undefined_function(
-    catalog: &dyn Builtins,
-    syntax: &crate::function::CallInput<'_>,
-    inputs: &[Option<Oid>],
-    matching_arity: bool,
-) -> error::Result<BoundCall> {
-    let name = syntax.name;
-    let label = syntax.schema.map_or_else(|| name.to_owned(), |schema| format!("{schema}.{name}"));
-    let types = inputs.iter().map(|ty| match ty {
-        Some(oid) => catalog.type_label(*oid),
-        None => Ok("unknown".to_owned()),
-    }).collect::<error::Result<Vec<_>>>()?.join(", ");
-    let mut report = Diagnostic::error(
-        SqlState::UNDEFINED_FUNCTION, format!("function {label}({types}) does not exist"),
-    );
-    if matching_arity {
-        report.detail = Some("No function of that name accepts the given argument types.".into());
-        report.hint = Some("You might need to add explicit type casts.".into());
-    } else if !catalog.procedure_oids(syntax.schema, name)?.is_empty() {
-        report.detail = Some("No function of that name accepts the given number of arguments.".into());
-    } else if syntax.schema.is_none() {
-        report.detail = Some(if catalog.procedure_name_exists(name)? {
-            "A function of that name exists, but it is not in the search_path."
-        } else {
-            "There is no function of that name."
-        }.into());
-    }
-    Err(match syntax.offset {
-        Some(offset) => report.at_offset(offset).into(),
-        None => report.into(),
-    })
-    }
 fn argument_slots(function: &str, names: &[&str], values: Vec<Expr>, source: &[parser::Node]) -> error::Result<Vec<Option<Expr>>> {
     let mut slots = vec![None; names.len()];
     let mut named = false;
@@ -1715,7 +1701,7 @@ pub(super) fn bind_function(
     let wrong_arity = array_arg.is_some() && available.iter().any(|candidate| {
         matches!(candidate, Candidate::Builtin(r) if r.variadic != Oid::INVALID && r.args.len() != inputs.len())
     });
-    let candidates: Vec<_> = available.into_iter().filter(|candidate| {
+    let signatures = available.into_iter().filter(|candidate| {
             let Candidate::Builtin(routine) = candidate else {
                 return array_arg.is_none() || variadic_tail(candidate).is_some_and(|(i,_)|i+1==inputs.len())
             };
@@ -1734,8 +1720,14 @@ pub(super) fn bind_function(
                 }
             }
             let expansion = variadic_tail(&candidate).filter(|_|array_arg.is_none());
-            Signature(candidate, expansion)
-        }).collect();
+            Signature(candidate, expansion, None)
+        });
+    let mut candidates = Vec::new();
+    for mut signature in signatures {
+        if signature.check_types(catalog, &inputs, &values)? {
+            candidates.push(signature);
+        }
+    }
     if candidates.is_empty() && inputs.as_slice() == [None] && array_arg.is_none() {
         if let Some(oid) = catalog.call_type_oid(syntax.schema, name)? {
             if !oid.is_builtin() {
@@ -1747,21 +1739,35 @@ pub(super) fn bind_function(
             }
         }
     }
-    let range = if candidates.is_empty() && matches!(values.len(), 0 | 2 | 3) {
+    let range = if candidates.is_empty() && array_arg.is_none() && matches!(values.len(), 0 | 2 | 3) {
         match catalog.call_type_oid(syntax.schema, name)? {
-            Some(oid) => catalog.range_type(oid)?,
-            None => None,
+            Some(oid) if !oid.is_builtin() => catalog.range_type(oid)?,
+            _ => None,
         }
     } else { None };
     if let Some(range) = range {
+        let subtype = catalog.declaration(range.range_subtype().ok_or_else(sql_error::invalid_row)?)?;
+        let native = subtype.base_type().oid() == Oid::INT4;
         let mut arguments = Vec::with_capacity(values.len());
         for (idx, value) in values.into_iter().enumerate() {
-            let ty = if idx < 2 { Oid::INT4 } else { Oid::TEXT };
-            arguments.push(coerce(catalog, value, ty.sql_type(), Coercion::Implicit)?);
+            let ty = if idx < 2 { subtype.base_type().clone() } else { Oid::TEXT.sql_type() };
+            if let Some(source) = inputs[idx] {
+                if !allowed(catalog, source, ty.oid(), Coercion::Implicit)? {
+                    return Err(resolution_error(
+                        catalog, ResolutionError::Undefined, CallName::Function(name), &inputs, NoMatch::Types,
+                    ));
+                }
+            }
+            arguments.push(coerce(catalog, value, ty, Coercion::Implicit)?);
         }
-        return call(Function::Range, arguments, range).map(BoundCall::Scalar);
+        let function = if native || arguments.is_empty() {
+            Function::Range
+        } else {
+            Function::RangeConstructor(range.oid())
+        };
+        return call(function, arguments, range).map(BoundCall::Scalar);
     }
-    if let [Signature(Candidate::Builtin(proc), _)] = candidates.as_slice() {
+    if let [Signature(Candidate::Builtin(proc), _, _)] = candidates.as_slice() {
         if proc.implementation == Implementation::ReferentialTrigger {
             return Err(Diagnostic::error(
                 SqlState::TRIGGER_PROTOCOL_VIOLATED,
@@ -1780,7 +1786,11 @@ pub(super) fn bind_function(
             } else if wrong_arity {
                 NoMatch::Arity
             } else if catalog.procedure_oids(syntax.schema, name)?.is_empty() {
-                NoMatch::Name
+                if syntax.schema.is_none() && catalog.procedure_name_exists(name)? {
+                    NoMatch::SearchPath
+                } else {
+                    NoMatch::Name
+                }
             } else {
                 NoMatch::Types
             };
@@ -1796,10 +1806,19 @@ pub(super) fn bind_function(
         }
         FunctionMatch::Routine(selected) => selected,
     };
+    let mut signature = selected.routine;
+    if let (Candidate::Sql(def), Some(types)) = (&mut signature.0, signature.2) {
+        polymorphic::specialize(catalog, std::sync::Arc::make_mut(def), types, name)?;
+    }
     let mut values = values;
-    if let Some((start,element)) = selected.routine.1 {
+    if let Some((start,element)) = signature.1 {
         let mut tail = values.split_off(start);
-        if element == Oid::ANYELEMENT {
+        if let (Candidate::Sql(def), Some(_)) = (&signature.0, signature.2) {
+            let target = catalog.declaration(def.polymorphic.resolve(element))?;
+            tail = tail.into_iter()
+                .map(|value| coerce(catalog, value, target.clone(), Coercion::Implicit))
+                .collect::<error::Result<Vec<_>>>()?;
+        } else if element == Oid::ANYELEMENT {
             let mut types = tail.iter().filter_map(input);
             let first = types.next().ok_or_else(|| Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                 "could not determine polymorphic type because input has type unknown"))?;
@@ -1814,7 +1833,7 @@ pub(super) fn bind_function(
         }
         values.push(array_constructor(catalog,tail,0)?);
     }
-    let routine = match selected.routine.0 {
+    let routine = match signature.0 {
         Candidate::Builtin(routine) => routine,
         Candidate::Aggregate {function,mut inputs,mut result,variadic} => {
             if variadic != Oid::INVALID {
@@ -1936,6 +1955,10 @@ fn apply_signature(
             })?
             .array_type()
             .ok_or_else(sql_error::unsupported)?,
+        Oid::ANYELEMENT if proc.args == [Oid::ANY_RANGE] => {
+            let range = inputs[0].ok_or_else(sql_error::unsupported)?;
+            catalog.range_subtype(range)?.ok_or_else(sql_error::unsupported)?
+        }
         Oid::ANYELEMENT if proc.args.first() == Some(&Oid::ANYELEMENT) => inputs[0].unwrap_or(Oid::UNKNOWN),
         Oid::ANYELEMENT => inputs[0].and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?,
         Oid::ANYCOMPATIBLEARRAY => compatible,

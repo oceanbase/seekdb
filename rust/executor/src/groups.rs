@@ -271,17 +271,40 @@ fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let bound_keys = SortKey::bind_all(keys, layout)?;
-    use crate::plan::WindowValue;
-    let mut number = 0_i64;
-    let mut stopped = false;
-    // The state survives pull boundaries, but never a partition change.
-    let mut prior = vec![ScalarValue::NULL; outputs.len()];
-    let mut retained = budget.reserve();
-    retained.resize(row_bytes(&prior))?;
-    let mut previous: Option<Vec<ScalarValue>> = None;
-    let mut memory = budget.reserve();
-    run(&mut |max| {
+    let mut state = StreamingRows::new(outputs.len(), budget)?;
+    run(&mut |max| state.next(child, keys, layout, outputs, pass, max))
+}
+
+// Kept across successive pulls, including suspended cursor fetches.
+pub(super) struct StreamingRows {
+    number: i64,
+    stopped: bool,
+    prior: Vec<ScalarValue>,
+    retained: crate::Reservation,
+    previous: Option<Vec<ScalarValue>>,
+    memory: crate::Reservation,
+}
+
+impl StreamingRows {
+    pub(super) fn new(width: usize, budget: &MemoryBudget) -> Result<Self, MemoryLimit> {
+        let prior = vec![ScalarValue::NULL; width];
+        let mut retained = budget.reserve();
+        retained.resize(row_bytes(&prior))?;
+        Ok(Self { number: 0, stopped: false, prior, retained, previous: None, memory: budget.reserve() })
+    }
+
+    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        child: &mut Pull<'_, E>,
+        keys: &[SortKey],
+        layout: &RowLayout,
+        outputs: &[(InputSlot, crate::plan::WindowValue)],
+        pass: &[crate::plan::WindowCondition],
+        max: std::num::NonZeroUsize,
+    ) -> crate::execute::Batch<E> {
+        use crate::plan::WindowValue;
+        let bound_keys = SortKey::bind_all(keys, layout)?;
+        let Self { number, stopped, prior, retained, previous, memory } = self;
         let Some(mut rows) = child(max)? else {
             return Ok(None);
         };
@@ -295,23 +318,23 @@ fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
             {
                 let key = group_keys(row, keys)?;
                 memory.resize(row_bytes(&key))?;
-                previous = Some(key);
-                number = 0;
-                stopped = false;
+                *previous = Some(key);
+                *number = 0;
+                *stopped = false;
                 prior.fill(ScalarValue::NULL);
             }
-            if stopped {
+            if *stopped {
                 for c in pass {
                     *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
                 }
                 continue;
             }
-            number = number
+            *number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            for ((output, operation), previous_value) in outputs.iter().zip(&mut prior) {
+            for ((output, operation), previous_value) in outputs.iter().zip(prior.iter_mut()) {
                 let value = match operation {
-                    WindowValue::RowNumber => ScalarValue::bigint(number),
+                    WindowValue::RowNumber => ScalarValue::bigint(*number),
                     WindowValue::Lag(source) => {
                         let current = row.get(source.0).ok_or(Error::MissingInput)?;
                         std::mem::replace(previous_value, current.clone())
@@ -320,11 +343,11 @@ fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
                 };
                 *row.get_mut(output.0).ok_or(Error::MissingInput)? = value;
             }
-            stopped = !run_condition::accepts(row, pass)?;
-            retained.resize(row_bytes(&prior))?;
+            *stopped = !run_condition::accepts(row, pass)?;
+            retained.resize(row_bytes(prior))?;
         }
         Ok(Some(rows))
-    })
+    }
 }
 
 mod transition;
@@ -375,7 +398,7 @@ impl Group {
         expressions: &[AggregateExpr],
         layout: &RowLayout,
         eval: scalar::EvalContext<'_>,
-        memory: &mut crate::memory::Reservation<'_>,
+        memory: &mut crate::memory::Reservation,
     ) -> Result<(), E> {
         self.advance_except(row,expressions,layout,eval,memory,&[])
     }
@@ -386,7 +409,7 @@ impl Group {
         expressions: &[AggregateExpr],
         layout: &RowLayout,
         eval: scalar::EvalContext<'_>,
-        memory: &mut crate::memory::Reservation<'_>,
+        memory: &mut crate::memory::Reservation,
         retained: &[bool],
     ) -> Result<(), E> {
         for (index,(expr, state)) in expressions.iter().zip(&mut self.states).enumerate() {
@@ -616,7 +639,7 @@ impl Group {
 
     fn finish<E: From<Error> + From<MemoryLimit>>(
         mut self,
-        memory: &mut crate::memory::Reservation<'_>,
+        memory: &mut crate::memory::Reservation,
         params: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
         keys: &[SortKey],

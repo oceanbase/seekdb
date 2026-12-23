@@ -344,7 +344,7 @@ types! {
     INT4_MULTIRANGE = 4451, "int4multirange", -1, catalog_only;
     INT4_RANGE_ARRAY = 3905, "_int4range", -1, catalog_only;
     INT4_MULTIRANGE_ARRAY = 6150, "_int4multirange", -1, catalog_only;
-    ANY_RANGE = 3831, "anyrange", -1, catalog_only;
+    ANY_RANGE = 3831, "anyrange", -1;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGROLE = 4096, "regrole", 4;
     ANY_MULTIRANGE = 4537, "anymultirange", -1, catalog_only;
@@ -564,7 +564,6 @@ impl Oid {
             Self::FLOAT8_ARRAY => "double precision[]",
             Self::POINT_ARRAY => "point[]",
             Self::TEXT_ARRAY => "text[]",
-            Self::NUMERIC_ARRAY => "numeric[]",
             Self::BPCHAR_ARRAY => "character[]",
             Self::VARCHAR_ARRAY => "character varying[]",
             Self::NAME_ARRAY => "name[]",

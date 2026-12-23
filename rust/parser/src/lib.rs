@@ -14,7 +14,7 @@
 
 mod access;
 mod batch;
-mod block;
+pub mod fragment;
 mod cursor;
 pub use cursor::{CursorCommand, CursorMotion};
 mod budget;
@@ -98,17 +98,11 @@ pub use embedded_sql::{
     rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands,
     ParameterDefaultExpression, PlSqlExpression,
 };
-pub use block::{
-    block_query_command, Block, BlockAction, BlockAssignmentExpr, BlockDeclaration, BlockDeclarationKind,
-    BlockExpr, BlockForSource, BlockInto, BlockLoop, BlockLoopKind, BlockName, BlockStatement, BlockVariable,
-    BlockHandler, BlockCondition, CursorAction, CursorArgument, CursorDeclaration,
-    CursorDirection, CursorOpen, CursorParameter, CursorRef, CursorSource,
-    BlockTypeModifier, BlockVariableType, RaiseField, RaiseLevel, RaiseOption, RaiseSource, VariableConflict,
-};
 pub use grammar::{
     routine_commands, RoutineCommand, anonymous_block, block_row_query, postgres_object_name, postgres_type_name, record_body, scalar_body,
     BlockStatement, BlockTarget, PostgresTypeName, RaiseLevel, RecordBody, ScalarBody,
 };
+pub use prefix::single_command;
 pub use inspect::{
     expression_root_function, generated_column_metadata, inspect_expression, syntax_literals,
     GeneratedColumnMetadata, GeneratedColumnReferences, GeneratedColumnRole,
@@ -118,7 +112,7 @@ pub use lex::{
 };
 pub use literal_context::{literal_contexts, LiteralContext, LiteralContextError};
 pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};
-pub use node::{ConflictImage, Node};
+pub use node::{NameConflict, ConflictImage, Node};
 pub use numeric::{UnaryOperand, UnaryResolution};
 pub use parser::{parse, LocalName, MissingRecordField, Parsed};
 pub use prefix::{

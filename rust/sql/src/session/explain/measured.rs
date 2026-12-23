@@ -15,6 +15,7 @@
 //! TEXT ANALYZE validates one complete description before executing the plan.
 use super::*;
 use crate::select;
+use crate::session::parallel::Mode;
 use executor::PlanMetrics;
 
 // A utility statement may also consume a SELECT. Bind labels as it
@@ -332,12 +333,14 @@ impl physical::Origins {
             .bound(access, plan, options.verbose, parameters)
             .ok_or_else(sql_error::unsupported)?;
         choice.record();
+        let mode = Mode::for_plan(access, plan);
+        let mut gather = None;
         if let Some(run) = analysis.as_deref_mut() {
             let metrics = PlanMetrics::default();
-            run.run(access, plan, &metrics, false)?;
+            gather = run.run(access, plan, &metrics, false, mode)?.1;
             description.attach(&metrics);
         }
-        let plan = description.finish();
+        let plan = description.finish_read(mode, gather, false);
         if options.json {
             json_output(plan.json(), analysis.filter(|r| r.buffers).map(|r| r.reads))
         } else {
@@ -390,11 +393,13 @@ impl Reader<'_, '_, '_, '_> {
         let mut description = origins
             .bound(scope, &plan, self.verbose, self.display)
             .ok_or_else(sql_error::unsupported)?;
+        let mode = Mode::for_plan(scope, &plan);
+        let mut gather = None;
         let mut rows = Vec::new();
         if let Some(run) = self.analysis.as_deref_mut() {
             let metrics = PlanMetrics::default();
             if !skip {
-                rows = run.run(scope, &plan, &metrics, retain)?;
+                (rows, gather) = run.run(scope, &plan, &metrics, retain, mode)?;
             }
             description.attach(&metrics);
         }
@@ -404,7 +409,10 @@ impl Reader<'_, '_, '_, '_> {
         } else {
             Vec::new()
         };
-        Ok((description.finish(), (columns, rows)))
+        Ok((
+            description.finish_read(mode, gather, skip && self.analysis.is_some()),
+            (columns, rows),
+        ))
     }
 
     fn register(&mut self, owner: Definition<'_>, plan: physical::Plan) -> error::Result<()> {

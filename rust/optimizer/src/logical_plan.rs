@@ -145,7 +145,6 @@ pub enum LogicalPlan<'sql> {
         sets: Vec<Vec<usize>>,
         having: Vec<Predicate>,
         keys: Vec<SortKey>,
-        having: Vec<Predicate>,
         columns: Vec<TargetEntry<'sql>>,
     },
     Window {

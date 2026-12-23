@@ -656,7 +656,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, assertions: Vec<FunctionAssertion>, notices: Vec<FunctionNotice>,
     },
-    SessionCall { function: SessionFunction, arguments: Vec<T> },
+    SessionCall { function: SessionFunction, arguments: Vec<T>, fields: Box<[(String, sql_types::Oid)]> },
     StatementTimestamp { utc: bool, precision: sql_types::FractionalSecondsPrecision },
     MinMax {
         inputs: Vec<T>,
@@ -696,7 +696,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Truth(T),
     IsNull(T),
     IsNotNull(T),
-    RecordNull { input: T, negated: bool },
+    RecordNull { input: T, negated: bool, row_width: Option<usize> },
     IsTruth {
         input: T,
         expected: Truth,
@@ -793,7 +793,8 @@ impl<T> PhysicalExprKind<T> {
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 body, returns_set, strict, assertions, notices,
             },
-            Self::SessionCall { function, arguments } => PhysicalExprKind::SessionCall {
+            Self::SessionCall { function, arguments, fields } => PhysicalExprKind::SessionCall {
+                fields,
                 function, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             },
             Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
@@ -838,7 +839,7 @@ impl<T> PhysicalExprKind<T> {
             Self::Truth(value) => PhysicalExprKind::Truth(map(value)?),
             Self::IsNull(value) => PhysicalExprKind::IsNull(map(value)?),
             Self::IsNotNull(value) => PhysicalExprKind::IsNotNull(map(value)?),
-            Self::RecordNull { input, negated } => PhysicalExprKind::RecordNull { input: map(input)?, negated },
+            Self::RecordNull { input, negated, row_width } => PhysicalExprKind::RecordNull { input: map(input)?, negated, row_width },
             Self::IsTruth { input, expected, negated } => PhysicalExprKind::IsTruth {
                 input: map(input)?,
                 expected,
@@ -1340,19 +1341,16 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<SetRows, Error> {
-        // A scalar function in FROM contributes one tuple even if it is
-        // strict and a NULL argument suppresses the call.
-        let result = self.result_type();
-        if result.base_type().is_composite() && !matches!(self.kind(),
-            PhysicalExprKind::SqlCall { returns_set: true, .. }
-            | PhysicalExprKind::SessionCall { function: SessionFunction::Block { returns_set: true, .. }, .. })
-        {
-            let fields = context.functions.services.composite_types(result.base_type().oid())?;
-            let value = self.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context)?;
-            let row = record::expand(&value, fields)?;
-            return Ok(Box::new(std::iter::once(Ok(row))));
-        }
-        self.evaluate_set_with_values(context.outer.unwrap_or_default(), parameters, context)
+        self.evaluate_set_reserved(parameters, context, &mut |_| true)
+    }
+
+    pub fn evaluate_set_reserved(
+        &self,
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<SetRows, Error> {
+        self.set_rows(context.outer.unwrap_or_default(), parameters, context, reserve)
     }
 
     pub fn evaluate_set_with_values(
@@ -1361,13 +1359,35 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<SetRows, Error> {
+        self.set_rows(inputs, parameters, context, &mut |_| true)
+    }
+
+    fn set_rows(
+        &self,
+        inputs: &[ScalarValue],
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<SetRows, Error> {
+        let fields: &[(String, sql_types::Oid)] = match self.kind() {
+            PhysicalExprKind::SessionCall { fields, .. } => fields,
+            _ => &[],
+        };
+        let result = self.result_type();
+        if result.base_type().is_composite() && !self.returns_set() && fields.is_empty()
+            && !matches!(self.kind(), PhysicalExprKind::SqlCall { returns_set: true, .. })
+        {
+            let types = context.functions.services.composite_types(result.base_type().oid())?;
+            let value = self.evaluate_with_values(inputs, parameters, context)?;
+            let row = record::expand(&value, types)?;
+            return Ok(Box::new(std::iter::once(Ok(row))));
+        }
         let set = match self.kind() {
             PhysicalExprKind::Call { function, arguments, .. } =>
                 function.row_function().map(|function| (function, arguments.as_ref())),
-            PhysicalExprKind::SessionCall { function, arguments }
-                if function.returns_set() || !function.output_fields().is_empty()
-                    || matches!(function, SessionFunction::Block { scan_width: 1.., .. }
-                        | SessionFunction::JsonPopulate { scan: true, .. }) =>
+            PhysicalExprKind::SessionCall { function, arguments, .. }
+                if function.returns_set() || !fields.is_empty() || !function.output_fields().is_empty()
+                    || matches!(function, SessionFunction::JsonPopulate { scan: true, .. }) =>
                 Some((*function, arguments.as_slice())),
             _ => None,
         };
@@ -1383,14 +1403,11 @@ impl PhysicalExpr {
             if function.returns_set() {
                 return Ok(Box::new(std::iter::empty()));
             }
-            let width = match function {
-                SessionFunction::Block { scan_width, .. } => scan_width,
-                _ => function.output_fields().len(),
-            };
+            let width = fields.len().max(function.output_fields().len());
             let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row))));
         }
-        let rows = context.functions.services.call_set_typed(function, &args, self.result_type())?;
+        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve })?;
         Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
     }
 
@@ -1536,7 +1553,7 @@ impl PhysicalExpr {
                     Error::Function(Box::new(report))
                 })
             }
-            PhysicalExprKind::SessionCall { function, arguments } => {
+            PhysicalExprKind::SessionCall { function, arguments, .. } => {
                 let values = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if function.strict() && values.iter().any(ScalarValue::is_null) {
                     return Ok(ScalarValue::NULL);
@@ -1787,9 +1804,9 @@ impl PhysicalExpr {
             PhysicalExprKind::Truth(id) => Ok(operand(id)?.view()?.truth()?.into()),
             PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view()?.is_null()).into()),
             PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view()?.is_null()).into()),
-            PhysicalExprKind::RecordNull { input, negated } => {
+            PhysicalExprKind::RecordNull { input, negated, row_width } => {
                 let value = operand(input)?;
-                Ok(Truth::from(record::null_test(value.view()?.as_bytes()?, *negated)?).into())
+                Ok(Truth::from(record::null_test(value.view()?.as_bytes()?, *negated, *row_width)?).into())
             }
             PhysicalExprKind::IsTruth { input, expected, negated } => {
                 let matches = operand(input)?.view()?.truth()? == *expected;
@@ -2057,4 +2074,4 @@ pub fn matches_filter(
 mod tests;
 
 /// Rows are evaluated on demand; the next value can fail after startup.
-pub type SetRows = Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Error>>>;
+pub type SetRows = Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Error>> + Send>;

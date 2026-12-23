@@ -42,6 +42,10 @@ pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
 pub(crate) use functions::StoredCalls;
+mod parallel;
+mod portal;
+mod spi;
+use functions::AttemptSettings;
 mod authorization;
 mod nested;
 pub(crate) mod trigger;
@@ -257,7 +261,27 @@ impl Notice {
     }
 }
 
+struct RoutineLocation {
+    language: &'static dyn sql_spi::Language,
+    signature: String,
+    line: usize,
+    label: &'static str,
+}
+
+impl From<sql_error::Diagnostic> for Notice {
+    fn from(d: sql_error::Diagnostic) -> Self {
+        Self { severity: d.severity.as_str(), state: d.state, message: d.message,
+            detail: d.detail, context: d.context, position: d.position }
+    }
+}
+
 pub struct Session {
+    pub(crate) memory: executor::MemoryBudget,
+    worker: Option<parallel::Worker>,
+    leader: std::cell::Cell<bool>,
+    portals: portal::Portals,
+    sql_source_depth: std::cell::Cell<usize>,
+    routine_stack: RefCell<Vec<RoutineLocation>>,
     state: sql_session::SessionState,
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -364,6 +388,7 @@ impl Session {
     ) -> Self {
         let snapshot = config.snapshot();
         Self {
+            memory: executor::MemoryBudget::default(),
             instance,
             disconnected: Arc::new(disconnected),
             client_id,
@@ -388,6 +413,11 @@ impl Session {
             point_reads: PointReads::default(),
             statements: Default::default(),
             notices: Default::default(),
+            worker: None,
+            leader: Default::default(),
+            portals: Default::default(),
+            sql_source_depth: Default::default(),
+            routine_stack: Default::default(),
             block_depth: Default::default(),
             security_restricted: Default::default(),
             trigger_depth: Default::default(),
@@ -497,35 +527,40 @@ impl Session {
     }
 
     fn compile_settings(&self) -> crate::CompileSettings {
+        Self::compile_settings_for(&self.settings)
+    }
+
+    fn compile_settings_for(current: &SessionSettings) -> crate::CompileSettings {
+        let Some(Setting::Text(style)) = current.get(Key::DateStyle) else { unreachable!() };
         let mut settings = crate::CompileSettings::default();
-        settings.index_scan = self.settings.boolean(Key::EnableIndexscan);
-        settings.index_only_scan = self.settings.boolean(Key::EnableIndexonlyscan);
-        settings.bitmap_scan = self.settings.boolean(Key::EnableBitmapscan);
-        settings.sequential_scan = self.settings.boolean(Key::EnableSeqscan);
+        settings.index_scan = current.boolean(Key::EnableIndexscan);
+        settings.index_only_scan = current.boolean(Key::EnableIndexonlyscan);
+        settings.bitmap_scan = current.boolean(Key::EnableBitmapscan);
+        settings.sequential_scan = current.boolean(Key::EnableSeqscan);
         let limit = |key| {
-            let Some(Setting::Integer(n)) = self.settings.get(key) else { unreachable!() };
+            let Some(Setting::Integer(n)) = current.get(key) else { unreachable!() };
             *n as usize
         };
         settings.collapse.from = limit(Key::FromCollapseLimit);
         settings.collapse.join = limit(Key::JoinCollapseLimit);
-        settings.collapse.geqo_threshold = self.settings.boolean(Key::Geqo).then(|| limit(Key::GeqoThreshold));
+        settings.collapse.geqo_threshold = current.boolean(Key::Geqo).then(|| limit(Key::GeqoThreshold));
         settings.joins = codegen::JoinMethods {
-            partitionwise: self.settings.boolean(Key::EnablePartitionwiseJoin),
-            nested_loop: self.settings.boolean(Key::EnableNestloop),
-            hash: self.settings.boolean(Key::EnableHashjoin),
-            merge: self.settings.boolean(Key::EnableMergejoin),
+            partitionwise: current.boolean(Key::EnablePartitionwiseJoin),
+            nested_loop: current.boolean(Key::EnableNestloop),
+            hash: current.boolean(Key::EnableHashjoin),
+            merge: current.boolean(Key::EnableMergejoin),
         };
         // The only parallel scan implemented today uses two worker ranges.
-        settings.parallel_scan = matches!(self.settings.get(Key::MaxParallelWorkersPerGather),
+        settings.parallel_scan = matches!(current.get(Key::MaxParallelWorkersPerGather),
             Some(Setting::Integer(workers)) if *workers >= 2);
         settings.sql_mode = settings.sql_mode.with_pipes_as_concat();
-        if let Some(Setting::Collation(rule)) = self.settings.get(Key::CollationConnection) {
+        if let Some(Setting::Collation(rule)) = current.get(Key::CollationConnection) {
             settings.connection_collation = *rule;
         }
-        settings.date_order = crate::temporal::DateOrder::from_style(self.date_style());
-        settings.has_zone_history = matches!(self.settings.get(Key::TimeZone),
+        settings.date_order = crate::temporal::DateOrder::from_style(style);
+        settings.has_zone_history = matches!(current.get(Key::TimeZone),
             Some(Setting::TimeZone(variables::TimeZone::Named { .. })));
-        if self.settings.boolean(Key::StandardStrings) {
+        if current.boolean(Key::StandardStrings) {
             settings.sql_mode = settings.sql_mode.with_standard_strings();
         }
         settings
@@ -539,7 +574,8 @@ impl Session {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
                     self.activity.cursors.get_mut().rollback_to(name);
                     self.commands.get_mut().rollback_to(name);
-                    self.deferred.rollback_to(name, &self.activity.constraints);
+                    self.portals.restore(name, true);
+                self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
                     return Ok(());
                 }
@@ -675,6 +711,19 @@ impl Session {
             if let Some(node) = &rewritten { query.node = node; }
         }
         let (mut parameters, columns) = match statement {
+            Statement::Session(SessionCommand::Cursor(node)) if count == 0 => {
+                let columns = match node.cursor_command() {
+                    Some(parser::CursorCommand::Fetch { name, is_move: false, .. }) => {
+                        if self.portals.contains(name) {
+                            self.portals.columns(name)?
+                        } else {
+                            self.activity.cursors.borrow().columns(name)?
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                (Vec::new(), columns)
+            }
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 (Vec::new(), self.show_parameter(name)?.0)
             }
@@ -785,6 +834,7 @@ impl Session {
             None => engine.snapshot(owner)?,
         };
         Ok(Access {
+            memory: &self.memory,
             statement,
             prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
@@ -833,6 +883,7 @@ impl Session {
     ) -> error::Result<Reply> {
         let _activity = self.backend_activity.as_ref().map(|activity| activity.start(query));
         self.notices.get_mut().clear();
+        if self.active.is_none() { self.portals.clear(); }
         // NOW and LOCALTIMESTAMP see the first command's time, including
         // across savepoints and retries.
         if self.active.is_none() {
@@ -950,6 +1001,11 @@ impl Session {
                 Ok(Reply::Command(if name.is_some() { "SET" } else { "RESET" }, None))
             }
             Statement::Session(SessionCommand::Cursor(node)) => {
+                if let Some(command) = node.cursor_command() {
+                    if self.portals.contains(std::str::from_utf8(node.as_text())?) {
+                        return self.run_cursor(command, &mut emit);
+                    }
+                }
                 self.cursor(node, query, &mut emit).map_err(|err| parsed.locate(err))
             }
             Statement::Session(SessionCommand::LockRelation(lock)) => {
@@ -1329,6 +1385,15 @@ impl Session {
             let (plan, parameters) = execution.parts();
             let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
+            let mode = parallel::Mode::for_plan(access, plan);
+            if let parallel::Mode::SingleCopy { invisible } = mode {
+                if let Some((batch, _)) = session.gather(access, plan, parameters, control, invisible)? {
+                    let output = functions.output_columns(columns, &batch)?;
+                    emit(&output, batch, ObjectNames(Some(Labels::Live(session, access))))?;
+                    return Ok((columns.to_vec(), None));
+                }
+            }
+            let _leader = (mode != parallel::Mode::Serial).then(|| session.parallel_leader());
             functions.evaluate(|eval| {
                 plan.execute(parameters, access, control, eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(limit)? {
@@ -1345,6 +1410,7 @@ impl Session {
         if implicit && self.next_isolation() != Isolation::Serializable {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
+                memory: &self.memory,
                 statement: None,
                 prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
@@ -1411,6 +1477,7 @@ impl Session {
         }
         let result = (|| {
             let mut access = Access {
+                memory: &self.memory,
                 statement: None,
                 prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
@@ -1904,7 +1971,8 @@ impl Session {
         if self.active.is_some() {
             match command {
                 SavepointCommand::Create(name) => {
-                    self.deferred.savepoint(name, &self.activity.constraints);
+                    self.portals.savepoint(name);
+                self.deferred.savepoint(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().savepoint(name);
                     self.commands.get_mut().savepoint(name);
                     self.settings.savepoint(name);
@@ -1912,11 +1980,13 @@ impl Session {
                 SavepointCommand::Rollback(name) => {
                     self.activity.cursors.get_mut().rollback_to(name);
                     self.commands.get_mut().rollback_to(name);
-                    self.deferred.rollback_to(name, &self.activity.constraints);
+                    self.portals.restore(name, true);
+                self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
                 }
                 SavepointCommand::Release(name) => {
-                    self.deferred.release(name, &self.activity.constraints);
+                    self.portals.restore(name, false);
+                self.deferred.release(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().release(name);
                     self.commands.get_mut().release(name);
                     self.settings.release(name);

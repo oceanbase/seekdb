@@ -58,7 +58,6 @@ impl CatalogEdit<'_> {
             class.relpersistence = "t".into();
         }
         let inherited = if let Some((owner, bound)) = membership {
-            w.inherit_triggers(&owner.parent, &mut class, None)?;
             w.inherit(&owner.parent, &mut class, bound)?;
             Some(self.inherited_requirements(owner)?)
         } else {
@@ -125,6 +124,9 @@ impl CatalogEdit<'_> {
                     | Oid::TEXT
                     | Oid::BPCHAR
                     | Oid::VARCHAR
+                    | Oid::NUMERIC_ARRAY
+                    | Oid::FLOAT4_ARRAY
+                    | Oid::FLOAT8_ARRAY
             ) && !(matches!(ty, Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8 | Oid::TIMESTAMP | Oid::MONEY | Oid::RECORD | Oid::INT4_RANGE | Oid::INT2_ARRAY | Oid::INT4_ARRAY
                 | Oid::OID_ARRAY | Oid::TEXT_ARRAY) && strategy != Strategy::Hash)
             {
@@ -368,7 +370,6 @@ impl CatalogEdit<'_> {
         };
         let id = before.oid;
         let mut next = before.clone();
-        let mut inherited_triggers = false;
         if let Some(bound) = bound {
             if parent.parent.oid == id || child.owners.contains_key(&parent.parent.oid) {
                 return Err(Error::InheritanceCycle {
@@ -428,12 +429,6 @@ impl CatalogEdit<'_> {
             let names = self.inherited_requirements(parent)?;
             w.reconcile_requirements(id, schema, &names, inheritance::Membership::Attach)?;
             self.attach_checks(parent, child)?;
-            inherited_triggers = w.inherit_triggers(&parent.parent, &mut next, Some(child))?;
-            if inherited_triggers {
-                for descendant in child.parents.iter().skip(1) {
-                    w.mark_triggers(&descendant.parent)?;
-                }
-            }
             w.inherit(&parent.parent, &mut next, bound)?;
         } else {
             let link = self.detach_link(&parent.parent, before)?;
@@ -457,7 +452,6 @@ impl CatalogEdit<'_> {
             w.remove(&dep)?;
             w.remove_members(link.inhparent, &[id])?;
             w.reconcile_requirements(id, schema, &[], inheritance::Membership::Detach)?;
-            w.detach_triggers(id)?;
             self.detach_checks(id)?;
             self.detach_foreign_keys(id)?;
             self.detach_triggers(before)?;
@@ -499,7 +493,6 @@ impl CatalogEdit<'_> {
             if leaf.before.oid != id {
                 let updated = Class {
                     _revision: leaf.table.revision.get().try_into()?,
-                    relhastriggers: leaf.before.relhastriggers.max(i64::from(inherited_triggers)),
                     ..leaf.before.clone()
                 };
                 w.change(Some(&leaf.before), Some(&updated))?;

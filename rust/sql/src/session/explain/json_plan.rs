@@ -16,7 +16,7 @@
 use super::{system_view, Access, Oid, QueryRows};
 use crate::{
     rows::DeferredChecks,
-    session::{functions, ReadPlan, Session},
+    session::{functions, parallel::Mode, ReadPlan, Session},
 };
 use executor::{ExecContext, PlanMetrics};
 use serde_json::{json, Value};
@@ -39,16 +39,34 @@ impl Analysis<'_> {
         plan: &ReadPlan,
         metrics: &PlanMetrics,
         materialize: bool,
-    ) -> error::Result<Vec<Vec<ScalarValue>>> {
+        mode: Mode,
+    ) -> error::Result<(Vec<Vec<ScalarValue>>, Option<(usize, u64)>)> {
         let checks = Default::default();
         let functions = functions::Calls::new(self.session, access).with_checks(&checks);
         let mut rows = Vec::new();
         let mut retained = 0;
         let control = self.control.with_metrics(metrics);
+        let mut delivered = 0;
+        if let Mode::SingleCopy { invisible } = mode {
+            if let Some((batch, reads)) =
+                self.session
+                    .gather(access, plan, self.values, control, invisible)?
+            {
+                self.reads += reads;
+                delivered = batch.len() as u64;
+                if materialize {
+                    control.account_rows(&mut retained, &batch)?;
+                    rows = batch;
+                }
+                return Ok((rows, Some((1, delivered))));
+            }
+        }
+        let _leader = (mode != Mode::Serial).then(|| self.session.parallel_leader());
         let start = engine::thread_block_reads();
         functions.evaluate(|eval| {
             plan.execute(self.values, access, control, eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+                    delivered += batch.len() as u64;
                     if materialize {
                         control.account_rows(&mut retained, &batch)?;
                         rows.extend(batch);
@@ -59,7 +77,10 @@ impl Analysis<'_> {
         })?;
         self.reads += engine::thread_block_reads().wrapping_sub(start);
         self.pending.append(checks.into_inner());
-        Ok(rows)
+        Ok((
+            rows,
+            matches!(mode, Mode::SingleCopy { .. }).then_some((0, delivered)),
+        ))
     }
 }
 

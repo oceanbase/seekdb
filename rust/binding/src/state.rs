@@ -16,7 +16,7 @@ use crate::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, Parame
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
 use sql_function::resolve::FunctionCatalog;
-use sql_types::postgres::routines::{CallName, Cast, Routine};
+use sql_types::postgres::routines::{RoutineCall, CallName, Cast, Routine};
 use sql_types::{SqlType, Oid};
 
 /// A simple query cannot contain placeholders. During Parse, absent
@@ -29,6 +29,7 @@ pub enum Parameters<'a> {
 
 /// One statement shares its resolver and parameter inference across all clauses.
 pub struct Binder<'a> {
+    language_errors: Option<Box<dyn Fn(RoutineCall, &str, Oid) -> error::Error + 'a>>,
     resolver: ::catalog::Resolver<'a, 'a>,
     inference: ParameterInference,
     parameters: Parameters<'a>,
@@ -53,12 +54,17 @@ impl StatementCatalog for Binder<'_> {
 }
 
 impl<'a> Binder<'a> {
+    pub fn with_language_errors(mut self, f: impl Fn(RoutineCall, &str, Oid) -> error::Error + 'a) -> Self {
+        self.language_errors = Some(Box::new(f));
+        self
+    }
+
     pub fn simple(resolver: ::catalog::Resolver<'a, 'a>) -> Self {
         Self::new(resolver, Parameters::Simple)
     }
 
     pub fn new(resolver: ::catalog::Resolver<'a, 'a>, parameters: Parameters<'a>) -> Self {
-        Self { resolver, parameters, inference: ParameterInference::default() }
+        Self { resolver, parameters, language_errors: None, inference: ParameterInference::default() }
     }
 }
 
@@ -188,6 +194,15 @@ impl crate::catalog::Builtins for Binder<'_> {
     fn require_execute(&self, oid: Oid) -> error::Result<()> {
         Ok(self.resolver.require_execute(oid)?)
     }
+    fn unresolved_routine_argument(
+        &self,
+        call: sql_types::postgres::routines::RoutineCall,
+        name: &str,
+        ty: Oid,
+    ) -> error::Error {
+        self.language_errors.as_ref().map_or_else(sql_error::unsupported, |f| f(call, name, ty))
+    }
+
     fn function_candidates(
         &self,
         schema: Option<&str>,
@@ -199,6 +214,10 @@ impl crate::catalog::Builtins for Binder<'_> {
 }
 
 impl FunctionCatalog for Binder<'_> {
+    fn range_subtype(&self, oid: Oid) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.range_subtype(oid)?)
+    }
+
     fn named_array_element(&self, array: Oid) -> error::Result<Option<Oid>> {
         Ok(crate::catalog::Builtins::named_array_type(self, array)?.and_then(|ty| ty.record_element()))
     }
@@ -213,9 +232,6 @@ impl FunctionCatalog for Binder<'_> {
         Ok(self.resolver.cast(from, to)?)
     }
 
-    fn range_subtype(&self, oid: Oid) -> error::Result<Option<Oid>> {
-        Ok(self.resolver.range_subtype(oid)?)
-    }
 
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
         Ok(self.resolver.type_preference(ty)?)

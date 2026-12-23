@@ -5,14 +5,22 @@ Nested Loop
         Output: twice(3)
   ->  Function Scan on public.take_first j
         Output: j.j
-        Function Call: take_first((twice(3)))
+        Function Call: take_first(twice(3))
 QUERY PLAN
-Function Scan on public.twice a
-  Output: take_first(a), a
-  Function Call: twice(4)
+Result
+  Output: take_first(a.a), a.a
+  ->  Function Scan on public.twice a
+        Output: a.a
+        Function Call: twice(4)
 QUERY PLAN
-Values Scan on "*VALUES*"
+Result
   Output: take_first("*VALUES*".column1), "*VALUES*".column1
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1
+        ->  Result
+              Output: twice(5)
+        ->  Result
+              Output: twice(6)
 n	b
 5	{5,5}
 6	{6,6}

@@ -41,7 +41,7 @@ impl From<crate::statement::SyntaxError> for error::Error {
             parser::ParseErrorKind::Syntax if error.description == "SELECT ... INTO is not allowed here" => {
                 Diagnostic::error(SqlState::SYNTAX_ERROR, error.description)
             }
-            parser::ParseErrorKind::Syntax => {
+            parser::ParseErrorKind::Syntax | parser::ParseErrorKind::InvalidStringLiteral => {
                 let description = error.description;
                 let message = match error.token.as_deref() {
                     Some("") if description.starts_with("invalid Unicode ") => description.to_owned(),
@@ -54,6 +54,14 @@ impl From<crate::statement::SyntaxError> for error::Error {
                     report.hint = Some(r"Unicode escapes must be \XXXX or \+XXXXXX.".into());
                 }
                 report
+            }
+            parser::ParseErrorKind::InvalidEncoding => {
+                return Diagnostic::error(SqlState::CHARACTER_NOT_IN_REPERTOIRE, error.description).into();
+            }
+            parser::ParseErrorKind::InvalidEscapeSequence => {
+                let mut diagnostic = Diagnostic::error(SqlState::INVALID_ESCAPE_SEQUENCE, error.description);
+                diagnostic.hint = Some(r"Unicode escapes must be \uXXXX or \UXXXXXXXX.".into());
+                diagnostic
             }
             parser::ParseErrorKind::StackLimit => Diagnostic::error(
                 SqlState::PROGRAM_LIMIT_EXCEEDED,
@@ -307,13 +315,20 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::NullDomainData(..) => Some(SqlState::NOT_NULL_VIOLATION),
+            Catalog::DomainCheckViolation { schema, domain, constraint } => {
+                let mut report = Diagnostic::error(SqlState::CHECK_VIOLATION, catalog.to_string());
+                report.schema = Some(schema.clone());
+                report.datatype = Some(domain.clone());
+                report.constraint = Some(constraint.clone());
+                return Ok(report);
+            }
             Catalog::DomainNull { domain, schema } => {
                 let mut report = Diagnostic::error(SqlState::NOT_NULL_VIOLATION, catalog.to_string());
                 report.schema = Some(schema.clone());
                 report.datatype = Some(domain.clone());
                 return Ok(report);
             }
-            Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } | Catalog::DomainCheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
+            Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::OnlyPartitionConstraint => {
                 let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
                 report.hint = Some("Do not specify the ONLY keyword.".into());
@@ -379,6 +394,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::ChangedOutputColumns(signature) => {
+                let mut report = Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, catalog.to_string());
+                report.detail = Some("Row type defined by OUT parameters is different.".into());
+                report.hint = Some(format!("Use DROP FUNCTION {signature} first."));
+                return Ok(report);
+            }
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
             Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),
@@ -942,4 +963,10 @@ pub(crate) fn with_assignment_columns(
         }
     }
     diagnostic.into()
+}
+pub(crate) fn parallel_write(command: &str) -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_TRANSACTION_STATE,
+        format!("cannot execute {command} during a parallel operation"),
+    ).into()
 }

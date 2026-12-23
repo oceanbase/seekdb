@@ -84,9 +84,8 @@ pub enum ParallelSafety {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
+    pub language: sql_types::postgres::routines::RoutineLanguage,
     pub parallel: ParallelSafety,
-    pub variadic: Oid,
-    pub plpgsql: bool,
     pub cost: f32,
     pub leakproof: bool,
     pub atomic: bool,
@@ -107,11 +106,7 @@ pub struct SqlFunction {
     pub body: FunctionBody,
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PlOutput {
-    pub position: usize,
-    pub inout: bool,
-}
+pub use sql_types::postgres::routines::{FunctionNotice, OutputBinding as PlOutput};
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
@@ -204,12 +199,6 @@ pub struct FunctionAssertion {
     pub message: Option<crate::Expr>,
 }
 
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct FunctionNotice {
-    pub parts: Vec<String>,
-    pub arguments: Vec<sql_types::postgres::NoticeArgument<usize>>,
-}
-
 impl SqlFunction {
     pub fn specialize<E>(
         &mut self,
@@ -231,8 +220,24 @@ impl SqlFunction {
         Ok(())
     }
 
+    /// Expression bodies can run in a standalone evaluator. Source bodies
+    /// need the session's language handler and the caller's transaction.
+    pub fn routine_call(&self) -> Option<sql_types::postgres::routines::RoutineCall> {
+        use sql_types::postgres::routines::RoutineCall;
+        if !matches!(self.body, FunctionBody::SqlQuery { .. }) && !self.uses_block() {
+            return None;
+        }
+        Some(RoutineCall {
+            oid: self.oid,
+            language: self.language,
+            strict: self.strict,
+            returns_set: self.returns_set,
+            types: self.polymorphic,
+        })
+    }
+
     pub fn uses_block(&self) -> bool {
-        self.plpgsql && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
+        self.language.is_procedural() && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
     }
 
     /// Compare SQL types, as for explicit call operands. For example, the
@@ -257,7 +262,7 @@ impl SqlFunction {
         let FunctionBody::Expression(expr) = &self.body else { return None };
         // A direct parameter return has no failing operation inside the
         // function. Other PL bodies must retain their RETURN error frame.
-        if self.plpgsql && !(args.len() == 1 && matches!(expr.as_ref(), Expr::Column(_))) {
+        if self.language.is_procedural() && !(args.len() == 1 && matches!(expr.as_ref(), Expr::Column(_))) {
             return None;
         }
         if self.uses_block() || !self.assertions.is_empty() || self.strict || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {

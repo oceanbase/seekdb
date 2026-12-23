@@ -29,7 +29,7 @@ fn argument(expr: &PhysicalExpr) -> Option<InputSlot> {
         }
         Kind::SessionCall {
             function: SessionFunction::Unnest(_),
-            arguments,
+            arguments, ..
         } => arguments.as_slice(),
         _ => return None,
     };

@@ -34,6 +34,7 @@ pub(super) use json::json_value;
 mod privilege;
 mod large_object;
 pub(super) use large_object::Descriptors;
+mod range;
 mod sequence;
 
 fn split_text(input: &ScalarValue, delimiter: &ScalarValue, rest: &[ScalarValue]) -> error::Result<Vec<Option<String>>> {
@@ -183,6 +184,9 @@ enum ViewFilter {
 
 // Each execution attempt owns its changes, including retries after a write
 // conflict. Only a successful statement publishes changes to the session.
+mod routine;
+pub(crate) type AttemptSettings = RefCell<Option<Box<SessionSettings>>>;
+
 pub(super) struct Calls<'a> {
     session: &'a Session,
     access: &'a Access<'a>,
@@ -199,7 +203,8 @@ pub(super) struct Calls<'a> {
     namespace_loads: std::cell::Cell<usize>,
     #[cfg(test)]
     label_loads: std::cell::Cell<usize>,
-    pending: RefCell<Option<Box<SessionSettings>>>,
+    pending: AttemptSettings,
+    shared: Option<&'a AttemptSettings>,
     checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
     schema: RefCell<Option<ScalarValue>>,
     // Scoped to this execution attempt and its catalog snapshot.
@@ -229,6 +234,7 @@ impl<'a> Calls<'a> {
             #[cfg(test)]
             label_loads: Default::default(),
             pending: RefCell::default(),
+            shared: None,
             checks: None,
             schema: RefCell::default(),
             domain_checks: RefCell::default(),
@@ -237,6 +243,13 @@ impl<'a> Calls<'a> {
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
+    }
+
+    fn attempt(&self) -> &AttemptSettings { self.pending() }
+
+    pub(super) fn with_settings(mut self, settings: &'a AttemptSettings) -> Self {
+        self.shared = Some(settings);
+        self
     }
 
     pub(super) fn restrict_search_path(&self) {
@@ -322,7 +335,7 @@ impl<'a> Calls<'a> {
     }
 
     fn pending(&self) -> &RefCell<Option<Box<SessionSettings>>> {
-        self.access.statement_settings.unwrap_or(&self.pending)
+        self.shared.or(self.access.statement_settings).unwrap_or(&self.pending)
     }
 
     // The statement owner publishes shared settings after checks and commit.
@@ -345,6 +358,10 @@ impl<'a> Calls<'a> {
         match (function, arguments) {
             (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
+            }
+            (ObjectId(Oid::REGCLASS), [name]) => {
+                let oid = binding::catalog::regclass_input(self.access.resolver()?, text_arg(name)?)?;
+                Ok(ScalarValue::bigint(oid.into()))
             }
             (ObjectId(Oid::REGTYPE), [name]) => {
                 let catalog = binding::state::Binder::simple(self.access.resolver()?);
@@ -462,7 +479,10 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             }
             (CurrentSchemas, [implicit]) =>{let implicit=implicit.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
-                let names = self.access.resolver()?.current_schemas(implicit != 0)?;
+                let pending = self.pending().borrow();
+                let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
+                let names = self.access.resolver()?.with_search_path(self.session.path_for(settings))
+                    .current_schemas(implicit != 0)?;
                 Ok(scalar::text_array(names.into_iter().map(Some).collect()))
 
             }
@@ -512,7 +532,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                         function: query::Function::Sql { oid, supplied: 2 }, operands,
                         return_type: def.result.clone(), nullable: true, sql: Some(def),
                     };
-                    let program = codegen::row_expression(&call, &[1, 2]).map_err(|_| sql_error::unsupported())?;
+                    let program = codegen::session_expression(&call, &[1, 2]).map_err(|_| sql_error::unsupported())?;
                     self.comparisons.borrow_mut().insert(oid, program.clone());
                     program
                 };
@@ -524,8 +544,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let (symbol, _, def) = resolver.block_function(oid)?;
                 self.session.native_scalar(owner, resolver, &symbol, &def, element, args)
             }
-            (Block { oid, polymorphic, .. }, args) => self.session.call_block(self.access, oid, args, polymorphic,
-                self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),
+            (Stored(call), args) => self.invoke_routine(call, args),
             (ToJsonb(Some(ty)), [value]) => {
                 Ok(scalar::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
             }
@@ -900,14 +919,18 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(ScalarValue::bigint(oid.map_or(0, Into::into)))
             }
             (CurrentSchema, []) => {
-                if let Some(schema) = self.schema.borrow().as_ref() {
-                    return Ok(schema.clone());
+                // A nested routine can change the shared attempt's search path
+                // without going through this evaluator's set_config call.
+                let pending = self.pending().borrow();
+                if pending.is_none() {
+                    if let Some(schema) = self.schema.borrow().as_ref() {
+                        return Ok(schema.clone());
+                    }
                 }
                 #[cfg(test)]
                 self.namespace_loads.set(self.namespace_loads.get() + 1);
-                let pending = self.pending.borrow();
-                let settings = pending.as_deref().unwrap_or(&self.session.settings);
-                let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.session.temporary.get());
+                let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
+                let path = self.session.path_for(settings);
                 let resolver = self.access.resolver()?.with_search_path(path);
                 // pg_temp as the first usable entry is a request to create the
                 // namespace lazily. A previous creation may have rolled back.
@@ -925,13 +948,21 @@ Ok(self.access.resolver()?.constraint_definition(
                     }
                 }
                 let schema = schema.map_or(ScalarValue::NULL, system_view::text);
-                self.schema.replace(Some(schema.clone()));
+                if pending.is_none() {
+                    self.schema.replace(Some(schema.clone()));
+                }
                 Ok(schema)
             }
             (ArrayDomainInput(oid, modifier), [value]) => {
                 let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 Ok(scalar::postgres_input(std::str::from_utf8(bytes)?.into(), oid, modifier)?)
             }
+            (RangeConstructor(oid), args) => {
+                let subtype =
+                    self.access.resolver()?.range_subtype(oid)?.ok_or_else(sql_error::invalid_row)?;
+                range::construct(oid, subtype, args)
+            }
+            (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
             (DomainInput(oid, position), [value]) => {
                 let mut cache = self.domain_checks.borrow_mut();
                 let checks = match cache.entry(oid) {
@@ -1209,6 +1240,16 @@ Ok(self.access.resolver()?.constraint_definition(
             .into()),
             (SetConfig, [name, value, local]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
+                if self.session.in_parallel() {
+                    let key = match Session::custom_name(name)? {
+                        Some(custom) => custom.to_string(),
+                        None => Session::session_key(name)?.name().to_string(),
+                    };
+                    return Err(Diagnostic::error(
+                        SqlState::INVALID_TRANSACTION_STATE,
+                        format!(r#"parameter "{key}" cannot be set during a parallel operation"#),
+                    ).into());
+                }
                 if let Some(name) = Session::custom_name(name)? {
                     let value = value.as_bytes().map_err(scalar::Error::from)?.unwrap_or_default();
                     let value = std::str::from_utf8(value).map_err(|_| sql_error::invalid_row())?;
@@ -1289,15 +1330,10 @@ impl Calls<'_> {
         &self,
         function: SessionFunction,
         arguments: &[ScalarValue],
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, scalar::Error> {
         match (function, arguments) {
             (SessionFunction::JsonPopulate { mode, target, .. }, args) => {
                 let rows = self.populate_rows(target, mode, args, None).map_err(function_error)?;
-                Ok(Box::new(rows.into_iter()))
-            }
-            (SessionFunction::Block { oid, polymorphic, .. }, args) => {
-                let rows = self.session.block_rows(self.access, oid, args, polymorphic,
-                    self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
             (SessionFunction::StringToTable, [input, delimiter, rest @ ..]) => {
@@ -1372,7 +1408,7 @@ impl Calls<'_> {
                 json::iterate(op, input.trim_start())
             }
             (SessionFunction::GenerateSubscripts(ty), [raw, dim, rest @ ..]) => {
-                let empty = || Box::new(std::iter::empty()) as Box<dyn Iterator<Item = Vec<ScalarValue>>>;
+                let empty = || Box::new(std::iter::empty()) as Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>;
                 if arguments.iter().any(ScalarValue::is_null) {
                     return Ok(empty());
                 }
@@ -1480,6 +1516,15 @@ impl ExecutionServices for Calls<'_> {
         self.call(function, args)
     }
 
+    fn call_set_in(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
+        set: sql_function::SetContext<'_>) -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::Stored(call) = function {
+            let rows = self.invoke_routine_set(call, arguments, set).map_err(|e| self.service_failure(e))?;
+            return Ok(Box::new(rows.into_iter().map(Ok)));
+        }
+        self.call_set_typed(function, arguments, result)
+    }
+
     fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
@@ -1575,7 +1620,7 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn next_value(&self, oid: Oid) -> Result<i64, FunctionError> {
-        self.access.next_sequence_value(oid, &self.counters, &self.session.sequences)
+        self.access.next_sequence_value(oid, &self.counters, &self.session.sequences, self.session.in_parallel())
             .map_err(|error| self.service_failure(error))
     }
 
@@ -1584,7 +1629,7 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn relation_reference(&self, value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
-        self.names.convert(value).map_err(|error| self.service_failure(error.into()))
+        self.names.convert(value).map_err(|error| self.service_failure(error))
     }
 
     fn view_definition(&self, value: &ScalarValue, pretty: bool) -> Result<ScalarValue, FunctionError> {
@@ -1670,6 +1715,14 @@ impl Session {
         &self,
         probe: &'a (dyn Fn(Instant) -> bool + Sync),
     ) -> ExecContext<'a> {
+        if let Some(worker) = &self.worker {
+            let control = match worker.deadline {
+                Some(at) if Some(at) == worker.transaction_deadline => ExecContext::transaction_deadline(at, None),
+                Some(at) => ExecContext::new(at, None),
+                None => ExecContext::default(),
+            };
+            return control.with_cancellation_probe(probe);
+        }
         let statement = self
             .timeout(variables::Key::QueryTimeout)
             .and_then(|timeout| Instant::now().checked_add(timeout));

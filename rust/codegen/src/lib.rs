@@ -19,7 +19,7 @@ mod lower;
 mod query;
 
 pub use access::{full_hash_clause, integer_intervals, key_comparison};
-pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
+pub use lower::{project_row, RowProjection, ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{order_scan_filters, contradiction, generate, ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism, PlanCatalog, ScanTable, TargetObserver, TargetOrigin};
 
 use ::query::BoundWrite;
@@ -31,6 +31,15 @@ pub fn row_expression(
     columns: &[u64],
 ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
     lower::Lowering::standalone(columns).expression(expr)
+}
+
+/// Compile an expression whose caller supplies session services, including
+/// RETURNING projections and user-defined aggregate callbacks.
+pub fn session_expression(
+    expr: &::query::Expr,
+    columns: &[u64],
+) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
+    lower::Lowering::new(columns).expression(expr)
 }
 
 /// Use the same destination assignment as INSERT and UPDATE during a rewrite.

@@ -200,6 +200,7 @@ impl<'a> Description<'a> {
             Inner::Table(_) => {
                 let step = &mut self.steps[right.id.0];
                 if let Operator::Scan { alias, .. }
+                | Operator::Transition { alias, .. }
                 | Operator::Cte { alias, .. }
                 | Operator::WorkTable { alias, .. } = &step.op
                 {
@@ -383,7 +384,9 @@ impl<'a> Description<'a> {
                 if leaves.next().is_some() {
                     return None;
                 }
-                let selected = table.logical_indexes().find(|i| i.oid == join.inner.index)?;
+                let selected = table
+                    .logical_indexes()
+                    .find(|i| i.oid == join.inner.index)?;
                 let column = selected.column;
                 let relation = origins.relation(&join.inner.table)?;
                 let slot = relation.index_slot(table, column);
@@ -417,7 +420,9 @@ impl<'a> Description<'a> {
                     {
                         return None;
                     }
-                    resolver.index_definition(join.inner.index, 1, true).ok()??
+                    resolver
+                        .index_definition(join.inner.index, 1, true)
+                        .ok()??
                 } else {
                     return None;
                 };

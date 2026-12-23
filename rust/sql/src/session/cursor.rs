@@ -54,6 +54,18 @@ impl Cursor {
         Some((*tablet, commands.page(*tablet, id)?))
     }
 
+    fn move_to(&mut self, motion: parser::CursorMotion) -> error::Result<std::ops::Range<usize>> {
+        use parser::CursorMotion::*;
+        let target = match motion {
+            Traverse(n) => return self.move_by(n.unsigned_abs() as usize, n < 0),
+            Relative(n) => self.at.saturating_add_signed(n as isize),
+            Absolute(n) if n < 0 => (self.rows.len() + 1).saturating_add_signed(n as isize),
+            Absolute(n) => n as usize,
+        };
+        self.move_by(self.at.abs_diff(target), target < self.at)?;
+        self.move_by(0, false)
+    }
+
     // Compute the physical span once for both FETCH and MOVE. A MOVE
     // updates the portal and command count without copying row payloads.
     fn move_by(&mut self, count: usize, backward: bool) -> error::Result<std::ops::Range<usize>> {
@@ -120,13 +132,18 @@ pub(crate) struct Portals {
 }
 
 impl Portals {
+    pub(super) fn columns(&self, name: &str) -> error::Result<Vec<crate::SelectColumn>> {
+        let cursor = self.entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
+        Ok(cursor.columns.clone())
+    }
+
     pub(super) fn uses(&self, oid: catalog::Oid) -> bool {
         self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
     }
 
-    fn advance(&mut self, name: &str, count: u64, backward: bool, limit: usize, commands: &crate::rows::commands::HeapCommands) -> error::Result<std::ops::Range<usize>> {
+    fn advance(&mut self, name: &str, motion: parser::CursorMotion, limit: usize, commands: &crate::rows::commands::HeapCommands) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
-        let rows = cursor.move_by(usize::try_from(count).unwrap_or(usize::MAX), backward)?;
+        let rows = cursor.move_to(motion)?;
         // Positions belong to portals. CLOSE, rollback and end-of-scan release
         // their page automatically. Readers on the same block share a buffer.
         if cursor.pinned_page(commands).is_some() {
@@ -196,28 +213,6 @@ impl Portals {
                 Err(err)
             }
         }
-    }
-
-    pub(super) fn unnamed(&self) -> String {
-        let mut n = self.serial + 1;
-        loop {
-            let name = format!("<unnamed portal {n}>");
-            if !self.entries.contains_key(&name) { return name; }
-            n += 1;
-        }
-    }
-
-    pub(super) fn finish_query(&mut self, name: &str, rows: error::Result<super::QueryRows>) -> error::Result<()> {
-        self.finish(name, rows.map(|(columns, rows)| Cursor {
-            relations: Vec::new(), pending: None, columns, rows, at: 0, scroll: false, position: None, command_source: None, current: None,
-        }))
-    }
-
-    pub(super) fn fetch_one(&mut self, name: &str) -> error::Result<super::QueryRows> {
-        let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut)
-            .ok_or_else(|| missing(name))?;
-        let span = cursor.move_by(1, false)?;
-        Ok((cursor.columns.clone(), cursor.rows[span].to_vec()))
     }
 
     pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
@@ -312,8 +307,8 @@ impl Session {
             let result = self.declare_cursor(node, source, command.cursor_scroll());
             self.activity.cursors.get_mut().finish(name, result)?;
             Ok(Reply::Command("DECLARE CURSOR", None))
-        } else if let Some(count) = command.fetch_count() {
-            if count != 0 {
+        } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
+            if !matches!(motion, parser::CursorMotion::Traverse(0)) {
                 let probe = self.cancellation_probe();
                 let control = self.read_control(&probe).with_sort_target(self.sort_target());
                 let checks = std::cell::RefCell::default();
@@ -322,7 +317,7 @@ impl Session {
                 self.publish_read(changes, control)?;
             }
             let limit = self.buffer_limit()?;
-            let span = self.activity.cursors.get_mut().advance(name, count, command.fetch_backward(), limit, &self.commands.borrow())?;
+            let span = self.activity.cursors.get_mut().advance(name, motion, limit, &self.commands.borrow())?;
             if command.move_only() {
                 return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
             }
@@ -344,6 +339,7 @@ impl Session {
             Ok(Reply::Rows)
         } else {
             self.activity.cursors.get_mut().close(name)?;
+            if name.is_empty() { self.portals.rollback(0); }
             Ok(Reply::Command(if name.is_empty() { "CLOSE CURSOR ALL" } else { "CLOSE CURSOR" }, None))
         }
     }
@@ -469,16 +465,17 @@ impl Session {
                     Some(Box::new(read)), columns, Vec::new()))
             })();
             self.activity.cursors.borrow_mut().finish(name, result)?;
-        } else if let Some(count) = command.fetch_count() {
-            if count != 0 {
+        } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
+            if !matches!(motion, parser::CursorMotion::Traverse(0)) {
                 if let Some(changed) = self.start_cursor(name, access, control, checks)? {
                     *settings = Some(changed);
                 }
             }
-            let rows = self.activity.cursors.borrow_mut().advance(name, count, command.fetch_backward(), self.buffer_limit()?, &self.commands.borrow())?;
+            let rows = self.activity.cursors.borrow_mut().advance(name, motion, self.buffer_limit()?, &self.commands.borrow())?;
             return Ok(rows.len() as u64);
         } else {
             self.activity.cursors.borrow_mut().close(name)?;
+            if name.is_empty() { self.portals.rollback(0); }
         }
         Ok(0)
     }

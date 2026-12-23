@@ -63,13 +63,13 @@ impl Signature {
         inputs: &[Option<Oid>],
         values: &[Expr],
     ) -> error::Result<bool> {
-        let Candidate::Sql(def) = &self.candidate else {
+        let Candidate::Sql(def) = &self.0 else {
             return Ok(true);
         };
-        if !self.accepts(values.len()) || (self.explicit && values.len() != def.args.len()) {
+        if !self.accepts(values.len()) || (self.1.is_none() && def.variadic != Oid::INVALID && values.len() != def.args.len()) {
             return Ok(false);
         }
-        if !def.args.iter().any(|ty| ty.oid().family().is_some()) {
+        if !def.uses_block() || !def.args.iter().any(|ty| ty.oid().family().is_some()) {
             return Ok(true);
         }
 
@@ -109,7 +109,7 @@ impl Signature {
                     element
                 }
                 Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE => {
-                    let Some(subtype) = catalog.range_subtype(actual)? else {
+                    let Some(subtype) = catalog.range_type(actual)?.and_then(|ty| ty.range_subtype()) else {
                         return Ok(false);
                     };
                     if !agree(&mut slot.range, actual) {
@@ -142,7 +142,7 @@ impl Signature {
             }
             types.compatible.element = common;
         }
-        self.types = Some(types);
+        self.2 = Some(types);
         Ok(true)
     }
 }
@@ -172,14 +172,8 @@ pub(super) fn specialize(
             )
             .into());
         }
-        let mut error = Diagnostic::error(
-            SqlState::FEATURE_NOT_SUPPORTED,
-            "PL/pgSQL functions cannot accept type anyarray",
-        );
-        error.context = Some(format!(
-            r#"compilation of PL/pgSQL function "{name}" near line 1"#
-        ));
-        return Err(error.into());
+        let call = def.routine_call().ok_or_else(sql_error::unsupported)?;
+        return Err(catalog.unresolved_routine_argument(call, name, types.exact.array));
     }
     for oid in def
         .args

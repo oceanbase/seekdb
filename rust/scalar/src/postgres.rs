@@ -90,9 +90,39 @@ pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array::vector(1, elements).to_string())
 }
 
+/// Apply procedural subscript assignments with the same bounds checks as SQL updates.
+pub fn assign_array(
+    base: &ScalarValue,
+    ty: Oid,
+    max_bytes: usize,
+    changes: impl Iterator<Item = Result<(Vec<ScalarValue>, ScalarValue), Error>>,
+) -> Result<ScalarValue, Error> {
+    use sql_types::postgres::{ArrayAxis, ArraySubscripts};
+    let mut result = base.clone();
+    for change in changes {
+        let (indices, value) = change?;
+        if indices.is_empty() || indices.len() > Array::MAX_DIMENSIONS {
+            return Err(Error::InvalidProgram);
+        }
+        let axes = [ArrayAxis::Index; Array::MAX_DIMENSIONS];
+        let spec = ArraySubscripts::new(&axes[..indices.len()]).ok_or(Error::InvalidProgram)?;
+        let mut keys = [0; Array::MAX_DIMENSIONS];
+        for (key, index) in keys.iter_mut().zip(&indices) {
+            *key = index.as_i64()?.ok_or_else(|| {
+                Error::Function(Box::new(sql_error::Diagnostic::error(
+                    sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+                    "array subscript in assignment must not be null",
+                )))
+            })?;
+        }
+        result = crate::subscript::assign(&result, ty, &spec, &keys[..indices.len()], value, max_bytes)?;
+    }
+    Ok(result)
+}
+
 /// Apply ordered writes to a one-dimensional array. Find the entire range
 /// before allocating the result so extending both ends moves old values once.
-pub fn assign_array(
+pub(super) fn assign_array_1d(
     base: &ScalarValue,
     ty: Oid,
     max_bytes: usize,
@@ -213,7 +243,11 @@ impl ArrayMembership {
                 .ok_or(Error::InvalidText)?
                 .elements;
             let has_null = values.iter().any(Option::is_none);
-            let keys = values.into_iter().flatten().collect();
+            let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+            let keys = values.into_iter().flatten().map(|value| {
+                let key = Array::element_key(element, &value);
+                if key == value { value } else { key.to_owned() }
+            }).collect();
             entries.insert(
                 slot,
                 Members {
@@ -256,7 +290,7 @@ fn membership_result(
             .truncated_coefficient_i64(0)
             .filter(|n| value.compare(&values::Decimal::from_integer((*n).into())).is_eq())
             .is_some_and(|n| contains(&n.to_string())),
-        _ => contains(&render(key, element)?),
+        _ => contains(Array::element_key(element, &render(key, element)?)),
     };
     Ok(if matched {
         ScalarValue::boolean(true)
@@ -282,12 +316,13 @@ pub(super) fn array_access(
     let lower = array.lower();
     let values = array.elements;
     if membership {
+        let element = ty.array_element().ok_or(Error::InvalidProgram)?;
         membership_result(
             ty,
             right,
             values.is_empty(),
             values.iter().any(Option::is_none),
-            |needle| values.iter().flatten().any(|item| item == needle),
+            |needle| values.iter().flatten().any(|item| Array::element_key(element, item) == needle),
         )
     } else {
         let Some(index) = right.as_i64()? else {

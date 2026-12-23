@@ -232,7 +232,8 @@ impl Session {
         let mut writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement))
             .as_role(self.execution_settings().current_user());
         let mut count = 0;
-        let functions = super::super::functions::Calls::new(self, access);
+        let attempt = super::super::AttemptSettings::from(if materialized { None } else { settings.take() });
+        let functions = super::super::functions::Calls::new(self, access).with_settings(&attempt);
         if materialized {
             functions.restrict_search_path();
         }
@@ -253,7 +254,7 @@ impl Session {
         engine.end_statement(tx, &statement, result.is_err())?;
         result?;
         if !materialized {
-            *settings = functions.changes();
+            *settings = attempt.take();
         }
         Ok(count)
     }

@@ -31,7 +31,8 @@ impl Session {
         use crate::ddl::alter::AlterTableCmd as Cmd;
         let owner = relation.name();
         let resolver = access.resolver()?;
-        let functions = super::super::functions::Calls::new(self, access);
+        let attempt = super::super::AttemptSettings::from(settings.take());
+        let functions = super::super::functions::Calls::new(self, access).with_settings(&attempt);
         let outcome = functions.evaluate(|eval| {
             let mut dropped_checks = std::collections::BTreeMap::new();
             let mut added = std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<catalog::Oid>>::new();
@@ -357,7 +358,7 @@ impl Session {
         })?;
         super::report_dropped(outcome.cascaded, notices);
         super::merged_constraints(notices, outcome.merged);
-        *settings = functions.changes();
+        *settings = attempt.take();
         Ok(())
     }
 

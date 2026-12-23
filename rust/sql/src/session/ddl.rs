@@ -162,7 +162,8 @@ mod extension;
 mod support;
 mod rule;
 mod trigger;
-mod block;
+mod language;
+mod sql_source;
 mod cast;
 pub(super) mod opclass;
 mod range;
@@ -448,7 +449,7 @@ impl Session {
         // DO, like a function call, can contain only reads. Its nested
         // commands pass through the regular DDL and DML write checks.
         let plan_only = matches!(command, CreateAs { explain: Some(options), .. } if !options.analyze);
-        if tx.is_read_only() && !plan_only && !matches!(command, Block(_)) {
+        if tx.is_read_only() && !plan_only && !matches!(command, Block(..)) {
             return Err(match command {
                 CreateAs { .. } => crate::diagnostic::read_only("CREATE TABLE AS"),
                 CreateTable(_) | CreatePartition { .. } => crate::diagnostic::read_only("CREATE TABLE"),
@@ -1064,6 +1065,13 @@ impl Session {
                 ddl.comment(relation.name(), object, text)?;
                 "COMMENT"
             }
+            CommentFunction(reference, text) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let oid = routine::grant_function(resolver, reference, notices)?;
+                ddl.alter_function(oid, catalog::FunctionChange::CommentFunction(text))?;
+                "COMMENT"
+            }
             CommentDomain(target, constraint, text) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
@@ -1086,8 +1094,11 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 opclass::execute(ddl, resolver, syntax, behavior, notices)?
             }
-            Block(source) => {
-                self.run_block(ddl, source, notices, settings, pending)?;
+            Block(language, source, span) => {
+                let attempt = super::AttemptSettings::from(settings.take());
+                let result = self.run_inline(ddl, language, source, notices, &attempt, pending);
+                *settings = attempt.into_inner();
+                result.map_err(|e| super::spi::locate_body(e, source, span))?;
                 "DO"
             }
             Trigger(syntax) => {

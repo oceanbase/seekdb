@@ -46,6 +46,11 @@ impl SqlType {
     /// Untyped NULL has no pg_type entry. Typed nulls carry their actual type.
     pub const NULL: Self = Self(Repr::catalog(Oid::INVALID, -1, Oid::INVALID));
 
+    /// A routine may project a record whose layout is known only at runtime.
+    pub fn supports_projection(&self) -> bool {
+        self.oid() == Oid::RECORD || self.supports_value()
+    }
+
     /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {
         self.is_null()
@@ -134,7 +139,7 @@ impl SqlType {
                 | Oid::INT2_ARRAY | Oid::REGCLASS_ARRAY | Oid::NAME_ARRAY | Oid::POINT_ARRAY | Oid::NUMERIC_ARRAY
                 | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::TID_ARRAY | Oid::UUID_ARRAY | Oid::BYTEA_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::INT2_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::NAME_ARRAY
                 | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY
-                | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
+                | Oid::REFCURSOR | Oid::POINT_ARRAY | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
                 | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
                 | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
                 | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH

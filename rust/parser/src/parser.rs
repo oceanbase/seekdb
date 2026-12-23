@@ -71,7 +71,7 @@ impl Parsed {
             return None;
         }
         let index = write.children.iter().position(|node| {
-            node.kind == Kind::Where && matches!(node.children.as_slice(), [expr] if expr.kind == Kind::CurrentOf)
+            node.kind == Kind::Where && matches!(node.children.as_slice(), [expr] if expr.kind == Kind::PgCurrentOf)
         })?;
         let condition = write.children.remove(index);
         Some(String::from_utf8_lossy(condition.children[0].as_text()).into_owned())
@@ -116,19 +116,108 @@ impl Parsed {
 
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
-    pub fn bind_locals<T: PartialEq>(
+    pub fn bind_locals(&mut self, names: &[LocalName<'_>]) -> Result<Vec<usize>, MissingRecordField> {
+        fn parameter(node: &mut Node, slot: usize, used: &mut Vec<usize>) {
+            let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
+                used.push(slot);
+                used.len() - 1
+            });
+            node.kind = Kind::Parameter;
+            node.children.clear();
+            node.value = index as u64;
+            node.text = format!("${}", index + 1).into();
+        }
+        fn reference(node: &Node) -> Option<(&[u8], Option<&[u8]>)> {
+            let (name, field) = if node.kind == Kind::Parameter {
+                (node.as_text(), None)
+            } else if node.kind == Kind::FieldSelect && node.children[0].kind == Kind::Parameter {
+                (node.children[0].as_text(), Some(node.children[1].as_text()))
+            } else {
+                match node.column_path().or_else(|| node.wildcard_path())? {
+                    [name] => (name.as_text(), None),
+                    [record, field] => (record.as_text(), Some(field.as_text())),
+                    _ => return None,
+                }
+            };
+            Some((name, field))
+        }
+        fn bind(node: &mut Node, names: &[LocalName<'_>], used: &mut Vec<usize>) -> Result<(), MissingRecordField> {
+            if let Some((name, field)) = reference(node) {
+                if let Some(slot) = names.iter().position(|local| local.matches(name, field)) {
+                    parameter(node, slot, used);
+                    return Ok(());
+                }
+                if let Some(field) = field {
+                    if names.iter().any(|local| matches!(local,
+                        LocalName::Record(record) | LocalName::Field(record, _) if record.as_bytes() == name))
+                    {
+                        return Err(MissingRecordField {
+                            record: String::from_utf8_lossy(name).into_owned(),
+                            field: String::from_utf8_lossy(field).into_owned(),
+                        });
+                    }
+                }
+            }
+            // ROW(r.*) is a list of independent fields. In a scalar
+            // expression r.* denotes the whole composite instead.
+            if matches!(node.kind, Kind::ExprList | Kind::ValueVector)
+                && node.children.iter().any(|child| child.wildcard_path().is_some()) {
+                for mut child in std::mem::take(&mut node.children) {
+                    if let Some([row]) = child.wildcard_path() {
+                        let name = row.as_text();
+                        if names.iter().any(|n| matches!(n, LocalName::Record(s) | LocalName::Field(s, _) if s.as_bytes() == name)) {
+                            for (slot, local) in names.iter().enumerate() {
+                                if matches!(local, LocalName::Field(s, _) if s.as_bytes() == name) {
+                                    let mut field = Node::new(Kind::Parameter, vec![]).at(child.start, child.end);
+                                    parameter(&mut field, slot, used);
+                                    node.children.push(field);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    bind(&mut child, names, used)?;
+                    node.children.push(child);
+                }
+            } else {
+                for (index, child) in node.children.iter_mut().enumerate() {
+                    // INSERT columns and SET destinations name table fields.
+                    // Only an array subscript within a destination is SQL.
+                    if node.kind == Kind::InsertColumns || (node.kind == Kind::Assignment && index == 0) {
+                        if child.kind == Kind::ArrayTarget {
+                            for key in &mut child.children[1..] {
+                                if key.kind != Kind::Ident { bind(key, names, used)?; }
+                            }
+                        }
+                    } else {
+                        bind(child, names, used)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        let mut used = Vec::new();
+        bind(&mut self.root, names, &mut used)?;
+        self.parameters.count = used.len();
+        self.parameters.ordinal = !used.is_empty();
+        Ok(used)
+    }
+
+    /// Turn external references into bind slots. Values never
+    /// become SQL source, even when a variable contains a quoted command.
+    pub fn bind_external_parameters<T: PartialEq>(
         &mut self,
-        mode: crate::VariableConflict,
-        lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+        mode: crate::NameConflict<'_>,
+        mut lookup: impl FnMut(&[&str]) -> Option<T>,
     ) -> Result<Vec<T>, (String, usize)> {
         fn bind<T: PartialEq>(
             node: &mut Node,
-            mode: crate::VariableConflict,
-            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+            mode: crate::NameConflict<'_>,
+            lookup: &mut impl FnMut(&[&str]) -> Option<T>,
             used: &mut Vec<T>,
             sort_key: bool,
         ) -> Result<(), (String, usize)> {
-            let Some(slot) = local_slot(node, lookup) else {
+            let Some(slot) = external(node, lookup) else {
                 if node.kind == Kind::Parameter {
                     return Err((String::from_utf8_lossy(node.as_text()).into_owned(), node.start));
                 }
@@ -152,38 +241,30 @@ impl Parsed {
             parameter.start = node.start;
             parameter.end = node.end;
             if node.column_path().is_some_and(|path| {
-                mode != crate::VariableConflict::UseVariable || (sort_key && path.len() == 1)
+                mode != crate::NameConflict::PreferParameter || (sort_key && path.len() == 1)
             }) {
-                let original = std::mem::replace(node, Node::new(Kind::PlVariable, Vec::new()));
-                node.start = original.start;
-                node.end = original.end;
-                node.children = vec![original, parameter];
-                node.value = mode as u64;
+                let column = std::mem::replace(node, Node::new(Kind::Missing, Vec::new()));
+                *node = Node::parameter_candidate(column, parameter, mode);
             } else {
                 *node = parameter;
             }
             Ok(())
         }
 
-        fn local_slot<T>(
+        fn external<T>(
             node: &Node,
-            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+            lookup: &mut impl FnMut(&[&str]) -> Option<T>,
         ) -> Option<T> {
-            fn name(node: &Node) -> Option<&str> {
-                std::str::from_utf8(node.as_text()).ok()
-            }
             if node.kind == Kind::Parameter && node.as_text().starts_with(b"$") {
-                return lookup(None, name(node)?, None);
+                return lookup(&[std::str::from_utf8(node.as_text()).ok()?]);
             }
-            if let Some(path) = node.column_path() {
-                return match path {
-                    [value] => lookup(None, name(value)?, None),
-                    [label, value] => lookup(Some(name(label)?), name(value)?, None),
-                    [label, record, field] => lookup(Some(name(label)?), name(record)?, Some(name(field)?)),
-                    _ => None,
-                };
+            let path = node.column_path()?;
+            let mut parts = [""; 3];
+            let parts = parts.get_mut(..path.len())?;
+            for (part, node) in parts.iter_mut().zip(path) {
+                *part = std::str::from_utf8(node.as_text()).ok()?;
             }
-            None
+            lookup(parts)
         }
 
         let mut used = Vec::new();
@@ -191,7 +272,7 @@ impl Parsed {
             self.root.kind,
             Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
         ) {
-            bind(&mut self.root, mode, &lookup, &mut used, false)?;
+            bind(&mut self.root, mode, &mut lookup, &mut used, false)?;
         }
         self.parameters.count = used.len();
         self.parameters.ordinal = !used.is_empty();
@@ -243,20 +324,20 @@ mod tests {
             sql, SqlMode { postgres: true, ..Default::default() },
             ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
         ).unwrap();
-        let lookup = |label: Option<&str>, name: &str, field: Option<&str>| match (label, name, field) {
-            (None, "$2" | "v", None) | (Some("f"), "v", None) => Some(7),
-            (Some("b"), "v", None) => Some(3),
-            (Some("b"), "r", Some("v")) => Some(8),
+        let lookup = |path: &[&str]| match path {
+            ["$2" | "v"] | ["f", "v"] => Some(7),
+            ["b", "v"] => Some(3),
+            ["b", "r", "v"] => Some(8),
             _ => None,
         };
         let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v, b.r.v FROM t");
-        assert_eq!(query.bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [7, 3, 8]);
+        assert_eq!(query.bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap(), [7, 3, 8]);
         assert_eq!(query.parameters(), 3);
         for sql in [b"INSERT INTO t(v) VALUES (1)".as_slice(), b"UPDATE t SET v = 1"] {
-            assert!(statement(sql).bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap().is_empty());
+            assert!(statement(sql).bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap().is_empty());
         }
-        assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [3, 7]);
-        assert_eq!(statement(b"SELECT v,$1").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap_err(), ("$1".into(), 9));
+        assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap(), [3, 7]);
+        assert_eq!(statement(b"SELECT v,$1").bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap_err(), ("$1".into(), 9));
     }
 
     #[test]

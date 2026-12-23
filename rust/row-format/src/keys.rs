@@ -451,8 +451,34 @@ pub fn equality_key(values: &[ScalarValue]) -> Result<Option<Vec<u8>>, Error> {
 /// Identify one target of a joined write or a NULLS NOT DISTINCT arbiter.
 /// Unlike a referencing foreign key, a NULL here is part of the key.
 pub fn not_distinct_key(values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
+    encode_equality_key(values, None)
+}
+
+impl RowCodec {
+    /// Use the referenced column's array comparison rules on both sides of
+    /// a foreign key, including deferred actions and partition moves.
+    pub fn reference_key(&self, slots: &[usize], values: &[ScalarValue]) -> Result<Option<Vec<u8>>, Error> {
+        if slots.len() != values.len() {
+            return Err(Error::InvalidRow);
+        }
+        if values.iter().any(ScalarValue::is_null) {
+            return Ok(None);
+        }
+        encode_equality_key(values, Some((self, slots))).map(Some)
+    }
+}
+
+fn encode_equality_key(values: &[ScalarValue], source: Option<(&RowCodec, &[usize])>) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    for value in values {
+    for (index, value) in values.iter().enumerate() {
+        if let Some((codec, slots)) = source {
+            let column = codec.columns().get(slots[index]).ok_or(Error::InvalidRow)?;
+            let ty = column.column_type.sql_type.base_type();
+            if values::array::supports_order(ty) {
+                KeyFormat::new(ty, KeyOrder::default()).append(&mut bytes, value)?;
+                continue;
+            }
+        }
         // Action matching compares values from both relations without an
         // index descriptor. Normalize exact integral numeric values to int8.
         if let Ok(Some(n)) = value.as_decimal() {

@@ -226,6 +226,7 @@ impl SqlType {
     pub fn range_subtype(&self) -> Option<Oid> {
         match self.type_info() {
             Some(TypeInfo::Range { subtype, .. }) => Some(*subtype),
+            _ if self.builtin() == Some(Oid::INT4_RANGE) => Some(Oid::INT4),
             _ => None,
         }
     }

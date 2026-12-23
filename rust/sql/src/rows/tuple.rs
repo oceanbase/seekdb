@@ -275,7 +275,7 @@ pub(super) fn extremum_leaves(
             };
             if index.partial {
                 let Some(Expr::Predicate(test)) = resolver.index_predicate(index.oid)? else { continue };
-                let Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: true } = *test
+                let Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: true, row_width: None } = *test
                     else { continue };
                 if v.catalog_id() != Some(CatalogColumnId(id)) { continue; }
             }

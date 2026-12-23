@@ -70,6 +70,7 @@ impl ViewFilters {
             let PhysicalExprKind::SessionCall {
                 function: SessionFunction::ViewPredicate(oid),
                 arguments,
+                ..
             } = test.kind()
             else {
                 continue;

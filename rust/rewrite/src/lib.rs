@@ -172,7 +172,7 @@ fn selected_field(expr: &Expr) -> Option<Expr> {
     use query::{ColumnRef, Function};
     let inlined;
     let field = if let Expr::Call { sql: Some(def), operands, .. } = expr {
-        if def.plpgsql || !matches!(operands.as_ref(),
+        if def.language.is_procedural() || !matches!(operands.as_ref(),
             [Expr::Call { function: Function::WholeRow(_, 0), .. }]) {
             return None;
         }

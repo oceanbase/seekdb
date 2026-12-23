@@ -240,6 +240,7 @@ impl Session {
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
         let access = crate::rows::Access {
+            memory: &self.memory,
             statement: None,
             path: self.search_path(),
             prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
@@ -257,7 +258,8 @@ impl Session {
             Action::Create { .. } => resolver.creation_target(target)?,
             Action::Attach(_) | Action::Detach => target,
         };
-        let functions = super::super::functions::Calls::new(self, &access);
+        let attempt = super::super::AttemptSettings::from(settings.take());
+        let functions = super::super::functions::Calls::new(self, &access).with_settings(&attempt);
         functions.evaluate(|eval| {
             let (node, create) = match action {
                 Action::Create {
@@ -307,7 +309,7 @@ impl Session {
             };
             result.map_err(|error| diagnostic::partition(error, resolver, target.table, node))
         })?;
-        *settings = functions.changes();
+        *settings = attempt.take();
         Ok(())
     }
 }

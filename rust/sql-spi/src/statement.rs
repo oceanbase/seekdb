@@ -1,0 +1,128 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use error::Result;
+use sql_types::SqlType;
+use values::ScalarValue;
+
+pub type Row = Vec<ScalarValue>;
+pub type Column = (String, SqlType);
+
+/// Ids belong to one binding operation. SQL only knows the spelling of a
+/// reference and the conflict decision supplied by its owner.
+pub trait Parameters {
+    fn conflict(&self) -> sql_types::query::NameConflict<'static>;
+    fn resolve(&mut self, path: &[&str]) -> Option<usize>;
+    fn value(&self, id: usize) -> Result<(SqlType, ScalarValue)>;
+    fn name(&self, id: usize) -> Result<(usize, String)>;
+    fn current_of(&self, name: &str) -> Result<Option<String>>;
+}
+
+pub enum Bind<'a> {
+    Named(&'a mut dyn Parameters),
+    Positional(&'a [(SqlType, ScalarValue)]),
+}
+
+#[derive(Default)]
+pub struct Arguments {
+    pub names: Vec<(usize, String)>,
+    pub types: Vec<Option<SqlType>>,
+    pub values: Row,
+}
+
+#[derive(Clone, Copy)]
+pub enum Demand {
+    First,
+    CheckMany,
+    All,
+    Discard,
+}
+
+#[derive(Clone, Copy)]
+pub enum Purpose {
+    Query,
+    Expression,
+    Cursor { positioned: bool },
+    ReturnQuery,
+}
+
+pub struct Output {
+    pub processed: u64,
+    pub first: Option<Row>,
+}
+
+/// A reentrant consumer may execute SQL for each row. Publish pending
+/// checks before yielding to it and bound how far execution runs ahead.
+#[derive(Clone, Copy)]
+pub enum StreamMode {
+    Reentrant,
+    Collect,
+}
+
+pub trait Plan {
+    fn columns(&self) -> &[Column];
+    fn parameterized(&self) -> bool;
+    fn constant(&self) -> bool;
+    fn read(&self, demand: Demand) -> Result<Output>;
+    /// Return false to stop pulling. A loop can execute nested SQL per row.
+    fn stream(&self, mode: StreamMode, receive: &mut dyn FnMut(Row) -> Result<bool>) -> Result<()>;
+    fn open(self: Box<Self>, name: &str, scroll: Option<bool>, pinned: bool) -> Result<u64>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommandKind {
+    Query,
+    Write,
+    Utility,
+}
+
+pub struct Executed {
+    pub kind: CommandKind,
+    pub columns: Vec<Column>,
+    pub row: Option<Row>,
+    pub arguments: Arguments,
+    pub processed: u64,
+}
+
+pub trait Statements {
+    fn prepare(
+        &self,
+        source: &[u8],
+        bind: Bind<'_>,
+        purpose: Purpose,
+    ) -> Result<Box<dyn Plan + '_>>;
+    /// The session classifies and binds SQL once. Read demand never limits
+    /// the number of rows modified by a write.
+    fn execute(
+        &self,
+        source: &[u8],
+        bind: Bind<'_>,
+        demand: Demand,
+        names: bool,
+    ) -> Result<Executed>;
+}
+
+pub trait Cursors {
+    fn available(&self, name: &str) -> Result<()>;
+    fn generate(&self) -> String;
+    fn id(&self, name: &str) -> Result<u64>;
+    fn fetch(
+        &self,
+        name: &str,
+        id: u64,
+        motion: sql_types::query::CursorMotion,
+        receive: Option<&mut dyn FnMut(&[Column], Option<Row>, u64) -> Result<()>>,
+    ) -> Result<u64>;
+    fn close(&self, name: &str, automatic: bool) -> Result<()>;
+}

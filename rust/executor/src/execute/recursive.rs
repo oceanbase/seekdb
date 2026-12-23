@@ -33,7 +33,7 @@ fn build_lookup<C: Cursor>(
     layout: &RowLayout,
     key: usize,
     check: &dyn Fn() -> Result<(), C::Error>,
-    indexed: &mut crate::memory::Reservation<'_>,
+    indexed: &mut crate::memory::Reservation,
     mut stats: Option<&mut crate::RecursiveStats>,
 ) -> Result<Lookup, C::Error>
 where

@@ -164,7 +164,7 @@ impl Request {
         let [probe] = q.subqueries.as_slice() else {
             return None;
         };
-        let [Predicate::NullTest {
+        let [Predicate::NullTest { row_width: None,
             operand:
                 Expr::OuterColumn {
                     levels: 1,

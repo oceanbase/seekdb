@@ -121,6 +121,35 @@ pub fn record_body(source: &[u8], bounds: crate::StackBounds) -> Option<RecordBo
     sql::record_body(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
 }
 
+pub(crate) fn type_func_name_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "authorization"
+            | "binary"
+            | "collation"
+            | "concurrently"
+            | "cross"
+            | "current_schema"
+            | "freeze"
+            | "full"
+            | "ilike"
+            | "inner"
+            | "is"
+            | "isnull"
+            | "join"
+            | "left"
+            | "like"
+            | "natural"
+            | "notnull"
+            | "outer"
+            | "overlaps"
+            | "right"
+            | "similar"
+            | "tablesample"
+            | "verbose"
+    )
+}
+
 pub fn postgres_object_name(text: &str) -> Option<(Option<String>, String)> {
     let mode = SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() };
     sql::object_name(text.as_bytes(), mode, false, &Budget::lexical_scan(), &Diagnostics::default()).ok()
@@ -619,25 +648,19 @@ peg::parser! {
                 for part in &parts[1..] { text.extend_from_slice(&decode(part,mode.no_backslash_escapes)); }
                 Node::new(Kind::String,children).bytes(text).expression(start,end)
             }
-        rule dollar_text() -> &'input [u8]
-            = delimiter:$("$" ([b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'\x80'..=b'\xff'] (!"$" cont())*)? "$")
-              content:#{|input: &'input [u8], pos| {
-                match input[pos..].windows(delimiter.len()).position(|part| part == delimiter) {
-                    Some(n) => peg::RuleResult::Matched(pos + n + delimiter.len(), &input[pos..pos+n]),
-                    None => peg::RuleResult::Failed,
-                }
-            }} { content }
+        rule pg_string() -> Cow<'input, [u8]> = #{|input: &'input [u8], pos| {
+            match crate::lex::postgres::string(&input[pos..], mode) {
+                Ok(Some(token)) => peg::RuleResult::Matched(pos + token.len, token.text),
+                _ => peg::RuleResult::Failed,
+            }
+        }}
         rule unicode_string() -> Node = value:unicode_value(<"'">) {?
             Node::new(Kind::String,vec![]).bytes(value.text.into_bytes()).expression(value.start,value.end)
         }
         rule string() -> Node = quiet!{
             unicode_string()
-            / enabled(mode.postgres) start:position!() text:dollar_text() end:position!() _ {?
-                Node::new(Kind::String, vec![]).bytes(text.to_vec()).expression(start, end)
-            }
-            / enabled(mode.postgres) start:position!() [b'e'|b'E']
-            text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") end:position!() _ {?
-                Node::new(Kind::String,vec![]).bytes(crate::lex::decode_pg_escape(text, start + 1).map_err(|(_, error)| error)?).expression(start,end)
+            / start:position!() text:pg_string() end:position!() _ {?
+                Node::new(Kind::String, vec![]).bytes(text.into_owned()).expression(start, end)
             }
             / string_token(<"'">)
             / enabled(!mode.ansi_quotes) value:string_token(<"\"">) { value }} / expected!("string literal")
@@ -3682,7 +3705,7 @@ peg::parser! {
             = name:ident() ty:function_type(allow_column) { Node::new(Kind::FunctionArgument,vec![ty,Node::name(name)]).value(1) }
 
         rule input_parameter() -> Node
-            = variadic:kw("variadic")? arg:sql_argument() default:((kw("default") / "=" _) value:expr(0) { value })? {
+            = variadic:kw("variadic")? arg:sql_argument(true) default:((kw("default") / "=" _) value:expr(0) { value })? {
                 let mut arg = arg;
                 if variadic.is_some() { arg.value = 2; }
                 if let Some(value) = default {
@@ -3700,6 +3723,55 @@ peg::parser! {
             / kw("return") value:$(expr(0)) {
                 Node::new(Kind::String, vec![]).bytes([b"SELECT ".as_slice(),value].concat()).value(1)
             }
+
+        // Start at the caller's absolute offset. Parsing a subslice would
+        // lose the original spans of all nested expressions.
+        rule at(offset: usize) = #{|input: &[u8], _| {
+            if offset <= input.len() { peg::RuleResult::Matched(offset, ()) }
+            else { peg::RuleResult::Failed }
+        }}
+        #[no_eof]
+        pub rule fragment_space(offset: usize) -> ((),usize)
+            = at(offset) _ end:position!() { ((),end) }
+        #[no_eof]
+        pub rule fragment_ident(offset: usize) -> (crate::fragment::Identifier,usize)
+            = at(offset) value:ident() end:position!() { (crate::fragment::Identifier {text:value.text,start:value.start},end) }
+        #[no_eof]
+        pub rule fragment_qualified_ident(offset: usize) -> (crate::fragment::Identifier,usize)
+            = at(offset) value:qualified_ident() end:position!() { (crate::fragment::Identifier {text:value.text,start:value.start},end) }
+        #[no_eof]
+        pub rule fragment_type_alias(offset: usize) -> (String,usize)
+            = at(offset) value:pg_type_alias() end:position!() { (value,end) }
+        #[no_eof]
+        pub rule fragment_type_size(offset: usize) -> (crate::Span,usize)
+            = at(offset) value:type_size() end:position!() { (value.span(),end) }
+        #[no_eof]
+        pub rule fragment_parameter(offset: usize) -> (String,usize)
+            = at(offset) value:parameter() end:position!() { (String::from_utf8_lossy(value.as_text()).into_owned(),end) }
+        #[no_eof]
+        pub rule fragment_string(offset: usize) -> (crate::fragment::StringLiteral,usize)
+            = at(offset) value:string() end:position!() {
+                (crate::fragment::StringLiteral { bytes:value.as_text().to_vec(), span:value.span() },end)
+            }
+        #[no_eof]
+        pub rule fragment_expression(offset: usize, context: crate::fragment::ExpressionMode) -> (crate::fragment::Expression,usize)
+            = at(offset) value:expr(0)
+              tail:(enabled(context == crate::fragment::ExpressionMode::WithSource)
+                  kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
+                  group_by(0)? (kw("having") expr(0))?
+                  (kw("order") kw("by") (order_item(0) ++ ("," _)))? select_limit(0)? lock()?)?
+              end:position!() { (crate::fragment::Expression::describe(&value,tail.is_some()),end) }
+        #[no_eof]
+        pub rule fragment_query(offset: usize) -> ((),usize)
+            = at(offset) (explain() { () } / query_expression(0) { () }) end:position!() { ((),end) }
+
+        pub rule fragment_statement() -> crate::fragment::Statement
+            = _ select_statement() { crate::fragment::Statement::Query }
+            / _ value:write_statement() {
+                if value.children.iter().any(|child| child.kind == Kind::Returning) { crate::fragment::Statement::Returning }
+                else { crate::fragment::Statement::Command }
+            }
+            / _ ddl() { crate::fragment::Statement::Command }
 
         rule sql_body() -> Node = string()
 
@@ -3730,6 +3802,8 @@ peg::parser! {
         rule function_strictness() -> bool
             = (kw("strict") / kw("returns") kw("null") kw("on") kw("null") kw("input")) { true }
             / kw("called") kw("on") kw("null") kw("input") { false }
+        rule language_clause() -> Node
+            = kw("language") name:qualified_ident() { Node::name(name) }
         rule language_name(word: &'static str) -> ()
             = kw(word)
             / enabled(mode.postgres) name:string() {?
@@ -3743,9 +3817,10 @@ peg::parser! {
         rule sql_function_option() -> (u8, Option<Node>)
             = kw("window") { (16,None) }
             / kw("language") language_name("sql") { (0,None) }
-            / kw("language") language_name("plpgsql") { (5,None) }
             / kw("language") language_name("internal") { (9,None) }
             / kw("language") language_name("c") { (10,None) }
+            / name:language_clause() { (5,Some(name)) }
+            / kw("language") name:string() { (5,Some(name)) }
             / kw("as") body:sql_body() symbol:("," _ s:sql_body() { s })? {
                 let mut body = body;
                 body.children.extend(symbol);
@@ -3755,6 +3830,7 @@ peg::parser! {
             / kw("cost") cost:number() { (11, Some(cost)) }
             / kw("set") setting:parameter_assignment() { (15, Some(setting)) }
             / kw("leakproof") { (12, None) }
+            / kw("not") kw("leakproof") { (17, None) }
             / kw("parallel") mode:(kw("safe") { 13 } / kw("restricted") { 14 } / kw("unsafe") { 8 }) { (mode,None) }
             / kw("stable") { (3,None) }
             / kw("volatile") { (4,None) }
@@ -4163,15 +4239,19 @@ peg::parser! {
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text)
                     .value((u64::from(optional.is_some()) << 1) | (behavior << 5)))
             }
-            / enabled(mode.postgres) kw("do") before:(kw("language") language_name("plpgsql"))? body:sql_body()
-                (enabled(before.is_none()) kw("language") language_name("plpgsql"))? {
+            / enabled(mode.postgres) kw("do") spec:(
+                lang:language_clause() body:sql_body() { (body, Some(lang)) }
+                / body:sql_body() lang:language_clause()? { (body, lang) }
+            ) {
+                let (mut body, language) = spec;
+                body.children.extend(language);
                 body.with_kind(Kind::PgDo)
             }
             / view_definition()
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function")
                 name:relation_name() "(" _ ")" _ kw("returns") kw("trigger")
                 options:(
-                    kw("language") native:(language_name("plpgsql") { false } / language_name("c") { true }) { (Some(native), None, None) }
+                    kw("language") language:(name:qualified_ident() { Node::name(name) } / string()) { (Some(language), None, None) }
                     / kw("as") source:sql_body() symbol:("," _ s:sql_body() { s })? { (None, Some((source, symbol)), None) }
                     / value:trigger_security() { (None, None, Some(value)) }
                 )+ {?
@@ -4185,13 +4265,14 @@ peg::parser! {
                     body = body.or(source);
                     security = security.or(rights);
                 }
-                let native = language.ok_or("trigger language")?;
+                let language = language.ok_or("trigger language")?;
+                let native = language.as_text() == b"c";
                 let (source, symbol) = body.ok_or("function body")?;
                 if !native && symbol.is_some() { return Err("one PL/pgSQL function body"); }
                 let flags = u64::from(replace.is_some()) | (u64::from(security.unwrap_or(false)) << 1)
                     | (u64::from(native) << 2);
                 let mut fields = vec![Node::relation(name)?, source];
-                fields.extend(symbol);
+                if native { fields.extend(symbol); } else { fields.push(language); }
                 Ok(Node::new(Kind::CreateTriggerFunction, fields).value(flags))
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()
@@ -4275,6 +4356,11 @@ peg::parser! {
                 nodes.push(Node::optional(storage));
                 nodes.extend(options.unwrap_or_default());
                 Ok(Node::new(Kind::CreatePartition,nodes).value(u64::from(unlogged.is_some()) | (action.unwrap_or(0) << 1)))
+            }
+            / enabled(mode.postgres) kw("comment") kw("on") kw("function")
+                target:pg_function_reference(Kind::FunctionPrivilegeObject) kw("is")
+                comment:(value:string() {Some(value)} / kw("null") {None}) {
+                Node::new(Kind::CommentFunction, vec![target, Node::optional(comment)])
             }
             / enabled(mode.postgres) kw("comment") kw("on") kw("aggregate")
                 name:expression_name() input:aggregate_signature() kw("is")
@@ -4416,23 +4502,25 @@ peg::parser! {
                     Node::missing(), body]).value(16 | (u64::from(replace.is_some()) << 6)).text("procedure".into()))
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
-                "(" _ args:((kw("out") name:ident() ty:data_type() {
-                    Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
-                } / input_parameter()) ** ("," _)) ")" _
+                "(" _ args:((arg_mode:(kw("out") {1} / kw("inout") {3}) arg:sql_argument(true) {
+                    let mut arg = arg;
+                    if arg.children.len() == 1 { arg.children.push(Node::missing()); }
+                    arg.value(arg_mode)
+                } / kw("in") arg:input_parameter() { arg } / input_parameter()) ** ("," _)) ")" _
                 result:(kw("returns") kw("table") "(" _ fields:((name:ident() ty:data_type() {
                             Node::new(Kind::FunctionArgument, vec![ty, Node::name(name)]).value(1)
                         }) ++ ("," _)) ")" _ { (true, None, fields) }
-                    / kw("returns") set:kw("setof")? ty:data_type() { (set.is_some(), Some(ty), Vec::new()) }
-                    / enabled(args.iter().any(|arg| arg.value == 1)) { (false, None, Vec::new()) })
+                    / kw("returns") set:kw("setof")? ty:function_type(true) { (set.is_some(), Some(ty), Vec::new()) }
+                    / enabled(args.iter().any(|arg| matches!(arg.value, 1 | 3))) { (false, None, Vec::new()) })
                 options:sql_function_option()* standard:standard_sql_body()? {?
                 let mut args = args;
                 let (set, declared, fields) = result;
-                if !fields.is_empty() && args.iter().any(|arg| arg.value == 1) {
+                if !fields.is_empty() && args.iter().any(|arg| matches!(arg.value, 1 | 3)) {
                     return Err("OUT arguments are not allowed in TABLE functions");
                 }
                 args.extend(fields);
                 let result = if let Some(ty) = declared { ty } else {
-                    let mut outputs = args.iter().filter(|arg| arg.value == 1);
+                    let mut outputs = args.iter().filter(|arg| matches!(arg.value, 1 | 3));
                     let first = outputs.next().ok_or("missing result type")?;
                     if outputs.next().is_some() {
                         let mut ty = Node::data_type("record", Vec::new(), None, false, first.start, first.end)?;
@@ -4445,19 +4533,23 @@ peg::parser! {
                 };
                 let mut parallel = None;
                 let mut cost = None;
-                let mut leakproof = false;
+                let mut leakproof = None;
                 let mut window = false;
                 let mut settings = Vec::new();
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
+                let mut handler = None;
                 for (key, value) in options {
                     match key {
-                        0 | 5 | 9 | 10 if language.is_none() => language = Some(key),
+                        0 | 5 | 9 | 10 if language.is_none() => {
+                            language = Some(key);
+                            handler = value;
+                        }
                         1 if body.is_none() => body = value,
                         2..=4 if volatility.is_none() => volatility = Some(key),
                         6 | 7 if strict.is_none() => strict = Some(key == 6),
                         8 | 13 | 14 if parallel.is_none() => parallel = Some(key),
                         11 if cost.is_none() => cost = value,
-                        12 if !leakproof => leakproof = true,
+                        12 | 17 if leakproof.is_none() => leakproof = Some(key == 12),
                         15 => settings.extend(value),
                         16 if !window => window = true,
                         _ => return Err("conflicting or redundant options"),
@@ -4470,11 +4562,13 @@ peg::parser! {
                     (None, Some(source)) if matches!(language, None | Some(0)) => source,
                     _ => return Err("function body"),
                 };
+                let mut body = body;
+                body.children.extend(handler);
                 let mode = u64::from(language == Some(10)) * 256 + u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set);
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
                 children.extend(settings);
-                Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof) << 9 | parallel << 10 | u64::from(window) << 12))
+                Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10 | u64::from(window) << 12))
             }
             / enabled(mode.postgres) kw("alter") kw("function") target:pg_function_reference(Kind::AlterSqlFunction)
                 kw("owner") kw("to") owner:ident() {
@@ -4483,7 +4577,7 @@ peg::parser! {
                 target
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
-                "(" _ args:(sql_argument() ** ("," _)) ")" _
+                "(" _ args:(sql_argument(true) ** ("," _)) ")" _
                 action:(strict:function_strictness() { (u64::from(strict), None) }
                     / kw("set") kw("schema") dest:ident() { (2, Some(Node::name(dest))) }
                     / kw("owner") kw("to") dest:ident() { (3, Some(Node::name(dest))) }
@@ -4531,7 +4625,7 @@ peg::parser! {
                         args.push(Node::new(Kind::FunctionArgument, vec![arg.children[0].copy_subtree()]));
                     }
                     Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args)]))
-                } / enabled(kind == "aggregate") name:expression_name() "(" _ args:(sql_argument() ++ ("," _)) ")" _ {?
+                } / enabled(kind == "aggregate") name:expression_name() "(" _ args:(sql_argument(true) ++ ("," _)) ")" _ {?
                     Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args)]))
                 } / enabled(kind != "aggregate") routine:pg_function_reference(Kind::DropSqlFunction) {routine}) ++ ("," _)) behavior:drop_behavior() {
                 let targets = targets.into_iter().map(|node| {
@@ -4872,7 +4966,7 @@ peg::parser! {
                 Node::new(Kind::TransactionCharacteristics,vec![Node::optional(access),isolation])
             }
         rule parameter_identifier() -> String
-            = namespace:qualified_ident() enabled(namespace.text == "plpgsql") "." _ name:qualified_ident() {
+            = namespace:qualified_ident() "." _ name:qualified_ident() {
                 format!("{}.{}", namespace.text, name.text)
             }
             / name:qualified_ident() { name.text }
@@ -4916,7 +5010,19 @@ peg::parser! {
         rule pg_cursor_command() -> Node
             = kind:(kw("fetch") { Kind::PgFetchCursor } / kw("move") { Kind::PgMoveCursor })
               dir:pg_cursor_direction()? (kw("from") / kw("in"))? name:ident() {
-                Node::new(kind,dir.into_iter().collect()).text(name.text)
+                match dir {
+                    Some(direction) if direction.kind == Kind::CursorTraverse => {
+                        let count = direction.value as i64;
+                        let kind = match (kind, count < 0) {
+                            (Kind::PgFetchCursor, true) => Kind::PgFetchBackward,
+                            (Kind::PgMoveCursor, true) => Kind::PgMoveBackward,
+                            _ => kind,
+                        };
+                        Node::new(kind, vec![]).text(name.text).value(count.unsigned_abs())
+                    }
+                    Some(direction) => Node::new(kind, vec![direction]).text(name.text).value(1),
+                    None => Node::new(kind, vec![]).text(name.text).value(1),
+                }
             }
             / kw("close") name:(kw("all") { String::new() } / n:ident() { n.text }) {
                 Node::new(Kind::PgCloseCursor,vec![]).text(name)
@@ -6022,27 +6128,7 @@ peg::parser! {
               kw("cursor") kw("for") select:select(0) {
                 Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text).value(scroll.unwrap_or(0))
             }
-            / enabled(mode.postgres) discard:(kw("fetch") { false } / kw("move") { true })
-              movement:(kw("prior") { (true, 1) } / kw("next") { (false, 1) }
-                / back:(kw("backward") { true } / kw("forward") { false })?
-                  count:(kw("all") { u64::MAX } / n:number() { n.value })? {
-                    (back.unwrap_or(false), count.unwrap_or(1))
-                })
-              (kw("from") / kw("in"))? name:ident() {
-                let kind = match (discard, movement.0) {
-                    (false, false) => Kind::PgFetchCursor,
-                    (false, true) => Kind::PgFetchBackward,
-                    (true, false) => Kind::PgMoveCursor,
-                    (true, true) => Kind::PgMoveBackward,
-                };
-                Node::new(kind, vec![]).text(name.text).value(movement.1)
-            }
-            / enabled(mode.postgres) kw("close") kw("all") {
-                Node::new(Kind::PgCloseCursor, vec![])
-            }
-            / enabled(mode.postgres) kw("close") name:ident() {
-                Node::new(Kind::PgCloseCursor, vec![]).text(name.text)
-            }
+            / enabled(mode.postgres) command:pg_cursor_command() { command }
         rule routine_command() -> RoutineCommand
             = kw("declare") ident() kw("cursor") kw("with") kw("hold") kw("for") select(0) {
                 RoutineCommand::HoldCursor

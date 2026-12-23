@@ -141,6 +141,33 @@ pub enum PopulateMode {
     Validate,
 }
 
+/// Catalog routines share the session calling convention, including
+/// strictness and the concrete types selected during overload resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoutineCall {
+    pub oid: Oid,
+    pub language: RoutineLanguage,
+    pub strict: bool,
+    pub returns_set: bool,
+    pub types: super::polymorphic::PolymorphicTypes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineLanguage {
+    Sql,
+    /// Identity of the procedure language in pg_language.
+    Procedural(Oid),
+}
+
+/// Stable pg_language OID shared by the bootstrap catalog and the handler.
+pub const PLPGSQL_LANGUAGE: Oid = Oid(14534);
+
+impl RoutineLanguage {
+    pub fn is_procedural(self) -> bool {
+        matches!(self, Self::Procedural(_))
+    }
+}
+
 /// Resolved at bind time, evaluated against the executing session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionFunction {
@@ -217,8 +244,9 @@ pub enum SessionFunction {
     AvailableExtensions,
     Unnest(Oid),
     CurrentSchemas,
-    SqlSource { oid: Oid, strict: bool },
-    Block { oid: Oid, strict: bool, returns_set: bool, polymorphic: Option<Oid>, scan_width: usize },
+    Stored(RoutineCall),
+    RangeConstructor(Oid),
+    RangeBound { upper: bool, subtype: Oid },
     Native { oid: Oid, strict: bool, element: Option<Oid> },
     ToJson(Option<Oid>),
     StartsWith,
@@ -323,8 +351,6 @@ pub enum SessionFunction {
     DomainInput(Oid, Option<usize>),
     ArrayDomainInput(Oid, i32),
     RecordInput(Oid),
-    RangeConstructor(Oid),
-    RangeBound { upper: bool, subtype: Oid },
     BackendPid,
     TerminateBackend,
     TimeOfDay,
@@ -384,12 +410,12 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
+        matches!(self, Self::Stored(RoutineCall { returns_set: true, .. }) | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
             | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::SqlSource { strict: false, .. } | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
+        !matches!(self, Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Native { strict: false, .. })
     }
 }
 
@@ -406,18 +432,12 @@ pub enum Implementation {
     Builtin,
     ReferentialTrigger,
     ArrayConcat,
-    ArrayAppend,
-    ArrayPrepend,
     ArrayRemove,
     ArrayReplace,
     ArrayPredicate(ArrayPredicate),
     ArrayToString,
-    ArrayLower,
     ArrayUpper,
     ArrayLength,
-    ArrayDims,
-    ArrayNDims,
-    ArrayCardinality,
     ConcatWithCast,
     NextValue,
     SerialSequence,
@@ -644,4 +664,16 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
 pub enum CallName<'a> {
     Function(&'a str),
     Operator(&'a str),
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OutputBinding {
+    pub position: usize,
+    pub inout: bool,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FunctionNotice {
+    pub parts: Vec<String>,
+    pub arguments: Vec<super::NoticeArgument<usize>>,
 }

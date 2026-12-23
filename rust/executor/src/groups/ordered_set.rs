@@ -27,7 +27,7 @@ pub(super) fn finish<E: From<Error> + From<MemoryLimit>>(
     layout: &RowLayout,
     params: &[ScalarValue],
     eval: scalar::EvalContext<'_>,
-    memory: &mut Reservation<'_>,
+    memory: &mut Reservation,
     check: &dyn Fn() -> Result<(), E>,
 ) -> Result<ScalarValue, E> {
     let direct = call

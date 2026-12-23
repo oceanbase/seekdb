@@ -167,6 +167,44 @@ impl Array {
             .then_with(|| self.dimensions.iter().map(|d| d.lower).cmp(other.dimensions.iter().map(|d| d.lower))))
     }
 
+    pub fn element_key(element: Oid, value: &str) -> &str {
+        match element {
+            Oid::NUMERIC if value.contains('.') => {
+                value.trim_end_matches('0').trim_end_matches('.')
+            }
+            Oid::FLOAT4 | Oid::FLOAT8 if value == "-0" => "0",
+            _ => value,
+        }
+    }
+
+    pub fn offset(&self, indices: &[i32]) -> Option<usize> {
+        if indices.is_empty() || indices.len() != self.dimensions.len() {
+            return None;
+        }
+        self.dimensions
+            .iter()
+            .zip(indices)
+            .try_fold(0usize, |offset, (d, index)| {
+                let n = usize::try_from(index.checked_sub(d.lower)?).ok()?;
+                let len = usize::try_from(d.len).ok()?;
+                if n >= len { return None; }
+                offset.checked_mul(len)?.checked_add(n)
+            })
+    }
+
+    pub fn into_slices(self, rank: usize) -> Option<impl Iterator<Item = Self>> {
+        if rank == 0 || rank > self.dimensions.len() {
+            return None;
+        }
+        let dimensions = self.dimensions[self.dimensions.len() - rank..].to_vec();
+        let width = dimensions.iter().try_fold(1usize, |n, d| n.checked_mul(usize::try_from(d.len).ok()?))?;
+        let mut elements = self.elements.into_iter();
+        Some((0..elements.len().checked_div(width)?).map(move |_| Self {
+            dimensions: dimensions.clone(),
+            elements: elements.by_ref().take(width).collect(),
+        }))
+    }
+
     pub fn parse(input: &str, ty: Oid) -> Option<Self> {
         Self::try_parse(input, ty).ok()
     }
@@ -236,6 +274,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::UUID => super::parse_uuid(s.as_bytes())?.to_string(),
         Oid::OID | Oid::REGCLASS | Oid::REGTYPE => super::integer::oid(s).ok()?.to_string(),
         Oid::NAME => s[..s.floor_char_boundary(63)].to_owned(),
+        Oid::POINT => super::Point::parse(s).ok()?.to_string(),
         Oid::CHAR if s.len() > 1 => return None,
         _ => s.to_owned(),
     })

@@ -124,12 +124,12 @@ enum DomainSource {
 
 enum CheckTarget {
     Row(Oid),
-    Domain { slot: usize, name: String, source: DomainSource },
+    Domain { slot: usize, name: String, schema: String, source: DomainSource },
 }
 
 enum CheckProgram {
     Expression(RowExpression),
-    DomainNotNull { schema: String },
+    DomainNotNull,
 }
 
 pub struct Check {
@@ -204,8 +204,8 @@ impl Check {
         calls: Option<&row_store::RowCall<'_>>) -> error::Result<bool> {
         let program = match &self.program {
             CheckProgram::Expression(expr) => expr,
-            CheckProgram::DomainNotNull { schema } => {
-                let CheckTarget::Domain { name, .. } = &self.target else { return Err(Error::InvalidCatalog.into()) };
+            CheckProgram::DomainNotNull => {
+                let CheckTarget::Domain { name, schema, .. } = &self.target else { return Err(Error::InvalidCatalog.into()) };
                 if input.first().ok_or(Error::InvalidCatalog)?.is_null() {
                     return Err(Error::DomainNull { domain: name.clone(), schema: schema.clone() }.into());
                 }
@@ -227,7 +227,7 @@ impl Check {
         existing_schema: Option<&str>,
         calls: Option<&row_store::RowCall<'_>>,
     ) -> error::Result<()> {
-        if let CheckTarget::Domain { slot, name, source: DomainSource::ArrayElement { base, modifier } } = &self.target {
+        if let CheckTarget::Domain { slot, name, schema, source: DomainSource::ArrayElement { base, modifier } } = &self.target {
             let value = row.get(*slot).ok_or(Error::InvalidCatalog)?;
             let Some(bytes) = value.as_bytes().map_err(|_| Error::InvalidCatalog)? else {
                 return Ok(());
@@ -243,13 +243,13 @@ impl Check {
                 }
                 if !self.accepts(std::slice::from_ref(&value), notice, None, calls)? {
                     return Err(Error::DomainCheckViolation {
-                        domain: name.clone(), constraint: self.name.clone(),
+                        schema: schema.clone(), domain: name.clone(), constraint: self.name.clone(),
                     }.into());
                 }
             }
             return Ok(());
         }
-        if let CheckTarget::Domain { slot, name, source: DomainSource::RangeBounds } = &self.target {
+        if let CheckTarget::Domain { slot, name, schema, source: DomainSource::RangeBounds } = &self.target {
             let value = row.get(*slot).ok_or(Error::InvalidCatalog)?;
             let Some(bytes) = value.as_bytes().map_err(|_| Error::InvalidCatalog)? else { return Ok(()) };
             if bytes == b"empty" { return Ok(()); }
@@ -258,7 +258,7 @@ impl Check {
             for endpoint in [lo, hi].into_iter().flatten() {
                 if !self.accepts(&[ScalarValue::integer(endpoint)], notice, None, calls)? {
                     return Err(Error::DomainCheckViolation {
-                        domain: name.clone(), constraint: self.name.clone(),
+                        schema: schema.clone(), domain: name.clone(), constraint: self.name.clone(),
                     }.into());
                 }
             }
@@ -272,10 +272,9 @@ impl Check {
         };
         match self.accepts(input, notice, relation, calls)? {
             true => Ok(()),
-            false if let CheckTarget::Domain { schema, name, .. } = &self.target => {
+            false if let CheckTarget::Domain { name, schema, .. } = &self.target => {
                 Err(Error::DomainCheckViolation {
-                    schema: schema.clone(),
-                    domain: name.clone(),
+                    schema: schema.clone(), domain: name.clone(),
                     constraint: self.name.clone(),
                 }.into())
             }
@@ -295,10 +294,10 @@ impl Check {
     pub(crate) fn heap_bytes(&self) -> usize {
         std::mem::size_of_val(&*self.calls) + self.name.capacity() + match &self.program {
             CheckProgram::Expression(expr) => expr.heap_bytes(),
-            CheckProgram::DomainNotNull { schema } => schema.capacity(),
+            CheckProgram::DomainNotNull => 0,
         } + match &self.target {
             CheckTarget::Row(_) => 0,
-            CheckTarget::Domain { name, .. } => name.capacity(),
+            CheckTarget::Domain { name, schema, .. } => name.capacity() + schema.capacity(),
         }
     }
 }
@@ -343,12 +342,15 @@ impl crate::storage::Reader<'_> {
     }
 
     pub(crate) fn compile_domain_check(
-        self, c: &crate::records::Constraint, slot: usize, domain: &crate::records::TypeDefinition,
+        self, c: &crate::records::Constraint, slot: usize, name: &str, ns: Oid,
     ) -> Result<Check> {
         let expr = self.domain_check(c)?;
         let compile = self.compiler.ok_or(Error::UnsupportedConstraint)?;
         Ok(Check {
-            target: CheckTarget::Domain { slot, source: DomainSource::Column, name: name.into() },
+            target: CheckTarget::Domain {
+                slot, source: DomainSource::Column, name: name.into(),
+                schema: self.require::<crate::records::Namespace>(ns)?.nspname,
+            },
             name: c.conname.clone(),
             program: CheckProgram::Expression(compile(&expr, &[1])?),
             calls: expr.called_functions().into_iter().collect(),
@@ -363,9 +365,12 @@ impl crate::storage::Reader<'_> {
         let chain = self.domain_chain(domain)?;
         if chain.iter().any(|d| d.typnotnull != 0) {
             checks.push(Check {
-                target: CheckTarget::Domain { slot, source: DomainSource::Column, name: name.clone() },
+                target: CheckTarget::Domain {
+                    slot, source: DomainSource::Column, name: name.clone(),
+                    schema: self.require::<crate::records::Namespace>(ns)?.nspname,
+                },
                 name: String::new(),
-                program: CheckProgram::DomainNotNull { schema: self.require::<crate::records::Namespace>(ns)?.nspname },
+                program: CheckProgram::DomainNotNull,
                 calls: Box::default(),
             });
         }
@@ -375,7 +380,7 @@ impl crate::storage::Reader<'_> {
             for c in constraints.into_iter().filter(|c| c.contype == "c") {
                 // Predefined domains can live outside the visible schemas.
                 let label = if oid < Oid(FIRST) { resolver.format_type(oid, None)? } else { name.clone() };
-                checks.push(self.compile_domain_check(&c, slot, &label)?);
+                checks.push(self.compile_domain_check(&c, slot, &label, ns)?);
             }
         }
         Ok(())

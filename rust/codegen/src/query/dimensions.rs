@@ -575,9 +575,8 @@ pub fn order_scan_filters(filters: &mut [Predicate]) {
     }
 }
 
-/// Local restrictions and one strict comparison per loop. Share the
-/// partition with EXPLAIN so a pushed-down test keeps its scan's scope.
-pub struct LoopQuals {
+/// Local restrictions and one strict comparison per nested loop.
+pub(super) struct LoopQuals {
     pub local: Vec<Vec<Predicate>>,
     pub joins: Vec<Predicate>,
     pub reverse: bool,

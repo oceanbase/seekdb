@@ -25,7 +25,16 @@ pub(crate) struct TransitionTables {
     images: Vec<Image>,
 }
 
+/// Transition tables and AFTER events retain the same payloads. Keep the
+/// charge alive until both consumers release the image, even when deferred.
+#[derive(Clone, Default)]
+pub(crate) struct Captured {
+    pub old: Option<Arc<executor::Reservation>>,
+    pub new: Option<Arc<executor::Reservation>>,
+}
+
 struct Image {
+    charges: Vec<Arc<executor::Reservation>>,
     event: TriggerEvent,
     old: bool,
     slots: Vec<usize>,
@@ -46,6 +55,7 @@ impl TransitionTables {
                 .iter_mut()
                 .find(|i| i.event == image.event && i.old == image.old)
             {
+                current.charges.extend(image.charges);
                 Arc::make_mut(&mut current.table.rows)
                     .extend(Arc::unwrap_or_clone(image.table.rows));
             } else {
@@ -114,6 +124,7 @@ impl TransitionTables {
                 })
                 .collect();
             self.images.push(Image {
+                charges: Vec::new(),
                 event,
                 old,
                 slots,
@@ -133,17 +144,34 @@ impl TransitionTables {
         event: TriggerEvent,
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
-    ) -> error::Result<()> {
+        budget: &executor::MemoryBudget,
+    ) -> error::Result<Captured> {
+        let mut captured = Captured::default();
         for image in self.images.iter_mut().filter(|i| i.event == event) {
             let input = (if image.old { old } else { new }).ok_or_else(sql_error::invalid_row)?;
-            let row = image
+            let row: Vec<ScalarValue> = image
                 .slots
                 .iter()
                 .map(|&slot| input.get(slot).cloned().ok_or_else(sql_error::invalid_row))
                 .collect::<error::Result<_>>()?;
-            Arc::make_mut(&mut image.table.rows).push(row);
+            let mut charge = budget.reserve();
+            charge.grow(std::mem::size_of_val(row.as_slice()))?;
+            for value in &row {
+                charge.grow(value.retained_payload_bytes())?;
+            }
+            let rows = Arc::make_mut(&mut image.table.rows);
+            charge.reserve_slot(rows)?;
+            charge.reserve_slot(&mut image.charges)?;
+            let charge = Arc::new(charge);
+            if image.old {
+                captured.old = Some(charge.clone());
+            } else {
+                captured.new = Some(charge.clone());
+            }
+            image.charges.push(charge);
+            rows.push(row);
         }
-        Ok(())
+        Ok(captured)
     }
 
     pub(super) fn bindings(

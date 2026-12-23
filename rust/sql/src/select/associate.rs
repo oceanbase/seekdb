@@ -522,7 +522,7 @@ fn defer_product(q: &mut Query<'_>) -> bool {
         || !q.relations.iter().all(|r|matches!(r,RangeTableEntry::Table(t) if t.sampling.is_none()&&t.snapshot.is_none()&&t.index_hints.is_none()))
         || !matches!(q.sources.get(first),Some(Source::Table(RelationIndex(0))))
         || !matches!(q.sources.get(branch),Some(Source::Join{kind:JoinKind::Left,..}))
-        || !matches!(q.filter.as_slice(),[Predicate::NullTest{operand:Expr::Column(ColumnRef::Column(v)),negated:false}] if v.relation.0==n-1)
+        || !matches!(q.filter.as_slice(),[Predicate::NullTest{row_width: None,operand:Expr::Column(ColumnRef::Column(v)),negated:false}] if v.relation.0==n-1)
         || !q.projection.iter().all(|t|t.source_relation().is_some()){return false}
     let simple = |e: &Expr| {
         matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0>0)

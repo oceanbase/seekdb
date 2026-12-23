@@ -402,7 +402,7 @@ impl DatabaseCatalog<'_> {
         let class = r.require::<Class>(id)?;
         let ns = r.require::<Namespace>(class.relnamespace)?;
         let relation = if class.relkind == "p" {
-            r.open_parent(&class, None)?
+            r.open_parent(&class)?
         } else {
             r.cached_relation(&class, || r.open(&class))?
         };

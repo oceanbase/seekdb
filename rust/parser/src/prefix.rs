@@ -16,6 +16,31 @@ use crate::ast::{PlPrefix, StatementClass, StatementInfo, StatementSplits, Trans
 use crate::lex::{identifier, quoted_end, space};
 use crate::{budget::Budget, grammar, ParseErrorKind, SqlMode, StackBounds};
 
+pub fn single_command(
+    source: &[u8],
+    mode: crate::SqlMode,
+    bounds: crate::StackBounds,
+) -> Result<Option<(crate::Span, &[u8])>, crate::ParseErrorKind> {
+    let parts = crate::split_sql(source, mode, false, bounds);
+    if parts.failed {
+        return Err(parts.error_kind);
+    }
+    let mut command = None;
+    let mut start = 0;
+    for end in parts.ends {
+        let mut tokens = Tokens::new(&source[start..end], mode);
+        let span = crate::Span { start, end };
+        start = end;
+        let Some(token) = tokens.next().map_err(|_| crate::ParseErrorKind::Syntax)? else {
+            continue;
+        };
+        if !token.is(b";") && command.replace((span, token.text)).is_some() {
+            return Ok(None);
+        }
+    }
+    Ok(command)
+}
+
 pub fn transaction_command(sql: &[u8]) -> TransactionCommand {
     if sql.eq_ignore_ascii_case(b"begin") {
         TransactionCommand::Begin

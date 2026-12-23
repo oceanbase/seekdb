@@ -24,6 +24,15 @@ pub struct TemporaryNamespace {
     accessed: AtomicBool,
 }
 
+impl Clone for TemporaryNamespace {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            accessed: AtomicBool::new(self.accessed.load(Ordering::Relaxed)),
+        }
+    }
+}
+
 impl Default for TemporaryNamespace {
     fn default() -> Self {
         // Startup discards orphan namespaces before accepting connections.

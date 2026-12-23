@@ -87,7 +87,7 @@ pub(super) fn unused_extension(node: &LogicalPlan<'_>, filters: &[Predicate]) ->
     if probe.relation != *a || !probe.column_type.sql_type.is_signed_integer() { return false; }
     let mut rejects_match = false;
     for p in filters {
-        let Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated:false } = p
+        let Predicate::NullTest { row_width: None, operand: Expr::Column(query::ColumnRef::Column(v)), negated:false } = p
             else { return false };
         if v.relation != *b && v.relation != *c { return false; }
         rejects_match |= v.relation == *b && v.catalog_id().is_some_and(|id| id.0 == key);
@@ -107,7 +107,7 @@ pub(super) fn unmatched_key<C: PlanCatalog>(
     slots: &[u64],
 ) -> Result<Option<u64>, C::Error> {
     use executor::plan::{Inner, PhysicalNode as Node};
-    let [Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated: false }] = filters
+    let [Predicate::NullTest { row_width: None, operand: Expr::Column(query::ColumnRef::Column(v)), negated: false }] = filters
         else { return Ok(None) };
     let [equality] = on else { return Ok(None) };
     let Some((outer, key)) = access::hash_equality(equality, right) else { return Ok(None) };
@@ -423,7 +423,7 @@ impl ProbeEstimate {
         &mut self, catalog: &C, table: &query::RelationRef<'_>, filters: &[Predicate],
     ) -> Result<(), C::Error> {
         for p in filters {
-            let Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated: true } = p else { continue };
+            let Predicate::NullTest { row_width: None, operand: Expr::Column(query::ColumnRef::Column(v)), negated: true } = p else { continue };
             if let Some(id) = v.catalog_id() {
                 if let Some(fraction) = catalog.nonnull_fraction(table, id.0)? {
                     self.nonnull.push((id.0, fraction));
@@ -435,7 +435,7 @@ impl ProbeEstimate {
 
     fn selectivity(&self, p: &Predicate) -> Option<f32> {
         use query::Comparison;
-        if let Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated: true } = p {
+        if let Predicate::NullTest { row_width: None, operand: Expr::Column(query::ColumnRef::Column(v)), negated: true } = p {
             let id = v.catalog_id()?.0;
             return self.nonnull.iter().find(|(key, _)| *key == id && v.relation.0 == 0).map(|(_, s)| *s);
         }
@@ -977,7 +977,7 @@ pub fn contradiction(tests: &[Predicate]) -> bool {
     // A strict comparison cannot be true when either input is NULL.
     // Only direct columns and built-in comparisons justify the proof.
     for test in tests.iter().take(64) {
-        let Predicate::NullTest {
+        let Predicate::NullTest { row_width: None,
             operand: column @ Expr::Column(query::ColumnRef::Column(_)),
             negated: false,
         } = test

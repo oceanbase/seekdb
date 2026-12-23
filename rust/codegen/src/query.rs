@@ -394,7 +394,7 @@ fn project_arguments<T, I>(
         PhysicalExprKind::Call { function, arguments, .. }
             if function.row_function().is_some_and(|f| f.returns_set() || !f.output_fields().is_empty()) =>
                 (arguments.to_vec(), function.row_function()),
-        PhysicalExprKind::SessionCall { function, arguments }
+        PhysicalExprKind::SessionCall { function, arguments, .. }
             if function.returns_set() || !function.output_fields().is_empty()
                 || matches!(function, sql_types::postgres::routines::SessionFunction::JsonPopulate { scan: true, .. }) =>
                 (arguments.clone(), Some(*function)),
@@ -409,7 +409,11 @@ fn project_arguments<T, I>(
         let arguments = columns.into_iter().enumerate()
             .map(|(i, column)| PhysicalExpr::try_new(slot(i), column.sql_type))
             .collect::<Result<_, _>>()?;
-        PhysicalExprKind::SessionCall { function: call, arguments }
+        let fields = match function.kind() {
+            PhysicalExprKind::SessionCall { fields, .. } => fields.clone(),
+            _ => Box::default(),
+        };
+        PhysicalExprKind::SessionCall { function: call, arguments, fields }
     } else {
         slot(0)
     };
@@ -867,7 +871,7 @@ fn join_tree<C: PlanCatalog>(
         _ => false,
     };
     let restricted_driver = base == 0 && parents.is_empty() && !grouped && !filters.is_empty()
-        && filters.iter().all(|p| matches!(p, query::Predicate::NullTest {
+        && filters.iter().all(|p| matches!(p, query::Predicate::NullTest { row_width: None,
             negated: true, operand: query::Expr::Column(query::ColumnRef::Column(v))
         } if v.relation.0 == 0))
         && inputs.iter().all(|(input,kind,_,probes)| *kind == query::JoinKind::Inner
@@ -1002,10 +1006,10 @@ fn join_tree<C: PlanCatalog>(
         let trailing_product = kind == query::JoinKind::Inner && slots.len() > 1
             && conditions.is_empty() && on_probes.is_empty() && matches!(right, LogicalPlan::Scan { .. });
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix &&
-            (trailing_product && matches!(p, query::Predicate::NullTest {
+            (trailing_product && matches!(p, query::Predicate::NullTest { row_width: None,
                 operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: false
             } if v.relation.0 < slots.len()) || access::prefix_filter(p, slots.len()) || (kind == query::JoinKind::Left || restricted_driver)
-                && matches!(p,query::Predicate::NullTest {operand:query::Expr::Column(query::ColumnRef::Column(v)),negated:true}
+                && matches!(p,query::Predicate::NullTest { row_width: None,operand:query::Expr::Column(query::ColumnRef::Column(v)),negated:true}
                     if v.relation.0 < slots.len()))).collect();
         if !early.is_empty() {
             estimates.filter(&early);
@@ -2761,7 +2765,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 if parents.is_empty() && unlocked && slots.len() == 1
                     && matches!(root, PhysicalNode::Scan { .. })
                     && matches!(plans.as_slice(), [p] if matches!(p.kind,executor::plan::ProbeKind::Scalar(_)) && !p.independent)
-                    && !filters.is_empty() && filters.iter().all(|p| matches!(p,query::Predicate::NullTest {
+                    && !filters.is_empty() && filters.iter().all(|p| matches!(p,query::Predicate::NullTest { row_width: None,
                         operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: true
                     } if v.relation.0 == 0))
                 {
@@ -2919,7 +2923,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 // A proven local NOT NULL restriction is redundant, but says
                 // nothing about a projected column of the parent query.
                 predicates.retain(|p| {
-                    let query::Predicate::NullTest { operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: true } = p else { return true };
+                    let query::Predicate::NullTest { row_width: None, operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: true } = p else { return true };
                     v.relation.0 != 0 || !inner.columns.iter().any(|c| {
                         c.not_null_for_read && v.catalog_id().is_some_and(|id| id.0 == c.id)
                     })

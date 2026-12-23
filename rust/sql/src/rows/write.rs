@@ -452,8 +452,8 @@ impl StatementRows<'_, '_> {
         let image = storage.parent_values(row)?;
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own: false };
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, None, Some(written))?;
-        self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image))?;
-        self.writer.queue_after_row(storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
+        let captured = self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image), &self.writer.session.memory)?;
+        self.writer.queue_after_row(storage, catalog::TriggerEvent::Insert, None, Some(row), &[], captured)?;
         if let Some(rows) = &mut self.writer.returned {
             if target.is_partitioned() && self.writer.return_xids {
                 check_routed_tuple(storage)?;
@@ -804,8 +804,8 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
         }
         self.writer.session.commands.borrow_mut().retire(storage, &values)?;
-        self.writer.transitions.capture(catalog::TriggerEvent::Delete, Some(row), None)?;
-        self.writer.queue_after_row(storage, catalog::TriggerEvent::Delete, Some(&values), None, &[])?;
+        let captured = self.writer.transitions.capture(catalog::TriggerEvent::Delete, Some(row), None, &self.writer.session.memory)?;
+        self.writer.queue_after_row(storage, catalog::TriggerEvent::Delete, Some(&values), None, &[], captured)?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = row.to_vec();
             if self.writer.return_images {
@@ -872,7 +872,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.check_reentry(source, before, Modification::Delete)?;
             self.writer.record_departure(storage, source, before)?;
             self.writer.rows.delete(source.leaf()?, before)?;
-            self.writer.queue_after_row(source, catalog::TriggerEvent::Delete, Some(before), None, &[])?;
+            self.writer.queue_after_row(source, catalog::TriggerEvent::Delete, Some(before), None, &[], Default::default())?;
             let Some(image) = self.writer.before_row(storage, dest, None, Some(after), &[])? else {
                 self.writer.references.record(self.writer.resolver, self.writer.snapshot, source, Some(storage.oid()), Some(old), None)?;
                 self.writer.queue_references();
@@ -958,11 +958,11 @@ impl StatementWriter for StatementRows<'_, '_> {
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own };
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, dest, moved.then_some(storage.oid()), Some(old), Some(written))?;
         self.check_view(dest, after)?;
-        self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image))?;
+        let captured = self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image), &self.writer.session.memory)?;
         if moved {
-            self.writer.queue_after_row(dest, catalog::TriggerEvent::Insert, None, Some(after), &[])?;
+            self.writer.queue_after_row(dest, catalog::TriggerEvent::Insert, None, Some(after), &[], captured)?;
         } else {
-            self.writer.queue_after_row(dest, catalog::TriggerEvent::Update, Some(before), Some(after), target_columns)?;
+            self.writer.queue_after_row(dest, catalog::TriggerEvent::Update, Some(before), Some(after), target_columns, captured)?;
         }
         if let Some(rows) = &mut self.writer.returned {
             if moved && self.writer.return_xids {

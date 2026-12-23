@@ -156,90 +156,133 @@ pub(super) fn execute<E>(
 where
     E: From<Error> + From<MemoryLimit> + From<ReadInterruption>,
 {
-    use crate::plan::JoinOutput;
-    let exclude = output == JoinOutput::Anti;
-    if exclude && (!build_left || preserve_right || emit_build_once) {
-        return Err(Error::InvalidProgram.into());
-    }
-    // JoinOutput and left_nulls describe logical sides. The hash table
-    // can hold either side, including the preserved input of a right join.
-    let preserve_left = exclude || matches!(output, JoinOutput::PreserveLeft { .. });
-    let (preserve_build, preserve_probe) = if build_left {
-        (preserve_left, preserve_right)
-    } else {
-        (preserve_right, preserve_left)
-    };
     let mut next_left = || match left(NonZeroUsize::MIN)? {
         Some(mut rows) if rows.len() == 1 => Ok::<_, E>(rows.pop()),
         None => Ok(None),
         _ => Err(Error::InvalidRow.into()),
     };
-    let mut saved = budget.reserve();
-    let mut rows = Vec::new();
-    while let Some(row) = if build_left { next_left()? } else { right()? } {
-        control.check()?;
-        let old = rows.capacity();
-        rows.try_reserve(1).map_err(|_| MemoryLimit)?;
-        saved.grow((rows.capacity() - old) * size_of::<(Option<i32>, Row, bool)>())?;
-        saved.grow(row_bytes(&row))?;
-        rows.push((key(&row, slots, build_left)?, row, false));
+    let mut state = ProbeState::build(
+        || if build_left { next_left() } else { right() }, slots, build_left, control, budget,
+    )?;
+    built(state.rows.len());
+    run(&mut |limit| state.pull(
+        || if build_left { right() } else { next_left() }, slots, widths, build_left,
+        output, preserve_right, emit_build_once, control, limit, &mut accept,
+    ))
+}
+
+/// A suspended hash join retains the build table and one probe. The link
+/// resumes inside a duplicate-key chain, then walks unmatched buckets.
+pub(super) struct ProbeState {
+    rows: Vec<(Option<i32>, Row, bool)>,
+    chains: IntChains,
+    _saved: crate::memory::Reservation,
+    held: crate::memory::Reservation,
+    current: Option<(Option<i32>, Row)>,
+    link: Option<usize>,
+    matched: bool,
+    draining: bool,
+    bucket: usize,
+}
+
+impl ProbeState {
+    pub(super) fn build<E>(
+        mut build: impl FnMut() -> Result<Option<Row>, E>,
+        slots: &[(InputSlot, InputSlot)], build_left: bool,
+        control: ExecContext<'_>, budget: &MemoryBudget,
+    ) -> Result<Self, E>
+    where E: From<Error> + From<MemoryLimit> + From<ReadInterruption> {
+        let mut saved = budget.reserve();
+        let mut rows = Vec::new();
+        while let Some(row) = build()? {
+            control.check()?;
+            let old = rows.capacity();
+            rows.try_reserve(1).map_err(|_| MemoryLimit)?;
+            saved.grow((rows.capacity() - old) * size_of::<(Option<i32>, Row, bool)>())?;
+            saved.grow(row_bytes(&row))?;
+            rows.push((key(&row, slots, build_left)?, row, false));
+        }
+        saved.grow(IntChains::bytes(rows.len()))?;
+        let chains = IntChains::build(rows.iter().map(|r| r.0));
+        Ok(Self {
+            rows, chains, _saved: saved, held: budget.reserve(), current: None,
+            link: None, matched: false, draining: false, bucket: 0,
+        })
     }
-    saved.grow(IntChains::bytes(rows.len()))?;
-    let chains = IntChains::build(rows.iter().map(|r| r.0));
-    built(rows.len());
-    let mut drain = chains.order();
-    let mut held = budget.reserve();
-    let mut current = None;
-    let mut link = None;
-    let mut matched = false;
-    let mut draining = false;
-    let combine = |build: Option<&Row>, probe: Option<&Row>| {
-        let (l, r) = if build_left {
-            (build, probe)
+
+    pub(super) fn pull<E>(
+        &mut self, mut probe_next: impl FnMut() -> Result<Option<Row>, E>,
+        slots: &[(InputSlot, InputSlot)], widths: (usize, usize), build_left: bool,
+        output: crate::plan::JoinOutput, preserve_right: bool, emit_build_once: bool,
+        control: ExecContext<'_>, limit: NonZeroUsize,
+        mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+    ) -> Result<Option<Vec<Row>>, E>
+    where E: From<Error> + From<MemoryLimit> + From<ReadInterruption> {
+        let Self { rows, chains, held, current, link, matched, draining, bucket, .. } = self;
+        use crate::plan::JoinOutput;
+        let exclude = output == JoinOutput::Anti;
+        if exclude && (!build_left || preserve_right || emit_build_once) {
+            return Err(Error::InvalidProgram.into());
+        }
+        // JoinOutput and left_nulls describe logical sides. The hash table
+        // can hold either side, including the preserved input of a right join.
+        let preserve_left = exclude || matches!(output, JoinOutput::PreserveLeft { .. });
+        let (preserve_build, preserve_probe) = if build_left {
+            (preserve_left, preserve_right)
         } else {
-            (probe, build)
+            (preserve_right, preserve_left)
         };
-        let mut out = Vec::with_capacity(widths.0 + widths.1);
-        if let Some(l) = l {
-            out.extend_from_slice(l);
-        } else {
-            out.resize(widths.0, ScalarValue::NULL);
-        }
-        if let Some(r) = r {
-            out.extend_from_slice(r);
-        } else {
-            out.resize(widths.0 + widths.1, ScalarValue::NULL);
-        }
-        out
-    };
-    run(&mut |limit| {
+        let combine = |build: Option<&Row>, probe: Option<&Row>| {
+            let (l, r) = if build_left {
+                (build, probe)
+            } else {
+                (probe, build)
+            };
+            let mut out = Vec::with_capacity(widths.0 + widths.1);
+            if let Some(l) = l {
+                out.extend_from_slice(l);
+            } else {
+                out.resize(widths.0, ScalarValue::NULL);
+            }
+            if let Some(r) = r {
+                out.extend_from_slice(r);
+            } else {
+                out.resize(widths.0 + widths.1, ScalarValue::NULL);
+            }
+            out
+        };
         let mut batch = Vec::new();
         while batch.len() < limit.get() {
             control.check()?;
-            if draining {
-                let Some(i) = drain.next() else { break };
+            if *draining {
+                while link.is_none() && *bucket <= chains.heads.len() {
+                    *link = chains.heads.get(*bucket).copied().unwrap_or(chains.first_null);
+                    *bucket += 1;
+                }
+                let Some(i) = *link else { break };
+                *link = chains.next(i);
                 if !rows[i].2 {
                     batch.push(if exclude { rows[i].1.clone() } else { combine(Some(&rows[i].1), None) });
                 }
                 continue;
             }
             if current.is_none() {
-                let Some(row) = (if build_left { right()? } else { next_left()? }) else {
+                let Some(row) = probe_next()? else {
                     if !preserve_build { break; }
-                    draining = true;
+                    *draining = true;
                     continue;
                 };
                 held.resize(row_bytes(&row))?;
                 let k = key(&row, slots, !build_left)?;
-                link = k.and_then(|n| chains.first(n));
-                current = Some((k, row));
-                matched = false;
+                *link = k.and_then(|n| chains.first(n));
+                *current = Some((k, row));
+                *matched = false;
             }
             let Some((k, probe)) = current.as_ref() else {
                 return Err(Error::InvalidRow.into());
             };
-            if let Some(i) = link {
-                link = chains.next(i);
+            if let Some(i) = *link {
+                *link = chains.next(i);
                 let (candidate, build, seen) = &mut rows[i];
                 if candidate != k || ((emit_build_once || exclude) && *seen) {
                     continue;
@@ -251,34 +294,34 @@ where
                 let row = combine(Some(build), Some(probe));
                 if accept(&row)? {
                     *seen = true;
-                    matched = true;
+                    *matched = true;
                     if !exclude {
                         batch.push(if emit_build_once { build.clone() } else { row });
                     }
                 }
             } else {
-                if preserve_probe && !matched {
+                if preserve_probe && !*matched {
                     batch.push(combine(None, Some(probe)));
                 }
-                current = None;
+                *current = None;
                 held.resize(0)?;
             }
         }
         Ok((!batch.is_empty()).then_some(batch))
-    })
+    }
 }
 
 /// A cardinality-only hash join stores one integer counter per distinct
 /// non-null key. A probe can span batches without retaining either tuple.
-pub(super) struct Counts<'m> {
+pub(super) struct Counts {
     entries: std::collections::HashMap<i64, usize>,
-    _held: crate::memory::Reservation<'m>,
+    _held: crate::memory::Reservation,
 }
-impl<'m> Counts<'m> {
+impl Counts {
     pub(super) fn build<E>(
         keys: &mut Pull<'_, E>,
         control: ExecContext<'_>,
-        budget: &'m MemoryBudget,
+        budget: &MemoryBudget,
     ) -> Result<Self, E>
     where
         E: From<Error> + From<MemoryLimit> + From<ReadInterruption>,

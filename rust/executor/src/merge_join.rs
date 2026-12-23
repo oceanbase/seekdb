@@ -97,7 +97,7 @@ fn push<E: From<Error> + From<MemoryLimit>>(
     keys: &JoinMethod,
     left: bool,
     row: Row,
-    reservation: &mut Reservation<'_>,
+    reservation: &mut Reservation,
 ) -> Result<(), E> {
     let key = extract(&row, keys, left)?;
     if let Some(k) = &key {

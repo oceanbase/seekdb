@@ -141,7 +141,7 @@ pub(super) fn reduce<'s>(
         return Ok(());
     }
     if !r.required_attributes(table.id)?.contains(&id.0) {
-        filters.push(Predicate::NullTest {
+        filters.push(Predicate::NullTest { row_width: None,
             operand: child.projection[i.0].expression.clone(),
             negated: true,
         });

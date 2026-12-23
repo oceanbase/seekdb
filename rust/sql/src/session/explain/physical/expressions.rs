@@ -598,6 +598,7 @@ fn json_operand(expr: &PhysicalExpr) -> Option<&PhysicalExpr> {
     let Expr::SessionCall {
         function: SessionFunction::ToJson(Some(_)),
         arguments,
+        ..
     } = expr.kind()
     else {
         return None;
@@ -1022,7 +1023,7 @@ pub(super) fn term(
                 .then(|| format!("({})", terms.join(separator)))
         }
         Expr::Not(input) => Some(format!("(NOT {})", child(input)?)),
-        Expr::RecordNull { input, negated } => {
+        Expr::RecordNull { input, negated, .. } => {
             // IS NOT NULL tests all fields. It is not the complement of
             // an all-null test for a record containing mixed fields.
             let op = if *negated { "IS NOT NULL" } else { "IS NULL" };
@@ -1031,6 +1032,7 @@ pub(super) fn term(
         Expr::SessionCall {
             function: SessionFunction::DomainInput(oid, _),
             arguments,
+            ..
         } => {
             let [input] = arguments.as_slice() else {
                 return None;
@@ -1041,6 +1043,7 @@ pub(super) fn term(
         Expr::SessionCall {
             function: SessionFunction::JsonRecord,
             arguments,
+            ..
         } => {
             // The lowered record carries the bound field names and their
             // individual JSON conversions, including null-valued fields.
@@ -1067,6 +1070,7 @@ pub(super) fn term(
         Expr::SessionCall {
             function: SessionFunction::JsonArray { absent, .. },
             arguments,
+            ..
         } => {
             // Lowering converts each operand separately to preserve the
             // difference between SQL NULL and a JSON null literal.
@@ -1088,6 +1092,7 @@ pub(super) fn term(
                     ..
                 },
             arguments,
+            ..
         } => {
             let [left, right] = arguments.as_slice() else {
                 return None;
@@ -1102,13 +1107,14 @@ pub(super) fn term(
         }
         | Expr::SessionCall {
             function:
-                SessionFunction::Block { oid, .. }
+                SessionFunction::Stored(sql_types::postgres::routines::RoutineCall { oid, .. })
                 | SessionFunction::Native { oid, .. }
                 | SessionFunction::UserComparison {
                     procedure: oid,
                     operator: None,
                 },
             arguments,
+            ..
         } => {
             let name = access.resolver().ok()?.function_label(*oid).ok()?;
             let args = arguments
@@ -1121,6 +1127,7 @@ pub(super) fn term(
         Expr::SessionCall {
             function,
             arguments,
+            ..
         } if function.returns_set() => {
             use SessionFunction::*;
             let name = match function {

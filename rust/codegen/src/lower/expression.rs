@@ -45,11 +45,6 @@ impl From<scalar::Error> for LoweringError {
     }
 }
 
-pub(super) struct GroupOutput {
-    pub inputs: Vec<Expr>,
-    pub expressions: Vec<Arc<PhysicalExpr>>,
-    pub predicates: Vec<Arc<PhysicalExpr>>,
-}
 
 #[derive(Default)]
 struct GroupProjection {
@@ -262,7 +257,7 @@ impl<'a> Lowering<'a> {
                 let query::ComparisonOperator::Catalog(procedure) = operator else { unreachable!() };
                 self.call(function, procedure.volatility, Box::new([left, right]))
             }
-            PreparedComparison::UserComparison(oid) => PhysicalExprKind::SessionCall {
+            PreparedComparison::UserComparison(oid) => PhysicalExprKind::SessionCall { fields: Box::default(),
                 function: sql_types::postgres::routines::SessionFunction::UserComparison {
                     procedure: oid,
                     operator: match operator {
@@ -284,7 +279,7 @@ impl<'a> Lowering<'a> {
         let (procedure, arguments, types) = match (function, operands) {
             (ViewPredicate(oid), _) => {
                 let arguments = operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?;
-                return Ok(PhysicalExprKind::SessionCall {
+                return Ok(PhysicalExprKind::SessionCall { fields: Box::default(),
                     function: sql_types::postgres::routines::SessionFunction::ViewPredicate(oid),
                     arguments,
                 });
@@ -301,6 +296,11 @@ impl<'a> Lowering<'a> {
                 let arguments = operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?;
                 (procedure, arguments, procedure.argument_types(operands))
             }
+            (RangeConstructor(oid), _) => return Ok(PhysicalExprKind::SessionCall {
+                function: sql_types::postgres::routines::SessionFunction::RangeConstructor(oid),
+                arguments: operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
+                fields: Box::default(),
+            }),
             (EnumCast(_) | DomainCast(..) | RecordInput(_), [value]) => {
                 let Some(sql_types::postgres::routines::Implementation::Session(function)) = function.implementation() else {
                     return Err(LoweringError::Unsupported);
@@ -390,7 +390,7 @@ impl<'a> Lowering<'a> {
         // Inline expression-only SQL functions before folding a literal
         // record constructor. Keep the named result type on the scan.
         if let Expr::Call { sql: Some(def), operands, return_type, .. } = expression {
-            if !def.result_fields.is_empty() && !def.plpgsql && operands.iter().all(|arg|
+            if !def.result_fields.is_empty() && !def.language.is_procedural() && operands.iter().all(|arg|
                 !arg.depends_on_row() && !arg.uses_parameter() && arg.is_immutable()
                     && Lowering::new(&[]).expression(arg).is_ok_and(|expr| expr.evaluate(&[]).is_ok()))
             {
@@ -418,7 +418,7 @@ impl<'a> Lowering<'a> {
         let result_type = match expression.try_return_type() {
             Some(declaration) if declaration.oid() == Oid::RECORD && (has_output_fields
                 || matches!(expression, Expr::Call { sql: Some(def), .. }
-                    if def.plpgsql && def.returns_set && !expression.output_fields().is_empty())) =>
+                    if def.routine_call().is_some() && def.returns_set && !expression.output_fields().is_empty())) =>
                 declaration.clone(),
             Some(declaration) => {
                 super::check_result_type(declaration, expression)?;
@@ -449,7 +449,7 @@ impl<'a> Lowering<'a> {
             if let Some(Implementation::Session(SessionFunction::JsonPopulate { mode, .. })) = function.implementation() {
                 let target = operands.first().and_then(Expr::sql_type).ok_or(LoweringError::Unsupported)?.oid();
                 let arguments = operands.iter().map(|v| self.expression(v)).collect::<Result<Vec<_>, _>>()?;
-                return Self::build(PhysicalExprKind::SessionCall {
+                return Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
                     function: SessionFunction::JsonPopulate { mode, target, scan: has_output_fields },
                     arguments,
                 }, result_type);
@@ -519,28 +519,24 @@ impl<'a> Lowering<'a> {
                     return self.expression(&inlined);
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
-                let query::FunctionBody::Expression(expr) = &def.body else {
-                    use sql_types::postgres::routines::SessionFunction;
-                    let function = if matches!(def.body, query::FunctionBody::Native { .. }) {
-                        let element = def.args.iter().zip(operands.iter())
-                            .find(|(ty, _)| ty.oid() == Oid::ANYELEMENT)
-                            .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.oid());
-                        SessionFunction::Native { oid: def.oid, strict: def.strict, element }
-                    } else {
-                        let polymorphic = [Oid::ANYARRAY, Oid::ANYCOMPATIBLEARRAY, Oid::ANYELEMENT, Oid::ANYCOMPATIBLE].into_iter().find_map(|kind| {
-                            def.args.iter().zip(operands.iter())
-                                .find(|(ty, _)| ty.oid() == kind)
-                                .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.base_type().oid())
-                        });
-                        SessionFunction::Block { oid: def.oid, strict: def.strict, returns_set: def.returns_set, polymorphic,
-                            scan_width: if has_output_fields && result_type.oid() == Oid::RECORD {
-                                expression.output_fields().len()
-                            } else { 0 },
-                        }
-                    };
+                use sql_types::postgres::routines::SessionFunction;
+                let call = if matches!(def.body, query::FunctionBody::Native { .. }) {
+                    let element = def.args.iter().zip(operands.iter())
+                        .find(|(ty, _)| ty.oid() == Oid::ANYELEMENT)
+                        .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.oid());
+                    Some(SessionFunction::Native { oid: def.oid, strict: def.strict, element })
+                } else {
+                    def.routine_call().filter(|_| !self.standalone).map(SessionFunction::Stored)
+                };
+                if let Some(function) = call {
                     return Self::build(
                         PhysicalExprKind::SessionCall {
                             function,
+                            fields: if has_output_fields {
+                                expression.output_fields().into_iter().map(|(name, oid)| (name.to_owned(), oid)).collect()
+                            } else {
+                                Box::default()
+                            },
                             arguments,
                         },
                         result_type,
@@ -560,7 +556,7 @@ impl<'a> Lowering<'a> {
                     });
                 }
                 PhysicalExprKind::SqlCall {
-                    function: def.oid, plpgsql: def.plpgsql,
+                    function: def.oid, plpgsql: def.language.is_procedural(),
                     arguments,
                     body: Lowering::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {
@@ -646,11 +642,11 @@ impl<'a> Lowering<'a> {
                 for field in operands {
                     let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
                     // Strict conversion preserves SQL NULL separately from a JSON null.
-                    arguments.push(Self::build(PhysicalExprKind::SessionCall {
+                    arguments.push(Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
                         function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
                     }, Oid::JSON.sql_type())?);
                 }
-                PhysicalExprKind::SessionCall {
+                PhysicalExprKind::SessionCall { fields: Box::default(),
                     function: SessionFunction::JsonArray { absent: *absent, binary: *returning == Oid::JSONB },
                     arguments,
                 }
@@ -672,13 +668,13 @@ impl<'a> Lowering<'a> {
                 for (name, field) in names.iter().zip(fields) {
                     arguments.push(self.expression(name)?);
                     let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
-                    arguments.push(Self::build(PhysicalExprKind::SessionCall {
+                    arguments.push(Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
                         function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
                     }, Oid::JSON.sql_type())?);
                 }
-                let record = PhysicalExprKind::SessionCall { function: SessionFunction::JsonRecord, arguments };
+                let record = PhysicalExprKind::SessionCall { fields: Box::default(), function: SessionFunction::JsonRecord, arguments };
                 if let Some(flag) = pretty {
-                    PhysicalExprKind::SessionCall {
+                    PhysicalExprKind::SessionCall { fields: Box::default(),
                         function: SessionFunction::ToJson(Some(Oid::JSON)),
                         arguments: vec![Self::build(record, Oid::JSON.sql_type())?, flag],
                     }
@@ -739,7 +735,7 @@ impl<'a> Lowering<'a> {
                 };
                 PhysicalExprKind::ArrayAccess {
                     array: self.expression(array)?,
-                    keys: keys.iter().map(|key| self.expression(key)).collect::<Result<_, _>>()?, ty,
+                    key: self.expression(key)?, ty,
                     membership: matches!(function, query::Function::ArrayMember),
                 }
             }
@@ -920,6 +916,7 @@ impl<'a> Lowering<'a> {
             // Row IS NULL and IS NOT NULL test each field. A row with
             // both null and non-null fields satisfies neither predicate.
             Predicate::NullTest {
+                row_width: _,
                 operand: Expr::Call { function: query::Function::WholeRow(..) | query::Function::Record, operands, .. },
                 negated,
             } if !operands.is_empty() => {
@@ -930,10 +927,10 @@ impl<'a> Lowering<'a> {
                 }).collect::<Result<_, _>>()?;
                 PhysicalExprKind::And(fields)
             }
-            Predicate::NullTest { operand, negated } => {
+            Predicate::NullTest { operand, negated, row_width } => {
                 let input = self.expression(operand)?;
                 if input.result_type().base_type().is_composite() || input.result_type().record_fields().is_some() {
-                    PhysicalExprKind::RecordNull { input, negated: *negated }
+                    PhysicalExprKind::RecordNull { input, negated: *negated, row_width: *row_width }
                 } else if *negated {
                     PhysicalExprKind::IsNotNull(input)
                 } else {

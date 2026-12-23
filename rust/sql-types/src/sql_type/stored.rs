@@ -70,7 +70,7 @@ impl SqlType {
             enum_element: self.enum_element().and_then(|ty| Some((ty.oid(), ty.enum_members()?))),
             composite: self.is_composite().then_some(true),
             fields: self.record_fields().map(<[_]>::to_vec),
-            range_subtype: self.range_subtype(),
+            range_subtype: self.range_subtype().filter(|_| self.builtin().is_none()),
             record_element: self.record_element().map(|element| (element, self.domain_array_storage())),
             domain_base: self.is_domain().then(|| {
                 let base = self.base_type();

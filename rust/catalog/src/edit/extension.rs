@@ -74,7 +74,7 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             args: vec![],
             names: vec![],
             result,
-            plpgsql: false,
+            language: sql_types::postgres::routines::RoutineLanguage::Sql,
             internal: false,
             strict: false,
             notices: vec![],

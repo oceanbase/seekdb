@@ -165,7 +165,7 @@ fn clauses(q: &Query<'_>) -> Option<Vec<Predicate>> {
         Some(Source::Join {kind:JoinKind::Left,right,..})
             if matches!(q.sources.get(*right),Some(Source::Table(RelationIndex(1)))))
         && q.filter.iter().any(|p| {
-            matches!(p,Predicate::NullTest{operand:Expr::Column(ColumnRef::Column(v)),negated:true}
+            matches!(p,Predicate::NullTest{row_width: None,operand:Expr::Column(ColumnRef::Column(v)),negated:true}
             if v.relation.0==1)
                 || equality(p).is_some_and(|(l, r)| {
                     [l, r]
@@ -316,7 +316,7 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
                 {
                     continue;
                 }
-                p = Predicate::NullTest {
+                p = Predicate::NullTest { row_width: None,
                     operand: left.clone(),
                     negated: true,
                 };
@@ -328,7 +328,7 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
                 }
             }
         }
-        if let Predicate::NullTest {
+        if let Predicate::NullTest { row_width: None,
             operand: Expr::Column(ColumnRef::Column(v)),
             negated: true,
         } = &p

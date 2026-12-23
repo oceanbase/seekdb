@@ -1094,6 +1094,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plpgsql"
+version = "0.1.0"
+dependencies = [
+ "error",
+ "parser",
+ "peg",
+ "sql-error",
+ "sql-spi",
+ "sql-types",
+ "stacker",
+ "values",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1473,6 +1487,7 @@ dependencies = [
  "logger",
  "pg_interval",
  "pgwire",
+ "plpgsql",
  "postgres-protocol",
  "postgres-types",
  "rand",
@@ -1604,6 +1619,7 @@ dependencies = [
  "optimizer",
  "parser",
  "pg_interval",
+ "plpgsql",
  "query",
  "rewrite",
  "row-store",
@@ -1613,6 +1629,7 @@ dependencies = [
  "sql-error",
  "sql-function",
  "sql-session",
+ "sql-spi",
  "sql-types",
  "stacker",
  "storage-row",
@@ -1642,7 +1659,6 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "fastrand",
- "hex",
  "jiff",
  "json",
  "math",
@@ -1665,6 +1681,16 @@ dependencies = [
 [[package]]
 name = "sql-session"
 version = "0.1.0"
+
+[[package]]
+name = "sql-spi"
+version = "0.1.0"
+dependencies = [
+ "error",
+ "sql-error",
+ "sql-types",
+ "values",
+]
 
 [[package]]
 name = "sql-types"

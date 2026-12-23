@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{cell::Cell, mem::size_of};
+use std::mem::size_of;
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
 use values::ScalarValue;
 
@@ -27,20 +28,36 @@ impl From<MemoryLimit> for error::Error {
     }
 }
 
+#[derive(Clone)]
 pub struct MemoryBudget {
     limit: usize,
-    used: Cell<usize>,
     pub(super) sort_target: Option<usize>,
+    used: Arc<AtomicUsize>,
     pub(super) spill: Option<super::spill::SpillBudget>,
 }
 
 impl MemoryBudget {
     pub fn new(limit: usize, spill: Option<u64>) -> Self {
-        Self { limit, used: Cell::new(0), spill: spill.map(super::spill::SpillBudget::new) }
+        Self { limit, sort_target: None, used: Arc::default(), spill: spill.map(super::spill::SpillBudget::new) }
     }
 
-    pub fn reserve(&self) -> Reservation<'_> {
-        Reservation { budget: self, bytes: 0 }
+    /// Suspended portals share session accounting. A statement or parallel
+    /// participant may further restrict the limits without resetting usage.
+    pub fn for_execution(&self, control: crate::ExecContext<'_>) -> Self {
+        let mut budget = self.clone();
+        budget.limit = budget.limit.min(control.memory_budget_bytes());
+        budget.sort_target = control.sort_target;
+        if let Some(limit) = control.spill_limit() {
+            budget.spill = Some(match budget.spill {
+                Some(shared) => shared.capped(limit),
+                None => super::spill::SpillBudget::new(limit),
+            });
+        }
+        budget
+    }
+
+    pub fn reserve(&self) -> Reservation {
+        Reservation { budget: self.clone(), bytes: 0 }
     }
 }
 
@@ -50,37 +67,57 @@ impl Default for MemoryBudget {
     }
 }
 
-pub struct Reservation<'a> {
-    budget: &'a MemoryBudget,
+/// A suspended operator can outlive the borrow that created its reservation.
+/// Cloned budgets share one counter. Only the byte total is synchronized.
+pub struct Reservation {
+    budget: MemoryBudget,
     bytes: usize,
 }
 
-impl Reservation<'_> {
+impl Reservation {
     pub(super) fn bytes(&self) -> usize { self.bytes }
 
     pub(super) fn exceeds_sort_target(&self, additional: usize) -> bool {
         self.budget.sort_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
     }
 
-    pub(super) fn grow(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
+    pub fn reserve_slot<T>(&mut self, buffer: &mut Vec<T>) -> Result<(), MemoryLimit> {
+        if buffer.len() == buffer.capacity() {
+            let before = buffer.capacity();
+            let extra = before.max(4);
+            self.grow(extra.saturating_mul(size_of::<T>()))?;
+            buffer.try_reserve_exact(extra).map_err(|_| MemoryLimit)?;
+            self.grow((buffer.capacity() - before - extra).saturating_mul(size_of::<T>()))?;
+        }
+        Ok(())
+    }
+
+    pub fn grow(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
         self.resize(self.bytes.checked_add(bytes).ok_or(MemoryLimit)?)
     }
 
     pub(super) fn resize(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
-        let other = self.budget.used.get() - self.bytes;
-        let used = other.checked_add(bytes).filter(|used| *used <= self.budget.limit).ok_or(MemoryLimit)?;
-        self.budget.used.set(used);
+        if bytes > self.bytes {
+            let extra = bytes - self.bytes;
+            self.budget.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(extra).filter(|n| *n <= self.budget.limit)
+            }).map_err(|_| MemoryLimit)?;
+        } else {
+            self.release(self.bytes - bytes);
+        }
         self.bytes = bytes;
         Ok(())
     }
 
     pub(super) fn release(&mut self, bytes: usize) {
-        self.bytes -= bytes;
-        self.budget.used.set(self.budget.used.get() - bytes);
+        if bytes != 0 {
+            self.bytes -= bytes;
+            self.budget.used.fetch_sub(bytes, Ordering::Relaxed);
+        }
     }
 }
 
-impl Drop for Reservation<'_> {
+impl Drop for Reservation {
     fn drop(&mut self) {
         self.release(self.bytes);
     }
@@ -95,4 +132,15 @@ pub(super) fn retained_bytes(row: &[ScalarValue], capacity: usize) -> usize {
         capacity.saturating_mul(size_of::<ScalarValue>()),
         |bytes, value| bytes.saturating_add(value.retained_payload_bytes()),
     )
+}
+
+#[test]
+fn reservations_remain_charged_across_execution_scopes() {
+    let budget = MemoryBudget::new(1024, None);
+    let mut retained = budget.clone().reserve();
+    retained.grow(900).unwrap();
+    let mut next = budget.reserve();
+    assert_eq!(next.grow(125), Err(MemoryLimit));
+    drop(retained);
+    next.grow(1024).unwrap();
 }

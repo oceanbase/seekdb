@@ -102,6 +102,15 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
         left: Oid, right: Oid,
     ) -> error::Result<Option<(Oid, query::Candidate)>>;
     fn require_execute(&self, oid: Oid) -> error::Result<()>;
+    /// The language handler diagnoses pseudo-types left after SQL type resolution.
+    fn unresolved_routine_argument(
+        &self,
+        _call: sql_types::postgres::routines::RoutineCall,
+        _name: &str,
+        _ty: Oid,
+    ) -> error::Error {
+        sql_error::unsupported()
+    }
     fn function_candidates(
         &self,
         schema: Option<&str>,
@@ -162,23 +171,27 @@ pub fn regclass_input(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> erro
     if let Ok(number) = text.parse::<u32>() {
         return Ok(Oid(number));
     }
-    lookup_regclass(resolver, text)?.ok_or_else(|| {
-        Diagnostic::error(
-            SqlState::UNDEFINED_TABLE,
-            format!(r#"relation "{text}" does not exist"#),
-        )
-        .into()
-    })
+    lookup_regclass(resolver, text)
 }
 
-pub fn lookup_regclass(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> error::Result<Option<Oid>> {
+/// A cast from a typed text expression accepts relation names only.
+pub fn lookup_regclass(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> error::Result<Oid> {
     let (schema, table) = parser::postgres_object_name(text).ok_or_else(sql_error::syntax)?;
-    Ok(resolver
-        .relation(::catalog::TableName {
-            schema: schema.as_deref().unwrap_or_default(),
-            table: &table,
-        })?
-        .map(|relation| relation.oid()))
+    if let Some(relation) = resolver.relation(::catalog::TableName {
+        schema: schema.as_deref().unwrap_or_default(),
+        table: &table,
+    })? {
+        return Ok(relation.oid());
+    }
+    if let Some(schema) = schema {
+        if resolver.namespace_oid(&schema)?.is_none() {
+            return Err(::catalog::Error::MissingSchema(schema).into());
+        }
+    }
+    Err(Diagnostic::error(
+        SqlState::UNDEFINED_TABLE,
+        format!(r#"relation "{text}" does not exist"#),
+    ).into())
 }
 
 pub fn enum_input(

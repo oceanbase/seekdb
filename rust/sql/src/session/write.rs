@@ -127,7 +127,10 @@ struct Returning {
 enum RowVersion { Old, New }
 
 enum ReturningProjection {
-    Row(Vec<std::sync::Arc<scalar::PhysicalExpr>>),
+    Row {
+        expressions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+        parameters: std::collections::BTreeMap<usize, sql_types::SqlType>,
+    },
     Query(Box<super::ReadPlan>),
 }
 
@@ -366,6 +369,14 @@ impl Returning {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
                 "RETURNING must have at least one column").at_offset(start).into());
         }
+        if let Some(index) = analyzed.query.projection.iter().position(|p| p.expression.contains_aggregate()) {
+            let error = sql_error::Diagnostic::error(sql_error::SqlState::GROUPING_ERROR,
+                "aggregate functions are not allowed in RETURNING");
+            return Err(match query.node.as_query().and_then(|q| q.projections().nth(index)) {
+                Some(target) => error.at_offset(target.expression().as_node().span().start).into(),
+                None => error.into(),
+            });
+        }
         if let Some(index) = analyzed.query.projection.iter().position(|p| p.expression.contains_window()) {
             let error = sql_error::Diagnostic::error(sql_error::SqlState::WINDOWING_ERROR,
                 "window functions are not allowed in RETURNING");
@@ -554,7 +565,7 @@ impl Returning {
                 if !images.is_empty() {
                     guard_records(&mut expression, 0, &|relation| Some(image_flag(presence(relation)?)));
                 }
-                expressions.push(codegen::row_expression(&expression, &slots)?);
+                expressions.push(codegen::session_expression(&expression, &slots)?);
             }
             Ok(())
         })?;
@@ -568,7 +579,7 @@ impl Returning {
             read.returning_input(images.len() + usize::from(query_source.is_some()))?;
             ReturningProjection::Query(Box::new(read))
         } else {
-            ReturningProjection::Row(expressions)
+            ReturningProjection::Row { expressions, parameters: read.into_parameter_types() }
         };
         let versions = images.iter().map(|(_, new)| if *new { RowVersion::New } else { RowVersion::Old }).collect();
         Ok(Self { observation, output, columns, projection, needs_xmin, needs_xmax, versions, query_source, source_width: captured.len() })
@@ -1144,9 +1155,12 @@ impl WritePlan {
             Some(source) => source.parameter_types(count),
             None => self.target.parameter_types(count),
         };
-        if let Some(Returning { projection: ReturningProjection::Query(read), .. }) = &self.returning {
-            for (slot, inferred) in types.iter_mut().zip(read.parameter_types(count)) {
-                if slot.is_none() { *slot = inferred; }
+        if let Some(returning) = &self.returning {
+            for (index, slot) in types.iter_mut().enumerate().filter(|(_, slot)| slot.is_none()) {
+                *slot = match &returning.projection {
+                    ReturningProjection::Row { parameters, .. } => parameters.get(&index),
+                    ReturningProjection::Query(read) => read.parameter_type(index),
+                }.cloned();
             }
         }
         if let Some(conflict) = &self.conflict {
@@ -2124,7 +2138,7 @@ impl Session {
                 Ok(values::Row::from_values(values))
             };
             let rows = match &mut output.projection {
-                ReturningProjection::Row(expressions) => functions.evaluate(|eval| {
+                ReturningProjection::Row { expressions, .. } => functions.evaluate(|eval| {
                     images.into_iter().map(|image| {
                         let image = project(image, false)?;
                         expressions.iter().map(|expr| {
@@ -2202,7 +2216,11 @@ impl Session {
                 access.statement_settings = Some(&changes);
                 let notice = |message| self.function_notice(message);
                 let mut writer = self.statement_writer(&access, &notice, can_rebind)?;
-                operation(self, &access, &mut writer, control, &mut pending)
+                let result = operation(self, &access, &mut writer, control, &mut pending)?;
+                // Cancellation during the last row or trigger must precede
+                // end_statement, while all of its writes can still roll back.
+                control.check()?;
+                Ok::<_, error::Error>(result)
             });
             if attempt.is_err() {
                 self.commands.get_mut().restore(command_mark);
