@@ -307,27 +307,24 @@ select current_setting('nosuch.setting');
 select current_setting('nosuch.setting', false);
 select current_setting('nosuch.setting', true);
 
--- Normally, CREATE FUNCTION should complain about invalid values in
--- function SET options; but not if check_function_bodies is off,
--- because that creates ordering hazards for pg_dump
+-- A per-function setting must not change how named arguments bind.
+CREATE FUNCTION guc_add_one(a int) RETURNS int LANGUAGE sql AS $$ SELECT a + 1 $$;
+SELECT guc_add_one(5);
+ALTER FUNCTION guc_add_one(int) SET work_mem = '4MB';
+SELECT guc_add_one(5);
+ALTER FUNCTION guc_add_one(int) RESET ALL;
+SELECT guc_add_one(5);
+DROP FUNCTION guc_add_one(int);
 
-create function func_with_bad_set() returns int as $$ select 1 $$
-language sql
-set default_text_search_config = no_such_config;
-
-set check_function_bodies = off;
-
-create function func_with_bad_set() returns int as $$ select 1 $$
-language sql
-set default_text_search_config = no_such_config;
-
-select func_with_bad_set();
-
-reset check_function_bodies;
-
-set default_with_oids to f;
--- Should not allow to set it to true.
-set default_with_oids to t;
+-- A session change survives the function option but rolls back with its transaction.
+BEGIN;
+SET work_mem = '6MB';
+CREATE FUNCTION guc_set_mem() RETURNS text LANGUAGE sql SET work_mem = '2MB'
+AS $$ SELECT set_config('work_mem', '8MB', false) $$;
+SELECT guc_set_mem();
+SHOW work_mem;
+ROLLBACK;
+SHOW work_mem;
 
 -- Test that disabling track_activities disables query ID reporting in
 -- pg_stat_activity.

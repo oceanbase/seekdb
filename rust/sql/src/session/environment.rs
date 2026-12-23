@@ -138,7 +138,7 @@ impl Session {
         use system_view::text;
         use values::ScalarValue;
         let snapshot = config.snapshot();
-        Key::listed()
+        Key::all()
             .map(|key| {
                 let value = Self::effective_parameter(key, &snapshot.effective, settings, owner);
                 let reset = if key.session() {
@@ -181,7 +181,7 @@ impl Session {
                 [b"name".as_slice(), b"setting", b"description"]
                     .map(|n| column(n, Oid::TEXT))
                     .into(),
-                Key::listed()
+                Key::all()
                     .map(|key| vec![text(key.name()), text(show(key)), text(key.description())])
                     .collect(),
             ));
@@ -205,30 +205,8 @@ impl Session {
                 "seed"
             } else {
                 let key = Self::session_key(action.as_text())?;
-                let value = self.parameter_input(key, action).inspect_err(|_| {
-                    if key == Key::DefaultTextSearchConfig && self.execution_settings().superuser() {
-                        if let [node] = parser::setting_assignments(action) {
-                            if node.kind() != parser::NodeKind::Null {
-                                let name = String::from_utf8_lossy(node.as_text());
-                                self.notices.borrow_mut().push(super::Notice::new("NOTICE", SqlState::UNDEFINED_OBJECT,
-                                    format!(r#"text search configuration "{name}" does not exist"#)));
-                            }
-                        }
-                    }
-                });
                 options.retain(|(existing, _)| *existing != key);
-                // A dump can reference a text search configuration created later.
-                if value.is_err() && key == Key::DefaultTextSearchConfig
-                    && !self.settings.boolean(Key::CheckFunctionBodies)
-                {
-                    if let [node] = parser::setting_assignments(action) {
-                        if node.kind() != parser::NodeKind::Null {
-                            options.push((key, std::str::from_utf8(node.as_text())?.to_owned()));
-                            continue;
-                        }
-                    }
-                }
-                let Some(value) = value? else { continue };
+                let Some(value) = self.parameter_input(key, action)? else { continue };
                 // Function definition runs with a statement snapshot. Check
                 // transaction mode changes before testing function-local scope.
                 match key {

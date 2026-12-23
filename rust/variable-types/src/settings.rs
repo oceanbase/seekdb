@@ -104,7 +104,6 @@ settings! {
     CharacterSetResults => character_set_results: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set results";
     CharacterSetServer => character_set_server: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set server";
     CharacterSetSystem => character_set_system: ReadOnly, Charset(Some(CharacterSet::Utf8mb4)), "character set system";
-    CheckFunctionBodies => check_function_bodies: SessionDefault, Bool(true), "validate function definitions at creation";
     ClientEncoding => client_encoding: SessionDefault, Text(Cow::Borrowed("UTF8")), "client character encoding", report = true;
     ClientMinMessages => client_min_messages: SessionDefault, Text(Cow::Borrowed("notice")), "minimum severity sent to the client";
     CollationConnection => collation_connection: SessionDefault, Collation(TextCollation::DEFAULT), "collation connection";
@@ -122,7 +121,6 @@ settings! {
     DefaultDeferrable => default_transaction_deferrable: SessionDefault, Bool(false), "defer snapshot acquisition in new serializable read-only transactions";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
-    DefaultWithOids => default_with_oids: SessionDefault, Bool(false), "legacy default for table OIDs";
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
     EnableEagerAggregate => enable_eager_aggregate: SessionDefault, Bool(true), "enable aggregation before joins";
     EnableHashagg => enable_hashagg: SessionDefault, Bool(true), "enable hashed aggregation plans";
@@ -203,11 +201,6 @@ impl Key {
         CATALOG.iter().map(|definition| definition.key)
     }
 
-    /// Obsolete parameters accepted by name are omitted from SHOW ALL and pg_settings.
-    pub fn listed() -> impl Iterator<Item = Self> {
-        Self::all().filter(|key| *key != Self::DefaultWithOids)
-    }
-
     pub fn named(name: &[u8]) -> Option<Self> {
         CATALOG
             .binary_search_by(|entry| {
@@ -239,7 +232,7 @@ impl Key {
             AllowInPlaceTablespaces | AllowSystemTableMods | DebugParallelQuery => "Developer Options",
             ApplicationName => "Reporting and Logging / What to Log",
             BlockSize | IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
-            ByteaOutput | CheckFunctionBodies | ClientMinMessages | DefaultToastCompression |
+            ByteaOutput | ClientMinMessages | DefaultToastCompression |
                 DefaultDeferrable | DefaultIsolation | DefaultReadOnly | LockTimeout |
                 RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
                 StatementTimeout | TransactionDeferrable | TransactionIsolation |
@@ -459,9 +452,6 @@ impl Key {
             {
                 return Err(invalid());
             }
-        }
-        if self == Self::DefaultWithOids && Kind::Bool.parse(text) == Some(Value::Bool(true)) {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "tables declared WITH OIDS are not supported"));
         }
         if self == Self::StandardStrings && self.definition().kind.parse(text) == Some(Value::Bool(false)) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
