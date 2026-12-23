@@ -277,7 +277,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::IndexNotUnique(_) | Catalog::IndexNonDefaultOrder(..) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::ReplicaNotUnique(_) | Catalog::ReplicaNullable(..) => Some(SqlState::WRONG_OBJECT_TYPE),
-            Catalog::RolePasswordUnsupported | Catalog::InvalidReplicaIndex(..) | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::InvalidReplicaIndex(..) | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound
             | Catalog::ConcurrentRoleDrop(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),

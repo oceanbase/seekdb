@@ -274,7 +274,7 @@ impl Session {
         settings: &variables::SessionSettings, key: Key, text: &str,
     ) -> error::Result<variables::Value> {
         settings.parse(key, text).map_err(|e| {
-            if key != Key::SessionReplicationRole {
+            if !matches!(key, Key::SessionReplicationRole | Key::PasswordEncryption) {
                 return crate::diagnostic::configuration(e);
             }
             let mut report = sql_error::Diagnostic::error(

@@ -2706,7 +2706,7 @@ pub struct RoleDefinition<'a> {
     pub createdb: Option<bool>,
     pub replication: Option<bool>,
     pub bypassrls: Option<bool>,
-    pub password: Option<bool>,
+    pub password: Option<Option<&'a str>>,
     pub admins: Vec<&'a str>,
     pub members: Vec<&'a str>,
     pub parents: Vec<&'a str>,
@@ -2770,7 +2770,8 @@ impl Node {
         for item in &self.children {
             match item.kind {
                 Kind::Password => {
-                    if syntax.password.replace(item.value != 0).is_some() { return None; }
+                    let password = item.children.first().map(|node| std::str::from_utf8(node.as_text())).transpose().ok()?;
+                    if syntax.password.replace(password).is_some() { return None; }
                 }
                 Kind::Privilege if item.text.as_str() == "sysid" => syntax.sysid = true,
                 Kind::Privilege if item.text.as_str() == "connection limit" => {

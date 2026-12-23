@@ -30,7 +30,7 @@ impl Role {
             rolreplication: options.replication.unwrap_or(false).into(),
             rolbypassrls: options.bypassrls.unwrap_or(false).into(),
             rolconnlimit: options.connection_limit.unwrap_or(-1).into(),
-            rolpassword: None,
+            rolpassword: options.password.flatten(),
             rolvaliduntil: None,
         }
     }
@@ -83,7 +83,7 @@ impl Reader<'_> {
         Err(Error::RolePermission(format!("{verb} role"), detail))
     }
 
-    fn check_role_attributes(self, actor: Oid, options: RoleOptions, creating: bool) -> Result<(), Error> {
+    fn check_role_attributes(self, actor: Oid, options: &RoleOptions, creating: bool) -> Result<(), Error> {
         if options.connection_limit.is_some_and(|limit| limit < -1) {
             return Err(Error::InvalidCatalog);
         }
@@ -118,7 +118,7 @@ impl Reader<'_> {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct RoleOptions {
     pub connection_limit: Option<i32>,
     pub login: Option<bool>,
@@ -128,8 +128,8 @@ pub struct RoleOptions {
     pub createdb: Option<bool>,
     pub replication: Option<bool>,
     pub bypassrls: Option<bool>,
-    /// Some(false) clears the credential. Never retain plaintext in the catalog command.
-    pub password: Option<bool>,
+    /// None leaves the verifier unchanged, Some(None) clears it.
+    pub password: Option<Option<String>>,
 }
 
 pub struct RoleDefinition<'a> {
@@ -165,16 +165,13 @@ impl ClusterEdit<'_> {
         } = definition;
         let w = self.shared();
         w.read.check_role_creation(actor, name)?;
-        w.read.check_role_attributes(actor, options, true)?;
-        if options.password == Some(true) {
-            return Err(Error::RolePasswordUnsupported);
-        }
+        w.read.check_role_attributes(actor, &options, true)?;
         let role = Role::new(w.oid()?, name, options);
         w.insert(&role)?;
         w.initial_members(actor, self_grant, &role, &admins, &members, &parents)
     }
 
-    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<(), Error> {
+    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<bool, Error> {
         use catalog_storage::RowLockResult;
         check_name(dest)?;
         let writer = self.shared();
@@ -194,8 +191,11 @@ impl ClusterEdit<'_> {
             RowLockResult::Updated => return Err(Error::TupleUpdated),
             RowLockResult::Deleted => return Err(Error::TupleDeleted),
         }
-        let after = Role { rolname: dest.into(), ..before.clone() };
-        writer.change(Some(&before), Some(&after))
+        let mut after = Role { rolname: dest.into(), ..before.clone() };
+        let cleared = before.rolpassword.as_deref().is_some_and(|p| p.starts_with("md5"));
+        if cleared { after.rolpassword = None; }
+        writer.change(Some(&before), Some(&after))?;
+        Ok(cleared)
     }
 
     pub fn alter_role(&self, actor: Oid, name: &str, options: RoleOptions) -> Result<(), Error> {
@@ -221,13 +221,11 @@ impl ClusterEdit<'_> {
         }
         if attributes.iter().any(Option::is_some) || options.connection_limit.is_some() {
             w.read.check_role_admin(actor, &before, "alter")?;
-            w.read.check_role_attributes(actor, options, false)?;
+            w.read.check_role_attributes(actor, &options, false)?;
         }
         let mut after = before.clone();
-        match options.password {
-            Some(true) => return Err(Error::RolePasswordUnsupported),
-            Some(false) => after.rolpassword = None,
-            None => {}
+        if let Some(verifier) = options.password {
+            after.rolpassword = verifier;
         }
         if let Some(limit) = options.connection_limit {
             after.rolconnlimit = limit.into();

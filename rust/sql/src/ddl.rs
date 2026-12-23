@@ -230,8 +230,8 @@ pub(crate) enum DdlStatement<'sql> {
     ReassignOwned(Vec<parser::RoleSpec<'sql>>, parser::RoleSpec<'sql>),
     RoleMembership(parser::RoleMembership<'sql>),
     CommentRole(&'sql str, Option<&'sql str>),
-    CreateRole { definition: catalog::RoleDefinition<'sql>, sysid: bool },
-    AlterRole { name: &'sql str, options: catalog::RoleOptions },
+    CreateRole { definition: catalog::RoleDefinition<'sql>, sysid: bool, password: Option<Option<&'sql str>> },
+    AlterRole { name: &'sql str, options: catalog::RoleOptions, password: Option<Option<&'sql str>> },
     DropRole {
         names: Vec<&'sql str>,
         if_exists: bool,
@@ -340,13 +340,13 @@ pub(crate) fn prepare_ddl<'a>(
                 createdb: syntax.createdb,
                 replication: syntax.replication,
                 bypassrls: syntax.bypassrls,
-                password: syntax.password,
+                password: None,
             };
             if node.kind() == NodeKind::PgAlterRole {
-                DdlStatement::AlterRole { name, options }
+                DdlStatement::AlterRole { name, options, password: syntax.password }
             } else {
                 DdlStatement::CreateRole {
-                    sysid: syntax.sysid,
+                    sysid: syntax.sysid, password: syntax.password,
                     definition: catalog::RoleDefinition {
                         name, options, self_grant: Default::default(), admins: syntax.admins, members: syntax.members, parents: syntax.parents,
                     },

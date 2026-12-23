@@ -1601,6 +1601,7 @@ dependencies = [
 name = "sql"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "binding",
  "catalog",
  "catalog-storage",
@@ -1616,12 +1617,14 @@ dependencies = [
  "json",
  "kv",
  "kv-api",
+ "md-5",
  "optimizer",
  "parser",
  "pg_interval",
  "plpgsql",
  "query",
  "rewrite",
+ "ring",
  "row-store",
  "rustix",
  "scalar",
@@ -1633,6 +1636,7 @@ dependencies = [
  "sql-types",
  "stacker",
  "storage-row",
+ "stringprep",
  "tempfile",
  "thiserror",
  "values",

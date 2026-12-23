@@ -434,8 +434,6 @@ pub enum Error {
     CircularAdminGrant,
     #[error(r#"unrecognized privilege type: "{0}""#)]
     InvalidRolePrivilege(String),
-    #[error("per-role passwords are not supported")]
-    RolePasswordUnsupported,
     #[error(r#"language "{0}" is not trusted"#)]
     UntrustedLanguage(String),
     #[error(r#"must be able to SET ROLE "{0}""#)]

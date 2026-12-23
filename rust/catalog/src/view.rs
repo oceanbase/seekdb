@@ -210,6 +210,7 @@ system_views! {
         ("rolcanlogin", Oid::BOOL, false),
         ("rolreplication", Oid::BOOL, false),
         ("rolconnlimit", Oid::INT4, false),
+        ("rolpassword", Oid::TEXT, false),
         ("rolvaliduntil", Oid::TIMESTAMPTZ, true),
         ("rolbypassrls", Oid::BOOL, false),
         ("oid", Oid::OID, false),

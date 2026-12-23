@@ -166,6 +166,7 @@ settings! {
     ParallelLeaderParticipation => parallel_leader_participation: SessionDefault, Bool(true), "allow the gather leader to participate in parallel scans";
     ParallelSetupCost => parallel_setup_cost: SessionDefault, Text(Cow::Borrowed("1000")), "cost of starting a parallel query";
     ParallelTupleCost => parallel_tuple_cost: SessionDefault, Text(Cow::Borrowed("0.1")), "cost of transferring a tuple from a worker";
+    PasswordEncryption => password_encryption: SessionDefault, Text(Cow::Borrowed("scram-sha-256")), "role password storage format";
     PlanCacheMode => plan_cache_mode: SessionDefault, Text(Cow::Borrowed("auto")), "select generic or custom plans for prepared statements";
     PlpgsqlCheckAsserts => plpgsql.check_asserts: SessionDefault, Bool(true), "check PL/pgSQL assertions";
     PlpgsqlExtraErrors => plpgsql.extra_errors: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra error checks";
@@ -175,6 +176,7 @@ settings! {
     Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
+    ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, bytes: false }, "SCRAM password iteration count";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
     ServerEncoding => server_encoding: ReadOnly, Text(Cow::Borrowed("UTF8")), "database encoding", report = true;
     ServerVersion => server_version: ReadOnly, Text(Cow::Borrowed("19.0 (seekdb)")), "PostgreSQL compatibility version", report = true;
@@ -288,6 +290,7 @@ impl Key {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read", "serializable"]),
             Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
+            Self::PasswordEncryption => Some(&["md5", "scram-sha-256"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
             Self::DebugParallelQuery => Some(&["off", "on", "regress"]),
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),

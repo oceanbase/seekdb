@@ -251,13 +251,14 @@ pub struct Notice {
     pub state: sql_error::SqlState,
     pub message: String,
     pub detail: Option<String>,
+    pub hint: Option<String>,
     pub context: Option<String>,
     pub position: Option<usize>,
 }
 
 impl Notice {
     fn new(severity: &'static str, state: sql_error::SqlState, message: String) -> Self {
-        Self { severity, state, message, detail: None, context: None, position: None }
+        Self { severity, state, message, detail: None, hint: None, context: None, position: None }
     }
 }
 
@@ -271,7 +272,7 @@ struct RoutineLocation {
 impl From<sql_error::Diagnostic> for Notice {
     fn from(d: sql_error::Diagnostic) -> Self {
         Self { severity: d.severity.as_str(), state: d.state, message: d.message,
-            detail: d.detail, context: d.context, position: d.position }
+            detail: d.detail, hint: d.hint, context: d.context, position: d.position }
     }
 }
 

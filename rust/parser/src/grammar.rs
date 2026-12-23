@@ -6104,7 +6104,9 @@ peg::parser! {
                 let limit = if sign.is_some() { -n } else { n };
                 Ok(Node::new(Kind::Privilege, vec![]).text("connection limit".into()).value(limit as u64))
             }
-            / kw("password") kw("null") { Node::new(Kind::Password, vec![]) }
+            / kw("encrypted")? kw("password") value:(kw("null") { None } / value:string() { Some(value) }) {
+                Node::new(Kind::Password, value.into_iter().collect())
+            }
 
         rule pg_role_initial() -> Node
             = kw("sysid") type_size() { Node::new(Kind::Privilege, vec![]).text("sysid".into()) }
@@ -6121,9 +6123,7 @@ peg::parser! {
                 Node::new(Kind::PgRenameRole, vec![Node::name(name),Node::name(dest)])
             }
             / kw("alter") (kw("role") / kw("user")) name:ident() kw("with")?
-                opts:(pg_role_attribute() / kw("password") value:(kw("null") { 0 } / string() { 1 }) {
-                    Node::new(Kind::Password, vec![]).value(value)
-                })+ {
+                opts:pg_role_attribute()+ {
                 Node::new(Kind::PgAlterRole, opts).text(name.text)
             }
             / kw("drop") kw("owned") kw("by") roles:(pg_role_spec() ++ ("," _)) behavior:drop_behavior() {

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod password;
 use super::Session;
 use crate::rows::table_name;
 use crate::{DdlStatement, TransactionCommand};
@@ -716,7 +717,8 @@ impl Session {
                 ddl.comment_role(name, text)?;
                 "COMMENT"
             }
-            CreateRole { mut definition, sysid } => {
+            CreateRole { mut definition, sysid, password } => {
+                definition.options.password = self.role_password(definition.name, password, notices)?;
                 if sysid {
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, "SYSID can no longer be specified".into()));
                 }
@@ -732,7 +734,8 @@ impl Session {
                 ddl.create_role(definition)?;
                 "CREATE ROLE"
             }
-            AlterRole { name, options } => {
+            AlterRole { name, mut options, password } => {
+                options.password = self.role_password(name, password, notices)?;
                 ddl.alter_role(name, options)?;
                 "ALTER ROLE"
             }
@@ -860,7 +863,9 @@ impl Session {
                 "ALTER SCHEMA"
             }
             RenameRole { name, dest } => {
-                ddl.rename_role(catalog::Oid(self.settings.session_role()), name, dest)?;
+                if ddl.rename_role(catalog::Oid(self.settings.session_role()), name, dest)? {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, "MD5 password cleared because of role rename".into()));
+                }
                 "ALTER ROLE"
             }
             RenameSchema { name, dest } => {
