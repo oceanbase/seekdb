@@ -12,7 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-wit_bindgen::generate!({ world: "math" });
+wit_bindgen::generate!({
+    world: "math",
+    inline: r#"
+        package example:math;
+
+        world math {
+            export add: func(a: f64, b: f64) -> f64;
+            export sub: func(a: f64, b: f64) -> f64;
+            export in-range: func(x: f64, min: f64, max: f64) -> bool;
+        }
+    "#,
+});
 
 struct Math;
 
