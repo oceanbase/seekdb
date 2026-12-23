@@ -62,6 +62,13 @@ impl Session {
                         Cmd::UsingIndex { index, name, primary, offset } => {
                             if root {
                                 locked.use_index(plan, index, name, primary).map_err(|error| {
+                                    if let Some(problem @ catalog::Error::IndexNonDefaultOrder(..)) = error.downcast_ref() {
+                                        let mut report = sql_error::Diagnostic::error(
+                                            sql_error::SqlState::WRONG_OBJECT_TYPE, problem.to_string(),
+                                        ).at_offset(offset);
+                                        report.diagnostic.detail = Some("Cannot create a primary key or unique constraint using such an index.".into());
+                                        return report.into();
+                                    }
                                     if let Some(problem @ catalog::Error::IndexAlreadyOwned(_)) = error.downcast_ref() {
                                         return sql_error::Diagnostic::error(
                                             sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, problem.to_string(),

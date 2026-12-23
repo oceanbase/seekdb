@@ -490,8 +490,12 @@ pub enum Error {
     IndexAlreadyOwned(String),
     #[error(r#""{0}" is not a unique index"#)]
     IndexNotUnique(String),
-    #[error(r#"index "{0}" column does not have default sorting behavior"#)]
-    IndexNonDefaultOrder(String),
+    #[error(r#"index "{0}" column number {1} does not have default sorting behavior"#)]
+    IndexNonDefaultOrder(String, usize),
+    #[error("primary keys cannot use NULLS NOT DISTINCT indexes")]
+    PrimaryNullsNotDistinct,
+    #[error("ALTER TABLE / ADD CONSTRAINT USING INDEX is not supported on partitioned tables")]
+    PartitionedIndexAdoption,
     #[error(r#"index "{0}" for table "{1}" does not exist"#)]
     MissingTableIndex(String, String),
     #[error(r#""{0}" is not an index for table "{1}""#)]
