@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Select a subquery implementation while references are still bound expressions.
-use super::{BlockMode, Planner};
+use super::{BlockMode, Planner, ProjectionSpec};
 use crate::{plan::*, LogicalPlan, PlanCatalog};
 use query::{Expr, Predicate};
 
@@ -30,22 +30,27 @@ impl<C: PlanCatalog> Planner<'_, C> {
             probe.input.collect_inner_filters(&mut probe.predicates)?;
             let fast = integer_probe(&probe);
             let input = self.joins(probe.input, &mut Vec::new(), BlockMode::Correlated, &[])?;
-            let strategy = match fast {
-                Some(strategy) => strategy,
-                None => ProbeStrategy::General {
-                    kind: probe.kind,
-                    independent: probe.independent,
-                    limit: probe.limit,
-                    spec: ProjectionSpec {
-                        projection: vec![probe.target],
-                        filter: probe.predicates,
-                        order: probe.order,
-                        ..Default::default()
-                    },
-                    children: self.probes(probe.children)?,
-                },
+            if let Some(strategy) = fast {
+                plans.push(Probe::Integer { input, strategy: Box::new(strategy) });
+                continue;
+            }
+            let spec = ProjectionSpec {
+                projection: vec![probe.target],
+                filter: probe.predicates,
+                order: probe.order,
+                ..Default::default()
             };
-            plans.push(Probe { input, strategy });
+            let outer = JoinPlan::BindOuter(Box::new(input));
+            let source = if probe.children.is_empty() {
+                Source::Join { plan: outer, positions: None }
+            } else {
+                Source::Apply { outer, probes: self.probes(probe.children)? }
+            };
+            plans.push(Probe::General {
+                kind: probe.kind,
+                independent: probe.independent,
+                plan: Box::new(spec.finish(source, probe.limit)?),
+            });
         }
         Ok(plans)
     }
@@ -53,7 +58,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
 
 // Only direct local columns can be addressed by the compact integer probes.
 // An outer expression must be immutable and independent of the inner row.
-fn integer_probe<'sql, T, I>(probe: &crate::ScalarProbe<'sql>) -> Option<ProbeStrategy<'sql, T, I>> {
+fn integer_probe(probe: &crate::ScalarProbe<'_>) -> Option<ProbeStrategy> {
     use query::{ColumnRef, SubqueryKind};
     use sql_types::postgres::routines::Volatility;
     let [Predicate::Compare {

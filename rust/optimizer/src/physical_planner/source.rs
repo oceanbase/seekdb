@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Dispatch sources to their planners. Nested queries re-enter Planner::block.
-use super::{scan, subquery, BlockMode, Planner};
+use super::{scan, subquery, BlockMode, Planner, ProjectionSpec};
 use crate::{plan::*, LogicalPlan, PlanCatalog, Unsupported};
 
 impl<C: PlanCatalog> Planner<'_, C> {
@@ -30,7 +30,11 @@ impl<C: PlanCatalog> Planner<'_, C> {
         Ok(match node {
             mut node if mode == BlockMode::Correlated => {
                 node.collect_inner_filters(&mut spec.filter)?;
-                Source::Correlated(self.joins(node, &mut spec.filter, mode, &[])?)
+                let input = self.joins(node, &mut spec.filter, mode, &[])?;
+                Source::Join {
+                    plan: JoinPlan::BindOuter(Box::new(input)),
+                    positions: None,
+                }
             }
             LogicalPlan::Scan { relation, table } => {
                 self.plan_scan(spec, relation, &table, limit, mode == BlockMode::Parallel)?
@@ -47,10 +51,11 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 let mut filters = outer.take_filters();
                 outer.collect_inner_filters(&mut filters)?;
                 let outer = self.joins(outer, &mut filters, BlockMode::Serial, &[])?;
+                filters.append(&mut spec.filter);
+                spec.filter = filters;
                 Source::Apply {
                     outer,
                     probes: self.probes(probes)?,
-                    filters,
                 }
             }
             LogicalPlan::SubqueryFilter {

@@ -14,7 +14,8 @@
 
 //! Column coverage, output layout and ordering guarantees for scans.
 use crate::plan::AccessStrategy;
-use crate::{plan::ProjectionSpec, ScanTable, Unsupported};
+use super::ProjectionSpec;
+use crate::{ScanTable, Unsupported};
 use crate::access::{IndexSearch, PrimaryKeySelection};
 use query::{ColumnRef, Comparison, Expr, Predicate};
 
@@ -41,6 +42,7 @@ impl ProjectionSpec<'_> {
         if !self.distinct
             || !input.ordinary
             || !self.group_keys.is_empty()
+            || !self.having.is_empty()
             || !self
                 .projection
                 .iter()
@@ -109,6 +111,7 @@ impl ProjectionSpec<'_> {
         primary != key
             && !self.distinct
             && self.group_keys.is_empty()
+            && self.having.is_empty()
             && self.projection.iter().all(|t| covered(&t.expression))
             && self
                 .order
@@ -144,6 +147,7 @@ impl ScanGoal {
         let streaming = !spec.order.is_empty()
             && !spec.distinct
             && spec.group_keys.is_empty()
+            && spec.having.is_empty()
             && !spec
                 .projection
                 .iter()

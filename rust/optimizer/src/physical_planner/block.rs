@@ -14,8 +14,21 @@
 
 //! Collect the unary output operators belonging to a single query block.
 
-use crate::{plan::ProjectionSpec, access::local_relation, LogicalPlan, RowLimit, Unsupported};
-use query::{JoinKind, Predicate};
+use crate::{access::local_relation, LogicalPlan, RowLimit, Unsupported};
+use query::{JoinKind, Predicate, SortKey, TargetEntry};
+
+#[derive(Default)]
+pub(super) struct ProjectionSpec<'sql> {
+    pub projection: Vec<TargetEntry<'sql>>,
+    pub filter: Vec<Predicate>,
+    pub final_outputs: Vec<usize>,
+    pub group_keys: Vec<SortKey>,
+    pub having: Vec<Predicate>,
+    pub order: Vec<SortKey>,
+    pub distinct: bool,
+    /// Keep hidden ORDER BY expressions for binding even if no sort is needed.
+    pub skip_sort: bool,
+}
 
 pub(super) struct Block<'sql> {
     pub source: LogicalPlan<'sql>,

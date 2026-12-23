@@ -460,6 +460,40 @@ fn inspect_with(
 
 type Plan<'a> = optimizer::plan::OptimizedPlan<'a, crate::rows::BindingId, ::catalog::Oid>;
 
+use optimizer::plan::PlanNode;
+type Node<'a> = PlanNode<'a, crate::rows::BindingId, ::catalog::Oid>;
+
+fn nodes<'a, 'sql>(p: &'a Plan<'sql>) -> impl Iterator<Item = &'a Node<'sql>> {
+    std::iter::successors(Some(&p.root), |n| match n {
+        PlanNode::Source(_) => None,
+        PlanNode::Filter { input, .. } | PlanNode::Having { input, .. }
+        | PlanNode::Project { input, .. }
+        | PlanNode::Limit { input, .. } | PlanNode::Sort { input, .. }
+        | PlanNode::Distinct { input, .. } | PlanNode::Window { input, .. }
+        | PlanNode::Aggregate { input, .. } => Some(input.as_ref()),
+    })
+}
+
+fn source<'a, 'sql>(p: &'a Plan<'sql>) -> &'a optimizer::plan::Source<'sql, crate::rows::BindingId, ::catalog::Oid> {
+    let Some(PlanNode::Source(source)) = nodes(p).last() else { panic!("missing source") };
+    source
+}
+
+fn has_sort(p: &Plan<'_>) -> bool {
+    nodes(p).any(|n| matches!(n, PlanNode::Sort { .. }))
+}
+
+fn has_distinct(p: &Plan<'_>) -> bool {
+    nodes(p).any(|n| matches!(n, PlanNode::Distinct { .. }))
+}
+
+fn residuals(p: &Plan<'_>) -> usize {
+    nodes(p).map(|n| match n {
+        PlanNode::Filter { predicates, .. } => predicates.len(),
+        _ => 0,
+    }).sum()
+}
+
 fn join_root<'a, 'sql, T, I>(
     plan: &'a optimizer::plan::JoinPlan<'sql, T, I>,
 ) -> &'a optimizer::plan::Join<'sql, T, I> {
@@ -474,7 +508,7 @@ fn driver<T, I>(plan: &optimizer::plan::JoinPlan<'_, T, I>) -> optimizer::access
         match node {
             JoinPlan::Driver { selection, .. } => return *selection,
             JoinPlan::Join(join) => node = &join.outer,
-            JoinPlan::Filter { input, .. } => node = input,
+            JoinPlan::Filter { input, .. } | JoinPlan::BindOuter(input) => node = input,
             JoinPlan::OneRow => panic!("expected a driver"),
         }
     }
@@ -530,6 +564,75 @@ fn check_extension(s: &mut Session, sql: &str, optimizer: &optimizer::Optimizer)
 }
 
 #[test]
+fn ordinary_join_child_binds_its_columns_without_the_outer_prefix() {
+    with_tables(|s| {
+        let sql = "SELECT o.id FROM orders o \
+                   LEFT JOIN (SELECT id FROM buyers WHERE id > 1) b ON o.buyer = b.id \
+                   WHERE b.id IS NULL ORDER BY o.id";
+        check(s, sql, &[1, 2, 3, 4, 6]);
+    });
+}
+
+#[test]
+fn operator_tree_preserves_hidden_sort_columns_until_after_limit() {
+    use optimizer::plan::{Projection, Source};
+    with_tables(|s| {
+        let sql = "SELECT id FROM orders WHERE buyer=1 ORDER BY region DESC NULLS LAST, id LIMIT 2";
+        inspect(s, sql, |p| {
+            let nodes = nodes(&p).collect::<Vec<_>>();
+            let [
+                PlanNode::Project { projection: Projection::Final, .. },
+                PlanNode::Limit { limit, .. },
+                PlanNode::Sort { keys, .. },
+                PlanNode::Project { projection: Projection::Inputs { hidden, .. }, .. },
+                PlanNode::Filter { predicates, .. },
+                PlanNode::Source(scan),
+            ] = nodes.as_slice() else { panic!("expected hidden sort key below limit") };
+            assert!(matches!(scan.as_ref(), Source::Scan { .. }));
+            assert_eq!(limit.count, Some(2));
+            assert_eq!(hidden.len(), 1);
+            assert_eq!(predicates.len(), 1);
+            assert_eq!(keys.len(), 2);
+            assert!(keys[0].column == 1 && keys[0].descending && !keys[0].nulls_first);
+            assert_eq!(keys[1].column, 0);
+            assert_eq!(p.output.len(), 1);
+        });
+        check(s, sql, &[3, 1]);
+    });
+}
+
+#[test]
+fn operator_tree_separates_group_and_window_order_from_output_order() {
+    with_tables(|s| {
+        let grouped = "SELECT buyer, count(*) FROM orders GROUP BY buyer ORDER BY buyer DESC";
+        inspect(s, grouped, |p| {
+            assert!(matches!(nodes(&p).collect::<Vec<_>>().as_slice(), [
+                PlanNode::Sort { keys: result, .. },
+                PlanNode::Aggregate { keys: groups, .. },
+                PlanNode::Sort { keys: input, .. },
+                PlanNode::Project { .. },
+                PlanNode::Source(_),
+            ] if result[0].descending && !input[0].descending && groups[0].column == input[0].column));
+        });
+        assert_eq!(query(s, grouped).unwrap().len(), 3);
+
+        let window = "SELECT id, row_number() OVER (PARTITION BY buyer ORDER BY id DESC) FROM orders ORDER BY id";
+        inspect(s, window, |p| {
+            assert!(matches!(nodes(&p).collect::<Vec<_>>().as_slice(), [
+                PlanNode::Project { projection: optimizer::plan::Projection::Final, .. },
+                PlanNode::Sort { keys: result, .. },
+                PlanNode::Window { column: 1, partition, .. },
+                PlanNode::Sort { keys: input, .. },
+                PlanNode::Project { .. },
+                PlanNode::Source(_),
+            ] if !result[0].descending && input.len() == 2 && input[1].descending
+                && partition[0].column == 2 && input[0].column == 2));
+        });
+        assert_eq!(query(s, window).unwrap().len(), 6);
+    });
+}
+
+#[test]
 fn scan_and_order_are_decided_before_codegen() {
     use optimizer::access::{IndexSearch, PrimaryKeySelection};
     use optimizer::plan::{AccessStrategy, Source};
@@ -539,21 +642,23 @@ fn scan_and_order_are_decided_before_codegen() {
             "SELECT buyer FROM orders WHERE id=1+1 ORDER BY region",
             |p| {
                 assert!(matches!(
-                    p.input,
+                    source(&p),
                     Source::Scan {
                         access: AccessStrategy::Base(PrimaryKeySelection::Point(_)),
                         ..
                     }
                 ));
-                assert!(p.spec.skip_sort);
-                assert_eq!(p.spec.order.len(), 1, "retain hidden order expressions");
+                assert!(!has_sort(&p));
+                assert!(nodes(&p).any(|n| matches!(n, PlanNode::Project {
+                    projection: optimizer::plan::Projection::Inputs { hidden, .. }, ..
+                } if hidden.len() == 1)), "retain hidden order expressions");
             },
         );
         for (direction, skip) in [("ASC", true), ("DESC", false)] {
             let sql = format!("SELECT id FROM orders WHERE buyer=1 ORDER BY id {direction}");
             inspect(s, &sql, |p| {
                 assert!(matches!(
-                    p.input,
+                    source(&p),
                     Source::Scan {
                         access: AccessStrategy::Index {
                             value: IndexSearch::CoveringPoint { .. },
@@ -562,14 +667,14 @@ fn scan_and_order_are_decided_before_codegen() {
                         ..
                     }
                 ));
-                assert_eq!(p.spec.skip_sort, skip);
-                assert_eq!(p.spec.filter.len(), 1);
+                assert_eq!(!has_sort(&p), skip);
+                assert_eq!(residuals(&p), 1);
             });
         }
         query(s, "ANALYZE orders").unwrap();
         inspect(s, "SELECT id FROM orders WHERE buyer=2", |p| {
             assert!(matches!(
-                p.input,
+                source(&p),
                 Source::Scan {
                     access: AccessStrategy::Base(PrimaryKeySelection::Full),
                     ..
@@ -586,24 +691,24 @@ fn join_access_and_filter_placement_are_decided_before_codegen() {
     with_tables(|s| {
         let sql = "SELECT o.id FROM buyers b JOIN orders o ON b.id=o.buyer AND b.id=1";
         inspect(s, sql, |p| {
-            let Source::Join { plan, .. } = p.input else {
+            let Source::Join { plan, .. } = source(&p) else {
                 panic!("expected join")
             };
-            assert!(matches!(driver(&plan), PrimaryKeySelection::Point(_)));
-            let step = join_root(&plan);
+            assert!(matches!(driver(plan), PrimaryKeySelection::Point(_)));
+            let step = join_root(plan);
             assert!(matches!(step.method, JoinMethod::Index { .. }));
             assert_eq!(early_filters(step), 1);
             assert_eq!(step.conditions.len(), 1);
-            assert!(p.spec.filter.is_empty());
+            assert!(residuals(&p) == 0);
         });
         let sql = "SELECT b.id FROM buyers b LEFT JOIN orders o ON b.id=o.buyer AND b.id=1";
         inspect(s, sql, |p| {
-            let Source::Join { plan, .. } = p.input else {
+            let Source::Join { plan, .. } = source(&p) else {
                 panic!("expected join")
             };
-            assert!(matches!(driver(&plan), PrimaryKeySelection::Full));
-            assert_eq!(early_filters(join_root(&plan)), 0);
-            assert_eq!(join_root(&plan).conditions.len(), 2);
+            assert!(matches!(driver(plan), PrimaryKeySelection::Full));
+            assert_eq!(early_filters(join_root(plan)), 0);
+            assert_eq!(join_root(plan).conditions.len(), 2);
         });
     });
 }
@@ -617,7 +722,7 @@ fn scan_extensions_compete_before_codegen_without_changing_the_default() {
         let sql = "SELECT buyer FROM orders WHERE buyer=1 AND region=8";
         let mut config = crate::select::default_optimizer();
         let full = |plan: optimizer::plan::OptimizedPlan<'_, _, _>| {
-            assert!(matches!(plan.input, Source::Scan {access: AccessStrategy::Base(_), ..}));
+            assert!(matches!(source(&plan), Source::Scan {access: AccessStrategy::Base(_), ..}));
         };
         inspect(s, sql, full);
         // Pick either eligible column by cost, regardless of index creation order.
@@ -629,11 +734,11 @@ fn scan_extensions_compete_before_codegen_without_changing_the_default() {
                 |e| e.column.map_or(f64::MAX, |c| 1. / (c.id as f64 + 1.))
             };
             inspect_with(s, sql, &config, |plan| {
-                let Source::Scan {access: AccessStrategy::Index {storage, ..}, ..} = plan.input else {
+                let Source::Scan {access: AccessStrategy::Index {storage, ..}, ..} = source(&plan) else {
                     panic!("expected a secondary index")
                 };
-                chosen.push(storage);
-                assert_eq!(plan.spec.filter.len(), 2);
+                chosen.push(*storage);
+                assert_eq!(residuals(&plan), 2);
             });
         }
         assert_ne!(chosen[0], chosen[1]);
@@ -652,14 +757,14 @@ fn only_the_winning_scan_can_remove_the_sort() {
         let mut config = crate::select::default_optimizer();
         config.scan_cost = |e| if e.column.is_none() { 0. } else { 1. };
         inspect_with(s, sql, &config, |p| {
-            assert!(matches!(p.input, Source::Scan { access: AccessStrategy::Base(_), .. }));
-            assert!(!p.spec.skip_sort);
+            assert!(matches!(source(&p), Source::Scan { access: AccessStrategy::Base(_), .. }));
+            assert!(has_sort(&p));
         });
         check_extension(s, sql, &config);
         config.scan_cost = |e| if e.column.is_some() { 0. } else { 1. };
         inspect_with(s, sql, &config, |p| {
-            assert!(matches!(p.input, Source::Scan { access: AccessStrategy::Index { .. }, .. }));
-            assert!(p.spec.skip_sort);
+            assert!(matches!(source(&p), Source::Scan { access: AccessStrategy::Index { .. }, .. }));
+            assert!(!has_sort(&p));
         });
         check_extension(s, sql, &config);
     });
@@ -673,16 +778,16 @@ fn join_extensions_change_only_legal_alternatives() {
         let mut config = crate::select::default_optimizer();
         config.join_search = |_, _, _| Some(vec![1, 0]);
         inspect_with(s, sql, &config, |p| {
-            let Source::Join {plan, positions} = p.input else { panic!("expected join") };
+            let Source::Join {plan, positions} = source(&p) else { panic!("expected join") };
             assert!(positions.is_some());
-            assert!(matches!(join_root(&plan).method, JoinMethod::Primary(_)));
+            assert!(matches!(join_root(plan).method, JoinMethod::Primary(_)));
         });
         config.join_search = |_, _, _| Some(vec![0, 0]);
         config.probe_cost = |kind, _| if kind == ProbeKind::Lookup { 0. } else { 1. };
         inspect_with(s, sql, &config, |p| {
-            let Source::Join {plan, positions} = p.input else { panic!("expected join") };
+            let Source::Join {plan, positions} = source(&p) else { panic!("expected join") };
             assert!(positions.is_none());
-            assert!(matches!(join_root(&plan).method, JoinMethod::Lookup {..}));
+            assert!(matches!(join_root(plan).method, JoinMethod::Lookup {..}));
         });
         check_extension(s, &format!("{sql} ORDER BY o.id"), &config);
 
@@ -702,11 +807,11 @@ fn pushdown_policy_can_keep_a_safe_filter_above_the_join() {
         config.pushdown = |_, _| false;
         let sql = "SELECT o.id FROM buyers b JOIN orders o ON b.id=o.buyer WHERE b.id=1";
         inspect_with(s, sql, &config, |p| {
-            let Source::Join { plan, .. } = p.input else {
+            let Source::Join { plan, .. } = source(&p) else {
                 panic!("expected join")
             };
-            assert_eq!(early_filters(join_root(&plan)), 0);
-            assert_eq!(p.spec.filter.len(), 1);
+            assert_eq!(early_filters(join_root(plan)), 0);
+            assert_eq!(residuals(&p), 1);
         });
     });
 }
@@ -769,11 +874,11 @@ fn inner_filters_follow_their_scan_across_join_orders() {
         for reverse in [false, true] {
             config.join_search = if reverse { |_, _, _| Some(vec![1, 0]) } else { |_, _, _| None };
             inspect_with(s, sql, &config, |p| {
-                let Source::Join { plan, positions } = p.input else { panic!("expected join") };
+                let Source::Join { plan, positions } = source(&p) else { panic!("expected join") };
                 assert_eq!(positions.is_some(), reverse);
-                assert_eq!(early_filters(join_root(&plan)), 1);
-                assert_eq!(join_root(&plan).conditions.len(), 2);
-                assert!(p.spec.filter.is_empty());
+                assert_eq!(early_filters(join_root(plan)), 1);
+                assert_eq!(join_root(plan).conditions.len(), 2);
+                assert!(residuals(&p) == 0);
             });
             check_extension(s, sql, &config);
         }
@@ -781,10 +886,10 @@ fn inner_filters_follow_their_scan_across_join_orders() {
         // A physical veto must preserve both residuals with their SQL identities.
         config.pushdown = |_, _| false;
         inspect_with(s, sql, &config, |p| {
-            let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert_eq!(early_filters(join_root(&plan)), 0);
-            assert_eq!(join_root(&plan).conditions.len(), 1);
-            assert_eq!(p.spec.filter.len(), 2);
+            let Source::Join { plan, .. } = source(&p) else { panic!("expected join") };
+            assert_eq!(early_filters(join_root(plan)), 0);
+            assert_eq!(join_root(plan).conditions.len(), 1);
+            assert_eq!(residuals(&p), 2);
         });
         check_extension(s, sql, &config);
     });
@@ -801,15 +906,15 @@ fn pushdown_preserves_join_boundaries_and_cross_table_filters() {
         let mut config = crate::select::default_optimizer();
         config.join_search = |_, _, _| None;
         inspect_with(s, sql, &config, |p| {
-            let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert_eq!(join_root(&plan).conditions.len(), 2);
-            assert_eq!(p.spec.filter.len(), 1);
+            let Source::Join { plan, .. } = source(&p) else { panic!("expected join") };
+            assert_eq!(join_root(plan).conditions.len(), 2);
+            assert_eq!(residuals(&p), 1);
         });
         config.plan_rules.clear();
         inspect_with(s, sql, &config, |p| {
-            let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert_eq!(join_root(&plan).conditions.len(), 1);
-            assert_eq!(p.spec.filter.len(), 2);
+            let Source::Join { plan, .. } = source(&p) else { panic!("expected join") };
+            assert_eq!(join_root(plan).conditions.len(), 1);
+            assert_eq!(residuals(&p), 2);
         });
         check_extension(s, sql, &config);
     });
@@ -837,11 +942,11 @@ fn rule_can_place_stacked_filters_on_a_join_input_before_search() {
         config.plan_rules.insert(0, &FilterOrders);
         let sql = "SELECT b.id FROM buyers b JOIN orders o ON b.id=o.buyer WHERE o.id=5 AND o.region=9";
         inspect_with(s, sql, &config, |p| {
-            let Source::Join { plan, positions } = p.input else { panic!("expected join") };
-            assert_eq!(positions, Some(vec![1, 0]));
-            assert!(matches!(driver(&plan), PrimaryKeySelection::Point(_)));
-            assert_eq!(early_filters(join_root(&plan)), 2);
-            assert!(p.spec.filter.is_empty());
+            let Source::Join { plan, positions } = source(&p) else { panic!("expected join") };
+            assert_eq!(*positions, Some(vec![1, 0]));
+            assert!(matches!(driver(plan), PrimaryKeySelection::Point(_)));
+            assert_eq!(early_filters(join_root(plan)), 2);
+            assert!(residuals(&p) == 0);
         });
         for target in ["b.id", "b.id, (SELECT 1)", "b.id, (SELECT b.id)"] {
             check_extension(s, &sql.replace("b.id FROM", &format!("{target} FROM")), &config);
@@ -857,9 +962,9 @@ fn join_order_and_method_share_one_probe_estimate() {
         query(s, "ANALYZE orders").unwrap();
         let sql = "SELECT o.id FROM orders o JOIN buyers b ON o.buyer=b.region";
         inspect(s, sql, |p| {
-            let Source::Join { plan, positions } = p.input else { panic!("expected join") };
-            assert_eq!(positions, Some(vec![1, 0]));
-            assert!(matches!(join_root(&plan).method, JoinMethod::Index { .. }));
+            let Source::Join { plan, positions } = source(&p) else { panic!("expected join") };
+            assert_eq!(*positions, Some(vec![1, 0]));
+            assert!(matches!(join_root(plan).method, JoinMethod::Index { .. }));
         });
         let mut config = crate::select::default_optimizer();
         config.probe_cost = |kind, rows| {
@@ -871,9 +976,9 @@ fn join_order_and_method_share_one_probe_estimate() {
             }
         };
         inspect_with(s, sql, &config, |p| {
-            let Source::Join { plan, positions } = p.input else { panic!("expected join") };
-            assert_eq!(positions, None);
-            assert!(matches!(join_root(&plan).method, JoinMethod::NestedLoop));
+            let Source::Join { plan, positions } = source(&p) else { panic!("expected join") };
+            assert_eq!(*positions, None);
+            assert!(matches!(join_root(plan).method, JoinMethod::NestedLoop));
         });
     });
 }
@@ -897,7 +1002,7 @@ fn index_rules_cannot_drop_columns_needed_by_the_query() {
             ("SELECT id FROM orders WHERE buyer=1 ORDER BY region, id", false),
         ] {
             inspect_with(s, sql, &config, |p| {
-                let Source::Scan { access: AccessStrategy::Index { value, .. }, .. } = p.input else {
+                let Source::Scan { access: AccessStrategy::Index { value, .. }, .. } = source(&p) else {
                     panic!("expected a secondary lookup")
                 };
                 assert_eq!(matches!(value, IndexSearch::CoveringPoint { .. }), covered, "{sql}");
@@ -925,7 +1030,7 @@ fn secondary_ranges_compete_even_with_primary_bounds() {
         for filter in ["buyer>1", "buyer>1 AND id>0", "buyer>1 AND id BETWEEN 1 AND 6"] {
             let sql = format!("SELECT id FROM orders WHERE {filter}");
             inspect_with(s, &sql, &config, |p| {
-                assert!(matches!(p.input, Source::Scan {
+                assert!(matches!(source(&p), Source::Scan {
                     access: AccessStrategy::Index { value: IndexSearch::SignedRange { .. }, .. }, ..
                 }), "{sql}");
             });
@@ -956,11 +1061,11 @@ fn pushdown_policy_controls_driver_estimates_and_probe_choice() {
         };
         let sql = "SELECT o.id FROM buyers b JOIN orders o ON b.region=o.region WHERE o.id=5";
         inspect_with(s, sql, &config, |p| {
-            let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert!(matches!(driver(&plan), PrimaryKeySelection::Full));
-            assert_eq!(early_filters(join_root(&plan)), 0);
-            assert!(matches!(join_root(&plan).method, JoinMethod::Lookup { .. }));
-            assert_eq!(p.spec.filter.len(), 1);
+            let Source::Join { plan, .. } = source(&p) else { panic!("expected join") };
+            assert!(matches!(driver(plan), PrimaryKeySelection::Full));
+            assert_eq!(early_filters(join_root(plan)), 0);
+            assert!(matches!(join_root(plan).method, JoinMethod::Lookup { .. }));
+            assert_eq!(residuals(&p), 1);
         });
         check_extension(s, sql, &config);
         // The same veto applies to b.id=2 inferred through o.buyer=b.id.
@@ -975,9 +1080,9 @@ fn pushdown_policy_controls_driver_estimates_and_probe_choice() {
             Some(vec![1, 0])
         };
         let check_point = |p: Plan<'_>| {
-            let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert!(matches!(driver(&plan), PrimaryKeySelection::Point(_)));
-            assert!(matches!(join_root(&plan).method, JoinMethod::NestedLoop));
+            let Source::Join { plan, .. } = source(&p) else { panic!("expected join") };
+            assert!(matches!(driver(plan), PrimaryKeySelection::Point(_)));
+            assert!(matches!(join_root(plan).method, JoinMethod::NestedLoop));
         };
         inspect_with(s, sql, &config, check_point);
         config.join_search = |_, _, _| Some(vec![1, 0]);
@@ -994,11 +1099,11 @@ fn tighter_integer_bounds_keep_strictness_and_null_semantics() {
             "buyer > 0 AND buyer >= 2 AND buyer < 4 AND buyer <= 2",
         ] {
             let sql = format!("SELECT id FROM orders WHERE {filter}");
-            inspect(s, &sql, |p| assert_eq!(p.spec.filter.len(), 2, "{sql}"));
+            inspect(s, &sql, |p| assert_eq!(residuals(&p), 2, "{sql}"));
             check(s, &sql, &[5]);
         }
         let sql = "SELECT id FROM orders WHERE id > 1 AND buyer > 1 AND id >= 1";
-        inspect(s, sql, |p| assert_eq!(p.spec.filter.len(), 2));
+        inspect(s, sql, |p| assert_eq!(residuals(&p), 2));
         check(s, sql, &[5]);
         check(s, "SELECT id FROM orders WHERE id >= 2 AND id > 2 AND id <= 2", &[]);
     });
@@ -1015,8 +1120,8 @@ fn equality_follows_inner_join_chains_in_either_direction() {
             "SELECT o.id FROM shipments s JOIN orders o ON o.buyer=s.buyer JOIN buyers b ON o.buyer=b.id WHERE 2=s.buyer",
         ] {
             inspect(s, sql, |p| {
-                let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-                assert!(matches!(driver(&plan), PrimaryKeySelection::Point(_)), "{sql}");
+                let Source::Join { plan, .. } = source(&p) else { panic!("expected join") };
+                assert!(matches!(driver(plan), PrimaryKeySelection::Point(_)), "{sql}");
             });
             check(s, sql, &[5]);
         }
@@ -1033,7 +1138,7 @@ fn unique_point_skips_sort_only_for_a_complete_key() {
     with_tables(|s| {
         query(s, "CREATE UNIQUE INDEX order_pair ON orders(region, id)").unwrap();
         let many = "SELECT id FROM orders WHERE region=9 ORDER BY id DESC";
-        inspect(s, many, |p| assert!(!p.spec.skip_sort));
+        inspect(s, many, |p| assert!(has_sort(&p)));
         check(s, many, &[5, 3]);
         query(s, "CREATE UNIQUE INDEX buyer_region ON buyers(region)").unwrap();
         let one = "SELECT id FROM buyers WHERE region=9 ORDER BY id DESC";
@@ -1049,7 +1154,7 @@ fn unique_point_skips_sort_only_for_a_complete_key() {
             &[],
         );
         let range = "SELECT id FROM buyers WHERE region>=8 ORDER BY id DESC";
-        inspect(s, range, |p| assert!(!p.spec.skip_sort));
+        inspect(s, range, |p| assert!(has_sort(&p)));
         check(s, range, &[2, 1]);
 
         // Sorting by a column outside the index forces a base row fetch.
@@ -1085,16 +1190,16 @@ fn distinct_requires_a_non_null_projected_key() {
         check(s, "SELECT DISTINCT bucket FROM items ORDER BY bucket", &[1, 2]);
         for key in ["id", "code"] {
             let sql = format!("SELECT DISTINCT {key} FROM items");
-            inspect(s, &sql, |p| assert!(!p.spec.distinct, "{sql}"));
+            inspect(s, &sql, |p| assert!(!has_distinct(&p), "{sql}"));
             assert!(!explain(s, &sql).contains("Sort"));
         }
         let ordered = "SELECT DISTINCT code FROM items ORDER BY code DESC";
         inspect(s, ordered, |p| {
-            assert!(!p.spec.distinct && !p.spec.skip_sort)
+            assert!(!has_distinct(&p) && has_sort(&p))
         });
         check(s, ordered, &[13, 12, 11]);
         let nullable = "SELECT DISTINCT tag FROM items";
-        inspect(s, nullable, |p| assert!(p.spec.distinct));
+        inspect(s, nullable, |p| assert!(has_distinct(&p)));
         assert_eq!(query(s, nullable).unwrap().len(), 2);
         // NOT VALID leaves both old NULLs in place.
         query(
@@ -1103,10 +1208,10 @@ fn distinct_requires_a_non_null_projected_key() {
         )
         .unwrap();
         assert_eq!(query(s, nullable).unwrap().len(), 2);
-        inspect(s, nullable, |p| assert!(p.spec.distinct));
+        inspect(s, nullable, |p| assert!(has_distinct(&p)));
         let joined =
             "SELECT DISTINCT b.id FROM buyers b JOIN orders o ON o.buyer=b.id ORDER BY b.id";
-        inspect(s, joined, |p| assert!(p.spec.distinct));
+        inspect(s, joined, |p| assert!(has_distinct(&p)));
         check(s, joined, &[1, 2]);
     });
 }

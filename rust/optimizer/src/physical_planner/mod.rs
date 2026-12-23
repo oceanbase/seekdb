@@ -21,8 +21,9 @@ pub mod join;
 pub(crate) mod scan;
 mod source;
 mod subquery;
+mod tree;
 
-use self::block::Block;
+use self::block::{Block, ProjectionSpec};
 use crate::{plan::OptimizedPlan, LogicalPlan, Optimizer, PlanCatalog};
 
 pub(super) fn plan<'sql, C: PlanCatalog>(
@@ -64,6 +65,6 @@ impl<C: PlanCatalog> Planner<'_, C> {
             limit,
         } = Block::split(node)?;
         let input = self.source(source, &mut spec, limit, mode)?;
-        Ok(OptimizedPlan { spec, input, limit })
+        Ok(spec.finish(input, limit)?)
     }
 }

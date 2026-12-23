@@ -15,29 +15,76 @@
 //! The handoff to codegen. Expressions retain bound column identities.
 //! All storage handles are already authorized and access choices are final.
 
-pub use crate::catalog::ColumnOrigin;
 use crate::access::{IndexSearch, PrimaryKeySelection};
+pub use crate::catalog::ColumnOrigin;
 use crate::catalog::FulltextIndex;
 use crate::{RowLimit, SubqueryTest};
 use query::{Expr, JoinKind, Predicate, SortKey, TargetEntry, Var};
 
-#[derive(Default)]
-pub struct ProjectionSpec<'sql> {
-    pub projection: Vec<TargetEntry<'sql>>,
-    pub filter: Vec<Predicate>,
-    pub final_outputs: Vec<usize>,
-    pub group_keys: Vec<SortKey>,
-    pub having: Vec<Predicate>,
-    pub order: Vec<SortKey>,
-    pub distinct: bool,
-    /// Keep hidden ORDER BY expressions for binding even if no sort is needed.
-    pub skip_sort: bool,
+/// The output declaration is retained even when a rewrite replaces its expression.
+/// Every operator, including the final projection of hidden columns, is explicit.
+pub struct OptimizedPlan<'sql, T, I> {
+    pub root: PlanNode<'sql, T, I>,
+    pub output: Vec<TargetEntry<'sql>>,
 }
 
-pub struct OptimizedPlan<'sql, T, I> {
-    pub spec: ProjectionSpec<'sql>,
-    pub input: Source<'sql, T, I>,
-    pub limit: RowLimit,
+/// Ordinals refer to the immediate input, before executor slots are assigned.
+#[derive(Clone, Copy)]
+pub struct OrderKey {
+    pub column: usize,
+    pub descending: bool,
+    pub nulls_first: bool,
+}
+
+pub enum PlanNode<'sql, T, I> {
+    Source(Box<Source<'sql, T, I>>),
+    Filter {
+        input: Box<Self>,
+        predicates: Vec<Predicate>,
+    },
+    Project {
+        input: Box<Self>,
+        projection: Projection,
+    },
+    Sort {
+        input: Box<Self>,
+        keys: Vec<OrderKey>,
+    },
+    Aggregate {
+        input: Box<Self>,
+        keys: Vec<OrderKey>,
+    },
+    /// Bound against the aggregate outputs, before the result projection.
+    Having {
+        input: Box<Self>,
+        predicates: Vec<Predicate>,
+    },
+    Window {
+        input: Box<Self>,
+        partition: Vec<OrderKey>,
+        column: usize,
+    },
+    Distinct {
+        input: Box<Self>,
+        keys: Vec<OrderKey>,
+    },
+    Limit {
+        input: Box<Self>,
+        limit: RowLimit,
+    },
+}
+
+/// The initial projection binds the targets, extra sort expressions and group
+/// inputs together. Later projections consume their previously bound results.
+pub enum Projection {
+    Inputs {
+        group_keys: Vec<SortKey>,
+        hidden: Vec<Expr>,
+        deferred: Vec<usize>,
+        compute_after_group: bool,
+    },
+    AfterGroup,
+    Final,
 }
 
 pub enum AccessStrategy<I> {
@@ -65,11 +112,9 @@ pub enum Source<'sql, T, I> {
         plan: JoinPlan<'sql, T, I>,
         positions: Option<Vec<usize>>,
     },
-    Correlated(JoinPlan<'sql, T, I>),
     Apply {
         outer: JoinPlan<'sql, T, I>,
         probes: Vec<Probe<'sql, T, I>>,
-        filters: Vec<Predicate>,
     },
     SubqueryFilter {
         outer: Input<'sql, T, I>,
@@ -107,6 +152,8 @@ pub enum Input<'sql, T, I> {
 /// relation, function or subquery as its inner child.
 pub enum JoinPlan<'sql, T, I> {
     OneRow,
+    /// Prepend the parent slots before evaluating this block's expressions.
+    BindOuter(Box<Self>),
     Driver {
         input: Input<'sql, T, I>,
         selection: PrimaryKeySelection,
@@ -134,12 +181,19 @@ pub enum JoinMethod<I> {
     Lookup { outer: Vec<Var>, inner: usize },
 }
 
-pub struct Probe<'sql, T, I> {
-    pub input: JoinPlan<'sql, T, I>,
-    pub strategy: ProbeStrategy<'sql, T, I>,
+pub enum Probe<'sql, T, I> {
+    Integer {
+        input: JoinPlan<'sql, T, I>,
+        strategy: Box<ProbeStrategy>,
+    },
+    General {
+        kind: query::SubqueryKind,
+        independent: bool,
+        plan: Box<OptimizedPlan<'sql, T, I>>,
+    },
 }
 
-pub enum ProbeStrategy<'sql, T, I> {
+pub enum ProbeStrategy {
     FirstInteger {
         key: Expr,
         inner: Expr,
@@ -148,13 +202,6 @@ pub enum ProbeStrategy<'sql, T, I> {
     IntegerExists {
         outer: Expr,
         inner: Expr,
-    },
-    General {
-        kind: query::SubqueryKind,
-        independent: bool,
-        limit: RowLimit,
-        spec: ProjectionSpec<'sql>,
-        children: Vec<Probe<'sql, T, I>>,
     },
 }
 

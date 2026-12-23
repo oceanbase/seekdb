@@ -61,7 +61,7 @@ pub(crate) struct Lowering<'a> {
     standalone: bool,
     next_site: usize,
     grouped: Option<GroupProjection>,
-    inputs: Vec<&'a [u64]>,
+    inputs: Vec<std::borrow::Cow<'a, [u64]>>,
     relation_positions: Vec<usize>,
     outer_count: usize,
     scalar_count: usize,
@@ -78,7 +78,7 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, standalone: false, relation_positions: Vec::new(), next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
+        Self { standalone: false, inputs: inputs.into_iter().map(Into::into).collect(), relation_positions: Vec::new(), next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
@@ -87,10 +87,15 @@ impl<'a> Lowering<'a> {
         lower
     }
 
+    /// A recursively lowered source transfers its local slot maps to this block.
+    /// Correlated references still borrow their parent block's maps.
+    pub(crate) fn bind(&mut self, slots: Vec<u64>) {
+        self.inputs.push(slots.into());
+    }
+
     /// Map original bound references to the winning physical join order.
-    pub(crate) fn with_relation_positions(mut self, positions: Vec<usize>) -> Self {
+    pub(crate) fn set_relation_positions(&mut self, positions: Vec<usize>) {
         self.relation_positions = positions;
-        self
     }
 
     pub(crate) fn column_slot(&self, column: &query::Var, outer: bool) -> Result<scalar::InputSlot, LoweringError> {
@@ -112,14 +117,13 @@ impl<'a> Lowering<'a> {
         Ok(scalar::InputSlot(offset + index))
     }
 
-    pub(crate) fn with_scalars(mut self, count: usize) -> Self {
+    pub(crate) fn set_scalars(&mut self, count: usize) {
         self.scalar_count = count;
-        self
     }
 
     pub(crate) fn subquery(
         &mut self,
-        columns: &'a [u64],
+        columns: Vec<u64>,
         predicates: &[Predicate],
         test: &optimizer::SubqueryTest,
         use_membership: bool,
@@ -129,7 +133,8 @@ impl<'a> Lowering<'a> {
             optimizer::SubqueryTest::Quantified { left, .. } => Some(self.expression(left)?),
             _ => None,
         };
-        self.inputs.push(columns);
+        let inner_width = columns.len();
+        self.bind(columns);
         self.outer_count = 1;
         let width = self.inputs[0].len();
         let key_slots = |left: &PhysicalExpr, right: &PhysicalExpr| {
@@ -150,7 +155,7 @@ impl<'a> Lowering<'a> {
             }
             optimizer::SubqueryTest::Quantified { operator, right, any, .. } => {
                 let right = match right {
-                    Expr::OutputRef { index, .. } if index.0 < columns.len() => Self::build(
+                    Expr::OutputRef { index, .. } if index.0 < inner_width => Self::build(
                         PhysicalExprKind::Input(scalar::InputSlot(self.inputs[0].len() + index.0)),
                         resolved_type(right)?,
                     )?,

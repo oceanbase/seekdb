@@ -23,9 +23,9 @@ pub use index::{equality, range, IndexRule};
 
 use self::fulltext::fulltext_search;
 use self::properties::ScanGoal;
-use super::{best::Best, cost::ScanEstimate, Planner};
+use super::{best::Best, cost::ScanEstimate, Planner, ProjectionSpec};
 use crate::access::{read_primary, IndexSearch, PrimaryKeyOperand, PrimaryKeySelection, Rank};
-use crate::plan::{AccessStrategy, ProjectionSpec, Source};
+use crate::plan::{AccessStrategy, Source};
 use crate::{Optimizer, PlanCatalog, ScanTable, Unsupported};
 use catalog_types::name_matches;
 use query::{
