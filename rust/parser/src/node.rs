@@ -1109,13 +1109,25 @@ impl Node {
     }
 
     pub fn positioned_write(&self, key: &str, value: i64) -> Option<Self> {
+        self.positioned_write_on(key, value, None)
+    }
+
+    pub fn positioned_write_on(&self, key: &str, value: i64, source_oid: Option<u32>) -> Option<Self> {
         self.current_of()?;
         let mut write = self.copy_subtree();
         let filter = write.children.iter_mut().find(|node| node.kind == Kind::Where)?;
         let name = Self::new(Kind::Ident, vec![]).text(key.to_owned()).value(1);
         let column = Self::new(Kind::Column, vec![name]);
         let value = Self::number(&value.to_string(), 0, 0).ok()?;
-        filter.children[0] = Self::binary("=".into(), column, value).ok()?;
+        let mut predicate = Self::binary("=".into(), column, value).ok()?;
+        if let Some(oid) = source_oid {
+            let name = Self::new(Kind::Ident, vec![]).text("tableoid".to_owned()).value(1);
+            let column = Self::new(Kind::Column, vec![name]);
+            let value = Self::number(&oid.to_string(), 0, 0).ok()?;
+            let source = Self::binary("=".into(), column, value).ok()?;
+            predicate = Self::binary("and".into(), predicate, source).ok()?;
+        }
+        filter.children[0] = predicate;
         Some(write)
     }
 

@@ -528,7 +528,7 @@ impl Access<'_> {
                     "WHERE CURRENT OF on a view is not implemented").into());
             }
             require_populated(&r)?;
-            Ok(r.open()?)
+            if positioned { Ok(r.open_for_scan()?) } else { Ok(r.open()?) }
         })
     }
 
@@ -963,7 +963,11 @@ impl ReadCatalog for &Access<'_> {
         let ScanSource::Stored(slot) = id.source else { return Ok(None) };
         let mut bindings = self.bindings.borrow_mut();
         let binding = bindings.get_mut(slot).ok_or_else(sql_error::invalid_row)?;
-        if !binding.table.is_partitioned() { return Ok(None); }
+        if !binding.table.is_partitioned()
+            && !(binding.table.has_descendants() && binding.table.has_rowid())
+        {
+            return Ok(None);
+        }
         let (columns, locks) = PartitionLocks::build(&binding.table)?;
         binding.partition_locks = Some(std::sync::Arc::new(locks));
         Ok(Some(columns))

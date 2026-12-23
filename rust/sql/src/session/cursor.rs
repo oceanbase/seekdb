@@ -20,8 +20,28 @@ use values::ScalarValue;
 
 struct HeapScan {
     relation: catalog::Oid,
-    tablet: engine::TabletId,
+    origin: HeapOrigin,
     query: Node,
+}
+
+// A local heap key is unique only within its source tablet. Family scans
+// project the source OID immediately before that key.
+enum HeapOrigin {
+    Single(engine::TabletId),
+    Family(std::collections::BTreeMap<u32, engine::TabletId>),
+}
+
+impl HeapOrigin {
+    fn source(row: &[ScalarValue]) -> Option<u32> {
+        u32::try_from(row.get(row.len().checked_sub(2)?)?.as_i64().ok()??).ok()
+    }
+
+    fn tablet(&self, row: &[ScalarValue]) -> Option<engine::TabletId> {
+        match self {
+            Self::Single(tablet) => Some(*tablet),
+            Self::Family(leaves) => leaves.get(&Self::source(row)?).copied(),
+        }
+    }
 }
 
 struct Position {
@@ -61,7 +81,7 @@ pub(super) struct Cursor {
     lock_targets: Option<Vec<catalog::Oid>>,
     lock_scan: Option<LockScan>,
     command_mark: usize,
-    command_source: Option<(engine::TabletId, Vec<usize>)>,
+    command_source: Option<(HeapOrigin, Vec<usize>)>,
     current: Option<i64>,
 }
 
@@ -72,11 +92,13 @@ struct LockScan {
 
 impl Cursor {
     fn resolve_commands(
-        rows: &mut [Vec<ScalarValue>], tablet: engine::TabletId, slots: &[usize],
+        rows: &mut [Vec<ScalarValue>], origin: &HeapOrigin, slots: &[usize],
         commands: &crate::rows::commands::HeapCommands,
     ) -> error::Result<()> {
         for row in rows {
+            let tablet = origin.tablet(row).ok_or_else(sql_error::invalid_row)?;
             let id = row.pop().and_then(|v| v.as_i64().ok().flatten()).ok_or_else(sql_error::invalid_row)?;
+            if matches!(origin, HeapOrigin::Family(_)) { row.pop(); }
             let word = commands.raw(tablet, id);
             for &slot in slots { row[slot] = ScalarValue::bigint(word.into()); }
         }
@@ -87,7 +109,8 @@ impl Cursor {
         let (tablet, _) = self.command_source.as_ref()?;
         let row = self.rows.get(self.at.checked_sub(1)?)?;
         let id = u64::try_from(row.last()?.as_i64().ok()??).ok()?;
-        Some((*tablet, commands.page_at(*tablet, id, self.command_mark)?))
+        let tablet = tablet.tablet(row)?;
+        Some((tablet, commands.page_at(tablet, id, self.command_mark)?))
     }
 
     // A forward locking cursor must ignore versions this transaction has
@@ -111,7 +134,8 @@ impl Cursor {
             };
             let id = row.last().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
                 .ok_or_else(sql_error::invalid_row)?;
-            if snapshot.changed_since(*tablet, &row_store::key(id), scan.start)? {
+            let source = tablet.tablet(row).ok_or_else(sql_error::invalid_row)?;
+            if snapshot.changed_since(source, &row_store::key(id), scan.start)? {
                 scan.skipped += 1;
             } else {
                 if index != next { self.rows.swap(index, next); }
@@ -483,7 +507,7 @@ impl Session {
             if let Some((tablet, slots)) = &cursor.command_source {
                 let commands = self.commands.borrow();
                 let view = commands.cursor_view(cursor.command_mark);
-                Cursor::resolve_commands(&mut rows, *tablet, slots, view.as_ref().unwrap_or(&commands))?;
+                Cursor::resolve_commands(&mut rows, tablet, slots, view.as_ref().unwrap_or(&commands))?;
             }
             let count = rows.len() as u64;
             emit(&cursor.columns, rows, ObjectNames { labels: None, binary_cursor: cursor.binary })?;
@@ -520,7 +544,7 @@ impl Session {
             if let Some((tablet, slots)) = cursor.command_source.take() {
                 let commands = self.commands.borrow();
                 let view = commands.cursor_view(cursor.command_mark);
-                Cursor::resolve_commands(&mut cursor.rows, tablet, &slots, view.as_ref().unwrap_or(&commands))?;
+                Cursor::resolve_commands(&mut cursor.rows, &tablet, &slots, view.as_ref().unwrap_or(&commands))?;
             }
         }
         Ok(())
@@ -635,17 +659,21 @@ impl Session {
             _ => return None,
         };
         if !name.columns.is_empty() || name.snapshot.is_some() || name.sampling.is_some() { return None; }
-        let table = access.table(crate::TableReference {
+        let table = access.positioned_table(crate::TableReference {
             name: name.name.as_text(), schema: name.schema.map(Node::as_text),
         }).ok()?;
-        if !table.has_rowid() || !crate::rows::has_heap_locator(&table) {
-            return None;
-        }
-        Some(HeapScan {
-            relation: table.oid(),
-            tablet: table.leaf().ok()?.base.tablet,
-            query: node.with_cursor_column(qualifier, catalog::ROWID_NAME)?,
-        })
+        if !table.has_rowid() || table.is_partitioned() { return None; }
+        let (origin, query) = if table.has_descendants() {
+            let mut leaves = std::collections::BTreeMap::new();
+            for leaf in table.leaves() {
+                leaves.insert(leaf.oid().0, leaf.leaf().ok()?.base.tablet);
+            }
+            let query = node.with_cursor_column(qualifier, catalog::TABLE_OID_NAME)?;
+            (HeapOrigin::Family(leaves), query.with_cursor_column(qualifier, catalog::ROWID_NAME)?)
+        } else {
+            (HeapOrigin::Single(table.leaf().ok()?.base.tablet), node.with_cursor_column(qualifier, catalog::ROWID_NAME)?)
+        };
+        Some(HeapScan { relation: table.oid(), origin, query })
     }
 
     fn ready_cursor(
@@ -661,12 +689,13 @@ impl Session {
         });
         let command_source = tracked.map(|scan| {
             columns.pop();
+            if matches!(scan.origin, HeapOrigin::Family(_)) { columns.pop(); }
             let slots = columns.iter().enumerate().filter_map(|(slot, column)| {
                 let name = if column.original_name.is_empty() { &column.name } else { &column.original_name };
                 (!column.computed && column.descriptor.sql_type.oid() == sql_types::Oid::CID
                     && matches!(name.as_slice(), b"cmin" | b"cmax")).then_some(slot)
             }).collect();
-            (scan.tablet, slots)
+            (scan.origin, slots)
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
@@ -812,6 +841,12 @@ impl Session {
         };
         let value = cursor.current.ok_or_else(|| Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
             format!(r#"cursor "{name}" is not positioned on a row"#)))?;
-        node.positioned_write(&key.column, value).map(Some).ok_or_else(sql_error::unsupported)
+        let source = if let Some((HeapOrigin::Family(leaves), _)) = &cursor.command_source {
+            let oid = cursor.at.checked_sub(1).and_then(|i| cursor.rows.get(i))
+                .and_then(|row| HeapOrigin::source(row)).filter(|oid| leaves.contains_key(oid))
+                .ok_or_else(sql_error::invalid_row)?;
+            Some(oid)
+        } else { None };
+        node.positioned_write_on(&key.column, value, source).map(Some).ok_or_else(sql_error::unsupported)
     }
 }

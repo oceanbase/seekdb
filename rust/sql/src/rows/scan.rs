@@ -467,7 +467,7 @@ impl executor::ResumableReader for Access<'_> {
                         }
                         ScanBounds::Encoded(key) => (Some(key.to_vec()), Some(key.to_vec())),
                     };
-                    let ranges = if matches!(bounds, ScanBounds::Full) { self.heap_ranges(&table)? } else { Vec::new() };
+                    let ranges = if matches!(bounds, ScanBounds::Full) { self.heap_ranges(leaf)? } else { Vec::new() };
                     resume_leaf(table, index, extended, read, engine::ScanRange {
                         lower: first.as_deref().map_or(Unbounded, Included),
                         upper: last.as_deref().map_or(Unbounded, Included),
@@ -490,7 +490,7 @@ impl Access<'_> {
         &self, parent: &'a Relation, table: &'a Relation, read: &'a TabletRead, bounds: ScanBounds<'_>,
     ) -> error::Result<LeafCursor<'a>> {
         if matches!(bounds, ScanBounds::Full) {
-            let mut ranges = self.heap_ranges(parent)?.into_iter();
+            let mut ranges = self.heap_ranges(table)?.into_iter();
             if let Some((first, last)) = ranges.next() {
                 let mut cursor = scan(parent, table, read, ScanBounds::PrimaryRange { first, last })?;
                 cursor.remaining = Some((read, ranges));
@@ -698,8 +698,8 @@ impl ScanReader for Access<'_> {
         let catalog = self.instance.catalog()?;
         let edit = self.instance.engine().catalog_transaction(tx);
         catalog.lock_relation(&edit, relation.oid(), engine::ObjectLockMode::RowShare, false)?;
-        if relation.is_partitioned() {
-            for leaf in relation.leaves() {
+        if relation.is_partitioned() || relation.has_descendants() {
+            for leaf in relation.leaves().iter().filter(|leaf| leaf.oid() != relation.oid()) {
                 catalog.lock_relation(&edit, leaf.oid(), engine::ObjectLockMode::RowShare, false)?;
             }
         }
@@ -712,7 +712,7 @@ impl ScanReader for Access<'_> {
         let statement = self.statement.ok_or_else(sql_error::unsupported)?;
         let binding = self.binding(table)?;
         let relation = &binding.table;
-        let (target, key) = if relation.is_partitioned() {
+        let (target, key) = if relation.is_partitioned() || relation.has_descendants() {
             let locks = binding.partition_locks.as_ref().ok_or_else(sql_error::invalid_row)?;
             let oid = keys.first().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
                 .and_then(|id| u32::try_from(id).ok()).ok_or_else(sql_error::invalid_row)?;
