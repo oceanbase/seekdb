@@ -16,7 +16,7 @@
 //! RETURNING projection report their outcomes independently of that input.
 use super::super::{
     physical::{Action, ActionDetail, Leaf, Role, Runtime},
-    Plan,
+    Plan, StatementPlan, Summary,
 };
 use super::*;
 use crate::write::InsertStats;
@@ -149,6 +149,7 @@ impl RuleChecks {
 
 pub(in crate::session) struct Modification {
     checks: Option<Box<RuleChecks>>,
+    summary: Option<Summary>,
     products: Vec<Modification>,
     original: Option<usize>,
     pub(in crate::session) replacement: Option<super::super::Plan>,
@@ -223,6 +224,7 @@ impl Modification {
             returning: None,
             measured: None,
             checks: None,
+            summary: None,
             products: vec![],
             original: Some(0),
             replacement: None,
@@ -315,6 +317,7 @@ impl Modification {
                 access, pair, verbose, display,
             )?],
             checks: None,
+            summary: None,
             products: vec![],
             original: Some(0),
             replacement: None,
@@ -395,6 +398,17 @@ impl Modification {
             )?;
             action.products.push(product);
         }
+        if let Some(times) = &terms.rule_time {
+            if let Some(planning) = times.planning {
+                action.summary = Some(Summary { planning, execution: None });
+                if times.products.len() != action.products.len() {
+                    return Err(sql_error::invalid_row());
+                }
+                for (product, &planning) in action.products.iter_mut().zip(&times.products) {
+                    product.summary = Some(Summary { planning, execution: None });
+                }
+            }
+        }
         if plan.redirect_insert {
             action.original = None;
         } else if action.operation != "Insert" {
@@ -470,8 +484,17 @@ impl Modification {
         {
             return Err(sql_error::unsupported());
         }
+        if let (Some(total), Some(sample)) = (&mut self.summary, next.summary) {
+            total.planning += sample.planning;
+            if let (Some(total), Some(elapsed)) = (&mut total.execution, sample.execution) {
+                *total += elapsed;
+            }
+        }
         let sample = next.measured.ok_or_else(sql_error::invalid_row)?;
         let total = self.measured.as_mut().ok_or_else(sql_error::invalid_row)?;
+        total.elapsed = total.elapsed.zip(sample.elapsed).and_then(|(a, b)| {
+            Some([a[0].checked_add(b[0])?, a[1].checked_add(b[1])?])
+        });
         total.loops += sample.loops;
         total.stats.inputs += sample.stats.inputs;
         total.stats.batches += sample.stats.batches;
@@ -607,6 +630,7 @@ impl Modification {
             returning: None,
             measured: None,
             checks: None,
+            summary: None,
             products: vec![],
             original: Some(0),
             replacement: None,
@@ -690,6 +714,7 @@ impl Modification {
                 assignments: vec![],
                 measured: None,
                 checks: None,
+                summary: None,
                 products: vec![],
                 original: Some(0),
                 replacement: None,
@@ -783,6 +808,7 @@ impl Modification {
                         returning,
                         measured: None,
                         checks: None,
+                        summary: None,
                         products: vec![],
                         original: Some(0),
                         replacement: None,
@@ -849,6 +875,7 @@ impl Modification {
                     returning,
                     measured: None,
                     checks: None,
+                    summary: None,
                     products: vec![],
                     original: Some(0),
                     replacement: None,
@@ -890,6 +917,7 @@ impl Modification {
                 returning,
                 measured: None,
                 checks: None,
+                summary: None,
                 products: vec![],
                 original: Some(0),
                 replacement: None,
@@ -985,6 +1013,7 @@ impl Modification {
                     sources: source.into_iter().collect(),
                     returning,
                     checks: None,
+                    summary: None,
                     products: vec![],
                     original: Some(0),
                     replacement: None,
@@ -1072,6 +1101,7 @@ impl Modification {
                 returning: None,
                 measured: None,
                 checks: None,
+                summary: None,
                 products: vec![],
                 original: Some(0),
                 replacement: None,
@@ -1095,6 +1125,7 @@ impl Modification {
             assignments,
             measured: None,
             checks: None,
+            summary: None,
             products: vec![],
             original: Some(0),
             replacement: None,
@@ -1113,7 +1144,11 @@ impl Modification {
     ) -> Self {
         if self.original.is_some() && self.products.is_empty() && self.replacement.is_none() {
             if let Some(outcome) = &mut self.measured {
-                outcome.elapsed = elapsed.and_then(Runtime::nanos);
+                // A nested rule may already have timed its own action. The
+                // caller's interval also includes dispatch and rule setup.
+                if outcome.elapsed.is_none() {
+                    outcome.elapsed = elapsed.and_then(Runtime::nanos);
+                }
             }
         }
         self
@@ -1287,8 +1322,12 @@ impl Modification {
         if let Some(trace) = &terms.statement {
             self.statement_products(false, trace.after, trace.observed.take());
         }
+        let time = terms.rule_time.as_deref();
+        if let Some(summary) = &mut self.summary {
+            summary.execution = time.and_then(|t| t.execution);
+        }
         self.measured = Some(Outcome {
-            elapsed: None,
+            elapsed: time.filter(|t| t.timing).and_then(|t| Runtime::nanos([t.execution?; 2])),
             loops: 1,
             returned,
             stats,
@@ -1333,8 +1372,13 @@ impl Modification {
                 input.measure_product(sample)?;
             }
             let stats = sample.input.insert.get();
+            let elapsed = sample.elapsed.get();
+            if let Some(summary) = &mut action.summary {
+                summary.execution = elapsed;
+            }
             action.measured = Some(Outcome {
-                elapsed: None,
+                elapsed: elapsed.filter(|_| terms.rule_time.as_ref().is_some_and(|t| t.timing))
+                    .and_then(|total| Runtime::nanos([total; 2])),
                 loops: 1,
                 returned: 0,
                 stats,
@@ -1344,7 +1388,7 @@ impl Modification {
         Ok(())
     }
 
-    fn ordered(mut self, plans: &mut Vec<Plan>) {
+    fn ordered(mut self, plans: &mut Vec<StatementPlan>) {
         let after = self
             .products
             .split_off(self.original.unwrap_or(self.products.len()));
@@ -1352,7 +1396,8 @@ impl Modification {
             product.ordered(plans);
         }
         if self.original.is_some() || self.replacement.is_some() {
-            plans.push(self.finish());
+            let summary = self.summary.take();
+            plans.push(StatementPlan { plan: self.finish(), summary });
         }
         for product in after {
             product.ordered(plans);

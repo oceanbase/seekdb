@@ -34,11 +34,16 @@ pub(in crate::session) struct Analysis<'a> {
 
 #[derive(Default)]
 pub(in crate::session) struct Summary {
-    planning: Duration,
-    execution: Option<Duration>,
+    pub(super) planning: Duration,
+    pub(super) execution: Option<Duration>,
 }
 
 impl Summary {
+    pub(super) fn times(&self) -> (f64, Option<f64>) {
+        let millis = |d: Duration| d.as_nanos() as f64 / 1_000_000.0;
+        (millis(self.planning), self.execution.map(millis))
+    }
+
     pub(in crate::session) fn planning<T>(
         enabled: bool,
         prepare: impl FnOnce() -> error::Result<T>,
@@ -86,8 +91,7 @@ impl Plan {
         reads: Option<u64>,
         summary: Option<&Summary>,
     ) -> error::Result<QueryRows> {
-        let millis = |d: Duration| d.as_nanos() as f64 / 1_000_000.0;
-        let times = summary.map(|s| (millis(s.planning), s.execution.map(millis)));
+        let times = summary.map(Summary::times);
         if json {
             json_plan::output(self.json(), reads, times)
         } else {
@@ -719,7 +723,7 @@ pub(in crate::session) fn read(
     Ok(main.with_definitions(inputs))
 }
 
-pub(in crate::session) fn text(plan: physical::Plan) -> QueryRows {
+fn text(plan: physical::Plan) -> QueryRows {
     let lines = plan.text();
     (
         columns(),

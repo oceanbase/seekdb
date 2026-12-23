@@ -702,6 +702,7 @@ impl WritePlan {
             plan.merging = true;
             return Ok(plan);
         }
+        let start = write.settings.explain_write.filter(|o| o.summary).map(|_| Instant::now());
         let mut plan = Self::compile_action(access, write, types, None, ranges)?;
         if let (Some(options), ModifyTarget::View(view), None) =
             (write.settings.explain_write, &plan.target.table, &plan.source)
@@ -725,7 +726,13 @@ impl WritePlan {
                 let terms = plan.target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
                 if terms.rules.is_none() {
                     terms.statement = StatementProducts::bind(access,&base,event,write.settings)?;
-                    let rules = BoundRules::bind(access,&base,event,plan.returning.is_some())?;
+                    let mut durations = Vec::new();
+                    let rules = BoundRules::bind(access, &base, event, plan.returning.is_some(),
+                        options.summary.then_some(&mut durations))?;
+                    if let Some(times) = &mut terms.rule_time {
+                        durations.append(&mut times.products);
+                        times.products = durations;
+                    }
                     if options.analyze {
                         if rules.key_update.is_some() && event == catalog::TriggerEvent::Insert {
                             terms.insert_rule = Some(Default::default());
@@ -739,6 +746,11 @@ impl WritePlan {
                     return Err(sql_error::unsupported());
                 }
             }
+        }
+        if let (Some(start), Some(times)) = (start, plan.target.terms.as_mut().and_then(|t| t.rule_time.as_mut())) {
+            // Product binding is nested in compile_action. Charge shared
+            // setup only once and exclude each independently timed interval.
+            times.planning = start.elapsed().checked_sub(times.products.iter().sum());
         }
         // Each product reopens the same bound input. Only the immutable
         // plan and origins are shared, never an execution's counters.
@@ -816,7 +828,10 @@ impl WritePlan {
             }
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
             let mut family = Vec::new();
-            let table = access.write_target((&target.source).into(), &target.kind, Some(&mut family))
+            let mut projections = Vec::new();
+            let planning = write.settings.explain_write.filter(|o| o.summary).map(|_| &mut projections);
+            let table = access.planned_target((&target.source).into(), &target.kind,
+                crate::write::ViewCommand::Ordinary, &mut family, planning)
                 .map_err(|err| crate::write::locate_target(target.source, err))?;
             if table.views.iter().any(|v| v.rule.as_ref().is_some_and(|r| !r.new_keys.is_empty())) {
                 return Self::joined(access,write,types,target.source,None,capture);
@@ -833,6 +848,9 @@ impl WritePlan {
                 }
             }
             let mut root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
+            if let Some(times) = root.terms.as_mut().and_then(|t| t.rule_time.as_mut()) {
+                times.products.splice(..0, projections);
+            }
             // WriteTerms are only captured by EXPLAIN. Choose the same rule
             // path for execution from the lowered, unrestricted DELETE scan.
             let loop_only = root.views.is_empty()
@@ -940,7 +958,9 @@ impl WritePlan {
         let command = if write.node.is_merge_action() { crate::write::ViewCommand::Merge }
             else { crate::write::ViewCommand::Joined };
         let mut family = Vec::new();
-        let mut table = access.joined_target((&target).into(), &kind, command, &mut family)
+        let mut projections = Vec::new();
+        let planning = write.settings.explain_write.filter(|o| o.summary).map(|_| &mut projections);
+        let mut table = access.planned_target((&target).into(), &kind, command, &mut family, planning)
             .map_err(|err| crate::write::locate_target(target, err))?;
         if target.only && table.views.is_empty() { family.clear(); }
         for (column, value) in write.node.update_assignments() {
@@ -977,7 +997,11 @@ impl WritePlan {
             let input = crate::QuerySource {node:&select, source:write.source, settings:write.settings};
             return Self::projected(access,input,types,width,None,None,false,None,|inputs|{
                 let source = crate::WriteSource {node:&mutation,..write};
-                crate::prepare_write(access.resolver()?,source,binding::state::Parameters::Prepared(inputs),|_,_|Ok(table))
+                let mut root = crate::prepare_write(access.resolver()?,source,binding::state::Parameters::Prepared(inputs),|_,_|Ok(table))?;
+                if let Some(times) = root.terms.as_mut().and_then(|t| t.rule_time.as_mut()) {
+                    times.products.splice(..0, projections);
+                }
+                Ok(root)
             });
         }
         let relation;
@@ -1041,6 +1065,9 @@ impl WritePlan {
         })?;
         plan.children = children;
         if let Some(terms) = &mut plan.target.terms {
+            if let Some(times) = &mut terms.rule_time {
+                times.products.splice(..0, projections);
+            }
             terms.alias = target.alias.map(|alias| std::str::from_utf8(alias.as_text()))
                 .transpose()?.map(str::to_owned);
         }
@@ -1886,6 +1913,7 @@ impl Session {
         if !insert && !rules.is_empty() {
             plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
         }
+        let original = plan.target.terms.as_ref().and_then(|t| t.rule_time.as_ref()).map(|_| Instant::now());
         let replaced = statement.as_ref().is_some_and(|rule| rule.instead && rule.condition.is_none());
         let joined = match target {
             Target::View(view) => view.join.as_ref().and_then(|join| join.action.as_ref().map(|action| {
@@ -1917,6 +1945,9 @@ impl Session {
             let target = plan.target.table.destination(relation.as_ref())?;
             if joined.is_some() { after.collect(writer, pending); }
             after.submit(writer, joined.as_ref().map_or(target, |(table, _)| Target::Table(table)), &events, pending)?;
+        }
+        if let (Some(start), Some(times)) = (original, plan.target.terms.as_mut().and_then(|t| t.rule_time.as_mut())) {
+            times.execution = Some(start.elapsed());
         }
         if insert && (!rules.is_empty() || !plan.target.also.is_empty()) {
             // Each product query owns its statement triggers. INSERT's

@@ -70,6 +70,7 @@ impl Access<'_> {
         rights: Privileges,
         command: ViewCommand,
         depth: usize,
+        mut planning: Option<&mut Vec<std::time::Duration>>,
     ) -> error::Result<ViewWrite> {
         if depth >= 64 {
             return Err(sql_error::unsupported());
@@ -118,7 +119,7 @@ impl Access<'_> {
                     actions: Vec::new(),
                 };
                 if !joined && matches!(kind, WriteKind::Update) {
-                    self.bind_update_rule(&view, &mut route)?;
+                    self.bind_update_rule(&view, &mut route, planning)?;
                 }
                 return Ok(route);
             }
@@ -203,7 +204,7 @@ impl Access<'_> {
                     {
                         return Err(sql_error::unsupported());
                     }
-                    self.writable_view(relation, kind, rights, command, depth + 1)?
+                    self.writable_view(relation, kind, rights, command, depth + 1, planning.as_deref_mut())?
                 } else {
                     // ONLY on the named view does not alter its stored FROM.
                     // INSERT and conflict checks always target the parent.
@@ -231,15 +232,17 @@ impl Access<'_> {
         layer.also = also;
         route.views.push(layer);
         if matches!(kind, WriteKind::Update) {
-            self.bind_update_rule(&view, &mut route)?;
+            self.bind_update_rule(&view, &mut route, planning)?;
         }
         Ok(route)
     }
 
     fn bind_update_rule(
         &self, view: &ResolvedRelation<'_, '_>, route: &mut ViewWrite,
+        planning: Option<&mut Vec<std::time::Duration>>,
     ) -> error::Result<()> {
         if let Some(rule) = view.update_projection()? {
+            let start = planning.as_ref().map(|_| std::time::Instant::now());
             let name = catalog::TableName {
                 schema: &rule.schema,
                 table: &rule.name,
@@ -292,6 +295,9 @@ impl Access<'_> {
                 slots.push((index, slot(&target, dest.target_id)?));
             }
             route.actions.push(UpdateAction { target, slots, source, images: rule.images });
+            if let (Some(start), Some(times)) = (start, planning) {
+                times.push(start.elapsed());
+            }
         }
         Ok(())
     }

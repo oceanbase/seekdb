@@ -606,7 +606,10 @@ impl AlsoRule {
     ) -> error::Result<(catalog::Relation, super::WriteOperation)> {
         let table = &self.target;
         let BoundWrite::Insert { rows, .. } = write else { return Err(sql_error::unsupported()) };
-        if let Some(terms) = terms.filter(|_| rows.len() > 1) {
+        let mut terms = terms;
+        let time = terms.as_deref().and_then(|t| t.rule_time.as_ref())
+            .filter(|t| t.summary).map(|_| std::time::Instant::now());
+        if let Some(terms) = terms.as_deref_mut().filter(|_| rows.len() > 1) {
             // Preserve the VALUES positions for supplied columns. Resolve
             // omitted NEW fields with the same defaults as the actual write.
             let columns: Vec<_> = rows[0].iter().map(|a| a.column.0).collect();
@@ -628,6 +631,9 @@ impl AlsoRule {
         let columns = crate::rows::write_columns(table);
         let plan = codegen::plan_write(write, &columns)?;
         super::check_default_privileges(resolver, &columns)?;
+        if let (Some(start), Some(times)) = (time, terms.and_then(|t| t.rule_time.as_mut())) {
+            times.products.push(start.elapsed());
+        }
         Ok((table.clone(), plan.operation))
     }
 }

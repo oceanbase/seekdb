@@ -52,6 +52,7 @@ impl RowInput {
 
 #[derive(Default)]
 pub(crate) struct RuleStats {
+    pub elapsed: std::cell::Cell<Option<std::time::Duration>>,
     pub input: crate::write::WriteTerms,
     pub target: std::cell::Cell<executor::ImageStats>,
 }

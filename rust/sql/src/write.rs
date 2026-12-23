@@ -143,6 +143,17 @@ impl ImageTiming {
     }
 }
 
+/// Only EXPLAIN records the independent bind and execution intervals of
+/// statements produced by rewrite. Action slots follow run_rules order.
+#[derive(Default)]
+pub(crate) struct RuleTiming {
+    pub summary: bool,
+    pub planning: Option<std::time::Duration>,
+    pub products: Vec<std::time::Duration>,
+    pub execution: Option<std::time::Duration>,
+    pub timing: bool,
+}
+
 /// Preserve the original qualifications separately from the view filters
 /// and internal locator probes which will be combined during lowering.
 #[derive(Default)]
@@ -159,6 +170,7 @@ pub(crate) struct WriteTerms {
     pub statement: Option<Box<crate::session::StatementProducts>>,
     pub suppressed: std::cell::Cell<u64>,
     pub also_values: Vec<RuleValues>,
+    pub rule_time: Option<Box<RuleTiming>>,
     pub row_metrics: Vec<crate::rows::RuleStats>,
     pub insert_rule: Option<Box<std::cell::Cell<InsertRuleStats>>>,
     pub rule_metrics: Option<Box<std::cell::Cell<RuleMetrics>>>,
@@ -386,6 +398,11 @@ pub(crate) fn lower_action<T>(
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, settings, .. } = statement;
     let mut terms = settings.explain_write.map(|options| Box::new(WriteTerms {
+        rule_time: (options.summary || options.timing).then(|| Box::new(RuleTiming {
+            summary: options.summary,
+            timing: options.timing,
+            ..Default::default()
+        })),
         scan_times: (options.analyze && options.timing).then(Default::default),
         ..Default::default()
     }));

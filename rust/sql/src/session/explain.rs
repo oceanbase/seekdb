@@ -17,7 +17,7 @@ mod json_plan;
 mod physical;
 mod measured;
 pub(crate) use measured::{ViewInput, WriteSourcePlan};
-pub(super) use measured::{definitions, plan_input, read, text, Analysis, Summary};
+pub(super) use measured::{definitions, plan_input, read, Analysis, Summary};
 pub(super) mod mutation;
 pub(super) use json_plan::{rows as json_rows, json_columns};
 
@@ -57,9 +57,14 @@ pub(super) fn describe(
     plan.rows(options.json, None, summary.as_ref())
 }
 
+pub(in crate::session) struct StatementPlan {
+    plan: Plan,
+    summary: Option<Summary>,
+}
+
 pub(in crate::session) enum WritePlans {
     Single(Plan),
-    Rewritten(Vec<Plan>),
+    Rewritten(Vec<StatementPlan>),
 }
 
 impl WritePlans {
@@ -78,22 +83,22 @@ impl WritePlans {
                 return plan.rows(json, None, summary);
             }
             Self::Rewritten(mut plans) if plans.len() == 1 && summary.is_some() => {
-                return plans.remove(0).rows(json, None, summary);
+                return plans.remove(0).plan.rows(json, None, summary);
             }
             Self::Rewritten(plans) => plans,
         };
         if json {
-            return json_plan::documents(plans.iter().map(Plan::json));
+            return json_plan::documents(&plans);
         }
         let mut lines = Vec::new();
         if plans.is_empty() {
             lines.push(vec![system_view::text("Query rewrites to nothing")]);
         }
-        for plan in plans {
+        for statement in plans {
             if !lines.is_empty() {
                 lines.push(vec![system_view::text("")]);
             }
-            lines.extend(text(plan).1);
+            lines.extend(statement.plan.rows(false, None, statement.summary.as_ref())?.1);
         }
         Ok((columns(), lines))
     }

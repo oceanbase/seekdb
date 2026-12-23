@@ -559,7 +559,7 @@ impl Access<'_> {
     pub(crate) fn inherited_write(
         &self, source: TableReference<'_>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, None, None, None, crate::write::ViewCommand::Ordinary)
+        self.open_write(source, None, None, None, crate::write::ViewCommand::Ordinary, None)
     }
 
     pub(crate) fn write_target(
@@ -568,27 +568,27 @@ impl Access<'_> {
         kind: &crate::WriteKind,
         descendants: Option<&mut Vec<Relation>>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, Some(kind), descendants, None, crate::write::ViewCommand::Ordinary)
+        self.open_write(source, Some(kind), descendants, None, crate::write::ViewCommand::Ordinary, None)
     }
 
-    pub(crate) fn joined_target(
+    pub(crate) fn planned_target(
         &self, source: TableReference<'_>, kind: &crate::WriteKind, command: crate::write::ViewCommand,
-        family: &mut Vec<Relation>,
+        family: &mut Vec<Relation>, planning: Option<&mut Vec<std::time::Duration>>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, Some(kind), Some(family), None, command)
+        self.open_write(source, Some(kind), Some(family), None, command, planning)
     }
 
     pub(crate) fn action_target(
         &self, source: TableReference<'_>, kind: &crate::WriteKind, command: crate::write::ViewCommand,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, Some(kind), None, None, command)
+        self.open_write(source, Some(kind), None, None, command, None)
     }
 
     pub(crate) fn conflict_read(
         &self, source: TableReference<'_>, lock: bool,
     ) -> error::Result<WriteTable<BindingId>> {
         let required = if lock { Privileges::SELECT.union(Privileges::UPDATE) } else { Privileges::SELECT };
-        self.open_write(source, Some(&crate::WriteKind::Delete), None, Some(required), crate::write::ViewCommand::Conflict)
+        self.open_write(source, Some(&crate::WriteKind::Delete), None, Some(required), crate::write::ViewCommand::Conflict, None)
     }
 
     fn catalog_update(&self, table: Oid, kind: &crate::WriteKind) -> bool {
@@ -603,6 +603,7 @@ impl Access<'_> {
         descendants: Option<&mut Vec<Relation>>,
         rights: Option<Privileges>,
         command: crate::write::ViewCommand,
+        planning: Option<&mut Vec<std::time::Duration>>,
     ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
         if source.schema.is_none() && self.transition_tables.iter().any(|t| t.name == source.name) {
@@ -665,7 +666,7 @@ impl Access<'_> {
                         return Ok((ModifyTarget::Table(dest), Some((schema, rule.columns))));
                     }
                 }
-                let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), command, 0)?;
+                let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), command, 0, planning)?;
                 if let Some(children) = descendants {
                     children.extend(route.children);
                 } else if !route.children.is_empty() {

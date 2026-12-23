@@ -86,7 +86,7 @@ impl Session {
     ) -> error::Result<Vec<RowAction>> {
         let rules = match compiled {
             Some(rules) => rules,
-            None => BoundRules::bind(access,source,event,returning)?,
+            None => BoundRules::bind(access,source,event,returning,None)?,
         };
         writer.update_rule = rules.key_update;
         writer.suppress = rules.suppress;
@@ -102,7 +102,10 @@ pub(crate) struct BoundRules {
 }
 
 impl BoundRules {
-    pub(super) fn bind(access:&Access<'_>,source:&Relation,event:TriggerEvent,returning:bool) -> error::Result<Self> {
+    pub(super) fn bind(
+        access: &Access<'_>, source: &Relation, event: TriggerEvent, returning: bool,
+        mut planning: Option<&mut Vec<std::time::Duration>>,
+    ) -> error::Result<Self> {
         let mut rules = Self::default();
         if source.has_rules {
             let ids = source
@@ -120,6 +123,7 @@ impl BoundRules {
                 Some(resolver.rule_new_columns(source)?)
             };
             for rule in resolver.row_rules(source.oid(), event)? {
+                let start = planning.as_ref().map(|_| std::time::Instant::now());
                 let mut fields = Vec::new();
                 for (old, mut expr) in rule.fields {
                     let columns = if old {
@@ -168,6 +172,9 @@ impl BoundRules {
                         }
                     };
                     rules.actions.push(RowAction { target, input });
+                    if let (Some(start), Some(times)) = (start, planning.as_deref_mut()) {
+                        times.push(start.elapsed());
+                    }
                 } else {
                     rules.suppress.extend(fields);
                 }
@@ -407,8 +414,10 @@ impl super::WritePlan {
         };
         calls.evaluate(|eval| {
             let mut affected = 0;
+            let timed = self.target.terms.as_ref().is_some_and(|t| t.rule_time.is_some());
             let mut samples = self.target.terms.iter().flat_map(|t| &t.row_metrics);
             for rule in rules {
+                let start = timed.then(std::time::Instant::now);
                 let metrics = samples.next();
                 let terms = metrics.map(|sample| &sample.input);
                 session.run_row_rule(access, writer, pending, rule, metrics, |rows| {
@@ -446,12 +455,17 @@ impl super::WritePlan {
                     })?;
                     Ok(())
                 })?;
+                if let (Some(sample), Some(start)) = (metrics, start) {
+                    sample.elapsed.set(Some(start.elapsed()));
+                }
                 if let (Some(input), Target::Table(table)) = (terms.and_then(|t| t.source.as_ref()), source) {
                     input.rule_projection(access, table, &self.target.operation, &rule.input)?;
                 }
             }
             for (target, operation) in &self.target.also {
-                let terms = samples.next().map(|sample| &sample.input);
+                let start = timed.then(std::time::Instant::now);
+                let metrics = samples.next();
+                let terms = metrics.map(|sample| &sample.input);
                 session.run_rule(
                     access,
                     writer,
@@ -476,6 +490,9 @@ impl super::WritePlan {
                         Ok(())
                     },
                 )?;
+                if let (Some(sample), Some(start)) = (metrics, start) {
+                    sample.elapsed.set(Some(start.elapsed()));
+                }
             }
             Ok(affected)
         })
