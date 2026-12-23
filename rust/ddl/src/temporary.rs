@@ -22,6 +22,18 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|edit| Ok(edit.ensure_temporary_namespace(namespace)?))
     }
 
+    pub fn discard_temporary_contents(&self, namespace: &TemporaryNamespace) -> error::Result<()> {
+        self.execute(|edit| {
+            if let Some(plan) = edit.temporary_contents(namespace)? {
+                for (oid, name) in plan.dropped_tables()? {
+                    self.check_relation_use(oid, &name, "DROP TABLE")?;
+                }
+                self.apply_deletions(&edit, plan, &mut [])?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn discard_temporary(&self, namespace: &TemporaryNamespace) -> error::Result<()> {
         self.execute(|edit| {
             let root = match edit.lock_temporary_root(namespace) {

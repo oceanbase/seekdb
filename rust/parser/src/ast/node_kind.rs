@@ -637,6 +637,8 @@ pub enum NodeKind {
     SetLocalParameter,
     ResetParameter,
     DiscardSequences,
+    DiscardTemp,
+    DiscardAll,
     CursorTraverse,
     CursorAbsolute,
     CursorRelative,

@@ -605,6 +605,22 @@ impl CatalogEdit<'_> {
         self.lock_namespace_root(name)
     }
 
+    /// DISCARD removes the contents of this session's namespace, retaining
+    /// its identity and dependencies for subsequent temporary objects.
+    pub fn temporary_contents(
+        &self, namespace: &TemporaryNamespace,
+    ) -> Result<Option<DependencyClosure<'_>>, Error> {
+        let root = match self.lock_temporary_root(namespace) {
+            Ok(root) => root,
+            Err(Error::SchemaNotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut plan = self.dependency_closure(&[root], DropBehavior::Cascade)?;
+        plan.order.retain(|object| *object != root);
+        plan.selected.remove(&root);
+        Ok(Some(plan))
+    }
+
     pub fn lock_temporary_root(&self, namespace: &TemporaryNamespace) -> Result<ObjectAddress, Error> {
         self.lock_namespace_root(namespace.name())
     }
@@ -710,6 +726,19 @@ fn deletion_order(
 }
 
 impl DependencyClosure<'_> {
+    pub fn dropped_tables(&self) -> Result<Vec<(Oid, String)>, Error> {
+        let mut tables = Vec::new();
+        for object in &self.order {
+            if object.class_id == Class::DEF.oid && object.sub_id == 0 {
+                let class = self.writer.read.require::<Class>(object.object_id)?;
+                if matches!(class.relkind.as_str(), "r" | "p" | "m") {
+                    tables.push((class.oid, class.relname));
+                }
+            }
+        }
+        Ok(tables)
+    }
+
     // Views outside the dropped schema are discovered through their
     // sources. Visit newer objects first and reverse the postorder, so a
     // view shared by two sources is reported once, after the later one.

@@ -141,6 +141,7 @@ pub enum Reply {
     Copy(Box<CopyRequest>),
     Deallocate(String),
     DeallocateAll(Vec<String>),
+    DiscardAll(Vec<String>),
     Plan(QueryRows),
     Command(&'static str, Option<u64>),
     Rows,
@@ -1132,6 +1133,29 @@ impl Session {
                 }
             }
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
+            Statement::Session(SessionCommand::DiscardTemp) => {
+                self.discard_temp()?;
+                Ok(Reply::Command("DISCARD TEMP", None))
+            }
+            Statement::Session(SessionCommand::DiscardAll) => {
+                if self.active.is_some() {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                        "DISCARD ALL cannot run inside a transaction block").into());
+                }
+                self.check_restricted("DISCARD ALL")?;
+                self.discard_temp()?;
+                self.activity.cursors.get_mut().close("")?;
+                self.portals.clear();
+                self.settings.set_identity(true, None, false, false);
+                self.settings.reset_all(false);
+                if self.holds_advisory_locks.replace(false) {
+                    self.instance.engine().advisory_unlock_all(self.client_id);
+                }
+                self.point_reads = PointReads::default();
+                *self.sequences.get_mut() = Default::default();
+                *self.commands.get_mut() = Default::default();
+                Ok(Reply::DiscardAll(std::mem::take(&mut self.statements).into_keys().collect()))
+            }
             Statement::Session(SessionCommand::DiscardSequences) => {
                 *self.sequences.borrow_mut() = Default::default();
                 Ok(Reply::Command("DISCARD SEQUENCES", None))
@@ -1883,6 +1907,25 @@ impl Session {
             isolation: Some(tx.isolation()), read_only: Some(tx.top_level_read_only()),
             deferrable: Some(self.settings.boolean(Key::TransactionDeferrable)),
         }
+    }
+
+    fn discard_temp(&mut self) -> error::Result<()> {
+        self.check_restricted("DISCARD TEMP")?;
+        if self.temporary.get().is_none() { return Ok(()); }
+        let implicit = self.active.is_none();
+        if implicit { self.begin()?; }
+        let result = (|| {
+            let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
+            let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+            namespace.record_access();
+            // The temporary namespace belongs to this session even after SET
+            // ROLE. As at disconnect, the namespace token comes only from it.
+            ddl::Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
+                .with_relation_use(&self.activity)
+                .discard_temporary_contents(namespace)
+        })();
+        if implicit { self.finish_simple_block(result.is_ok())?; }
+        result
     }
 
     fn begin(&mut self) -> error::Result<()> {

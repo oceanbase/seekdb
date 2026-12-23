@@ -1984,3 +1984,30 @@ func TestDescribeExecute(t *testing.T) {
 		t.Fatalf("Describe modified events: %v %v", result, err)
 	}
 }
+
+func TestDiscardAll(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Prepare(ctx, "before_reset", "select 1", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"DISCARD TEMP", "DISCARD ALL"} {
+		result, err := c.Exec(ctx, command).ReadAll()
+		if err != nil || len(result) != 1 || result[0].CommandTag.String() != command {
+			t.Fatalf("%s: %v %v", command, result, err)
+		}
+		_, err = c.ExecPrepared(ctx, "before_reset", nil, nil, nil).Close()
+		if command == "DISCARD TEMP" {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			var pg *pgconn.PgError
+			if !errors.As(err, &pg) || pg.Code != "26000" {
+				t.Fatalf("expected missing prepared statement after DISCARD ALL, got %v", err)
+			}
+		}
+	}
+	if _, err := c.Prepare(ctx, "before_reset", "select 2", nil); err != nil {
+		t.Fatal(err)
+	}
+}

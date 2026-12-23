@@ -533,6 +533,14 @@ impl QueryHandler {
                 store.rm_statement(&name);
                 Ok(Response::Execution(Tag::new("DEALLOCATE")))
             }
+            Ok(Reply::DiscardAll(names)) => {
+                store.clear_portals();
+                store.rm_statement(DEFAULT_NAME);
+                for name in names {
+                    store.rm_statement(&name);
+                }
+                Ok(Response::Execution(Tag::new("DISCARD ALL")))
+            }
             Ok(Reply::DeallocateAll(names)) => {
                 for name in names {
                     store.rm_statement(&name);

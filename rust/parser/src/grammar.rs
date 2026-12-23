@@ -5032,7 +5032,9 @@ peg::parser! {
         rule pg_setting() -> Node
             = pg_set_constraints()
             / kw("set") kw("transaction") kw("snapshot") id:string() { id.with_kind(Kind::SetTransactionSnapshot) }
-            / kw("discard") kw("sequences") { Node::new(Kind::DiscardSequences, vec![]) }
+            / kw("discard") kind:(kw("sequences") { Kind::DiscardSequences }
+                / (kw("temporary") / kw("temp")) { Kind::DiscardTemp }
+                / kw("all") { Kind::DiscardAll }) { Node::new(kind, vec![]) }
             / kw("alter") target:(
                 kw("database") db:ident() { (Node::name(db), Node::missing()) }
                 / (kw("role") / kw("user")) role:qualified_ident() db:(kw("in") kw("database") db:ident() { Node::name(db) })? {
