@@ -804,7 +804,9 @@ impl<'sql> OperandInput<'sql> {
                 // literals and parameters default to text, even for ARRAY[].
                 if matches!(&**value, Self::Array(query::Function::ArrayConstructor, _, _)) {
                     let oid = crate::overload::cast_type_oid(catalog, *schema, name)?;
-                    let target = if oid.is_true_array() {
+                    // Vector casts also supply an element type. The constructor
+                    // validates their stricter length and null constraints.
+                    let target = if oid.array_element().is_some() {
                         let sizes = modifiers.iter().map(|m| {
                             std::str::from_utf8(m.as_text()).ok().and_then(|s| s.parse::<i32>().ok())
                                 .ok_or_else(|| sql_error::Diagnostic::error(
