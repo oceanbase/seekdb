@@ -178,7 +178,6 @@ impl SessionSettings {
 
     pub fn get(&self, key: Key) -> Option<&Value> {
         let key = match key {
-            Key::TransactionDeferrable if !self.configured(key) => Key::DefaultDeferrable,
             Key::TransactionIsolation if !self.configured(key) => Key::DefaultIsolation,
             Key::TransactionReadOnly if !self.configured(key) => Key::DefaultReadOnly,
             _ => key,

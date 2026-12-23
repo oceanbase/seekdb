@@ -87,9 +87,6 @@ impl Session {
             let (name, raw) = item.split_once('=').ok_or(catalog::Error::InvalidCatalog)?;
             let key = Self::session_key(name.as_bytes())?;
             let value = Self::parse_parameter(&settings, key, raw)?;
-            if key == variables::Key::TempBuffers {
-                self.check_local_buffers(&value)?;
-            }
             options.push((key, value));
         }
         settings.enter_function(options);

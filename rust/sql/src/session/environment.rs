@@ -210,8 +210,6 @@ impl Session {
                 // Function definition runs with a statement snapshot. Check
                 // transaction mode changes before testing function-local scope.
                 match key {
-                    Key::TransactionDeferrable => return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
-                        "SET TRANSACTION [NOT] DEFERRABLE must be called before any query").into()),
                     Key::TransactionIsolation if value != *self.parameter(key, &self.config.snapshot().effective) =>
                         return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                             "SET TRANSACTION ISOLATION LEVEL must be called before any query").into()),

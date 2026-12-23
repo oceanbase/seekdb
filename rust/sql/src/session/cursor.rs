@@ -148,14 +148,6 @@ impl Cursor {
         Ok(())
     }
 
-    fn pinned_page(&self, commands: &crate::rows::commands::HeapCommands) -> Option<(engine::TabletId, u64)> {
-        let (_, tablet, _) = self.command_source.as_ref()?;
-        let row = self.rows.get(self.at.checked_sub(1)?)?;
-        let id = u64::try_from(row.last()?.as_i64().ok()??).ok()?;
-        let tablet = tablet.tablet(row)?;
-        Some((tablet, commands.page(tablet, id)?))
-    }
-
     // A forward locking cursor must ignore versions this transaction has
     // since replaced or deleted. Only visit rows demanded by this motion:
     // an unread row may become visible again after ROLLBACK TO.
@@ -304,23 +296,12 @@ impl Portals {
     }
 
     fn advance(
-        &mut self, name: &str, motion: parser::CursorMotion, move_only: bool, limit: usize,
-        commands: &crate::rows::commands::HeapCommands, snapshot: impl FnOnce() -> error::Result<engine::Snapshot>,
+        &mut self, name: &str, motion: parser::CursorMotion, move_only: bool,
+        snapshot: impl FnOnce() -> error::Result<engine::Snapshot>,
     ) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
         if cursor.lock_scan.is_some() { cursor.recheck_locked(motion, &snapshot()?)?; }
-        let rows = cursor.move_to(motion, move_only)?;
-        // Positions belong to portals. CLOSE, rollback and end-of-scan release
-        // their page automatically. Readers on the same block share a buffer.
-        if cursor.pinned_page(commands).is_some() {
-            let pages = self.entries.values().filter_map(Portal::cursor).filter_map(|c| c.pinned_page(commands))
-                .collect::<std::collections::BTreeSet<_>>();
-            if pages.len() > limit {
-                self.entries.get_mut(name).unwrap().state = State::Failed;
-                return Err(Diagnostic::error(SqlState::INSUFFICIENT_RESOURCES, "no empty local buffer available").into());
-            }
-        }
-        Ok(rows)
+        cursor.move_to(motion, move_only)
     }
 
     pub(super) fn has_active_portals(&self) -> bool {
@@ -522,9 +503,8 @@ impl Session {
             if !matches!(motion, parser::CursorMotion::Traverse(0)) {
                 self.materialize_cursor(name)?;
             }
-            let limit = self.buffer_limit()?;
-            let span = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), limit,
-                &self.commands.borrow(), || Ok(self.read_access()?.snapshot))?;
+            let span = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(),
+                || Ok(self.read_access()?.snapshot))?;
             if command.move_only() {
                 return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
             }
@@ -673,17 +653,6 @@ impl Session {
         Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, lock_scan: None, command_source }
     }
 
-    fn buffer_limit(&self) -> error::Result<usize> {
-        // An ordinary cursor must not initialize the temporary buffer pool.
-        if let Some(limit) = self.local_buffers.get() {
-            return Ok(*limit as usize);
-        }
-        match self.execution_settings().get(variables::Key::TempBuffers) {
-            Some(variables::Value::Integer(n)) => Ok(*n as usize),
-            _ => Err(sql_error::invalid_row()),
-        }
-    }
-
     // SQL routine arguments belong to the invocation. Keep owned values
     // beside the plan until a later FETCH starts the cursor.
     pub(in crate::session) fn declare_nested_cursor(
@@ -725,7 +694,7 @@ impl Session {
                     *settings = Some(changed);
                 }
             }
-            let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), self.buffer_limit()?, &self.commands.borrow(), || Ok(access.snapshot.clone()))?;
+            let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), || Ok(access.snapshot.clone()))?;
             return Ok(rows.len() as u64);
         } else {
             self.close_cursor(name)?;

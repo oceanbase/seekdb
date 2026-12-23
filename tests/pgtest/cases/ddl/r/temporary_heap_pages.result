@@ -1,11 +1,3 @@
-block_size
-8192
-temp_buffers
-8MB
-temp_buffers
-800kB
-pages
-11
 a	_rowid
 1	1
 33	33

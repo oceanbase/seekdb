@@ -587,15 +587,12 @@ impl Statements for Invocation<'_, '_> {
         if let crate::Statement::Session(crate::SessionCommand::SetParameter(action)) = &command {
             let key = Session::session_key(action.as_text())?;
             use variables::Key;
-            if matches!(key, Key::TransactionDeferrable | Key::TransactionIsolation
+            if matches!(key, Key::TransactionIsolation
                 | Key::TransactionReadOnly | Key::Autocommit)
             {
                 return Err(sql_error::unsupported());
             }
             let value = self.session.parameter_input(key, action)?;
-            if key == Key::TempBuffers {
-                self.session.check_local_buffers(value.as_ref().unwrap_or_else(|| env.settings().reset_value(key)))?;
-            }
             let local = action.kind() == parser::NodeKind::SetLocalParameter;
             let mut pending = self.run.settings.borrow_mut();
             let settings = pending.get_or_insert_with(|| Box::new(env.settings().clone()));

@@ -305,11 +305,23 @@ impl ParsedStatement<'_> {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
             ParsedSyntax::Sql(parsed) => parsed.root(),
         };
-        if node.is_start_transaction() {
-            return Ok(Statement::Transaction(TransactionCommand::Start(node.begin_settings())));
+        if let Some(settings) = node.begin_settings().or_else(|| node.transaction_settings()) {
+            if settings.deferrable.is_some() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    "DEFERRABLE transaction mode is not supported").into());
+            }
+            if node.kind() == NodeKind::SetTransaction {
+                return Ok(Statement::Session(SessionCommand::SetTransaction(settings)));
+            }
+            let command = if node.is_start_transaction() {
+                TransactionCommand::Start(Some(settings))
+            } else {
+                TransactionCommand::Begin(Some(settings))
+            };
+            return Ok(Statement::Transaction(command));
         }
-        if let Some(settings) = node.begin_settings() {
-            return Ok(Statement::Transaction(TransactionCommand::Begin(Some(settings))));
+        if node.is_start_transaction() {
+            return Ok(Statement::Transaction(TransactionCommand::Start(None)));
         }
         if let Some(message) = node.explain_option_error() {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE, message).into());
@@ -505,9 +517,6 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     }
     if root.kind() == NodeKind::SetTransactionSnapshot {
         return Some(SessionCommand::SetTransactionSnapshot(root.as_text()));
-    }
-    if let Some(settings) = root.transaction_settings() {
-        return Some(SessionCommand::SetTransaction(settings));
     }
     let point = match root.kind() {
         NodeKind::Savepoint => Some(SavepointCommand::Create(root.as_text())),

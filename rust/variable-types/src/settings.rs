@@ -95,7 +95,6 @@ settings! {
     AllowSystemTableMods => allow_system_table_mods: ReadOnly, Bool(false), "allow direct system catalog modifications";
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
     Autocommit => autocommit: SessionDefault, Bool(true), "commit each statement automatically";
-    BlockSize => block_size: ReadOnly, Integer(8192) { min: 8192, max: 8192, bytes: false }, "size of a PostgreSQL heap block";
     ByteaOutput => bytea_output: SessionDefault, Text(Cow::Borrowed("hex")), "format for bytea output";
     CharacterSetClient => character_set_client: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set client";
     CharacterSetConnection => character_set_connection: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set connection";
@@ -117,8 +116,6 @@ settings! {
     DefaultCollationForUtf8mb4 => default_collation_for_utf8mb4: SessionDefault, Collation(TextCollation::DEFAULT), "default collation for utf8mb4";
     DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, bytes: false }, "default number of statistics entries per column";
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
-    DefaultToastCompression => default_toast_compression: SessionDefault, Text(Cow::Borrowed("pglz")), "compression method for new values";
-    DefaultDeferrable => default_transaction_deferrable: SessionDefault, Bool(false), "defer snapshot acquisition in new serializable read-only transactions";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
@@ -144,10 +141,7 @@ settings! {
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
     IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
-    Jit => jit: SessionDefault, Bool(false), "allow JIT compilation when a provider is available";
-    JitAboveCost => jit_above_cost: SessionDefault, Text(Cow::Borrowed("100000")), "minimum plan cost for JIT compilation";
     JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
-    LcNumeric => lc_numeric: SessionDefault, Text(Cow::Borrowed("C")), "locale for numeric formatting";
     LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
@@ -185,10 +179,8 @@ settings! {
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
-    TempBuffers => temp_buffers: SessionDefault, Integer(1024) { min: 100, max: i32::MAX as u64, bytes: false }, "maximum number of local buffers for temporary tables", unit = "8kB";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
     TrackActivities => track_activities: SessionDefault, Bool(true), "report backend query activity";
-    TransactionDeferrable => transaction_deferrable: SessionDefault, Bool(false), "whether the current transaction is deferrable";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
     Version => version: ReadOnly, Text(Cow::Borrowed("8.0.0-seekdb")), "server version";
@@ -231,16 +223,16 @@ impl Key {
         match self {
             AllowInPlaceTablespaces | AllowSystemTableMods | DebugParallelQuery => "Developer Options",
             ApplicationName => "Reporting and Logging / What to Log",
-            BlockSize | IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
-            ByteaOutput | ClientMinMessages | DefaultToastCompression |
-                DefaultDeferrable | DefaultIsolation | DefaultReadOnly | LockTimeout |
+            IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
+            ByteaOutput | ClientMinMessages |
+                DefaultIsolation | DefaultReadOnly | LockTimeout |
                 RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
-                StatementTimeout | TransactionDeferrable | TransactionIsolation |
+                StatementTimeout | TransactionIsolation |
                 TransactionReadOnly => "Client Connection Defaults / Statement Behavior",
             ClientEncoding | DateStyle | DefaultTextSearchConfig | ExtraFloatDigits |
-                IntervalStyle | LcNumeric | TimeZone => "Client Connection Defaults / Locale and Formatting",
+                IntervalStyle | TimeZone => "Client Connection Defaults / Locale and Formatting",
             ComputeQueryId => "Statistics / Monitoring",
-            ConstraintExclusion | DefaultStatisticsTarget | FromCollapseLimit | Jit |
+            ConstraintExclusion | DefaultStatisticsTarget | FromCollapseLimit |
                 JoinCollapseLimit | PlanCacheMode => "Query Tuning / Other Planner Options",
             DataDirectory => "File Locations",
             EnableBitmapscan | EnableEagerAggregate | EnableHashagg | EnableHashjoin |
@@ -248,11 +240,11 @@ impl Key {
                 EnableMergejoin | EnableNestloop | EnablePartitionwiseAggregate |
                 EnablePartitionwiseJoin | EnablePresortedAggregate | EnableSeqscan | EnableSort => "Query Tuning / Planner Method Configuration",
             Geqo | GeqoThreshold => "Query Tuning / Genetic Query Optimizer",
-            JitAboveCost | MinParallelIndexScanSize | MinParallelTableScanSize |
+            MinParallelIndexScanSize | MinParallelTableScanSize |
                 ParallelSetupCost | ParallelTupleCost => "Query Tuning / Planner Cost Constants",
             LoCompatPrivileges | StandardStrings => "Version and Platform Compatibility / Previous PostgreSQL Versions",
             MaxParallelWorkersPerGather | ParallelLeaderParticipation => "Resource Usage / Worker Processes",
-            MaxPreparedTransactions | MaxStackDepth | TempBuffers | WorkMem => "Resource Usage / Memory",
+            MaxPreparedTransactions | MaxStackDepth | WorkMem => "Resource Usage / Memory",
             Port => "Connections and Authentication / Connection Settings",
             SynchronousCommit => "Write-Ahead Log / Settings",
             TrackActivities => "Statistics / Cumulative Query and Index Statistics",
@@ -308,7 +300,7 @@ impl Key {
             Kind::Bool => "bool",
             Kind::Signed | Kind::Integer { .. } => "integer",
             Kind::Isolation | Kind::Charset | Kind::Collation => "enum",
-            Kind::Text if matches!(self, Self::JitAboveCost | Self::ParallelSetupCost | Self::ParallelTupleCost) => "real",
+            Kind::Text if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) => "real",
             Kind::Text if self.choices().is_some() => "enum",
             Kind::Text | Kind::TimeZone => "string",
         }
@@ -334,7 +326,6 @@ impl Key {
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
             Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
-            Self::DefaultToastCompression => Some(&["pglz"]),
             Self::ByteaOutput => Some(&["escape", "hex"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
@@ -402,10 +393,9 @@ impl Key {
                 format!("invalid value for {}", self.name()),
             )
         };
-        if matches!(self, Self::JitAboveCost | Self::ParallelSetupCost | Self::ParallelTupleCost) {
-            let min = if self == Self::JitAboveCost { -1.0 } else { 0.0 };
+        if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) {
             let cost = text.parse::<f64>().map_err(|_| invalid())?;
-            if !cost.is_finite() || cost < min { return Err(invalid()); }
+            if !cost.is_finite() || cost < 0.0 { return Err(invalid()); }
             return Ok(Value::Text(Cow::Owned(cost.to_string())));
         }
         if matches!(self, Self::SynchronousCommit | Self::DebugParallelQuery) {
@@ -415,12 +405,6 @@ impl Key {
                 _ => None,
             };
             if let Some(value) = value { return Ok(Value::Text(Cow::Borrowed(value))); }
-        }
-        if self == Self::LcNumeric {
-            return match text {
-                "C" | "POSIX" | "C.UTF-8" | "C.utf8" => Ok(Value::Text(Cow::Owned(text.into()))),
-                _ => Err(invalid()),
-            };
         }
         if self == Self::ExtraFloatDigits {
             let value = text.parse::<i64>().map_err(|_| invalid())?;

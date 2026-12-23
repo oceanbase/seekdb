@@ -315,7 +315,6 @@ pub struct Session {
     failed_mode: Option<TransactionOverrides>,
     implicit_block: bool,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
-    local_buffers: std::sync::OnceLock<u64>,
     delete_rows: Vec<catalog::Oid>,
     point_reads: PointReads,
     statements: prepared::Statements,
@@ -333,7 +332,6 @@ pub struct Session {
 
 #[derive(Clone, Copy, Default)]
 struct TransactionOverrides {
-    deferrable: Option<bool>,
     isolation: Option<Isolation>,
     read_only: Option<bool>,
 }
@@ -421,7 +419,6 @@ impl Session {
             failed_mode: None,
             implicit_block: false,
             temporary: Default::default(),
-            local_buffers: Default::default(),
             delete_rows: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
@@ -593,7 +590,7 @@ impl Session {
                     return Ok(());
                 }
             }
-            self.failed_mode = Some(self.transaction_mode(tx));
+            self.failed_mode = Some(Self::transaction_mode(tx));
             return self.transaction(TransactionCommand::Rollback);
         }
         self.settings.finish(false);
@@ -632,7 +629,7 @@ impl Session {
                 self.active.is_some(),
             Ok(Statement::Transaction(TransactionCommand::Chain { .. })) => {
                 if let Some(tx) = &self.active {
-                    self.failed_mode = Some(self.transaction_mode(tx));
+                    self.failed_mode = Some(Self::transaction_mode(tx));
                 }
                 true
             }
@@ -972,7 +969,7 @@ impl Session {
         match statement {
             Statement::Transaction(TransactionCommand::Chain { commit }) => {
                 let failed = self.failed_mode.take();
-                let mode = failed.or_else(|| self.active.as_ref().map(|tx| self.transaction_mode(tx)))
+                let mode = failed.or_else(|| self.active.as_ref().map(Self::transaction_mode))
                     .ok_or_else(|| chain_outside_transaction(commit))?;
                 let commit = commit && !failed_transaction && failed.is_none();
                 self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
@@ -1098,7 +1095,7 @@ impl Session {
                     self.settings.assign_custom(name, "", false, self.active.is_some());
                 } else {
                     let key = Self::session_key(name)?;
-                    if matches!(key, Key::TransactionIsolation | Key::TransactionReadOnly | Key::TransactionDeferrable) {
+                    if matches!(key, Key::TransactionIsolation | Key::TransactionReadOnly) {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                             format!(r#"parameter "{}" cannot be reset"#, key.name())).into());
                     }
@@ -1640,38 +1637,14 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) fn local_buffer_limit(&self) -> error::Result<usize> {
-        let Some(Setting::Integer(n)) = self.execution_settings().get(Key::TempBuffers) else {
-            return Err(sql_error::invalid_row());
-        };
-        Ok(*self.local_buffers.get_or_init(|| *n) as usize)
-    }
-
-    fn check_local_buffers(&self, value: &Setting) -> error::Result<()> {
-        if let (Some(limit), Setting::Integer(requested)) = (self.local_buffers.get(), value) {
-            if limit != requested {
-                let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                    format!(r#"invalid value for parameter "temp_buffers": {requested}"#));
-                error.detail = Some(r#""temp_buffers" cannot be changed after any temporary tables have been accessed in the session."#.into());
-                return Err(error.into());
-            }
-        }
-        Ok(())
-    }
-
     fn apply_setting(&mut self, key: Key, change: Option<Setting>, local: bool) -> error::Result<()> {
         self.check_parameter_access(key)?;
         if local && self.active.is_none() { return Ok(()); }
         let value = change.as_ref().unwrap_or_else(|| self.settings.reset_value(key)).clone();
-        if key == Key::TempBuffers { self.check_local_buffers(&value)?; }
         if key == Key::Autocommit && value == Setting::Bool(true) && !self.autocommit() {
             self.transaction(TransactionCommand::Commit)?;
         }
         match key {
-            Key::TransactionDeferrable => {
-                let Setting::Bool(value) = value else { unreachable!() };
-                return self.set_deferrable(value);
-            }
             // These names describe only the current transaction. Future
             // transactions use the corresponding default_transaction_* keys.
             Key::TransactionIsolation => {
@@ -1844,21 +1817,6 @@ impl Session {
         self.activity.constraints.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref(), false)
     }
 
-    fn set_deferrable(&mut self, value: bool) -> error::Result<()> {
-        if self.active.is_none() { return Ok(()); }
-        let error = if self.settings.last_savepoint().is_some() {
-            Some("cannot be called within a subtransaction")
-        } else if self.mode_fixed {
-            Some("must be called before any query")
-        } else { None };
-        if let Some(error) = error {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                format!("SET TRANSACTION [NOT] DEFERRABLE {error}")).into());
-        }
-        self.settings.assign(Key::TransactionDeferrable, Some(Setting::Bool(value)), true, true);
-        Ok(())
-    }
-
     fn import_snapshot(&mut self, name: &str) -> error::Result<()> {
         use engine::SnapshotImport::*;
         use sql_error::{Diagnostic, SqlState};
@@ -1916,9 +1874,6 @@ impl Session {
         };
         match settings.scope {
             VariableScope::Session => {
-                if let Some(value) = settings.deferrable {
-                    self.apply_setting(Key::DefaultDeferrable, Some(Setting::Bool(value)), false)?;
-                }
                 if let Some(isolation) = isolation {
                     self.apply_setting(Key::DefaultIsolation, Some(Setting::Isolation(config_isolation(isolation))), false)?;
                 }
@@ -1927,12 +1882,10 @@ impl Session {
                 }
             }
             VariableScope::Default if self.active.is_none() => {
-                self.next.deferrable = settings.deferrable.or(self.next.deferrable);
                 self.next.isolation = isolation.or(self.next.isolation);
                 self.next.read_only = read_only.or(self.next.read_only);
             }
             VariableScope::Default => {
-                if let Some(value) = settings.deferrable { self.set_deferrable(value)?; }
                 return self.set_active_mode(isolation, read_only);
             }
             VariableScope::Global => {
@@ -1949,10 +1902,9 @@ impl Session {
         Ok(())
     }
 
-    fn transaction_mode(&self, tx: &Transaction) -> TransactionOverrides {
+    fn transaction_mode(tx: &Transaction) -> TransactionOverrides {
         TransactionOverrides {
             isolation: Some(tx.isolation()), read_only: Some(tx.top_level_read_only()),
-            deferrable: Some(self.settings.boolean(Key::TransactionDeferrable)),
         }
     }
 
@@ -1976,10 +1928,8 @@ impl Session {
     }
 
     fn begin(&mut self) -> error::Result<()> {
-        let deferrable = self.next.deferrable.unwrap_or_else(|| self.settings.boolean(Key::TransactionDeferrable));
         self.active = Some(self.begin_transaction(true)?);
         self.mode_fixed = false;
-        self.set_deferrable(deferrable)?;
         Ok(())
     }
 

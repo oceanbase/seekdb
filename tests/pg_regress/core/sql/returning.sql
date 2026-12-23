@@ -547,10 +547,8 @@ SELECT * FROM ins ORDER BY id DESC;
 
 DELETE FROM ret_sp;
 
--- test with JIT forced on
+-- Exercise OLD and NEW in subplans within an explicit transaction.
 BEGIN;
-SET LOCAL jit = on;
-SET LOCAL jit_above_cost = 0;
 
 INSERT INTO ret_sp VALUES (1, 'one')
   RETURNING old.a IN (SELECT 1) AS old_a_hashed,

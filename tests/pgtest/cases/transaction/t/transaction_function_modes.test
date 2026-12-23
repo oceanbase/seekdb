@@ -1,7 +1,7 @@
 --disable_query_log
 --error 0A000
 create function fn_guc1() returns int language sql as 'select 1' set transaction_read_only=on;
---error 25001
+--error 42704
 create function fn_guc2() returns int set transaction_deferrable from current language sql as 'select 2';
 --error 25001
 create function fn_guc3() returns int language sql cost 8 set transaction_isolation to 'repeatable read' as 'select 3';

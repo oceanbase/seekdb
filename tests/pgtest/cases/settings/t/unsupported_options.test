@@ -7,3 +7,18 @@ SELECT current_setting('check_function_bodies', true) IS NULL AS unavailable;
 --error 22023
 SET default_text_search_config = 'missing_config';
 SHOW default_text_search_config;
+--error 42704
+SET jit = on;
+--error 42704
+SET jit_above_cost = 0;
+--error 42704
+SET default_toast_compression = 'pglz';
+--error 42704
+SET lc_numeric = 'C';
+--error 42704
+RESET transaction_deferrable;
+--error 42704
+SET default_transaction_deferrable = on;
+SELECT count(*) AS unsupported FROM pg_settings
+WHERE name IN ('jit', 'jit_above_cost', 'default_toast_compression', 'lc_numeric',
+               'temp_buffers', 'block_size', 'transaction_deferrable', 'default_transaction_deferrable');

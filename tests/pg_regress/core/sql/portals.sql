@@ -624,12 +624,9 @@ fetch backward 1 in c4;
 fetch 1 in c4;
 rollback;
 
--- Check fetching of toasted datums via cursors.
+-- Fetch a large array before and after dropping its source table.
 begin;
 
--- Other compression algorithms may cause the compressed data to be stored
--- inline.  Use pglz to ensure consistent results.
-set default_toast_compression = 'pglz';
 
 create table toasted_data (f1 int[]);
 insert into toasted_data
@@ -645,5 +642,4 @@ commit;
 drop table toasted_data;
 
 fetch all in held_portal;
-
-reset default_toast_compression;
+close held_portal;

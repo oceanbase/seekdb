@@ -46,11 +46,6 @@ SELECT COUNT(*) FROM xacttest;
 RESET transaction_read_only; -- error
 END;
 
-BEGIN TRANSACTION DEFERRABLE;
-SELECT COUNT(*) FROM xacttest;
-RESET transaction_deferrable; -- error
-END;
-
 CREATE FUNCTION errfunc() RETURNS int LANGUAGE SQL AS 'SELECT 1'
 SET transaction_read_only = on; -- error
 
@@ -60,7 +55,7 @@ CREATE TABLE writetest (a int);
 CREATE TEMPORARY TABLE temptest (a int);
 
 BEGIN;
-SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY, DEFERRABLE; -- ok
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; -- ok
 SELECT * FROM writetest; -- ok
 SET TRANSACTION READ WRITE; --fail
 COMMIT;
@@ -446,94 +441,80 @@ CREATE TABLE trans_abc (a int);
 -- set nondefault value so we have something to override below
 SET default_transaction_read_only = on;
 
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 INSERT INTO trans_abc VALUES (1);
 INSERT INTO trans_abc VALUES (2);
 COMMIT AND CHAIN;  -- TBLOCK_END
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 INSERT INTO trans_abc VALUES ('error');
 INSERT INTO trans_abc VALUES (3);  -- check it's really aborted
 COMMIT AND CHAIN;  -- TBLOCK_ABORT_END
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 INSERT INTO trans_abc VALUES (4);
 COMMIT;
 
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 SAVEPOINT x;
 INSERT INTO trans_abc VALUES ('error');
 COMMIT AND CHAIN;  -- TBLOCK_ABORT_PENDING
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 INSERT INTO trans_abc VALUES (5);
 COMMIT;
 
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 SAVEPOINT x;
 COMMIT AND CHAIN;  -- TBLOCK_SUBCOMMIT
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 COMMIT;
 
-START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE;
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 SAVEPOINT x;
 COMMIT AND CHAIN;  -- TBLOCK_SUBCOMMIT
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 COMMIT;
 
 -- different mix of options just for fun
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, NOT DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 INSERT INTO trans_abc VALUES (6);
 ROLLBACK AND CHAIN;  -- TBLOCK_ABORT_PENDING
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 INSERT INTO trans_abc VALUES ('error');
 ROLLBACK AND CHAIN;  -- TBLOCK_ABORT_END
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 ROLLBACK;
 
 -- failed transaction with characteristics set by START TRANSACTION.
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 INSERT INTO trans_abc VALUES ('error');
 COMMIT AND CHAIN;  -- TBLOCK_ABORT_END
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 ROLLBACK;
 
 -- failed transaction with characteristics set by SET TRANSACTION.
 START TRANSACTION;
-SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 INSERT INTO trans_abc VALUES ('error');
 ROLLBACK AND CHAIN;  -- TBLOCK_ABORT_END
 SHOW transaction_isolation;
 SHOW transaction_read_only;
-SHOW transaction_deferrable;
 ROLLBACK;
 
 -- read-only set in a subtransaction, not inherited by the next transaction

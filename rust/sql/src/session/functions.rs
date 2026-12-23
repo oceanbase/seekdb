@@ -1307,9 +1307,6 @@ Ok(self.access.resolver()?.constraint_definition(
                         Some(Session::parse_parameter(settings, key, text)?)
                     }
                 };
-                if key == Key::TempBuffers {
-                    self.session.check_local_buffers(change.as_ref().unwrap_or_else(|| settings.reset_value(key)))?;
-                }
                 // A snapshot-only autocommit read has no engine transaction to
                 // switch. Its read-only setting expires at statement end.
                 if key == Key::TransactionReadOnly
