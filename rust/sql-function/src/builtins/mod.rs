@@ -77,3 +77,5 @@ mod search;
 pub(crate) use search::{document_vector, headline};
 pub(crate) mod extended;
 pub(crate) use extended::*;
+pub(crate) mod jsonpath;
+pub(crate) use jsonpath::jsonb_path;

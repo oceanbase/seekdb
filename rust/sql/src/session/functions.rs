@@ -1433,6 +1433,13 @@ impl Calls<'_> {
                     ScalarValue::bigint(leaf.into()), ScalarValue::bigint(level),
                 ])))
             }
+            (SessionFunction::JsonbPathQuery | SessionFunction::JsonbPathQueryTz, args) => {
+                let tz = function == SessionFunction::JsonbPathQueryTz;
+                let warn=|message| self.session.notices.borrow_mut().push(super::Notice::new(
+                    "WARNING", SqlState::INVALID_PARAMETER_VALUE, message));
+                let rows = sql_function::jsonb_path_rows(args, tz, &self.control, self, &warn)?;
+                Ok(Box::new(rows.into_iter().map(|item| vec![item])))
+            }
             (op @ (SessionFunction::JsonEach | SessionFunction::JsonEachText | SessionFunction::JsonObjectKeys
                 | SessionFunction::JsonbEach | SessionFunction::JsonbEachText | SessionFunction::JsonbObjectKeys
                 | SessionFunction::JsonArrayElements | SessionFunction::JsonArrayElementsText

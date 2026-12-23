@@ -1636,19 +1636,20 @@ pub(super) fn bind_function(
     values: Vec<Expr>,
 ) -> error::Result<BoundCall> {
     let name = syntax.name;
+    // Procedure defaults and the named-argument path must agree on
+    // both position and type, including an omitted jsonb vars argument.
+    let json_args = || {
+        use sql_types::postgres::{builtins::procedure, routines};
+        procedure::PROCEDURES.iter().find(|p| p.name == name).and_then(|p|
+            routines::json_path_arguments(p.oid).map(|names| (names, routines::trailing_defaults(p.oid))))
+    };
+    let named = syntax.source.iter().any(|node| node.named_argument().is_some());
+    let json_args = named.then(json_args).flatten();
     let values = if matches!(syntax.schema, None | Some("pg_catalog")) && name == "make_interval" {
         interval_arguments(values, syntax.source)?
     } else if matches!(syntax.schema, None | Some("pg_catalog"))
-        && matches!(name, "jsonb_set" | "jsonb_set_lax" | "jsonb_insert")
-        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
-        use sql_types::postgres::{builtins::procedure, routines};
-        let oid = match name {
-            "jsonb_set_lax" => procedure::JSONB_SET_LAX,
-            "jsonb_insert" => procedure::JSONB_INSERT,
-            _ => procedure::JSONB_SET,
-        };
-        let names = routines::json_path_arguments(oid).ok_or_else(sql_error::unsupported)?;
-        let defaults = routines::trailing_defaults(oid);
+        && json_args.is_some() {
+        let (names, defaults) = json_args.ok_or_else(sql_error::unsupported)?;
         let required = names.len() - defaults.len();
         let slots = argument_slots(name, names, values, syntax.source)?;
         slots.into_iter().enumerate().map(|(i, value)| {
@@ -2035,6 +2036,12 @@ fn apply_signature(
                 })?;
                 coerce(catalog, value, ty.sql_type(), Coercion::Implicit)
             } else {
+                // Unknown jsonpath literals are parsed during analysis, just
+                // as for an explicit cast. Keep the offset of the SQL argument.
+                if let ArgumentConversion::Unknown(Oid::JSONPATH) = selected.conversions[i] {
+                    let offset = source.get(i).map(|arg| arg.span().start);
+                    validate_literal(&value, Oid::JSONPATH, -1, offset, None)?;
+                }
                 apply_conversion(catalog, selected.conversions[i], value).map_err(|error| {
                     let Some(argument) = source.get(i).filter(|_| *target == Oid::REGCLASS) else {
                         return error;
@@ -2054,7 +2061,17 @@ fn apply_signature(
         let defaults = sql_types::postgres::routines::trailing_defaults(proc.oid);
         let missing = proc.args.len() - arguments.len();
         let start = defaults.len().checked_sub(missing).ok_or_else(sql_error::unsupported)?;
-        arguments.extend(defaults[start..].iter().copied().map(query::codec::builtin_default));
+        // Like supplied unknown literals, textual defaults must pass through
+        // the declared argument's input function (notably jsonb vars).
+        for default in defaults[start..].iter().copied() {
+            let value = query::codec::builtin_default(default);
+            let target = proc.argument_type(arguments.len());
+            arguments.push(if matches!(default, sql_types::postgres::routines::ArgumentDefault::Text(_)) && target != Oid::TEXT {
+                apply_conversion(catalog, ArgumentConversion::Unknown(target), value)?
+            } else {
+                value
+            });
+        }
     }
     Ok(match proc.kind {
         ProcedureKind::Aggregate => {

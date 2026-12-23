@@ -283,6 +283,9 @@ impl<'a, E> Sequence<'a, '_, E> {
                 ArraySelector::Cell(index) => (resolve(index), resolve(index)),
                 ArraySelector::Range(start, end) => (resolve(start), resolve(end)),
             };
+            if i32::try_from(lo).is_err() || i32::try_from(hi).is_err() {
+                return Ok(false);
+            }
             if !self.context.lax && (lo < 0 || hi >= length || lo > hi) {
                 return Ok(false);
             }
@@ -377,6 +380,13 @@ impl<'a, E> Context<'a, '_, E> {
                     }
                     (Step::Descendant, _) => out.descendants(node.clone(), repeated)?,
                     (Step::Method(method), _) => {
+                        // Dispatch methods that require SQL conversions to the
+                        // complete evaluator. A missing kernel is not SQL NULL.
+                        if !matches!(method, ItemMethod::Type | ItemMethod::Size
+                            | ItemMethod::Double | ItemMethod::Abs | ItemMethod::Ceiling | ItemMethod::Floor)
+                        {
+                            return Err(EvaluationError::InvalidPath);
+                        }
                         let Some(result) = node.apply(*method, self.lax) else {
                             return Ok(None);
                         };

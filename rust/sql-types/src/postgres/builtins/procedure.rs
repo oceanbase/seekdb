@@ -508,6 +508,16 @@ macro_rules! builtin_procedures {
             JSONB_ARRAY_ELEMENT = 3215: jsonb_array_element(JSONB, INT4) -> JSONB, null Strict, Immutable, Always, scalar(jsonb_array_element), operator 3212 "->";
             JSONB_ARRAY_ELEMENT_TEXT = 3216: jsonb_array_element_text(JSONB, INT4) -> TEXT, null Strict, Immutable, Always, scalar(jsonb_array_element_text), operator 3481 "->>";
             JSONB_CONCAT = 3301: jsonb_concat(JSONB, JSONB) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_concat), operator 3284 "||";
+            JSONB_PATH_EXISTS = 4005: jsonb_path_exists(JSONB, JSONPATH, JSONB, BOOL) -> BOOL, null Strict, Immutable, Always, scalar(jsonb_path);
+            JSONB_PATH_QUERY = 4006: jsonb_path_query(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbPathQuery);
+            JSONB_PATH_QUERY_ARRAY = 4007: jsonb_path_query_array(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(jsonb_path);
+            JSONB_PATH_QUERY_FIRST = 4008: jsonb_path_query_first(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(jsonb_path);
+            JSONB_PATH_MATCH = 4009: jsonb_path_match(JSONB, JSONPATH, JSONB, BOOL) -> BOOL, null Strict, Immutable, Always, scalar(jsonb_path);
+            JSONB_PATH_EXISTS_TZ = 1177: jsonb_path_exists_tz(JSONB, JSONPATH, JSONB, BOOL) -> BOOL, null Strict, Stable, Always, scalar(jsonb_path);
+            JSONB_PATH_QUERY_TZ = 1179: jsonb_path_query_tz(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbPathQueryTz);
+            JSONB_PATH_QUERY_ARRAY_TZ = 1180: jsonb_path_query_array_tz(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Stable, Always, scalar(jsonb_path);
+            JSONB_PATH_QUERY_FIRST_TZ = 2023: jsonb_path_query_first_tz(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Stable, Always, scalar(jsonb_path);
+            JSONB_PATH_MATCH_TZ = 2030: jsonb_path_match_tz(JSONB, JSONPATH, JSONB, BOOL) -> BOOL, null Strict, Stable, Always, scalar(jsonb_path);
             JSONB_PATH_EXISTS_OPR = 4010: jsonb_path_exists_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path_operator), operator 4012 "@?";
             JSONB_PATH_MATCH_OPR = 4011: jsonb_path_match_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path_operator), operator 4013 "@@";
             JSONB_CONTAINS = 4046: jsonb_contains(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_contains), operator 3246 "@>";

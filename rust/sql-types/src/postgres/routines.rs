@@ -362,6 +362,8 @@ pub enum SessionFunction {
     RegexpMatch,
     RegexpMatches,
     RegexpSplitTable,
+    JsonbPathQuery,
+    JsonbPathQueryTz,
 }
 
 impl SessionFunction {
@@ -411,6 +413,7 @@ impl SessionFunction {
 
     pub fn returns_set(self) -> bool {
         matches!(self, Self::Stored(RoutineCall { returns_set: true, .. }) | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
+            | Self::JsonbPathQuery | Self::JsonbPathQueryTz
             | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }
 
@@ -552,9 +555,18 @@ pub enum ArgumentDefault {
     Text(&'static str),
 }
 
+fn is_jsonb_path_function(oid: Oid) -> bool {
+    use procedure::*;
+    matches!(oid,
+        JSONB_PATH_EXISTS | JSONB_PATH_MATCH | JSONB_PATH_QUERY | JSONB_PATH_QUERY_ARRAY
+        | JSONB_PATH_QUERY_FIRST | JSONB_PATH_EXISTS_TZ | JSONB_PATH_MATCH_TZ
+        | JSONB_PATH_QUERY_TZ | JSONB_PATH_QUERY_ARRAY_TZ | JSONB_PATH_QUERY_FIRST_TZ)
+}
+
 pub fn trailing_defaults(oid: Oid) -> &'static [ArgumentDefault] {
     use ArgumentDefault::{Boolean, Text};
     match oid {
+        id if is_jsonb_path_function(id) => &[Text("{}"), Boolean(false)],
         procedure::PARSE_IDENT | procedure::JSONB_SET => &[Boolean(true)],
         procedure::JSONB_SET_LAX => &[Boolean(true), Text("use_json_null")],
         procedure::JSONB_INSERT | procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS
@@ -565,6 +577,7 @@ pub fn trailing_defaults(oid: Oid) -> &'static [ArgumentDefault] {
 
 pub fn json_path_arguments(oid: Oid) -> Option<&'static [&'static str]> {
     match oid {
+        id if is_jsonb_path_function(id) => Some(&["target", "path", "vars", "silent"]),
         procedure::JSONB_SET => Some(&["jsonb_in", "path", "replacement", "create_if_missing"]),
         procedure::JSONB_SET_LAX => Some(&["jsonb_in", "path", "replacement", "create_if_missing", "null_value_treatment"]),
         procedure::JSONB_INSERT => Some(&["jsonb_in", "path", "replacement", "insert_after"]),

@@ -31,7 +31,7 @@ fn literal(value: &Literal) -> Result<String, Error> {
     })
 }
 
-mod input;
+pub mod input;
 mod lexer;
 
 pub use input::{normalize_checked, InputError};

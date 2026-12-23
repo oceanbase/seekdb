@@ -55,6 +55,37 @@ fn text(value: &str) -> ScalarValue {
 }
 
 #[test]
+fn jsonpath_named_functions_distinguish_missing_and_json_null() {
+    let first = prepare(procedure::JSONB_PATH_QUERY_FIRST);
+    let all = prepare(procedure::JSONB_PATH_QUERY_ARRAY);
+    let exists = prepare(procedure::JSONB_PATH_EXISTS);
+    with_context(|context| {
+        let args = |path: &str, silent: bool| [
+            text(r#"[{"v":null},{"v":5},{}]"#), text(path),
+            text(r#"{"min":4}"#), ScalarValue::boolean(silent),
+        ];
+        assert_eq!(first.invoke(&args("$[*].v", false), &context), Ok(text("null")));
+        assert_eq!(first.invoke(&args("$[*].missing", false), &context), Ok(ScalarValue::NULL));
+        assert_eq!(all.invoke(&args("$[*].v ? (@ > $min)", false), &context), Ok(text("[5]")));
+        assert_eq!(all.invoke(&args("strict $[*].v", true), &context), Ok(text("[null, 5]")));
+        assert_eq!(exists.invoke(&args("strict $[*].v", true), &context), Ok(ScalarValue::NULL));
+        assert!(matches!(first.invoke(&args("strict $[*].v", false), &context),
+            Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::SQL_JSON_MEMBER_NOT_FOUND));
+    });
+}
+
+#[test]
+fn jsonpath_retains_datetime_type_through_filters() {
+    let all = prepare(procedure::JSONB_PATH_QUERY_ARRAY);
+    with_context(|context| {
+        let args = [text(r#"["2025-03-19","2025-03-20"]"#),
+            text(r#"$[*].datetime() ? (@ >= "20.03.2025".datetime("dd.mm.yyyy")).type()"#),
+            text("{}"), ScalarValue::boolean(false)];
+        assert_eq!(all.invoke(&args, &context), Ok(text(r#"["date"]"#)));
+    });
+}
+
+#[test]
 fn jsonpath_preserves_cardinality_and_strict_errors_under_a_small_budget() {
     struct Control;
     impl ExecutionControl for Control {

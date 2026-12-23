@@ -33,7 +33,7 @@ pub enum InputError {
 type Result<T> = std::result::Result<T, InputError>;
 
 #[derive(Debug)]
-pub(super) enum Expr {
+pub enum Expr {
     Root,
     Current,
     Last,
@@ -48,7 +48,7 @@ pub(super) enum Expr {
     Access(Box<Expr>, Vec<Step>),
 }
 #[derive(Debug)]
-pub(super) enum Step {
+pub enum Step {
     Key(String),
     Members,
     Elements,
@@ -277,6 +277,25 @@ impl Parser<'_> {
         }
     }
 
+    // The grammar accepts an integer token of arbitrary precision. The
+    // method checks the target domain (precision, scale, field) at execution.
+    fn argument_integer(&mut self, signed: bool) -> Result<Expr> {
+        let negative = signed && self.take("-")?;
+        if signed && !negative {
+            self.take("+")?;
+        }
+        match self.bump()? {
+            Token::Number(n) if n.bytes().all(|c| c.is_ascii_digit()) => {
+                Ok(Expr::Number(if negative && n != "0" {
+                    format!("-{n}")
+                } else {
+                    n
+                }))
+            }
+            t => Err(t.unexpected()),
+        }
+    }
+
     fn method(&mut self, name: String) -> Result<Step> {
         let mut args = Vec::new();
         let empty = self.token == Token::Symbol(")");
@@ -287,7 +306,7 @@ impl Parser<'_> {
                 args.push(if name == "replace" {
                     Expr::String(self.string()?)
                 } else {
-                    Expr::Number(self.integer()?.to_string())
+                    self.argument_integer(true)?
                 });
             }
             "datetime" | "ltrim" | "rtrim" | "btrim" => {
@@ -297,11 +316,9 @@ impl Parser<'_> {
             }
             "time" | "time_tz" | "timestamp" | "timestamp_tz" | "decimal" => {
                 if !empty {
-                    args.push(Expr::Number(self.integer()?.to_string()));
+                    args.push(self.argument_integer(name == "decimal")?);
                     if name == "decimal" && self.take(",")? {
-                        let negative = self.take("-")?;
-                        let n = i64::from(self.integer()?);
-                        args.push(Expr::Number(if negative { -n } else { n }.to_string()));
+                        args.push(self.argument_integer(true)?);
                     }
                 }
             }
@@ -509,10 +526,7 @@ impl Parser<'_> {
     }
 }
 
-pub(super) fn parse<'a>(
-    source: &'a str,
-    regex: &'a mut dyn FnMut(&str, &str),
-) -> Result<(bool, Expr)> {
+pub fn parse<'a>(source: &'a str, regex: &'a mut dyn FnMut(&str, &str)) -> Result<(bool, Expr)> {
     let mut p = Parser {
         rest: source,
         token: Token::End,
