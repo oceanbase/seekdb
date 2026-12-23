@@ -125,10 +125,12 @@ impl CatalogEdit<'_> {
             || def.args.len() != def.names.len()
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
             || (def.standard && def.language.is_procedural()) || (def.atomic && !def.standard)
-            || def
-                .body
-                .sql_type()
-                .is_none_or(|ty| if procedure { def.result.oid() != Oid::VOID || language != Proc::SQL || def.returns_set } else { ty.oid() != def.result.oid() })
+            || if procedure {
+                def.result.oid() != Oid::VOID || def.returns_set
+                    || !Proc::valid_procedure_body(language, &def.body)
+            } else {
+                def.body.sql_type().is_none_or(|ty| ty.oid() != def.result.oid())
+            }
         {
             return Err(Error::UnsupportedConstraint);
         }

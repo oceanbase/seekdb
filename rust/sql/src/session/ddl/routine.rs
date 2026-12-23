@@ -852,7 +852,7 @@ impl Session {
             if let Some(sql_spi::Projection::Scalar {
                 sql, assertions: checks, notices: messages,
             }) = offered.filter(|_| {
-                outputs.is_empty() && !body.returns_set && !polymorphic_block
+                !procedure && outputs.is_empty() && !body.returns_set && !polymorphic_block
                     && !result.is_domain() && result.oid() != Oid::RECORD
                     && (!result.is_composite() || volatility == Volatility::Immutable)
             }) {

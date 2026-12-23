@@ -44,6 +44,18 @@ impl Proc {
     pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
     pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
 
+    /// SQL procedures can discard a SELECT result. A PL/pgSQL procedure
+    /// stores its complete block without an output signature.
+    pub(crate) fn valid_procedure_body(language: Oid, body: &query::FunctionBody) -> bool {
+        match language {
+            Self::SQL => body.sql_type().is_some(),
+            Self::PLPGSQL => matches!(body,
+                query::FunctionBody::Block { result: Oid::VOID, outputs, bindings }
+                    if outputs.is_empty() && bindings.is_empty()),
+            _ => false,
+        }
+    }
+
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
             || (matches!(self.prolang, Oid(12) | Self::C) && self.oid >= Oid(crate::FIRST))
@@ -280,7 +292,7 @@ impl Resolver<'_, '_> {
                 library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0 || !notices.is_empty())
             || args.len() as i64 != p.pronargs
             || if p.prokind == ProcedureKind::Procedure {
-                p.prorettype != Oid::VOID || p.proretset != 0 || p.prolang != Proc::SQL
+                !Proc::valid_procedure_body(p.prolang, &body)
             } else { body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype) }
         {
             return Err(Error::InvalidCatalog);
