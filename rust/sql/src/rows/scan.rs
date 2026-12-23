@@ -56,7 +56,7 @@ fn index_leaf<'a>(table: &'a Relation, reads: &[(usize, TabletRead)]) -> error::
 
 pub(crate) enum Probe {
     Clustered,
-    PackedCatalog,
+    PackedCatalog(IndexEncoding),
     Secondary(TabletRead, IndexEncoding, Oid, row_store::KeyFormat),
 }
 
@@ -758,7 +758,7 @@ impl<'tx> IndexReader for Access<'tx> {
         if table.primary_index_oid() == Some(*id) { return Ok(Probe::Clustered); }
         let target = table.index_target(*id)?;
         if target.tablet == table.leaf()?.base.tablet {
-            return Ok(Probe::PackedCatalog);
+            return Ok(Probe::PackedCatalog(target.encoding));
         }
         let read = self
             .instance
@@ -1119,9 +1119,9 @@ impl<'tx> IndexReader for Access<'tx> {
         };
         let (read, encoding, format) = match probe {
             Probe::Clustered => return Err(sql_error::invalid_row()),
-            Probe::PackedCatalog => (
+            Probe::PackedCatalog(encoding) => (
                 &reads.first().ok_or_else(sql_error::invalid_row)?.1,
-                IndexEncoding::PackedColumn,
+                *encoding,
                 row_store::KeyFormat::default(),
             ),
             Probe::Secondary(read, encoding, _, format) => (read, *encoding, format.clone()),

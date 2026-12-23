@@ -300,7 +300,13 @@ impl CatalogEdit<'_> {
             if applied.is_empty() || scope == GrantScope::Listed {
                 warnings.push(GrantWarning::Restricted {
                     relation: class.relname.clone(),
-                    column: column.map(|attr| attr.attname.clone()),
+                    column: column.map(|attr| {
+                        if attr.attnum == i64::from(crate::ROWID_ATTRIBUTE) {
+                            "ctid".to_owned()
+                        } else {
+                            attr.attname.clone()
+                        }
+                    }),
                     empty: applied.is_empty(),
                 });
             }

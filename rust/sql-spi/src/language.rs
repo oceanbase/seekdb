@@ -32,10 +32,19 @@ pub struct Definition<'a> {
     pub bindings: &'a [OutputBinding],
 }
 
+pub struct Assertion {
+    pub condition: Vec<u8>,
+    pub message: Option<Vec<u8>>,
+}
+
 /// A language may offer SQL projections for use without a live session
 /// (for example, in index expressions). Fields are in result-column order.
 pub enum Projection {
-    Scalar(Vec<u8>, Vec<FunctionNotice>),
+    Scalar {
+        sql: Vec<u8>,
+        assertions: Vec<Assertion>,
+        notices: Vec<FunctionNotice>,
+    },
     Row(Vec<Option<Vec<u8>>>),
 }
 

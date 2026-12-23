@@ -231,9 +231,12 @@ impl Session {
             || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
             return Ok(());
         }
-        let program = codegen::row_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
-        let value = super::super::functions::Calls::new(self, access)
-            .evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
+        // A constant predicate may invoke a procedural routine. Evaluate it in
+        // the maintenance session before compiling the per-row index program.
+        let program = codegen::session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
+        let calls = super::super::functions::Calls::new(self, access);
+        calls.restrict_search_path();
+        let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
         *predicate = (value.as_i64().map_err(scalar::Error::from)? != Some(1))
             .then(|| Box::new(query::Expr::Boolean(false)));
         Ok(())
@@ -514,12 +517,11 @@ impl Session {
                 let owner = resolver.index_owner(table.oid())?;
                 let mut physical_predicate = predicate.clone();
                 if physical_predicate.as_deref().is_some_and(|expr| !expr.depends_on_row()) {
-                    let settings = self.routine_settings(&access, resolver.role_id(&owner)?)?;
-                    let restricted = crate::rows::Access {
-                        path: catalog::SearchPath::new(settings.search_path(), settings.current_user()),
-                        settings: Some((self.config.as_ref(), &settings)), ..self.read_access()?
-                    };
-                    self.restricted_operation(|| self.simplify_predicate(&restricted, &mut physical_predicate))?;
+                    let tx = ddl.storage().transaction();
+                    self.with_execution_role(tx, resolver.role_id(&owner)?, || self.restricted_operation(|| {
+                        let restricted = self.access_for(Some(tx), None)?;
+                        self.simplify_predicate(&restricted, &mut physical_predicate)
+                    }))?;
                 }
                 let target = row_store::IndexTarget {
                     predicate: catalog::compile_index_predicate(

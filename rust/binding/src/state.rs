@@ -54,6 +54,10 @@ impl StatementCatalog for Binder<'_> {
 }
 
 impl<'a> Binder<'a> {
+    pub(crate) fn prepare_index_expression(&self, value: query::Expr) -> error::Result<query::Expr> {
+        Ok(self.resolver.prepare_index_expression(value)?)
+    }
+
     pub fn with_language_errors(mut self, f: impl Fn(RoutineCall, &str, Oid) -> error::Error + 'a) -> Self {
         self.language_errors = Some(Box::new(f));
         self

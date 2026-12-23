@@ -143,7 +143,7 @@ pub fn bind_row_expression(
     table: catalog_types::Table,
     name: &[u8],
     context: BindingContext<'_>,
-    catalog: &(impl CatalogSnapshot + ParameterFacts),
+    catalog: &crate::state::Binder<'_>,
     usage: query::RowExpressionKind,
 ) -> error::Result<Expr> {
     use query::RowExpressionKind::*;
@@ -249,6 +249,12 @@ pub fn bind_row_expression(
     let value = if let Some(label) = boolean {
         crate::boolean::coerce(catalog.builtins().ok_or_else(sql_error::unsupported)?,
             value, label, crate::boolean::offset(node))?
+    } else {
+        value
+    };
+    // Resolve domain USAGE and remove constraint-free relabels before testing volatility.
+    let value = if matches!(usage, Index | IndexPredicate) {
+        catalog.prepare_index_expression(value)?
     } else {
         value
     };

@@ -97,9 +97,7 @@ impl Language for Handler {
         }
         let program = compile(types, &def).map_err(|e| locate_body(e, def.source, span))?;
         program.check_shadows(setting, notice, def.source, span)?;
-        *projection = program
-            .stored_expression()
-            .map(|(sql, notices)| Projection::Scalar(sql.into_owned(), notices));
+        *projection = program.stored_expression();
         Ok(())
     }
 

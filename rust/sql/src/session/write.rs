@@ -1088,8 +1088,12 @@ impl WritePlan {
         target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
     ) -> error::Result<Self> {
         let resolver = access.resolver()?;
-        let mut analyzed = crate::select::analyze_select(resolver, b"", input,
-            crate::select::SelectPurpose::WriteSource(types), || Ok(access))?;
+        let purpose = || if locator.is_some() {
+            crate::select::SelectPurpose::JoinedWrite(types)
+        } else {
+            crate::select::SelectPurpose::WriteSource(types)
+        };
+        let mut analyzed = crate::select::analyze_select(resolver, b"", input, purpose(), || Ok(access))?;
         // Validate the original scope first. Rebinding the pulled-up form
         // gives each occurrence its own subplan and correlation depth.
         let expanded = (capture.as_ref().is_some_and(|c| c.single) && locator.is_some()
@@ -1098,7 +1102,7 @@ impl WritePlan {
         if let Some(node) = &expanded {
             let source = crate::QuerySource { node, ..input };
             if let Ok(next) = crate::select::analyze_select(resolver, b"", source,
-                crate::select::SelectPurpose::WriteSource(types), || Ok(access)) {
+                purpose(), || Ok(access)) {
                 analyzed = next;
             }
         }

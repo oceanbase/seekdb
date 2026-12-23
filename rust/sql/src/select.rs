@@ -716,6 +716,9 @@ fn describe_node<'a, T, I>(
 
 pub(crate) enum SelectPurpose<'a> {
     Returning { parameters: binding::state::Parameters<'a>, insert: bool },
+    /// The first range supplies an internal locator. Check SELECT on
+    /// explicit target references and all independent source ranges.
+    JoinedWrite(binding::state::Parameters<'a>),
     WriteSource(binding::state::Parameters<'a>),
     Execute(binding::state::Parameters<'a>),
     Explain(binding::state::Parameters<'a>),
@@ -874,7 +877,8 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     context.retain_column_labels = matches!(purpose, SelectPurpose::Explain(_));
     let parameters = match purpose {
         SelectPurpose::Returning { parameters, .. } | SelectPurpose::Execute(parameters)
-        | SelectPurpose::Explain(parameters) | SelectPurpose::WriteSource(parameters) => parameters,
+        | SelectPurpose::Explain(parameters) | SelectPurpose::WriteSource(parameters)
+        | SelectPurpose::JoinedWrite(parameters) => parameters,
         SelectPurpose::View => {
             context.view_definition = true;
             binding::state::Parameters::Simple
@@ -896,12 +900,12 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             views: BTreeSet::new(),
             checks: ColumnChecks {
                 definition: matches!(purpose, SelectPurpose::View),
-                returning: matches!(purpose, SelectPurpose::Returning { insert: true, .. }),
+                returning: matches!(purpose, SelectPurpose::Returning { insert: true, .. } | SelectPurpose::JoinedWrite(_)),
                 ..ColumnChecks::default()
             },
         }),
     };
-    let bound = if matches!(purpose, SelectPurpose::WriteSource(_)) {
+    let bound = if matches!(purpose, SelectPurpose::WriteSource(_) | SelectPurpose::JoinedWrite(_)) {
         binding::bind_write_source(node, sql, context, &statement)
     } else {
         binding::bind_native_read(node, sql, context, &statement)

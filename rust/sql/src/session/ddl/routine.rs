@@ -591,6 +591,11 @@ impl Session {
                 result
             }
         };
+        for ty in args.iter().chain([&result]) {
+            if ty.is_domain() {
+                resolver.require_type_usage(ty.oid())?;
+            }
+        }
         if handler.is_some() {
             for oid in std::iter::once(result.oid()).chain(outputs.iter().map(|(_, ty)| *ty)) {
                 if let Some(required) = oid.missing_polymorphic_input(&args) {
@@ -708,7 +713,7 @@ impl Session {
                 ddl::ExpressionUse::Assignment(target.clone())).map(Some)
         };
         let mut notices = Vec::new();
-        let assertions = Vec::new();
+        let mut assertions = Vec::new();
         let mut native = None;
         let mut source = body.source;
         let scalar = if body.window {
@@ -800,7 +805,7 @@ impl Session {
         };
         let row_query = !body.language_c && !body.plpgsql && !body.internal && !body.standard
             && body.returns_set && (result.is_composite() || result.builtin().is_some());
-        let query_body = !body.language_c && !body.plpgsql && !body.returns_set
+        let query_body = !procedure && !body.language_c && !body.plpgsql && !body.returns_set
             && (result.builtin().is_some() || result.is_domain())
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
@@ -844,13 +849,37 @@ impl Session {
             }))
         } else if handler.is_some() {
             let mut stored = None;
-            if let Some(sql_spi::Projection::Scalar(sql, messages)) = offered.filter(|_| {
+            if let Some(sql_spi::Projection::Scalar {
+                sql, assertions: checks, notices: messages,
+            }) = offered.filter(|_| {
                 outputs.is_empty() && !body.returns_set && !polymorphic_block
                     && !result.is_domain() && result.oid() != Oid::RECORD
                     && (!result.is_composite() || volatility == Volatility::Immutable)
             }) {
-                match projection(&sql, &result) {
-                    Ok(Some(expr)) if !calls_user_function(&expr) => {
+                let bind = || -> error::Result<Option<_>> {
+                    let Some(expr) = projection(&sql, &result)? else { return Ok(None) };
+                    if calls_user_function(&expr) { return Ok(None); }
+                    let mut bound = Vec::with_capacity(checks.len());
+                    for check in checks {
+                        let Some(condition) = projection(&check.condition, &Oid::BOOL.sql_type())? else {
+                            return Ok(None);
+                        };
+                        let message = if let Some(sql) = check.message {
+                            let Some(value) = projection(&sql, &Oid::TEXT.sql_type())? else {
+                                return Ok(None);
+                            };
+                            Some(value)
+                        } else { None };
+                        if calls_user_function(&condition) || message.as_ref().is_some_and(calls_user_function) {
+                            return Ok(None);
+                        }
+                        bound.push(query::FunctionAssertion { condition, message });
+                    }
+                    Ok(Some((expr, bound)))
+                };
+                match bind() {
+                    Ok(Some((expr, bound))) => {
+                        assertions = bound;
                         notices = messages;
                         stored = Some(query::FunctionBody::Expression(Box::new(expr)));
                     }
@@ -945,14 +974,23 @@ impl Session {
                 let expr = parsed
                     .sql_function_body(&aliases)
                     .ok_or_else(sql_error::unsupported)?;
-                self.bind_row_expression(
-                    name,
-                    resolver,
-                    scope,
-                    expr,
-                    ddl::ExpressionUse::Assignment(result.clone()),
-                )?
+                if procedure {
+                    // CALL evaluates its projection but discards the result.
+                    let binder = binding::state::Binder::simple(resolver);
+                    let context = self.compile_settings().binding(name.schema.as_bytes(), false);
+                    binding::bind_table_expression(expr, scope, name.table.as_bytes(), context, &binder)?
+                } else {
+                    self.bind_row_expression(
+                        name, resolver, scope, expr, ddl::ExpressionUse::Assignment(result.clone()),
+                    )?
+                }
             };
+            let expr = if expr.sql_type().is_some_and(|ty| ty.is_domain() && ty.base_type() == &result) {
+                query::Expr::Call {
+                    function: query::Function::Cast, return_type: result.clone(),
+                    operands: Box::new([expr]), nullable: true, sql: None,
+                }
+            } else { expr };
             // Stored scalar expressions have a closed builtin call graph.
             // SQL bodies invoking another user routine must rebind its name
             // at invocation, just like a SELECT with a FROM clause.

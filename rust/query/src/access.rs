@@ -16,7 +16,7 @@
 use crate::{ColumnRef, Expr, Function, Query, RangeTableEntry, SetInput, Source};
 use sql_types::postgres::routines::Implementation;
 use sql_types::Oid;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Expr {
     /// A procedure mentioned as a regproc constant is a dependency, not a
@@ -164,6 +164,12 @@ impl Expr {
     }
 }
 
+struct AccessScope<'q, 'sql> {
+    query: &'q Query<'sql>,
+    used: Vec<bool>,
+    join_outputs: BTreeMap<usize, BTreeSet<usize>>,
+}
+
 impl<'sql> Query<'sql> {
     /// A view can introduce row marks absent from the caller's SQL.
     pub fn locks_rows(&self) -> bool {
@@ -221,7 +227,7 @@ impl<'sql> Query<'sql> {
         &self,
         mut visit: impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
     ) -> bool {
-        self.visit_scope(None, &mut Vec::new(), false, &mut visit)
+        self.visit_scope(None, &mut Vec::new(), false, None, &mut visit)
     }
 
     /// Visit references to one range, including outer variables bound to it
@@ -249,14 +255,15 @@ impl<'sql> Query<'sql> {
         &self,
         mut visit: impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
     ) -> bool {
-        self.visit_scope(None, &mut Vec::new(), true, &mut visit)
+        self.visit_scope(None, &mut Vec::new(), true, None, &mut visit)
     }
 
     fn visit_scope<'q>(
         &'q self,
         via: Option<Oid>,
-        levels: &mut Vec<(&'q Self, Vec<bool>)>,
+        levels: &mut Vec<AccessScope<'q, 'sql>>,
         returning: bool,
+        outputs: Option<BTreeSet<usize>>,
         visit: &mut impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
     ) -> bool {
         // References in correlated subqueries can mark an outer alias.
@@ -265,21 +272,27 @@ impl<'sql> Query<'sql> {
         if returning && !used.is_empty() {
             used[0] = true;
         }
-        levels.push((self, used));
+        levels.push(AccessScope { query: self, used, join_outputs: BTreeMap::new() });
         let mut column = |col: &ColumnRef, depth: usize| {
             let ColumnRef::Column(var) = col else {
                 return false;
             };
-            let Some((scope, used)) = levels.iter_mut().rev().nth(depth) else {
+            let Some(scope) = levels.iter_mut().rev().nth(depth) else {
                 return true;
             };
-            let Some(entry) = scope.relations.get(var.relation.0) else {
+            let Some(entry) = scope.query.relations.get(var.relation.0) else {
                 return true;
             };
             match entry {
                 RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => {
-                    used[var.relation.0] = true;
+                    scope.used[var.relation.0] = true;
                     var.catalog_id().is_none_or(|id| visit(via, table.id, Some(id.0)))
+                }
+                RangeTableEntry::Derived { joined: true, query, .. } => {
+                    let crate::ColumnIdentity::Output(slot) = var.identity else { return true };
+                    if slot.0 >= query.projection.len() { return true; }
+                    scope.join_outputs.entry(var.relation.0).or_default().insert(slot.0);
+                    false
                 }
                 _ => false,
             }
@@ -290,12 +303,26 @@ impl<'sql> Query<'sql> {
                     .filter_map(|k| k.coalesced.as_ref())
                     .any(|k| column(&k.left, 0) || column(&k.right, 0)))
             })
-            || self.any_local(&mut |e| e.any_column(&mut column))
-            || self.any_child(&mut |child, view| match view {
-                Some(id) => child.visit_scope(Some(id), &mut Vec::new(), false, visit),
-                None => child.visit_scope(via, levels, false, visit),
+            || self.projection.iter().enumerate().any(|(slot, item)| {
+                outputs.as_ref().is_none_or(|selected| selected.contains(&slot))
+                    && item.expression.any_column(&mut column)
+            })
+            || self.any_non_projection(&mut |e| e.any_column(&mut column))
+            || self.any_non_range_child(&mut |child, _| child.visit_scope(via, levels, false, None, visit))
+            // A join alias is represented by an implicit SELECT *. Its output
+            // list describes the visible row, not a request to read every field.
+            // Visit LATERAL consumers first so they can mark earlier ranges.
+            || self.relations.iter().enumerate().rev().any(|(index, entry)| match entry {
+                RangeTableEntry::Derived { query, joined, .. } => {
+                    let selected = joined.then(|| levels.last_mut().expect("current query scope")
+                        .join_outputs.remove(&index).unwrap_or_default());
+                    query.visit_scope(via, levels, false, selected, visit)
+                }
+                RangeTableEntry::View { query, table } =>
+                    query.visit_scope(Some(table.id), &mut Vec::new(), false, None, visit),
+                _ => false,
             });
-        let (_, used) = levels.pop().expect("current query scope");
+        let used = levels.pop().expect("current query scope").used;
         stop || self.relations.iter().zip(used).any(|(entry, referenced)| {
             !referenced && match entry {
                 RangeTableEntry::Table(t) | RangeTableEntry::View { table: t, .. } =>
@@ -328,7 +355,11 @@ impl<'sql> Query<'sql> {
         self.projection
             .iter()
             .any(|col| test(&col.expression))
-            || self.filter.iter().chain(&self.having).any(|p| p.any_child(&mut *test))
+            || self.any_non_projection(test)
+    }
+
+    fn any_non_projection(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
+        self.filter.iter().chain(&self.having).any(|p| p.any_child(&mut *test))
             || self.sources.nodes.iter().any(|(_, source)| {
                 matches!(source,
                 Source::Join { conditions, .. } if conditions.iter().any(|p| p.any_child(&mut *test)))
@@ -360,13 +391,17 @@ impl<'sql> Query<'sql> {
     }
 
     fn any_child<'q>(&'q self, test: &mut impl FnMut(&'q Self, Option<Oid>) -> bool) -> bool {
-        self.subqueries.iter().any(|q| test(q, None))
-            || self.common_tables.iter().any(|cte| test(&cte.query, None))
+        self.any_non_range_child(test)
             || self.relations.iter().any(|entry| match entry {
                 RangeTableEntry::Derived { query, .. } => test(query, None),
                 RangeTableEntry::View { query, table } => test(query, Some(table.id)),
                 _ => false,
             })
+    }
+
+    fn any_non_range_child<'q>(&'q self, test: &mut impl FnMut(&'q Self, Option<Oid>) -> bool) -> bool {
+        self.subqueries.iter().any(|q| test(q, None))
+            || self.common_tables.iter().any(|cte| test(&cte.query, None))
             || self.set.as_ref().is_some_and(|set| match &set.input {
                 SetInput::Compound(branches) => {
                     branches.iter().any(|branch| test(&branch.query, None))

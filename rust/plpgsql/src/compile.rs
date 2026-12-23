@@ -380,12 +380,7 @@ impl Program {
         })
     }
 
-    pub(crate) fn stored_expression(
-        &self,
-    ) -> Option<(
-        std::borrow::Cow<'_, [u8]>,
-        Vec<sql_types::postgres::routines::FunctionNotice>,
-    )> {
+    pub(crate) fn stored_expression(&self) -> Option<sql_spi::Projection> {
         if self.namespace.has_aliases
             || !self.root.locals.is_empty()
             || !self.root.handlers.is_empty()
@@ -396,20 +391,28 @@ impl Program {
         let Action::Return(Some(expr)) = &last.action else {
             return None;
         };
+        let mut assertions = Vec::new();
         let mut notices = Vec::new();
         for statement in prior {
-            let Action::Raise(spec) = &statement.action else {
-                return None;
-            };
-            notices.push(spec.stored_notice(self.found, &self.namespace, statement.scope)?);
+            match &statement.action {
+                Action::Raise(spec) => {
+                    notices.push(spec.stored_notice(self.found, &self.namespace, statement.scope)?);
+                }
+                // The standalone evaluator checks assertions before emitting notices.
+                Action::Assert { condition, message } if notices.is_empty() => {
+                    assertions.push(sql_spi::Assertion {
+                        condition: condition.sql.clone(),
+                        message: message.as_ref().map(|expr| expr.sql.clone()),
+                    });
+                }
+                _ => return None,
+            }
         }
         let sql = match (&expr.row, expr.sql.strip_prefix(b"SELECT ")) {
-            (Some(_), Some(fields)) => {
-                std::borrow::Cow::Owned([b"SELECT ROW(".as_slice(), fields, b")"].concat())
-            }
-            _ => std::borrow::Cow::Borrowed(expr.sql.as_slice()),
+            (Some(_), Some(fields)) => [b"SELECT ROW(".as_slice(), fields, b")"].concat(),
+            _ => expr.sql.clone(),
         };
-        Some((sql, notices))
+        Some(sql_spi::Projection::Scalar { sql, assertions, notices })
     }
 }
 

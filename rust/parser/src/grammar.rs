@@ -3802,6 +3802,8 @@ peg::parser! {
                 kw("drop") { 1 } / kw("delete") kw("rows") { 2 } / kw("preserve") kw("rows") { 3 }
             ) { action }
 
+        rule procedure_language() -> bool
+            = kw("language") plpgsql:(language_name("plpgsql") { true } / language_name("sql") { false }) { plpgsql }
         rule sql_function_option() -> (u8, Option<Node>)
             = kw("window") { (16,None) }
             / kw("language") language_name("sql") { (0,None) }
@@ -4479,10 +4481,12 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("procedure") name:relation_name()
               "(" _ args:(input_parameter() ** ("," _)) ")" _
-              body:(kw("as") body:sql_body() kw("language") language_name("plpgsql") { body }
-                  / kw("language") language_name("plpgsql") kw("as") body:sql_body() { body }) {?
+              definition:(kw("as") body:sql_body() plpgsql:procedure_language() { (body, plpgsql) }
+                  / plpgsql:procedure_language() kw("as") body:sql_body() { (body, plpgsql) }) {?
+                let (body, plpgsql) = definition;
+                let flags = (u64::from(plpgsql) << 4) | (u64::from(replace.is_some()) << 6);
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),
-                    Node::missing(), body]).value(16 | (u64::from(replace.is_some()) << 6)).text("procedure".into()))
+                    Node::missing(), body]).value(flags).text("procedure".into()))
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:((arg_mode:(kw("out") {1} / kw("inout") {3}) arg:sql_argument(true) {
