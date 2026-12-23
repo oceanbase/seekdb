@@ -199,6 +199,7 @@ impl Session {
                 self.function_query(
                     access,
                     source.as_bytes(),
+                    &resolver.function_scan_name(oid, false)?,
                     &names,
                     &def.args,
                     &def.result,

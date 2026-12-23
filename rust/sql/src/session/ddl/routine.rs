@@ -223,20 +223,60 @@ impl Session {
     /// under the caller's snapshot and privileges. Coerce before lowering,
     /// preserving the declared result type even for an empty input.
     pub(super) fn function_query(
-        &self, access: &crate::session::Access<'_>, source: &[u8], names: &[String],
+        &self, access: &crate::session::Access<'_>, source: &[u8], routine: &str, names: &[String],
         args: &[SqlType], result: &SqlType,
         call: Option<(&[values::ScalarValue], executor::ExecContext<'_>)>,
         mut rows: Option<&mut Vec<Vec<values::ScalarValue>>>,
     ) -> error::Result<Option<values::ScalarValue>> {
         use binding::state::{Binder, Parameters};
-        let (parsed, slots) = self.routine_statement(source, names, args)?;
+        let mut parsed = crate::session::parse(source, self.compile_settings())?;
+        // SQL body references prefer actual input columns over parameters.
+        // Resolve qualified arguments and record members in the same order
+        // during definition and execution, without substituting SQL text.
+        let resolver = access.resolver()?;
+        let layouts = args.iter().zip(names).map(|(ty, name)| {
+            if !name.is_empty() && ty.base_type().is_composite() {
+                resolver.composite_fields(ty.base_type().oid())
+            } else {
+                Ok(Vec::new())
+            }
+        }).collect::<Result<Vec<_>, _>>()?;
+        let slots = parsed.bind_external_parameters(parser::NameConflict::PreferColumn, |path| {
+            let path = match path {
+                [prefix, rest @ ..] if *prefix == routine && !rest.is_empty() => rest,
+                _ => path,
+            };
+            let (name, rest) = path.split_first()?;
+            let index = name.strip_prefix('$').and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1)).filter(|&n| n < args.len())
+                .or_else(|| names.iter().position(|n| n == name))?;
+            match rest {
+                [] => Some((index, None)),
+                [field] => Some((index, Some(layouts.get(index)?.iter().position(|(n, _)| n == field)?))),
+                _ => None,
+            }
+        })?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
-        let params = slots.iter().map(|&slot| Some(args[slot].clone())).collect::<Vec<_>>();
-        let invocation = call.map(|(values, control)| {
-            (slots.iter().map(|&slot| values[slot].clone()).collect::<Vec<_>>(), control)
-        });
+        let params = slots.iter().map(|&(i, field)| Some(match field {
+            Some(slot) => layouts[i][slot].1.clone(),
+            None => args[i].clone(),
+        })).collect::<Vec<_>>();
+        let invocation = if let Some((values, control)) = call {
+            let mut inputs = Vec::with_capacity(slots.len());
+            for (i, field) in slots {
+                let value = &values[i];
+                inputs.push(match field {
+                    Some(slot) if !value.is_null() => {
+                        let fields = layouts[i].iter().map(|(_, ty)| ty.clone()).collect();
+                        scalar::record::expand(value, fields)?.get(slot).cloned().ok_or_else(sql_error::invalid_row)?
+                    }
+                    _ => value.clone(),
+                });
+            }
+            Some((inputs, control))
+        } else { None };
         let execution = invocation.as_ref().map(|(values, control)| (values.as_slice(), *control));
         let common;
         let scope;
@@ -951,12 +991,12 @@ impl Session {
                             crate::select::ScanParameters::Describe)?;
                     }
                     crate::Statement::Select { .. } => {
-                        self.function_query(&access, body.source, &names, &args, &result, None, None)?;
+                        self.function_query(&access, body.source, name.table, &names, &args, &result, None, None)?;
                     }
                     _ => return Err(sql_error::unsupported()),
                 }
             } else {
-                self.function_query(&access, body.source, &names, &args, &result, None, None)?;
+                self.function_query(&access, body.source, name.table, &names, &args, &result, None, None)?;
             }
             query::FunctionBody::SqlQuery { result: result.oid(), outputs, updates, select }
         } else {
