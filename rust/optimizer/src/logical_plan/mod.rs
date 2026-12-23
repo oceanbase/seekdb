@@ -124,6 +124,8 @@ pub enum LogicalPlan<'sql> {
     },
 }
 
+/// No executable plan preserves the requested semantics. Optional searches
+/// decline locally and keep the legal default instead of returning this error.
 #[derive(Debug)]
 pub struct Unsupported;
 

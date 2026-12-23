@@ -771,6 +771,83 @@ fn only_the_winning_scan_can_remove_the_sort() {
 }
 
 #[test]
+fn planner_fallback_keeps_written_order_and_outer_rows() {
+    use optimizer::plan::Source;
+    with_tables(|s| {
+        let mut config = crate::select::default_optimizer();
+        config.join_search = |_, _, _| panic!("fixed order reached join search");
+        let sql = "SELECT STRAIGHT_JOIN o.id FROM buyers b JOIN orders o ON o.buyer=b.id \
+                   WHERE b.id=1 ORDER BY o.id";
+        check(s, sql, &[1, 2, 3, 4]);
+        inspect_with(s, sql, &config, |p| {
+            assert!(matches!(source(&p), Source::Join { positions: None, .. }));
+        });
+        let outer = "SELECT STRAIGHT_JOIN b.id FROM buyers b LEFT JOIN orders o \
+                     ON o.buyer=b.id AND o.id=5 WHERE o.id IS NULL ORDER BY b.id";
+        check(s, outer, &[1, 3]);
+        let serial = "SELECT /*+ PARALLEL(2) */ o.id FROM orders o JOIN buyers b \
+                      ON b.id=o.buyer WHERE b.region=9";
+        check(s, serial, &[5]);
+        let grouped = "SELECT buyer FROM orders USE INDEX() IGNORE INDEX(PRIMARY) \
+                       GROUP BY buyer HAVING count(*) > 1 ORDER BY buyer";
+        check(s, grouped, &[1]);
+    });
+}
+
+#[test]
+fn planner_fallback_is_local_to_the_constrained_input() {
+    use optimizer::access::PrimaryKeySelection;
+    use optimizer::plan::{AccessStrategy, JoinMethod, Source};
+    with_tables(|s| {
+        let sql = "SELECT id FROM orders USE INDEX(orders_buyer) IGNORE INDEX(PRIMARY) \
+                   WHERE buyer=1 AND id>=2 ORDER BY id DESC LIMIT 2";
+        check(s, sql, &[4, 3]);
+        inspect(s, sql, |p| {
+            assert!(has_sort(&p));
+            assert!(matches!(source(&p), Source::Scan {
+                access: AccessStrategy::Base(PrimaryKeySelection::Full), ..
+            }));
+        });
+        let sql = "SELECT o.id FROM buyers b IGNORE INDEX(PRIMARY) JOIN orders o \
+                   ON o.buyer=b.id WHERE b.id=2";
+        check(s, sql, &[5]);
+        inspect(s, sql, |p| {
+            let Source::Join { plan, positions: None } = source(&p) else { panic!("expected SQL order") };
+            assert!(matches!(driver(plan), PrimaryKeySelection::Full));
+            assert!(matches!(join_root(plan).method, JoinMethod::Index { .. }));
+        });
+        let sql = "SELECT o.id FROM buyers b JOIN orders o IGNORE INDEX(orders_buyer) \
+                   ON o.buyer=b.id WHERE b.id=2";
+        check(s, sql, &[5]);
+        inspect(s, sql, |p| {
+            let Source::Join { plan, positions: None } = source(&p) else { panic!("expected SQL order") };
+            assert!(matches!(driver(plan), PrimaryKeySelection::Point(_)));
+            assert!(matches!(join_root(plan).method, JoinMethod::NestedLoop));
+        });
+    });
+}
+
+#[test]
+fn planner_fallback_never_discards_required_semantics() {
+    with_tables(|s| {
+        for sql in [
+            "SELECT id FROM orders IGNORE INDEX(PRIMARY) FORCE INDEX(orders_buyer) WHERE buyer=1",
+            "SELECT id FROM orders FORCE INDEX(orders_buyer) IGNORE INDEX(PRIMARY) WHERE buyer=1",
+            "SELECT b.id FROM buyers b JOIN orders o FORCE INDEX(orders_buyer) ON b.id=o.buyer",
+            "SELECT id FROM orders SAMPLE(10)",
+            "SELECT id FROM orders AS OF SNAPSHOT 1",
+            "SELECT id FROM orders PARTITION(p0)",
+            "SELECT buyer FROM orders GROUP BY buyer WITH ROLLUP",
+            "SELECT id FROM buyers INTERSECT SELECT id FROM orders",
+            "SELECT SQL_CALC_FOUND_ROWS id FROM orders LIMIT 1",
+        ] {
+            let error = crate::into_diagnostic(query(s, sql).unwrap_err()).unwrap();
+            assert_eq!(error.state, sql_error::SqlState::FEATURE_NOT_SUPPORTED, "{sql}");
+        }
+    });
+}
+
+#[test]
 fn join_extensions_change_only_legal_alternatives() {
     use optimizer::{cost::ProbeKind, plan::{JoinMethod, Source}};
     with_tables(|s| {

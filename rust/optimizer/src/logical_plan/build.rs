@@ -27,7 +27,6 @@ pub fn logical_plan(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported
     // Named window columns track dependencies. Each bound window call
     // already carries the resolved partition, ordering and frame.
     if query.options.calc_found_rows
-        || query.options.straight_join
         || query.lock.is_some()
         || query.output_target.is_some()
         || query.grouping.as_ref().is_some_and(|group| group.rollup)
@@ -309,6 +308,13 @@ pub(super) fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>,
             if id != RelationIndex(n) {
                 return Err(Unsupported);
             }
+            // The SELECT modifier constrains only this block's inner edges.
+            // Use the same order barrier as an explicit a STRAIGHT_JOIN b.
+            let kind = if query.options.straight_join && kind == JoinKind::Inner {
+                JoinKind::Straight
+            } else {
+                kind
+            };
             let right = input(id, relation)?;
             plan = Some(match plan {
                 None => right,

@@ -32,6 +32,24 @@ use query::{
     ColumnRef, Expr, FulltextMatch, Predicate, RelationIndex, RelationRef, TableIndexHints,
 };
 
+/// Decide before consuming a binding. When this stage cannot model the
+/// supplied hints, a base read is legal only for advisory clauses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum IndexPolicy {
+    Search,
+    FullScan,
+}
+
+impl IndexPolicy {
+    pub(super) fn for_unmodeled_hints(hint: Option<&TableIndexHints<'_>>) -> Result<Self, Unsupported> {
+        match hint {
+            None => Ok(Self::Search),
+            Some(h) if h.force => Err(Unsupported),
+            Some(_) => Ok(Self::FullScan),
+        }
+    }
+}
+
 impl<C: PlanCatalog> Planner<'_, C> {
     pub(super) fn plan_scan<'sql>(
         &mut self,
@@ -41,15 +59,12 @@ impl<C: PlanCatalog> Planner<'_, C> {
         limit: crate::RowLimit,
         parallel: bool,
     ) -> Result<Source<'sql, C::Table, C::Index>, C::Error> {
+        let hint = source.index_hints.as_ref();
+        let policy = IndexPolicy::for_unmodeled_hints(hint.filter(|h| h.multiple))?;
         let mut input = self.catalog.take_table(source)?;
         spec.remove_redundant_distinct(&input, self.catalog)?;
-        let hint = source.index_hints.as_ref();
-        if hint.is_some_and(|h| h.multiple) {
-            return Err(Unsupported.into());
-        }
-
         let access = if let Some((column, search)) = match_predicate(&spec.filter) {
-            if hint.is_some() || parallel || spec.distinct || !input.fulltext {
+            if hint.is_some() || spec.distinct || !input.fulltext {
                 return Err(Unsupported.into());
             }
             let matched = FulltextMatch {
@@ -65,8 +80,17 @@ impl<C: PlanCatalog> Planner<'_, C> {
             spec.filter.clear();
             access
         } else {
-            let goal = ScanGoal::new(spec, input.origin.primary_key, limit);
-            let (access, ordered) = self.ordinary_scan(spec, &input, hint, &goal)?;
+            if !input.ordinary {
+                return Err(Unsupported.into());
+            }
+            self.catalog.require_base(&input.handle)?;
+            let (access, ordered) = match policy {
+                IndexPolicy::FullScan => (AccessStrategy::Base(PrimaryKeySelection::Full), false),
+                IndexPolicy::Search => {
+                    let goal = ScanGoal::new(spec, input.origin.primary_key, limit);
+                    self.ordinary_scan(spec, &input, hint, &goal)?
+                }
+            };
             spec.skip_sort = ordered;
             match access {
                 AccessStrategy::Base(PrimaryKeySelection::Full) if parallel => {
@@ -92,10 +116,6 @@ impl<C: PlanCatalog> Planner<'_, C> {
         hint: Option<&TableIndexHints<'_>>,
         goal: &ScanGoal,
     ) -> Result<(AccessStrategy<C::Index>, bool), C::Error> {
-        if !input.ordinary {
-            return Err(Unsupported.into());
-        }
-        self.catalog.require_base(&input.handle)?;
         if hint.is_none() && !spec.filter.is_empty() {
             if let Some((storage, key)) = self.catalog.tuple_index(&input.handle, &spec.filter)? {
                 let access = AccessStrategy::Index {

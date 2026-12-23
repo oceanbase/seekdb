@@ -50,7 +50,8 @@ pub(crate) fn bind_table_index_hints(hints: &[Node]) -> Option<TableIndexHints<'
     let first = hints.first()?;
     Some(TableIndexHints {
         exclude: query::index_hint_kind(first) == IndexHintKind::Ignore,
-        force: query::index_hint_kind(first) == IndexHintKind::Force,
+        // Multiple clauses can use a full scan only if none requires an index.
+        force: hints.iter().any(|hint| query::index_hint_kind(hint) == IndexHintKind::Force),
         multiple: hints.len() > 1,
         names: query::index_hint_names(first).iter().map(Node::as_text).collect(),
     })

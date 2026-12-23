@@ -13,8 +13,15 @@
 // limitations under the License.
 
 //! Dispatch sources to their planners. Nested queries re-enter Planner::block.
-use super::{scan, subquery, BlockMode, Planner, ProjectionSpec};
+use super::{scan::{self, IndexPolicy}, subquery, BlockMode, Planner, ProjectionSpec};
 use crate::{plan::*, LogicalPlan, PlanCatalog, Unsupported};
+
+/// The policy belongs to this input only. Codegen receives the chosen
+/// access method, never the hint or the search policy.
+pub(super) struct PlannedInput<'sql, T, I> {
+    pub input: Input<'sql, T, I>,
+    pub policy: IndexPolicy,
+}
 
 impl<C: PlanCatalog> Planner<'_, C> {
     pub(super) fn source<'sql>(
@@ -24,9 +31,6 @@ impl<C: PlanCatalog> Planner<'_, C> {
         limit: crate::RowLimit,
         mode: BlockMode,
     ) -> Result<Source<'sql, C::Table, C::Index>, C::Error> {
-        if mode == BlockMode::Parallel && !matches!(node, LogicalPlan::Scan { .. }) {
-            return Err(Unsupported.into());
-        }
         Ok(match node {
             mut node if mode == BlockMode::Correlated => {
                 node.collect_inner_filters(&mut spec.filter)?;
@@ -64,8 +68,8 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 predicates,
                 test,
             } => Source::SubqueryFilter {
-                outer: self.input(*outer, BlockMode::Serial)?,
-                inner: self.input(*inner, BlockMode::Serial)?,
+                outer: self.plan_input(*outer, BlockMode::Serial)?.input,
+                inner: self.plan_input(*inner, BlockMode::Serial)?.input,
                 use_membership: subquery::use_membership(&predicates, &test),
                 predicates,
                 test,
@@ -85,7 +89,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
             }
             LogicalPlan::OneRow => Source::OneRow,
             LogicalPlan::Values { cells } => Source::Values(cells),
-            LogicalPlan::Inline { .. } => Source::Inline(self.input(node, BlockMode::Serial)?),
+            LogicalPlan::Inline { .. } => Source::Inline(self.plan_input(node, BlockMode::Serial)?.input),
             LogicalPlan::ScalarSubquery { input } => {
                 Source::ScalarSubquery(Box::new(self.block(*input, BlockMode::Serial)?))
             }
@@ -93,13 +97,16 @@ impl<C: PlanCatalog> Planner<'_, C> {
         })
     }
 
-    pub(super) fn input<'sql>(
+    pub(super) fn plan_input<'sql>(
         &mut self,
         node: LogicalPlan<'sql>,
         mode: BlockMode,
-    ) -> Result<Input<'sql, C::Table, C::Index>, C::Error> {
-        Ok(match node {
-            LogicalPlan::Scan { table, .. } if table.index_hints.is_none() => {
+    ) -> Result<PlannedInput<'sql, C::Table, C::Index>, C::Error> {
+        let mut policy = IndexPolicy::Search;
+        let input = match node {
+            LogicalPlan::Scan { table, .. } => {
+                // Join probes cannot enforce index hint lists.
+                policy = IndexPolicy::for_unmodeled_hints(table.index_hints.as_ref())?;
                 let table = self.catalog.take_table(&table)?;
                 if !table.ordinary {
                     return Err(Unsupported.into());
@@ -133,6 +140,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 },
             },
             _ => return Err(Unsupported.into()),
-        })
+        };
+        Ok(PlannedInput { input, policy })
     }
 }

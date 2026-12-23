@@ -163,6 +163,8 @@ pub struct Sampling {
     pub seed: Option<i64>,
 }
 
+/// Names and exclusion describe the first clause. With multiple clauses
+/// only the presence of FORCE is known across the complete list.
 pub struct TableIndexHints<'sql> {
     pub exclude: bool,
     pub force: bool,

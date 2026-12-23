@@ -23,7 +23,7 @@ mod search;
 pub use crate::catalog::JoinStats;
 pub use search::{order, Edge, IndexKeys, Input, Search};
 
-use super::{BlockMode, Planner};
+use super::{scan::IndexPolicy, BlockMode, Planner};
 use crate::access::{local_relation, read_primary, PrimaryKeySelection};
 use crate::plan::{self, Join, JoinMethod, JoinPlan, Source};
 use crate::{LogicalPlan, PlanCatalog, Unsupported};
@@ -101,8 +101,9 @@ impl<C: PlanCatalog> Planner<'_, C> {
         if matches!(node, LogicalPlan::OneRow) && inputs.is_empty() {
             return Ok(JoinPlan::OneRow);
         }
+        let driver = self.plan_input(node, BlockMode::Serial)?;
         let mut root = JoinPlan::Driver {
-            input: self.input(node, BlockMode::Serial)?,
+            input: driver.input,
             selection: PrimaryKeySelection::Full,
         };
         let nullable = inputs
@@ -115,7 +116,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
             let early: Vec<_> = filters
                 .extract_if(.., |p| !anti && !nullable && self.optimizer.can_push(p, width))
                 .collect();
-            if plain && width == 1 && !early.is_empty() {
+            if plain && driver.policy == IndexPolicy::Search && width == 1 && !early.is_empty() {
                 if let JoinPlan::Driver {
                     input: plan::Input::Table { origin, .. },
                     selection,
@@ -135,7 +136,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 return Err(Unsupported.into());
             }
             let inner_mode = if lateral { BlockMode::Correlated } else { BlockMode::Serial };
-            let inner = self.input(right, inner_mode)?;
+            let inner = self.plan_input(right, inner_mode)?;
             // A post-join predicate must not decide whether an outer row matched.
             let use_where = !nullable && kind == JoinKind::Inner;
             let keys = conditions
@@ -145,7 +146,12 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 .filter_map(|p| keys::join_keys(p, RelationIndex(width)))
                 .take(if plain { usize::MAX } else { 1 });
             let rows = outer_rows.and_then(|n| estimates.get(width)?.probe_rows(n));
-            let method = method::join_method(self.catalog, self.optimizer.probe_cost, rows, &inner, kind, keys)?;
+            let method = match inner.policy {
+                IndexPolicy::FullScan => JoinMethod::NestedLoop,
+                IndexPolicy::Search => {
+                    method::join_method(self.catalog, self.optimizer.probe_cost, rows, &inner.input, kind, keys)?
+                }
+            };
             if !matches!(method, JoinMethod::Primary(_)) {
                 outer_rows = rows.map(|r| r.output);
             }
@@ -154,7 +160,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
             }
             root = JoinPlan::Join(Box::new(Join {
                 outer: root,
-                inner,
+                inner: inner.input,
                 kind,
                 lateral,
                 conditions,

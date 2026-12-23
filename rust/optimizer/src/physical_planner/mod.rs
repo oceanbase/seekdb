@@ -64,6 +64,12 @@ impl<C: PlanCatalog> Planner<'_, C> {
             mut spec,
             limit,
         } = Block::split(node)?;
+        // Decline optional paths before consuming the source or its catalog
+        // bindings. A missed optimization must not mask a planning error.
+        let mode = match mode {
+            BlockMode::Parallel if !matches!(source, LogicalPlan::Scan { .. }) => BlockMode::Serial,
+            _ => mode,
+        };
         let input = self.source(source, &mut spec, limit, mode)?;
         Ok(spec.finish(input, limit)?)
     }
