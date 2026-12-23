@@ -2061,3 +2061,15 @@ func TestEmptyFailedTransaction(t *testing.T) {
 		t.Fatalf("rollback: %v %c", err, c.TxStatus())
 	}
 }
+
+func TestBatchSyntaxPosition(t *testing.T) {
+	ctx, c := connect(t)
+	for _, sql := range []string{"SELECT 5 ; SELECT 6 + ; SELECT 7", "select '树;叶'; /* 注释 */ select 1; select 2 + ;"} {
+		results, err := c.Exec(ctx, sql).ReadAll()
+		want := int32(len([]rune(sql[:strings.LastIndex(sql, "+ ;")+2])) + 1)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42601" || pg.Position != want || len(results) != 0 {
+			t.Fatalf("%q expected parse failure at %d before execution, got %#v %v", sql, want, pg, results)
+		}
+	}
+}

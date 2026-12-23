@@ -667,8 +667,17 @@ impl Session {
         let mut start = 0;
         for end in parts.ends {
             let text = sql.get(start..end).ok_or_else(sql_error::unsupported)?;
+            let parsed = crate::statement::parse_postgres(
+                text.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, settings,
+            ).map_err(|mut error| {
+                // Syntax positions refer to the complete Query message. Only
+                // count the preceding UTF-8 characters on the error path.
+                if let Some(position) = &mut error.position {
+                    *position += sql[..start].chars().count();
+                }
+                error::Error::from(error)
+            })?;
             start = end;
-            let parsed = parse(text.as_bytes(), settings)?;
             if !parsed.is_empty() {
                 statements.push(text);
             }
