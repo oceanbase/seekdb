@@ -921,6 +921,7 @@ fn convert_representation(
         | Oid::POINT_ARRAY
         | Oid::NUMERIC_ARRAY
         | Oid::BOOL_ARRAY
+        | Oid::ACLITEM_ARRAY
         | Oid::NAME_ARRAY
         | Oid::VARCHAR_ARRAY
         | Oid::BPCHAR_ARRAY
@@ -970,6 +971,12 @@ fn convert_representation(
                             item.extend(std::iter::repeat_n(' ', width - item.chars().count()));
                         }
                     }
+                }
+            }
+            if target == Oid::ACLITEM_ARRAY {
+                for item in array.elements.iter_mut().flatten() {
+                    *item = item.parse::<sql_types::postgres::acl::AclItem>()
+                        .map_err(FunctionError::InvalidAclItem)?.to_string();
                 }
             }
             if target == Oid::NUMERIC_ARRAY {

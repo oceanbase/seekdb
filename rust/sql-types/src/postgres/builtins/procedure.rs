@@ -1276,6 +1276,7 @@ macro_rules! builtin_procedures {
             CEIL_NUMERIC = 1711: ceil(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(ceil);
             FLOOR_NUMERIC = 1712: floor(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(floor);
             SQRT_NUMERIC = 1730: sqrt(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(square_root);
+            NUMERIC_SQRT = 1731: numeric_sqrt(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(square_root);
             CEILING_NUMERIC = 2167: ceiling(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(ceil);
             CEIL_FLOAT8 = 2308: ceil(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(ceil);
             FLOOR_FLOAT8 = 2309: floor(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(floor);
@@ -1776,6 +1777,8 @@ macro_rules! builtin_procedures {
             INT4_MUL_CASH = 862: int4_mul_cash(INT4, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 917 "*";
             INT2_MUL_CASH = 863: int2_mul_cash(INT2, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 918 "*";
             ACLINSERT = 1035: aclinsert(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 966 "+";
+            ACLCONTAINS = 1037: aclcontains(ACLITEM_ARRAY, ACLITEM) -> BOOL, null Strict, Immutable, Propagate, scalar(session), implementation Implementation::Session(SessionFunction::AclContains), operator 968 "@>";
+            ACLEXPLODE = 1689: aclexplode(ACLITEM_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AclExplode);
             ACLREMOVE = 1036: aclremove(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 967 "-";
             DATE_PL_INTERVAL = 2071: date_pl_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_pl_interval), operator 1076 "+";
             DATE_MI_INTERVAL = 2072: date_mi_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_mi_interval), operator 1077 "-";

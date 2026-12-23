@@ -1084,7 +1084,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let lsn = self.access.instance.engine().current_wal_lsn()?;
                 Ok(ScalarValue::bigint(sql_types::postgres::Lsn(lsn).packed()))
             }
-            (MakeAclItem | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
+            (MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
                 | TypePrivilege | SchemaPrivilege | DatabasePrivilege | LanguagePrivilege | LargeObjectPrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
             (BrinSummarize | BrinDesummarize, [index, block]) => {
@@ -1410,6 +1410,10 @@ impl Calls<'_> {
                     system_view::text(ext.description),
                 ]);
                 Ok(Box::new(rows))
+            }
+            (SessionFunction::AclExplode, [raw]) => {
+                let rows = self.explode_acl(raw).map_err(function_error)?;
+                Ok(Box::new(rows.into_iter()))
             }
             (SessionFunction::OptionsToTable, [raw]) => {
                 let raw = text_arg(raw).map_err(function_error)?;

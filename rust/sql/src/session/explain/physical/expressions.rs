@@ -1147,6 +1147,8 @@ pub(super) fn term(
                 RegexpMatches => "regexp_matches",
                 RegexpSplitTable => "regexp_split_to_table",
                 StringToTable => "string_to_table",
+                AclExplode => "aclexplode",
+                AclContains => "aclcontains",
                 OptionsToTable => "pg_options_to_table",
                 PartitionTree => "pg_partition_tree",
                 PartitionAncestors => "pg_partition_ancestors",
