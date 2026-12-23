@@ -66,18 +66,6 @@ pub struct StatementSplits {
     pub error_kind: ParseErrorKind,
 }
 
-pub struct WeightStringDefinition<'a> {
-    pub length: &'a [Node],
-    pub binary: bool,
-    pub levels: &'a [Node],
-}
-
-pub struct WeightStringLevel<'a> {
-    pub numbers: &'a [Node],
-    pub descending: bool,
-    pub reverse: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AliasForm {
     Absent,
@@ -142,22 +130,6 @@ pub struct ViewDefinition<'a> {
     pub replace: bool,
     pub alter: bool,
     pub check: ViewCheck,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum OutlineSource {
-    None,
-    Statement,
-    SqlId,
-}
-
-pub(crate) struct OutlineDefinition<'a> {
-    pub relation: &'a Node,
-    pub format: bool,
-    pub replace: bool,
-    pub source: OutlineSource,
-    pub has_target: bool,
-    pub valid_hint: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -280,13 +252,6 @@ pub struct IndexParserProperty<'a> {
     pub kind: IndexParserPropertyKind,
     pub number: i64,
     pub text: &'a [u8],
-}
-
-pub struct VectorIndexParameter<'a> {
-    pub name: &'a str,
-    pub text: &'a [u8],
-    pub integer: i64,
-    pub number: bool,
 }
 
 pub struct LiteralReference<'a> {

@@ -176,15 +176,6 @@ pub struct TypeSyntax<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum VectorMetric {
-    Unspecified,
-    Cosine,
-    Dot,
-    Euclidean,
-    Manhattan,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JsonResponse {
     Unspecified,
     Error,

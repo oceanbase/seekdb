@@ -267,9 +267,6 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
             return None;
         }
     }
-    if query.is_approximate() {
-        return None;
-    }
     Some((parallel, timeout))
 }
 
@@ -385,9 +382,6 @@ fn bind_query_block<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     if !query.has_only_binding_clauses() { return Ok(None); }
-    if query.is_approximate() {
-        return Ok(None);
-    }
     let state = ParseState::default();
     let query_scope = namespace::QueryScope {
         original_sql, depth, deferred_child_checks, deferred_fulltext_checks: deferred_child_checks,

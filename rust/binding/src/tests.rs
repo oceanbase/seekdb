@@ -169,23 +169,6 @@ fn decimal_and_utf8_widths_survive_union_binding() {
 }
 
 #[test]
-fn unsupported_collection_expressions_do_not_produce_bound_columns() {
-    for sql in [
-        b"SELECT [1,2,3]".as_slice(),
-        b"SELECT MAP(1,2)",
-        b"SELECT VECTOR_DISTANCE([1,2],[2,3],MANHATTAN)",
-        b"SELECT * FROM UNNEST([1,2])",
-        b"SELECT id FROM db.tab ORDER BY id APPROX LIMIT 1",
-    ] {
-        let parsed = parse_query(sql);
-        assert!(matches!(
-            bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-            Ok(None)
-        ), "{}", String::from_utf8_lossy(sql));
-    }
-}
-
-#[test]
 fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
     let context = BindingContext { view_definition: true, ..BindingContext::default() };
     for sql in [
@@ -389,20 +372,6 @@ fn generated_source_names_skip_visible_aliases_and_share_the_supplied_sequence()
 }
 
 #[test]
-fn implicit_generator_names_follow_preceding_values_and_skip_alias_collisions() {
-    let sql = b"WITH c AS (VALUES (1)) SELECT FUNC_TABLE2.* FROM c AS FUNC_TABLE1, TABLE(GENERATOR(2))";
-    let parsed = parse_query(sql);
-    let sequence = std::cell::Cell::new(0);
-    let context = BindingContext { generated_source_sequence: Some(&sequence), ..BindingContext::default() };
-    let query = bind_query(parsed.root(), sql, context, &TestCatalog)
-        .unwrap().expect("implicit function table binds after allocating its name");
-    assert!(matches!(&query.relations[1],
-        RangeTableEntry::Generator { alias, generated_id: Some(2), .. } if alias.as_ref() == b"FUNC_TABLE2"));
-    assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
-    assert_eq!(sequence.get(), 2);
-}
-
-#[test]
 fn literal_union_passes_its_allocated_name_to_the_optimizer_adapter() {
     let sql = b"SELECT 1 AS n UNION ALL SELECT 2";
     let parsed = parse_query(sql);
@@ -414,45 +383,6 @@ fn literal_union_passes_its_allocated_name_to_the_optimizer_adapter() {
     assert_eq!(rows.len(), 2);
     assert_eq!(generated, Some((5, b"VALUES_TABLE5".to_vec())));
     assert_eq!(sequence.get(), 5);
-}
-
-#[test]
-fn generator_table_exposes_column_value_through_star_only() {
-    let sql = b"SELECT g.* FROM TABLE(GENERATOR(3)) g";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap().expect("generator source binds");
-    assert!(matches!(query.relations[0], RangeTableEntry::Generator { .. }));
-    assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
-    let sql = b"SELECT g.COLUMN_VALUE FROM TABLE(GENERATOR(3)) g";
-    let parsed = parse_query(sql);
-    assert!(matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(e) if LookupError::missing(&e).is_some()));
-    let sql = b"SELECT g.* FROM TABLE(GeNeRaToR(3)) g ORDER BY g.COLUMN_VALUE DESC";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap().expect("qualified generated output can be sorted after star expansion");
-    assert!(matches!(query.relations[0], RangeTableEntry::Generator { name: b"generator", .. }));
-    assert!(query.order[0].descending);
-}
-
-#[test]
-fn generator_binds_numeric_literals_and_parameters_at_prepare() {
-    let bind_argument = |sql: &[u8]| {
-        let parsed = parse_query(sql);
-        let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-            .unwrap().unwrap();
-        let RangeTableEntry::Generator { argument, .. } = &query.relations[0] else {
-            panic!("expected a bound generator source");
-        };
-        argument.clone()
-    };
-    let decimal = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(2.50)) g");
-    assert!(matches!(decimal, Expr::Literal(literal) if literal.bytes.as_ref() == b"2.50"));
-    let integer = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(-1)) g");
-    assert!(matches!(integer, Expr::SignedInteger { value: -1, .. }));
-    let parameter = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR($1)) g");
-    assert!(matches!(parameter, Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. })));
 }
 
 #[test]

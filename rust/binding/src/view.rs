@@ -16,7 +16,7 @@ use crate::namespace::LookupError;
 use crate::scalar::ExpressionScope;
 use std::{cell::RefCell, collections::{hash_map::Entry, HashMap}, rc::Rc};
 
-use parser::{Node, ParseMode, Parsed, SqlMode, StackBounds};
+use parser::{ParseMode, Parsed, SqlMode, StackBounds};
 
 use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
@@ -103,19 +103,6 @@ impl ViewDefinitions {
         Some(unsafe { &*definition })
     }
 
-    fn parse_generated(&self, sql: Vec<u8>) -> Option<(&Node, &[u8])> {
-        let bounds = StackBounds { low: self.bounds.low, high: self.bounds.high };
-        let parsed = parser::parse(&sql, self.mode, ParseMode::Sql, bounds).ok()?;
-        if parsed.parameters() != 0 {
-            return None;
-        }
-        let definition = Box::new(StoredDefinition { sql, parsed });
-        let ptr = core::ptr::from_ref(definition.as_ref());
-        self.generated.borrow_mut().push(definition);
-        // SAFETY: The append-only owner retains the immutable heap allocation until the request ends.
-        let definition = unsafe { &*ptr };
-        Some((definition.parsed.root(), &definition.sql))
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -138,9 +125,6 @@ impl<'sql> ViewScope<'_, 'sql> {
         self.ancestor.is_some()
     }
 
-    pub(crate) fn parse_generated(self, sql: Vec<u8>) -> Option<(&'sql parser::Node, &'sql [u8])> {
-        self.definitions?.parse_generated(sql)
-    }
 }
 
 pub(crate) fn bind_view<'sql, C: BindingCatalog>(

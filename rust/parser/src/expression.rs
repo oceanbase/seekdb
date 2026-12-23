@@ -16,7 +16,7 @@ use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
     FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
     JsonScalars, JsonWrapper, LiteralKind, MembershipSource, TypeName,
-    TypeSyntax, UnaryOperator, VectorMetric,
+    TypeSyntax, UnaryOperator,
 };
 use crate::node::{Kind, Node};
 use crate::query::{child, list};
@@ -357,21 +357,6 @@ pub(crate) fn call_arguments(mut call: &Node) -> &[Node] {
         };
     }
 }
-pub(crate) fn weight_string_definition(call: &Node) -> crate::ast::WeightStringDefinition<'_> {
-    let cast_type = child(call, Kind::WeightStringType);
-    crate::ast::WeightStringDefinition {
-        length: cast_type.map_or(&[], |node| node.children.as_slice()),
-        binary: cast_type.is_some_and(|node| node.value != 0),
-        levels: list(call, Kind::WeightStringLevels),
-    }
-}
-pub(crate) fn weight_string_level(level: &Node) -> crate::ast::WeightStringLevel<'_> {
-    crate::ast::WeightStringLevel {
-        numbers: &level.children,
-        descending: level.value & 1 != 0,
-        reverse: level.value & 2 != 0,
-    }
-}
 pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
     if child(aggregate, Kind::Distinct).is_some() {
         AggregateQuantifier::Distinct
@@ -420,53 +405,9 @@ impl Node {
         (name.value == 0).then(|| (name.text.as_str(), call_arguments(call)))
     }
 
-    pub fn map_literal_entries(&self) -> Option<&[Node]> {
-        let call = self.unparenthesized();
-        (call.kind == Kind::MapLiteral).then(|| call_arguments(call))
-    }
-
     pub fn array_literal_elements(&self) -> Option<&[Node]> {
         let call = self.unparenthesized();
         (call.kind == Kind::ArrayLiteral).then(|| call_arguments(call))
-    }
-
-    pub fn array_lambda_call(&self) -> Option<(Kind, &Node, &[Node])> {
-        let call = self.unparenthesized();
-        matches!(call.kind, Kind::ArrayMap | Kind::ArrayFilter | Kind::ArrayFirst | Kind::ArraySortBy)
-            .then(|| (call.kind, collection_lambda(call), call_arguments(call)))
-    }
-
-    pub fn lambda_signature(&self) -> (&[Node], &Node) {
-        (lambda_parameters(self), lambda_body(self))
-    }
-
-    pub fn lambda_parameter(&self, name: &[u8]) -> Option<usize> {
-        lambda_parameters(self).iter().position(|parameter| parameter.as_text() == name)
-    }
-
-    pub fn lambda_body_references_column(&self) -> bool {
-        let mut pending = vec![(self, lambda_body(self))];
-        while let Some((lambda, expression)) = pending.pop() {
-            if let Some(path) = expression.column_path() {
-                if !matches!(path, [name] if lambda.lambda_parameter(name.as_text()).is_some()) {
-                    return true;
-                }
-            } else if expression.as_query().is_some() || expression.scalar_query().is_some() {
-                continue;
-            } else if expression.kind == Kind::Lambda {
-                pending.push((expression, lambda_body(expression)));
-            } else {
-                pending.extend(expression.children.iter().map(|child| (lambda, child)));
-            }
-        }
-        false
-    }
-
-    pub fn has_duplicate_lambda_parameters(&self) -> bool {
-        let parameters = lambda_parameters(self);
-        parameters.iter().enumerate().any(|(index, parameter)| {
-            parameters[..index].iter().any(|previous| previous.as_text() == parameter.as_text())
-        })
     }
 
     pub fn array_subscripts(&self) -> Option<(&Node, &[Node])> {
@@ -513,12 +454,6 @@ impl Node {
         (call.kind == Kind::ArrayMembership).then(|| call_arguments(call))
     }
 
-    pub fn vector_metric_call(&self) -> Option<(bool, &[Node], VectorMetric)> {
-        let call = self.unparenthesized();
-        matches!(call.kind, Kind::VectorDistance | Kind::VectorSimilarity)
-            .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
-    }
-
     /// Only CONVERT(value USING charset) has an encoding argument in the syntax.
     pub fn convert_charset(&self) -> Option<(&Node, &[u8])> {
         let ("convert", [value, charset]) = self.unqualified_function()? else { return None };
@@ -529,14 +464,6 @@ impl Node {
         let name = literal.text;
         (!literal.concatenated && !name.is_empty() && name.iter()
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')).then_some((value, name))
-    }
-
-    pub fn weight_string_options(&self) -> crate::WeightStringDefinition<'_> {
-        weight_string_definition(self.unparenthesized())
-    }
-
-    pub fn weight_level(&self) -> crate::WeightStringLevel<'_> {
-        weight_string_level(self)
     }
 
     pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {
@@ -1215,25 +1142,6 @@ pub(crate) fn frame_bound_has_unit(bound: &Node) -> bool {
 }
 pub(crate) fn frame_bound_unit(bound: &Node) -> &Node {
     &bound.children[0].children[1]
-}
-pub(crate) fn lambda_parameters(lambda: &Node) -> &[Node] {
-    &lambda.children[0].children
-}
-pub(crate) fn lambda_body(lambda: &Node) -> &Node {
-    &lambda.children[1]
-}
-pub(crate) fn collection_lambda(call: &Node) -> &Node {
-    child(call, Kind::Lambda).unwrap()
-}
-pub(crate) fn vector_metric(call: &Node) -> VectorMetric {
-    match child(call, Kind::HiddenInt).map(|metric| metric.value) {
-        None => VectorMetric::Unspecified,
-        Some(0) => VectorMetric::Cosine,
-        Some(1) => VectorMetric::Dot,
-        Some(2) => VectorMetric::Euclidean,
-        Some(3) => VectorMetric::Manhattan,
-        _ => unreachable!(),
-    }
 }
 pub(crate) fn fulltext_columns(expression: &Node) -> &[Node] {
     list(expression, Kind::MatchColumns)

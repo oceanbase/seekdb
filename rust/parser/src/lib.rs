@@ -50,7 +50,7 @@ pub use ast::{
     StatementSplits, TableDefinition, TableOrganization, TableRowFormat, TableSelectMode,
     TransactionAccess, TransactionCommand, TransactionIsolation,
     TransactionSetting, TypeName, TypeSyntax, UnaryOperator, VariableScope,
-    VectorIndexParameter, VectorMetric, ViewCheck, ViewDefinition, WeightStringDefinition, WeightStringLevel,
+    ViewCheck, ViewDefinition,
 };
 pub use command::{ConfigurationAction, ConfigurationSyntax, RelationLock, RelationLockMode, setting_assignments};
 pub use ddl::{AlterTableOptionSyntax, RangeOption, StatementRuleSyntax, ViewRuleSyntax};
@@ -67,7 +67,6 @@ pub use ddl::{
     TableCopySyntax, TableIndexSource, TableIndexSyntax, TableMergeStrategy, TableMutationSyntax,
     TableNameSyntax,
 };
-pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
 pub use ddl::{
     PartitionAction, PartitionBoundSyntax, PartitionDatumSyntax, ConstraintTrigger, StatementTrigger, TriggerBody, TransitionName, SupportCommand,
     SupportSyntax,

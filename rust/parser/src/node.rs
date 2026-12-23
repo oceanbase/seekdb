@@ -21,7 +21,7 @@ pub(crate) use ast::NodeKind as Kind;
 pub use sql_types::query::NameConflict;
 
 pub(crate) fn valid_function_name(name: &str) -> bool {
-    !["any", "some", "value", "unknown", "hybrid_search"]
+    !["any", "some", "value", "unknown"]
         .iter().any(|invalid| name.eq_ignore_ascii_case(invalid))
 }
 
@@ -108,8 +108,6 @@ pub(crate) struct Select {
     pub options: Vec<Node>,
     pub projection: Vec<Node>,
     pub into: Option<Node>,
-    pub approximate: Option<Node>,
-    pub vector_parameters: Option<Node>,
     pub from: Vec<Node>,
     pub filter: Option<Node>,
     pub group_by: Option<Node>,
@@ -202,8 +200,6 @@ impl Select {
         order: Vec<Node>,
         limit: Option<Node>,
         lock: Option<Node>,
-        approximate: Option<Node>,
-        vector_parameters: Option<Node>,
     ) -> Result<Box<Self>, &'static str> {
         if self.parenthesized && (!order.is_empty() || limit.is_some()) {
             let table = Node::table(Node::select(self)?, None)?;
@@ -220,8 +216,6 @@ impl Select {
         }
         self.limit = limit.or(self.limit);
         self.lock = lock.or(self.lock);
-        self.approximate = approximate.or(self.approximate);
-        self.vector_parameters = vector_parameters.or(self.vector_parameters);
         Ok(self)
     }
 }
@@ -1755,8 +1749,6 @@ impl Node {
         if !query.hints.is_empty() {
             children.push(Self::new(Kind::Hints, query.hints));
         }
-        children.extend(query.approximate);
-        children.extend(query.vector_parameters);
         children.extend(query.with);
         Self::new(Kind::Select, children).value(u64::from(query.parenthesized) | (u64::from(query.values_list) << 1)).expression(0, 0)
     }

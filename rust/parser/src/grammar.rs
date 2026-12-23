@@ -173,11 +173,6 @@ fn keyword_function(word: &str) -> bool {
         .iter().any(|name| word.eq_ignore_ascii_case(name))
 }
 
-fn chain(first: Node, rest: Vec<(String, Node)>) -> Result<Node, &'static str> {
-    rest.into_iter()
-        .try_fold(first, |left, (op, right)| Node::binary(op, left, right))
-}
-
 fn boolean_chain(op: &str, first: Node, mut rest: Vec<Node>) -> Result<Node, &'static str> {
     if rest.is_empty() {
         return Ok(first);
@@ -597,7 +592,6 @@ peg::parser! {
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(name.into()).at(start,start+name.len()),
                     arg.into_iter().collect()).expression(start,end)
             }
-            / depth(level) value:collection_expression(level+1) { value }
             / depth(level) value:date_function(level+1) { value }
             / depth(level) value:string_function(level+1) { value }
             / depth(level) value:json_function(level+1) { value }
@@ -642,7 +636,6 @@ peg::parser! {
                     Some(rest) => { let mut values=vec![first]; values.extend(rest); Node::new(Kind::ExprList,values).expression(start,end) }
                 }
             }
-            / depth(level) value:fulltext_search(level+1) { value }
             / depth(level) start:position!() kw("row") "(" _ values:(expr(level+1) ** ("," _)) ")" end:position!() _ {?
                 Node::new(Kind::ExprList,values).expression(start,end)
             }
@@ -706,27 +699,6 @@ peg::parser! {
                     None => value,
                 }
             }
-        rule lambda(level: usize) -> Node = parameters:(name:ident() { vec![name] }
-                / "(" _ names:(ident() ++ ("," _)) ")" _ { names }) "->" _ value:expr(level) {
-                Node::new(Kind::Lambda,vec![Node::new(Kind::ExprList,parameters.into_iter().map(Node::name).collect()),value])
-            }
-        rule vector_metric() -> Node = value:(kw("cosine") { 0 } / kw("dot") { 1 } / kw("euclidean") { 2 } / kw("manhattan") { 3 }) {
-            Node::new(Kind::HiddenInt,vec![]).value(value)
-        }
-        rule collection_expression(level: usize) -> Node = start:position!() value:(
-                "[" _ args:expr_list(level) "]" { Node::callable(Kind::ArrayLiteral,args) }
-                / kind:(kw("array") { Kind::ArrayLiteral } / kw("map") { Kind::MapLiteral })
-                    "(" _ args:expr_list(level) ")" { Node::callable(kind,args) }
-                / kind:(kw("array_map") { Kind::ArrayMap } / kw("array_filter") { Kind::ArrayFilter }
-                    / kw("array_first") { Kind::ArrayFirst } / kw("array_sortby") { Kind::ArraySortBy })
-                    "(" _ function:lambda(level) "," _ args:expr_list(level) ")" {
-                    let mut result=Node::callable(kind,args);result.children.push(function);result
-                }
-                / kind:(kw("vector_distance") { Kind::VectorDistance } / kw("vector_similarity") { Kind::VectorSimilarity })
-                    "(" _ left:expr(level) "," _ right:expr(level) metric:("," _ value:vector_metric() { value })? ")" {
-                    let mut result=Node::callable(kind,vec![left,right]);result.children.extend(metric);result
-                }
-            ) end:position!() _ {? value.expression(start,end) }
         rule normalization_form() -> Node = start:position!() form:syntax_text(<$(
             keyword("nfc") / keyword("nfkc") / keyword("nfd") / keyword("nfkd"))>) end:position!() _ {
             Node::new(Kind::String,vec![]).text(form.to_ascii_uppercase()).at(start,end)
@@ -777,28 +749,6 @@ peg::parser! {
                     let mut children=vec![data,path,target,Node::new(Kind::HiddenInt,vec![]).value(u64::from(truncate.is_some())),Node::new(Kind::HiddenInt,vec![]).value(u64::from(ascii.is_some()))];
                     children.extend(options.into_children());Node::new(Kind::JsonValue,children).expression(start,end)
                 }
-        rule fulltext_argument(level: usize) -> Node
-            = ![b'+'|b'-'] value:signed_literal() { value } / parameter()
-            / value:atom(level) {?
-                if crate::expression::is_call_expression(&value) || matches!(value.kind,Kind::Binary|Kind::JsonValue|Kind::JsonQuery) { Ok(value) }
-                else { Err("literal or function search argument") }
-            }
-        rule fulltext_boosted_column() -> Node = column:column() "^" _ boost:signed_literal() {
-            Node::new(Kind::MatchColumn,vec![column,boost])
-        }
-        rule fulltext_search(level: usize) -> Node = start:position!() kw("match") "(" _ columns:(column() ++ ("," _)) ")" _ kw("against") "(" _ search:fulltext_argument(level)
-            search_mode:(kw("in") kw("natural") kw("language") kw("mode") expansion:(kw("with") kw("query") kw("expansion"))? { u64::from(expansion.is_some()) }
-                / kw("in") kw("boolean") kw("mode") { 2 } / kw("with") kw("query") kw("expansion") { 3 }
-                / kw("in") kw("match") kw("phrase") kw("mode") { 4 })? ")" end:position!() _ {?
-                Node::new(Kind::MatchAgainst,vec![Node::new(Kind::MatchColumns,columns),search]).value(search_mode.unwrap_or(0)).expression(start,end)
-            }
-            / start:position!() kw("match") "(" _ columns:(fulltext_boosted_column() ++ ("," _))
-                "," _ search:fulltext_argument(level) "," _ options:fulltext_argument(level) ")" end:position!() _ {?
-                Node::new(Kind::ElasticMatch,vec![Node::new(Kind::MatchColumns,columns),search,options]).expression(start,end)
-            }
-            / start:position!() kw("score") "(" _ ")" end:position!() _ {?
-                Node::new(Kind::MatchScore,vec![]).expression(start,end)
-            }
         rule postgres_substring(level: usize) -> Node
             = start:position!() keyword("substring") name_end:position!() _ "(" _
                 values:expr_list(level)? bounds:substring_bounds(level)? ")" end:position!() _ {?
@@ -1110,9 +1060,8 @@ peg::parser! {
             if let Some(alias)=alias { children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
             Node::new(Kind::JsonTable,children)
         }
-        rule table_collection(level: usize) -> Node = source:(
-            kw("table") "(" _ value:expr(level+1) ")" _ { (value,false) }
-            / kw("lateral")? &(
+        rule function_table(level: usize) -> Node = source:(
+            kw("lateral")? &(
                 qualified_ident() ("." _ qualified_ident())? "(" / kw("collation") kw("for")
                 / kw("current_date") / kw("current_timestamp") / kw("localtimestamp")
                 / kw("current_time") / kw("localtime") / kw("current_catalog") / kw("current_role")
@@ -1125,11 +1074,11 @@ peg::parser! {
                     let end = start + sql[start..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
                     Err(diagnostics.record("function in FROM",crate::Span { start, end }, failure))
                 } else {
-                    Ok((value,true))
+                    Ok(value)
                 }
             }
-        ) ordinality:(enabled(source.1) kw("with") kw("ordinality"))? alias:table_alias()?
-            columns:(enabled(source.1) (enabled(alias.is_none()) kw("as") / enabled(alias.is_some())) "(" _
+        ) ordinality:(kw("with") kw("ordinality"))? alias:table_alias()?
+            columns:((enabled(alias.is_none()) kw("as") / enabled(alias.is_some())) "(" _
                 cols:(fields:((name:ident() ty:pg_cast_type() {
                     let mut column=Node::name(name);
                     column.children.push(ty);
@@ -1137,44 +1086,14 @@ peg::parser! {
                 }) ++ ("," _)) { fields }
                 / enabled(alias.is_some()) names:(ident() ++ ("," _)) { names.into_iter().map(Node::name).collect() })
                 ")" _ { cols })? {
-            let mut children=vec![source.0];
+            let mut children=vec![source];
             if let Some(columns)=columns {
                 children.push(Node::new(Kind::DerivedColumns,columns));
             }
             if let Some(alias)=alias { children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
-            Node::new(Kind::TableCollection,children).value(if ordinality.is_some() { 2 } else { u64::from(source.1) })
+            Node::new(Kind::TableCollection,children).value(if ordinality.is_some() { 2 } else { 1 })
         }
-        rule unnest_unary(level: usize) -> Node = parts:unary_parts(level) {?
-            let mut operand=&parts.1;
-            while operand.kind==Kind::SetCollation {
-                operand=&crate::expression::call_arguments(operand)[0];
-            }
-            if operand.kind==Kind::UserAssignment { return Err("parenthesized assignment"); }
-            parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
-        }
-        rule unnest_argument(level: usize) -> Node = first:unnest_unary(level)
-            rest:("||" _ value:unnest_unary(level) { ("concat".into(),value) })* {? chain(first,rest) }
-        rule unnest_table(level: usize) -> Node = depth(level) start:position!() kw("unnest") "(" _
-            arguments:(unnest_argument(level+1) ++ ("," _)) ")" _
-            alias:(name:table_alias() columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns) })?
-            end:position!() {?
-                let mut children=vec![Node::new(Kind::ExprList,arguments)];
-                if let Some((alias,columns))=alias {
-                    children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)]));
-                    if let Some(columns)=columns {
-                        children.push(Node::new(Kind::DerivedColumns,columns.into_iter().map(Node::name).collect()));
-                    }
-                }
-                Node::new(Kind::UnnestTable,children).expression(start,end)
-            }
-        rule hybrid_search_literal() -> Node = value:signed_literal() {?
-            if value.kind==Kind::Unary { Err("literal") } else { Ok(value) }
-        }
-        rule hybrid_search_table() -> Node = kw("hybrid_search") "(" _ table:hybrid_search_literal() "," _
-            parameters:(hybrid_search_literal()) ")" _ alias:table_alias()? {?
-                Node::table(Node::new(Kind::HybridSearchTable,vec![table,parameters]),alias)
-            }
-        rule relation(level: usize) -> Node = json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / only:(kw("only"))? lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
+        rule relation(level: usize) -> Node = json_table(level) / function_table(level) / only:(kw("only"))? lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
             / name:relation_name() (enabled(only.is_none()) "*" _)? {? Node::relation(name) })
             alias:table_alias()?
             columns:(enabled(source.kind==Kind::Select || (alias.is_some())) "(" _ names:(ident() ++ ("," _)) ")" _ { names })?
@@ -1446,22 +1365,12 @@ peg::parser! {
         rule query_expression(level: usize) -> Box<Select> = depth(level) with:with_clause(level)? first:intersection(level)
             rest:((kind:set_operator() right:intersection(level) { (kind,right) })*)
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
-            approximate:(start:position!() (kw("approx") / kw("approximate")) end:position!() { Node::new(Kind::Approximate,vec![]).at(start,end) })?
-            limit:select_limit(level)? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()?
+            limit:select_limit(level)? lock:lock()?
             trailing:(enabled(limit.is_none() && lock.is_some()) bound:select_limit(level) { bound })?
             {?
                 let value=rest.into_iter().try_fold(first,|left,(kind,right)| left.combine(kind,right))?;
-                let mut value=value.finish(order.unwrap_or_default(),limit.or(trailing),lock,approximate,parameters)?;
+                let mut value=value.finish(order.unwrap_or_default(),limit.or(trailing),lock)?;
                 value.with=with.or(value.with);Ok(value)
-            }
-        rule vector_parameter_value() -> Node
-            = value:number() { value.with_kind(Kind::Number) }
-            / value:bool_null() {? if value.kind==Kind::Bool { Ok(value) } else { Err("boolean vector query parameter") } }
-            / name:ident() { Node::name(name) }
-        rule vector_parameters() -> Node = kw("parameters") value:vector_parameter_list() { value }
-        rule vector_parameter_list() -> Node = "(" _ start:position!()
-            values:((name:ident() "=" _ value:vector_parameter_value() { Node::new(Kind::VectorParameter,vec![Node::name(name),value]) }) ++ ("," _)) end:position!() ")" _ {
-                Node::new(Kind::VectorParameters,values).at(start,end)
             }
         rule query_term(level: usize) -> Box<Select>
             = "(" _ value:query_expression(level+1) ")" _ { let mut value=value;value.parenthesized=true;value }
@@ -1919,20 +1828,8 @@ peg::parser! {
                 / (kw("bigserial") / kw("serial8")) { "bigint" }) end:position!() {?
                 Node::data_type(name, vec![], None, false, start, end)
             }
-        rule data_type() -> Node = collection_type(0)
-        rule collection_type(level: usize) -> Node = depth(level) start:position!() value:(
-                kw("array") "(" _ value:collection_type(level+1) ")" end:position!() _ {
-                    Node::new(Kind::CollectionType,vec![value]).at(start,end)
-                }
-                / kw("vector") "(" _ length:type_size() ")" end:position!() _ {
-                    Node::new(Kind::CollectionType,vec![length]).value(1).at(start,end)
-                }
-                / kw("map") "(" _ key:collection_type(level+1) "," _ value:collection_type(level+1) ")" end:position!() _ {
-                    Node::new(Kind::CollectionType,vec![key,value]).value(2).at(start,end)
-                }
-                / kw("sparsevector") { Node::new(Kind::CollectionType,vec![]).value(3).at(start,start+12) }
-                / scalar_type()
-            ) dimensions:(kw("array") ("[" _ type_size() "]" _)? end:position!() { vec![end] }
+        rule data_type() -> Node = start:position!() value:scalar_type()
+            dimensions:(kw("array") ("[" _ type_size() "]" _)? end:position!() { vec![end] }
                 / dims:("[" _ (type_size())? "]" end:position!() _ { end })* { dims }) {?
                 dimensions.into_iter().try_fold(value,|value,end| Node::new(Kind::CollectionType,vec![value]).expression(start,end))
             }
@@ -2094,7 +1991,7 @@ peg::parser! {
         rule pg_exclusion() -> Node
             = name:(kw("constraint") n:ident() { Node::name(n) })?
                 kw("exclude") gist:(kw("using") method:(kw("btree") { false } / kw("gist") { true }) { method })? "(" _
-                keys:((key:index_column(false, false) kw("with") op:syntax_text(<$("=" / "&&" / "-|-")>) _ { key.text(op.into()) }) ++ ("," _)) ")" _
+                keys:((key:index_column(false) kw("with") op:syntax_text(<$("=" / "&&" / "-|-")>) _ { key.text(op.into()) }) ++ ("," _)) ")" _
                 include:index_include()?
                 predicate:(kw("where") "(" _ condition:expr(0) ")" _ { condition })? props:constraint_property()* {
                 let mut args = vec![
@@ -2267,14 +2164,14 @@ peg::parser! {
                 if options.is_some() { parts.push(Node::new(Kind::PgRelationOptions, vec![])); }
                 Node::new(Kind::IndexColumn, parts).at(start,end).value(nulls.is_some().into())
             }
-        rule index_column(fulltext: bool, allow_opclass: bool) -> Node = value:(
+        rule index_column(allow_opclass: bool) -> Node = value:(
                 enabled(allow_opclass) &(ident() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { (value.at(start,end),Node::missing()) }
                 / &(ident() "(" _ ![b'0'..=b'9']) start:position!() value:expr(0) end:position!() { (value.at(start,end),Node::missing()) }
                 / name:ident() prefix:("(" _ value:type_size() ")" _ { value })? { (Node::name(name),Node::optional(prefix)) }
                 / "(" _ start:position!() value:expr(0) end:position!() ")" _ { (value.at(start,end),Node::missing()) })
             collation:(enabled(allow_opclass) kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
             class:(enabled(allow_opclass) !(kw("asc") / kw("desc") / kw("nulls")) name:relation_name() {? Node::relation(name) })?
-            direction:(start:position!() kind:(kw("asc") { Kind::Asc } / enabled(!fulltext) kw("desc") { Kind::Desc }) end:position!() { Node::new(kind,vec![]).at(start,end) })?
+            direction:(start:position!() kind:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc }) end:position!() { Node::new(kind,vec![]).at(start,end) })?
             nulls:(enabled(allow_opclass) kw("nulls") value:(kw("first") { 1 } / kw("last") { 2 }) { value })? {
                 let direction=Node::optional(direction);
                 let mut parts = vec![value.0, value.1, direction];
@@ -2282,25 +2179,14 @@ peg::parser! {
                 parts.extend(collation);
                 Node::new(Kind::IndexColumn, parts).value(nulls.unwrap_or(0))
             }
-        rule index_option() -> Node
-            = kw("with") value:vector_parameter_list() { value }
-        rule fulltext_property() -> Node
-            = kind:(kw("min_token_size") { Kind::ParserMinTokenSize } / kw("max_token_size") { Kind::ParserMaxTokenSize }
-                / kw("ngram_token_size") { Kind::ParserNgramTokenSize } / kw("min_ngram_size") { Kind::ParserMinNgramSize }
-                / kw("max_ngram_size") { Kind::ParserMaxNgramSize }) "=" _ value:type_size() { Node::new(kind,vec![value]) }
-            / kind:(kw("stopword_table") { Kind::ParserStopwordTable } / kw("dict_table") { Kind::ParserDictTable }
-                / kw("quantifier_table") { Kind::ParserQuantifierTable } / kw("ik_mode") { Kind::ParserIkMode }) "=" _ value:string() { Node::new(kind,vec![value]) }
-        rule fulltext_option() -> Node
-            = kw("with") kw("parser") name:ident() { Node::new(Kind::ParserName,vec![Node::name(name)]) }
-            / kw("parser_properties") ("=" _)? "(" _ values:(fulltext_property() ++ ("," _ / "")) ")" _ { Node::new(Kind::ParserProperties,values) }
         rule index_include() -> Vec<Node>
             = kw("include") "(" _ names:(ident() ++ ("," _)) ")" _ {
                 names.into_iter().map(Node::name).collect()
             }
-        rule index_kind() -> u64 = kw("unique") { 1 } / kw("spatial") { 2 } / kw("fulltext") { 3 } / kw("vector") { 6 }
+        rule index_kind() -> u64 = kw("unique") { 1 }
         rule index_definition() -> Node
             = constraint:(kw("constraint") name:ident() { name })? kw("unique")
-            nnd:nulls_not_distinct()? "(" _ columns:(index_column(false, false) ++ ("," _)) ")" _
+            nnd:nulls_not_distinct()? "(" _ columns:(index_column(false) ++ ("," _)) ")" _
             include:index_include()? props:constraint_property()* {
                 let mut index = ddl::Index {
                     kind:1 | (u64::from(nnd.unwrap_or(false)) << 3), name:constraint.map(Node::name), table:None, columns,
@@ -2310,9 +2196,6 @@ peg::parser! {
                 index.children.extend(props);
                 index
             }
-        rule index_options(fulltext: bool) -> Node = values:((index_option() / enabled(fulltext) value:fulltext_option() { value })*) {
-            Node::list(Kind::TableOptions,values.into_iter().filter(|value| value.kind!=Kind::Missing).collect())
-        }
         rule pg_partition_element() -> Node = check_constraint() / foreign_key()
             / name:ident() (kw("with") kw("options"))? options:pg_column_attribute()* {
                 Node::new(Kind::PgPartitionColumn,options).text(name.text).at(name.start,name.end)
@@ -2383,8 +2266,8 @@ peg::parser! {
                 / kw("drop") kw("default") { Node::new(Kind::Nullable,vec![]) }) { Node::new(Kind::ColumnAlter,vec![name,value]) }
         rule alter_key_definition() -> Node
             = value:index_definition() { value.with_kind(Kind::IndexAdd) }
-            / constraint:(kw("constraint") name:ident() { Node::name(name) })? kw("primary") kw("key") "(" _ names:(ident() ++ ("," _)) ")" _ include:index_include()? options:index_options(false) props:constraint_property()* {
-                let mut args = vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect()),options,Node::optional(constraint)];
+            / constraint:(kw("constraint") name:ident() { Node::name(name) })? kw("primary") kw("key") "(" _ names:(ident() ++ ("," _)) ")" _ include:index_include()? props:constraint_property()* {
+                let mut args = vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect()),Node::missing(),Node::optional(constraint)];
                 if let Some(names) = include { args.push(Node::new(Kind::IndexInclude,names)); }
                 args.extend(props);
                 Node::new(Kind::PrimaryKey,args)
@@ -3732,11 +3615,11 @@ peg::parser! {
                         / kw("spgist") { "spgist" } / kw("rtree") { "rtree" }) {
                         Node::new(Kind::PgIndexMethod, vec![]).text(name.into())
                     }) { value })?
-                "(" _ columns:(index_column(kind==Some(3), true) ++ ("," _)) ")" _ include:index_include()? nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })? options:index_options(kind==Some(3))
+                "(" _ columns:(index_column(true) ++ ("," _)) ")" _ include:index_include()? nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })?
                 predicate:(kw("where") e:expr(0) { e })? {?
                 Ok(ddl::Index {
                     kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3) | (u64::from(concurrent.is_some()) << 4) | (u64::from(only.is_some()) << 5), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
-                    columns, include:include.unwrap_or_default(), options, method:pg_method, partition:None, predicate, if_not_exists:absent.is_some(), hints:vec![],
+                    columns, include:include.unwrap_or_default(), options:Node::missing(), method:pg_method, partition:None, predicate, if_not_exists:absent.is_some(), hints:vec![],
                 }.into_node())
             }
             / kw("drop") kw("index") name:ident() kw("on") table:relation_name() {?

@@ -40,3 +40,12 @@ SELECT * FROM snapshot ORDER BY id LIMIT 1 OFFSET 1;
 ROLLBACK;
 SELECT id, n FROM counters ORDER BY id;
 DROP TABLE counters;
+
+--error 42601
+SELECT * FROM TABLE(GENERATOR(2));
+--error 42601
+SELECT [1,2];
+--error 42601
+SELECT MATCH(body) AGAINST ('word') FROM items;
+SELECT * FROM generate_series(1,3) AS g(n) ORDER BY n;
+SELECT n FROM unnest(ARRAY[5,3]) AS u(n) ORDER BY n;

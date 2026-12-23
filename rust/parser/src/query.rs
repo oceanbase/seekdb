@@ -153,24 +153,12 @@ pub struct DerivedTable<'a> {
     pub lateral: bool,
 }
 
-pub struct UnnestTable<'a> {
-    pub arguments: &'a [Node],
-    pub alias: Option<&'a Node>,
-    pub columns: &'a [Node],
-}
-
 pub struct GeneratorTable<'a> {
-    pub function_source: bool,
     pub ordinality: bool,
     pub columns: &'a [Node],
     pub argument: &'a Node,
     pub alias: Option<&'a Node>,
     pub name: &'a [u8],
-}
-
-pub struct HybridSearchTable<'a> {
-    pub source: &'a Node,
-    pub alias: Option<&'a Node>,
 }
 
 #[derive(Clone, Copy)]
@@ -733,43 +721,25 @@ impl Node {
     }
 
     pub fn as_generator_table(&self) -> Option<GeneratorTable<'_>> {
-        use crate::expression::{aggregate_quantifier, call_arguments, call_name, call_qualifiers, is_call_expression};
+        use crate::expression::{call_name, is_call_expression};
 
         if self.kind != Kind::TableCollection {
             return None;
         }
         let call = collection_table_expression(self).unparenthesized();
-        if self.value != 0 {
-            let name = if is_call_expression(call) {
-                call_name(call)
-            } else if let Some([name]) = call.column_path() {
-                std::str::from_utf8(name.as_text()).ok()?
-            } else {
-                return None;
-            };
-            return Some(GeneratorTable {
-                function_source: true,
-                ordinality: self.value == 2,
-                columns: child(self, Kind::DerivedColumns).map_or(&[], |n| &n.children),
-                argument: call,
-                alias: table_has_alias(self).then(|| table_alias(self)),
-                name: name.as_bytes(),
-            });
-        }
-        if call.kind != Kind::Function || !is_call_expression(call) || !call_qualifiers(call).is_empty()
-            || !call_name(call).eq_ignore_ascii_case("generator")
-            || aggregate_quantifier(call) != crate::AggregateQuantifier::Default
-        {
+        let name = if is_call_expression(call) {
+            call_name(call)
+        } else if let Some([name]) = call.column_path() {
+            std::str::from_utf8(name.as_text()).ok()?
+        } else {
             return None;
-        }
-        let [argument] = call_arguments(call) else { return None };
+        };
         Some(GeneratorTable {
-            function_source: false,
-            ordinality: false,
-            columns: &[],
-            argument,
+            ordinality: self.value == 2,
+            columns: child(self, Kind::DerivedColumns).map_or(&[], |n| &n.children),
+            argument: call,
             alias: table_has_alias(self).then(|| table_alias(self)),
-            name: call_name(call).as_bytes(),
+            name: name.as_bytes(),
         })
     }
 
@@ -779,22 +749,6 @@ impl Node {
             document: crate::expression::json_document(self),
             path: crate::expression::json_path(self),
             alias: table_has_alias(self).then(|| table_alias(self)),
-        })
-    }
-
-    pub fn as_hybrid_search_table(&self) -> Option<HybridSearchTable<'_>> {
-        let source = child(self, Kind::HybridSearchTable)?;
-        Some(HybridSearchTable {
-            source,
-            alias: table_has_alias(self).then(|| table_alias(self)),
-        })
-    }
-
-    pub fn as_unnest_table(&self) -> Option<UnnestTable<'_>> {
-        (self.kind == Kind::UnnestTable).then(|| UnnestTable {
-            arguments: unnest_arguments(self),
-            alias: table_has_alias(self).then(|| table_alias(self)),
-            columns: table_columns(self),
         })
     }
 
@@ -923,13 +877,6 @@ impl<'a> Query<'a> {
         ))
     }
 
-    pub fn has_only_approximate_read_clauses(self) -> bool {
-        self.is_approximate() && self.0.children.iter().all(|node| matches!(
-            node.kind, Kind::ProjectList | Kind::FromList | Kind::Order | Kind::Approximate
-                | Kind::VectorParameters | Kind::Limit
-        ))
-    }
-
     pub fn has_only_binding_clauses(self) -> bool {
         self.0.children.iter().all(|node| {
             matches!(
@@ -1044,16 +991,6 @@ impl<'a> Query<'a> {
 
     pub fn limit(self) -> Option<Limit<'a>> {
         limit_parts(self.0)
-    }
-
-    pub fn is_approximate(self) -> bool {
-        query_approximate(self.0)
-    }
-
-    pub fn vector_parameters(self) -> impl ExactSizeIterator<Item = (&'a str, &'a Node)> {
-        query_vector_parameters(self.0)
-            .iter()
-            .map(|parameter| (vector_parameter_name(parameter), vector_parameter_value(parameter)))
     }
 
     pub fn with_clause(self) -> WithClause<'a> {
@@ -1287,18 +1224,6 @@ pub(crate) fn query_set_operator(query: &Node) -> SetOperator {
 }
 pub(crate) fn query_set_operands(query: &Node) -> &[Node] {
     set(query).map_or(&[], |set| set.children.as_slice())
-}
-pub(crate) fn query_approximate(query: &Node) -> bool {
-    child(query, Kind::Approximate).is_some()
-}
-pub(crate) fn query_vector_parameters(query: &Node) -> &[Node] {
-    list(query, Kind::VectorParameters)
-}
-pub(crate) fn vector_parameter_name(parameter: &Node) -> &str {
-    parameter.children[0].text.as_str()
-}
-pub(crate) fn vector_parameter_value(parameter: &Node) -> &Node {
-    &parameter.children[1]
 }
 pub(crate) fn query_assignments(query: &Node) -> &[Node] {
     list(query, Kind::AssignList)
@@ -1594,9 +1519,6 @@ pub(crate) fn join_predicate(join: &Node) -> &Node {
 pub(crate) fn join_columns(join: &Node) -> &[Node] {
     list(join, Kind::ColumnList)
 }
-pub(crate) fn unnest_arguments(table: &Node) -> &[Node] {
-    list(table, Kind::ExprList)
-}
 pub(crate) fn collection_table_expression(table: &Node) -> &Node {
     &table.children[0]
 }
@@ -1758,15 +1680,4 @@ pub(crate) fn hint_parameter_value(hint: &Node) -> &Node {
     &hint.children[1]
 }
 impl Node {
-    pub fn index_vector_parameters(&self) -> impl Iterator<Item = crate::VectorIndexParameter<'_>> {
-        self.children.iter().map(|parameter| {
-            let value = vector_parameter_value(parameter);
-            crate::VectorIndexParameter {
-                name: vector_parameter_name(parameter),
-                text: value.as_text(),
-                integer: value.as_literal().map_or(0, |literal| literal.integer as i64),
-                number: value.kind == Kind::Number,
-            }
-        })
-    }
 }
