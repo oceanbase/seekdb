@@ -511,6 +511,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
     }
+    // A volatile result that is not a sort key must run in output order.
+    // Let grouping produce the non-volatile keys first, followed by inputs
+    // needed only to evaluate the delayed expressions.
+    let delay_group = !query.order.is_empty() && !query.distinct && !project_windows
+        && query.input_order.is_empty() && query.group_parameters.is_empty()
+        && group_probes.is_empty() && query.having.is_empty()
+        && query.projection.iter().any(|t| t.expression.is_volatile());
     let grouped = if project_windows {
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let mut keys = Vec::new();
@@ -523,7 +530,19 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let ids = group_probes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         let targets = query.group_parameters.iter().chain(targets);
-        let (inputs, mut projected, tests) = lowering.group_projection(keys, targets, &query.having, &ids)?;
+        let mut targets = targets.enumerate().collect::<Vec<_>>();
+        if delay_group {
+            targets.sort_by_key(|(_, expr)| expr.is_volatile());
+        }
+        let (inputs, mut projected, tests) = lowering.group_projection(
+            keys, targets.iter().map(|(_, expr)| *expr), &query.having, &ids)?;
+        if delay_group {
+            let mut restored = projected.clone();
+            for ((position, _), expr) in targets.into_iter().zip(projected) {
+                restored[position] = expr;
+            }
+            projected = restored;
+        }
         projected.drain(..query.group_parameters.len());
         Some((inputs, projected, tests))
     } else {
@@ -1483,11 +1502,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
         // The index may deliver more keys than the first window needs.
         // Keep all of them until an actual sort replaces the ordering.
         let mut sorted_by = Vec::<PhysicalSortKey>::new();
-        if query.window_presorted {
-            if let Some((_, _, _, _, _, keys, _)) = window_plans.first() {
+        if let Some((_, _, _, _, _, keys, _)) = window_plans.first() {
+            if query.window_presorted || grouped_window::ordered_input(&root, keys) {
                 sorted_by.clone_from(keys);
             }
-        } else if window_order && !project_windows {
+        }
+        if sorted_by.is_empty() && window_order && !project_windows && !query.window_presorted {
             if let Some(keys) = &ordering {
                 for &position in &query.input_order {
                     sorted_by.push(*keys.get(position).ok_or(LoweringError::Unsupported)?);
@@ -1522,7 +1542,22 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
         }
-        if let Some((_, expressions, predicates)) = post_group {
+        if let Some((inputs, expressions, predicates)) = post_group {
+            if delay_group && !expressions.iter().any(|e| e.contains_set()) {
+                // Only commute the projection with Sort if every key is an
+                // unmodified aggregate output. A key that needs computation
+                // (including a volatile one) must still be evaluated first.
+                let keys = ordering.as_ref().and_then(|keys| keys.iter().map(|key| {
+                    let slot = expressions.get(key.slot.0)?.input_slot()?;
+                    Some(PhysicalSortKey { slot, ..*key })
+                }).collect::<Option<Vec<_>>>());
+                if let Some(keys) = keys.filter(|keys| !keys.is_empty()) {
+                    let cols = inputs.iter().map(output_column).collect::<Result<Vec<_>,_>>()?;
+                    root = PhysicalNode::Sort { presorted: 0, window_order: false, input: Box::new(root),
+                        input_layout: Arc::new(RowLayout::new(cols)), keys };
+                    ordering = None;
+                }
+            }
             // This projection may renumber or replace the ordering slots.
             sorted_by.clear();
             if !predicates.is_empty() {

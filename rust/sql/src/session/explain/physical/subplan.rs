@@ -206,6 +206,7 @@ pub(super) fn qualify(
 
 pub(super) struct Application<'a> {
     owner: &'a Node,
+    values: Option<String>,
     plan: ScalarApplication<'a, BindingId, catalog::Oid>,
     images: Option<Slots>,
     names: Vec<Name>,
@@ -218,8 +219,19 @@ impl<'a> Application<'a> {
         plan: ScalarApplication<'a, BindingId, catalog::Oid>,
         images: Option<Slots>,
         todo: &mut Vec<Task<'a>>,
-        number: &mut usize,
+        desc: &mut Description<'a>,
     ) -> Option<()> {
+        // A pulled-up VALUES scan can own correlated filter probes directly.
+        // Allocate the range name first, then emit the scan after its subplans.
+        let (values, images) = match plan.outer {
+            Node::Values { rows } if !plan.filters.is_empty() && plan.probes.iter()
+                .all(|p| !p.independent && matches!(p.kind, ProbeKind::Scalar(_))) => {
+                let (alias, slots) = desc.value_columns(plan.outer, rows.first()?.len(), None);
+                (Some(alias), Some(slots))
+            }
+            _ => (None, images),
+        };
+        let number = &mut desc.subplans;
         let shared = ScalarProbe::shared_slots(plan.probes);
         let mut names = Vec::with_capacity(plan.probes.len());
         let mut attachments = Vec::new();
@@ -243,6 +255,7 @@ impl<'a> Application<'a> {
         let outer = plan.outer;
         todo.push(Task::Apply(Self {
             owner,
+            values,
             plan,
             images: images.clone(),
             names,
@@ -277,6 +290,7 @@ impl<'a> Application<'a> {
         inputs: &mut Vec<Input>,
         outer: Option<&Slots>,
     ) -> Option<Input> {
+        let values_filter = self.values.is_some();
         let start = inputs.len().checked_sub(self.attachments.len())?;
         let mut startup = Vec::new();
         let mut comparisons = std::collections::BTreeMap::new();
@@ -405,7 +419,7 @@ impl<'a> Application<'a> {
                             Label::ProbeRow(format!("({})", name.title()), types.len())
                         }
                         ProbeKind::RowTest { .. } => comparisons.remove(&name.number)?,
-                        ProbeKind::Scalar(_) if matches!(self.plan.outer, Node::Images { .. }) => {
+                        ProbeKind::Scalar(_) if values_filter || matches!(self.plan.outer, Node::Images { .. }) => {
                             Label::Plain(format!("({})", name.title()))
                         }
                         _ => name.slot(),
@@ -417,7 +431,9 @@ impl<'a> Application<'a> {
             slots = expressions::project(access, projection, slots, outer)?.0;
         }
         let out = desc.push(
-            if !self.plan.probes.is_empty()
+            if let Some(alias) = self.values {
+                Operator::Values(alias)
+            } else if !self.plan.probes.is_empty()
                 && self
                     .plan
                     .probes

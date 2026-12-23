@@ -60,6 +60,8 @@ pub(super) struct JsonAggregate {
 #[derive(Clone)]
 pub(super) enum Label {
     JsonAggregate(Box<JsonAggregate>),
+    // EXPLAIN qualifies sort/group keys even for a single range-table entry.
+    Target { output: String, key: String, expression: Option<String> },
     Plain(String),
     Coercion(String),
     BoundOnly(String),
@@ -97,6 +99,7 @@ impl Label {
     pub fn text(&self) -> Option<&str> {
         match self {
             Self::JsonAggregate(label) => Some(&label.call),
+            Self::Target { output, .. } => Some(output),
             Self::Partial { output: s, .. }
             | Self::Guarded { expression: s, .. }
             | Self::ProbeRow(s, _)
@@ -142,6 +145,7 @@ impl Label {
     pub fn key(&self, ty: &sql_types::SqlType) -> Option<String> {
         Some(match self {
             Self::JsonAggregate(label) => label.call.clone(),
+            Self::Target { key, .. } => key.clone(),
             Self::Partial { output: s, .. }
             | Self::ProbeRow(s, _)
             | Self::BoundOnly(s)

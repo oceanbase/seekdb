@@ -70,6 +70,26 @@ fn bind_input(expr: &mut Expr, inputs: &mut Vec<TargetEntry<'_>>) -> Result<(), 
     Ok(())
 }
 
+/// A sorted Agg preserves its group key order. Forward it through the
+/// window input projection only when each key is an unchanged group output.
+pub(super) fn ordered_input<T, I>(node: &PhysicalNode<T, I>, order: &[PhysicalSortKey]) -> bool {
+    use executor::plan::ProjectionItem;
+    let PhysicalNode::Projection { input, expressions: Projection::Expressions { items, .. } } = node else {
+        return false;
+    };
+    let PhysicalNode::Aggregate { hashed: false, keys, sets, expressions, .. } = input.as_ref() else {
+        return false;
+    };
+    sets.is_empty() && order.len() <= keys.len() && order.iter().zip(keys).all(|(outer, key)| {
+        let Some(ProjectionItem::Forward(output)) = items.get(outer.slot.0) else {
+            return false;
+        };
+        matches!(expressions.get(output.0), Some(AggregateExpr::GroupKey(slot)) if *slot == key.slot)
+            && key.comparison == outer.comparison && key.descending == outer.descending
+            && key.nulls_first == outer.nulls_first
+    })
+}
+
 pub(super) fn project<'sql, T, I>(
     mut spec: ProjectionSpec<'sql>,
     lowering: Lowering<'_>,

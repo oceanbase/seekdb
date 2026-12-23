@@ -39,7 +39,7 @@ pub(super) fn request(agg: &Aggregate, groups: &[&Expr]) -> Option<Vec<SortKey>>
     let oid = agg.function?.oid;
     if procedure::ordered_set(oid).is_some()
         || (agg.distinct && matches!(oid, procedure::ARRAY_AGG | procedure::ARRAY_AGG_ARRAY))
-        || procedure::json_aggregate(oid).is_some()
+        || (procedure::json_aggregate(oid).is_some() && (groups.is_empty() || agg.distinct || agg.filter.is_some()))
     {
         return None;
     }

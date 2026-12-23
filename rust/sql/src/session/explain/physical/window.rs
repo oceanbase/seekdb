@@ -215,11 +215,17 @@ impl<'a> Description<'a> {
                 sort_keys(partition, layout, slots)?.join(", ")
             ));
         }
+        let transition = origins.json_transition(layout);
         if !peers.is_empty() {
-            parts.push(format!(
-                "ORDER BY {}",
-                sort_keys(peers, layout, slots)?.join(", ")
-            ));
+            // A WindowAgg compares peers for equality. Its child sort
+            // describes the direction and NULL positioning.
+            let order = if transition {
+                peers.iter().map(|k| slots.get(k.slot.0)?.as_ref()?.key(
+                    &layout.column(k.slot.0)?.sql_type)).collect::<Option<Vec<_>>>()?
+            } else {
+                sort_keys(peers, layout, slots)?
+            };
+            parts.push(format!("ORDER BY {}", order.join(", ")));
         }
         if let Some(frame) = frame {
             parts.push(frame_text(frame, slots, layout)?);
@@ -272,10 +278,16 @@ impl<'a> Description<'a> {
             run,
             pass: conditions.pass_through,
         };
-        input.id = self.step(op, Source::Node(node), vec![input.id]);
+        let child = input.id;
+        input.id = self.step(op, Source::Node(node), vec![child]);
         let step = &mut self.steps[input.id.0];
         step.filter = filter;
-        if self.verbose {
+        if self.verbose && transition {
+            self.forward_output(input.id, child);
+            for slot in outputs.iter().chain(rows.iter().map(|(s, _)| s)) {
+                self.steps[input.id.0].output.push(input.slots.get(slot.0)?.as_ref()?.text()?.to_owned());
+            }
+        } else if self.verbose {
             step.output = input
                 .slots
                 .iter()

@@ -23,6 +23,52 @@ use std::{
     sync::{Arc, Weak},
 };
 
+// The executor materializes aggregate arguments and FILTER guards in private
+// slots. PostgreSQL shows grouping expressions and referenced Vars in the
+// scan target, while the consuming Aggref displays the actual arguments.
+type ScanTargets = (Vec<String>, Vec<(usize, Label)>);
+
+pub(super) fn scan_targets(
+    access: &Access<'_>,
+    projection: &executor::plan::Projection,
+    qualified: &Slots,
+    columns: &Slots,
+    groups: &[executor::plan::SortKey],
+    outer: Option<&Slots>,
+) -> Option<ScanTargets> {
+    use executor::plan::{Projection, ProjectionItem};
+    let Projection::Expressions { items, .. } = projection else { return None };
+    let mut output = Vec::new();
+    let mut labels = Vec::new();
+    let mut vars = Vec::new();
+    let mut add = |slot| if !vars.contains(&slot) { vars.push(slot); };
+    for (i, item) in items.iter().enumerate() {
+        let grouped = groups.iter().any(|k| k.slot.0 == i);
+        match item {
+            ProjectionItem::Compute { expr, .. } if grouped => {
+                let value = expressions::term(access, expr, columns, outer, 0)?;
+                let key = expressions::term(access, expr, qualified, outer, 0)?;
+                output.push(value.clone());
+                labels.push((i, Label::Target { output: format!("({value})"), key, expression: Some(value) }));
+            }
+            ProjectionItem::Compute { expr, .. } => expr.visit_inputs(&mut add),
+            ProjectionItem::Forward(slot) => {
+                add(*slot);
+                labels.push((i, Label::Target {
+                    output: columns.get(slot.0)?.as_ref()?.text()?.to_owned(),
+                    key: qualified.get(slot.0)?.as_ref()?.text()?.to_owned(),
+                    expression: None,
+                }));
+            }
+            ProjectionItem::Constant(_) => (),
+        }
+    }
+    for slot in vars {
+        output.push(columns.get(slot.0)?.as_ref()?.text()?.to_owned());
+    }
+    Some((output, labels))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Simple,
@@ -102,6 +148,13 @@ impl Origins {
         Some(sql_types::postgres::identifier::quote(
             std::str::from_utf8(name).ok()?.to_owned(),
         ))
+    }
+
+    pub fn json_transition(&self, layout: &Arc<RowLayout>) -> bool {
+        self.0.borrow().iter().any(|t| {
+            t.layout.as_ptr() == Arc::as_ptr(layout)
+                && sql_types::postgres::builtins::procedure::json_aggregate(t.procedure).is_some()
+        })
     }
 
     pub fn prepare(
@@ -366,6 +419,7 @@ impl Origins {
                     let slot = slots.get(key.slot.0)?.as_ref()?;
                     let term = match slot {
                         Label::Guarded { argument, .. } if filter.is_some() => argument.clone(),
+                        Label::Target { output, .. } => output.clone(),
                         _ => slot.key(&layout.column(key.slot.0)?.sql_type)?,
                     };
                     sort_key(key, term)
