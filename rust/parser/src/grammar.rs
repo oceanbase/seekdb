@@ -6127,10 +6127,12 @@ peg::parser! {
         ) { command }
 
         rule pg_cursor() -> Node
-            = enabled(mode.postgres) kw("declare") name:ident()
+            = enabled(mode.postgres) kw("declare") name:ident() kw("insensitive")?
               scroll:(kw("scroll") { 1 } / kw("no") kw("scroll") { 2 })?
-              kw("cursor") kw("for") select:select(0) {
-                Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text).value(scroll.unwrap_or(0))
+              kw("cursor") hold:(kw("with") kw("hold") { true } / kw("without") kw("hold") { false })?
+              kw("for") select:select(0) {
+                Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text)
+                    .value(scroll.unwrap_or(0) | if hold == Some(true) { Node::CURSOR_HOLD } else { 0 })
             }
             / enabled(mode.postgres) command:pg_cursor_command() { command }
         rule routine_command() -> RoutineCommand

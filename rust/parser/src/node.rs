@@ -1025,8 +1025,15 @@ impl Node {
         self.children.first().filter(|_| self.kind == Kind::PgDeclareCursor)
     }
 
+    pub(crate) const CURSOR_HOLD: u64 = 4;
+
+    pub fn cursor_hold(&self) -> bool {
+        self.kind == Kind::PgDeclareCursor && self.value & Self::CURSOR_HOLD != 0
+    }
+
     pub fn cursor_scroll(&self) -> Option<bool> {
-        (self.kind == Kind::PgDeclareCursor && self.value != 0).then_some(self.value == 1)
+        let scroll = self.value & !Self::CURSOR_HOLD;
+        (self.kind == Kind::PgDeclareCursor && scroll != 0).then_some(scroll == 1)
     }
 
     pub fn move_only(&self) -> bool {

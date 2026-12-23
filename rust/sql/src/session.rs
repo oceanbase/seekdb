@@ -1982,8 +1982,13 @@ impl Session {
             }
             return self.begin();
         }
+        if self.active.is_some() && matches!(command, TransactionCommand::Commit) {
+            if let Err(error) = self.prepare_held_cursors() {
+                self.transaction(TransactionCommand::Rollback)?;
+                return Err(error);
+            }
+        }
         if let Some(tx) = self.active.take() {
-            self.activity.cursors.get_mut().clear();
             let result = if matches!(command, TransactionCommand::Rollback) {
                 self.instance.engine.abort(&tx).map_err(error::Error::from)
             } else {
@@ -1998,6 +2003,7 @@ impl Session {
             self.deferred = Default::default();
             self.activity.constraints = Default::default();
             let committed = result.is_ok() && !matches!(command, TransactionCommand::Rollback);
+            self.activity.cursors.get_mut().end_transaction(committed);
             self.commands.get_mut().finish(committed);
             self.settings.finish(committed);
             if let Err(error) = result {

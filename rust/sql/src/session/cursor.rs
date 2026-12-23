@@ -33,7 +33,15 @@ struct PendingRead {
     snapshot: engine::Snapshot,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retention {
+    Transaction,
+    OnCommit,
+    Held,
+}
+
 pub(super) struct Cursor {
+    retention: Retention,
     relations: Vec<catalog::Oid>,
     pending: Option<Box<PendingRead>>,
     columns: Vec<crate::SelectColumn>,
@@ -47,6 +55,18 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
+    fn resolve_commands(
+        rows: &mut [Vec<ScalarValue>], tablet: engine::TabletId, slots: &[usize],
+        commands: &crate::rows::commands::HeapCommands,
+    ) -> error::Result<()> {
+        for row in rows {
+            let id = row.pop().and_then(|v| v.as_i64().ok().flatten()).ok_or_else(sql_error::invalid_row)?;
+            let word = commands.raw(tablet, id);
+            for &slot in slots { row[slot] = ScalarValue::bigint(word.into()); }
+        }
+        Ok(())
+    }
+
     fn pinned_page(&self, commands: &crate::rows::commands::HeapCommands) -> Option<(engine::TabletId, u64)> {
         let (tablet, _) = self.command_source.as_ref()?;
         let row = self.rows.get(self.at.checked_sub(1)?)?;
@@ -60,20 +80,29 @@ impl Cursor {
             Traverse(n) => return self.move_by(n.unsigned_abs() as usize, n < 0),
             Relative(n) => self.at.saturating_add_signed(n as isize),
             Absolute(n) if n < 0 => (self.rows.len() + 1).saturating_add_signed(n as isize),
+            // ABSOLUTE re-fetches the target from its preceding position.
+            // Even a repeated positive position requires a rewind.
+            Absolute(n) if !self.scroll && n > 0 && n as usize == self.at && self.at <= self.rows.len() => {
+                return Err(Self::forward_only());
+            }
             Absolute(n) => n as usize,
         };
         self.move_by(self.at.abs_diff(target), target < self.at)?;
         self.move_by(0, false)
     }
 
+    fn forward_only() -> error::Error {
+        let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            "cursor can only scan forward");
+        report.hint = Some("Declare it with SCROLL option to enable backward scan.".into());
+        report.into()
+    }
+
     // Compute the physical span once for both FETCH and MOVE. A MOVE
     // updates the portal and command count without copying row payloads.
     fn move_by(&mut self, count: usize, backward: bool) -> error::Result<std::ops::Range<usize>> {
         if backward && !self.scroll && count != 0 {
-            let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                "cursor can only scan forward");
-            report.hint = Some("Declare it with SCROLL option to enable backward scan.".into());
-            return Err(report.into());
+            return Err(Self::forward_only());
         }
         if count == 0 {
             return Ok(if self.at == 0 || self.at > self.rows.len() { 0..0 } else { self.at - 1..self.at });
@@ -108,10 +137,10 @@ impl Info {
         Ok(Self { statement: std::str::from_utf8(source)?.to_owned(), created })
     }
 
-    pub(super) fn row(&self, name: &str, scroll: bool) -> Vec<ScalarValue> {
+    pub(super) fn row(&self, name: &str, scroll: bool, hold: bool) -> Vec<ScalarValue> {
         use crate::system_view::text;
         vec![
-            text(name), text(&self.statement), ScalarValue::boolean(false), ScalarValue::boolean(false),
+            text(name), text(&self.statement), ScalarValue::boolean(hold), ScalarValue::boolean(false),
             ScalarValue::boolean(scroll), ScalarValue::bigint(self.created),
         ]
     }
@@ -178,9 +207,27 @@ impl Portals {
         Ok(rows)
     }
 
-    pub(super) fn is_empty(&self) -> bool { self.entries.is_empty() }
+    pub(super) fn has_active_portals(&self) -> bool {
+        self.entries.values().any(|portal| portal.cursor().is_none_or(|c| c.retention != Retention::Held))
+    }
 
-    pub(super) fn clear(&mut self) { *self = Self::default(); }
+    pub(super) fn end_transaction(&mut self, committed: bool) {
+        self.entries.retain(|_, portal| {
+            let Some(cursor) = portal.cursor_mut() else { return false };
+            match cursor.retention {
+                Retention::Held => true,
+                Retention::OnCommit if committed => {
+                    cursor.retention = Retention::Held;
+                    true
+                }
+                _ => false,
+            }
+        });
+        self.savepoints.clear();
+        self.closed_wire.clear();
+        self.serial = 0;
+        for portal in self.entries.values_mut() { portal.serial = 0; }
+    }
 
     pub(super) fn savepoint(&mut self, name: &[u8]) {
         self.savepoints.push((name.to_vec(), self.serial));
@@ -260,7 +307,8 @@ pub(crate) struct View<'a> {
 impl View<'_> {
     pub(crate) fn rows(&self) -> Vec<Vec<ScalarValue>> {
         let mut rows = self.sql.borrow().entries.iter().map(|(name, portal)| {
-            portal.info.row(name, portal.cursor().is_some_and(|cursor| cursor.scroll))
+            portal.info.row(name, portal.cursor().is_some_and(|cursor| cursor.scroll),
+                portal.cursor().is_some_and(|cursor| cursor.retention != Retention::Transaction))
         }).collect();
         self.procedural.append_rows(&mut rows);
         rows
@@ -321,7 +369,15 @@ impl Session {
     ) -> error::Result<Reply> {
         let name = std::str::from_utf8(command.as_text())?;
         if let Some(node) = command.cursor_query() {
-            if self.active.is_none() {
+            if command.cursor_hold() {
+                self.check_restricted("create a cursor WITH HOLD")?;
+                if node.contains_query_lock() {
+                    let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                        "DECLARE CURSOR WITH HOLD ... FOR UPDATE is not supported");
+                    report.detail = Some("Holdable cursors must be READ ONLY.".into());
+                    return Err(report.into());
+                }
+            } else if self.active.is_none() {
                 return Err(Diagnostic::error(SqlState::NO_ACTIVE_SQL_TRANSACTION,
                     "DECLARE CURSOR can only be used in transaction blocks").into());
             }
@@ -331,18 +387,21 @@ impl Session {
                 report.detail = Some("Scrollable cursors must be READ ONLY.".into());
                 return Err(report.into());
             }
-            self.activity.cursors.get_mut().begin(name, source)?;
-            let result = self.declare_cursor(node, source, command.cursor_scroll());
-            self.activity.cursors.get_mut().finish(name, result)?;
+            let implicit = self.active.is_none();
+            if implicit { self.begin()?; }
+            let result = self.activity.cursors.get_mut().begin(name, source).and_then(|()| {
+                let cursor = self.declare_cursor(node, source, command.cursor_scroll()).map(|mut cursor| {
+                    if command.cursor_hold() { cursor.retention = Retention::OnCommit; }
+                    cursor
+                });
+                self.activity.cursors.get_mut().finish(name, cursor)
+            });
+            if implicit { self.finish_simple_block(result.is_ok())?; }
+            result?;
             Ok(Reply::Command("DECLARE CURSOR", None))
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
             if !matches!(motion, parser::CursorMotion::Traverse(0)) {
-                let probe = self.cancellation_probe();
-                let control = self.read_control(&probe).with_sort_target(self.sort_target());
-                let checks = std::cell::RefCell::default();
-                let changes = self.start_cursor(name, &self.read_access()?, control, Some(&checks))?;
-                self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
-                self.publish_read(changes, control)?;
+                self.materialize_cursor(name)?;
             }
             let limit = self.buffer_limit()?;
             let span = self.activity.cursors.get_mut().advance(name, motion, limit, &self.commands.borrow())?;
@@ -355,13 +414,7 @@ impl Session {
             // The cursor keeps its visible row versions. The physical command
             // word of each version can still change after DECLARE.
             if let Some((tablet, slots)) = &cursor.command_source {
-                let commands = self.commands.borrow();
-                for row in &mut rows {
-                    let id = row.pop().and_then(|v| v.as_i64().ok().flatten())
-                        .ok_or_else(sql_error::invalid_row)?;
-                    let word = commands.raw(*tablet, id);
-                    for &slot in slots { row[slot] = ScalarValue::bigint(word.into()); }
-                }
+                Cursor::resolve_commands(&mut rows, *tablet, slots, &self.commands.borrow())?;
             }
             emit(&cursor.columns, rows, ObjectNames(None))?;
             Ok(Reply::Rows)
@@ -370,6 +423,36 @@ impl Session {
             if name.is_empty() { self.portals.rollback(0); }
             Ok(Reply::Command(if name.is_empty() { "CLOSE CURSOR ALL" } else { "CLOSE CURSOR" }, None))
         }
+    }
+
+    fn materialize_cursor(&mut self, name: &str) -> error::Result<()> {
+        let probe = self.cancellation_probe();
+        let control = self.read_control(&probe).with_sort_target(self.sort_target());
+        let checks = std::cell::RefCell::default();
+        let changes = self.start_cursor(name, &self.read_access()?, control, Some(&checks))?;
+        self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
+        self.publish_read(changes, control)
+    }
+
+    // Execute against the DECLARE snapshot while its transaction still owns
+    // the bindings. Only a successful commit promotes the buffered rows.
+    pub(super) fn prepare_held_cursors(&mut self) -> error::Result<()> {
+        let mut names: Vec<_> = self.activity.cursors.get_mut().entries.iter()
+            .filter(|(_, p)| p.cursor().is_some_and(|c| c.retention == Retention::OnCommit))
+            .map(|(name, p)| (p.serial, name.clone())).collect();
+        names.sort_unstable();
+        for (_, name) in names {
+            // An earlier cursor may have closed another one through user SQL.
+            if !self.activity.cursors.get_mut().entries.contains_key(&name) { continue; }
+            self.materialize_cursor(&name)?;
+            let cursor = self.activity.cursors.get_mut().entries.get_mut(&name)
+                .and_then(Portal::cursor_mut).ok_or_else(|| missing(&name))?;
+            cursor.relations.clear();
+            if let Some((tablet, slots)) = cursor.command_source.take() {
+                Cursor::resolve_commands(&mut cursor.rows, tablet, &slots, &self.commands.borrow())?;
+            }
+        }
+        Ok(())
     }
 
     fn declare_cursor(&mut self, node: &Node, source: &[u8], scroll: Option<bool>) -> error::Result<Cursor> {
@@ -457,7 +540,7 @@ impl Session {
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { relations, pending, columns, rows, at: 0, scroll, position: None, command_source, current: None }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, position: None, command_source, current: None }
     }
 
     fn buffer_limit(&self) -> error::Result<usize> {
@@ -478,7 +561,7 @@ impl Session {
     ) -> error::Result<u64> {
         let name = std::str::from_utf8(command.as_text())?;
         if let Some(node) = command.cursor_query() {
-            if node.contains_query_lock() { return Err(sql_error::unsupported()); }
+            if command.cursor_hold() || node.contains_query_lock() { return Err(sql_error::unsupported()); }
             self.activity.cursors.borrow_mut().begin(name, source)?;
             let result = (|| {
                 let tracked = Self::track_heap(access, node);
@@ -557,6 +640,10 @@ impl Session {
         let name = std::str::from_utf8(name)?;
         let portals = self.activity.cursors.borrow();
         let cursor = portals.entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
+        if cursor.retention == Retention::Held {
+            return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+                format!(r#"cursor "{name}" is held from a previous transaction"#)).into());
+        }
         let sources = node.as_update().map(|u| u.sources())
             .or_else(|| node.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
         let table = self.cursor_table(sources)?;

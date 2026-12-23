@@ -370,7 +370,7 @@ impl Session {
                             return Err(report.into());
                         }
                         if options.freeze {
-                            if !self.activity.cursors.borrow().is_empty() {
+                            if self.activity.cursors.borrow().has_active_portals() {
                                 return Err(Diagnostic::error(SqlState::INVALID_TRANSACTION_STATE,
                                     "cannot perform COPY FREEZE because of prior transaction activity").into());
                             }
