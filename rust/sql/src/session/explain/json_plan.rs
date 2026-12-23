@@ -20,7 +20,6 @@ use crate::{
 };
 use executor::{ExecContext, PlanMetrics};
 use serde_json::{json, Value};
-use std::num::NonZeroUsize;
 use values::ScalarValue;
 
 pub(in crate::session) struct Analysis<'a> {
@@ -47,39 +46,20 @@ impl Analysis<'_> {
         let mut retained = 0;
         let control = self.control.with_metrics(metrics);
         let mut delivered = 0;
-        if let Mode::SingleCopy { invisible } = mode {
-            if let Some((batch, reads)) =
-                self.session
-                    .gather(access, plan, self.values, control, invisible)?
-            {
-                self.reads += reads;
-                delivered = batch.len() as u64;
-                if materialize {
-                    control.account_rows(&mut retained, &batch)?;
-                    rows = batch;
-                }
-                return Ok((rows, Some((1, delivered))));
-            }
-        }
-        let _leader = (mode != Mode::Serial).then(|| self.session.parallel_leader());
         let start = engine::thread_block_reads();
-        functions.evaluate(|eval| {
-            plan.execute(self.values, access, control, eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-                    delivered += batch.len() as u64;
-                    if materialize {
-                        control.account_rows(&mut retained, &batch)?;
-                        rows.extend(batch);
-                    }
-                }
-                Ok(())
-            })
+        let worker_reads = functions.run_read(plan, self.values, control, mode, |batch| {
+            delivered += batch.len() as u64;
+            if materialize {
+                control.account_rows(&mut retained, &batch)?;
+                rows.extend(batch);
+            }
+            Ok(())
         })?;
-        self.reads += engine::thread_block_reads().wrapping_sub(start);
+        self.reads += engine::thread_block_reads().wrapping_sub(start) + worker_reads.unwrap_or(0);
         self.pending.append(checks.into_inner());
         Ok((
             rows,
-            matches!(mode, Mode::SingleCopy { .. }).then_some((0, delivered)),
+            matches!(mode, Mode::SingleCopy { .. }).then_some((usize::from(worker_reads.is_some()), delivered)),
         ))
     }
 }

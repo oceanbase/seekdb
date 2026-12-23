@@ -1383,25 +1383,11 @@ impl Session {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
             if let ReadExecution::Prepared(_, _, choice) = &execution { choice.record(); }
             let (plan, parameters) = execution.parts();
-            let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
             let mode = parallel::Mode::for_plan(access, plan);
-            if let parallel::Mode::SingleCopy { invisible } = mode {
-                if let Some((batch, _)) = session.gather(access, plan, parameters, control, invisible)? {
-                    let output = functions.output_columns(columns, &batch)?;
-                    emit(&output, batch, ObjectNames(Some(Labels::Live(session, access))))?;
-                    return Ok((columns.to_vec(), None));
-                }
-            }
-            let _leader = (mode != parallel::Mode::Serial).then(|| session.parallel_leader());
-            functions.evaluate(|eval| {
-                plan.execute(parameters, access, control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(limit)? {
-                        let output = functions.output_columns(columns, &batch)?;
-                        emit(&output, batch, ObjectNames(Some(Labels::Live(session, access))))?;
-                    }
-                    Ok(())
-                })
+            functions.run_read(plan, parameters, control, mode, |batch| {
+                let output = functions.output_columns(columns, &batch)?;
+                emit(&output, batch, ObjectNames(Some(Labels::Live(session, access))))
             })?;
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };

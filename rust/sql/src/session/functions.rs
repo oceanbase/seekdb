@@ -271,6 +271,39 @@ impl<'a> Calls<'a> {
         self
     }
 
+    /// Deliver batches through the same execution path for SELECT and ANALYZE.
+    /// Only a launched single-copy worker reports off-thread block reads.
+    pub(super) fn run_read(
+        &self,
+        plan: &super::ReadPlan,
+        parameters: &[ScalarValue],
+        control: ExecContext<'_>,
+        mode: super::parallel::Mode,
+        mut deliver: impl FnMut(Vec<Vec<ScalarValue>>) -> error::Result<()>,
+    ) -> error::Result<Option<u64>> {
+        use super::parallel::Mode;
+
+        let limit = super::output_batch_size(plan, self.access)?;
+        if let Mode::SingleCopy { invisible } = mode {
+            if let Some((batch, reads)) =
+                self.session.gather(self.access, plan, parameters, control, invisible)?
+            {
+                deliver(batch)?;
+                return Ok(Some(reads));
+            }
+        }
+        let _leader = (mode != Mode::Serial).then(|| self.session.parallel_leader());
+        self.evaluate(|eval| {
+            plan.execute(parameters, self.access, control, eval, |mut batches| {
+                while let Some(batch) = batches.next_batch(limit)? {
+                    deliver(batch)?;
+                }
+                Ok(())
+            })
+        })?;
+        Ok(None)
+    }
+
     pub(super) fn evaluate<T>(
         &self,
         run: impl FnOnce(scalar::EvalContext<'_>) -> error::Result<T>,
