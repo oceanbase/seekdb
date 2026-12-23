@@ -169,6 +169,14 @@ func TestPortalLifetime(t *testing.T) {
 	exchange("ROLLBACK I", rollback)
 	exchange("34000 I", runNamed, sync)
 
+	// Invalid Bind must fail without Execute and must not install the portal.
+	exchange("08P01 I", &pgproto3.Bind{PreparedStatement: "s", DestinationPortal: "bad", Parameters: [][]byte{[]byte("1")}}, sync)
+	exchange("34000 I", &pgproto3.Execute{Portal: "bad"}, sync)
+	exchange("08P01 I", &pgproto3.Bind{PreparedStatement: "s", ParameterFormatCodes: []int16{0, 1}}, sync)
+	exchange("26000 I", &pgproto3.Bind{PreparedStatement: "missing"}, sync)
+	exchange("42601 I", &pgproto3.Parse{Query: "select 1; select 2"}, sync)
+	exchange("bind row=7 SELECT 1 I", bind, run, sync)
+
 	// Use a row-dependent divisor so the error occurs during execution.
 	fail := &pgproto3.Parse{Query: "SELECT 1/(i-1) FROM generate_series(1,2) AS g(i)"}
 	exchange("parse bind 22012 I", fail, &pgproto3.Bind{}, run, bind, run, sync)

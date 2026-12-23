@@ -656,6 +656,12 @@ impl QueryParser for QueryHandler {
         let database = client.metadata().get("database").map(String::as_str);
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
+        if sql.contains(';') && session.simple_batch(sql).map_err(errors::query_error)?
+            .is_some_and(|batch| batch.len() > 1)
+        {
+            return Err(errors::error(SqlState::SYNTAX_ERROR,
+                "cannot insert multiple commands into a prepared statement"));
+        }
         let hints = supplied
             .iter()
             .map(|ty| {
@@ -775,7 +781,24 @@ input: self.input.clone(),
         self.publish_named(store, message.statement_name.as_deref());
         let name = message.statement_name.as_deref().unwrap_or(DEFAULT_NAME);
         let statement = store.get_statement(name)
-            .ok_or_else(|| PgWireError::StatementNotFound(name.to_owned()))?;
+            .ok_or_else(|| errors::error(SqlState::INVALID_SQL_STATEMENT_NAME,
+                format!(r#"prepared statement "{}" does not exist"#, portal_name(name))))?;
+        // Bind errors must be sent before BindComplete, even without an Execute.
+        let expected = match &statement {
+            Entry::Value(stmt) => stmt.statement.metadata.parameters.len(),
+            Entry::Empty => 0,
+        };
+        let supplied = message.parameters.len();
+        let formats = message.parameter_format_codes.len();
+        if formats > 1 && formats != supplied {
+            return Err(errors::error(SqlState::PROTOCOL_VIOLATION,
+                format!("bind message has {formats} parameter formats but {supplied} parameters")));
+        }
+        if supplied != expected {
+            return Err(errors::error(SqlState::PROTOCOL_VIOLATION, format!(
+                r#"bind message supplies {supplied} parameters, but prepared statement "{}" requires {expected}"#,
+                portal_name(name))));
+        }
         if client.transaction_status() == TransactionStatus::Error {
             let sql = match &statement {
                 Entry::Value(stmt) => stmt.statement.sql.as_bytes(),
@@ -796,13 +819,11 @@ input: self.input.clone(),
                 ).map_err(errors::query_error)?;
                 store.put_portal(Arc::new(portal));
             }
-            Entry::Empty if message.parameters.is_empty() => {
+            Entry::Empty => {
                 self.session.lock().unwrap().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[])
                     .map_err(errors::query_error)?;
                 store.put_empty_portal(message.portal_name.as_deref().unwrap_or(DEFAULT_NAME));
             }
-            Entry::Empty => return Err(errors::error(SqlState::PROTOCOL_VIOLATION,
-                "empty statement requires zero parameters")),
         }
         client.send(PgWireBackendMessage::BindComplete(BindComplete::new())).await?;
         Ok(())
