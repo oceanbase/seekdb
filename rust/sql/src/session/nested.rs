@@ -96,11 +96,11 @@ impl<'a> NestedSql<'a> {
         self
     }
 
-    fn can_rebind(&self) -> bool {
+    pub(super) fn can_rebind(&self) -> bool {
         self.caller_snapshot.is_none() && super::can_rebind_statement(self.tx.isolation(), false)
     }
 
-    fn statement<T>(
+    pub(super) fn statement<T>(
         &self,
         mut execute: impl FnMut(&Access<'_>, &mut DeferredChecks) -> error::Result<T>,
     ) -> error::Result<(T, DeferredChecks)> {

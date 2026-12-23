@@ -76,7 +76,7 @@ impl Session {
                 pending: RefCell::new(Some(pending)),
                 notices: RefCell::new(&mut notices),
                 transitions: call.relations,
-                read_only: false,
+                caller_snapshot: None,
             };
             let name = resolver.function_scan_name(action.function, false)?;
             let _entry = self.enter_language(handler, &format!("{name}()"));

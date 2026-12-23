@@ -44,7 +44,7 @@ struct Invocation<'a, 'tx> {
     pending: RefCell<Option<&'a mut DeferredChecks>>,
     notices: RefCell<&'a mut Notices>,
     transitions: Vec<CommonRows>,
-    read_only: bool,
+    caller_snapshot: Option<&'a engine::Snapshot>,
 }
 
 struct StackEntry<'a>(&'a Session);
@@ -120,7 +120,7 @@ impl Session {
                 pending: RefCell::new(pending),
                 notices: RefCell::new(&mut notices),
                 transitions: Vec::new(),
-                read_only: def.volatility != Volatility::Volatile,
+                caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
             };
             let _entry = self.enter_language(handler, &signature);
             let result = handler.call(
@@ -182,7 +182,7 @@ impl Session {
             pending: RefCell::new(Some(pending)),
             notices: RefCell::new(notices),
             transitions: Vec::new(),
-            read_only: false,
+            caller_snapshot: None,
         };
         let _entry = self.enter_language(handler, "inline_code_block");
         handler.inline(&host, source)

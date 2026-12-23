@@ -53,6 +53,8 @@ pub enum Demand {
 pub enum Purpose {
     Query,
     Expression,
+    /// Explicit OPEN needs a positioned portal. A FOR query streams rows
+    /// directly and can consume a dynamic command with RETURNING.
     Cursor { positioned: bool },
     ReturnQuery,
 }
