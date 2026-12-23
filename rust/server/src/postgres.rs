@@ -740,7 +740,7 @@ input: self.input.clone(),
         self.start_query(client).await;
         let supplied = types::check_parameter_oids(&message.type_oids)?;
         if client.transaction_status() == TransactionStatus::Error {
-            self.session.lock().unwrap().check_transaction_exit(message.query.as_bytes())
+            self.session.lock().unwrap().check_transaction_exit(message.query.as_bytes(), true)
                 .map_err(errors::query_error)?;
         }
         let parsed = self.parse_sql(client, &message.query, &supplied).await?
@@ -812,7 +812,7 @@ input: self.input.clone(),
                 Entry::Value(stmt) => stmt.statement.sql.as_bytes(),
                 Entry::Empty => &[],
             };
-            self.session.lock().unwrap().check_transaction_exit(sql).map_err(errors::query_error)?;
+            self.session.lock().unwrap().check_transaction_exit(sql, false).map_err(errors::query_error)?;
         }
         if let Some(portal) = &message.portal_name {
             if store.get_portal(portal).is_some() {

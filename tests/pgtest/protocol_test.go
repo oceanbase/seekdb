@@ -2039,3 +2039,25 @@ func TestBinaryCursor(t *testing.T) {
 		t.Fatalf("text Bind on binary cursor: %v", text)
 	}
 }
+
+func TestEmptyFailedTransaction(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "begin").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "select 1/0").ReadAll(); err == nil || c.TxStatus() != 'E' {
+		t.Fatalf("expected failed transaction, got %v %c", err, c.TxStatus())
+	}
+	desc, err := c.Prepare(ctx, "blank", "/* empty */ ;", nil)
+	if err != nil || len(desc.Fields) != 0 || c.TxStatus() != 'E' {
+		t.Fatalf("describe empty statement: %v %v %c", desc, err, c.TxStatus())
+	}
+	_, err = c.ExecPrepared(ctx, "blank", nil, nil, nil).Close()
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "25P02" || c.TxStatus() != 'E' {
+		t.Fatalf("empty Bind: %v %c", err, c.TxStatus())
+	}
+	if _, err := c.Exec(ctx, "rollback").ReadAll(); err != nil || c.TxStatus() != 'I' {
+		t.Fatalf("rollback: %v %c", err, c.TxStatus())
+	}
+}

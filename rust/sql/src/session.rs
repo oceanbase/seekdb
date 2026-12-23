@@ -602,9 +602,12 @@ impl Session {
 
     /// Parse and Bind must reject ordinary statements before Execute in a
     /// failed transaction. Use the same classification as simple queries.
-    pub fn check_transaction_exit(&self, sql: &[u8]) -> error::Result<()> {
+    pub fn check_transaction_exit(&self, sql: &[u8], allow_empty: bool) -> error::Result<()> {
         let parsed = parse(sql, self.compile_settings())?;
         if parsed.is_empty() {
+            // Parse and Describe can inspect an empty statement after an
+            // error. Binding it still requires a usable transaction.
+            if allow_empty { return Ok(()); }
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::IN_FAILED_SQL_TRANSACTION,
                 "current transaction is aborted, commands ignored until end of transaction block",
