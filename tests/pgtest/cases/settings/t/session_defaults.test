@@ -1,44 +1,44 @@
 --disable_query_log
-SET ob_query_timeout = 6000000;
+SET statement_timeout = 6000;
 BEGIN;
-SET ob_query_timeout TO 7000000;
-SET LOCAL ob_query_timeout = 8000000;
+SET statement_timeout TO 7000;
+SET LOCAL statement_timeout = 8000;
 SAVEPOINT s;
-SET ob_query_timeout = 9000000;
+SET statement_timeout = 9000;
 ROLLBACK TO s;
-SHOW ob_query_timeout;
+SHOW statement_timeout;
 COMMIT;
-SELECT current_setting('ob_query_timeout');
+SELECT current_setting('statement_timeout');
 BEGIN;
 RESET ALL;
-SHOW ob_query_timeout;
+SHOW statement_timeout;
 ROLLBACK;
-SHOW ob_query_timeout;
+SHOW statement_timeout;
 --error 42704
 SHOW not_a_setting;
 SELECT current_setting('not_a_setting',true);
-ALTER DATABASE test SET ob_query_timeout = 3000000;
-SHOW ob_query_timeout;
+ALTER DATABASE test SET statement_timeout = 3000;
+SHOW statement_timeout;
 --connect db
-SHOW ob_query_timeout;
-ALTER ROLE root SET ob_query_timeout TO 4000000;
+SHOW statement_timeout;
+ALTER ROLE root SET statement_timeout TO 4000;
 --connect role
-SHOW ob_query_timeout;
-ALTER ROLE root IN DATABASE test SET ob_query_timeout TO 5000000;
+SHOW statement_timeout;
+ALTER ROLE root IN DATABASE test SET statement_timeout TO 5000;
 --connect both
-SHOW ob_query_timeout;
-SET ob_query_timeout = 6000000;
-RESET ob_query_timeout;
-SELECT setting, reset_val, source FROM pg_settings WHERE name = 'ob_query_timeout';
+SHOW statement_timeout;
+SET statement_timeout = 6000;
+RESET statement_timeout;
+SELECT setting, reset_val, source FROM pg_settings WHERE name = 'statement_timeout';
 BEGIN;
 ALTER ROLE root IN DATABASE test RESET ALL;
 ROLLBACK;
 --kill
 --start
-SHOW ob_query_timeout;
+SHOW statement_timeout;
 SELECT setdatabase,setrole,setconfig FROM pg_db_role_setting ORDER BY setdatabase,setrole;
 ALTER ROLE root IN DATABASE test RESET ALL;
-ALTER ROLE root RESET ob_query_timeout;
+ALTER ROLE root RESET statement_timeout;
 ALTER DATABASE test RESET ALL;
 SELECT count(*) FROM pg_db_role_setting;
 CREATE DATABASE temp_defaults;
@@ -46,9 +46,9 @@ ALTER DATABASE temp_defaults SET search_path = "Case", public;
 DROP DATABASE temp_defaults;
 SELECT count(*) FROM pg_db_role_setting;
 --error 42704
-ALTER ROLE missing_role SET ob_query_timeout=42;
+ALTER ROLE missing_role SET statement_timeout=42;
 --error 3D000
-ALTER DATABASE missing_db SET ob_query_timeout=42;
+ALTER DATABASE missing_db SET statement_timeout=42;
 BEGIN;
 --error 25001
 ALTER SYSTEM SET statement_timeout='5s';

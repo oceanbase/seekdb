@@ -43,11 +43,8 @@ const STARTUP_SETTINGS: &[(Key, &str)] = &[
         Key::MaxSyslogFileSize,
         "maximum server log file size in bytes",
     ),
-    (Key::QueryTimeout, "query timeout in microseconds"),
-    (
-        Key::TransactionLockTimeout,
-        "transaction lock timeout in microseconds",
-    ),
+    (Key::StatementTimeout, "statement timeout in milliseconds"),
+    (Key::LockTimeout, "lock timeout in milliseconds"),
     (
         Key::TransactionTimeout,
         "transaction timeout in microseconds",

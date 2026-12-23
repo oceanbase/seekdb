@@ -91,7 +91,7 @@ DROP TABLE pinned;
 --source include/wait_for_ddl_lock.inc
 --dirty_close waiter
 --switch observer
-SET ob_trx_lock_timeout=2000000;
+SET lock_timeout='2000ms';
 SELECT * FROM pinned;
 --switch default
 ROLLBACK;

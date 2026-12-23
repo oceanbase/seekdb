@@ -18,7 +18,7 @@ use variables::instance::{Configuration, Input, Change};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use values::ScalarValue;
 use std::cell::RefCell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{num::NonZeroUsize, sync::Arc};
 
 use catalog::ClusterCatalog;
@@ -637,12 +637,22 @@ impl Session {
         }
     }
 
+    fn timeout(&self, key: Key) -> Option<Duration> {
+        match (key, self.settings.get(key)?) {
+            (Key::StatementTimeout | Key::LockTimeout, Setting::Integer(ms)) =>
+                (*ms != 0).then(|| Duration::from_millis(*ms)),
+            (Key::TransactionTimeout, Setting::Signed(us)) =>
+                u64::try_from(*us).ok().map(Duration::from_micros),
+            _ => unreachable!("invalid timeout setting"),
+        }
+    }
+
     fn reset_wait_limits(&mut self) {
         self.trigger_conditions = Default::default();
         self.execution_roles.reset();
         if self.active.is_some() {
-            let statement = self.timeout(Key::QueryTimeout);
-            let lock = self.timeout(Key::TransactionLockTimeout);
+            let statement = self.timeout(Key::StatementTimeout);
+            let lock = self.timeout(Key::LockTimeout);
             self.active.as_mut().unwrap().set_wait_limits(statement, lock);
         }
     }
@@ -1945,7 +1955,7 @@ impl Session {
             namespace.reset_access();
         }
         tx.set_cancellation(self.disconnected.clone());
-        tx.set_wait_limits(self.timeout(Key::QueryTimeout), self.timeout(Key::TransactionLockTimeout));
+        tx.set_wait_limits(self.timeout(Key::StatementTimeout), self.timeout(Key::LockTimeout));
         self.next = TransactionOverrides::default();
         self.deferred = Default::default();
         self.activity.constraints = Default::default();

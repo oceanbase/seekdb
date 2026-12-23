@@ -10,14 +10,13 @@ SELECT 1;
 ROLLBACK;
 SELECT pg_sleep(0.001) IS NOT NULL AS awake;
 
--- An explicit PG timeout takes precedence even when it disables the deadline.
-SET ob_query_timeout = 100000;
+-- Cancelling a write must leave both the connection and row usable.
+CREATE TABLE timed_write (id int primary key, n int);
+INSERT INTO timed_write VALUES (1, 0);
+SET statement_timeout = '100ms';
 --error 57014
-SELECT pg_sleep(2);
-SET statement_timeout = 0;
-SELECT pg_sleep(0.2) IS NOT NULL AS completed;
+UPDATE timed_write SET n=1 WHERE id=1 AND pg_sleep(2) IS NOT NULL;
 RESET statement_timeout;
---error 57014
-SELECT pg_sleep(2);
-RESET ob_query_timeout;
-SELECT 1 AS usable;
+SELECT pg_sleep(0.2) IS NOT NULL AS completed;
+SELECT n AS unchanged FROM timed_write;
+DROP TABLE timed_write;

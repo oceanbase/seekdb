@@ -1026,7 +1026,7 @@ fn implicit_reads_pin_all_relations_without_consuming_transaction_ids() {
             [vec![ScalarValue::bigint(42)]]);
     }
     assert_eq!(engine.allocate_object_id().unwrap().get(), before.get() + 1);
-    query(&mut other, "SET ob_trx_lock_timeout=20000").unwrap();
+    query(&mut other, "SET lock_timeout='20ms'").unwrap();
     let mut emitted = false;
     reader.query(b"SELECT a.id FROM alice a JOIN bob b ON b.id=a.id", None, false, |_, batch, _| {
         if !batch.is_empty() {
@@ -1909,7 +1909,6 @@ fn nested_settings_restart_with_the_write_attempt() {
 #[test]
 fn cancellation_and_timeouts_discard_staged_settings() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use variables::{Key, Value};
 
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
@@ -1932,10 +1931,15 @@ fn cancellation_and_timeouts_discard_staged_settings() {
     let error = query(&mut session, system_view).unwrap_err();
     assert_eq!(error.downcast_ref::<executor::ReadInterruption>(), Some(&executor::ReadInterruption::Cancelled));
     signal.store(false, Ordering::Release);
-    session.settings.assign(Key::QueryTimeout, Some(Value::Integer(1)), false, false);
-    let error = query(&mut session, select).unwrap_err();
+    query(&mut session, "SET statement_timeout='10ms'").unwrap();
+    let error = session.query(select.as_bytes(), None, false, |_, rows, _| {
+        if !rows.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(())
+    }).err().expect("timeout before publishing settings");
     assert_eq!(error.downcast_ref::<executor::ReadInterruption>(), Some(&executor::ReadInterruption::TimedOut));
-    session.settings.assign(Key::QueryTimeout, Some(Value::Integer(10_000_000)), false, false);
+    query(&mut session, "RESET statement_timeout").unwrap();
     assert_eq!(query(&mut session, "SELECT current_setting('application_name')").unwrap(),
         [vec![crate::system_view::text("reader")]]);
 }

@@ -22,3 +22,7 @@ SET default_transaction_deferrable = on;
 SELECT count(*) AS unsupported FROM pg_settings
 WHERE name IN ('jit', 'jit_above_cost', 'default_toast_compression', 'lc_numeric',
                'temp_buffers', 'block_size', 'transaction_deferrable', 'default_transaction_deferrable');
+--error 42704
+SET ob_query_timeout = 100000;
+--error 42704
+SET ob_trx_lock_timeout = 100000;

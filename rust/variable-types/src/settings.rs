@@ -154,8 +154,6 @@ settings! {
     MinParallelIndexScanSize => min_parallel_index_scan_size: SessionDefault, Integer(64) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum index size for a parallel scan", unit = "8kB";
     MinParallelTableScanSize => min_parallel_table_scan_size: SessionDefault, Integer(1024) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum table size for a parallel scan", unit = "8kB";
     NcharacterSetConnection => ncharacter_set_connection: SessionDefault, Charset(None), "ncharacter set connection";
-    QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false }, "query timeout in microseconds";
-    TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1), "transaction lock timeout in microseconds";
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000), "transaction timeout in microseconds";
     ParallelLeaderParticipation => parallel_leader_participation: SessionDefault, Bool(true), "allow the gather leader to participate in parallel scans";
     ParallelSetupCost => parallel_setup_cost: SessionDefault, Text(Cow::Borrowed("1000")), "cost of starting a parallel query";

@@ -1781,7 +1781,7 @@ impl Session {
             return control.with_cancellation_probe(probe);
         }
         let statement = self
-            .timeout(variables::Key::QueryTimeout)
+            .timeout(variables::Key::StatementTimeout)
             .and_then(|timeout| Instant::now().checked_add(timeout));
         let transaction = self.active.as_ref().and_then(engine::Transaction::deadline);
         let control = match (statement, transaction) {

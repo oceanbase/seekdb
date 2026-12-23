@@ -1282,9 +1282,9 @@ def run_catalog_contention(binary, work):
             a.execute("BEGIN")
             a.execute("SELECT * FROM contested")
             with b.cursor() as cursor:
-                cursor.execute("SET ob_query_timeout=150000")
+                cursor.execute("SET statement_timeout='150ms'")
                 expect_error(cursor, "DROP TABLE contested", "57014", "canceling statement due to statement timeout")
-                cursor.execute("SET ob_query_timeout=10000000")
+                cursor.execute("RESET statement_timeout")
             with b.cursor() as cursor:
                 pending = pool.submit(expect_error, cursor, "DROP TABLE contested", "57014")
                 wait_for_blocker(observer, a, b, pending)
@@ -1324,7 +1324,7 @@ def run_row_lock_waits(binary, work):
 
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=19 WHERE id=1")
-            waiter.execute("SET ob_trx_lock_timeout=160000")
+            waiter.execute("SET lock_timeout='160ms'")
             waiter.execute("BEGIN")
             waiter.execute("UPDATE locked_rows SET value=26 WHERE id=2")
             waiter.execute("SAVEPOINT before_wait")
@@ -1342,11 +1342,11 @@ def run_row_lock_waits(binary, work):
             observer.execute("SELECT value FROM locked_rows WHERE id=2")
             assert observer.fetchall() == [(26,),]
 
-            waiter.execute("SET ob_trx_lock_timeout=-1")
-            waiter.execute("SET ob_query_timeout=160000")
+            waiter.execute("RESET lock_timeout")
+            waiter.execute("SET statement_timeout='160ms'")
             expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", "57014",
                          "canceling statement due to statement timeout")
-            waiter.execute("SET ob_query_timeout=10000000")
+            waiter.execute("RESET statement_timeout")
             waiter.execute("SET ob_trx_timeout=500000")
             waiter.execute("BEGIN")
             waiter.execute("UPDATE locked_rows SET value=29 WHERE id=2")

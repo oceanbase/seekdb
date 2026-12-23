@@ -4,7 +4,7 @@ CREATE TABLE group_child(id int REFERENCES group_parent);
 INSERT INTO group_parent DEFAULT VALUES;
 INSERT INTO group_child VALUES(1);
 --connect observer
-SET ob_trx_lock_timeout=150000;
+SET lock_timeout='150ms';
 --switch default
 BEGIN;
 SELECT * FROM group_child;

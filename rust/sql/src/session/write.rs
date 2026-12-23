@@ -18,7 +18,7 @@ use values::ScalarValue;
 use std::time::{Duration, Instant};
 
 use executor::{ExecContext, WriteBatch};
-use variables::{Key, Value as Setting};
+use variables::Key;
 
 use super::{compile_write, explain::Summary, Reply, Session};
 use crate::rows::{Access, Writer};
@@ -2249,7 +2249,7 @@ impl Session {
         let can_rebind = super::can_rebind_statement(txn.isolation(), implicit);
         let mut deadlines = Self::write_deadlines(&txn);
         let probe = self.cancellation_probe();
-        let lock_timeout = self.timeout(Key::TransactionLockTimeout);
+        let lock_timeout = self.timeout(Key::LockTimeout);
         let mut finish_failed = false;
         let mut successful_settings = None;
         let result = (|| loop {
@@ -2400,27 +2400,6 @@ impl Session {
         }
         self.publish_settings(successful_settings);
         result
-    }
-
-    pub(super) fn timeout(&self, key: Key) -> Option<Duration> {
-        let pg_key = match key {
-            Key::QueryTimeout => Some(Key::StatementTimeout),
-            Key::TransactionLockTimeout => Some(Key::LockTimeout),
-            _ => None,
-        };
-        // Preserve explicitly selected legacy limits. A fresh PG session has
-        // no implicit statement or lock deadline when its settings show zero.
-        if let Some(pg_key) = pg_key.filter(|pg| self.settings.configured(*pg) || !self.settings.configured(key)) {
-            let Some(Setting::Integer(ms)) = self.settings.get(pg_key) else { unreachable!() };
-            return (*ms != 0).then(|| Duration::from_millis(*ms));
-        }
-        let setting = self.settings.get(key)?;
-        let micros = match setting {
-            Setting::Integer(value) => *value,
-            Setting::Signed(value) => u64::try_from(*value).ok()?,
-            _ => return None,
-        };
-        Some(Duration::from_micros(micros))
     }
 
     fn check_write(
