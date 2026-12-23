@@ -199,6 +199,7 @@ pub struct LogicalIndex<'a> {
 }
 
 pub struct IndexDescriptor {
+    pub expression_key: Option<(String, sql_types::Oid)>,
     pub primary: bool,
     pub exclusion_fields: Vec<String>,
     pub timing: crate::ConstraintTiming,
@@ -317,7 +318,13 @@ impl Table {
             }
             let brin = index.access == crate::IndexAccess::Brin;
             let encoding = if brin { IndexEncoding::Brin } else { encoding };
+            let expression_key = match (&index.parts[..], reader) {
+                ([crate::IndexPart::Expression(expr, _)], Some(reader)) if index.unique && virtuals.is_empty() =>
+                    expr.diagnostic_key(reader, self.oid),
+                _ => None,
+            };
             indexes.push(IndexDescriptor {
+                expression_key,
                 primary: index.primary,
                 exclusion_fields,
                 timing: index.timing,

@@ -902,6 +902,15 @@ pub(crate) fn write_failure(
                     .map(|key| if exclusion {
                         format!("{key} conflicts with existing key {}.", key.trim_start_matches("Key "))
                     } else { format!("{key} already exists.") });
+            } else if matches!(details, RowDetails::All) {
+                report.detail = table.index_for_tablet(tablet).and_then(|index| {
+                    let (label, ty) = index.expression_key.as_ref()?;
+                    let target = table.index_target(index.oid).ok()?;
+                    let [row_store::KeyPart::Expression(expr, _)] = target.parts.as_slice() else { return None };
+                    let value = expr.evaluate(row).ok()?;
+                    let text = scalar::diagnostic_value(&value, *ty).ok()?;
+                    Some(format!("Key ({label})=({text}) already exists."))
+                });
             }
             report
         }

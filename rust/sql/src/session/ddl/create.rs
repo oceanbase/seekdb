@@ -485,6 +485,13 @@ impl Session {
                         Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)) {
                         return Err(sql_error::unsupported());
                     }
+                    if expr.sql_type().is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD)) {
+                        let field = key.expression.function_call().map_or("row", |(_, name, _)| name);
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                            format!(r#"column "{field}" has pseudo-type record"#),
+                        ).into());
+                    }
                     parts.push(resolver.index_expression(table.oid(), expr, option)?);
                 }
             }
