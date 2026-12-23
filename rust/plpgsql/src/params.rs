@@ -147,10 +147,7 @@ impl Locals<'_, '_> {
             return Some((slot, Some(frame.field_index(slot, field)?)));
         }
         if let Some(slot) = ns.lookup(scope, label, name) {
-            if frame.program.result.oid() == Oid::TRIGGER
-                && slot < frame.program.inputs
-                && ns.layouts.contains_key(&ns.types[slot])
-            {
+            if slot < frame.program.inputs && ns.layouts.contains_key(&ns.types[slot]) {
                 return Some((slot, None));
             }
             return (ns.types[slot].as_builtin().is_some_and(|ty| !ty.pseudo())
