@@ -4577,6 +4577,7 @@ peg::parser! {
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
                 "(" _ args:(sql_argument(true) ** ("," _)) ")" _
                 action:(strict:function_strictness() { (u64::from(strict), None) }
+                    / kw("rename") kw("to") dest:ident() { (9, Some(Node::name(dest))) }
                     / kw("set") kw("schema") dest:ident() { (2, Some(Node::name(dest))) }
                     / kw("owner") kw("to") dest:ident() { (3, Some(Node::name(dest))) }
                     / definer:trigger_security() { (4 + u64::from(definer), None) }

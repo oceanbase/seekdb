@@ -402,7 +402,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
-            Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),
+            Catalog::FunctionExists(_) | Catalog::FunctionNameConflict(..) => Some(SqlState::DUPLICATE_FUNCTION),
             Catalog::NoOperatorClass(..) => {
                 let mut report = Diagnostic::error(SqlState::UNDEFINED_OBJECT, catalog.to_string());
                 report.hint = Some("You must specify an operator class for the index or define a default operator class for the data type.".into());

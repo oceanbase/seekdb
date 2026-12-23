@@ -98,6 +98,8 @@ pub enum Error {
     TypeExists(String),
     #[error("function \"{0}\" already exists with same argument types")]
     FunctionExists(String),
+    #[error(r#"function {0}({1}) already exists in schema "{2}""#)]
+    FunctionNameConflict(String, String, String),
     #[error("cast from type {0} to type {1} already exists")]
     CastExists(String, String),
     #[error("must be owner of type {0} or type {1}")]

@@ -3170,6 +3170,7 @@ impl Node {
 }
 
 pub enum FunctionAlter<'a> {
+    Rename(&'a str),
     Strict(bool),
     Volatility(FunctionVolatility),
     SetSchema(&'a [u8]),
@@ -3267,6 +3268,7 @@ impl Node {
             },
             omitted_signature: self.children[1].kind == Kind::Missing,
             alter: (self.kind == Kind::AlterSqlFunction).then(|| match self.value {
+                9 => FunctionAlter::Rename(self.children[2].text.as_str()),
                 2 => FunctionAlter::SetSchema(self.children[2].as_text()),
                 3 => FunctionAlter::Owner(self.children[2].as_text()),
                 4 | 5 => FunctionAlter::Security(self.value == 5),
