@@ -97,10 +97,9 @@ impl Calls<'_> {
             database.pin_roles(&storage)?;
         }
         let snapshot = engine.catalog_snapshot(tx)?;
-        let catalog = database
-            .edit(&storage, &snapshot)
-            .as_role(Oid(self.session.settings.current_role()))?;
-        let compat = self.session.settings.boolean(Key::LoCompatPrivileges);
+        let catalog = database.edit(&storage, &snapshot).as_role(self.access.actor()?)?;
+        let settings = self.access.settings.map_or(&self.session.settings, |(_, settings)| settings);
+        let compat = settings.boolean(Key::LoCompatPrivileges);
         let mut handles = self.session.large_objects.borrow_mut();
         if handles.transaction != Some(tx.id()) {
             handles.entries.clear();

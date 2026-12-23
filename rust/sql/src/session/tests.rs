@@ -211,6 +211,76 @@ fn conflict_checks_and_merge_actions_are_statement_atomic() {
 }
 
 #[test]
+fn merge_counts_unchanged_matches_and_rejects_duplicate_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    for sql in [
+        "CREATE TABLE dst(k int UNIQUE, v int)",
+        "CREATE TABLE src(k int, v int)",
+        "INSERT INTO dst VALUES (1,9)",
+        "INSERT INTO src VALUES (1,9)",
+    ] {
+        query(&mut s, sql).unwrap();
+    }
+    let merge = "MERGE INTO dst t USING src s ON t.k=s.k WHEN MATCHED THEN UPDATE SET v=s.v";
+    let reply = s.query(merge.as_bytes(), None, false, |_, _, _| Ok(())).unwrap();
+    assert!(matches!(reply, super::Reply::Command("MERGE", Some(1))));
+    query(&mut s, "INSERT INTO src VALUES (1,11)").unwrap();
+    let err = query(&mut s, merge).unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::CARDINALITY_VIOLATION);
+    assert_eq!(query(&mut s, "SELECT v FROM dst").unwrap(), [vec![ScalarValue::integer(9)]]);
+}
+
+#[test]
+fn sql_function_defers_trigger_to_the_callers_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    for sql in [
+        "CREATE TABLE queue(n int)",
+        "CREATE TABLE events(n int)",
+        "CREATE FUNCTION record_event() RETURNS trigger LANGUAGE plpgsql AS \
+         $$BEGIN INSERT INTO events VALUES (NEW.n); RETURN NULL; END$$",
+        "CREATE CONSTRAINT TRIGGER log_insert AFTER INSERT ON queue INITIALLY DEFERRED \
+         FOR EACH ROW EXECUTE FUNCTION record_event()",
+        "CREATE FUNCTION enqueue() RETURNS void LANGUAGE sql AS 'INSERT INTO queue VALUES (41)'",
+        "BEGIN",
+        "SELECT enqueue()",
+    ] {
+        query(&mut s, sql).unwrap();
+    }
+    assert!(query(&mut s, "SELECT n FROM events").unwrap().is_empty());
+    query(&mut s, "COMMIT").unwrap();
+    query(&mut s, "SELECT enqueue()").unwrap();
+    assert_eq!(query(&mut s, "SELECT n FROM events").unwrap(), vec![vec![ScalarValue::integer(41)]; 2]);
+}
+
+#[test]
+fn large_object_reads_use_the_function_owner_only_during_a_definer_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    for sql in [
+        "CREATE ROLE reader",
+        "SELECT lo_create(2301)",
+        "SELECT lo_put(2301, 0, 'abc')",
+        "CREATE FUNCTION read_obj() RETURNS bytea LANGUAGE sql SECURITY DEFINER AS 'SELECT lo_get(2301)'",
+        "GRANT EXECUTE ON FUNCTION read_obj() TO reader",
+        "SET ROLE reader",
+    ] {
+        query(&mut s, sql).unwrap();
+    }
+    let rows = query(&mut s, "SELECT read_obj()").unwrap();
+    assert_eq!(rows[0][0].as_bytes().unwrap().unwrap(), b"abc");
+    let err = query(&mut s, "SELECT lo_get(2301)").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+}
+
+#[test]
 fn locking_select_reserves_hidden_keys_until_rollback() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

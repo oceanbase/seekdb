@@ -237,15 +237,17 @@ impl WritePlan {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                 for row in batch {
                     let result = self.target.returning.as_ref().map(|p| output.bind(p, parameters, eval));
-                    let (_, n) = self.target.execute(writer, table, &row, eval, control, result)?;
-                    if matches!(self.input, Input::Matched(..)) && n > 0 {
+                    let counts = self.target.execute(writer, table, &row, eval, control, result)?;
+                    // An UPDATE claims its target even when the tuple is unchanged.
+                    let affected = self.target.affected(counts);
+                    if matches!(self.input, Input::Matched(..)) && affected > 0 {
                         let key = row_store::equality_key(&row[..1], &[row_store::KeyFormat::new(&source.columns()[0].descriptor.sql_type)])?.ok_or_else(sql_error::invalid_row)?;
                         if !matched_keys.insert(key) {
                             return Err(sql_error::Diagnostic::error(sql_error::SqlState::CARDINALITY_VIOLATION,
                                 "MERGE command cannot affect row a second time").into());
                         }
                     }
-                    changed += n;
+                    changed += affected;
                 }
             }
             Ok(())

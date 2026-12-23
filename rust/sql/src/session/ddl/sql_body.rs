@@ -19,7 +19,9 @@ use super::{
     routine::{check_routine_kind, resolve_function},
 };
 use crate::session::{Access, Parameters, compile_read, functions, parse};
+use crate::rows::DeferredChecks;
 use catalog::Oid;
+use std::cell::RefCell;
 use sql_types::postgres::routines::RoutineTarget;
 use std::num::NonZeroUsize;
 use values::ScalarValue;
@@ -130,6 +132,7 @@ impl Session {
         block: &catalog::BlockFunction,
         args: &[ScalarValue],
         commands: &[parser::RoutineCommand],
+        pending: Option<&mut DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
         let settings = self.invocation_settings(outer, block)?;
@@ -147,11 +150,20 @@ impl Session {
             snapshot: self.instance.engine().snapshot(Some(tx))?,
         };
         let start = self.notices.borrow().len();
-        let result = self.run_sql_commands(&access, block, args, commands);
+        // Keep events local until the complete routine has succeeded.
+        let checks = RefCell::default();
+        let result = self.run_sql_commands(&access, block, args, commands, &checks);
         if block.errors_only {
             self.notices.borrow_mut().truncate(start);
         }
-        result
+        let value = result?;
+        let checks = checks.into_inner();
+        if let Some(pending) = pending {
+            pending.append(checks);
+        } else {
+            self.validate_pending(tx, &checks)?;
+        }
+        Ok(value)
     }
 
     pub(super) fn validate_sql_body(
@@ -187,6 +199,7 @@ impl Session {
         block: &catalog::BlockFunction,
         args: &[ScalarValue],
         commands: &[parser::RoutineCommand],
+        checks: &RefCell<DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let mut result = ScalarValue::NULL;
         for (index, step) in commands.iter().enumerate() {
@@ -197,7 +210,7 @@ impl Session {
                     sql,
                     &block.definition,
                     args,
-                    false,
+                    checks,
                 ),
                 parser::RoutineCommand::HoldCursor => self
                     .check_restricted("create a cursor WITH HOLD")
@@ -226,7 +239,7 @@ impl Session {
         source: &[u8],
         function: &query::SqlFunction,
         args: &[ScalarValue],
-        discard: bool,
+        checks: &RefCell<DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let parsed = parse(source, self.compile_settings())?;
         match parsed.classify()? {
@@ -240,8 +253,7 @@ impl Session {
                     return Err(sql_error::unsupported());
                 };
                 let result = function.result.oid();
-                if !discard
-                    && column.descriptor.sql_type.oid() != result
+                if column.descriptor.sql_type.oid() != result
                     && !(result == Oid::TEXT && column.descriptor.sql_type.oid() == Oid::VARCHAR)
                 {
                     return Err(sql_error::Diagnostic::error(
@@ -250,7 +262,7 @@ impl Session {
                     )
                     .into());
                 }
-                functions::Calls::new(self, access).evaluate(|eval| {
+                functions::Calls::new(self, access).with_checks(checks).evaluate(|eval| {
                     let mut first = None;
                     plan.execute(
                         args,
@@ -272,18 +284,16 @@ impl Session {
             }
             crate::Statement::Write(write) => {
                 let types = function.args.iter().cloned().map(Some).collect::<Vec<_>>();
-                let mut pending = crate::rows::DeferredChecks::default();
                 let settings = super::super::AttemptSettings::default();
                 settings.restore(Some(self.routine_settings(access, role)?.into()));
                 self.block_write(
                     access,
-                    &mut pending,
+                    &mut checks.borrow_mut(),
                     (write, None),
                     (Parameters::Prepared(&types), args),
                     None,
                     &settings,
                 )?;
-                self.validate_pending(access.owner.ok_or_else(sql_error::invalid_row)?, &pending)?;
                 Ok(ScalarValue::binary(Default::default()))
             }
             crate::Statement::Ddl(

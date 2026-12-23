@@ -657,7 +657,8 @@ impl Session {
             if block.definer || block.errors_only || block.definition.result.oid() == Oid::VOID
                 || commands.as_ref().is_some_and(|commands| commands.len() > 1)
             {
-                return self.run_sql_body(access, &block, args, &commands.ok_or_else(sql_error::syntax)?);
+                let commands = commands.ok_or_else(sql_error::syntax)?;
+                return self.run_sql_body(access, &block, args, &commands, pending);
             }
             let catalog::BlockFunction { name, source, definition: def, .. } = block;
             let plan = self.sql_source_plan(access, source.as_bytes(), &def.args, def.result.oid())

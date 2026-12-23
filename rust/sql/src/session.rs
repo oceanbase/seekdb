@@ -788,7 +788,7 @@ impl Session {
             })?;
             if implicit {
                 if let Some(tx) = access.owner {
-                    checks.borrow().validate(&session.instance, tx, session.search_path())?;
+                    session.validate_pending(tx, &checks.borrow())?;
                 }
             }
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))

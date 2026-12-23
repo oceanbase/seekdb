@@ -40,5 +40,31 @@ SELECT lo_unlink(2301);
 ROLLBACK;
 SELECT oid, lomacl FROM pg_largeobject_metadata WHERE oid IN (2301,2302) ORDER BY oid;
 SELECT lo_get(2301,2046,3);
+REVOKE SELECT ON LARGE OBJECT 2301 FROM blob_reader;
+GRANT CREATE ON SCHEMA public TO blob_owner;
+SET ROLE blob_owner;
+CREATE FUNCTION blob_prefix() RETURNS bytea LANGUAGE sql SECURITY DEFINER AS 'SELECT lo_get(2301,0,4)';
+REVOKE EXECUTE ON FUNCTION blob_prefix() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION blob_prefix() TO blob_reader;
+RESET ROLE;
+SET ROLE blob_reader;
+--disable_result_log
+--error 42501
+SELECT lo_get(2301,0,4);
+--enable_result_log
+SELECT blob_prefix() AS via_owner;
+SELECT current_user AS after_call;
+--disable_result_log
+--error 42501
+SELECT lo_get(2301,0,4);
+--enable_result_log
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION blob_prefix() FROM blob_reader;
+SET ROLE blob_reader;
+--error 42501
+SELECT blob_prefix();
+RESET ROLE;
+DROP FUNCTION blob_prefix();
+REVOKE CREATE ON SCHEMA public FROM blob_owner;
 SELECT lo_unlink(oid) FROM pg_largeobject_metadata WHERE oid=2301;
 DROP ROLE blob_owner, blob_reader;

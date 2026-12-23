@@ -31,5 +31,9 @@ oid	lomacl
 2301	{blob_owner=rw/blob_owner,blob_reader=r/blob_owner}
 lo_get
 \x006566
+via_owner
+\x61626364
+after_call
+blob_reader
 lo_unlink
 1

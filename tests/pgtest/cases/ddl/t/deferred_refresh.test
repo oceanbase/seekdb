@@ -44,6 +44,25 @@ ROLLBACK TO before_third;
 SELECT count(*) AS before_commit FROM event_log WHERE n > 1;
 COMMIT;
 SELECT n AS committed_value FROM event_log WHERE n > 1 ORDER BY n;
+--delimiter //
+CREATE FUNCTION enqueue_value() RETURNS int LANGUAGE sql AS 'INSERT INTO queued_values VALUES (51); SELECT 51'//
+--delimiter ;
+BEGIN;
+SELECT enqueue_value();
+SAVEPOINT before_second;
+SELECT enqueue_value();
+ROLLBACK TO before_second;
+SELECT count(*) AS before_immediate FROM event_log WHERE n=51;
+SET CONSTRAINTS ALL IMMEDIATE;
+SELECT count(*) AS after_immediate FROM event_log WHERE n=51;
+ROLLBACK;
+SELECT count(*) AS rolled_back FROM event_log WHERE n=51;
+BEGIN;
+SELECT enqueue_value();
+SELECT count(*) AS still_deferred FROM event_log WHERE n=51;
+COMMIT;
+SELECT count(*) AS after_commit FROM event_log WHERE n=51;
+DROP FUNCTION enqueue_value();
 DROP TABLE queued_values;
 DROP FUNCTION log_value();
 DROP TABLE event_log;

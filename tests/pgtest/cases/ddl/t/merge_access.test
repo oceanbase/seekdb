@@ -29,5 +29,13 @@ RESET ROLE;
 SELECT * FROM dst_acl ORDER BY a;
 MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED AND t.b IS NOT NULL THEN DELETE;
 SELECT count(*) AS remaining FROM dst_acl;
+INSERT INTO dst_acl VALUES (1,'after');
+INSERT INTO src_acl VALUES (1,'duplicate');
+--error 21000
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b=s.b;
+SELECT a,b FROM dst_acl ORDER BY a;
+--error 21000
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b=t.b;
+SELECT a,b FROM dst_acl ORDER BY a;
 DROP TABLE dst_acl,src_acl;
 DROP ROLE merge_writer;
