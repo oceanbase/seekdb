@@ -191,6 +191,12 @@ pub enum Error {
     GenerationConflict(String),
     #[error("cannot drop inherited column \"{0}\"")]
     InheritedColumn(String),
+    #[error(r#"cannot inherit from temporary relation "{0}""#)]
+    TemporaryParent(String),
+    #[error(r#"cannot alter inherited column "{0}" of relation "{1}""#)]
+    AlterInheritedColumn(String, String),
+    #[error(r#"cannot alter inherited constraint "{0}" on relation "{1}""#)]
+    AlterInheritedConstraint(String, String),
     #[error(r#"cannot rename inherited column "{0}""#)]
     RenameInheritedColumn(String),
     #[error(r#"inherited column "{0}" must be renamed in child tables too"#)]

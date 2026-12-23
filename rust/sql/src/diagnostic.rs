@@ -310,7 +310,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::PartitionCollationMismatch { .. } => Some(SqlState::COLLATION_MISMATCH),
             Catalog::PartitionColumnMismatch(_) => Some(SqlState::DATATYPE_MISMATCH),
             Catalog::RenameInheritedColumn(_) | Catalog::RenameColumnOnly(_)
-            | Catalog::RenameInheritedConstraint(_) | Catalog::RenameConstraintOnly(_) | Catalog::NonInheritableCheck(_) | Catalog::InheritedConstraint(..) | Catalog::InheritedColumn(_) | Catalog::InvalidColumnDefinition | Catalog::InvalidPartition | Catalog::PartitionKeyChange { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
+            | Catalog::RenameInheritedConstraint(_) | Catalog::RenameConstraintOnly(_) | Catalog::NonInheritableCheck(_) | Catalog::InheritedConstraint(..) | Catalog::InheritedColumn(_) | Catalog::AlterInheritedColumn(..) | Catalog::AlterInheritedConstraint(..) | Catalog::TemporaryParent(_) | Catalog::InvalidColumnDefinition | Catalog::InvalidPartition | Catalog::PartitionKeyChange { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::PartitionOverlap(_) | Catalog::NotPartitioned(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             // Only the writer with the active authorization context may
             // attach the partition key and values.

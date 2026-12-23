@@ -54,7 +54,16 @@ impl Parents {
     /// contributes to coninhcount when both require the same column.
     pub fn merge_requirements(&mut self, local: &mut Vec<NotNullName>) {
         self.local_required.extend(local.iter().map(|n| n.column.clone()));
-        local.extend(self.required.drain(..).filter(|n| !self.local_required.contains(&n.column)));
+        let mut names: BTreeSet<_> = local.iter().map(|n| n.constraint.clone()).collect();
+        for mut inherited in self.required.drain(..) {
+            if self.local_required.contains(&inherited.column) { continue; }
+            // A name inherited for another column is already taken. Let
+            // the child's normal allocator choose a unique constraint name.
+            if !names.insert(inherited.constraint.clone()) {
+                inherited.constraint.clear();
+            }
+            local.push(inherited);
+        }
     }
 
     pub fn add(&mut self, mut copy: TableCopy) -> Result<(), Error> {
@@ -187,7 +196,7 @@ impl CatalogEdit<'_> {
             let oid = source.source.ok_or(Error::InvalidCatalog)?;
             let parent = w.read.require::<Class>(oid)?;
             if parent.relpersistence == "t" && child.relpersistence != "t" {
-                return Err(Error::InvalidColumnDefinition);
+                return Err(Error::TemporaryParent(parent.relname));
             }
             w.link_ordinary_parent(&child, &parent, (i + 1).try_into()?)?;
         }
@@ -314,7 +323,13 @@ impl CatalogEdit<'_> {
 
     // Run after all layouts have been staged. In a diamond, both paths may
     // lose a column, or just one path if a parent retains a local definition.
-    pub fn reconcile_ordinary(&self, child: Oid, existing: &BTreeMap<u64, bool>, retained_columns: &[Vec<u8>]) -> Result<(), Error> {
+    pub fn reconcile_ordinary(
+        &self,
+        child: Oid,
+        existing: &BTreeMap<u64, bool>,
+        retained_columns: &[Vec<u8>],
+        merged: &mut Vec<String>,
+    ) -> Result<(), Error> {
         let w = self.writer();
         let mut counts = BTreeMap::<String, i64>::new();
         let mut required = BTreeMap::<String, i64>::new();
@@ -376,7 +391,16 @@ impl CatalogEdit<'_> {
                 _ => continue,
             }
             .unwrap_or_default();
-            if next.coninhcount == 0 && old.coninhcount > 0 {
+            // A newly propagated CHECK can arrive through multiple parents.
+            // The first path creates it and subsequent paths merge into it.
+            if old.contype == "c" && old.coninhcount == 0 {
+                for _ in 1..next.coninhcount {
+                    merged.push(old.conname.clone());
+                }
+            }
+            // A retained NOT NULL becomes local when a parent stops
+            // propagating it, even if another parent still requires it.
+            if next.coninhcount < old.coninhcount && (next.coninhcount == 0 || old.contype == "n") {
                 next.conislocal = 1;
             } else if next.coninhcount > 0 && old.coninhcount == 0 && !was_required {
                 next.conislocal = 0;

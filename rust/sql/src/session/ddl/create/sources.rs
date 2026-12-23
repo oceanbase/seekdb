@@ -214,6 +214,13 @@ fn merge_locals(
         let (generation, conflict) = match local {
             LocalColumn::Explicit(decl) => {
                 check_merge(resolver, parent, decl.data_type, decl.attributes)?;
+                if !parent.nullable && decl.attributes.iter().any(|a|
+                    a.kind() == NodeKind::NotNull && a.not_null_no_inherit()) {
+                    let mut error = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION,
+                        format!(r#"cannot define not-null constraint with NO INHERIT on column "{name}""#));
+                    error.detail = Some("The column has an inherited not-null constraint.".into());
+                    return Err(error.into());
+                }
                 let conflict = decl.attributes.iter().find_map(|attr| match attr.kind() {
                     NodeKind::ColumnDefault => Some("default"),
                     NodeKind::IdentityColumn => Some("identity"),

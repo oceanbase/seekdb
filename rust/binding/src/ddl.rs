@@ -444,8 +444,16 @@ fn inherit_column(
     has_default: bool,
     generated: bool,
 ) -> Result<(), ColumnError> {
+    // PostgreSQL text has no length modifier. A catalog copy can use a
+    // larger physical LOB class than a freshly parsed declaration.
     if parent.data_type != local.data_type || parent.size != local.size {
-        return Err(ColumnError::ConflictingAttributes);
+        if !parent.sql_type.as_ref().zip(local.sql_type.as_ref()).is_some_and(|(a, b)|
+            a.oid() == sql_types::Oid::TEXT && b.oid() == a.oid() && a.collation_oid() == b.collation_oid()) {
+            return Err(ColumnError::ConflictingAttributes);
+        }
+        local.size = parent.size;
+        local.data_type = parent.data_type;
+        local.sql_type.clone_from(&parent.sql_type);
     }
     local.nullable &= parent.nullable;
     local.storage_strategy = parent.storage_strategy.or(local.storage_strategy);

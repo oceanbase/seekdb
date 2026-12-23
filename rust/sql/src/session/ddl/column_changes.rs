@@ -217,6 +217,9 @@ impl Session {
                                         }
                                     }
                                 }
+                                ColumnChange::NotNull(column, false) if root && locked.target.ordinary() => {
+                                    locked.check_drop_requirement(column)?;
+                                }
                                 ColumnChange::NotNull(column, false) if !root && locked.target.ordinary() => {
                                     if !locked.drop_inherited_not_null(column)? { continue; }
                                 }
@@ -242,7 +245,15 @@ impl Session {
                                                 format!(r#"merging definition of column "{}" for child "{}""#,
                                                     std::str::from_utf8(name)?, locked.target.name())));
                                         }
-                                        if prior.is_some() { continue; }
+                                        if prior.is_some() {
+                                            // Merging a column still propagates a new NOT NULL
+                                            // requirement through each branch of a diamond.
+                                            let col = definition.as_column_definition().ok_or_else(sql_error::unsupported)?;
+                                            if col.attributes.iter().any(|a| a.kind() == parser::NodeKind::NotNull && !a.not_null_no_inherit()) {
+                                                plan.set_not_null(locked, name)?;
+                                            }
+                                            continue;
+                                        }
                                     }
                                     if prior.is_none() { parents.insert(locked.target.oid()); }
                                 }
