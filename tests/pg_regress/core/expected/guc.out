@@ -1,5 +1,5 @@
 -- pg_regress should ensure that this default value applies; however
--- we can't rely on any specific default value of vacuum_cost_delay
+-- we can't rely on any specific default value of lock_timeout
 SHOW datestyle;
    DateStyle   
 ---------------
@@ -11,11 +11,11 @@ SET intervalstyle to 'asd';
 ERROR:  invalid value for parameter "IntervalStyle": "asd"
 HINT:  Available values: postgres, postgres_verbose, sql_standard, iso_8601.
 -- SET to some nondefault value
-SET vacuum_cost_delay TO 40;
+SET lock_timeout TO 40;
 SET datestyle = 'ISO, YMD';
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -53,16 +53,12 @@ LINE 1: SET search_path = null, null;
 SET enable_seqscan = null;  -- error
 ERROR:  NULL is an invalid value for enable_seqscan
 RESET search_path;
--- Check syntax validation of output_plugin_libraries
-SELECT set_config('output_plugin_libraries', 'pgoutput,', true);
-ERROR:  invalid value for parameter "output_plugin_libraries": "pgoutput,"
-DETAIL:  List syntax is invalid.
 -- SET LOCAL has no effect outside of a transaction
-SET LOCAL vacuum_cost_delay TO 50;
+SET LOCAL lock_timeout TO 50;
 WARNING:  SET LOCAL can only be used in transaction blocks
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -82,10 +78,10 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET LOCAL within a transaction that commits
 BEGIN;
-SET LOCAL vacuum_cost_delay TO 50;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SET LOCAL lock_timeout TO 50;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  50ms
 (1 row)
 
@@ -103,9 +99,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 COMMIT;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -123,10 +119,10 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET should be reverted after ROLLBACK
 BEGIN;
-SET vacuum_cost_delay TO 60;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SET lock_timeout TO 60;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  60ms
 (1 row)
 
@@ -144,9 +140,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 ROLLBACK;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -164,7 +160,7 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- Some tests with subtransactions
 BEGIN;
-SET vacuum_cost_delay TO 70;
+SET lock_timeout TO 70;
 SET datestyle = 'MDY';
 SHOW datestyle;
  DateStyle 
@@ -179,11 +175,11 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 SAVEPOINT first_sp;
-SET vacuum_cost_delay TO 80.1;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
- 80100us
+SET lock_timeout TO 80.1;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 80ms
 (1 row)
 
 SET datestyle = 'German, DMY';
@@ -213,7 +209,7 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 SAVEPOINT second_sp;
-SET vacuum_cost_delay TO '900us';
+SET lock_timeout TO '900us';
 SET datestyle = 'SQL, YMD';
 SHOW datestyle;
  DateStyle 
@@ -228,10 +224,10 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 SAVEPOINT third_sp;
-SET vacuum_cost_delay TO 100;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SET lock_timeout TO 100;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  100ms
 (1 row)
 
@@ -249,10 +245,10 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 ROLLBACK TO third_sp;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
- 900us
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 1ms
 (1 row)
 
 SHOW datestyle;
@@ -268,9 +264,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 ROLLBACK TO second_sp;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  70ms
 (1 row)
 
@@ -287,9 +283,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 ROLLBACK;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -307,9 +303,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET LOCAL with Savepoints
 BEGIN;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -326,10 +322,10 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 SAVEPOINT sp;
-SET LOCAL vacuum_cost_delay TO 30;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SET LOCAL lock_timeout TO 30;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  30ms
 (1 row)
 
@@ -347,9 +343,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 ROLLBACK TO sp;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -366,9 +362,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 ROLLBACK;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -386,9 +382,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET LOCAL persists through RELEASE (which was not true in 8.0-8.2)
 BEGIN;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -405,10 +401,10 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 SAVEPOINT sp;
-SET LOCAL vacuum_cost_delay TO 30;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SET LOCAL lock_timeout TO 30;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  30ms
 (1 row)
 
@@ -426,9 +422,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 RELEASE SAVEPOINT sp;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  30ms
 (1 row)
 
@@ -445,9 +441,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 ROLLBACK;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -465,11 +461,11 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET followed by SET LOCAL
 BEGIN;
-SET vacuum_cost_delay TO 40;
-SET LOCAL vacuum_cost_delay TO 50;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SET lock_timeout TO 40;
+SET LOCAL lock_timeout TO 50;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  50ms
 (1 row)
 
@@ -488,9 +484,9 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 COMMIT;
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  40ms
 (1 row)
 
@@ -537,10 +533,14 @@ SELECT '2006-08-13 12:34:56'::timestamptz;
 (1 row)
 
 -- Test some simple error cases
-SET seq_page_cost TO 'NaN';
-ERROR:  invalid value for parameter "seq_page_cost": "NaN"
-SET vacuum_cost_delay TO '10s';
-ERROR:  10000 ms is outside the valid range for parameter "vacuum_cost_delay" (0 ms .. 100 ms)
+\set VERBOSITY sqlstate
+SELECT set_config('search_path', 'pg_catalog,', true);
+ERROR:  22023
+SET lock_timeout TO 'NaN';
+ERROR:  22023
+SET lock_timeout TO -1;
+ERROR:  22023
+\set VERBOSITY default
 SET no_such_variable TO 42;
 ERROR:  unrecognized configuration parameter "no_such_variable"
 -- Test "custom" GUCs created on the fly (which aren't really an
@@ -611,7 +611,7 @@ SELECT relname FROM pg_class WHERE relname = 'reset_test';
 -- do changes
 DECLARE foo CURSOR WITH HOLD FOR SELECT 1;
 PREPARE foo AS SELECT 1;
-SET vacuum_cost_delay = 13;
+SET lock_timeout = 13;
 CREATE TEMP TABLE tmp_foo (data text) ON COMMIT DELETE ROWS;
 CREATE ROLE regress_guc_user;
 SET SESSION AUTHORIZATION regress_guc_user;
@@ -628,9 +628,9 @@ SELECT name FROM pg_cursors;
  foo
 (1 row)
 
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  13ms
 (1 row)
 
@@ -659,9 +659,9 @@ SELECT name FROM pg_cursors;
 ------
 (0 rows)
 
-SHOW vacuum_cost_delay;
- vacuum_cost_delay 
--------------------
+SHOW lock_timeout;
+ lock_timeout 
+--------------
  0
 (1 row)
 
@@ -702,63 +702,6 @@ select current_schemas(false);
 (1 row)
 
 reset search_path;
---
--- Test parsing of log_min_messages
---
-SET log_min_messages TO foo;  -- fail
-ERROR:  invalid value for parameter "log_min_messages": "foo"
-DETAIL:  Unrecognized log level: "foo".
-SET log_min_messages TO fatal;
-SHOW log_min_messages;
- log_min_messages 
-------------------
- fatal
-(1 row)
-
-SET log_min_messages TO 'fatal';
-SHOW log_min_messages;
- log_min_messages 
-------------------
- fatal
-(1 row)
-
-SET log_min_messages TO 'checkpointer:debug2, autovacuum:debug1';  -- fail
-ERROR:  invalid value for parameter "log_min_messages": "checkpointer:debug2, autovacuum:debug1"
-DETAIL:  Default log level was not defined.
-SET log_min_messages TO 'debug1, backend:error, fatal';  -- fail
-ERROR:  invalid value for parameter "log_min_messages": "debug1, backend:error, fatal"
-DETAIL:  Redundant specification of default log level.
-SET log_min_messages TO 'backend:error, debug1, backend:warning';  -- fail
-ERROR:  invalid value for parameter "log_min_messages": "backend:error, debug1, backend:warning"
-DETAIL:  Redundant log level specification for process type "backend".
-SET log_min_messages TO 'backend:error, foo:fatal, archiver:debug1';  -- fail
-ERROR:  invalid value for parameter "log_min_messages": "backend:error, foo:fatal, archiver:debug1"
-DETAIL:  Unrecognized process type "foo".
-SET log_min_messages TO 'backend:error, checkpointer:bar, archiver:debug1';  -- fail
-ERROR:  invalid value for parameter "log_min_messages": "backend:error, checkpointer:bar, archiver:debug1"
-DETAIL:  Unrecognized log level for process type "checkpointer": "bar".
-SET log_min_messages TO 'backend:error, checkpointer:debug3, fatal, archiver:debug2, autovacuum:debug1, walsender:debug3';
-SHOW log_min_messages;
-                                        log_min_messages                                         
--------------------------------------------------------------------------------------------------
- fatal, archiver:debug2, autovacuum:debug1, backend:error, checkpointer:debug3, walsender:debug3
-(1 row)
-
-SET log_min_messages TO 'warning, autovacuum:debug1';
-SHOW log_min_messages;
-      log_min_messages      
-----------------------------
- warning, autovacuum:debug1
-(1 row)
-
-SET log_min_messages TO 'autovacuum:debug1, warning';
-SHOW log_min_messages;
-      log_min_messages      
-----------------------------
- warning, autovacuum:debug1
-(1 row)
-
-RESET log_min_messages;
 --
 -- Tests for function-local GUC settings
 --

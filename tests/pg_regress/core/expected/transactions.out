@@ -500,13 +500,13 @@ COMMIT;
 -- also check that they don't see commits of concurrent transactions, but
 -- that's a mite hard to do within the limitations of pg_regress.)
 --
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
-  56 |     7.8
- 100 |  99.097
    0 | 0.09561
   42 |  324.78
+  56 |     7.8
+ 100 |  99.097
  777 | 777.777
 (5 rows)
 
@@ -514,7 +514,7 @@ create or replace function max_xacttest() returns smallint language sql as
 'select max(a) from xacttest' stable;
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
    0 | 0.09561
@@ -530,7 +530,7 @@ create or replace function max_xacttest() returns smallint language sql as
 'select max(a) from xacttest' volatile;
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
    0 | 0.09561
@@ -546,7 +546,7 @@ create or replace function max_xacttest() returns smallint language plpgsql as
 'begin return max(a) from xacttest; end' stable;
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
    0 | 0.09561
@@ -561,7 +561,7 @@ create or replace function max_xacttest() returns smallint language plpgsql as
 'begin return max(a) from xacttest; end' volatile;
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
    0 | 0.09561

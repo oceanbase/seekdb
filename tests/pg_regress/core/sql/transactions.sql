@@ -299,14 +299,14 @@ COMMIT;
 -- also check that they don't see commits of concurrent transactions, but
 -- that's a mite hard to do within the limitations of pg_regress.)
 --
-select * from xacttest;
+select * from xacttest order by a, b;
 
 create or replace function max_xacttest() returns smallint language sql as
 'select max(a) from xacttest' stable;
 
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
 rollback;
 
 -- But a volatile function can see the partial results of the calling query
@@ -315,7 +315,7 @@ create or replace function max_xacttest() returns smallint language sql as
 
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
 rollback;
 
 -- Now the same test with plpgsql (since it depends on SPI which is different)
@@ -324,7 +324,7 @@ create or replace function max_xacttest() returns smallint language plpgsql as
 
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
 rollback;
 
 create or replace function max_xacttest() returns smallint language plpgsql as
@@ -332,7 +332,7 @@ create or replace function max_xacttest() returns smallint language plpgsql as
 
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
 rollback;
 
 

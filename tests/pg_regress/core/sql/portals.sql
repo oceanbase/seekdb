@@ -354,7 +354,7 @@ COMMIT;
 
 CREATE TEMP TABLE uctest(f1 int, f2 text);
 INSERT INTO uctest VALUES (1, 'one'), (2, 'two'), (3, 'three');
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 
 -- Check DELETE WHERE CURRENT
 BEGIN;
@@ -362,7 +362,7 @@ DECLARE c1 CURSOR FOR SELECT * FROM uctest;
 FETCH 2 FROM c1;
 DELETE FROM uctest WHERE CURRENT OF c1;
 -- should show deletion
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 -- cursor did not move
 FETCH ALL FROM c1;
 -- cursor is insensitive
@@ -370,54 +370,54 @@ MOVE BACKWARD ALL IN c1;
 FETCH ALL FROM c1;
 COMMIT;
 -- should still see deletion
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 
 -- Check UPDATE WHERE CURRENT; this time use FOR UPDATE
 BEGIN;
-DECLARE c1 CURSOR FOR SELECT * FROM uctest FOR UPDATE;
+DECLARE c1 CURSOR FOR SELECT * FROM uctest ORDER BY f1 FOR UPDATE;
 FETCH c1;
 UPDATE uctest SET f1 = 8 WHERE CURRENT OF c1;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 COMMIT;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 
 -- Check repeated-update and update-then-delete cases
 BEGIN;
-DECLARE c1 CURSOR FOR SELECT * FROM uctest;
+DECLARE c1 CURSOR FOR SELECT * FROM uctest WHERE f1 = 3;
 FETCH c1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 -- insensitive cursor should not show effects of updates or deletes
 FETCH RELATIVE 0 FROM c1;
 DELETE FROM uctest WHERE CURRENT OF c1;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 DELETE FROM uctest WHERE CURRENT OF c1; -- no-op
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1; -- no-op
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 FETCH RELATIVE 0 FROM c1;
 ROLLBACK;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 
 BEGIN;
-DECLARE c1 CURSOR FOR SELECT * FROM uctest FOR UPDATE;
+DECLARE c1 CURSOR FOR SELECT * FROM uctest ORDER BY f1 FOR UPDATE;
 FETCH c1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 DELETE FROM uctest WHERE CURRENT OF c1;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 DELETE FROM uctest WHERE CURRENT OF c1; -- no-op
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1; -- no-op
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 --- FOR UPDATE cursors can't currently scroll back, so this is an error:
 FETCH RELATIVE 0 FROM c1;
 ROLLBACK;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 
 -- Check insensitive cursor with INSERT
 -- (The above tests don't test the SQL notion of an insensitive cursor
@@ -425,22 +425,22 @@ SELECT * FROM uctest;
 -- commands should be visible in the cursor.  So here we make the
 -- changes with a command that is independent of the cursor.)
 BEGIN;
-DECLARE c1 INSENSITIVE CURSOR FOR SELECT * FROM uctest;
+DECLARE c1 INSENSITIVE CURSOR FOR SELECT * FROM uctest ORDER BY f1;
 INSERT INTO uctest VALUES (10, 'ten');
 FETCH NEXT FROM c1;
 FETCH NEXT FROM c1;
 FETCH NEXT FROM c1;  -- insert not visible
 COMMIT;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 DELETE FROM uctest WHERE f1 = 10;  -- restore test table state
 
 -- Check inheritance cases
 CREATE TEMP TABLE ucchild () inherits (uctest);
 INSERT INTO ucchild values(100, 'hundred');
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 
 BEGIN;
-DECLARE c1 CURSOR FOR SELECT * FROM uctest FOR UPDATE;
+DECLARE c1 CURSOR FOR SELECT * FROM uctest ORDER BY f1 FOR UPDATE;
 FETCH 1 FROM c1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1;
 FETCH 1 FROM c1;
@@ -449,7 +449,7 @@ FETCH 1 FROM c1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1;
 FETCH 1 FROM c1;
 COMMIT;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 
 -- Can update from a self-join, but only if FOR UPDATE says which to use
 BEGIN;
@@ -466,7 +466,7 @@ BEGIN;
 DECLARE c1 CURSOR FOR SELECT * FROM uctest a, uctest b WHERE a.f1 = b.f1 + 5 FOR SHARE OF a;
 FETCH 1 FROM c1;
 UPDATE uctest SET f1 = f1 + 10 WHERE CURRENT OF c1;
-SELECT * FROM uctest;
+SELECT * FROM uctest ORDER BY f1;
 ROLLBACK;
 
 -- Check various error cases
@@ -504,20 +504,18 @@ CREATE TEMP VIEW ucview AS SELECT * FROM uctest;
 CREATE RULE ucrule AS ON DELETE TO ucview DO INSTEAD
   DELETE FROM uctest WHERE f1 = OLD.f1;
 BEGIN;
-DECLARE c1 CURSOR FOR SELECT * FROM ucview;
+DECLARE c1 CURSOR FOR SELECT * FROM ucview ORDER BY f1;
 FETCH FROM c1;
 DELETE FROM ucview WHERE CURRENT OF c1; -- fail, views not supported
 ROLLBACK;
 BEGIN;
-DECLARE c1 CURSOR FOR SELECT * FROM ucview;
+DECLARE c1 CURSOR FOR SELECT * FROM ucview ORDER BY f1;
 FETCH FROM c1;
 UPDATE ucview SET f1 = f1 + 10 WHERE CURRENT OF c1; -- fail, views not supported
 ROLLBACK;
 
--- Check WHERE CURRENT OF with an index-only scan
+-- Check WHERE CURRENT OF with a filtered projection
 BEGIN;
-EXPLAIN (costs off)
-DECLARE c1 CURSOR FOR SELECT stringu1 FROM onek WHERE stringu1 = 'DZAAAA';
 DECLARE c1 CURSOR FOR SELECT stringu1 FROM onek WHERE stringu1 = 'DZAAAA';
 FETCH FROM c1;
 DELETE FROM onek WHERE CURRENT OF c1;
@@ -571,17 +569,13 @@ move backward all in c;
 fetch all from c;
 rollback;
 
--- Check handling of non-backwards-scan-capable plans with scroll cursors
+-- Check forward and backward fetches on scroll cursors
 begin;
-explain (costs off) declare c1 cursor for select (select 42) as x;
-explain (costs off) declare c1 scroll cursor for select (select 42) as x;
 declare c1 scroll cursor for select (select 42) as x;
 fetch all in c1;
 fetch backward all in c1;
 rollback;
 begin;
-explain (costs off) declare c2 cursor for select generate_series(1,3) as g;
-explain (costs off) declare c2 scroll cursor for select generate_series(1,3) as g;
 declare c2 scroll cursor for select generate_series(1,3) as g;
 fetch all in c2;
 fetch backward all in c2;

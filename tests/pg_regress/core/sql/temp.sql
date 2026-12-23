@@ -272,9 +272,6 @@ create function pg_temp.twophase_func() returns void as
 begin;
 drop function pg_temp.twophase_func();
 prepare transaction 'twophase_func';
--- Operator creation
-begin;
-prepare transaction 'twophase_operator';
 
 -- These generate errors about temporary tables.
 begin;

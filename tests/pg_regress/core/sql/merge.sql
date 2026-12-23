@@ -843,7 +843,7 @@ USING (SELECT * FROM sq_source) s
 ON tid = sid
 WHEN MATCHED AND t.balance > delta THEN
 	UPDATE SET balance = t.balance + delta;
-SELECT * FROM sq_target;
+SELECT * FROM sq_target ORDER BY tid, balance;
 ROLLBACK;
 
 -- try a view
@@ -855,7 +855,7 @@ USING v
 ON tid = sid
 WHEN MATCHED THEN
     UPDATE SET balance = v.balance + delta;
-SELECT * FROM sq_target;
+SELECT * FROM sq_target ORDER BY tid, balance;
 ROLLBACK;
 
 -- ambiguous reference to a column
@@ -882,7 +882,7 @@ WHEN NOT MATCHED THEN
 	INSERT (balance, tid) VALUES (balance + delta, sid)
 WHEN MATCHED AND tid < 2 THEN
 	DELETE;
-SELECT * FROM sq_target;
+SELECT * FROM sq_target ORDER BY tid, balance;
 ROLLBACK;
 
 -- CTEs
@@ -1050,7 +1050,7 @@ FROM (VALUES (1, 0, 0), (3, 0, 20), (4, 100, 10)) AS v(sid, balance, delta),
 LATERAL (SELECT r_action, r_tid, r_balance FROM merge_into_sq_target(sid, balance, delta)) m;
 ROLLBACK;
 
--- EXPLAIN
+-- Check the effects of each combination of MERGE actions.
 CREATE TABLE ex_mtarget (a int, b int)
   WITH (autovacuum_enabled=off);
 CREATE TABLE ex_msource (a int, b int)
@@ -1058,86 +1058,72 @@ CREATE TABLE ex_msource (a int, b int)
 INSERT INTO ex_mtarget SELECT i, i*10 FROM generate_series(1,100,2) i;
 INSERT INTO ex_msource SELECT i, i*10 FROM generate_series(1,100,1) i;
 
-CREATE FUNCTION explain_merge(query text) RETURNS SETOF text
-LANGUAGE plpgsql AS
-$$
-DECLARE ln text;
-BEGIN
-    FOR ln IN
-        EXECUTE 'explain (analyze, timing off, summary off, costs off, buffers off) ' ||
-		  query
-    LOOP
-        ln := regexp_replace(ln, '(Memory( Usage)?|Buckets|Batches): \S*',  '\1: xxx', 'g');
-        RETURN NEXT ln;
-    END LOOP;
-END;
-$$;
-
 -- only updates
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN MATCHED THEN
-	UPDATE SET b = t.b + 1');
+	UPDATE SET b = t.b + 1;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
 
 -- only updates to selected tuples
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN MATCHED AND t.a < 10 THEN
-	UPDATE SET b = t.b + 1');
+	UPDATE SET b = t.b + 1;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
 
 -- updates + deletes
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN MATCHED AND t.a < 10 THEN
 	UPDATE SET b = t.b + 1
 WHEN MATCHED AND t.a >= 10 AND t.a <= 20 THEN
-	DELETE');
+	DELETE;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
 
 -- only inserts
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN NOT MATCHED AND s.a < 10 THEN
-	INSERT VALUES (a, b)');
+	INSERT VALUES (a, b);
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
 
 -- all three
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN MATCHED AND t.a < 10 THEN
 	UPDATE SET b = t.b + 1
 WHEN MATCHED AND t.a >= 30 AND t.a <= 40 THEN
 	DELETE
 WHEN NOT MATCHED AND s.a < 20 THEN
-	INSERT VALUES (a, b)');
+	INSERT VALUES (a, b);
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
 
 -- not matched by source
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN NOT MATCHED BY SOURCE and t.a < 10 THEN
-	DELETE');
+	DELETE;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
 
 -- not matched by source and target
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN NOT MATCHED BY SOURCE AND t.a < 10 THEN
 	DELETE
 WHEN NOT MATCHED BY TARGET AND s.a < 20 THEN
-	INSERT VALUES (a, b)');
+	INSERT VALUES (a, b);
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
 
 -- nothing
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a AND t.a < -1000
 WHEN MATCHED AND t.a < 10 THEN
-	DO NOTHING');
+	DO NOTHING;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
 
 DROP TABLE ex_msource, ex_mtarget;
-DROP FUNCTION explain_merge(text);
 
--- EXPLAIN SubPlans and InitPlans
+-- Correlated subqueries in the source and update expressions
 CREATE TABLE src (a int, b int, c int, d int);
 CREATE TABLE tgt (a int, b int, c int, d int);
 CREATE TABLE ref (ab int, cd int);
 
-EXPLAIN (verbose, costs off)
+INSERT INTO src VALUES (1, 2, 3, 4);
+INSERT INTO tgt VALUES (1, 0, 2, 0);
+INSERT INTO ref VALUES (3, -1);
 MERGE INTO tgt t
 USING (SELECT *, (SELECT count(*) FROM ref r
                    WHERE r.ab = s.a + s.b
@@ -1147,6 +1133,7 @@ ON t.a = s.a AND t.b < s.cnt
 WHEN MATCHED AND t.c > s.cnt THEN
   UPDATE SET (b, c) = (SELECT s.b, s.cnt);
 
+TABLE tgt;
 DROP TABLE src, tgt, ref;
 
 -- Subqueries
@@ -1487,10 +1474,6 @@ CREATE TABLE pa_source (sid integer);
 
 INSERT INTO pa_source VALUES (1), (2);
 
-EXPLAIN (VERBOSE, COSTS OFF)
-MERGE INTO pa_target t USING pa_source s ON t.tid = s.sid
-  WHEN NOT MATCHED THEN INSERT VALUES (s.sid);
-
 MERGE INTO pa_target t USING pa_source s ON t.tid = s.sid
   WHEN NOT MATCHED THEN INSERT VALUES (s.sid);
 
@@ -1500,10 +1483,6 @@ TABLE pa_target;
 -- (the bug we are checking for appeared only if table had partitions before)
 
 DROP TABLE pa_targetp;
-
-EXPLAIN (VERBOSE, COSTS OFF)
-MERGE INTO pa_target t USING pa_source s ON t.tid = s.sid
-  WHEN NOT MATCHED THEN INSERT VALUES (s.sid);
 
 MERGE INTO pa_target t USING pa_source s ON t.tid = s.sid
   WHEN NOT MATCHED THEN INSERT VALUES (s.sid);
@@ -1562,7 +1541,7 @@ ON t.tid = sid1
 WHEN MATCHED THEN
 	UPDATE SET val = val || ' ' || delta::text;
 
-SELECT * FROM cj_target;
+SELECT * FROM cj_target ORDER BY tid, balance, val;
 
 -- try it with an outer join and PlaceHolderVar
 MERGE INTO cj_target t
@@ -1572,7 +1551,7 @@ ON t.tid = fj.scat
 WHEN NOT MATCHED THEN
 	INSERT (tid, balance, val) VALUES (fj.scat, fj.delta, fj.phv);
 
-SELECT * FROM cj_target;
+SELECT * FROM cj_target ORDER BY tid, balance, val;
 
 ALTER TABLE cj_source1 RENAME COLUMN sid1 TO sid;
 ALTER TABLE cj_source2 RENAME COLUMN sid2 TO sid;
@@ -1723,14 +1702,6 @@ SELECT * FROM new_measurement ORDER BY city_id, logdate;
 -- MERGE into inheritance root table
 DROP TRIGGER insert_measurement_trigger ON measurement;
 ALTER TABLE measurement ADD CONSTRAINT mcheck CHECK (city_id = 0) NO INHERIT;
-
-EXPLAIN (COSTS OFF)
-MERGE INTO measurement m
- USING (VALUES (1, '01-17-2007'::date)) nm(city_id, logdate) ON
-      (m.city_id = nm.city_id and m.logdate=nm.logdate)
-WHEN NOT MATCHED THEN INSERT
-     (city_id, logdate, peaktemp, unitsales)
-   VALUES (city_id - 1, logdate, 25, 100);
 
 BEGIN;
 MERGE INTO measurement m

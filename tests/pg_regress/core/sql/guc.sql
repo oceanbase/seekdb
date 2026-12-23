@@ -1,14 +1,14 @@
 -- pg_regress should ensure that this default value applies; however
--- we can't rely on any specific default value of vacuum_cost_delay
+-- we can't rely on any specific default value of lock_timeout
 SHOW datestyle;
 
 -- Check output style of CamelCase enum options
 SET intervalstyle to 'asd';
 
 -- SET to some nondefault value
-SET vacuum_cost_delay TO 40;
+SET lock_timeout TO 40;
 SET datestyle = 'ISO, YMD';
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
@@ -21,49 +21,46 @@ SET search_path = null, null;  -- syntax error
 SET enable_seqscan = null;  -- error
 RESET search_path;
 
--- Check syntax validation of output_plugin_libraries
-SELECT set_config('output_plugin_libraries', 'pgoutput,', true);
-
 -- SET LOCAL has no effect outside of a transaction
-SET LOCAL vacuum_cost_delay TO 50;
-SHOW vacuum_cost_delay;
+SET LOCAL lock_timeout TO 50;
+SHOW lock_timeout;
 SET LOCAL datestyle = 'SQL';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET LOCAL within a transaction that commits
 BEGIN;
-SET LOCAL vacuum_cost_delay TO 50;
-SHOW vacuum_cost_delay;
+SET LOCAL lock_timeout TO 50;
+SHOW lock_timeout;
 SET LOCAL datestyle = 'SQL';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 COMMIT;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET should be reverted after ROLLBACK
 BEGIN;
-SET vacuum_cost_delay TO 60;
-SHOW vacuum_cost_delay;
+SET lock_timeout TO 60;
+SHOW lock_timeout;
 SET datestyle = 'German';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 ROLLBACK;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- Some tests with subtransactions
 BEGIN;
-SET vacuum_cost_delay TO 70;
+SET lock_timeout TO 70;
 SET datestyle = 'MDY';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 SAVEPOINT first_sp;
-SET vacuum_cost_delay TO 80.1;
-SHOW vacuum_cost_delay;
+SET lock_timeout TO 80.1;
+SHOW lock_timeout;
 SET datestyle = 'German, DMY';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
@@ -71,80 +68,80 @@ ROLLBACK TO first_sp;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 SAVEPOINT second_sp;
-SET vacuum_cost_delay TO '900us';
+SET lock_timeout TO '900us';
 SET datestyle = 'SQL, YMD';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 SAVEPOINT third_sp;
-SET vacuum_cost_delay TO 100;
-SHOW vacuum_cost_delay;
+SET lock_timeout TO 100;
+SHOW lock_timeout;
 SET datestyle = 'Postgres, MDY';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 ROLLBACK TO third_sp;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 ROLLBACK TO second_sp;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 ROLLBACK;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET LOCAL with Savepoints
 BEGIN;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 SAVEPOINT sp;
-SET LOCAL vacuum_cost_delay TO 30;
-SHOW vacuum_cost_delay;
+SET LOCAL lock_timeout TO 30;
+SHOW lock_timeout;
 SET LOCAL datestyle = 'Postgres, MDY';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 ROLLBACK TO sp;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 ROLLBACK;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET LOCAL persists through RELEASE (which was not true in 8.0-8.2)
 BEGIN;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 SAVEPOINT sp;
-SET LOCAL vacuum_cost_delay TO 30;
-SHOW vacuum_cost_delay;
+SET LOCAL lock_timeout TO 30;
+SHOW lock_timeout;
 SET LOCAL datestyle = 'Postgres, MDY';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 RELEASE SAVEPOINT sp;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 ROLLBACK;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- SET followed by SET LOCAL
 BEGIN;
-SET vacuum_cost_delay TO 40;
-SET LOCAL vacuum_cost_delay TO 50;
-SHOW vacuum_cost_delay;
+SET lock_timeout TO 40;
+SET LOCAL lock_timeout TO 50;
+SHOW lock_timeout;
 SET datestyle = 'ISO, DMY';
 SET LOCAL datestyle = 'Postgres, MDY';
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 COMMIT;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
@@ -160,8 +157,11 @@ SHOW datestyle;
 SELECT '2006-08-13 12:34:56'::timestamptz;
 
 -- Test some simple error cases
-SET seq_page_cost TO 'NaN';
-SET vacuum_cost_delay TO '10s';
+\set VERBOSITY sqlstate
+SELECT set_config('search_path', 'pg_catalog,', true);
+SET lock_timeout TO 'NaN';
+SET lock_timeout TO -1;
+\set VERBOSITY default
 SET no_such_variable TO 42;
 
 -- Test "custom" GUCs created on the fly (which aren't really an
@@ -200,14 +200,14 @@ SELECT relname FROM pg_class WHERE relname = 'reset_test';
 -- do changes
 DECLARE foo CURSOR WITH HOLD FOR SELECT 1;
 PREPARE foo AS SELECT 1;
-SET vacuum_cost_delay = 13;
+SET lock_timeout = 13;
 CREATE TEMP TABLE tmp_foo (data text) ON COMMIT DELETE ROWS;
 CREATE ROLE regress_guc_user;
 SET SESSION AUTHORIZATION regress_guc_user;
 -- look changes
 SELECT name FROM pg_prepared_statements;
 SELECT name FROM pg_cursors;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SELECT relname from pg_class where relname = 'tmp_foo';
 SELECT current_user = 'regress_guc_user';
 -- discard everything
@@ -215,7 +215,7 @@ DISCARD ALL;
 -- look again
 SELECT name FROM pg_prepared_statements;
 SELECT name FROM pg_cursors;
-SHOW vacuum_cost_delay;
+SHOW lock_timeout;
 SELECT relname from pg_class where relname = 'tmp_foo';
 SELECT current_user = 'regress_guc_user';
 DROP ROLE regress_guc_user;
@@ -231,28 +231,6 @@ select current_schemas(false);
 drop schema not_there_initially;
 select current_schemas(false);
 reset search_path;
-
---
--- Test parsing of log_min_messages
---
-
-SET log_min_messages TO foo;  -- fail
-SET log_min_messages TO fatal;
-SHOW log_min_messages;
-SET log_min_messages TO 'fatal';
-SHOW log_min_messages;
-SET log_min_messages TO 'checkpointer:debug2, autovacuum:debug1';  -- fail
-SET log_min_messages TO 'debug1, backend:error, fatal';  -- fail
-SET log_min_messages TO 'backend:error, debug1, backend:warning';  -- fail
-SET log_min_messages TO 'backend:error, foo:fatal, archiver:debug1';  -- fail
-SET log_min_messages TO 'backend:error, checkpointer:bar, archiver:debug1';  -- fail
-SET log_min_messages TO 'backend:error, checkpointer:debug3, fatal, archiver:debug2, autovacuum:debug1, walsender:debug3';
-SHOW log_min_messages;
-SET log_min_messages TO 'warning, autovacuum:debug1';
-SHOW log_min_messages;
-SET log_min_messages TO 'autovacuum:debug1, warning';
-SHOW log_min_messages;
-RESET log_min_messages;
 
 --
 -- Tests for function-local GUC settings

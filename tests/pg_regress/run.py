@@ -328,8 +328,6 @@ def resolve_schedule(script_dir: Path, suite: str, schedule_arg: Optional[str]) 
         return schedules_dir / "gate.schedule"
     if schedule_arg == "basic":
         return schedules_dir / "basic_track.schedule"
-    if schedule_arg == "core-compat":
-        return schedules_dir / "core_compat.schedule"
     if schedule_arg == "core":
         return script_dir / "core" / "parallel_schedule"
     if schedule_arg == "full":
@@ -443,7 +441,7 @@ def main() -> int:
     parser.add_argument("--seekdb-arg", action="append", default=[], help="Extra argument forwarded to seekdb binary (repeatable)")
     parser.add_argument("--startup-timeout", type=int, default=60, help="Seconds to wait for self-started seekdb readiness")
     parser.add_argument("--suite", choices=("regress", "isolation"), default="regress")
-    parser.add_argument("--schedule", default="", help="psql | gate | basic | core | core-compat | full | <custom schedule path>")
+    parser.add_argument("--schedule", default="", help="psql | gate | basic | core | full | <custom schedule path>")
     parser.add_argument("--user", default="")
     parser.add_argument("--dbname", default="")
     parser.add_argument("--maintenance-db", default="")
@@ -460,8 +458,7 @@ def main() -> int:
 
     schedule_path = resolve_schedule(script_dir, args.suite, args.schedule)
     local_psql = schedule_path == script_dir / "schedules" / "psql.schedule"
-    compat = schedule_path == script_dir / "schedules" / "core_compat.schedule"
-    core = compat or schedule_path == script_dir / "core" / "parallel_schedule"
+    core = schedule_path == script_dir / "core" / "parallel_schedule"
     if core and args.suite != "regress":
         parser.error("--schedule core requires --suite regress")
     if args.use_server_timezone and args.suite != "regress":
@@ -600,15 +597,6 @@ def main() -> int:
         if spawned_proc is not None and spawned_proc.poll() is not None:
             server_crashed = True
 
-        projection = None
-        if compat and not server_crashed and runner_proc.returncode == 1:
-            from seekdb_expected import run_projection
-
-            _, failures = parse_tap_results(runner_output)
-            if any(t["name"] == "returning" for t in failures):
-                psql = [str(psql_bin), "-Xaq", "-h", host, "-p", str(port), "-U", user, "-d", dbname]
-                projection = run_projection(script_dir / "core", output_dir, psql, env)
-
         post_probe = run_psql_query(psql_bin, env, host, port, user, dbname, "SELECT 1", timeout=15)
         post_probe_ok = post_probe.returncode == 0
         post_probe_err = (post_probe.stderr or post_probe.stdout).strip()
@@ -718,11 +706,6 @@ def main() -> int:
 
     if has_fatal_server_error:
         return 3
-    if compat and runner_proc.returncode in (0, 1):
-        from seekdb_expected import check_results
-
-        return check_results(script_dir / "core" / "expected", output_dir, schedule_path,
-                             passed_tests, failed_tests, runner_proc.returncode, projection)
     if runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0:
         return 1
     return 0
