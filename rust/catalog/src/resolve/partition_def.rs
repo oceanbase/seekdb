@@ -139,6 +139,16 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    pub fn hash_partition(self, oid: Oid) -> Result<Option<(String, Option<crate::partition::PartitionMap>)>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        let map = if self.reader.get::<Partitioned>(oid)?.is_some_and(|p| p.partstrat == "h") {
+            Some(self.reader.partition_map(&class, &self.reader.column_schema(&class)?)?)
+        } else {
+            None
+        };
+        Ok(Some((class.relname, map)))
+    }
+
     /// Check order against the actual scan rather than assuming that a
     /// pruned or multi-level scan contains all immediate children.
     pub fn ordered_range_scan(self, oid: Oid, slot: usize, leaves: &[Oid]) -> Result<bool> {

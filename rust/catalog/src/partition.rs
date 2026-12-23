@@ -355,6 +355,13 @@ impl PartitionMap {
         }
     }
 
+    pub fn hash_matches(&self, key: &[Datum], modulus: u32, remainder: u32) -> Result<bool> {
+        if key.len() != self.orders.len() { return Err(Error::InvalidPartition); }
+        let bound = Bound::Hash { modulus, remainder };
+        bound.validate(self.strategy, &self.types)?;
+        bound.contains(self, key)
+    }
+
     pub fn types(&self) -> &[Oid] {
         &self.types
     }

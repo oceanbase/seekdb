@@ -27,6 +27,7 @@ use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
 mod format;
+mod hash_partition;
 mod input;
 mod json;
 mod populate;
@@ -516,6 +517,9 @@ Ok(self.access.resolver()?.partition_constraint(Oid(id as u32))?.map_or(ScalarVa
                     oid_arg(id)?, number.try_into()?, triggers.as_i64() == Ok(Some(1)),
                 )?;
                 Ok(ScalarValue::boolean(granted))
+            }
+            (HashPartition { variadic }, [id, modulus, remainder, keys @ ..]) => {
+                self.hash_partition(id, modulus, remainder, keys, variadic)
             }
             (PartitionRoot, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.ancestors(Oid(id as u32))?.last()

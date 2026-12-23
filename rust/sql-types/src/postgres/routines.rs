@@ -236,6 +236,7 @@ pub enum SessionFunction {
     ToRegclass,
     ToRegnamespace,
     ToRegrole,
+    HashPartition { variadic: bool },
     PartitionRoot,
     RelationIsUpdatable,
     ColumnIsUpdatable,

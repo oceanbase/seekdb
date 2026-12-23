@@ -788,6 +788,7 @@ macro_rules! builtin_procedures {
             PG_GET_PARTITION_CONSTRAINTDEF = 3408: pg_get_partition_constraintdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionConstraint);
             PG_RELATION_IS_UPDATABLE = 3842: pg_relation_is_updatable(REGCLASS, BOOL) -> INT4, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RelationIsUpdatable);
             PG_COLUMN_IS_UPDATABLE = 3843: pg_column_is_updatable(REGCLASS, INT2, BOOL) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnIsUpdatable);
+            SATISFIES_HASH_PARTITION = 5028: satisfies_hash_partition(OID, INT4, INT4, ANY) -> BOOL, variadic ANY, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::HashPartition { variadic: false });
             PG_PARTITION_ROOT = 3424: pg_partition_root(REGCLASS) -> REGCLASS, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionRoot);
             PG_RELATION_IS_PUBLISHABLE = 6121: pg_relation_is_publishable(REGCLASS) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Publishable);
             ARRAY_TO_STRING_NULL = 384: array_to_string(ANYARRAY, TEXT, TEXT) -> TEXT, null CalledOnNullInput, Stable, Always, scalar(array), implementation Implementation::ArrayToString;
