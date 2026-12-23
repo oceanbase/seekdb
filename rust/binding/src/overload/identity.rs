@@ -185,7 +185,15 @@ pub fn registered_object(resolver: ::catalog::Resolver<'_, '_>, ty: Oid, raw: &s
     }
     if raw == "-" { return Ok(Oid::INVALID); }
     let invalid = || Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid name syntax");
-    let (schema, name) = parser::postgres_object_name(raw).ok_or_else(invalid)?;
+    // Registered names are input values. Only a leading quote starts
+    // a delimited identifier. An embedded quote in a bare name is data.
+    let (schema, name) = if !raw.is_empty() && !raw.starts_with('"')
+        && !raw.contains('.') && !raw.contains(char::is_whitespace)
+    {
+        (None, raw.to_ascii_lowercase())
+    } else {
+        parser::postgres_object_name(raw).ok_or_else(invalid)?
+    };
     if schema.is_some() && !matches!(ty, Oid::REGCOLLATION | Oid::REGDICTIONARY) {
         return Err(invalid().into());
     }
