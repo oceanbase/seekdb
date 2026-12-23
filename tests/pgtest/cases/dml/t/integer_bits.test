@@ -1,0 +1,6 @@
+--disable_query_log
+SELECT 3::bigint << 24 | 3 << 16 | 3 << 8 | 3 AS chained, 1 | 2 << 3 AS grouped;
+SELECT (1::bigint << 24) | (255 << 16) | (128 << 8) | 7 AS packed, 1 << 31 AS signed, 1::bigint << 63 AS wide;
+SELECT 1::smallint << 15 AS short, (-1)::smallint | 5::smallint AS all_bits, 1 << 32 AS full_width;
+SELECT 2 + 1 << 3 AS addition, 1 | 4 + 1 AS sum_right, NULL::int << 5 AS missing;
+SELECT 8::int OPERATOR(pg_catalog.|) 4 AS qualified, 2::int << 2 = 8 AS predicate;

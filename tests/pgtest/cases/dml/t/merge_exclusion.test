@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE me_l(id int, k int);
+CREATE TEMP TABLE me_r(x int,y int,z int);
+INSERT INTO me_l VALUES (1,5),(2,6),(3,7),(4,NULL),(5,5),(6,1);
+INSERT INTO me_r VALUES (1,5,6),(6,7,1),(7,7,1),(4,5,7),(5,NULL,4),(NULL,2,NULL);
+SELECT l.id FROM me_l l WHERE NOT EXISTS (
+ SELECT 1 FROM me_r a LEFT JOIN me_r b ON a.z=b.x
+ LEFT JOIN (SELECT d.x FROM me_r c LEFT JOIN me_r d ON c.y=d.x) e ON b.y=e.x
+ WHERE l.k=a.y) ORDER BY 1;
+SELECT l.id FROM me_l l WHERE NOT EXISTS (
+ SELECT 1 FROM me_r a LEFT JOIN me_r b ON a.z=b.x WHERE b.x=l.k) ORDER BY 1;
+SELECT l.id FROM me_l l WHERE NOT EXISTS (
+ SELECT 1 FROM me_r a JOIN me_r b ON a.z=b.x WHERE b.y=l.k) ORDER BY 1;
+SELECT l.id FROM me_l l WHERE NOT EXISTS (
+ SELECT 1 FROM me_r a LEFT JOIN me_r b ON a.z=b.x WHERE b.x=l.k AND a.y=l.id) ORDER BY 1;
+SELECT l.id,e.x FROM me_l l LEFT JOIN (SELECT d.x FROM me_r c JOIN me_r d ON c.y=d.x) e ON l.k=e.x ORDER BY 1,2;
+DELETE FROM me_r;
+SELECT l.id FROM me_l l WHERE NOT EXISTS (
+ SELECT 1 FROM me_r a LEFT JOIN me_r b ON a.z=b.x WHERE b.x=l.k) ORDER BY 1;
+ROLLBACK;

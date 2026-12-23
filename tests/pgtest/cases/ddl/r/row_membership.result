@@ -1,0 +1,12 @@
+k	hit	miss
+1	t	f
+2	f	t
+3	NULL	NULL
+4	f	t
+5	f	t
+k	v
+1	a
+3	NULL
+3	NULL
+4	NULL
+5	x

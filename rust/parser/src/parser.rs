@@ -17,11 +17,40 @@ use crate::ast::ParseErrorKind;
 use crate::{budget::Budget, ParseFailure, Span, StackBounds};
 use crate::diagnostic::Diagnostics;
 
+/// A composite's system attributes may be named explicitly but do not
+/// participate in expansion of its visible fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalName<'a> {
+    Value(&'a str),
+    Record(&'a str),
+    Field(&'a str, &'a str),
+    System(&'a str, &'a str),
+}
+
+impl LocalName<'_> {
+    fn matches(self, name: &[u8], field: Option<&[u8]>) -> bool {
+        match self {
+            Self::Value(s) | Self::Record(s) => s.as_bytes() == name && field.is_none(),
+            Self::Field(s, f) | Self::System(s, f) => s.as_bytes() == name && Some(f.as_bytes()) == field,
+        }
+    }
+}
+
+/// A qualified name resolved to a local record, but its layout has
+/// no such field. It must not fall through to a SQL relation alias.
+#[derive(Debug)]
+pub struct MissingRecordField {
+    pub record: String,
+    pub field: String,
+}
+
 pub struct Parsed {
     root: Node,
     expanded_sql: Vec<u8>,
     source_prefix: usize,
     parameters: Parameters,
+    truncated: Vec<(usize, String)>,
+    precision_warnings: Vec<String>,
     pl: bool,
 }
 
@@ -59,6 +88,16 @@ impl Parsed {
                     quoted: true, start: node.start, end: node.end,
                 };
                 *node = Node::column(vec![name], false, node.start, node.end).ok()?;
+            } else if node.kind == Kind::Column && node.children.len() == 2
+                && names.iter().any(|name| name.as_bytes() == node.children[0].as_text())
+            {
+                // There is no FROM namespace in a scalar SQL body. A
+                // qualified argument reference selects a composite field.
+                let field = node.children.pop()?;
+                let value = Node::new(Kind::Column, std::mem::take(&mut node.children))
+                    .expression(node.start, field.start).ok()?;
+                *node = Node::new(Kind::FieldSelect, vec![value, field])
+                    .expression(node.start, node.end).ok()?;
             } else {
                 for child in &mut node.children {
                     rewrite(child, names)?;
@@ -167,6 +206,10 @@ impl Parsed {
             end: node.end.saturating_sub(self.source_prefix),
         }
     }
+    pub fn truncated_identifiers(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.truncated.iter().map(|(_, name)| (name.as_str(), sql_types::postgres::identifier::clip(name, 0)))
+    }
+    pub fn precision_warnings(&self) -> &[String] { &self.precision_warnings }
     pub fn parameters(&self) -> usize { self.parameters.count }
     pub fn first_unbound_parameter(&self, supplied: usize) -> Option<(usize, usize)> {
         let mut pending = vec![&self.root];
@@ -239,8 +282,11 @@ mod tests {
             sql.as_bytes(), SqlMode { postgres, ..SqlMode::default() },
             ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
         );
+        for (postgres, expected) in [(true, crate::BinaryOperator::Power), (false, BitXor)] {
+            let parsed = expression("2 ^ 3", postgres).unwrap();
+            assert_eq!(parsed.root().binary_expression().unwrap().0, expected);
+        }
         for (sql, expected) in [
-            ("2 ^ 3", BitXor),
             ("5 DIV 2", IntegerDivide),
             ("5 mod 2", Modulo),
             ("true XoR false", LogicalXor),
@@ -266,9 +312,9 @@ mod tests {
         let statement = |sql: &[u8], mode| {
             parse(sql, mode, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
         };
-        let error = statement(sql, postgres).err().expect("WHERE must not be discarded");
-        assert_eq!(error.kind, ParseErrorKind::Syntax);
-        assert_eq!(sql[error.diagnostic.span.start], b'#');
+        let parsed = statement(sql, postgres).unwrap();
+        let update = parsed.root().as_update().unwrap();
+        assert!(update.filter().is_some(), "WHERE must not be discarded");
         assert!(statement(b"SELECT 1 # comment", SqlMode::default()).is_ok());
         let prefix = b"# comment\nSELECT 1";
         assert_eq!(classify_statement(prefix, postgres).kind, crate::StatementClass::Other);
@@ -545,16 +591,60 @@ fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
         error.expanded_sql = std::mem::take(&mut expanded_sql);
         error
     })?;
-    let parameters = number_parameters(&mut root);
-    Ok(Parsed { root, expanded_sql, source_prefix, parameters, pl })
+    let mut truncated = Vec::new();
+    let mut precision_warnings = Vec::new();
+    let parameters = prepare_tokens(&mut root, mode.postgres, &mut truncated, &mut precision_warnings)?;
+    truncated.sort_unstable_by_key(|t| t.0);
+    truncated.dedup();
+    Ok(Parsed { root, expanded_sql, source_prefix, parameters, truncated, precision_warnings, pl })
 }
 
-fn number_parameters(node: &mut Node) -> Parameters {
+// Normalize SQL clock keywords once, before binding. Even an empty scan
+// reports an excessive precision, and a scan of many rows reports it once.
+fn clock_precision(node: &mut Node, warnings: &mut Vec<String>) {
+    let [name, args] = node.children.as_mut_slice() else { return };
+    if name.kind != Kind::CallName || args.kind != Kind::CallArguments { return; }
+    let ([name], [p]) = (name.children.as_slice(), args.children.as_mut_slice()) else { return };
+    if name.value != 0 || p.kind != Kind::Int || p.value <= 6 { return; }
+    let (ty, zone) = match (node.kind, name.text.as_str()) {
+        (Kind::CurrentTimestamp, "localtimestamp") => ("TIMESTAMP", ""),
+        (Kind::CurrentTimestamp, "current_timestamp") => ("TIMESTAMP", " WITH TIME ZONE"),
+        (Kind::Function, "localtime") => ("TIME", ""),
+        (Kind::Function, "current_time") => ("TIME", " WITH TIME ZONE"),
+        _ => return,
+    };
+    warnings.push(format!("{ty}({}){zone} precision reduced to maximum allowed, 6", p.value));
+    p.value = 6;
+    p.text = "6".into();
+}
+
+fn prepare_tokens(
+    node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, String)>, precision_warnings: &mut Vec<String>,
+) -> Result<Parameters, ParseFailure> {
+    let view = node.kind == Kind::CreateView;
     let mut bindings = Parameters { count: 0, ordinal: false, named: false };
     let mut names: Vec<(String, usize)> = Vec::new();
     let mut parameters = Vec::new();
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
+        // select_statement already transformed a top-level destination to CTAS.
+        if node.kind == Kind::PgIntoTable {
+            let reason = if view { "views must not contain SELECT INTO" } else { "SELECT ... INTO is not allowed here" };
+            return Err(ParseFailure::at(ParseErrorKind::Syntax, reason, node.span()));
+        }
+        if postgres && matches!(node.kind, Kind::CurrentTimestamp | Kind::Function) {
+            clock_precision(node, precision_warnings);
+        }
+        if postgres && node.kind == Kind::Ident && node.as_text().len() > 63 {
+            if let Ok(name) = std::str::from_utf8(node.as_text()) {
+                let clipped = sql_types::postgres::identifier::clip(name, 0).to_owned();
+                truncated.push((node.start, name.to_owned()));
+                node.text = match &node.text {
+                    crate::node::NodeText::Text(_) => clipped.into(),
+                    crate::node::NodeText::Bytes(_) => crate::node::NodeText::Bytes(clipped.into_bytes()),
+                };
+            }
+        }
         if node.kind == Kind::Parameter {
             parameters.push(node);
         } else {
@@ -570,7 +660,7 @@ fn number_parameters(node: &mut Node) -> Parameters {
                 bindings.named = true;
             }
         }
-        return bindings;
+        return Ok(bindings);
     }
     parameters.sort_by_key(|parameter| parameter.start);
     for node in parameters {
@@ -594,5 +684,5 @@ fn number_parameters(node: &mut Node) -> Parameters {
             }) as u64;
         }
     }
-    bindings
+    Ok(bindings)
 }

@@ -1,0 +1,10 @@
+--disable_query_log
+create table inn(k int, v int);
+create table outt(a int, b int);
+insert into inn values(1,2),(2,null),(4,5);
+insert into outt values (1,2),(2,2),(3,null),(4,5),(6,9);
+select * from outt where (a,b) in (select k,v from inn) order by a;
+select * from outt where (a,b) not in (select k,v from inn) order by a;
+select * from outt where (a,b) in (select k,v from inn where k > 2) order by a;
+select * from outt where (a,b) in (select k,v from inn order by k limit 1) order by a;
+drop table outt,inn;

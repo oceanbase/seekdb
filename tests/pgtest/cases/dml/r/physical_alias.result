@@ -1,0 +1,18 @@
+QUERY PLAN
+Hash Join
+  Output: l."Price", r.cost
+  Hash Cond: (l.id = r.fk)
+  ->  Seq Scan on pg_temp.items l
+        Output: l.id, l."Price"
+        Filter: (l."Price" > 10)
+  ->  Hash
+        Output: r.fk, r.cost
+        ->  Seq Scan on pg_temp.items r
+              Output: r.fk, r.cost
+QUERY PLAN
+[{"Plan":{"Hash Cond":"(l.id = r.fk)","Join Type":"Inner","Node Type":"Hash Join","Output":["l.\"Price\"","r.cost"],"Plans":[{"Alias":"l","Filter":"(l.\"Price\" > 10)","Node Type":"Seq Scan","Output":["l.id","l.\"Price\""],"Parent Relationship":"Outer","Relation Name":"items","Schema":"pg_temp"},{"Node Type":"Hash","Output":["r.fk","r.cost"],"Parent Relationship":"Inner","Plans":[{"Alias":"r","Node Type":"Seq Scan","Output":["r.fk","r.cost"],"Parent Relationship":"Outer","Relation Name":"items","Schema":"pg_temp"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Hash Cond":"(l.id = r.fk)","Join Type":"Inner","Node Type":"Hash Join","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"l","Filter":"(\"Price\" > 10)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items","Rows Removed by Filter":1.0},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}]}]}}]
+Price	cost
+15	15
+20	20

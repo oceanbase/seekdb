@@ -1,0 +1,12 @@
+counts
+[{"attributes": [1, 2, -1], "ndistinct": 32}, {"attributes": [1, -1], "ndistinct": 8}]
+dependencies
+[{"attributes": [2, 4], "dependency": 3, "degree": 0.250000}]
+unordered	expression
+f	t
+detail	sql_error_code
+Multiple "ndistinct" keys are not allowed.	22P02
+detail	sql_error_code
+Item "dependency" with value 4 has been found in the "attributes" list.	22P02
+detail	sql_error_code
+"attributes" array [1, 4] must be a subset of array [1, 2, 3].	22P02

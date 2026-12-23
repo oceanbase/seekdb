@@ -54,7 +54,7 @@ fn counting_query(source: &[u8]) -> crate::CompiledQuery<(), ()> {
         resolver,
         b"test",
         query,
-        SelectPurpose::Execute(crate::catalog::Parameters::Simple),
+        SelectPurpose::Execute(binding::state::Parameters::Simple),
         || Ok(LocalCatalog),
     )
     .unwrap();

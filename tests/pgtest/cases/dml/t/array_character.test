@@ -1,0 +1,13 @@
+--disable_query_log
+create table v_arrays (n name[], a char(5)[], b varchar(5)[]);
+insert into v_arrays values ('{one,NULL}', '{"abc",NULL,"海星"}','{foo,abcd}');
+--error 22001
+insert into v_arrays (a) values ('{"too long"}');
+--error 22001
+insert into v_arrays (b) values ('{"too long"}');
+select * from v_arrays;
+select '{abcdef,hi}'::char(3)[], '{abcdef,hi}'::varchar(3)[];
+select array[['a','bc'],['def','hijk']]::text[]::varchar[];
+select pg_typeof(array[['a','bc'],['def','hijk']]::text[]::varchar[]);
+drop table v_arrays;
+select '{{1,2},{3,4}}'::int4[][];

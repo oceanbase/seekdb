@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TEMP TABLE orchard(id int, label text);
+CREATE UNIQUE INDEX by_pattern ON orchard(id,label text_pattern_ops);
+CREATE UNIQUE INDEX by_locale ON orchard(id,label COLLATE "C");
+CREATE UNIQUE INDEX by_both ON orchard(id,label COLLATE "C" text_pattern_ops);
+CREATE UNIQUE INDEX by_lower ON orchard(id,lower(label) COLLATE "C" text_pattern_ops);
+CREATE UNIQUE INDEX by_mixed ON orchard(lower(label) COLLATE "C",upper(label) text_pattern_ops);
+CREATE TEMP VIEW orchard_view AS SELECT * FROM orchard;
+--error 42601
+INSERT INTO orchard VALUES(1) ON CONFLICT (id int4_ops (fillfactor=10)) DO NOTHING;
+--error 42601
+INSERT INTO orchard VALUES(1) ON CONFLICT (id ASC) DO NOTHING;
+--error 42601
+INSERT INTO orchard VALUES(1) ON CONFLICT (id NULLS LAST) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (id, label) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (label COLLATE "C", id) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (id, label text_pattern_ops) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (label, id int4_ops, label COLLATE "C" text_pattern_ops) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (lower(label), id, lower(label)) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO orchard_view VALUES(1,'x') ON CONFLICT (lower(label) COLLATE "C" text_pattern_ops, id) DO NOTHING;
+--error 42P10
+EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (lower(label) text_pattern_ops, upper(label) COLLATE "C") DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (lower(label) COLLATE "C", upper(label) text_pattern_ops) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO orchard VALUES(1,'x') ON CONFLICT (label,id) DO UPDATE SET label=excluded.label;
+INSERT INTO orchard VALUES(2,'Blue');
+INSERT INTO orchard VALUES(2,'blue') ON CONFLICT (lower(label) COLLATE "C" text_pattern_ops, id) DO NOTHING;
+SELECT * FROM orchard;

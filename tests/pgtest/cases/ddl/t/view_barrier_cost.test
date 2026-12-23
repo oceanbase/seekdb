@@ -1,0 +1,31 @@
+--disable_query_log
+create table gates(k int, v text);
+insert into gates values(1,'shown'),(2,'hidden');
+create view gate as select * from gates where k=1;
+--delimiter //
+create function note_value(anyelement) returns boolean language plpgsql cost 0.01 as $$
+begin
+  raise notice 'read %', $1;
+  return true;
+end
+$$//
+create function forbidden(k int) returns boolean language plpgsql as $$
+begin
+  raise exception 'caught %', k;
+end
+$$//
+--delimiter ;
+--kill
+--start
+select * from gate where note_value(v);
+alter view gate set (security_barrier=true);
+select * from gate where note_value(v);
+update gate set v=v where note_value(k);
+delete from gate where not note_value(v);
+--error P0001
+select * from gate where forbidden(k);
+select * from gates order by k;
+drop view gate;
+drop table gates;
+drop function note_value(anyelement);
+drop function forbidden(int);

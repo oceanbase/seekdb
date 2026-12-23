@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE TABLE parent(id int PRIMARY KEY);
+CREATE TABLE child(id int PRIMARY KEY, ref int REFERENCES parent ON UPDATE CASCADE ON DELETE CASCADE);
+CREATE TABLE marks(id int);
+--delimiter //
+CREATE FUNCTION mark() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO marks VALUES(NEW.id); RETURN NEW; END;
+$$//
+--delimiter ;
+CREATE TRIGGER mark_child AFTER INSERT ON child FOR EACH ROW EXECUTE FUNCTION mark();
+INSERT INTO parent VALUES (1),(2),(3);
+ALTER TABLE child DISABLE TRIGGER USER;
+INSERT INTO child VALUES(1,1);
+--error 23503
+INSERT INTO child VALUES(2,99);
+ALTER TABLE child DISABLE TRIGGER ALL;
+--kill
+--start
+INSERT INTO child VALUES(2,99);
+ALTER TABLE child ENABLE TRIGGER ALL;
+--error 23503
+UPDATE child SET ref=100 WHERE id=2;
+INSERT INTO child VALUES(3,2),(4,3);
+ALTER TABLE parent DISABLE TRIGGER ALL;
+DELETE FROM parent WHERE id=1;
+ALTER TABLE parent ENABLE TRIGGER ALL;
+BEGIN;
+SET LOCAL session_replication_role=replica;
+INSERT INTO child VALUES(5,42);
+UPDATE parent SET id=20 WHERE id=2;
+COMMIT;
+UPDATE parent SET id=30 WHERE id=3;
+SELECT * FROM child ORDER BY 1;
+SELECT * FROM marks ORDER BY 1;
+SELECT tgenabled,count(*) FROM pg_trigger WHERE tgrelid='child'::regclass GROUP BY tgenabled;
+DELETE FROM parent WHERE id=30;
+SELECT * FROM child ORDER BY 1;
+DROP TABLE child,parent,marks;
+DROP FUNCTION mark();

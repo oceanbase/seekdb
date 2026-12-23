@@ -1,0 +1,38 @@
+--disable_query_log
+-- propertyUsageQuery and CountIssuesUsingPropertyOptions. A JSON null
+-- counts as a present key. Array and scalar options both match the ? test.
+CREATE TABLE issue (id int PRIMARY KEY, workspace_id uuid NOT NULL, properties jsonb NOT NULL);
+INSERT INTO issue VALUES
+    (1, '00000000-0000-0000-0000-000000000001', '{"labels":["blue","red"],"rank":2}'),
+    (2, '00000000-0000-0000-0000-000000000001', '{"labels":"red"}'),
+    (3, '00000000-0000-0000-0000-000000000001', '{"rank":null}'),
+    (4, '00000000-0000-0000-0000-000000000001', '{}'),
+    (5, '00000000-0000-0000-0000-000000000002', '{"labels":["green"],"rank":3}');
+PREPARE usage_counts(uuid, text, text) AS
+SELECT count(*) FILTER (WHERE s.properties ? $2) AS first_count,
+       count(*) FILTER (WHERE s.properties ? $3) AS second_count
+FROM (
+    SELECT i.properties || '{}'::jsonb AS properties
+    FROM issue i WHERE i.workspace_id = $1 OFFSET 0
+) s WHERE s.properties <> '{}'::jsonb;
+EXECUTE usage_counts('00000000-0000-0000-0000-000000000001', 'labels', 'rank');
+EXECUTE usage_counts('00000000-0000-0000-0000-000000000002', 'rank', 'missing');
+DEALLOCATE usage_counts;
+-- Both counters share one scan of issue, including rows with empty bags.
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*) FILTER (WHERE s.properties ? 'labels'::text) AS first_count,
+       count(*) FILTER (WHERE s.properties ? 'rank'::text) AS second_count
+FROM (
+    SELECT i.properties || '{}'::jsonb AS properties
+    FROM issue i WHERE i.workspace_id = '00000000-0000-0000-0000-000000000001'::uuid OFFSET 0
+) s WHERE s.properties <> '{}'::jsonb;
+PREPARE option_usage(uuid, text, text[]) AS
+SELECT opt::text AS option_id, count(i.id) AS usage_count
+FROM unnest($3) AS opt
+LEFT JOIN issue i ON i.workspace_id = $1 AND (i.properties -> $2) ? opt
+GROUP BY opt HAVING count(i.id) > 0 ORDER BY opt;
+EXECUTE option_usage('00000000-0000-0000-0000-000000000001', 'labels', '{red,blue,green}');
+EXECUTE option_usage('00000000-0000-0000-0000-000000000002', 'labels', '{red,blue,green}');
+EXECUTE option_usage('00000000-0000-0000-0000-000000000001', 'labels', NULL);
+DEALLOCATE option_usage;
+DROP TABLE issue;

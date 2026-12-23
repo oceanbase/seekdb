@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT jsonb_insert('{"x":[2,3]}','{x,-1}','7',insert_after=>true);
+SELECT jsonb_insert('["b"]','{-3}','"a"'),jsonb_insert('[1]','{0}','2');
+SELECT '{"x":[1,2,3]}'::jsonb #- '{x,-1}', '[1,2,3]'::jsonb - 0
+;
+--error 22023
+SELECT jsonb_insert('{"x":1}','{x}','2');
+SELECT jsonb_set_lax('{"x":1}','{x}',null);
+SELECT jsonb_set_lax(j,'{x}',null,true,t) FROM (VALUES ('{"x":1}'::jsonb,'use_json_null'),('{"x":1}'::jsonb,'delete_key')) v(j,t);
+SELECT jsonb_set_lax('{"k":1}','{k}',null,null_value_treatment=>'return_target');
+--error 22004
+SELECT jsonb_set_lax('{"k":1}','{k}',null,null_value_treatment=>'raise_exception');
+--error 22023
+SELECT jsonb_set_lax('{}','{x}',null,true,'bad-option');

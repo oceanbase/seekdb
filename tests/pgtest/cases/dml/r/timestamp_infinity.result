@@ -1,0 +1,22 @@
+upper_bound	lower_bound
+infinity	-infinity
+high	low
+infinity	-infinity
+literal
+infinity
+local_time	local_clock
+2000-01-01 12:30:45+08	2000-01-01 08:00:00
+hi	lo
+infinity	-infinity
+hi	lo
+infinity	-infinity
+hi	lo
+infinity	-infinity
+id	happened	scheduled
+1	infinity	-infinity
+2	2000-01-01 08:00:00+08	2000-01-01 00:00:00
+3	-infinity	infinity
+id
+2
+3
+id

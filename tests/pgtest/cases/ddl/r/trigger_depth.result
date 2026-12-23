@@ -1,0 +1,13 @@
+pg_trigger_depth
+0
+id	i	d
+1	2	1
+2	1	2
+3	0	3
+4	0	3
+5	-1	2
+6	-2	1
+pg_trigger_depth
+0
+pg_trigger_depth	count
+0	3

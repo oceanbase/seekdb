@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE cov_probe(a int,b int);
+INSERT INTO cov_probe VALUES(1,30),(2,10),(3,20);
+CREATE INDEX cov_probe_a ON cov_probe(a);
+SET enable_seqscan=off;
+(SELECT a FROM cov_probe ORDER BY b LIMIT 1) UNION SELECT 99 ORDER BY 1;
+(SELECT a FROM cov_probe ORDER BY b DESC LIMIT 1) UNION ALL SELECT 99 ORDER BY 1;
+(SELECT a FROM cov_probe ORDER BY b+1 LIMIT 2) UNION SELECT 99 ORDER BY 1;
+(SELECT a FROM cov_probe ORDER BY a USING > LIMIT 1) UNION SELECT 99 ORDER BY 1;

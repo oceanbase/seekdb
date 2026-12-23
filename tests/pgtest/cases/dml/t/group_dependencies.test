@@ -1,0 +1,16 @@
+--disable_query_log
+create temp table gd(a int,b int,c int,primary key(a,b));
+insert into gd values(1,1,10),(1,2,10),(2,1,null);
+create temp table ge(d int,e int,f int,primary key(d,e));
+insert into ge values(1,1,20),(1,2,30),(2,1,40),(4,1,50);
+select * from (select a,b,c,count(*) n from gd group by a,b,c) x order by a,b;
+select * from (select a,b,c,d,e,f,count(*) n from gd join ge on a=d and b=e group by a,b,c,d,e,f) x order by a,b;
+select * from (select a,b,c,f,count(*) n from gd join ge on a=d and b=e group by a,b,c,d,e,f) x order by a,b;
+create temp table gsub () inherits (gd);
+insert into gsub values (1,2,20);
+select * from (select a,b,c from gd group by a,b,c) x order by a,b,c;
+select * from (select a,b,c from only gd group by a,b,c) x order by a,b,c;
+create unique index ge_unique on ge(f) nulls not distinct;
+insert into ge values (5,5,null);
+select * from (select d,f,count(*) n from ge group by d,f) x order by d,f;
+select * from (select d,f,count(*) n from gd left join ge on gd.a=ge.d or ge.d=5 and gd.b=2 group by d,f) x order by d,f;

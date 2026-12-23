@@ -1,0 +1,27 @@
+--disable_query_log
+begin;
+create temp table scores(g int,k int,v int);
+insert into scores values(1,1,4),(1,2,7),(1,3,7),(2,1,5),(2,2,null),(2,3,1);
+analyze scores;
+select g,k,rank() over(partition by g order by v desc nulls last),dense_rank() over(partition by g order by v desc nulls last) from scores order by 1,2;
+explain (costs off) select g,k,rank() over(partition by g order by v desc nulls last),dense_rank() over(partition by g order by v desc nulls last) from scores;
+explain (analyze,costs off,buffers off,timing off,summary off) select g,k,rank() over(partition by g order by v desc nulls last),dense_rank() over(partition by g order by v desc nulls last) from scores;
+select * from (select g,k,row_number() over(partition by g order by k) n,rank() over(order by g,k) z from scores) s where n<=2 order by 1,2;
+explain (costs off) select * from (select g,k,row_number() over(partition by g order by k) n,rank() over(order by g,k) z from scores) s where n<=2;
+explain (analyze,costs off,buffers off,timing off,summary off) select * from (select g,k,row_number() over(partition by g order by k) n,rank() over(order by g,k) z from scores) s where n<=2;
+select * from (select g,k,row_number() over(order by g,k) as n from scores) s where n=2 order by 1,2;
+explain (costs off) select * from (select g,k,row_number() over(order by g,k) as n from scores) s where n=2;
+explain (analyze,costs off,buffers off,timing off,summary off) select * from (select g,k,row_number() over(order by g,k) as n from scores) s where n=2;
+select g,k,row_number() over(order by g,k) from scores limit 1;
+explain (costs off) select g,k,row_number() over(order by g,k) from scores limit 1;
+explain (analyze,costs off,buffers off,timing off,summary off) select g,k,row_number() over(order by g,k) from scores limit 1;
+select g,k,sum(v) filter(where v>3) over(partition by g) from scores order by 1,2;
+explain (verbose,costs off) select g,k,sum(v) filter(where v>3) over(partition by g) from scores;
+explain (analyze,costs off,buffers off,timing off,summary off) select g,k,sum(v) filter(where v>3) over(partition by g) from scores;
+select g,k,count(*) over(partition by g order by v groups between 1 preceding and 1 following exclude ties) from scores order by 1,2;
+explain (costs off) select g,k,count(*) over(partition by g order by v groups between 1 preceding and 1 following exclude ties) from scores;
+explain (analyze,costs off,buffers off,timing off,summary off) select g,k,count(*) over(partition by g order by v groups between 1 preceding and 1 following exclude ties) from scores;
+select g,k,lead(v) ignore nulls over(partition by g order by k) from scores order by 1,2;
+explain (verbose,costs off) select g,k,lead(v) ignore nulls over(partition by g order by k) from scores;
+explain (analyze,costs off,buffers off,timing off,summary off) select g,k,lead(v) ignore nulls over(partition by g order by k) from scores;
+rollback;

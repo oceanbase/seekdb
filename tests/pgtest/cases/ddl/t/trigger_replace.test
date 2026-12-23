@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE totals(id integer PRIMARY KEY, a integer, b integer);
+INSERT INTO totals VALUES (1, 0, 0);
+--delimiter //
+CREATE FUNCTION set_a() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.a := NEW.a + 1;
+    RETURN NEW;
+END;
+$$//
+CREATE FUNCTION set_b() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.b := NEW.b + 10;
+    RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE OR REPLACE TRIGGER adjust BEFORE UPDATE OF a ON totals FOR EACH ROW EXECUTE FUNCTION set_a();
+CREATE TABLE trigger_saved (id oid);
+INSERT INTO trigger_saved SELECT oid FROM pg_trigger WHERE tgname='adjust' AND tgrelid='totals'::regclass;
+--error 42710
+CREATE TRIGGER adjust BEFORE UPDATE OF b ON totals FOR EACH ROW EXECUTE FUNCTION set_b();
+BEGIN;
+CREATE OR REPLACE TRIGGER adjust BEFORE UPDATE OF b ON totals FOR EACH ROW EXECUTE FUNCTION set_b();
+UPDATE totals SET b=2 RETURNING a,b;
+ROLLBACK;
+UPDATE totals SET a=3 RETURNING a,b;
+CREATE OR REPLACE TRIGGER adjust BEFORE UPDATE OF b ON totals FOR EACH ROW WHEN (NEW.b > 0) EXECUTE FUNCTION set_b();
+SELECT t.oid=s.id AS same_identity FROM pg_trigger t CROSS JOIN trigger_saved s WHERE tgname='adjust' AND tgrelid='totals'::regclass;
+DROP FUNCTION set_a();
+--error 2BP01
+DROP FUNCTION set_b();
+UPDATE totals SET a=4 RETURNING a,b;
+UPDATE totals SET b=-1 RETURNING a,b;
+UPDATE totals SET b=3 RETURNING a,b;
+DROP TABLE trigger_saved;
+DROP TABLE totals;
+DROP FUNCTION set_b();

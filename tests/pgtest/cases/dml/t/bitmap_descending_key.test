@@ -1,0 +1,14 @@
+--disable_query_log
+create temp table parent(a int);
+create temp table child(a int);
+create index child_a on child(a DESC);
+create index parent_a on parent(a);
+insert into parent values(1),(2),(null),(2);
+insert into child values(2),(null),(2);
+set enable_indexonlyscan=off;
+set enable_seqscan=off;
+vacuum (analyze) parent;
+vacuum (analyze) child;
+select p.a,c.a from parent p left join child c on c.a=1 where c.a is null order by 1;
+select p.a from parent p left join child c on c.a=2 where c.a is null;
+select p.a,c.a from parent p left join child c on c.a=2 where p.a is null order by 2;

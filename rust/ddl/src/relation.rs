@@ -19,6 +19,7 @@ use catalog::{TableChange, TableName};
 /// The relation's own definition. Partition membership is supplied only
 /// after its owner has been locked and the bound has been validated.
 pub struct CreateTable<'a> {
+    pub foreign_server: Option<&'a str>,
     pub name: TableName<'a>,
     pub definition: catalog::TableDefinition<'a>,
     pub partition: Option<super::PartitionKey<'a>>,
@@ -53,6 +54,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         definition: impl Into<catalog::TableDefinition<'d>>,
     ) -> error::Result<()> {
         self.define_table(CreateTable {
+            foreign_server: None,
             name: name.into(),
             definition: definition.into(),
             partition: None,
@@ -70,34 +72,53 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<bool> {
         use std::ops::Bound::Unbounded;
         self.execute(|catalog| {
-            let Some(edit) = catalog.lock_maintenance(name, columns)? else {
-                return Ok(false);
-            };
-            let table = edit.table();
-            let sample = match analyze_target {
-                Some(target) => catalog.statistics_sample(&edit, columns, target)?,
-                None => None,
-            };
-            let read = self.storage.read(table.tablet)?;
-            if let Some(mut sample) = sample {
-                let relation = sample.relation().clone();
-                let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
-                while let Some(row) = rows.advance()? {
-                    sample.observe(row.values());
+            let mut targets = catalog.lock_maintenance(name, columns, analyze_target)?;
+            if targets.is_empty() { return Ok(false); }
+            for i in 0..targets.len() {
+                let (ancestors, rest) = targets.split_at_mut(i);
+                let target = &mut rest[0];
+                let Some(heap) = target.heap() else { continue };
+                let read = self.storage.read(heap.tablet)?;
+                if let Some(sample) = &mut target.sample {
+                    let relation = sample.relation().clone();
+                    let mut mappings = Vec::new();
+                    let mut next = target.parent;
+                    while let Some(index) = next {
+                        let parent = &ancestors[index];
+                        if let Some(sample) = &parent.sample {
+                            mappings.push((index, sample.leaf_mapping(&relation)?));
+                        }
+                        next = parent.parent;
+                    }
+                    let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
+                    while let Some(row) = rows.advance()? {
+                        sample.observe(row.values());
+                        for (index, mapping) in &mappings {
+                            if let Some(parent) = &mut ancestors[*index].sample {
+                                parent.observe(&mapping.parent_values(row.values())?);
+                            }
+                        }
+                        target.count += 1;
+                    }
+                } else {
+                    let rows = read.scan(storage_row::ScanRange {
+                        lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+                    })?;
+                    for row in rows {
+                        row?;
+                        target.count += 1;
+                    }
                 }
-                catalog.publish_statistics(edit, sample, self.notice)?;
-                return Ok(true);
             }
-            let rows = read.scan(storage_row::ScanRange {
-                lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
-            })?;
-            let mut count = 0u64;
-            for row in rows {
-                row?;
-                count += 1;
+            while let Some(mut target) = targets.pop() {
+                if let Some(index) = target.parent {
+                    targets[index].count += target.count;
+                }
+                if let Some(sample) = target.sample.take() {
+                    catalog.publish_statistics(&mut target, sample, self.notice)?;
+                }
+                catalog.publish_cardinality(target)?;
             }
-            drop(read);
-            catalog.publish_cardinality(edit, count, None)?;
             Ok(true)
         })
     }
@@ -118,30 +139,34 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         create: CreateTable<'_>,
         membership: Option<(&catalog::PartitionEdit, &catalog::partition::Bound)>,
     ) -> error::Result<Vec<String>> {
-        let CreateTable { name, definition, partition, expressions } = create;
+        let CreateTable { name, definition, partition, expressions, foreign_server } = create;
         catalog.reserve_constraints(
             expressions.checks.iter().filter_map(super::CheckChange::explicit_name),
         );
         let schema = definition.schema;
         let parent = partition.is_some();
-        if let Some(key) = partition {
+        let foreign = if let Some(server) = foreign_server {
+            if parent || membership.is_some() {
+                return Err(catalog::Error::UnsupportedConstraint.into());
+            }
+            Some(catalog.stage_foreign_table(name, definition, server)?)
+        } else if let Some(key) = partition {
             if definition.unlogged {
                 return Err(catalog::Error::UnsupportedConstraint.into());
             }
-            let table = catalog.stage_parent(name, schema, definition.not_null, membership)?;
-            let keys = (key.bind)(&table)?;
+            let mut table = catalog.stage_parent(name, schema, definition.not_null, membership)?;
             for declaration in &expressions.generated {
-                let column = table.columns.iter().find(|c| c.name == declaration.name)
+                let column = table.columns.iter_mut().find(|c| c.name == declaration.name)
                     .ok_or(catalog::Error::MissingColumn)?;
-                if keys.iter().any(|k| k.expression.references_column(query::CatalogColumnId(column.id))) {
-                    return Err(catalog::Error::GeneratedPartitionKey.into());
-                }
+                column.generated = true;
             }
+            let keys = (key.bind)(&table)?;
             self.create_identities(name, schema)?;
             self.with_catalog(|catalog| {
                 Ok(catalog.stage_partition_key(&table, schema, key.strategy, keys)?)
             })?;
             self.populate_indexes(self.stage_partition_keys(name, definition.indexes)?)?;
+            None
         } else {
             let roots = catalog.new_relations(1 + definition.indexes.len())?;
             let tablets = roots.iter().map(catalog::NewRelation::tablet).collect::<Vec<_>>();
@@ -153,7 +178,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 catalog.stage_create_table(name, definition, &roots)?;
             }
             self.create_identities(name, schema)?;
-        }
+            None
+        };
 
         let mut merged = Vec::new();
         let inherited = membership.map(|(owner, _)| owner).filter(|owner| {
@@ -161,14 +187,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         });
         if !expressions.is_empty() || inherited.is_some() {
             let mut table = self.with_catalog(|catalog| {
-                if parent {
+                if let Some(table) = foreign {
+                    Ok(table)
+                } else if parent {
                     Ok(catalog.lock_parent(name)?.binding_relation(schema)?.in_schema(name.schema))
                 } else {
                     Ok(catalog.table(name)?.binding_relation()?)
                 }
             })?;
             if let Some(owner) = inherited {
-                self.with_catalog(|catalog| Ok(catalog.inherit_generated(owner, &table)?))?;
+                let overrides = expressions.generated.iter().map(|column| column.name).collect::<Vec<_>>();
+                self.with_catalog(|catalog| Ok(catalog.inherit_generated(owner, &table, &overrides)?))?;
             }
             self.stage_generated(&table, expressions.generated)?;
             if !expressions.checks.is_empty() {
@@ -210,6 +239,18 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.drop_tables(vec![name.into()], false, catalog::DropBehavior::Restrict, catalog::SearchPath::new(&[], "")).map(drop)
     }
 
+    pub fn drop_foreign_tables(
+        &self, mut names: Vec<TableName<'_>>, behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
+    ) -> error::Result<Vec<String>> {
+        names.sort_unstable_by_key(|name| (name.schema, name.table));
+        names.dedup_by_key(|name| (name.schema, name.table));
+        self.execute(|catalog| {
+            let roots = names.into_iter().map(|name| catalog.lock_foreign_table(name))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
+        })
+    }
+
     pub fn drop_tables(
         &self,
         mut names: Vec<TableName<'_>>,
@@ -224,7 +265,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let mut locked = Vec::new();
             for name in names {
                 if let Some(root) = catalog.lock_partition_tree(name)? {
-                    roots.push(root);
+                    self.check_relation_use(root, name.table, "DROP TABLE")?;
+                    roots.push(catalog::ObjectAddress::relation(root));
                     continue;
                 }
                 match catalog.table(name) {
@@ -235,6 +277,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     }
                     result => {
                         let edit = result?;
+                        self.check_relation_use(edit.table().oid, name.table, "DROP TABLE")?;
                         roots.push(catalog::ObjectAddress::relation(edit.table().oid));
                         locked.push(edit);
                     }
@@ -353,7 +396,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| {
             let mut targets = catalog.truncate_targets(names, restart, cascade)?;
             for edit in &targets.tables {
-                self.check_pending_triggers(edit.columns().oid(), edit.columns().name(), "TRUNCATE")?;
+                self.check_relation_use(edit.columns().oid(), edit.columns().name(), "TRUNCATE")?;
             }
             for &oid in &targets.triggers {
                 fire(oid, true)?;

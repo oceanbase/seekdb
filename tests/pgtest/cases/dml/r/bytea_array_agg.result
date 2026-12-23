@@ -1,0 +1,11 @@
+id	a	pg_typeof	encode
+1	{"\\x00ff",NULL,"\\x","\\x5c"}	bytea[]	00ff
+2	{"\\x74657374",NULL,"\\x"}	bytea[]	74657374
+raw	len
+	0
+5c	1
+00ff	2
+NULL	NULL
+a
+{"\\000\\377",NULL,"","\\\\"}
+{test,NULL,""}

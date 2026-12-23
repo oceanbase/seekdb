@@ -15,6 +15,15 @@
 //! Client diagnostics shared by binding rules.
 use sql_error::{Diagnostic, SqlState};
 
+/// Keep an existing location (for example an invalid literal in an operand).
+pub(crate) fn locate(error: error::Error, offset: Option<usize>) -> error::Error {
+    let Some(pos) = offset else { return error };
+    match error.downcast::<Diagnostic>() {
+        Ok(report) => report.at_offset(pos).into(),
+        Err(error) => error,
+    }
+}
+
 pub(crate) fn undefined_table(name: &[u8]) -> Diagnostic {
     Diagnostic::error(
         SqlState::UNDEFINED_TABLE,
@@ -53,10 +62,13 @@ pub(crate) fn unknown_column(name: &[u8]) -> Diagnostic {
 }
 
 pub(crate) fn missing_target(table: &[u8], field: &parser::Node) -> error::Error {
+    missing_target_report(table, field).at_offset(field.span().start).into()
+}
+
+pub(crate) fn missing_target_report(table: &[u8], field: &parser::Node) -> Diagnostic {
     Diagnostic::error(SqlState::UNDEFINED_COLUMN,
         format!(r#"column "{}" of relation "{}" does not exist"#,
             String::from_utf8_lossy(field.as_text()), String::from_utf8_lossy(table)))
-        .at_offset(field.span().start).into()
 }
 
 pub(crate) fn insert_width(targets: usize, expressions: usize) -> Diagnostic {
@@ -94,6 +106,23 @@ pub(crate) fn values_width() -> error::Error {
     .into()
 }
 
+pub(crate) fn alias_width(
+    name: &[u8],
+    available: usize,
+    specified: usize,
+    joined: bool,
+) -> error::Error {
+    let kind = if joined { "join expression" } else { "table" };
+    Diagnostic::error(
+        SqlState::INVALID_COLUMN_REFERENCE,
+        format!(
+            r#"{kind} "{}" has {available} columns available but {specified} columns specified"#,
+            String::from_utf8_lossy(name)
+        ),
+    )
+    .into()
+}
+
 pub(crate) fn query_width() -> error::Error {
     Diagnostic::error(
         SqlState::SYNTAX_ERROR,
@@ -109,6 +138,13 @@ pub(crate) fn generated_insert(table: &[u8], column: &[u8], catalog_types: bool)
         report.column = Some(String::from_utf8_lossy(column).into_owned());
     }
     report.into()
+}
+
+pub(crate) fn sort_position(clause: &str, position: i64, offset: usize) -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_COLUMN_REFERENCE,
+        format!("{clause} position {position} is not in select list"),
+    ).at_offset(offset).into()
 }
 
 pub(crate) fn grouping() -> error::Error {
@@ -131,35 +167,67 @@ pub(crate) fn unsupported_relation(name: &[u8], message: &'static str) -> error:
 
 /// Stored expressions have their own source, so positions within them do not
 /// refer to offsets in the enclosing utility statement.
-pub(crate) fn schema_lookup(error: error::Error, tables: &crate::Scope<'_>) -> error::Error {
+pub(crate) fn schema_lookup(error: error::Error, tables: &crate::Scope<'_>, preserve_position: bool) -> error::Error {
     use crate::namespace::LookupError;
+    // With no input relation there is no hint to compute. Keep the
+    // reference offset for the enclosing DEFAULT or partition diagnostic.
+    if tables.is_empty() {
+        return crate::namespace::finish_lookup(error);
+    }
     let Some(name) = LookupError::missing(&error) else {
         return crate::namespace::finish_lookup(error);
     };
     let mut report = unknown_column(name);
     report.hint = column_hint(name, tables);
+    if preserve_position {
+        if let Some(LookupError::UnknownColumn(_, _, Some(offset))) = error.downcast_ref() {
+            return report.at_offset(*offset).into();
+        }
+    }
     report.into()
 }
 
 pub(crate) fn column_hint(name: &[u8], tables: &crate::Scope<'_>) -> Option<String> {
+    suggest_column(name, tables.iter().flat_map(|table| {
+        let relation = table.relation.visible_name();
+        table.columns.iter().filter(|c| c.visibility == crate::ColumnVisibility::Visible)
+            .map(move |c| (relation, c.name.as_slice()))
+    }))
+}
+
+/// Find at most two closest visible columns in the supplied namespace.
+pub fn suggest_column<'a>(
+    name: &[u8], columns: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) -> Option<String> {
+    suggest_qualified(None, name, columns)
+}
+
+pub(crate) fn suggest_qualified<'a>(
+    qualifier: Option<&[u8]>, name: &[u8], columns: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) -> Option<String> {
     let input = std::str::from_utf8(name).ok()?;
-    let mut best = 3.min(name.len() / 2);
+    let mut best = 3;
     let mut matches = Vec::new();
-    for table in tables {
-        for column in &table.columns {
-            if column.visibility != crate::ColumnVisibility::Visible || column.name.is_empty() {
-                continue;
-            }
-            let Ok(actual) = std::str::from_utf8(&column.name) else { continue };
-            let Some(distance) = edit_distance(input, actual, best) else { continue };
-            if distance < best {
-                best = distance;
-                matches.clear();
-            }
-            if matches.len() < 3 {
-                let relation = String::from_utf8_lossy(table.relation.visible_name());
-                matches.push(format!(r#""{relation}.{actual}""#));
-            }
+    for (relation, column) in columns {
+        if column.is_empty() { continue; }
+        let Ok(actual) = std::str::from_utf8(column) else { continue };
+        // Limit column spelling differences independently of the relation
+        // penalty so a short exact field on a nearby alias can still win.
+        let penalty = if let Some(qualifier) = qualifier {
+            let Some(cost) = edit_distance(std::str::from_utf8(qualifier).ok()?,
+                std::str::from_utf8(relation).ok()?, best) else { continue };
+            cost
+        } else { 0 };
+        let limit = (best - penalty).min(name.len() / 2);
+        let Some(column_cost) = edit_distance(input, actual, limit) else { continue };
+        let distance = penalty + column_cost;
+        if distance < best {
+            best = distance;
+            matches.clear();
+        }
+        if matches.len() < 3 {
+            let relation = String::from_utf8_lossy(relation);
+            matches.push(format!(r#""{relation}.{actual}""#));
         }
     }
     match matches.as_slice() {

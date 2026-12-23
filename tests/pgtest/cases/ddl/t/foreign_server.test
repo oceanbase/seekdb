@@ -1,0 +1,23 @@
+--disable_query_log
+--error 42704
+CREATE SERVER missing FOREIGN DATA WRAPPER no_wrapper;
+CREATE FOREIGN DATA WRAPPER local_wrapper;
+--error 42710
+CREATE FOREIGN DATA WRAPPER local_wrapper;
+CREATE SERVER local_server FOREIGN DATA WRAPPER local_wrapper;
+--error 42710
+CREATE SERVER local_server FOREIGN DATA WRAPPER local_wrapper;
+--error 2BP01
+DROP FOREIGN DATA WRAPPER local_wrapper;
+--echo [$pg_error_detail]
+BEGIN;
+DROP SERVER local_server;
+ROLLBACK;
+--kill
+--start
+SELECT srvname,fdwname FROM pg_foreign_server JOIN pg_foreign_data_wrapper
+  ON srvfdw=pg_foreign_data_wrapper.oid WHERE srvname='local_server';
+DROP FOREIGN DATA WRAPPER local_wrapper CASCADE;
+SELECT count(*) FROM pg_foreign_server WHERE srvname='local_server';
+--error 42704
+DROP SERVER local_server;

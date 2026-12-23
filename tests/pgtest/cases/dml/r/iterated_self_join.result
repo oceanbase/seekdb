@@ -1,0 +1,34 @@
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on items c
+        Filter: ((id * id) IS NOT NULL)
+count
+3
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on items c
+        Filter: ((id * id) IS NOT NULL)
+count
+3
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on items c
+        Filter: ((id * id) IS NOT NULL)
+count
+3
+count
+5
+g	sum
+1	3
+id
+1
+2
+4
+QUERY PLAN
+HashAggregate
+  Group Key: b.g
+  Filter: (sum(b.k) = 3)
+  ->  Seq Scan on readings b
+        Filter: (k IS NOT NULL)
+g
+3

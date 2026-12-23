@@ -1,0 +1,32 @@
+--disable_query_log
+create temp table parents (id bigint, tag bigint);
+create temp table codes (code int);
+create temp table targets (k int, val text);
+insert into parents values (10,22),(11,33),(12,33),(13,44),(14,55);
+insert into codes values (0),(7),(9),(8),(11);
+insert into targets select i,'v' from generate_series(1,10000) i;
+create index target_lookup on targets(k);
+vacuum analyze parents;
+vacuum analyze codes;
+vacuum analyze targets;
+explain (verbose, costs off)
+select p.*,v.key,t.k from parents p left join codes c on c.code=1
+ left join lateral (select c.code+1 as key) v on true
+ left join targets t on t.k=v.key where tag=22;
+select p.*,v.key,t.k from parents p left join codes c on c.code=1
+ left join lateral (select c.code+1 as key) v on true
+ left join targets t on t.k=v.key where tag=22;
+insert into codes values (1);
+select p.*,v.key,t.k from parents p left join codes c on c.code=1
+ left join lateral (select c.code+1 as key) v on true
+ left join targets t on t.k=v.key where tag=22;
+create temp table bins(id int primary key) partition by range(id);
+create temp table low_bin partition of bins for values from (0) to (20);
+insert into bins values (1),(2);
+explain (costs off)
+select * from (select *,2 as marker from bins) s right join codes on true
+ where s.id=s.marker and code=0;
+select * from (select *,2 as marker from bins) s right join codes on true
+ where s.id=s.marker and code=0;
+select * from (select *,2 as marker from bins) s right join codes on false
+ where s.id is null and code=0;

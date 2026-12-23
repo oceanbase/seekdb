@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE diag_source(id int PRIMARY KEY, n int);
+CREATE TABLE diag_dest(id int PRIMARY KEY, n int);
+INSERT INTO diag_source VALUES (1,11),(2,12),(3,9);
+INSERT INTO diag_dest VALUES (1,0);
+--delimiter //
+DO $$
+DECLARE
+  base int := 8;
+  cutoff int DEFAULT base + 2;
+  nrows bigint = 0;
+  saved int;
+BEGIN
+  WITH chosen AS (SELECT id,n FROM diag_source WHERE n > cutoff)
+  INSERT INTO diag_dest SELECT id,n FROM chosen ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS nrows = ROW_COUNT;
+  RAISE NOTICE 'inserted %', nrows;
+  UPDATE diag_dest SET n = n + 1;
+  GET CURRENT DIAGNOSTICS nrows := ROW_COUNT;
+  RAISE NOTICE 'updated %', nrows;
+  UPDATE diag_dest SET n = 0 WHERE id = 3;
+  GET DIAGNOSTICS nrows = ROW_COUNT;
+  RAISE NOTICE 'missing %', nrows;
+  PERFORM id FROM diag_source;
+  GET DIAGNOSTICS nrows = ROW_COUNT;
+  RAISE NOTICE 'performed %', nrows;
+  SELECT n INTO saved FROM diag_dest WHERE id = 3;
+  GET DIAGNOSTICS nrows = ROW_COUNT;
+  RAISE NOTICE 'found %', nrows;
+END $$//
+--delimiter ;
+SELECT * FROM diag_dest ORDER BY id;
+BEGIN;
+WITH chosen AS (SELECT id,n FROM diag_source WHERE id = 3)
+INSERT INTO diag_dest SELECT id,n FROM chosen;
+SELECT * FROM diag_dest ORDER BY id;
+ROLLBACK;
+SELECT * FROM diag_dest ORDER BY id;
+DROP TABLE diag_dest;
+DROP TABLE diag_source;

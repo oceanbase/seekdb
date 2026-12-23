@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE TABLE agg_inputs (id int PRIMARY KEY, grp int, name text);
+INSERT INTO agg_inputs VALUES (1,1,'z'),(2,2,'b'),(3,1,'a'),(4,2,NULL),(5,1,'a');
+SELECT count(*) AS n, string_agg(name, ', ' ORDER BY name) AS names FROM agg_inputs;
+SELECT grp, string_agg(name, '-' ORDER BY id DESC) AS names FROM agg_inputs GROUP BY grp ORDER BY grp;
+SELECT array_agg(id ORDER BY name DESC NULLS FIRST, id) AS sorted FROM agg_inputs;
+SELECT count(*) AS n, string_agg(name, ', ' ORDER BY name) AS names FROM agg_inputs WHERE id>5;
+DROP TABLE agg_inputs;

@@ -1,0 +1,24 @@
+--disable_query_log
+--error 42601
+create domain invalid_attr int not null null;
+--error 42601
+create domain invalid_attr int default 1 default 2;
+--error 42P17
+create domain invalid_attr int constraint x not null constraint y not null;
+--error 42P17
+create domain invalid_attr int check(value>1) no inherit;
+--error 42P17
+create domain invalid_attr int check(value>1) not enforced;
+--error 42601
+create domain invalid_attr int constraint no_pk primary key;
+--error 22P02
+create domain invalid_attr int default 7 + 'x';
+--error 42804
+create domain invalid_attr int collate "C";
+create domain typed_price numeric(8,2) constraint required_price not null default '12.10' check(value>0);
+create table order_prices(a typed_price);
+insert into order_prices default values;
+select * from order_prices;
+select conname,contype from pg_constraint where contypid='typed_price'::regtype order by conname;
+drop table order_prices;
+drop domain typed_price;

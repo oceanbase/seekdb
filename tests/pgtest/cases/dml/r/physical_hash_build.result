@@ -1,0 +1,21 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Hash Cond":"(a.i = b.k)","Join Type":"Left","Node Type":"Hash Join","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"a"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"b"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":5.0,"Hash Cond":"(b.k = a.i)","Join Filter":"(a.c > b.d)","Join Type":"Full","Node Type":"Hash Join","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"b"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"a"}]}],"Rows Removed by Join Filter":0.0}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Hash Cond":"(b.k = a.i)","Join Type":"Full","Node Type":"Hash Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"b"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"a"}]}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Hash Cond":"(b.k = a.i)","Join Type":"Full","Node Type":"Hash Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"b"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"a"}]}]}]}}]
+QUERY PLAN
+Hash Full Join (actual rows=5.00 loops=1)
+  Hash Cond: (b.k = a.i)
+  Join Filter: (a.c > b.d)
+  ->  Seq Scan on b (actual rows=4.00 loops=1)
+  ->  Hash (actual rows=3.00 loops=1)
+        ->  Seq Scan on a (actual rows=3.00 loops=1)
+i	c	k	d
+1	10	NULL	NULL
+2	20	2	5
+3	30	3	20
+NULL	NULL	4	40
+NULL	NULL	NULL	2

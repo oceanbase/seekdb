@@ -14,5 +14,6 @@
 
 //! Compression and checksum primitives.
 
+pub mod pglz;
 pub mod zlib;
 pub mod zstd;

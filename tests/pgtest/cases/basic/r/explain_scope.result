@@ -1,0 +1,19 @@
+QUERY PLAN
+Seq Scan on explain_source
+  Filter: (data = 'a'::text)
+QUERY PLAN
+Seq Scan on public.explain_source
+  Output: explain_source.k
+  Filter: (explain_source.k = 1)
+QUERY PLAN
+Seq Scan on public.explain_source
+  Output: explain_source.ctid, explain_source.xmin
+  Filter: (explain_source.ctid = '(0,1)'::tid)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Alias":"explain_source","Filter":"(explain_source.ctid = '(0,1)'::tid)","Node Type":"Seq Scan","Output":["explain_source.ctid","explain_source.xmin"],"Relation Name":"explain_source","Rows Removed by Filter":1.0,"Schema":"public"}}]
+QUERY PLAN
+Sort
+  Output: explain_source.k
+  Sort Key: explain_source.ctid
+  ->  Seq Scan on public.explain_source
+        Output: explain_source.k

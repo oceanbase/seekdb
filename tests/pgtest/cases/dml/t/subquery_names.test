@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE tagged(id int PRIMARY KEY);
+INSERT INTO tagged VALUES(9);
+SELECT EXISTS(SELECT id FROM tagged), EXISTS(SELECT id FROM tagged WHERE id=1) AS found;
+SELECT (SELECT id FROM tagged), (SELECT id AS renamed FROM tagged), (SELECT count(*) FROM tagged);
+SELECT (SELECT id FROM tagged) AS outer_name, NOT EXISTS(SELECT 1 FROM tagged) AS missing;
+DROP TABLE tagged;

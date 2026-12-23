@@ -1,0 +1,17 @@
+count
+1
+count
+1
+same_frontier
+t
+k	earlier	visible_now
+1	f	t
+2	t	t
+k
+1
+count
+3
+pinned_before_first_call
+t
+visible_after_commit
+t

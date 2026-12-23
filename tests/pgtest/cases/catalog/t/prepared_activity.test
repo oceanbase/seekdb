@@ -1,0 +1,12 @@
+--disable_query_log
+PREPARE count_rows AS SELECT 7 AS n;
+SELECT name,from_sql,generic_plans,custom_plans FROM pg_prepared_statements WHERE name='count_rows';
+EXECUTE count_rows;
+EXECUTE count_rows;
+SELECT generic_plans,custom_plans FROM pg_prepared_statements WHERE name='count_rows' AND statement LIKE 'PREPARE count_rows%';
+--connect other
+SELECT count(*) FROM pg_prepared_statements WHERE name='count_rows';
+--disconnect other
+--switch default
+DEALLOCATE count_rows;
+SELECT count(*) FROM pg_prepared_statements WHERE name='count_rows';

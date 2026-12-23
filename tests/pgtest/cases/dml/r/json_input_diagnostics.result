@@ -1,0 +1,22 @@
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Expected JSON value, but found "]".	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Expected ":", but found "}".	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Expected "," or "}", but found "true".	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	The input string ended unexpectedly.	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Token "1.3ex100" is invalid.	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Token "01" is invalid.	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Token ""abc" is invalid.	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Escape sequence "\v" is invalid.	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Expected end of input, but found "false".	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Token "世界" is invalid.	NULL	22P02
+valid
+t

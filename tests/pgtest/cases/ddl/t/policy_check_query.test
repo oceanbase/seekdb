@@ -1,0 +1,36 @@
+--disable_query_log
+create role policy_user;
+create table base(k int,n int);
+create table cap(v int);
+insert into cap values (10);
+insert into base values(1,4);
+grant all on base,cap to policy_user;
+alter table base enable row level security;
+create policy read_all on base for select using (true);
+create policy allow_writes on base for update using(true);
+create policy at_most on base as restrictive for update using(true) with check((select base.n <= v from cap));
+--kill
+--start
+--error 2BP01
+drop table cap;
+revoke select on cap from policy_user;
+set role policy_user;
+--error 42501
+update base set n=7;
+reset role;
+grant select on cap to policy_user;
+set role policy_user;
+--error 42501
+update base set n=12;
+update cap set v=14;
+update base set n=12;
+reset role;
+create policy row_eq on base as restrictive for update using(true) with check(base=row(1,11)::base);
+set role policy_user;
+update base set n=11;
+--error 42501
+update base set n=12;
+select * from base;
+reset role;
+drop table base,cap;
+drop role policy_user;

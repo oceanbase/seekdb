@@ -1,0 +1,13 @@
+same	different
+t	t
+pointers
+{"(0,1)",NULL,"(1234,65535)"}
+found	unknown	absent
+t	NULL	f
+singleton	empty_set
+{7}	{}
+k
+1
+k
+2
+3

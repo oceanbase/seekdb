@@ -1,0 +1,10 @@
+item	remaining
+2	15
+item
+NULL
+item	empty	known
+4	t	f
+relname	toast
+base_stock	t
+branch_stock	t
+local_stock	t

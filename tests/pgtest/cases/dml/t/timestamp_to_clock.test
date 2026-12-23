@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+set local timezone='America/Los_Angeles';
+select cast(timestamp '1997-01-01 23:45:12.123456' as time(3) without time zone);
+select cast(timestamptz '1997-01-01 23:45:12+00' as time with time zone);
+select cast(timestamptz '1997-07-01 23:45:12+00' as time with time zone);
+select cast(cast(timestamptz '1997-07-01 20:12:23+00' as time with time zone) as time);
+select timestamp 'infinity'::time is null, timestamptz '-infinity'::timetz is null;
+rollback;
+--error 42846
+select cast(interval '1 hour' as time with time zone);
+--error 42846
+select cast(time with time zone '00:00:00+05' as interval);

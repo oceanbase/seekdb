@@ -1,0 +1,12 @@
+--disable_query_log
+begin;
+create function track(text,int) returns text language sql immutable as 'select $1 || coalesce($2::text,''_'')';
+create aggregate trail(int) (sfunc=track,stype=text,initcond='');
+create temp table input(g int,v int,w int);
+insert into input values(1,2,1),(1,1,4),(1,3,3),(1,1,2),(1,null,0),(1,null,5),(2,null,7),(2,5,8),(2,5,6);
+select g,trail(distinct v),trail(v order by w),trail(v order by v desc nulls last) from input group by g order by g;
+select trail(distinct v) filter(where w>1),trail(distinct v),trail(v order by v) from input;
+select trail(distinct v order by v desc nulls first),trail(v order by w) from input;
+set enable_presorted_aggregate=off;
+select g,trail(distinct v),trail(v order by w),trail(v order by v desc nulls last) from input group by g order by g;
+rollback;

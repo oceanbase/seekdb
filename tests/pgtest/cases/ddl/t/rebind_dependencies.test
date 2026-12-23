@@ -1,0 +1,31 @@
+--disable_query_log
+create temp table parent_row(a int, b text);
+create temp table inherited_row(d int) inherits (parent_row);
+drop table inherited_row;
+insert into parent_row values(1,'z');
+create temp table labels(bj text, other int);
+insert into labels values('z',7);
+create temp view labelled as select parent_row.*,other from parent_row join labels on (b=bj);
+select * from labelled;
+prepare lookup_parent(int) as select * from parent_row where a=$1;
+execute lookup_parent(1);
+drop view labelled;
+drop table parent_row;
+--error 42P01
+execute lookup_parent(1);
+deallocate lookup_parent;
+create domain nonempty_text as text check(value <> '');
+create type coord_pair as (x float8, y float8);
+create domain positive_coord as coord_pair check ((value).x > 0);
+--error 2BP01
+alter type coord_pair drop attribute x;
+--kill
+--start
+--error 23514
+select ''::nonempty_text;
+select 'active'::nonempty_text as label;
+--error 23514
+select row(0,1)::positive_coord;
+drop domain nonempty_text;
+drop domain positive_coord;
+drop type coord_pair;

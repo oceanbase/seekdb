@@ -1,0 +1,10 @@
+to_char	to_char	to_char
+.12	0.	<12.30>
+to_char	to_char	to_char
+ 1e+02	-1.00e+01	 1.235e-16379
+to_char	to_char	to_char
+ #.#######	 ##.##	-  Infinity
+to_char	to_char	to_char
+  123456	  123456	  123456
+to_char	to_char	to_char
+       mccxxxiv	MCCXXXV	###############

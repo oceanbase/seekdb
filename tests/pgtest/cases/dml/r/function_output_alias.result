@@ -1,0 +1,10 @@
+b	value	value	kind
+{"a": 2}	{"a": 2}	{"a": 2}	jsonb
+b	item	item
+1	1	1
+value	ordinality
+1	1
+2	2
+payload	probe
+1	1
+2	NULL

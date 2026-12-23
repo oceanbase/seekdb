@@ -1,0 +1,25 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table versioned(id int, v int, tag text, unique(id,v));
+analyze versioned;
+explain (costs off)
+select * from versioned a,versioned b where a.id=b.id and a.v=1 and b.v=2
+ and a.tag is not null and b.tag is not null and a.id is not null and b.id is not null;
+explain (verbose, costs off)
+select * from versioned a,versioned b where a.id=b.id and a.v=1 and b.v=1
+ and a.tag is not null and b.tag is not null and a.id is not null and b.id is not null;
+explain (costs off)
+select a.id,q.id from versioned a left join
+(select x.id from (select * from versioned where tag is not null) x join versioned y on x.id=y.id and x.v=y.v) q on a.id=q.id;
+insert into versioned values(1,1,'first'),(1,2,null),(2,null,'other'),(3,1,'last');
+select a.id,q.id from versioned a left join
+(select x.id from (select * from versioned where tag is not null) x join versioned y on x.id=y.id and x.v=y.v) q on a.id=q.id;
+create temp table ids(i int unique);
+insert into ids values(1),(2),(3),(null);
+analyze ids;
+explain (costs off)
+select b.i from ids a, ids b where a.i<>b.i and b.i=1;
+select a.i,b.i from ids a, ids b where a.i<>b.i and b.i=1;
+reset enable_hashjoin;
+reset enable_mergejoin;

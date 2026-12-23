@@ -63,6 +63,12 @@ pub(super) fn expand(
                         format!(r#"merging multiple inherited definitions of column "{name}""#),
                     ));
                     check_bound_merge(resolver, existing, column, true)?;
+                    let generated = |copy: &TableCopy| copy.generated.iter().any(|(n, _)| n == &column.name);
+                    if parents.copies.iter().any(generated) != generated(&source)
+                        || existing.storage.virtual_only != column.storage.virtual_only {
+                        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                            format!(r#"inherited column "{name}" has a generation conflict"#)).into());
+                    }
                 }
             }
             parents.add(source)?;
@@ -123,13 +129,13 @@ pub(super) fn expand(
             catalog::LikeOptions {
                 defaults: clause.defaults,
                 constraints: clause.constraints,
-                indexes: clause.indexes,
-                identity: clause.identity,
+                indexes: clause.indexes && table.foreign_server.is_none(),
+                identity: clause.identity && table.foreign_server.is_none(),
                 generated: clause.generated,
                 comments: clause.comments,
                 statistics: clause.statistics,
-                storage: clause.storage,
-                compression: clause.compression,
+                storage: clause.storage && table.foreign_server.is_none(),
+                compression: clause.compression && table.foreign_server.is_none(),
             },
         )?;
         copy.checks.sort_by(|a, b| a.name.cmp(&b.name));

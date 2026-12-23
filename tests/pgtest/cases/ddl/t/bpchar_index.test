@@ -1,0 +1,18 @@
+--disable_query_log
+create table padded(a char(8) unique, b bpchar);
+insert into padded values ('x','many'), ('狼', 'wolf'), ('xyz', 'several');
+create view relabel as select a,b,a::bpchar as plain from padded;
+explain (verbose,costs off) select * from relabel where a::bpchar='狼';
+select b from relabel where a::bpchar='狼';
+select b from padded where a::bpchar='x          ';
+select b from padded where a::char(1)='x' order by b;
+create view limited as select a,b from padded order by a limit 1;
+select count(*) as matches from limited where a::bpchar='狼';
+update padded set a='xyzzy' where a='狼';
+--kill
+--start
+select b from relabel where a::bpchar='xyzzy';
+select count(*) as removed from relabel where a::bpchar='狼';
+drop view limited;
+drop view relabel;
+drop table padded;

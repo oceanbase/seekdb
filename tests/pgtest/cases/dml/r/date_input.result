@@ -1,0 +1,17 @@
+slash	summer	pivot	bc
+2004-12-11	2068-07-05	1970-07-08	0011-01-02 BC
+slash	dmy	spring
+2004-11-12	2025-06-05	1997-03-23
+slash	spring	leap	compact
+2012-11-04	1994-03-23	2000-02-29	1999-12-31
+first	last	early	late
+4714-11-24 BC	5874897-12-31	-infinity	infinity
+leap	common
+t	f
+message	hint	sql_error_code
+date/time field value out of range: "12/31/2020"	Perhaps you need a different "DateStyle" setting.	22008
+d	rendered
+-infinity	-infinity
+0001-02-29 BC	0001-02-29 BC
+2031-12-31	2031-12-31
+infinity	infinity

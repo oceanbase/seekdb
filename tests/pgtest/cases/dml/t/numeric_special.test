@@ -1,0 +1,20 @@
+--disable_query_log
+create table special_numbers (v numeric primary key);
+insert into special_numbers values ('NaN'), ('+inf'), ('-Infinity'), (-1.5), (0), (2);
+select v, v = 'NaN'::numeric as nan, v < 'Infinity'::numeric as below from special_numbers order by v;
+--error 23505
+insert into special_numbers values ('NaN');
+select min(v),max(v),sum(v) from special_numbers;
+select abs('-inf'::numeric) as magnitude, -'Infinity'::numeric as negated, round('NaN'::numeric) as rounded;
+select 'inf'::numeric + '-inf'::numeric as plus, 'Infinity'::numeric * 0 as product, 3::numeric / 'inf'::numeric as ratio, 1.23::numeric % 'inf'::numeric as remainder;
+select 'NaN'::numeric(5,2) as constrained;
+--error 22003
+select 'Infinity'::numeric::numeric(5,2);
+--error 0A000
+select 'NaN'::numeric::money;
+--error 0A000
+select '-inf'::numeric::integer;
+--kill
+--start
+select v from special_numbers where v >= 'Infinity'::numeric order by v;
+drop table special_numbers;

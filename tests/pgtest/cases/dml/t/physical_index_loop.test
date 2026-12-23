@@ -1,0 +1,24 @@
+--disable_query_log
+begin;
+create table driver(k int);
+create table details(k int, v int);
+insert into driver values(1),(2),(3);
+insert into details values(1,11),(1,12),(3,31),(3,32),(3,33),(3,34);
+insert into details select i,i from generate_series(4,1000) i;
+create index details_k on details(k);
+analyze driver;
+analyze details;
+set enable_seqscan=off;
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+explain (costs off) select d.k,r.v from driver d left join details r on d.k=r.k;
+explain (analyze,format json) select d.k,r.v from driver d left join details r on d.k=r.k;
+explain (analyze,format json) select d.k,r.v from driver d join details r on d.k=r.k;
+select d.k,r.v from driver d left join details r on d.k=r.k order by 1,2;
+explain (analyze, costs off, timing off, summary off, buffers off) select d.k,r.v from driver d left join details r on d.k=r.k;
+insert into driver values(null);
+explain (analyze,format json) select d.k,r.v from driver d left join details r on d.k=r.k;
+select d.k,r.v from driver d left join details r on d.k=r.k order by 1,2;
+explain (analyze,format json) select d.k,r.v from driver d left join details r on d.k=r.k limit 1;
+explain (analyze,format json) select d.k,r.v from driver d left join details r on d.k=r.k and d.k<3;
+rollback;

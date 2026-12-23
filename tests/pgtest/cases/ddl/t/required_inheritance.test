@@ -1,0 +1,56 @@
+--disable_query_log
+CREATE TABLE parent (a int);
+CREATE TABLE middle () INHERITS (parent);
+CREATE TABLE leaf () INHERITS (middle);
+INSERT INTO leaf VALUES (NULL);
+ALTER TABLE parent ADD NOT NULL a NOT VALID;
+CREATE TABLE copy (LIKE parent);
+CREATE TABLE fresh () INHERITS (parent);
+ALTER TABLE parent ADD COLUMN b float8 DEFAULT random();
+SELECT count(*) AS old_nulls FROM parent WHERE a IS NULL;
+--error 23502
+INSERT INTO leaf (a) VALUES (NULL);
+--error 23502
+ALTER TABLE middle ALTER a SET NOT NULL;
+--error 42P16
+ALTER TABLE ONLY middle ALTER a SET NOT NULL;
+CREATE VIEW required_state AS
+  SELECT r.relname, conname, convalidated, coninhcount, conislocal
+  FROM pg_constraint JOIN pg_class r ON conrelid = r.oid
+  WHERE r.relname IN ('parent','middle','leaf','copy','fresh') AND contype = 'n';
+SELECT * FROM required_state ORDER BY relname;
+DELETE FROM leaf;
+BEGIN;
+ALTER TABLE middle ALTER a SET NOT NULL;
+SELECT * FROM required_state ORDER BY relname;
+ROLLBACK;
+--kill
+--start
+SELECT * FROM required_state ORDER BY relname;
+ALTER TABLE middle ALTER a SET NOT NULL;
+ALTER TABLE middle ALTER a SET NOT NULL;
+--kill
+--start
+SELECT * FROM required_state ORDER BY relname;
+DROP VIEW required_state;
+DROP TABLE parent, middle, leaf, copy, fresh;
+CREATE TABLE p (a int);
+CREATE TABLE l () INHERITS (p);
+CREATE TABLE r () INHERITS (p);
+CREATE TABLE d () INHERITS (l,r);
+ALTER TABLE p ADD CONSTRAINT nn NOT NULL a NOT VALID NO INHERIT;
+ALTER TABLE p ALTER CONSTRAINT nn INHERIT;
+ALTER TABLE p ALTER CONSTRAINT nn INHERIT;
+SELECT convalidated, coninhcount, conislocal FROM pg_constraint WHERE conrelid='d'::regclass AND contype='n';
+ALTER TABLE p VALIDATE CONSTRAINT nn;
+SELECT convalidated, coninhcount, conislocal FROM pg_constraint WHERE conrelid='d'::regclass AND contype='n';
+DROP TABLE p,l,r,d;
+CREATE TABLE partition_parent (a int, b int) PARTITION BY LIST (a);
+ALTER TABLE partition_parent ADD CONSTRAINT nn NOT NULL a NOT VALID;
+CREATE TABLE partition_leaf PARTITION OF partition_parent FOR VALUES IN (1,2);
+INSERT INTO partition_parent VALUES (1,42);
+--kill
+--start
+SELECT conrelid::regclass AS owner, convalidated FROM pg_constraint WHERE conname='nn' ORDER BY conrelid;
+SELECT a,b FROM partition_leaf;
+DROP TABLE partition_parent;

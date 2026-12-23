@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT '{"x":null}'::jsonb ? 'x' AS present,'{"inner":{"x":1}}'::jsonb ? 'x' AS nested;
+SELECT '["x",5,null]'::jsonb ? 'x' AS present,'[5]'::jsonb ? '5' AS number,'"x"'::jsonb ? 'x' AS scalar_text;
+SELECT jsonb_exists('{"a": false}'::jsonb,'a') AS present, NULL::jsonb ? 'x' AS missing;
+SELECT jsonb_strip_nulls('{"x":1,"x":null,"c":[null,{"y":null,"price":12.340},{}],"b":null}'::jsonb) AS stripped;
+SELECT jsonb_strip_nulls('null'::jsonb) AS json_null,jsonb_strip_nulls(NULL::jsonb) AS sql_null;
+CREATE TABLE prefs (id int PRIMARY KEY, doc jsonb);
+INSERT INTO prefs VALUES(1,'{"color":"blue","type":"old"}'),(2,'{"type":"old"}'),(3,'{"color":null}'),(4,NULL);
+UPDATE prefs SET doc=jsonb_strip_nulls(jsonb_build_object('label', CASE doc->>'color' WHEN 'blue' THEN 'sky' ELSE NULL END,'selected',false,'value',NULL,'version',2))
+WHERE doc IS NOT NULL AND (doc ? 'color' OR doc ? 'label') AND (doc->>'version' IS NULL OR doc->>'version'='1');
+SELECT * FROM prefs ORDER BY id;
+DROP TABLE prefs;

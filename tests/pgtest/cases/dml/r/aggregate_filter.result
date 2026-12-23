@@ -1,0 +1,15 @@
+k	total	unpriced	priced	present
+1	15	6	1	2
+2	7	NULL	1	0
+different
+1
+unknown	missing
+4	0
+least	greatest
+3	7
+items	total
+0	NULL
+none	all_rows
+0	6
+guarded
+175

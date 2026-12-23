@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE family(i int PRIMARY KEY, p int REFERENCES family ON DELETE CASCADE);
+CREATE TABLE history(n serial, kind text, depth int, i int, members bigint);
+--delimiter //
+CREATE FUNCTION trace_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO history(kind,depth,i) VALUES(TG_NAME,pg_trigger_depth(),OLD.i);
+  RETURN OLD;
+END;
+$$//
+CREATE FUNCTION trace_gone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO history(kind,depth,i,members) SELECT TG_NAME,pg_trigger_depth(),OLD.i,sum(i) FROM gone;
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER bs BEFORE DELETE ON family FOR EACH STATEMENT EXECUTE FUNCTION trace_delete();
+CREATE TRIGGER br BEFORE DELETE ON family FOR EACH ROW EXECUTE FUNCTION trace_delete();
+CREATE TRIGGER final AFTER DELETE ON family REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION trace_gone();
+INSERT INTO family VALUES (1,NULL),(2,1),(3,2),(4,3);
+DELETE FROM family WHERE i=1;
+SELECT kind,depth,i,members FROM history ORDER BY n;
+TRUNCATE history;
+CREATE TRIGGER ar AFTER DELETE ON family REFERENCING OLD TABLE AS gone FOR EACH ROW EXECUTE FUNCTION trace_gone();
+INSERT INTO family VALUES (1,NULL),(2,1),(3,2),(4,3);
+DELETE FROM family WHERE i=1;
+SELECT kind,depth,i,members FROM history ORDER BY n;
+TRUNCATE history;
+ALTER TRIGGER ar ON family RENAME TO "A";
+INSERT INTO family VALUES (1,NULL),(2,1),(3,2);
+DELETE FROM family WHERE i=1;
+SELECT kind,depth,i,members FROM history ORDER BY n;
+SELECT pg_trigger_depth(),count(*) FROM family;
+DROP TABLE history,family;
+DROP FUNCTION trace_gone(),trace_delete();

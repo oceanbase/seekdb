@@ -1,0 +1,15 @@
+--disable_query_log
+BEGIN;
+SET enable_partitionwise_join=on;
+CREATE TABLE xa(k int,v int) PARTITION BY RANGE(k);
+CREATE TABLE xa0 PARTITION OF xa FOR VALUES FROM (0) TO (2);
+CREATE TABLE xa1 PARTITION OF xa FOR VALUES FROM (2) TO (4);
+CREATE TABLE xb(k int,v int) PARTITION BY RANGE(k);
+CREATE TABLE xb0 PARTITION OF xb FOR VALUES FROM (0) TO (2);
+CREATE TABLE xb1 PARTITION OF xb FOR VALUES FROM (2) TO (4);
+INSERT INTO xa VALUES (1,3),(1,1),(2,2);
+INSERT INTO xb SELECT * FROM xa;
+SELECT a.k,b.k,count(*) FROM xa a JOIN xb b ON a.k=b.k AND a.v=b.v GROUP BY GROUPING SETS ((a.k,b.k),(a.k)) ORDER BY a.k,b.k NULLS FIRST;
+SELECT a.k,b.v FROM xa a JOIN xb b ON a.k=b.k AND a.v=b.v ORDER BY a.k,b.v;
+SELECT a.k,b.v FROM xa a JOIN xb b ON a.k=b.k AND a.v=b.v ORDER BY a.k,b.v DESC;
+ROLLBACK;

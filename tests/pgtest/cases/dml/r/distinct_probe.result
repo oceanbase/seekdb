@@ -1,0 +1,11 @@
+g	all_values	first_two
+1	{1,2,NULL}	{1,2}
+2	{7}	{7}
+3	{}	{}
+vals
+{7,2,1,NULL}
+vals
+{7}
+g	only_value
+2	7
+3	NULL

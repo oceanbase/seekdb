@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TEMP TABLE readings (k integer, v integer);
+INSERT INTO readings SELECT (i*73)%10000, i FROM generate_series(0,9999) AS s(i);
+CREATE INDEX readings_k ON readings(k);
+ANALYZE readings;
+INSERT INTO readings VALUES (0,101),(9999,999),(NULL,111);
+EXPLAIN (COSTS OFF) SELECT k,v FROM readings WHERE k < 3;
+EXPLAIN (COSTS OFF) SELECT k,v FROM readings WHERE k <= 2 AND v <> 0;
+EXPLAIN (COSTS OFF) SELECT k,v FROM readings WHERE k > 9997;
+EXPLAIN (COSTS OFF) SELECT k,v FROM readings WHERE k >= 9998;
+SELECT k,v FROM readings WHERE k < 3 ORDER BY k,v;
+SELECT k,v FROM readings WHERE k <= 2 AND v <> 0 ORDER BY k,v;
+SELECT k,v FROM readings WHERE k > 9997 ORDER BY k,v;
+SELECT k,v FROM readings WHERE k >= 9998 ORDER BY k,v;
+SELECT count(*) FROM readings WHERE k>9999;
+EXPLAIN (COSTS OFF) SELECT k,v FROM readings WHERE k < 10000 AND k < 3;
+EXPLAIN (COSTS OFF) SELECT k,v FROM readings WHERE k < 3 AND k < 10000;
+SELECT k,v FROM readings WHERE k < 10000 AND k < 3 ORDER BY k,v;
+SET enable_bitmapscan=off;
+SELECT k,v FROM readings WHERE k < 3 ORDER BY k,v;
+SELECT k,v FROM readings WHERE k >= 9998 ORDER BY k,v;
+RESET enable_bitmapscan;

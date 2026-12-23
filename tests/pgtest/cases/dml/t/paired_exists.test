@@ -1,0 +1,61 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table seeds (id int,payload int);
+create temp table candidates (id int);
+create unique index on candidates(id);
+create temp table marks (flag int, id int);
+create unique index on marks(flag,id);
+create temp table extras (x int);
+insert into seeds values (5,55),(5,66),(6,77),(7,88),(8,99),(null,0);
+insert into candidates values (5),(6),(7),(8),(null);
+insert into marks values (1,5),(2,5),(1,6),(2,7),(1,null),(2,null);
+insert into extras values (101),(102);
+explain (costs off)
+select * from seeds
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=1 and marks.id=candidates.id)) x on seeds.id=x.id
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=2 and marks.id=candidates.id)) y on seeds.id=y.id;
+explain (analyze, costs off, buffers off, timing off, summary off)
+select * from seeds
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=1 and marks.id=candidates.id)) x on seeds.id=x.id
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=2 and marks.id=candidates.id)) y on seeds.id=y.id;
+explain (analyze, verbose, format json, costs off, buffers off, timing off, summary off)
+select * from seeds
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=1 and marks.id=candidates.id)) x on seeds.id=x.id
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=2 and marks.id=candidates.id)) y on seeds.id=y.id;
+select * from seeds
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=1 and marks.id=candidates.id)) x on seeds.id=x.id
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=2 and marks.id=candidates.id)) y on seeds.id=y.id;
+delete from extras;
+select * from seeds
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=1 and marks.id=candidates.id)) x on seeds.id=x.id
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=2 and marks.id=candidates.id)) y on seeds.id=y.id;
+insert into extras values (3);delete from marks where flag=2;
+select * from seeds
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=1 and marks.id=candidates.id)) x on seeds.id=x.id
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=2 and marks.id=candidates.id)) y on seeds.id=y.id;
+insert into marks values (2,5);
+create temp table others(x int);
+select * from seeds
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=1 and marks.id=candidates.id)) x on seeds.id=x.id
+join (select id from candidates where exists
+ (select true from marks,others where marks.flag=2 and marks.id=candidates.id)) y on seeds.id=y.id;
+insert into others values (7),(7);
+select * from seeds
+join (select id from candidates where exists
+ (select true from marks,extras where marks.flag=1 and marks.id=candidates.id)) x on seeds.id=x.id
+join (select id from candidates where exists
+ (select true from marks,others where marks.flag=2 and marks.id=candidates.id)) y on seeds.id=y.id;

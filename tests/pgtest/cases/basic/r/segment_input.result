@@ -1,0 +1,12 @@
+origin	target
+(-7,2)	(3.5,-4)
+segment	second
+[(1,2),(3,4)]	[(-2.5,4),(1.25,-0.5)]
+strict	strict_point
+t	t
+lseg	s
+[(-0.25,3.5),(3.5,-0.25)]	[(1,2),(4,5)]
+message	sql_error_code
+"1e400" is out of range for type double precision	22003
+message	sql_error_code
+invalid input syntax for type lseg: "[(1,2),(,4)]"	22P02

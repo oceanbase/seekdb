@@ -1,0 +1,67 @@
+k	b	a	b
+1	7	f	t
+1	11	t	f
+2	8	NULL	NULL
+3	4	f	t
+4	44	t	f
+NULL	0	NULL	NULL
+QUERY PLAN
+Result
+  Output: d.k, d.b, (ANY ((d.k = (SubPlan any_1).col1) AND (d.b = (SubPlan any_1).col2)))
+  ->  Seq Scan on pg_temp.dr d
+        Output: d.k, d.b
+  SubPlan any_1
+    ->  Materialize
+          Output: i.v, i.k
+          ->  Seq Scan on pg_temp.lk i
+                Output: i.v, i.k
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Result","Output":["d.k","d.b","(ANY ((d.k = (SubPlan any_1).col1) AND (d.b = (SubPlan any_1).col2)))"],"Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"d","Node Type":"Seq Scan","Output":["d.k","d.b"],"Parent Relationship":"Outer","Relation Name":"dr","Schema":"pg_temp"},{"Actual Loops":6,"Actual Rows":3.3333333333333335,"Node Type":"Materialize","Output":["i.k","i.v"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"i","Node Type":"Seq Scan","Output":["i.k","i.v"],"Parent Relationship":"Outer","Relation Name":"lk","Schema":"pg_temp"}],"Subplan Name":"SubPlan any_1"}]}}]
+QUERY PLAN
+Result (actual rows=6.00 loops=1)
+  Output: d.k, d.b, (ALL ((d.k <> (SubPlan all_1).col1) OR (d.b <> (SubPlan all_1).col2)))
+  ->  Seq Scan on pg_temp.dr d (actual rows=6.00 loops=1)
+        Output: d.k, d.b
+  SubPlan all_1
+    ->  Materialize (actual rows=3.33 loops=6)
+          Output: i.k, i.v
+          ->  Seq Scan on pg_temp.lk i (actual rows=4.00 loops=1)
+                Output: i.k, i.v
+QUERY PLAN
+Result (actual rows=6.00 loops=1)
+  Output: d.k, d.b, (ANY ((d.k = (SubPlan any_1).col1) AND (d.b = (SubPlan any_1).col2)))
+  ->  Seq Scan on pg_temp.dr d (actual rows=6.00 loops=1)
+        Output: d.k, d.b
+  SubPlan any_1
+    ->  Seq Scan on pg_temp.lk i (actual rows=0.67 loops=6)
+          Output: i.k, i.v
+          Filter: (i.k = d.k)
+          Rows Removed by Filter: 3
+QUERY PLAN
+Result (actual rows=6.00 loops=1)
+  Output: d.k, d.b, CASE WHEN (d.k < 0) THEN (ANY ((d.k = (SubPlan any_1).col1) AND (d.b = (SubPlan any_1).col2))) ELSE NULL::boolean END
+  ->  Seq Scan on pg_temp.dr d (actual rows=6.00 loops=1)
+        Output: d.k, d.b
+  SubPlan any_1
+    ->  Materialize (never executed)
+          Output: i.k, i.v
+          ->  Seq Scan on pg_temp.lk i (never executed)
+                Output: i.k, i.v
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+        ->  Seq Scan on dr d (actual rows=1.00 loops=1)
+        SubPlan any_1
+          ->  Materialize (actual rows=1.00 loops=1)
+                ->  Seq Scan on lk i (actual rows=4.00 loops=1)
+QUERY PLAN
+Result (actual rows=6.00 loops=1)
+  Output: d.k, d.b, (ANY ((d.k = (SubPlan any_1).col1) AND (d.b = (SubPlan any_1).col2)))
+  ->  Seq Scan on pg_temp.dr d (actual rows=6.00 loops=1)
+        Output: d.k, d.b
+  SubPlan any_1
+    ->  Materialize
+          Output: i.k, i.v
+          SubPlan Build Fallbacks: 1 (rescan)
+          ->  Seq Scan on pg_temp.lk i (actual rows=715.86 loops=7)
+                Output: i.k, i.v

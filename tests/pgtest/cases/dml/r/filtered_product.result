@@ -1,0 +1,33 @@
+event	event	span	span
+8	8	infinity	infinity
+2	8	-infinity	infinity
+8	2	infinity	-infinity
+2	2	-infinity	-infinity
+8	4	infinity	01:00:00
+2	4	-infinity	01:00:00
+8	5	infinity	NULL
+2	5	-infinity	NULL
+event	event
+2	8
+4	8
+2	2
+4	2
+2	4
+4	4
+2	5
+4	5
+event	event
+5	8
+5	2
+5	4
+5	5
+event	event
+2	4
+2	5
+2	8
+4	5
+4	8
+5	8
+event	event
+2	NULL
+4	NULL

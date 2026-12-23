@@ -16,10 +16,29 @@
 
 //! Query operator and option identities shared by SQL compilation stages.
 
+/// The operator family used for comparison, independently of direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SortComparison {
+    #[default]
+    Default,
+    TextPattern,
+    RecordImage,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FrameUnit {
     Rows,
     Range,
+    Groups,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum FrameExclusion {
+    #[default]
+    NoOthers,
+    CurrentRow,
+    Group,
+    Ties,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -94,4 +113,20 @@ pub enum SetOperator {
     UnionAll,
     Intersect,
     Except,
+    IntersectAll,
+    ExceptAll,
+}
+
+impl SetOperator {
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Union => "Union",
+            Self::UnionAll => "Union All",
+            Self::Intersect => "Intersect",
+            Self::IntersectAll => "Intersect All",
+            Self::Except => "Except",
+            Self::ExceptAll => "Except All",
+        }
+    }
 }

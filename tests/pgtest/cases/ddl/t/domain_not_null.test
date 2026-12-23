@@ -1,0 +1,28 @@
+--disable_query_log
+create domain parent_amount as int not null check (value > 0);
+create domain amount as parent_amount;
+create table items(a amount);
+--kill
+--start
+select typname,typnotnull from pg_type where typname in ('parent_amount','amount') order by typname;
+select conname,contype,convalidated from pg_constraint where contypid='parent_amount'::regtype order by conname;
+--error 23502
+select null::parent_amount;
+--error 23502
+insert into items values(null);
+--error 23514
+insert into items values(0);
+insert into items values(1);
+begin;
+alter domain parent_amount drop constraint parent_amount_not_null;
+insert into items values(null);
+rollback;
+--error 23502
+insert into items values(null);
+alter domain parent_amount drop constraint parent_amount_not_null;
+--kill
+--start
+insert into items values(null);
+select count(*) as rows_total, count(a) as populated from items;
+drop table items;
+drop domain amount,parent_amount;

@@ -1,0 +1,11 @@
+--disable_query_log
+SELECT oid, proname, provolatile, proisstrict, proparallel, prorettype FROM pg_proc WHERE proname='pg_sleep';
+SELECT pg_sleep(NULL) IS NULL AS strict_null, pg_sleep(-1) IS NULL AS negative_null, pg_sleep('NaN') IS NULL AS nan_null;
+BEGIN;
+SET LOCAL statement_timeout = '50ms';
+--error 57014
+SELECT pg_sleep(2);
+--error 25P02
+SELECT 1;
+ROLLBACK;
+SELECT pg_sleep(0.001) IS NOT NULL AS awake;

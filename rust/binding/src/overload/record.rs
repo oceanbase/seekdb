@@ -12,13 +12,54 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resolve the named composite at binding time. Record values use the same
+//! Resolve named composites and anonymous rows at binding time. Record values use the same
 //! physical representation as stored composite columns.
 use super::*;
 use sql_types::postgres::Oid;
 
-fn named(oid: Oid) -> SqlType {
-    SqlType::composite(oid).expect("catalog composite type")
+/// A ROW constructor is a non-null record, even when all fields are
+/// null. Its descriptor is also needed below projections, e.g. (ROW(...)).f1.
+pub(crate) fn anonymous(fields: Vec<Expr>) -> error::Result<Expr> {
+    let layout = fields.iter().enumerate()
+        .map(|(index, field)| (format!("f{}", index + 1), field.sql_type().unwrap_or(SqlType::NULL)))
+        .collect();
+    Ok(Expr::Call {
+        sql: None,
+        function: Function::Record,
+        operands: fields.into(),
+        return_type: SqlType::anonymous_record(layout).ok_or_else(sql_error::unsupported)?,
+        nullable: false,
+    })
+}
+
+pub(super) fn check_comparable(catalog: &dyn Builtins, a: &SqlType, b: &SqlType) -> error::Result<()> {
+    if a == b {
+        return Ok(());
+    }
+    let descriptor = |ty: &SqlType| match ty.record_fields() {
+        Some(fields) => Ok(fields.to_vec()),
+        None => catalog.composite_fields(ty.oid()),
+    };
+    let fields = descriptor(a)?;
+    let other = descriptor(b)?;
+    if fields.len() != other.len() {
+        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+            "cannot compare record types with different numbers of columns").into());
+    }
+    for (index, ((_, lhs), (_, rhs))) in fields.iter().zip(&other).enumerate() {
+        if lhs.record_fields().is_some() && rhs.record_fields().is_some() {
+            check_comparable(catalog, lhs, rhs)?;
+        } else if lhs.oid() != rhs.oid() {
+            return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                format!("cannot compare dissimilar column types {} and {} at record column {}",
+                    catalog.type_label(lhs.oid())?, catalog.type_label(rhs.oid())?, index + 1)).into());
+        }
+    }
+    Ok(())
+}
+
+fn named(oid: Oid) -> error::Result<SqlType> {
+    SqlType::composite(oid).ok_or_else(sql_error::unsupported)
 }
 
 fn construct(function: Function, fields: Vec<Expr>, oid: Oid) -> error::Result<Expr> {
@@ -26,7 +67,7 @@ fn construct(function: Function, fields: Vec<Expr>, oid: Oid) -> error::Result<E
         sql: None,
         function,
         operands: fields.into(),
-        return_type:named(oid),
+        return_type: if oid == Oid::RECORD { oid.sql_type() } else { named(oid)? },
         nullable:false,
     })
 }
@@ -37,17 +78,37 @@ pub(crate) fn whole_row(
     catalog: &dyn Builtins,
 ) -> error::Result<Option<Expr>> {
     for table in tables {
-        let query::RangeTableEntry::Table(relation) = &table.relation else {
-            continue;
-        };
-        if relation.alias.as_deref().unwrap_or(&relation.name) != name {
+        use query::RangeTableEntry;
+        if table.relation.visible_name() != name {
             continue;
         }
-        let text =
-            |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|_| sql_error::unsupported());
-        let Some(oid) = catalog.type_oid(Some(&text(&relation.schema)?), &text(&relation.name)?)?
-        else {
-            return Ok(None);
+        let oid = match &table.relation {
+            RangeTableEntry::Table(relation) if relation.id != catalog_types::Oid::INVALID => {
+                let text = |bytes: &[u8]| {
+                    String::from_utf8(bytes.to_vec()).map_err(|_| sql_error::unsupported())
+                };
+                let Some(oid) = catalog.type_oid(Some(&text(&relation.schema)?), &text(&relation.name)?)?
+                else {
+                    return Ok(None);
+                };
+                oid
+            }
+            RangeTableEntry::Generator { function_source: true, argument, ordinality: false, .. }
+                if !table.null_extended && argument.sql_type().is_some_and(|ty| ty.base_type().is_composite()) =>
+            {
+                argument.sql_type().ok_or_else(sql_error::unsupported)?.oid()
+            }
+            // A scalar table function is also a scalar when referenced by
+            // its range name, independently of the output column's name.
+            RangeTableEntry::Generator { function_source: true, argument, ordinality: false, .. }
+                if table.columns.len() == 1 && argument.sql_type().is_some_and(|ty| ty.oid() != Oid::RECORD) =>
+            {
+                return Ok(Some(Expr::Column(query::ColumnRef::Column(table.column_ref(&table.columns[0])))));
+            }
+            // Materialized CTEs have a scan handle but no catalog row type.
+            RangeTableEntry::Derived { .. } => Oid::RECORD,
+            RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. } if !table.null_extended => Oid::RECORD,
+            _ => continue,
         };
         let fields = table
             .columns
@@ -55,7 +116,21 @@ pub(crate) fn whole_row(
             .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
             .map(|column| Expr::Column(query::ColumnRef::Column(table.column_ref(column))))
             .collect();
-        return construct(Function::WholeRow(table.id), fields, oid).map(Some);
+        let mut row = construct(Function::WholeRow(table.id, 0), fields, oid)?;
+        if let RangeTableEntry::Generator { argument, .. } = &table.relation {
+            if let Expr::Call { return_type, .. } = &mut row {
+                *return_type = argument.sql_type().ok_or_else(sql_error::unsupported)?;
+            }
+        }
+        if oid == Oid::RECORD {
+            let fields = table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
+                .map(|c| Ok((String::from_utf8(c.name.clone())?, c.column_type.sql_type.clone())))
+                .collect::<error::Result<_>>()?;
+            if let Expr::Call { return_type, .. } = &mut row {
+                *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+            }
+        }
+        return Ok(Some(row));
     }
     Ok(None)
 }
@@ -65,23 +140,31 @@ pub(super) fn array(
     value: Expr,
     target: SqlType,
     element: Oid,
+    context: Coercion,
 ) -> error::Result<Expr> {
-    if value.sql_type().as_ref() == Some(&target) {
+    if value.sql_type().is_some_and(|ty| ty.base_type() == &target) {
         return Ok(value);
     }
     if matches!(value, Expr::Null) {
         return super::call(Function::Cast, vec![value], target);
     }
+    let domain = catalog.domain_type(element)?;
+    let convert = |value: Expr, mode: Coercion| -> error::Result<Expr> {
+        let Some(ty) = &domain else { return cast(catalog, value, element, mode) };
+        if value.sql_type().as_ref() == Some(ty) { return Ok(value); }
+        let base = ty.base_type().clone();
+        if base.is_composite() {
+            return cast(catalog, value, base.oid(), mode);
+        }
+        let value = coerce(catalog, value, base, mode)?;
+        super::call(Function::DomainCast(element, None), vec![value], ty.clone())
+    };
     if let Expr::Call { function: Function::ArrayConstructor, operands, .. } = value {
-        let fields = operands.into_vec().into_iter().map(|item| {
-            if matches!(item, Expr::Call { function: Function::ArrayConstructor, .. }) {
-                array(catalog, item, target.clone(), element)
-            } else {
-                cast(catalog, item, element, Coercion::Explicit)
-            }
-        }).collect::<error::Result<_>>()?;
+        let fields = operands.into_vec().into_iter()
+            .map(|row| convert(row, context))
+            .collect::<error::Result<Vec<_>>>()?;
         return Ok(Expr::Call {
-            sql: None, function: Function::ArrayConstructor, operands: fields,
+            sql: None, function: Function::ArrayConstructor, operands: fields.into(),
             return_type: target, nullable: false,
         });
     }
@@ -90,7 +173,7 @@ pub(super) fn array(
     let input = std::str::from_utf8(&literal.bytes)?;
     let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
         .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
-    if array.dimensions.len() > 1 || array.dimensions.first().is_some_and(|d| d.lower != 1) { return Err(sql_error::unsupported()); }
+    if array.lower() != 1 || array.dimensions.len() > 1 { return Err(sql_error::unsupported()); }
     let mut fields = Vec::with_capacity(array.elements.len());
     for text in array.elements {
         let expr = match text {
@@ -101,7 +184,7 @@ pub(super) fn array(
                 form: LiteralForm::Text,
             })),
         };
-        fields.push(cast(catalog, expr, element, Coercion::Explicit)?);
+        fields.push(convert(expr, Coercion::Assignment)?);
     }
     Ok(Expr::Call {
         sql: None, function: Function::ArrayConstructor, operands: fields.into(),
@@ -109,13 +192,131 @@ pub(super) fn array(
     })
 }
 
+// Anonymous records have no catalog descriptor to look up at execution.
+// Expand JSON value arguments while their output labels are still in scope.
+pub(crate) fn bind_json_rows(
+    tables: &crate::Scope<'_>,
+    expr: &mut Expr,
+) -> error::Result<()> {
+    use sql_types::postgres::builtins::procedure;
+    use sql_types::postgres::routines::SessionFunction;
+    let mut direct = false;
+    let (values, keys): (&mut [Expr], bool) = match expr {
+        Expr::Call { function: Function::JsonArray { .. }, operands, .. } => (operands, false),
+        Expr::Call { function, operands, .. } => match function.implementation() {
+            Some(Implementation::Session(SessionFunction::ToJson(_))) => {
+                direct = true;
+                (operands, false)
+            }
+            Some(Implementation::Session(SessionFunction::ToJsonb(_) | SessionFunction::JsonBuild { object: false, .. })) => (operands, false),
+            Some(Implementation::Session(SessionFunction::JsonBuild { object: true, .. })) => (operands, true),
+            _ => return Ok(()),
+        },
+        Expr::Aggregate(agg) => {
+            let Some(kind) = agg.function.and_then(|f| procedure::json_aggregate(f.oid)) else { return Ok(()) };
+            (&mut agg.arguments, kind.object)
+        }
+        Expr::Window(window) => {
+            let Some(kind) = procedure::json_aggregate(window.function.oid) else { return Ok(()) };
+            (&mut window.arguments, kind.object)
+        }
+        _ => return Ok(()),
+    };
+    for (i, value) in values.iter_mut().enumerate() {
+        if keys && i % 2 == 0 {
+            continue;
+        }
+        bind_json_value(tables, value)?;
+    }
+    if direct && matches!(values.first(), Some(Expr::Call { function: Function::JsonRecord { .. }, .. })) {
+        let mut record = std::mem::replace(&mut values[0], Expr::Null);
+        if let [_, flag] = values {
+            let Expr::Call { function, operands, nullable, .. } = &mut record else { unreachable!() };
+            *function = Function::JsonRecord { pretty: true };
+            *nullable = flag.nullable();
+            let mut args = std::mem::take(operands).into_vec();
+            args.insert(1, std::mem::replace(flag, Expr::Null));
+            *operands = args.into();
+        }
+        *expr = record;
+    }
+    Ok(())
+}
+
+// Record arrays lose their anonymous field names once reduced to array
+// text. Serialize their elements while the input descriptor is available.
+// Preserve the original argument for DISTINCT, which compares SQL rows.
+fn bind_json_value(tables: &crate::Scope<'_>, value: &mut Expr) -> error::Result<()> {
+    use sql_types::postgres::builtins::procedure::ARRAY_AGG;
+    match value {
+        Expr::Aggregate(agg) if !agg.distinct && agg.function.is_some_and(|f| f.oid == ARRAY_AGG)
+            && matches!(agg.return_type.as_ref().map(SqlType::oid), Some(Oid::RECORD_ARRAY)) => {
+            let [element] = agg.arguments.as_mut_slice() else { return Err(sql_error::invalid_row()) };
+            bind_json_value(tables, element)?;
+            if matches!(element, Expr::Call { function: Function::JsonRecord { .. }, .. }) {
+                agg.return_type = Some(Oid::JSON_ARRAY.sql_type());
+            }
+            return Ok(());
+        }
+        Expr::Call { function: Function::ArrayConstructor, operands, return_type, .. }
+            if return_type.oid() == Oid::RECORD_ARRAY => {
+            for field in operands.iter_mut() { bind_json_value(tables, field)?; }
+            if operands.iter().all(|v| matches!(v, Expr::Null | Expr::Call { function: Function::JsonRecord { .. }, .. })) {
+                *return_type = Oid::JSON_ARRAY.sql_type();
+            } else {
+                return Err(sql_error::unsupported());
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let Expr::Call { function, return_type, operands, .. } = value else { return Ok(()) };
+    let labels = match function {
+        Function::WholeRow(id, 0) if return_type.oid() == Oid::RECORD => {
+            let table = tables.iter().find(|t| t.id == *id).ok_or_else(sql_error::unsupported)?;
+            table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
+                .map(|c| c.name.clone()).collect::<Vec<_>>()
+        }
+        Function::Record | Function::RecordLiteral => return_type.record_fields()
+            .map(|fields| fields.iter().map(|(name, _)| name.as_bytes().to_vec()).collect())
+            .unwrap_or_else(|| (1..=operands.len()).map(|i| format!("f{i}").into_bytes()).collect()),
+        _ => return Ok(()),
+    };
+    if labels.len() != operands.len() { return Err(sql_error::unsupported()); }
+    for field in operands.iter_mut() {
+        bind_json_value(tables, field)?;
+    }
+    let mut args = Vec::with_capacity(1 + labels.len());
+    args.push(std::mem::replace(value, Expr::Null));
+    for label in labels {
+        args.push(crate::scalar::text_literal(std::borrow::Cow::Owned(label),
+            Oid::TEXT.sql_type().text_collation().ok_or_else(sql_error::invalid_row)?,
+            LiteralForm::Text).ok_or_else(sql_error::unsupported)?);
+    }
+    *value = Expr::Call { function: Function::JsonRecord { pretty: false }, operands: args.into(), return_type: Oid::JSON.sql_type(),
+        nullable: false, sql: None };
+    Ok(())
+}
+
 pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coercion) -> error::Result<Expr> {
-    let fields = catalog.composite_fields(oid)?;
-    if value.sql_type() == Some(named(oid)) {
+    // INSERT SELECT parameters can carry a domain over this row type.
+    // The representation is already the base record. Keep the expression
+    // intact so that source domain checks still run.
+    let target = named(oid)?;
+    if value.sql_type().is_some_and(|ty| ty.base_type() == &target) {
         return Ok(value);
     }
+    let fields = catalog.composite_fields(oid)?;
+    let field_value = |value: Expr, ty: SqlType| {
+        if ty.is_domain() && value.sql_type().as_ref() != Some(&ty) {
+            let base = coerce(catalog, value, ty.base_type().clone(), Coercion::Explicit)?;
+            super::call(Function::DomainCast(ty.oid(), None), vec![base], ty)
+        } else {
+            coerce(catalog, value, ty, Coercion::Explicit)
+        }
+    };
     match value {
-        Expr::Null => super::call(Function::Cast, vec![Expr::Null], named(oid)),
+        Expr::Null => super::call(Function::Cast, vec![Expr::Null], target),
         Expr::Call {
             function: Function::Record | Function::RecordLiteral,
             operands,
@@ -132,7 +333,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                 .into_vec()
                 .into_iter()
                 .zip(fields)
-                .map(|(v, (_, ty))| coerce(catalog, v, ty, Coercion::Explicit))
+                .map(|(v, (_, ty))| field_value(v, ty))
                 .collect::<error::Result<_>>()?;
             construct(Function::Record, values, oid)
         }
@@ -163,14 +364,14 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                             form: LiteralForm::Text,
                         })),
                     };
-                    coerce(catalog, expr, ty, Coercion::Explicit)
+                    field_value(expr, ty)
                 })
                 .collect::<error::Result<_>>()?;
             construct(Function::RecordLiteral, operands, oid)
         }
         value if context == Coercion::Explicit && matches!(value.sql_type().and_then(|t| t.builtin()),
             Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) => {
-            super::call(Function::RecordInput(oid), vec![value], named(oid))
+            super::call(Function::RecordInput(oid), vec![value], target)
         }
         value if input(&value).is_some() => {
             let state = if context == Coercion::Assignment {

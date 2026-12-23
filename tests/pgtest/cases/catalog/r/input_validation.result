@@ -1,0 +1,49 @@
+oid	proname	prorettype	proisstrict	provolatile	proretset	proargtypes	proallargtypes	proargmodes	proargnames
+6210	pg_input_is_valid	16	t	s	f	25 25	NULL	NULL	NULL
+6211	pg_input_error_info	2249	t	s	f	25 25	{25,25,25,25,25,25}	{i,i,o,o,o,o}	{value,type_name,message,detail,hint,sql_error_code}
+null_value	null_type
+NULL	NULL
+message	detail	hint	sql_error_code
+NULL	NULL	NULL	NULL
+message	detail	hint	sql_error_code
+NULL	NULL	NULL	NULL
+info
+("invalid input syntax for type boolean: ""invalid""",,,22P02)
+code
+22P02
+message	sql_error_code
+value too long for type character varying(2)	22001
+padded	too_long	internal_char	no_limit
+t	f	t	t
+valid_array	bad_array
+t	f
+message	detail	hint	sql_error_code
+invalid input syntax for type oid: "XYZ 3"	NULL	NULL	22P02
+message	detail	hint	sql_error_code
+value "4294967296" is out of range for type oid	NULL	NULL	22003
+id	valid
+1	t
+2	f
+3	t
+4	f
+5	NULL
+id	message	sql_error_code
+1	NULL	NULL
+2	invalid input syntax for type oid: "FF"	22P02
+3	NULL	NULL
+4	invalid input syntax for type integer: "oops"	22P02
+5	NULL	NULL
+valid
+f
+valid
+t
+valid
+t
+message	detail	hint	sql_error_code
+invalid input value for enum mood: "none"	NULL	NULL	22P02
+valid
+t
+message	detail	hint	sql_error_code
+value for domain positive violates check constraint "positive_check"	NULL	NULL	23514
+message	detail	hint	sql_error_code
+invalid input syntax for type integer: "bad"	NULL	NULL	22P02

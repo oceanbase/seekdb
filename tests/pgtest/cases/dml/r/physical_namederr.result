@@ -1,0 +1,41 @@
+QUERY PLAN
+Merge on pg_temp.cache_dst t
+  ->  Result
+        Output: t.ctid, (t.v + 10)
+        ->  Nested Loop
+              Output: t.k, t.v, 1
+              Filter: (t.k = 1)
+              ->  Seq Scan on pg_temp.cache_dst t
+                    Output: t.k, t.v
+              ->  Materialize
+                    Output: 1
+                    ->  Result
+                          Output: 1
+  ->  Nested Loop Anti Join
+        Output: 1, 20
+        Inner Unique: true
+        ->  Result
+              Output: 1
+        ->  Index Scan using cache_dst_pkey on pg_temp.cache_dst t
+              Output: t.k, t.v
+              Index Cond: (t.k = 1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["t.ctid","(t.v + 10)"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Filter":"(t.k = 1)","Join Type":"Inner","Node Type":"Nested Loop","Output":["t.k","t.v","1"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v"],"Parent Relationship":"Outer","Relation Name":"cache_dst","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Materialize","Output":["1"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1"],"Parent Relationship":"Outer"}]}],"Rows Removed by Filter":0.0}]},{"Actual Loops":1,"Actual Rows":0.0,"Inner Unique":true,"Join Type":"Anti","Node Type":"Nested Loop","Output":["1","20"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"t","Index Cond":"(t.k = 1)","Index Name":"cache_dst_pkey","Node Type":"Index Scan","Output":["t.k","t.v"],"Parent Relationship":"Inner","Relation Name":"cache_dst","Scan Direction":"Forward","Schema":"pg_temp"}]}],"Relation Name":"cache_dst","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":1}}]
+k	v
+1	110
+QUERY PLAN
+Insert on pg_temp.cache_dst
+  Output: cache_dst.k
+  CTE moved
+    ->  Update on pg_temp.cache_dst
+          Output: k, v
+          ->  Seq Scan on pg_temp.cache_dst
+                Output: (cache_dst.v + 1), cache_dst.ctid
+                Filter: (cache_dst.k = 1)
+  ->  CTE Scan on moved
+        Output: moved.k, moved.v
+k	v
+1	110
+name	generic_plans	custom_plans
+joined	0	2
+shifted	0	2

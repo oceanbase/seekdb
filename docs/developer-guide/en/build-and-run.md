@@ -36,4 +36,16 @@ In another terminal, check that the query returns `1`.
 psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -w -c 'SELECT 1;'
 ```
 
+For an interactive session with completion, connect with pgcli.
+
+```bash
+pgcli 'postgresql://root@127.0.0.1:5432/test?sslmode=disable'
+```
+
+The server defaults to a fixed `+08:00` offset. By default, pgcli sets the
+session to the client's local time zone during login. Run `SHOW TIME ZONE`
+to check the effective setting. Named zones such as `Asia/Shanghai` and
+`America/New_York` use the IANA rules bundled with the server through Jiff.
+Updating the bundled rules requires a new build with updated time zone data.
+
 Press Ctrl+C to stop the server. Restart with the same `--base-dir`.

@@ -1,0 +1,27 @@
+--disable_query_log
+create temp table probe_outer (id int,k int);
+create temp table probe_build (k int,b int,w int);
+create temp table probe_values (v int);
+insert into probe_outer values (1,2),(2,2),(3,2),(null,2),(3,null),(20,2);
+insert into probe_build values (2,1,1),(2,3,1),(2,4,2),(2,9,null),(2,11,3),(2,6,5),(null,2,3);
+insert into probe_values values (1),(1),(2),(3),(null);
+create index probe_outer_id on probe_outer(id);
+create index probe_build_b on probe_build(b);
+create index probe_values_v on probe_values(v);
+select a.id,b.b from probe_outer a join probe_build b
+on a.k=b.k and a.id=(select min(v) from probe_values where b.w=v)
+where a.id<10 and b.b<10 order by a.id,b.b;
+select a.id,b.b from probe_outer a join probe_build b
+on a.k=b.k and a.id=(select max(v) from probe_values where v=b.w)
+where a.id<10 and b.b<10 order by a.id,b.b;
+select a.id,b.b from probe_outer a join probe_build b
+on a.k=b.k and b.w=(select min(v) from probe_values where a.id=v)
+where a.id<10 and b.b<10 order by a.id,b.b;
+create temp table endpoint_data(id int, grp int, payload text);
+insert into endpoint_data select (i*3871)%10000,i%3,repeat('x',160) from generate_series(0,9999) as i;
+create index endpoint_id on endpoint_data(id);
+vacuum analyze endpoint_data;
+explain (costs off)
+select a.id,b.id from endpoint_data a join endpoint_data b
+on a.grp=b.grp and a.id=(select min(id) from endpoint_data where b.id=id)
+where a.id<10 and b.id<10 order by a.id;

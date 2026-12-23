@@ -1,0 +1,12 @@
+--disable_query_log
+create temp table limits(n int);
+insert into limits select g%4 from generate_series(1,1200) g;
+insert into limits values (null),(-1),(null);
+analyze limits;
+explain (costs off) select count(*) from limits l, generate_series(1,l.n) s;
+select count(*),sum(s) from limits l, generate_series(1,l.n) s;
+select count(*),sum(s) from limits l cross join lateral generate_series(l.n,1,-1) s;
+set enable_memoize=off;
+explain (costs off) select count(*) from limits l, generate_series(1,l.n) s;
+select count(*),sum(s) from limits l, generate_series(1,l.n) s;
+reset enable_memoize;

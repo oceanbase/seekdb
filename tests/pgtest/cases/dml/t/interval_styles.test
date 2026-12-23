@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE spans(i interval);
+INSERT INTO spans VALUES (interval '-2147483647 months -2147483648 days -9223372036854775808 us'), (interval '-1 month 1 day 1 hour');
+SET IntervalStyle TO postgres_verbose;
+SELECT i, i::text AS label FROM spans;
+SET IntervalStyle TO sql_standard;
+SELECT i, i::text AS label FROM spans;
+SELECT interval '-1 02:30' AS whole_sign, interval '-1 +02:30' AS separate_sign;
+SET IntervalStyle TO iso_8601;
+SELECT i, i::text AS label FROM spans;
+SET IntervalStyle TO postgres;
+SELECT i, i::text AS label FROM spans;
+DROP TABLE spans;
+RESET IntervalStyle;

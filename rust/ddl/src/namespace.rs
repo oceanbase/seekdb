@@ -15,6 +15,26 @@
 use super::Ddl;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn set_row_security(&self, table: catalog::TableName<'_>, enabled: bool) -> error::Result<()> {
+        self.execute(|edit| Ok(edit.set_row_security(table, enabled)?))
+    }
+
+    pub fn force_row_security(&self, table: catalog::TableName<'_>, forced: bool) -> error::Result<()> {
+        self.execute(|edit| Ok(edit.force_row_security(table, forced)?))
+    }
+
+    pub fn create_policy(&self, table: catalog::TableName<'_>, name: &str, roles: &[catalog::Oid], command: &str, permissive: bool,
+        using: Option<query::Expr>, check: Option<catalog::PolicyCheck<'_>>) -> error::Result<()> {
+        self.execute(|edit| Ok(edit.create_policy(table, name, roles, command, permissive, using, check)?))
+    }
+
+    pub fn drop_policy(&self, table: catalog::TableName<'_>, name: &str) -> error::Result<()> {
+        self.execute(|edit| {
+            let root = edit.policy_for_drop(table, name)?;
+            self.delete_objects(&edit, &[root], catalog::DropBehavior::Restrict, &mut [])
+        })
+    }
+
     pub fn create_support(&self, name: catalog::TableName<'_>, definition: catalog::SupportDefinition) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_support(name, definition)?))
     }
@@ -67,21 +87,36 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         ordered.sort_unstable();
         ordered.dedup();
         self.execute(|catalog| {
-            let mut roots = Vec::new();
+            let mut locked = std::collections::BTreeMap::new();
             let mut missing = std::collections::BTreeSet::new();
             for name in ordered {
                 match catalog.lock_schema_for_drop(name) {
                     Err(catalog::Error::SchemaNotFound) => { missing.insert(name); }
-                    value => roots.push(value?),
+                    value => { locked.insert(name, value?); }
                 }
             }
-            // Lock schemas in a stable order, but report names in SQL order.
+            // Locks are acquired by name. Dependency traversal follows
+            // the original target list, including for unsorted names.
+            let roots = names.iter().filter_map(|name| locked.remove(name)).collect::<Vec<_>>();
             names.retain(|name| missing.contains(name));
             if let Some(name) = names.first().filter(|_| !if_exists) {
                 return Err(catalog::Error::MissingSchema((*name).into()).into());
             }
             let dropped = self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)?;
             Ok((names, dropped))
+        })
+    }
+
+    pub fn create_foreign_object(&self, name: &str, wrapper: Option<&str>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.create_foreign_object(name, wrapper)?))
+    }
+
+    pub fn drop_foreign_object(
+        &self, kind: catalog::ForeignObject, name: &str, behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
+    ) -> error::Result<Option<Vec<String>>> {
+        self.execute(|catalog| {
+            let Some(root) = catalog.lock_foreign_object(kind, name)? else { return Ok(None) };
+            self.delete_with_notices(&catalog, &[root], behavior, &mut [], path).map(Some)
         })
     }
 
@@ -270,6 +305,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn change_database_owner(&self, name: &str, owner: &str) -> error::Result<()> {
         self.execute_with_role_dependencies(|edit| Ok(edit.change_database_owner(name, owner)?))
+    }
+
+    pub fn create_tablespace(&self, name: &str) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.create_tablespace(self.actor, name)?))
+    }
+
+    pub fn drop_tablespace(&self, name: &str) -> error::Result<bool> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.drop_tablespace(self.actor, name)?))
     }
 
     pub fn create_database(&self, name: &str) -> error::Result<()> {

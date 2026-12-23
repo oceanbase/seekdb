@@ -1,0 +1,15 @@
+--disable_query_log
+-- Tests for problems with failure to walk or mutate expressions
+-- within window frame clauses.
+
+-- test walker (fails with collation error if expressions are not walked)
+SELECT array_agg(i) OVER w
+  FROM generate_series(1,5) i
+WINDOW w AS (ORDER BY i ROWS BETWEEN (('foo' < 'foobar')::integer) PRECEDING AND CURRENT ROW);
+
+-- test mutator (fails when inlined if expressions are not mutated)
+SELECT i,array_agg(t) over w, string_agg(t, '-'::text) over w
+FROM (values(1,'x'),(2,NULL),(3,'y'),(4,'z')) d(i,t)
+WINDOW w as (order by i rows between 1 preceding and 1 following exclude current row);
+SELECT i,array_agg(i) OVER (ORDER BY i),array_agg(i) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)
+ FROM generate_series(1,5) i;

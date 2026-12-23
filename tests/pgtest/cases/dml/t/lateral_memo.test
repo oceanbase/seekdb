@@ -1,0 +1,23 @@
+--disable_query_log
+create temp table lm_items (id int, k bigint, v text);
+create temp table lm_pad (k int);
+insert into lm_items values (1,7,'shared'), (2,7,'different'), (3,7,'shared'), (4,null,'shared'), (5,null,null), (6,7,null), (7,8,'shared'), (8,7,'longer than an inline value');
+insert into lm_pad values (1),(2);
+analyze lm_items;
+analyze lm_pad;
+select i.id, p.k, s.x, s.y from lm_items i left join lm_pad p on p.k = 1,
+lateral (select i.k, i.v from lm_pad t limit 1) s(x,y)
+order by i.id;
+select i.id, p.k, s.x, s.y from lm_items i left join lm_pad p on p.k = 99,
+lateral (select i.k, p.k, i.v from lm_pad t limit 1) s(x,z,y)
+order by i.id;
+set enable_memoize = off;
+select i.id, p.k, s.x, s.y from lm_items i left join lm_pad p on p.k = 1,
+lateral (select i.k, i.v from lm_pad t limit 1) s(x,y)
+order by i.id;
+reset enable_memoize;
+explain (verbose,costs off)
+select * from lm_items i left join lm_pad p on p.k = 1,
+lateral (select p.k, t.v from lm_items t limit 1) s,
+lateral (select s.* from lm_items u limit 1) z
+where i.v = z.v;

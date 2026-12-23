@@ -1,0 +1,66 @@
+QUERY PLAN
+Merge Right Join
+  Merge Cond: (members.i = anchors.a)
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: members.i
+        ->  Group
+              Group Key: members.i
+              ->  Index Scan using members_pkey on members
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: anchors.a
+        ->  Seq Scan on anchors
+a	b	j
+1	7	12
+2	7	12
+2	8	12
+NULL	9	NULL
+QUERY PLAN
+Merge Right Join
+  Merge Cond: (members.i = anchors.a)
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: members.i
+        ->  Unique
+              ->  Sort
+                    Sort Key: members.i, members.j
+                    ->  Seq Scan on members
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: anchors.a
+        ->  Seq Scan on anchors
+a	b	i
+1	7	1
+1	7	2
+2	7	3
+2	8	3
+NULL	9	NULL
+QUERY PLAN
+Hash Left Join
+  Hash Cond: (anchors.a = 2)
+  ->  Seq Scan on anchors
+  ->  Hash
+        ->  MixedAggregate
+              Hash Key: (2)
+              Group Key: ()
+              ->  Seq Scan on members
+a	b	k
+1	7	NULL
+2	7	2
+2	8	2
+NULL	9	NULL
+QUERY PLAN
+Hash Left Join
+  Hash Cond: (anchors.a = 1)
+  ->  Seq Scan on anchors
+  ->  Hash
+        ->  Append
+              ->  Result
+              ->  Result
+a	b	k
+1	7	1
+1	7	1
+2	7	NULL
+2	8	NULL
+NULL	9	NULL

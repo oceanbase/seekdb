@@ -1,0 +1,20 @@
+--disable_query_log
+begin;
+create temp table rwhole(k int,v text);
+savepoint s;
+insert into rwhole values(1,'one'),(null,null) returning old::text is null,new::text is null,old::text,new::text;
+rollback to s;
+insert into rwhole values(1,'one'),(null,null) returning old::text in(select '(,)') as was_blank, new::text in(select '(,)') as now_blank,exists(select where old::text='(,)') as existed;
+rollback to s;
+insert into rwhole values(1,'one'),(null,null);
+delete from rwhole returning old::text in(select '(,)'), new::text in(select '(,)'), exists(select where new::text='(,)');
+rollback;
+begin;
+create temp table zero_tbl();
+savepoint s;
+--error 42601
+insert into zero_tbl select returning old.*, new.*, *;
+rollback to s;
+insert into zero_tbl select returning ctid;
+delete from zero_tbl returning old.ctid,new.ctid,ctid;
+rollback;

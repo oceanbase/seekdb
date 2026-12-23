@@ -1,0 +1,37 @@
+a
+(42,ok)
+(5,)
+a
+(42,ok)
+(5,)
+a
+(42,ok)
+(5,)
+a
+(42,ok)
+(5,)
+a
+(42,ok)
+(5,)
+QUERY PLAN
+Result
+  InitPlan array_1
+    ->  Result
+  ->  Aggregate
+        ->  Seq Scan on data
+?column?
+t
+n
+7
+8
+n
+7
+8
+p	q
+3	z
+a
+(3,z)
+a
+(3,z)
+a
+(3,z)

@@ -1,0 +1,11 @@
+i
+9
+i
+1
+n	which_name	kind	phase	operation	schema_name	table_name	rel_name	rel_ok	nargs	first_arg
+1	BeforeOne	ROW	BEFORE	INSERT	public	MixedCase	MixedCase	t	0	NULL
+2	AfterTwo	ROW	AFTER	INSERT	public	MixedCase	MixedCase	t	2	hi
+3	count_it	STATEMENT	AFTER	INSERT	public	MixedCase	MixedCase	t	0	NULL
+4	WriteView	ROW	INSTEAD OF	INSERT	public	dispatch	dispatch	f	1	view
+na	op	wt	lv	ns	tbl	rel	relid	argc	argv
+name	text	text	text	name	name	name	oid	integer	text[]

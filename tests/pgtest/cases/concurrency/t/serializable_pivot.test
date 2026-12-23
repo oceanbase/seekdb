@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TABLE debit(amount int);
+CREATE TABLE credit(amount int);
+INSERT INTO debit VALUES(0);
+INSERT INTO credit VALUES(0);
+--connect pivot
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT amount AS debit_seen FROM debit;
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+UPDATE debit SET amount=1;
+COMMIT;
+--switch pivot
+UPDATE credit SET amount=1;
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY;
+SELECT amount AS debit_after FROM debit;
+SELECT amount AS credit_before FROM credit;
+COMMIT;
+--switch pivot
+--error 40001
+COMMIT;
+SELECT amount AS credit_after FROM credit;
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT amount AS new_debit FROM debit;
+--connect early
+BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY;
+SELECT amount AS debit_early FROM debit;
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+UPDATE debit SET amount=2;
+COMMIT;
+--switch pivot
+UPDATE credit SET amount=2;
+--switch early
+SELECT amount AS credit_early FROM credit;
+COMMIT;
+--switch pivot
+COMMIT;
+SELECT amount AS final_credit FROM credit;
+--disconnect early
+--disconnect pivot
+--switch default
+DROP TABLE debit,credit;

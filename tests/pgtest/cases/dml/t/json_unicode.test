@@ -1,0 +1,22 @@
+--disable_query_log
+select '"\uD834\uDD1E"'::jsonb as pair, '"\\u0000"'::jsonb as literal, '"\uD834"'::json as retained;
+select pg_input_is_valid('"\uD800"','json') as raw,pg_input_is_valid('"\uD800"','jsonb') as decoded;
+select * from pg_input_error_info('"\u0000"','jsonb');
+select * from pg_input_error_info('"\uD800"','jsonb');
+select * from pg_input_error_info('"\u00w9"','json');
+create table escaped_values (doc json);
+insert into escaped_values values ('{"k":"ok","x":"\u0000"}');
+--error 22P05
+select doc->'k' from escaped_values;
+drop table escaped_values;
+--error 22P02
+select '["\uDEAD"]'::json#>>'{0}';
+--error 22P02
+select '"\uD834\uD834"'::jsonb;
+--error 22P05
+select '{"\u0000":1}'::jsonb;
+--error 22P02
+select '"\u1☃"'::json;
+select '{"x":[1,  2]}'::json #> '{x}' as raw, json_extract_path_text('{"x":[1,"\u4e00"]}', 'x','-1') as decoded;
+--error 22P05
+select json_extract_path_text('{"x":[1,"\u0000"]}', 'x','0');

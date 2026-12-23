@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE lhs(k int not null,v int not null);
+CREATE TEMP TABLE rhs(k int not null,v int not null);
+CREATE TEMP TABLE lookup(k int, v int);
+INSERT INTO lhs VALUES(1,1),(2,2),(3,1);
+INSERT INTO rhs VALUES(1,2),(4,1),(2,2);
+INSERT INTO lookup VALUES(1,1),(2,2),(NULL,2);
+INSERT INTO lookup VALUES(1,1),(1,1),(2,NULL);
+create temp table cand(x int,y int);
+insert into cand values(1,1),(2,2),(1,null),(null,2),(1,1),(2,1);
+explain (costs off) select * from lhs a left join rhs b on b.k in (select c.k from lookup c where c.v=b.v);
+select * from lhs a left join rhs b on b.k in (select c.k from lookup c where c.v=b.v) order by a.k,b.k;
+explain (costs off) select * from cand a where x in (select k from lookup c where a.y=c.v);
+select * from cand a where x in (select k from lookup c where a.y=c.v) order by x,y;
+select * from cand a where x not in (select k from lookup c where a.y=c.v) order by x,y;
+select a.k,b.x,b.y from lhs a left join cand b on b.x in (select k from lookup c where b.y=c.v) order by a.k,b.x,b.y;
+select a.k,b.x,b.y from lhs a left join cand b on b.x in (select k from lookup c where b.y=c.v and k>2) order by a.k,b.x,b.y;
+set enable_hashjoin=off;
+select * from cand a where x in (select k from lookup c where a.y=c.v) order by x,y;
+rollback;

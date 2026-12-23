@@ -1,0 +1,12 @@
+tgrelid	inherited	tgfoid	obj_description
+parent	f	new_action	NULL
+child	t	new_action	owned locally
+tgrelid	tgname	tgfoid	tgenabled
+parent	renamed	old_action	D
+child	renamed	new_action	O
+tag	rel	kind
+old	child	ROW
+new	child	ROW
+new	child	ROW
+old	parent	STATEMENT
+new	child	ROW

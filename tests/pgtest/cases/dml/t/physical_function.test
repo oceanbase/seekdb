@@ -1,0 +1,15 @@
+--disable_query_log
+begin;
+explain (costs off) select i from generate_series(1,5) as nums(i) where i>2;
+explain (verbose,costs off) select i from generate_series(1,5) as nums(i) where i>2;
+explain (verbose,format json) select i from generate_series(1,5) as nums(i) where i>2;
+explain (analyze,format json) select i from generate_series(1,5) as nums(i) where i>2;
+explain (analyze, timing off, costs off, buffers off, summary off) select i from generate_series(1,5) as nums(i) where i>2;
+select i from generate_series(1,5) as nums(i) where i>2;
+explain (analyze,format json) select i,n from generate_series(3,5) with ordinality as f(i,n) limit 2;
+select i,n from generate_series(3,5) with ordinality as f(i,n) limit 2;
+explain (costs off) select distinct a + b as n from generate_series(1,6) a, generate_series(1,4) b where b < 4 order by n desc;
+explain (format json) select distinct a + b as n from generate_series(1,6) a, generate_series(1,4) b where b < 4 order by n desc;
+explain (analyze,format json) select distinct a + b as n from generate_series(1,6) a, generate_series(1,4) b where b < 4 order by n desc;
+select distinct a + b as n from generate_series(1,6) a, generate_series(1,4) b where b < 4 order by n desc;
+rollback;

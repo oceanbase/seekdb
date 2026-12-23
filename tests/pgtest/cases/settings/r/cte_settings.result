@@ -1,0 +1,30 @@
+id	mode
+1	first
+inside
+off
+outside
+on
+id	mode
+2	off
+after_implicit
+on
+label	phase
+phase_a	phase_a
+id	mode	phase
+3	phase_b	phase_b
+last_phase
+phase_b
+id	mode
+2	off
+n
+7
+after_unused
+on
+n
+9
+after_used
+off
+remaining
+0
+after_error
+base

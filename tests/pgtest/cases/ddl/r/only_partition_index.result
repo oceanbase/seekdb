@@ -1,0 +1,4 @@
+relname	indisvalid	indisready
+before_children	t	t
+p1_x_idx	t	t
+root_key	f	t

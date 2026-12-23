@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table src(k int);
+insert into src values (1),(1),(2),(null);
+create temp table dictionary(v int,g int);
+insert into dictionary select n%2+1,n from generate_series(1,10000) n;
+insert into dictionary values (1,2),(1,2),(null,2);
+create index dictionary_g on dictionary(g);
+vacuum analyze dictionary;
+vacuum src;
+explain (verbose,costs off)
+select * from (values (2),(3)) p(g),
+  lateral(select s.k from src s where s.k=any
+    (select d.v from dictionary d where d.g=p.g offset 0)) q;
+select * from (values (2),(3),(10001),(null)) p(g),
+  lateral(select s.k from src s where s.k=any
+    (select d.v from dictionary d where d.g=p.g offset 0)) q order by 1,2;
+select * from (values (2),(3)) p(g),
+  lateral(select s.k from src s where s.k=any
+    (select d.v from dictionary d where d.g=p.g and d.v=s.k offset 0)) q order by 1,2;

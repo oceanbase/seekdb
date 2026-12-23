@@ -1,0 +1,23 @@
+--disable_query_log
+set datestyle to 'ISO, YMD';
+select to_date('20000229','YYYYMMDD') as leap_day,to_date('31 January 2001','DD Month YYYY') as named_month,to_date('1970 001','YYYY DDD') as ordinal_date;
+select to_date('2020 53 4','IYYY IW ID') as iso_week,to_date('21 01 04 3','CC YY MM W') as month_week,to_date('2451545','J') as julian;
+select to_date('44-02-01 BC','YYYY-MM-DD BC') as ancient,to_date('0000','YYYY') as zero_year,to_date('70','YY') as pivot;
+select to_date('2001-2-3','YYYY-MM-DD') as separated, to_date('2011  12 18','YYYY MM DD') as spaces;
+set datestyle to 'Postgres, MDY';
+select concat(true,false,to_date('20100309','YYYYMMDD')) as joined,format('%s',date '2020-01-02') as formatted,concat_ws('#',1,date '2020-01-02') as separated;
+set datestyle to 'SQL, DMY';
+select to_date('20200229','YYYYMMDD') as leap_day, to_date('0001-12-31 BC','YYYY-MM-DD BC') as boundary;
+--error 22008
+select to_date('1900-02-29','YYYY-MM-DD');
+--error 22008
+select to_date('2019 366','YYYY DDD');
+--error 22007
+select to_date('2020 2021','YYYY YYYY');
+--error 22007
+select to_date('2014 01','YYYY IW');
+--error 22007
+select to_date('20','YYYYMMDD');
+--error 22008
+select to_date('2147483647 01','CC YY');
+reset datestyle;

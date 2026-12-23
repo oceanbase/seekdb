@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TEMP TABLE stock(id int UNIQUE, label text);
+create temp table ledger(x int);
+SET enable_nestloop = off;
+explain(costs off,verbose)
+WITH audit AS (insert into ledger values (1) returning x), items AS MATERIALIZED (SELECT 7 n, 'apple' descr UNION ALL SELECT 8, 'pear')
+MERGE INTO stock USING (SELECT * FROM items) s ON stock.id=s.n
+WHEN MATCHED THEN UPDATE SET label=(SELECT descr FROM items WHERE n=stock.id LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(s.n, s.descr || (SELECT items.*::text FROM items LIMIT 1));
+select * from stock order by id;
+explain(costs off,verbose,format json)
+WITH audit AS (insert into ledger values (1) returning x), items AS MATERIALIZED (SELECT 7 n, 'apple' descr UNION ALL SELECT 8, 'pear')
+MERGE INTO stock USING (SELECT * FROM items) s ON stock.id=s.n
+WHEN MATCHED THEN UPDATE SET label=(SELECT descr FROM items WHERE n=stock.id LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(s.n, s.descr || (SELECT items.*::text FROM items LIMIT 1));
+select * from stock order by id;
+explain(costs off,verbose,format json,analyze,timing off,buffers off,summary off)
+WITH audit AS (insert into ledger values (1) returning x), items AS MATERIALIZED (SELECT 7 n, 'apple' descr UNION ALL SELECT 8, 'pear')
+MERGE INTO stock USING (SELECT * FROM items) s ON stock.id=s.n
+WHEN MATCHED THEN UPDATE SET label=(SELECT descr FROM items WHERE n=stock.id LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(s.n, s.descr || (SELECT items.*::text FROM items LIMIT 1));
+select * from stock order by id;
+explain(costs off,verbose,analyze,timing off,buffers off,summary off)
+WITH audit AS (insert into ledger values (1) returning x), items AS MATERIALIZED (SELECT 7 n, 'apple' descr UNION ALL SELECT 8, 'pear')
+MERGE INTO stock USING (SELECT * FROM items) s ON stock.id=s.n
+WHEN MATCHED THEN UPDATE SET label=(SELECT descr FROM items WHERE n=stock.id LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(s.n, s.descr || (SELECT items.*::text FROM items LIMIT 1));
+select * from stock order by id;
+select * from ledger;
+drop table ledger;
+drop table stock;

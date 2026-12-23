@@ -1,0 +1,24 @@
+ctid	n	current_tid
+(0,1)	1	(0,1)
+ctid
+(0,2)
+ctid	n	current_tid
+(0,1)	1	(0,2)
+ctid	n	current_tid
+(0,2)	2	(0,2)
+ctid
+(0,3)
+current_tid
+(0,3)
+current_tid
+(0,2)
+ctid
+(0,4)
+current_tid
+(0,4)
+current_tid
+(0,4)
+first_id	second_id
+(0,1)	(0,2)
+changed	rolled_back
+(0,4)	(0,2)

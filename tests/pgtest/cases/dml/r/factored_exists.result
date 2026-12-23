@@ -1,0 +1,45 @@
+QUERY PLAN
+Nested Loop
+  Output: a.id
+  Inner Unique: true
+  Join Filter: (y.id = b.id)
+  ->  Nested Loop
+        Output: a.id, x.id, y.id
+        ->  Index Only Scan using peers_id_key on pg_temp.peers a
+              Output: a.id
+              Index Cond: (a.id = 1)
+        ->  Materialize
+              Output: x.id, y.id
+              ->  HashAggregate
+                    Output: x.id, y.id
+                    Group Key: y.id
+                    ->  Hash Join
+                          Output: x.id, y.id
+                          Hash Cond: (z.grp = x.grp)
+                          ->  Seq Scan on pg_temp.peers z
+                                Output: z.id, z.grp
+                          ->  Hash
+                                Output: x.id, x.grp, y.id, y.grp
+                                ->  Hash Join
+                                      Output: x.id, x.grp, y.id, y.grp
+                                      Hash Cond: (y.grp = x.grp)
+                                      ->  Seq Scan on pg_temp.peers y
+                                            Output: y.id, y.grp
+                                      ->  Hash
+                                            Output: x.id, x.grp
+                                            ->  Index Scan using peers_id_key on pg_temp.peers x
+                                                  Output: x.id, x.grp
+                                                  Index Cond: (x.id = 1)
+  ->  Index Only Scan using peers_id_key on pg_temp.peers b
+        Output: b.id
+        Index Cond: (b.id = y.id)
+id
+1
+1
+id
+id
+1
+id
+1
+1
+1

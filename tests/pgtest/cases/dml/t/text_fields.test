@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT strpos('中🙂文中','文') AS unicode, strpos('a','ab') AS missing, strpos('','') AS start_pos, strpos(NULL,'a') AS absent;
+SELECT split_part('一::二::三','::',2) AS middle, split_part('a::b::c','::',-2) AS reverse_pos, split_part('aaa','aa',-1) AS overlap;
+SELECT split_part('a','','-1') AS single, split_part('a','','2') AS beyond,
+       split_part('abc','b',-2147483648) AS negative, split_part('a||b','|',2) AS empty_field, split_part('x:y',':',1) AS first_field;
+--error 22023
+SELECT split_part('',',',0);
+SELECT concat_ws(',', 'one') AS one_column, concat_ws(':','first',NULL,'last') AS pair,
+       concat_ws('|',true,1,'two',3::bigint,4.500) AS mixed;
+SELECT concat_ws(NULL,'a','b') AS absent, concat_ws('?',NULL,NULL) AS skipped, concat_ws('-',false,'') AS empty_tail;
+--error 42883
+SELECT concat_ws(',');

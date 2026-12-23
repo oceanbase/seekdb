@@ -1,0 +1,165 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Seq Scan on l a
+  ->  Result
+        Replaces: Scan on b
+        One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Replaces":"Scan on b"}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Join Filter: false
+  ->  Seq Scan on l a (actual rows=3.00 loops=1)
+  ->  Result (actual rows=0.00 loops=3)
+        Replaces: Scan on b
+        One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Replaces":"Scan on b"}],"Rows Removed by Join Filter":0.0}}]
+id	v
+1	NULL
+2	NULL
+NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: NULL::boolean
+  ->  Seq Scan on l a
+  ->  Result
+        Replaces: Scan on b
+        One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Join Filter":"NULL::boolean","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Replaces":"Scan on b"}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Join Filter: NULL::boolean
+  ->  Seq Scan on l a (actual rows=3.00 loops=1)
+  ->  Result (actual rows=0.00 loops=3)
+        Replaces: Scan on b
+        One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"NULL::boolean","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Replaces":"Scan on b"}],"Rows Removed by Join Filter":0.0}}]
+id	v
+1	NULL
+2	NULL
+NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Seq Scan on l a
+  ->  Result
+        One-Time Filter: false
+        ->  Result
+              ->  Seq Scan on r
+QUERY PLAN
+[{"Plan":{"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Plans":[{"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Join Filter: false
+  ->  Seq Scan on l a (actual rows=3.00 loops=1)
+  ->  Result (actual rows=0.00 loops=3)
+        One-Time Filter: false
+        ->  Result (never executed)
+              ->  Seq Scan on r (never executed)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}],"Rows Removed by Join Filter":0.0}}]
+id	v
+1	NULL
+2	NULL
+NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Seq Scan on l a
+  ->  Result
+        One-Time Filter: false
+        ->  Nested Loop
+              Join Filter: (x.id = y.id)
+              ->  Seq Scan on r x
+              ->  Seq Scan on l y
+QUERY PLAN
+[{"Plan":{"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Plans":[{"Join Filter":"(x.id = y.id)","Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Alias":"x","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"},{"Alias":"y","Node Type":"Seq Scan","Parent Relationship":"Inner","Relation Name":"l"}]}]}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Join Filter: false
+  ->  Seq Scan on l a (actual rows=3.00 loops=1)
+  ->  Result (actual rows=0.00 loops=3)
+        One-Time Filter: false
+        ->  Nested Loop (never executed)
+              Join Filter: (x.id = y.id)
+              ->  Seq Scan on r x (never executed)
+              ->  Seq Scan on l y (never executed)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Join Filter":"(x.id = y.id)","Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"x","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"},{"Actual Loops":0,"Actual Rows":0,"Alias":"y","Node Type":"Seq Scan","Parent Relationship":"Inner","Relation Name":"l"}]}]}],"Rows Removed by Join Filter":0.0}}]
+id	v
+1	NULL
+2	NULL
+NULL	NULL
+QUERY PLAN
+Limit
+  ->  Nested Loop Left Join
+        Join Filter: false
+        ->  Seq Scan on l a
+        ->  Result
+              Replaces: Scan on b
+              One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Node Type":"Limit","Plans":[{"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Replaces":"Scan on b"}]}]}}]
+QUERY PLAN
+Limit (actual rows=0.00 loops=1)
+  ->  Nested Loop Left Join (never executed)
+        Join Filter: false
+        ->  Seq Scan on l a (never executed)
+        ->  Result (never executed)
+              Replaces: Scan on b
+              One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Replaces":"Scan on b"}]}]}}]
+id	v
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Seq Scan on l a
+  ->  Result
+        One-Time Filter: false
+        ->  Result
+              ->  Seq Scan on r
+QUERY PLAN
+[{"Plan":{"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Plans":[{"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Join Filter: false
+  ->  Seq Scan on l a (actual rows=3.00 loops=1)
+  ->  Result (actual rows=0.00 loops=3)
+        One-Time Filter: false
+        ->  Result (never executed)
+              ->  Seq Scan on r (never executed)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}],"Rows Removed by Join Filter":0.0}}]
+id	v
+1	NULL
+2	NULL
+NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Seq Scan on l a
+  ->  Result
+        Replaces: Join on x, y
+        One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Replaces":"Join on x, y"}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Join Filter: false
+  ->  Seq Scan on l a (actual rows=3.00 loops=1)
+  ->  Result (actual rows=0.00 loops=3)
+        Replaces: Join on x, y
+        One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Inner","Replaces":"Join on x, y"}],"Rows Removed by Join Filter":0.0}}]
+id	v
+1	NULL
+2	NULL
+NULL	NULL
+nextval
+1

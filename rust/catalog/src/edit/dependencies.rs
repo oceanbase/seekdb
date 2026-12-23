@@ -31,13 +31,17 @@ fn drop_dependents(
     if root.class_id == TypeDefinition::DEF.oid {
         return read.resolver().with_search_path(path).type_dependents_except(root.object_id, dropping);
     }
-    if root.class_id != Class::DEF.oid || root.sub_id != 0 {
+    if (root.class_id != Class::DEF.oid && root.class_id != Constraint::DEF.oid) || root.sub_id != 0 {
         return Ok(Vec::new());
     }
     let resolver = read.resolver().with_search_path(path);
     let name = |oid| resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog);
     let mut objects = Vec::new();
-    let ty = read.require::<Class>(root.object_id)?.reltype;
+    let ty = if root.class_id == Class::DEF.oid {
+        read.require::<Class>(root.object_id)?.reltype
+    } else {
+        Oid::INVALID
+    };
     if ty != Oid::INVALID {
         for dep in read.incoming(ObjectAddress::row_type(ty))? {
             if dep.classid == Constraint::DEF.oid && dep.deptype == "n" {
@@ -61,26 +65,52 @@ fn drop_dependents(
             continue;
         }
         let object = edge.dependent;
-        // A SELECT rule records a column edge instead of a redundant table
-        // edge. A whole-table DROP covers every such edge of the same rule.
-        if edge.referenced != root && object.class_id != Rewrite::DEF.oid {
+        // A whole-table DROP covers dependencies on individual attributes
+        // even when no redundant edge to the relation was recorded.
+        if edge.referenced != root && object.class_id != Rewrite::DEF.oid
+            && object.class_id != Constraint::DEF.oid && object.class_id != Policy::DEF.oid {
             continue;
         }
         let id = object.object_id;
         let label = match object.class_id {
             oid if oid == DefaultExpr::DEF.oid => {
                 let value = read.require::<DefaultExpr>(id)?;
-                if dropping(ObjectAddress::relation(value.adrelid)) { continue; }
+                if dropping(ObjectAddress::relation(value.adrelid))
+                    || dropping(ObjectAddress::column(value.adrelid, value.adnum)?)
+                { continue; }
                 resolver.default_label(&value)?
             }
             oid if oid == Constraint::DEF.oid => {
                 let constraint = read.require::<Constraint>(id)?;
-                if constraint.contype != "c" || dropping(ObjectAddress::relation(constraint.conrelid)) { continue; }
+                if dropping(ObjectAddress::relation(constraint.conrelid)) || constraint.conrelid == root.object_id {
+                    continue;
+                }
+                match constraint.contype.as_str() {
+                    "c" if edge.referenced == root => {}
+                    "f" if constraint.confrelid == root.object_id => {
+                        let mut owner = constraint;
+                        while owner.conparentid != Oid::INVALID {
+                            owner = read.require::<Constraint>(owner.conparentid)?;
+                        }
+                        if !dropping(ObjectAddress::relation(owner.conrelid)) {
+                            objects.push((owner.oid, format!("constraint {} on table {}", quote(owner.conname), name(owner.conrelid)?)));
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                }
                 if constraint.contypid != Oid::INVALID {
                     format!("constraint {}", quote(constraint.conname))
                 } else {
                     format!("constraint {} on table {}", quote(constraint.conname), name(constraint.conrelid)?)
                 }
+            }
+            oid if oid == Policy::DEF.oid => {
+                let policy = read.require::<Policy>(id)?;
+                if dropping(ObjectAddress::relation(policy.polrelid)) || policy.polrelid == root.object_id {
+                    continue;
+                }
+                format!("policy {} on table {}", quote(policy.polname), name(policy.polrelid)?)
             }
             oid if oid == Statistics::DEF.oid => {
                 let stats = read.require::<Statistics>(id)?;
@@ -89,8 +119,9 @@ fn drop_dependents(
             }
             oid if oid == Rewrite::DEF.oid => {
                 let rule = read.require::<Rewrite>(id)?;
-                if rule.ev_type != "1" || dropping(ObjectAddress::relation(rule.ev_class)) { continue; }
-                format!("view {}", name(rule.ev_class)?)
+                if dropping(ObjectAddress::relation(rule.ev_class)) { continue; }
+                if rule.is_write_rule() { rule.description(read)? }
+                else { format!("{} {}", rule.view_kind(read)?, name(rule.ev_class)?) }
             }
             oid if oid == Class::DEF.oid && object.sub_id == 0 => {
                 let Some(index) = read.get::<IndexEntry>(id)? else { continue };
@@ -106,6 +137,27 @@ fn drop_dependents(
     Ok(objects.into_iter().map(|(_, name)| name.into()).collect())
 }
 
+// Dropping a table or attribute also removes its owned sequences. Other
+// tables can depend on those sequences through defaults or stored expressions.
+fn sequence_blockers(
+    read: Reader<'_>, root: ObjectAddress, path: crate::SearchPath<'_>,
+    dropping: impl Fn(ObjectAddress) -> bool,
+) -> Result<Vec<crate::Dependent>, Error> {
+    let mut blockers = Vec::new();
+    if root.class_id != Class::DEF.oid { return Ok(blockers); }
+    let resolver = read.resolver().with_search_path(path);
+    for sequence in read.owned_sequences(root)? {
+        let address = ObjectAddress::relation(sequence.oid);
+        if dropping(address) { continue; }
+        for mut user in drop_dependents(read, address, path, &dropping)? {
+            let name = resolver.relation_label(sequence.oid)?.ok_or(Error::InvalidCatalog)?;
+            user.via = Some(format!("sequence {name}"));
+            blockers.push(user);
+        }
+    }
+    Ok(blockers)
+}
+
 /// A deletion closure is tied to the writer that read the graph. A lock
 /// conflict or a stale descriptor discards the entire statement attempt.
 pub struct DependencyClosure<'a> {
@@ -118,10 +170,20 @@ pub struct DependencyClosure<'a> {
     constraint_owners: BTreeSet<Oid>,
 }
 
-impl Writer<'_> {
-    fn insert_rule_description(&self, rule: &Rewrite) -> Result<String, Error> {
-        let view = self.read.require::<Class>(rule.ev_class)?;
-        Ok(format!("rule {} on view {}", quote(rule.rulename.clone()), quote(view.relname)))
+impl Rewrite {
+    fn is_write_rule(&self) -> bool {
+        matches!(self.ev_type.as_str(), "2" | "3" | "4")
+    }
+
+    pub(super) fn description(&self, read: Reader<'_>) -> Result<String, Error> {
+        let owner = read.require::<Class>(self.ev_class)?;
+        let kind = if owner.relkind == "v" { "view" } else { "table" };
+        if !self.is_write_rule() {
+            // The view's SELECT rule is named as a row-type user, without
+            // quoting it as an identifier in an executable SQL command.
+            return Ok(format!("rule {} on {kind} {}", self.rulename, owner.relname));
+        }
+        Ok(format!("rule {} on {kind} {}", quote(self.rulename.clone()), quote(owner.relname)))
     }
 }
 
@@ -141,7 +203,57 @@ impl CatalogEdit<'_> {
         let resolver = read.resolver().with_search_path(path);
         let mut blockers = Vec::new();
         for &root in roots {
-            let dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
+            if root.class_id == ForeignDataWrapper::DEF.oid || root.class_id == ForeignServer::DEF.oid {
+                let source = if root.class_id == ForeignDataWrapper::DEF.oid {
+                    format!("foreign-data wrapper {}", quote(read.require::<ForeignDataWrapper>(root.object_id)?.fdwname))
+                } else {
+                    format!("server {}", quote(read.require::<ForeignServer>(root.object_id)?.srvname))
+                };
+                let mut dependents = Vec::new();
+                let mut pending = vec![(root, None)];
+                while let Some((parent, via)) = pending.pop() {
+                    for dep in read.incoming(parent)? {
+                        let target = dep.edge()?.dependent;
+                        let object = if target.class_id == ForeignServer::DEF.oid {
+                            let label = format!("server {}", quote(read.require::<ForeignServer>(target.object_id)?.srvname));
+                            pending.push((target, Some(label.clone())));
+                            label
+                        } else if target.class_id == Class::DEF.oid {
+                            format!("foreign table {}", resolver.relation_label(target.object_id)?.ok_or(Error::InvalidCatalog)?)
+                        } else { continue };
+                        dependents.push(crate::Dependent { object, via: via.clone() });
+                    }
+                }
+                if !dependents.is_empty() {
+                    return Ok(Some(Error::ObjectInUse(source, dependents)));
+                }
+            }
+            if root.class_id == Extension::DEF.oid {
+                let extension = read.require::<Extension>(root.object_id)?;
+                let mut blockers = BTreeMap::new();
+                for member in read.incoming(root)? {
+                    if member.classid != OperatorClass::DEF.oid || member.deptype != "e" {
+                        continue;
+                    }
+                    let class = read.require::<OperatorClass>(member.objid)?;
+                    let method = read.require::<AccessMethod>(class.opcmethod)?;
+                    let via = format!("operator class {} for access method {}", resolver.opclass_label(&class)?, method.amname);
+                    for dep in read.incoming(ObjectAddress::opclass(class.oid))? {
+                        if dep.classid == Class::DEF.oid && dep.deptype == "n" {
+                            let label = resolver.relation_label(dep.objid)?.ok_or(Error::InvalidCatalog)?;
+                            blockers.insert(dep.objid, crate::Dependent {
+                                object: format!("index {label}"), via: Some(via.clone()),
+                            });
+                        }
+                    }
+                }
+                if !blockers.is_empty() {
+                    let name = format!("extension {}", quote(extension.extname));
+                    return Ok(Some(Error::ObjectInUse(name, blockers.into_values().collect())));
+                }
+            }
+            let mut dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
+            dependents.extend(sequence_blockers(read, root, path, |id| roots.contains(&id))?);
             if !dependents.is_empty() {
                 let source = if root.class_id == TypeDefinition::DEF.oid {
                     format!("type {}", resolver.format_type(root.object_id, None)?)
@@ -170,6 +282,78 @@ impl CatalogEdit<'_> {
         Ok((!blockers.is_empty()).then_some(Error::ObjectsInUse(blockers)))
     }
 
+    /// Describe a rejected deletion without changing the selected objects.
+    /// A view's SELECT rule is internal, so show its owner and use that view
+    /// as the parent when reporting the next layer of dependents.
+    fn column_blockers(
+        &self, root: ObjectAddress, roots: &BTreeMap<ObjectAddress, DropBehavior>,
+    ) -> Result<Option<Error>, Error> {
+        let read = self.writer().read;
+        let resolver = read.resolver().with_search_path(self.path);
+        let name = |oid| resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog);
+        let mut pending = std::collections::VecDeque::from([(root, None)]);
+        let mut seen = BTreeSet::new();
+        let mut blockers = Vec::new();
+        while let Some((object, via)) = pending.pop_front() {
+            for row in read.incoming(object)? {
+                let edge = row.edge()?;
+                if edge.kind != DependencyKind::Normal || roots.contains_key(&edge.dependent) {
+                    continue;
+                }
+                let label = if row.classid == Rewrite::DEF.oid {
+                    let rule = read.require::<Rewrite>(row.objid)?;
+                    let owner = ObjectAddress::relation(rule.ev_class);
+                    if roots.contains_key(&owner) { continue; }
+                    if rule.is_write_rule() {
+                        if !seen.insert(edge.dependent) { continue; }
+                        rule.description(read)?
+                    } else {
+                        if !seen.insert(owner) { continue; }
+                        let label = format!("{} {}", rule.view_kind(read)?, name(rule.ev_class)?);
+                        pending.push_back((owner, Some(label.clone())));
+                        label
+                    }
+                } else if row.classid == Proc::DEF.oid {
+                    if !seen.insert(edge.dependent) { continue; }
+                    format!("function {}", resolver.object_name(Oid::REGPROCEDURE, row.objid)?)
+                } else if row.classid == DefaultExpr::DEF.oid {
+                    let expr = read.require::<DefaultExpr>(row.objid)?;
+                    let column = ObjectAddress::column(expr.adrelid, expr.adnum)?;
+                    if roots.contains_key(&column) || !seen.insert(column) { continue; }
+                    let label = resolver.default_label(&expr)?;
+                    pending.push_back((column, Some(label.clone())));
+                    label
+                } else if row.classid == Trigger::DEF.oid {
+                    let trigger = read.require::<Trigger>(row.objid)?;
+                    if roots.contains_key(&ObjectAddress::relation(trigger.tgrelid)) || !seen.insert(edge.dependent) {
+                        continue;
+                    }
+                    format!("trigger {} on table {}", quote(trigger.tgname), name(trigger.tgrelid)?)
+                } else if row.classid == Constraint::DEF.oid {
+                    let key = read.require::<Constraint>(row.objid)?;
+                    if roots.contains_key(&ObjectAddress::relation(key.conrelid)) { continue; }
+                    if !seen.insert(edge.dependent) { continue; }
+                    if key.contypid != Oid::INVALID {
+                        format!("constraint {}", quote(key.conname))
+                    } else {
+                        format!("constraint {} on table {}", quote(key.conname), name(key.conrelid)?)
+                    }
+                } else {
+                    continue;
+                };
+                blockers.push(crate::Dependent { object: label, via: via.clone() });
+            }
+        }
+        blockers.extend(sequence_blockers(read, root, self.path, |id| roots.contains_key(&id))?);
+        if blockers.is_empty() { return Ok(None); }
+        let table = read.require::<Class>(root.object_id)?;
+        let key = (i64::from(table.oid) << 16) | i64::from(root.sub_id);
+        let column = read.require::<Attribute>(key)?;
+        let kind = if table.relkind == "c" { "composite type" } else { "table" };
+        let label = format!("column {} of {kind} {}", quote(column.attname), name(table.oid)?);
+        Ok(Some(Error::ObjectInUse(label, blockers)))
+    }
+
     /// Each ALTER subcommand owns its drop policy. Build one closure so
     /// shared dependents are locked and removed only once.
     pub fn plan_deletions(
@@ -186,43 +370,57 @@ impl CatalogEdit<'_> {
             rows.iter().map(Dependency::edge).collect()
         }).or_else(|error| {
             if matches!(error, Error::DependentObjects) {
-                for root in roots.keys().filter(|r| r.class_id == Class::DEF.oid && r.sub_id > 0) {
-                    if roots[root] != DropBehavior::Restrict { continue; }
-                    let row = writer.read.require::<Class>(root.object_id)?;
-                    if row.relkind != "c" { continue; }
-                    let key = (i64::from(row.oid) << 16) | i64::from(root.sub_id);
-                    let column = writer.read.require::<Attribute>(key)?;
-                    let mut blockers = Vec::new();
-                    for dep in writer.read.incoming(*root)? {
-                        if dep.classid == Constraint::DEF.oid && dep.deptype == "n" {
-                            let key = writer.read.require::<Constraint>(dep.objid)?;
-                            let owner = writer.read.require::<Class>(key.conrelid)?;
-                            blockers.push(crate::Dependent::from(format!(
-                                "constraint {} on table {}", quote(key.conname), quote(owner.relname),
-                            )));
-                        }
+                for (&root, &mode) in &roots {
+                    if root.class_id != Constraint::DEF.oid || mode != DropBehavior::Restrict {
+                        continue;
                     }
+                    let blockers = drop_dependents(writer.read, root, self.path, |id| roots.contains_key(&id))?;
                     if !blockers.is_empty() {
-                        let label = format!("column {} of composite type {}", quote(column.attname), quote(row.relname));
+                        let key = writer.read.require::<Constraint>(root.object_id)?;
+                        let table = writer.read.resolver().with_search_path(self.path)
+                            .relation_label(key.conrelid)?.ok_or(Error::InvalidCatalog)?;
+                        let label = format!("constraint {} on table {table}", quote(key.conname));
                         return Err(Error::ObjectInUse(label, blockers));
                     }
                 }
+                for root in roots.keys().filter(|r| r.class_id == Class::DEF.oid && r.sub_id > 0) {
+                    if roots[root] != DropBehavior::Restrict { continue; }
+                    if let Some(blocked) = self.column_blockers(*root, &roots)? {
+                        return Err(blocked);
+                    }
+                }
                 for root in roots.keys().filter(|r| r.class_id == Class::DEF.oid && r.sub_id == 0) {
+                    let mut constraint_index = None;
                     for dependency in writer.read.outgoing(*root)? {
                         let edge = dependency.edge()?;
+                        if edge.kind == DependencyKind::PartitionPrimary
+                            && edge.dependent == *root && edge.referenced.class_id == Class::DEF.oid
+                            && !roots.contains_key(&edge.referenced)
+                        {
+                            let child = writer.read.require::<Class>(root.object_id)?;
+                            let parent = writer.read.require::<Class>(edge.referenced.object_id)?;
+                            if parent.relkind == "I" {
+                                return Err(Error::DependentIndex(child.relname, parent.relname));
+                            }
+                        }
                         if edge.kind == DependencyKind::Internal
                             && edge.dependent == *root && edge.referenced.class_id == Constraint::DEF.oid
                             && !roots.contains_key(&edge.referenced)
                         {
                             let owner = writer.read.require::<Constraint>(edge.referenced.object_id)?;
                             if owner.conindid == root.object_id {
-                                return Err(Error::ConstraintIndex {
+                                constraint_index = Some(Error::ConstraintIndex {
                                     index: writer.read.require::<Class>(root.object_id)?.relname,
                                     constraint: owner.conname,
                                     table: writer.read.require::<Class>(owner.conrelid)?.relname,
                                 });
                             }
                         }
+                    }
+                    // A pre-existing constraint may have been attached to
+                    // an index partition after acquiring its internal edge.
+                    if let Some(error) = constraint_index {
+                        return Err(error);
                     }
                     let mut rules = BTreeSet::new();
                     for dependency in writer.read.incoming(*root)? {
@@ -234,8 +432,8 @@ impl CatalogEdit<'_> {
                     let mut blockers = Vec::new();
                     for oid in rules {
                         let rule = writer.read.require::<Rewrite>(oid)?;
-                        if matches!(rule.ev_type.as_str(), "2" | "3") && !roots.contains_key(&ObjectAddress::relation(rule.ev_class)) {
-                            blockers.push(crate::Dependent::from(writer.insert_rule_description(&rule)?));
+                        if rule.is_write_rule() && !roots.contains_key(&ObjectAddress::relation(rule.ev_class)) {
+                            blockers.push(crate::Dependent::from(rule.description(writer.read)?));
                         }
                     }
                     if !blockers.is_empty() {
@@ -251,7 +449,7 @@ impl CatalogEdit<'_> {
         for address in &order {
             if address.class_id == Rewrite::DEF.oid && !roots.contains_key(address) {
                 let rule = writer.read.require::<Rewrite>(address.object_id)?;
-                if matches!(rule.ev_type.as_str(), "2" | "3") && !order.contains(&ObjectAddress::relation(rule.ev_class)) {
+                if rule.is_write_rule() && !order.contains(&ObjectAddress::relation(rule.ev_class)) {
                     let view = writer.read.require::<Class>(rule.ev_class)?;
                     self.lock_relation_path(view, catalog_storage::ObjectLockMode::AccessExclusive)?;
                 }
@@ -285,6 +483,13 @@ impl CatalogEdit<'_> {
                 let owner = writer.read.require::<Class>(table)?;
                 self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
+            if address.class_id == ForeignServer::DEF.oid && !roots.contains_key(address) {
+                self.lock_record(&writer.read.require::<ForeignServer>(address.object_id)?,
+                    catalog_storage::ObjectLockKind::SchemaMember, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            }
+            if address.class_id == Extension::DEF.oid && !roots.contains_key(address) {
+                self.lock_extension(&writer.read.require::<Extension>(address.object_id)?)?;
+            }
             if address.class_id == Proc::DEF.oid && !roots.contains_key(address) {
                 self.lock_procedure(address.object_id, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
@@ -303,11 +508,32 @@ impl CatalogEdit<'_> {
             let class = writer.read.require::<Class>(address.object_id)?;
             // Authorization belongs to explicit roots. A dependent view can
             // belong to another role even when the source is ours to drop.
-            if matches!(class.relkind.as_str(), "p" | "c" | "S" | "v") {
+            if matches!(class.relkind.as_str(), "p" | "c" | "S" | "v" | "f") {
                 self.lock_relation_path(class, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
         }
         let selected: BTreeSet<_> = order.iter().copied().collect();
+        // A referenced partition owns only the action branch. RESTRICT
+        // must report the surviving logical constraint, even on empty heaps.
+        for (&root, mode) in &roots {
+            if root.class_id != Class::DEF.oid || root.sub_id != 0 || *mode != DropBehavior::Restrict { continue; }
+            let read = writer.read;
+            let mut blockers = Vec::new();
+            let resolver = read.resolver().with_search_path(self.path);
+            let label = |id| resolver.relation_label(id)?.ok_or(Error::InvalidCatalog);
+            for mut key in read.children::<Constraint>(Oid(5003), root.object_id)? {
+                if key.conparentid == Oid::INVALID { continue; }
+                while key.conparentid != Oid::INVALID {
+                    key = read.require::<Constraint>(key.conparentid)?;
+                }
+                if !selected.contains(&ObjectAddress::constraint(key.oid)) {
+                    blockers.push(crate::Dependent::from(format!("constraint {} on table {}", quote(key.conname), label(key.conrelid)?)));
+                }
+            }
+            if !blockers.is_empty() {
+                return Err(Error::ObjectInUse(format!("table {}", label(root.object_id)?), blockers));
+            }
+        }
         // A normal dependency may remove a default while leaving both
         // its column and its table in place. Publish that schema change
         // together with any other column effects on the same owner.
@@ -404,6 +630,7 @@ fn deletion_order(
     pending.sort_unstable_by_key(|(_, mode)| *mode == DropBehavior::Cascade);
     let mut children = BTreeMap::new();
     let mut required = BTreeSet::new();
+    let mut owners = BTreeMap::new();
     while let Some((object, behavior)) = pending.pop() {
         if children.contains_key(&object) || children.contains_key(&object.parent()) {
             continue;
@@ -415,12 +642,15 @@ fn deletion_order(
                 && !roots.contains_key(&edge.referenced) {
                 return Err(Error::DependentObjects);
             }
-            if edge.kind != DependencyKind::Internal || edge.dependent != object {
+            if !matches!(edge.kind, DependencyKind::Internal | DependencyKind::Extension)
+                || edge.dependent != object
+            {
                 continue;
             }
             if roots.contains_key(&object) {
                 required.insert(edge.referenced);
             } else {
+                owners.insert(object, edge.referenced);
                 pending.push((edge.referenced, behavior));
             }
         }
@@ -455,7 +685,9 @@ fn deletion_order(
     let mut order = Vec::with_capacity(children.len());
     let mut visited = BTreeSet::new();
     let mut stack = Vec::new();
-    for &start in children.keys() {
+    // Start at the requested objects. An earlier attnum may itself depend
+    // on a later column and must not jump ahead of its siblings.
+    for &start in roots.keys().chain(children.keys()) {
         stack.push((covering(start), false));
         while let Some((object, expanded)) = stack.pop() {
             if expanded {
@@ -464,6 +696,12 @@ fn deletion_order(
                 stack.push((object, true));
                 for &child in children.get(&object).ok_or(Error::InvalidCatalog)? {
                     stack.push((covering(child), false));
+                    // A view depends on the source through its SELECT rule.
+                    // Visit the owner here so the rule precedes the view and
+                    // the view precedes the source, regardless of OID order.
+                    if let Some(&owner) = owners.get(&child) {
+                        stack.push((covering(owner), false));
+                    }
                 }
             }
         }
@@ -472,6 +710,59 @@ fn deletion_order(
 }
 
 impl DependencyClosure<'_> {
+    // Views outside the dropped schema are discovered through their
+    // sources. Visit newer objects first and reverse the postorder, so a
+    // view shared by two sources is reported once, after the later one.
+    fn order_external_views<'b>(
+        &self, order: &mut Vec<&'b ObjectAddress>, roots: &[ObjectAddress],
+    ) -> Result<(), Error> {
+        let read = self.writer.read;
+        let mut external = BTreeSet::new();
+        let mut users = BTreeMap::<ObjectAddress, BTreeSet<&ObjectAddress>>::new();
+        for &object in order.iter() {
+            if object.class_id != Class::DEF.oid || object.sub_id != 0 {
+                continue;
+            }
+            let class = read.require::<Class>(object.object_id)?;
+            if !matches!(class.relkind.as_str(), "v" | "m")
+                || roots.iter().any(|r| r.class_id == Namespace::DEF.oid && r.object_id == class.relnamespace)
+            {
+                continue;
+            }
+            let rule = read.select_rule(&class)?;
+            for dep in read.outgoing(ObjectAddress::rule(rule.oid))? {
+                let edge = dep.edge()?;
+                let source = edge.referenced.parent();
+                if edge.kind == DependencyKind::Normal && self.selected.contains(&source) {
+                    external.insert(*object);
+                    users.entry(source).or_default().insert(object);
+                }
+            }
+        }
+        if external.is_empty() {
+            return Ok(());
+        }
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<_> = order.iter().copied().filter(|o| !external.contains(o))
+            .map(|o| (o, false)).collect();
+        let mut result = Vec::with_capacity(order.len());
+        while let Some((object, done)) = stack.pop() {
+            if done {
+                result.push(object);
+            } else if visited.insert(*object) {
+                stack.push((object, true));
+                if let Some(views) = users.get(object) {
+                    stack.extend(views.iter().map(|&view| (view, false)));
+                }
+            }
+        }
+        if result.len() == order.len() {
+            result.reverse();
+            *order = result;
+        }
+        Ok(())
+    }
+
     /// Ordinary children are normal dependencies. Partition members are
     /// automatic dependencies and do not generate a DROP CASCADE notice.
     pub fn cascade_notices(
@@ -496,12 +787,51 @@ impl DependencyClosure<'_> {
                 }
             }
         }
+        // RESTRICT describes direct dependencies. CASCADE also reports
+        // objects reached through a chain of derived domain types.
+        if roots.iter().any(|root| root.class_id == TypeDefinition::DEF.oid) {
+            for id in self.order.iter().rev() {
+                if id.class_id != TypeDefinition::DEF.oid || roots.contains(id) {
+                    continue;
+                }
+                let ty = read.require::<TypeDefinition>(id.object_id)?;
+                if ty.typtype != "d" { continue; }
+                let label = format!("type {}", resolver.format_type(ty.oid, None)?);
+                let Some(parent) = tables.iter().position(|name| name == &label) else { continue };
+                let mut pos = parent + 1;
+                for user in resolver.type_dependents_except(ty.oid, |object| roots.contains(&object))? {
+                    if !tables.contains(&user.object) {
+                        tables.insert(pos, user.object);
+                        pos += 1;
+                    }
+                }
+            }
+        }
         let dropping_schema = roots.iter().any(|r| r.class_id == Namespace::DEF.oid);
         // Deletion is topological. Namespace members are reported in
         // creation order, independently of their catalog's class OID.
         let mut order = self.order.iter().rev().collect::<Vec<_>>();
-        if dropping_schema {
+        let dropping_extension = roots.iter().any(|r| r.class_id == Extension::DEF.oid);
+        if dropping_schema && roots.len() > 1 {
+            // The deletion report walks the root list backwards, while
+            // retaining creation order inside each dropped namespace.
+            let mut groups = std::collections::BTreeMap::new();
+            for &object in &order {
+                for dep in read.outgoing(*object)? {
+                    if dep.refclassid == Namespace::DEF.oid {
+                        if let Some(rank) = roots.iter().rev().position(|r| r.object_id == dep.refobjid) {
+                            groups.insert(*object, rank);
+                        }
+                        break;
+                    }
+                }
+            }
+            order.sort_by_key(|o| (groups.get(o).copied().unwrap_or(roots.len()), o.object_id));
+        } else if dropping_schema || dropping_extension {
             order.sort_by_key(|o| o.object_id);
+        }
+        if dropping_schema || roots.iter().all(|r| r.class_id == Class::DEF.oid && r.sub_id == 0) {
+            self.order_external_views(&mut order, roots)?;
         }
         for object in order {
             if roots.contains(object) { continue; }
@@ -527,6 +857,10 @@ impl DependencyClosure<'_> {
             if let Some(kind) = SupportKind::from_class(object.class_id) {
                 tables.push(kind.describe(read, object.object_id)?);
             }
+            if object.class_id == ForeignServer::DEF.oid {
+                let server = read.require::<ForeignServer>(object.object_id)?;
+                tables.push(format!("server {}", quote(server.srvname)));
+            }
             if dropping_schema && object.class_id == Statistics::DEF.oid {
                 let stats = read.require::<Statistics>(object.object_id)?;
                 if !self.selected.contains(&ObjectAddress::relation(stats.stxrelid)) {
@@ -535,25 +869,42 @@ impl DependencyClosure<'_> {
                 }
             }
             if dropping_schema && object.class_id == Operator::DEF.oid {
-                let op = read.require::<Operator>(object.object_id)?;
-                let schema = read.require::<Namespace>(op.oprnamespace)?;
-                tables.push(format!("operator {}.{}({},{})", quote(schema.nspname), op.oprname,
-                    resolver.format_type(op.oprleft, None)?, resolver.format_type(op.oprright, None)?));
+                tables.push(resolver.operator_label(object.object_id)?);
             }
             if dropping_schema && object.class_id == OperatorFamily::DEF.oid {
+                if read.outgoing(*object)?.iter().any(|dep| dep.deptype == "e") {
+                    continue;
+                }
                 let family = read.require::<OperatorFamily>(object.object_id)?;
                 let schema = read.require::<Namespace>(family.opfnamespace)?;
                 let method = crate::IndexMethod::from_oid(family.opfmethod)?;
                 tables.push(format!("operator family {}.{} for access method {}",
                     quote(schema.nspname), quote(family.opfname), method.name()));
             }
-            if dropping_schema && object.class_id == Proc::DEF.oid {
+            if dropping_schema && object.class_id == Extension::DEF.oid {
+                let module = read.require::<Extension>(object.object_id)?;
+                tables.push(format!("extension {}", quote(module.extname)));
+            }
+            if object.class_id == DefaultExpr::DEF.oid {
+                let value = read.require::<DefaultExpr>(object.object_id)?;
+                if !self.selected.contains(&ObjectAddress::relation(value.adrelid))
+                    && !roots.contains(&ObjectAddress::column(value.adrelid, value.adnum)?)
+                {
+                    let label = resolver.default_label(&value)?;
+                    if !tables.contains(&label) { tables.push(label); }
+                }
+            }
+            if object.class_id == Proc::DEF.oid && (dropping_schema || roots.iter().any(|r| r.class_id == Class::DEF.oid)) {
+                if read.outgoing(*object)?.iter().any(|dep| dep.deptype == "e") {
+                    continue;
+                }
                 let proc = read.require::<Proc>(object.object_id)?;
                 let args = proc.proargtypes.split_ascii_whitespace().map(|s| {
                     let oid = s.parse().map_err(|_| Error::InvalidCatalog)?;
                     resolver.format_type(Oid(oid), None)
                 }).collect::<Result<Vec<_>, Error>>()?;
-                tables.push(format!("function {}({})", resolver.function_label(proc.oid)?, args.join(",")));
+                let label = format!("function {}({})", resolver.function_label(proc.oid)?, args.join(","));
+                if !tables.contains(&label) { tables.push(label); }
             }
             if dropping_schema && object.class_id == TypeDefinition::DEF.oid {
                 let ty = read.require::<TypeDefinition>(object.object_id)?;
@@ -563,8 +914,9 @@ impl DependencyClosure<'_> {
             }
             if object.class_id == Rewrite::DEF.oid {
                 let rule = self.writer.read.require::<Rewrite>(object.object_id)?;
-                if matches!(rule.ev_type.as_str(), "2" | "3") && !self.selected.contains(&ObjectAddress::relation(rule.ev_class)) {
-                    tables.push(self.writer.insert_rule_description(&rule)?);
+                if rule.is_write_rule() && !self.selected.contains(&ObjectAddress::relation(rule.ev_class)) {
+                    let label = rule.description(read)?;
+                    if !tables.contains(&label) { tables.push(label); }
                 }
             }
             if object.class_id != Class::DEF.oid || object.sub_id != 0 {
@@ -572,7 +924,10 @@ impl DependencyClosure<'_> {
             }
             let row = self.writer.read.require::<Class>(object.object_id)?;
             let kind = match row.relkind.as_str() {
+                "f" => "foreign table",
                 "r" | "p" if row.relispartition == 0 => "table",
+                "i" if dropping_extension
+                    && !self.selected.contains(&ObjectAddress::relation(read.require::<IndexEntry>(row.oid)?.indrelid)) => "index",
                 // Include indirect views as well as the first layer. The
                 // closure contains each relation once, even for joins.
                 "v" => "view",
@@ -754,7 +1109,7 @@ impl DependencyClosure<'_> {
                         tables.push((ns.nspname, relation.relname, relation.oid));
                     }
                     "S" => retired.push(relation.root(read.db)?),
-                    "v" | "c" | "p" | "I" | "t" => {}
+                    "v" | "c" | "p" | "I" | "t" | "f" => {}
                     "i" => {
                         // Standalone secondary indexes must have a locked owner.
                         // A schema cascade also covers the owner in this plan.
@@ -885,7 +1240,9 @@ impl Writer<'_> {
         for dep in self.read.outgoing(object)? {
             self.remove(&dep)?;
         }
-        if classid == Class::DEF.oid || classid == Constraint::DEF.oid || classid == Statistics::DEF.oid {
+        if classid == Class::DEF.oid || classid == Constraint::DEF.oid
+            || classid == Statistics::DEF.oid || classid == Trigger::DEF.oid
+            || classid == Proc::DEF.oid || classid == TypeDefinition::DEF.oid {
             self.remove_comments(object)?;
         }
         if object.sub_id != 0 {
@@ -898,6 +1255,9 @@ impl Writer<'_> {
         match classid {
             id if id == Class::DEF.oid => {
                 let class = self.read.require::<Class>(oid)?;
+                if class.relkind == "f" {
+                    self.remove(&self.read.require::<ForeignTable>(oid)?)?;
+                }
                 if class.relkind == "S" {
                     self.remove(&self.read.require::<Sequence>(oid)?)?;
                 }
@@ -908,6 +1268,9 @@ impl Writer<'_> {
                     self.remove(&self.read.require::<IndexEntry>(oid)?)?;
                 }
                 for attr in self.read.all_attributes(oid)? {
+                    if let Some(stats) = self.read.get::<Statistic>(attr._key)? {
+                        self.remove(&stats)?;
+                    }
                     self.remove_column_acl(&attr)?;
                     self.remove(&attr)?;
                 }
@@ -917,7 +1280,15 @@ impl Writer<'_> {
             id if id == Rewrite::DEF.oid => {
                 let rule = self.read.require::<Rewrite>(oid)?;
                 self.remove(&rule)?;
-                if matches!(rule.ev_type.as_str(), "2" | "3") {
+                if rule.is_write_rule() {
+                    if let Some(owner) = self.read.get::<Class>(rule.ev_class)? {
+                        if owner.relkind != "v" && !self.read.children::<Rewrite>(Oid(2693), owner.oid)?
+                            .iter().any(|r| r.oid != rule.oid) {
+                            let mut next = owner.clone();
+                            next.relhasrules = 0;
+                            self.change(Some(&owner), Some(&next))?;
+                        }
+                    }
                     self.invalidate_relation(rule.ev_class)?;
                 }
             }
@@ -927,7 +1298,14 @@ impl Writer<'_> {
                 self.change_owned(Some(&ns), None)?;
             }
             id if id == Cast::DEF.oid => self.remove(&self.read.require::<Cast>(oid)?)?,
-            id if id == Operator::DEF.oid => self.change_owned(Some(&self.read.require::<Operator>(oid)?), None)?,
+            id if id == Operator::DEF.oid => {
+                let op = self.read.require::<Operator>(oid)?;
+                if op.oprnegate != Oid::INVALID {
+                    let peer = self.read.require::<Operator>(op.oprnegate)?;
+                    self.change(Some(&peer), Some(&Operator { oprnegate: Oid::INVALID, ..peer.clone() }))?;
+                }
+                self.change_owned(Some(&op), None)?;
+            }
             id if id == OperatorClass::DEF.oid => self.remove(&self.read.require::<OperatorClass>(oid)?)?,
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,
             id if id == AccessProcedure::DEF.oid => self.remove(&self.read.require::<AccessProcedure>(oid)?)?,
@@ -936,10 +1314,20 @@ impl Writer<'_> {
                 self.remove_statistics_data(oid)?;
                 self.change_owned(Some(&self.read.require::<Statistics>(oid)?), None)?;
             }
+            id if id == ForeignServer::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignServer>(oid)?), None)?,
+            id if id == ForeignDataWrapper::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignDataWrapper>(oid)?), None)?,
+            id if id == Extension::DEF.oid => self.remove(&self.read.require::<Extension>(oid)?)?,
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
-            id if id == Policy::DEF.oid => self.remove(&self.read.require::<Policy>(oid)?)?,
+            id if id == Policy::DEF.oid => {
+                for dep in self.read.all::<SharedDependency>()? {
+                    if dep.dbid == Oid(self.read.db.0) && dep.classid == id && dep.objid == oid {
+                        self.remove(&dep)?;
+                    }
+                }
+                self.remove(&self.read.require::<Policy>(oid)?)?;
+            }
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,
             id if id == LargeObject::DEF.oid => {
                 let row = self.read.require::<LargeObjectMetadata>(oid)?;
@@ -1051,9 +1439,7 @@ mod tests {
             [part, owner]
         );
         let order = plan(&[source], Cascade, &edges).unwrap();
-        assert_eq!(order.len(), 3);
-        assert_eq!(order[0], part);
-        assert!(order.contains(&owner));
+        assert_eq!(order, [part, owner, source]);
     }
 
     #[test]

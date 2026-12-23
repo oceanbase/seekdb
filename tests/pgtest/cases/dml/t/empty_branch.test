@@ -1,0 +1,21 @@
+--disable_query_log
+create temp table preserved_key (k bigint, flag bigint);
+insert into preserved_key values (4,1),(4,2),(5,null),(7,0);
+vacuum preserved_key;
+explain (costs off)
+select * from preserved_key a left join
+  (preserved_key b left join preserved_key c full join preserved_key d on false on false)
+  left join preserved_key e on b.k=e.k
+on b.flag=1;
+select a.k,a.flag,b.k,b.flag,c.k,c.flag,d.k,d.flag,e.k,e.flag from preserved_key a left join
+  (preserved_key b left join preserved_key c full join preserved_key d on false on false)
+  left join preserved_key e on b.k=e.k
+on b.flag=1 order by a.flag,e.flag;
+select a.k,b.k,c.k,d.k,e.k from preserved_key a left join
+  (preserved_key b left join preserved_key c full join preserved_key d on false on false)
+  left join preserved_key e on b.k=e.k
+on b.flag=8 order by a.k;
+select a.k,b.k,c.k,d.k,e.k from preserved_key a left join
+  (preserved_key b left join preserved_key c full join preserved_key d on false on false)
+  left join preserved_key e on b.k=e.k
+on c.flag=1 order by a.k;

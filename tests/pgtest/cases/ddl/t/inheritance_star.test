@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TEMP TABLE base_stock (old_key int);
+CREATE TEMP TABLE branch_stock (amount int) INHERITS (base_stock);
+CREATE TEMP TABLE local_stock () INHERITS (branch_stock);
+INSERT INTO base_stock VALUES (NULL);
+INSERT INTO branch_stock VALUES (2, 15);
+INSERT INTO local_stock VALUES (4, NULL);
+ALTER TABLE base_stock* RENAME COLUMN old_key TO item;
+ALTER TABLE branch_stock* RENAME COLUMN amount TO remaining;
+ALTER TABLE base_stock* ADD COLUMN details text;
+SELECT item, remaining FROM branch_stock* WHERE remaining NOTNULL;
+SELECT item FROM base_stock* WHERE item ISNULL;
+SELECT item, details ISNULL AS empty, remaining NOTNULL AS known FROM local_stock;
+SELECT relname, reltoastrelid <> 0 AS toast FROM pg_class
+ WHERE oid::regclass IN ('base_stock', 'branch_stock', 'local_stock') ORDER BY 1;

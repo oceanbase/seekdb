@@ -1,0 +1,16 @@
+--disable_query_log
+create table item(id int primary key, n int, doubled int generated always as (n*2) virtual);
+insert into item values(1,1),(2,2),(3,3);
+begin;
+declare items cursor for select * from item order by id for update;
+fetch 1 from items;
+update item set n=4 where current of items;
+select * from item where id=1;
+delete from item where current of items;
+fetch next from items;
+update item set n=5 where current of items;
+commit;
+select * from item order by id;
+--error 34000
+fetch 1 from items;
+drop table item;

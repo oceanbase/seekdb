@@ -1,0 +1,25 @@
+--disable_query_log
+SET DateStyle TO 'ISO, MDY';
+CREATE TEMP TABLE sales(id int NOT NULL, sold date NOT NULL, quantity int);
+CREATE TEMP TABLE early(CHECK(sold < DATE '2026-01-01')) INHERITS (sales);
+CREATE TEMP TABLE recent(quantity int, sold date NOT NULL, id int NOT NULL, CHECK(sold >= DATE '2026-01-01'));
+ALTER TABLE recent INHERIT sales;
+ALTER TABLE sales ADD CONSTRAINT base_only CHECK(id=0) NO INHERIT;
+INSERT INTO early VALUES (1,'2025-12-31',9);
+INSERT INTO recent VALUES (7,'2026-01-01',1);
+EXPLAIN (COSTS OFF)
+MERGE INTO sales t USING (VALUES (1,DATE '2026-01-01')) s(id,d)
+ON t.id=s.id AND t.sold=s.d
+WHEN NOT MATCHED THEN INSERT VALUES(0,s.d,10);
+MERGE INTO sales t USING (VALUES (1,DATE '2026-01-01')) s(id,d)
+ON t.id=s.id AND t.sold=s.d
+WHEN NOT MATCHED THEN INSERT VALUES(0,s.d,10);
+MERGE INTO sales t USING (VALUES (2,DATE '2026-01-01')) s(id,d)
+ON t.id=s.id AND t.sold=s.d
+WHEN NOT MATCHED THEN INSERT VALUES(0,s.d,20);
+SET constraint_exclusion=off;
+MERGE INTO sales t USING (VALUES (1,DATE '2025-12-31')) s(id,d)
+ON t.id=s.id AND t.sold=s.d
+WHEN NOT MATCHED THEN INSERT VALUES(0,s.d,30);
+SELECT tableoid::regclass,* FROM sales ORDER BY quantity;
+RESET constraint_exclusion;

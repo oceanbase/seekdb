@@ -1,0 +1,23 @@
+oid	pronargs	pronargdefaults	provariadic	provolatile
+1269	1	0	0	s
+3217	2	0	25	i
+3262	2	1	0	i
+3305	4	1	0	i
+3940	2	0	25	i
+oid	castsource	casttarget	castmethod
+10172	1082	1114	f
+10173	1082	1184	f
+10234	114	3802	i
+10235	3802	114	i
+normal	compact	part	op
+{"k": [null, {"x": 2}, null]}	{"k": [{"x": 2}]}	2	2
+normal	compact	part	op
+{"k": [null, {"x": 2}, null]}	{"k": [{"x": 2}]}	2	2
+result
+2
+result
+null
+result
+NULL
+created	unchanged
+{"a": true}	{}

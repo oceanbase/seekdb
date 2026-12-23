@@ -59,11 +59,46 @@ pub enum DateRepresentation {
     Calendar,
 }
 
-/// Offset lookup in the SQL session's time zone. Local lookup selects the
-/// offset for ambiguous times and rejects gaps according to session policy.
+/// Resolve seconds east of UTC at an instant or at a local wall time.
 pub trait TimestampTimeZone {
+    fn abbreviation_at_utc(&self, seconds: i64) -> Option<String>;
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error>;
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
+}
+
+// PostgreSQL timestamps extend beyond Jiff's civil date range. After the
+// last zone transition, recurring rules repeat with the Gregorian cycle.
+// Shift only the lookup, preserving the original timestamp for arithmetic.
+fn zone_lookup_second(seconds: i64) -> i64 {
+    const CYCLE: i64 = 146_097 * 86_400;
+    const BASE: i64 = 13_569_465_600; // 2400-01-01 UTC
+    if seconds > jiff::Timestamp::MAX.as_second() - 86_400 {
+        BASE + (seconds - BASE) % CYCLE
+    } else {
+        seconds
+    }
+}
+
+impl TimestampTimeZone for jiff::tz::TimeZone {
+    fn abbreviation_at_utc(&self, seconds: i64) -> Option<String> {
+        let instant = jiff::Timestamp::from_second(zone_lookup_second(seconds)).ok()?;
+        Some(self.to_offset_info(instant).abbreviation().into())
+    }
+
+    fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {
+        let instant = jiff::Timestamp::from_second(zone_lookup_second(seconds)).map_err(|_| Error::InvalidTemporal)?;
+        Ok(self.to_offset(instant).seconds())
+    }
+
+    fn offset_at_local(&self, seconds: i64) -> Result<i32, Error> {
+        let seconds = zone_lookup_second(seconds);
+        let wall = jiff::Timestamp::from_second(seconds).map_err(|_| Error::InvalidTemporal)?;
+        // PostgreSQL uses the later instant for a gap (pre-transition offset)
+        // and for a fold (post-transition offset).
+        let instant = self.to_ambiguous_timestamp(jiff::tz::TimeZone::UTC.to_datetime(wall))
+            .later().map_err(|_| Error::InvalidTemporal)?;
+        i32::try_from(seconds - instant.as_second()).map_err(|_| Error::InvalidTemporal)
+    }
 }
 
 /// Inputs for temporal conversion. The statement timestamp is UTC in microseconds.
@@ -80,7 +115,143 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 const DAYS_BEFORE_EPOCH: i64 = 719_527;
 const MAX_TIME_MICROSECONDS: i64 = (838 * 3600 + 59 * 60 + 59) * MICROS_PER_SECOND;
 
+/// PostgreSQL numeric offsets are east of UTC and bounded by 15:59:59.
+/// Parse only the suffix, leaving validation of the civil time to Temporal.
+fn numeric_offset(text: &[u8]) -> Option<i32> {
+    fn digits(bytes: &[u8]) -> Option<i32> {
+        if !(1..=2).contains(&bytes.len()) || !bytes.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        Some(bytes.iter().fold(0, |n, b| n * 10 + i32::from(*b - b'0')))
+    }
+    let (sign, rest) = text.split_first()?;
+    let (hours, minutes, seconds) = match rest {
+        [h1, h2, m1, m2] if *h2 != b':' => (digits(&[*h1, *h2])?, digits(&[*m1, *m2])?, 0),
+        _ => {
+            let mut parts = rest.split(|b| *b == b':');
+            let hours = digits(parts.next()?)?;
+            let minutes = digits(parts.next().unwrap_or(b"00"))?;
+            let seconds = digits(parts.next().unwrap_or(b"00"))?;
+            if parts.next().is_some() {
+                return None;
+            }
+            (hours, minutes, seconds)
+        }
+    };
+    if hours > 15 || minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let offset = hours * 3600 + minutes * 60 + seconds;
+    match sign {
+        b'+' => Some(offset),
+        b'-' => Some(-offset),
+        _ => None,
+    }
+}
+
 impl Temporal {
+    /// PostgreSQL reserves both endpoints. Preserve them across epoch and
+    /// time zone conversions so comparisons use the ordinary signed order.
+    pub fn timestamp_infinity(micros: i64) -> Option<&'static str> {
+        match micros {
+            i64::MAX => Some("infinity"),
+            i64::MIN => Some("-infinity"),
+            _ => None,
+        }
+    }
+
+    pub fn parse_timestamp_infinity(input: &[u8]) -> Option<i64> {
+        let text = input.trim_ascii();
+        if text.eq_ignore_ascii_case(b"infinity") || text.eq_ignore_ascii_case(b"+infinity") {
+            Some(i64::MAX)
+        } else if text.eq_ignore_ascii_case(b"-infinity") {
+            Some(i64::MIN)
+        } else {
+            None
+        }
+    }
+
+    /// ISO PostgreSQL wire and cast representation of a UTC instant.
+    pub fn timestamptz_text(micros: i64, offset: i32) -> Option<String> {
+        use std::fmt::Write;
+        if let Some(text) = Self::timestamp_infinity(micros) {
+            return Some(text.to_owned());
+        }
+        let local = micros.checked_add(i64::from(offset) * MICROS_PER_SECOND)?;
+        let mut text = Self::DateTime(Some(local)).iso_text()?;
+        let seconds = offset.unsigned_abs();
+        text.push(if offset < 0 { '-' } else { '+' });
+        write!(text, "{:02}", seconds / 3600).ok()?;
+        if seconds % 3600 != 0 {
+            write!(text, ":{:02}", seconds / 60 % 60).ok()?;
+        }
+        if seconds % 60 != 0 {
+            write!(text, ":{:02}", seconds % 60).ok()?;
+        }
+        Some(text)
+    }
+
+    /// Resolve a local timestamp to absolute microseconds exactly once, at
+    /// input. Both SQL literals and text-format Bind parameters use this path.
+    pub fn parse_timestamptz(
+        input: &[u8],
+        precision: FractionalSecondsPrecision,
+        zone: Option<&dyn TimestampTimeZone>,
+    ) -> Option<i64> {
+        if let Some(value) = Self::parse_timestamp_infinity(input) {
+            return Some(value);
+        }
+        let text = input.trim_ascii();
+        let (civil, offset) = match text
+            .get(10..)?
+            .iter()
+            .position(|b| matches!(b, b'+' | b'-' | b'z' | b'Z'))
+        {
+            Some(i) => {
+                let (civil, suffix) = text.split_at(10 + i);
+                let offset = if suffix.eq_ignore_ascii_case(b"Z") {
+                    0
+                } else {
+                    numeric_offset(suffix)?
+                };
+                (civil.trim_ascii_end(), Some(offset))
+            }
+            None => (text, None),
+        };
+        let mut normalized;
+        let civil = if civil.len() == 10 {
+            normalized = civil.to_vec();
+            normalized.extend_from_slice(b" 00:00:00");
+            normalized.as_slice()
+        } else if civil.get(10) == Some(&b'T') || civil.len() == 16 {
+            normalized = civil.to_vec();
+            if normalized[10] == b'T' {
+                normalized[10] = b' ';
+            }
+            if normalized.len() == 16 {
+                normalized.extend_from_slice(b":00");
+            }
+            normalized.as_slice()
+        } else {
+            civil
+        };
+        let Self::DateTime(Some(micros)) = Self::parse_canonical_literal(
+            civil,
+            TemporalType::DateTime(precision),
+            DateRepresentation::Epoch,
+            FractionalSecondsMode::Round,
+        )?
+        else {
+            return None;
+        };
+        let seconds = match (offset, zone) {
+            (Some(seconds), _) => seconds,
+            (None, Some(zone)) => zone.offset_at_local(micros.div_euclid(1_000_000)).ok()?,
+            (None, None) => 0,
+        };
+        micros.checked_sub(i64::from(seconds) * 1_000_000)
+    }
+
     /// After canonical parsing fails, distinguish a valid field layout
     /// with impossible values from a malformed date or timestamp.
     pub fn field_overflow(text: &[u8]) -> bool {
@@ -348,7 +519,7 @@ fn shift_by_zone(
     let Some(zone) = zone else {
         return Ok(value);
     };
-    let seconds = value / MICROS_PER_SECOND;
+    let seconds = value.div_euclid(MICROS_PER_SECOND);
     let offset = if to_local { zone.offset_at_utc(seconds)? } else { zone.offset_at_local(seconds)? };
     let offset = i64::from(offset) * MICROS_PER_SECOND;
     let shifted = if to_local { value.checked_add(offset) } else { value.checked_sub(offset) };
@@ -399,6 +570,19 @@ fn adjust_epoch(
 }
 
 impl CalendarDateTime {
+    /// Calendar arithmetic clamps an overflowing day to the last day of
+    /// the destination month, keeping the local time of day.
+    pub fn add_months(mut self, months: i64) -> Option<Self> {
+        let month = (i64::from(self.date.year) * 12 + i64::from(self.date.month) - 1).checked_add(months)?;
+        if !(0..120_000).contains(&month) {
+            return None;
+        }
+        self.date.year = (month / 12) as u16;
+        self.date.month = (month % 12 + 1) as u8;
+        self.date.day = self.date.day.min(self.date.days_in_month());
+        Some(self)
+    }
+
     pub fn from_epoch(epoch: Option<i64>) -> Option<Self> {
         let Some(epoch) = epoch else {
             return Some(Self::default());

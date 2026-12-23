@@ -213,6 +213,7 @@ impl DuplicateKeyScope<'_, '_> {
             return Err(LookupError::AmbiguousColumn(
                 name.to_vec(),
                 ColumnScope::FieldList,
+                Some(path[0].span().start),
             ));
         }
         match target_scope() {
@@ -281,6 +282,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
+    resolved: Option<&catalog_types::Table>,
     catalog: &C,
 ) -> error::Result<Option<BoundInsert<'sql>>> {
     let Some((target, columns)) = syntax.simple_insert_target() else {
@@ -290,8 +292,10 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     let Some(explicit_columns) = columns
         .iter()
         .map(|column| {
-            let (column, subscript) = Subscript::split(column);
-            let [name] = column.column_path()? else { return None };
+            let (column, subscript) = Subscript::split(column, context.catalog_types);
+            let path = column.column_path()?;
+            if path.len() != 1 && subscript.is_none() { return None; }
+            let name = path.first()?;
             let valid = context.catalog_types || ordinary_identifier(name.as_text()) || unicode_identifier(name.as_text());
             (valid && !name.as_text().starts_with(b"__")).then_some((name, subscript))
         })
@@ -300,13 +304,10 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let Some(table) = bind_write_target(
-        target, original_sql, context, crate::view::WriteTargetMode::AssignColumns, catalog,
+        target, original_sql, context, crate::view::WriteTargetMode::AssignColumns, resolved, catalog,
     )? else {
         return Ok(None);
     };
-    if table.has_triggers {
-        return Ok(None);
-    }
 
     if let Some(input) = syntax.insert_set_assignments() {
         let scope = Namespace::from_tables(std::slice::from_ref(&table));
@@ -337,7 +338,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
                         }
                         LookupError::UnknownColumn(name.to_vec(), ColumnScope::FieldList, None).into()
                     })?;
-                // Only element assignments may repeat a target column.
+                // Only partial assignments may repeat a target column.
                 let partial = subscript.is_some();
                 if let Some(previous) = seen.insert(column.id, partial) {
                     if !previous || !partial {
@@ -468,6 +469,31 @@ fn bind_assignments<'sql, C: BindingCatalog>(
     })
 }
 
+// A domain over an array is a scalar at the next array level.
+// Bare multidimensional input has one element type at every depth.
+fn validate_nested_array(
+    catalog: &dyn crate::catalog::Builtins, target: &sql_types::SqlType,
+    expression: &query::Expr, column: &[u8], offset: usize,
+) -> error::Result<()> {
+    let Some(element) = target.base_type().record_element() else { return Ok(()) };
+    let Some(source) = expression.sql_type() else { return Ok(()) };
+    if source.base_type() == target.base_type()
+        || !(source.base_type().oid().is_true_array() || source.base_type().record_element().is_some())
+    {
+        return Ok(());
+    }
+    let Some(domain) = catalog.domain_type(element)? else { return Ok(()) };
+    if domain.base_type().record_element().is_some() || domain.base_type().oid().is_true_array() {
+        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH, format!(
+            r#"column "{}" is of type {} but expression is of type {}"#,
+            String::from_utf8_lossy(column), catalog.type_label(target.oid())?, catalog.type_label(source.oid())?,
+        ));
+        report.hint = Some("You will need to rewrite or cast the expression.".into());
+        return Err(report.at_offset(offset).into());
+    }
+    Ok(())
+}
+
 fn bind_rows<'sql, C: BindingCatalog>(
     input: impl ExactSizeIterator<Item = &'sql [Node]>,
     table: &ScopedTable<'sql>,
@@ -480,6 +506,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
         RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => table,
         _ => unreachable!("a named INSERT target resolves to a table or view"),
     };
+    let multirow = input.len() > 1;
     // A PG VALUES expression has no old tuple. Neither its subscript
     // nor the value expression can read the target table.
     let scope = if context.catalog_types {
@@ -519,8 +546,10 @@ fn bind_rows<'sql, C: BindingCatalog>(
                 prefix: Vec::new(),
                 error: {
                     let report = crate::diagnostic::insert_width(columns.len(), values.len());
-                    match values.get(columns.len()) {
-                        Some(extra) if context.catalog_types => report.at_offset(extra.span().start).into(),
+                    let unmatched = values.get(columns.len())
+                        .or_else(|| targets.get(values.len()).map(|(field, _)| *field));
+                    match unmatched {
+                        Some(node) if context.catalog_types => report.at_offset(node.span().start).into(),
                         _ => report.into(),
                     }
                 },
@@ -544,7 +573,48 @@ fn bind_rows<'sql, C: BindingCatalog>(
                             error = Some(crate::diagnostic::generated_insert(&target.name, &column.name, context.catalog_types));
                             break;
                         }
-                        Ok(Some(value)) => AssignmentValue::Scalar(value),
+                        Ok(Some(mut expr)) => {
+                            if multirow && context.catalog_types && expr.contains_set_returning_call() {
+                                error = Some(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                                    "set-returning functions are not allowed in VALUES")
+                                    .at_offset(value.span().start).into());
+                                break;
+                            }
+                            if context.catalog_types && subscript.is_none() {
+                                if let Some(builtins) = catalog.builtins() {
+                                    let base = column.column_type.sql_type.base_type();
+                                    if (base.record_element().is_some() || base.is_composite())
+                                        && matches!(&expr, query::Expr::Literal(lit) if lit.form == query::LiteralForm::Text)
+                                    {
+                                        match crate::overload::container_input(
+                                            builtins, expr, base.clone(),
+                                            sql_types::postgres::routines::Coercion::Assignment, value.span().start,
+                                        ) {
+                                            Ok(input) => expr = input,
+                                            Err(diagnostic) => {
+                                                error = Some(diagnostic);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if let Err(diagnostic) = validate_nested_array(
+                                        builtins, &column.column_type.sql_type, &expr,
+                                        &column.name, value.span().start,
+                                    ) {
+                                        error = Some(diagnostic);
+                                        break;
+                                    }
+                                }
+                                if let Err(diagnostic) = crate::overload::validate_literal(
+                                    &expr, column.column_type.sql_type.base_type().oid(),
+                                    column.column_type.sql_type.base_type().typmod(), Some(crate::boolean::offset(value)), context.temporal_converter,
+                                ) {
+                                    error = Some(diagnostic);
+                                    break;
+                                }
+                            }
+                            AssignmentValue::Scalar(expr)
+                        }
                         Ok(None) => return None,
                         Err(diagnostic) => {
                             error = Some(inaccessible_column(diagnostic, table, catalog));
@@ -555,7 +625,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                 if let Some(subscript) = subscript {
                     match subscript.bind(
                         &scope, context, catalog,
-                        column.column_type.sql_type.oid(), assignment, value.span().start,
+                        &column.column_type.sql_type, assignment, value.span().start,
                     ) {
                         Ok(value) => prefix.push(value),
                         Err(diagnostic) => {
@@ -605,7 +675,7 @@ fn inaccessible_column(error: error::Error, table: &ScopedTable<'_>, catalog: &i
 fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
     use crate::predicate::PredicateInput;
     match operand {
-        OperandInput::Constant(_)
+        OperandInput::Constant(_) | OperandInput::BitString(..)
         | OperandInput::Temporal(..) | OperandInput::StatementTimestamp { .. }
         | OperandInput::Parameter(_)
         | OperandInput::PlVariable { .. }
@@ -616,10 +686,11 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Call(call) => call.scalar_arguments()
             .is_some_and(|args| args.iter().all(|value| is_insert_scalar(value, allow_predicate))),
-        OperandInput::Record(operands) | OperandInput::Array(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(operands) => operands
+        OperandInput::MinMax(_, operands) | OperandInput::Record(operands) | OperandInput::Array(_, _, operands) | OperandInput::ArrayComparison(_, _, _, operands) | OperandInput::Subscript(_, _, operands) | OperandInput::Coalesce(operands, _) | OperandInput::NullIf(operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::NamedCast(value, ..)
+        OperandInput::Field(value, ..)
+        | OperandInput::NamedCast(value, ..)
         | OperandInput::UnaryOperator(_, value)
         | OperandInput::ConvertCharset { value, .. }
         | OperandInput::Collate { value, .. } => is_insert_scalar(value, allow_predicate),

@@ -1,0 +1,54 @@
+--disable_query_log
+CREATE TABLE packets(k int);
+CREATE TABLE relay(k int);
+CREATE TABLE audit(k int);
+--delimiter //
+CREATE FUNCTION send_packet() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO relay VALUES (NEW.k);
+  RETURN NEW;
+END;
+$$//
+CREATE FUNCTION receive_packet() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.k = 1 THEN ALTER TABLE relay ADD PRIMARY KEY (k);
+  ELSIF NEW.k = 2 THEN CREATE INDEX ON relay (k);
+  ELSIF NEW.k = 3 THEN ALTER TABLE packets ADD COLUMN b int;
+  ELSIF NEW.k = 4 THEN DROP TABLE packets;
+  ELSIF NEW.k = 5 THEN EXECUTE 'TRUNCATE packets';
+  ELSIF NEW.k = 6 THEN EXECUTE 'CREATE INDEX ON packets (k)';
+  ELSE
+    ALTER TABLE audit ADD COLUMN source text;
+    INSERT INTO audit VALUES(NEW.k,TG_TABLE_NAME);
+  END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER send BEFORE INSERT ON packets FOR EACH ROW EXECUTE FUNCTION send_packet();
+CREATE TRIGGER receive BEFORE INSERT ON relay FOR EACH ROW EXECUTE FUNCTION receive_packet();
+--error 55006
+INSERT INTO packets VALUES (1);
+--error 55006
+INSERT INTO packets VALUES (2);
+--error 55006
+INSERT INTO packets VALUES (3);
+--error 55006
+INSERT INTO packets VALUES (4);
+--error 55006
+INSERT INTO packets VALUES (5);
+--error 55006
+INSERT INTO packets VALUES (6);
+BEGIN;
+INSERT INTO packets VALUES (7);
+ALTER TABLE packets ADD COLUMN processed bool DEFAULT true;
+CREATE INDEX ON relay(k);
+SELECT * FROM audit;
+SELECT * FROM relay;
+SELECT * FROM packets;
+ROLLBACK;
+SELECT count(*) FROM relay;
+SELECT count(*) FROM packets;
+DROP TABLE packets,relay,audit;
+DROP FUNCTION send_packet();
+DROP FUNCTION receive_packet();

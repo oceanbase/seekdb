@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE tree_nodes(id int PRIMARY KEY, parent int);
+INSERT INTO tree_nodes VALUES(1,NULL),(2,1),(3,2),(4,1),(5,NULL);
+WITH RECURSIVE nodes AS MATERIALIZED (
+    SELECT id,parent,gen_random_uuid() AS token FROM tree_nodes
+), roots AS (
+    SELECT id,token FROM nodes WHERE parent IS NULL
+), descendants(id,root_id,token) AS (
+    SELECT id,id,token FROM roots
+    UNION ALL
+    SELECT n.id,d.root_id,n.token FROM nodes n JOIN descendants d ON n.parent=d.id
+), sizes AS (
+    SELECT root_id,count(*) AS n FROM descendants GROUP BY root_id
+)
+SELECT d.id,d.root_id,s.n,d.token=n.token AS same_token
+FROM descendants d JOIN nodes n ON n.id=d.id JOIN sizes s ON s.root_id=d.root_id ORDER BY d.id;
+WITH RECURSIVE steps(n) AS MATERIALIZED (
+    SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<4
+)
+SELECT n FROM steps ORDER BY n;
+DROP TABLE tree_nodes;

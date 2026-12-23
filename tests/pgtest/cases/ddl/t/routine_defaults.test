@@ -1,0 +1,23 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+--delimiter //
+CREATE FUNCTION add_defaults(a int,b int DEFAULT 5,c int = 3) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT a + b + c $$//
+CREATE FUNCTION by_position(int DEFAULT 9) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$//
+CREATE FUNCTION earlier(shift_by interval DEFAULT interval '7 days') RETURNS timestamptz LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN '2024-03-10 15:50+00'::timestamptz - shift_by;
+END $$//
+--error 42P13
+CREATE FUNCTION bad_defaults(a int DEFAULT 3,b int) RETURNS int LANGUAGE sql AS $$ SELECT a+b $$//
+--delimiter ;
+SELECT add_defaults(1) AS one_arg,add_defaults(1,10) AS two_args,add_defaults(1,10,2) AS three_args;
+SELECT by_position() AS omitted,by_position(NULL) AS explicit_null;
+SELECT earlier() AS default_time, earlier(interval '1 day') AS supplied;
+--delimiter //
+CREATE OR REPLACE FUNCTION by_position(int DEFAULT 15) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$//
+--delimiter ;
+SELECT by_position() AS changed;
+DROP FUNCTION earlier(interval);
+DROP FUNCTION by_position(int);
+DROP FUNCTION add_defaults(int,int,int);
+RESET TIME ZONE;

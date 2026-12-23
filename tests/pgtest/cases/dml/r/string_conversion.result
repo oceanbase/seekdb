@@ -1,0 +1,8 @@
+titled	first_mapping	shortened
+Foo-2bar Three	xcdxx	真a
+binary_digits	octal_digits	hex_digits
+10011	777	fffd
+bits	wide_bits	negative	negative_oct
+32	64	fffffffe	1777777777777777777777
+pair	mixed	literal
+😀	😀	a\bc

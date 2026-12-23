@@ -1,0 +1,22 @@
+--disable_query_log
+create temp table owners (id int);
+create temp table coords (id int, x int, y int);
+create temp table points (keyval int, owner_id int, label text);
+insert into owners values (2), (null), (1), (2);
+insert into coords values (10, 1, 2), (20, 2, 1), (30, 3, 4), (40, null, 3);
+insert into points values (3, 2, 'a'), (3, 2, 'b'), (7, 1, 'c'), (7, 3, 'd'), (null, 1, 'e'), (3, null, 'f');
+set from_collapse_limit = 1;
+select o.id, m.* from owners o,
+ lateral (select c.id as coord, v.n, p.label, p.owner_id from coords c,
+          lateral (select c.x as n offset 0) v
+          join points p on p.owner_id = o.id
+          where p.keyval = c.y + v.n) m
+ order by 1,2,4;
+create index points_key on points(keyval);
+select o.id, m.* from owners o,
+ lateral (select c.id as coord, v.n, p.label, p.owner_id from coords c,
+          lateral (select c.x as n offset 0) v
+          join points p on o.id = p.owner_id
+          where v.n + c.y = p.keyval) m
+ order by 1,2,4;
+reset from_collapse_limit;

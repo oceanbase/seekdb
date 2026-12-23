@@ -798,6 +798,12 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
         dropped: None,
         missing: None,
     };
+    let mut image = storage_row::Encoder::with_capacity(32);
+    image.push(storage_row::Layout::WRITER_XID, Some(&42_u32.to_le_bytes())).unwrap();
+    let original = image.finish_image(0).unwrap();
+    let mut fields = storage_row::Encoder::with_capacity(40);
+    fields.push(17, Some(b"added")).unwrap();
+    let image = fields.finish_image(1).unwrap();
     let first = Layout::new(0, vec![key.clone()]).unwrap();
     let next = Layout::new(
         1,
@@ -821,12 +827,23 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
         engine.commit(&create).unwrap();
         engine.checkpoint().unwrap();
         let old = engine.snapshot(None).unwrap();
+        test_support::set_memory_budget(&engine, 0);
+        let insert = begin(&engine);
+        engine.write(&insert, tablet, Mutation::put(b"old", &original)).unwrap();
+        engine.commit(&insert).unwrap();
         for commit in [false, true] {
             let tx = begin(&engine);
             engine
                 .stage_tablet_write_revision(&tx, tablet, std::num::NonZeroU64::new(2).unwrap())
                 .unwrap();
             engine.stage_layout(&tx, tablet, Some(&next)).unwrap();
+            let target = engine::WriteTarget { tablet, schema_version: NonZeroU64::new(2) };
+            engine.write(&tx, target, Mutation::put(b"k", &image)).unwrap();
+            flush(&engine, tablet);
+            engine.checkpoint().unwrap();
+            test_support::compact_history(&engine, tablet);
+            assert_eq!(latest(&engine, tablet), None);
+            assert_eq!(read(&engine, tablet, &engine.snapshot(Some(&tx)).unwrap()), Some(image.clone()));
             let live = || {
                 engine
                     .physical_layout(tablet, &engine.snapshot(None).unwrap())
@@ -841,6 +858,8 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
                 engine.abort(&tx).unwrap();
                 assert_eq!(live(), first);
             }
+            test_support::compact_history(&engine, tablet);
+            assert_eq!(latest(&engine, tablet), commit.then(|| image.clone()));
         }
         assert_eq!(
             engine.physical_layout(tablet, &old).unwrap().unwrap(),
@@ -850,6 +869,12 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     };
     drop(engine);
     let engine = open(dir.path(), false);
+    let reads = engine::thread_block_reads();
+    assert_eq!(latest(&engine, tablet), Some(image));
+    let snapshot = engine.snapshot(None).unwrap();
+    let rows = engine.read(tablet, &snapshot, None).unwrap().get_many(&[b"old"]).unwrap();
+    assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), original);
+    assert!(engine::thread_block_reads() > reads);
     let stale = begin(&engine);
     let old_target = engine::WriteTarget {
         tablet,

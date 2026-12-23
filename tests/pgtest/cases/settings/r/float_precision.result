@@ -1,0 +1,10 @@
+min_val	max_val	boot_val
+-15	3	1
+d	s	tiny	big
+3.14159265358979	3.14159	3.24e-07	1e+15
+d	s	tiny
+2	-9e+01	0.0001
+extra_float_digits
+0
+extra_float_digits
+1

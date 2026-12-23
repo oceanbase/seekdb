@@ -53,6 +53,11 @@ amount	0	0	1700	-1	4	589830	0
 item	amount
 Value	NULL
 value	3.00
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+item	0	0	2249	-1	15	-1	0
+item
+(value,"(2,3)")
+(Value,"(4,)")
 attname	atttypid	atttypmod	typlen
 tableoid	26	-1	4
 cmax	29	-1	4

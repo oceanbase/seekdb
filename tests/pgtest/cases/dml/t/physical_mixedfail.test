@@ -1,0 +1,11 @@
+--disable_query_log
+create temp table seq(i int primary key);
+create temp table dst(i int primary key);
+insert into dst values(2);
+--error 23505
+explain(costs off,analyze,timing off,buffers off,summary off,format json) with recursive nums(i) as (values(1) union all select i+1 from nums where i<3), added as (insert into seq select * from nums returning i) insert into dst select * from added returning i;
+select count(*),sum(i) from seq;
+select count(*),sum(i) from dst;
+explain(costs off,analyze,timing off,buffers off,summary off,format json) with recursive nums(i) as (values(1) union all select i+1 from nums where i<3), added as (insert into seq select * from nums returning i) select 9;
+select count(*),sum(i) from seq;
+drop table seq,dst;

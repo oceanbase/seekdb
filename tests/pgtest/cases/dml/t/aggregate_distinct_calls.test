@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE agg_d(g int,k int,n text,sep text);
+INSERT INTO agg_d VALUES (1,3,'b','-'),(1,1,'A','/'),(1,1,'A','/'),(1,2,'A','-'),(2,NULL,NULL,':'),(2,NULL,'c','+');
+SELECT g, count(distinct k), sum(distinct k), avg(distinct k),count(distinct n) FROM agg_d GROUP BY g ORDER BY g;
+SELECT count(distinct k),count(distinct sep),array_agg(distinct g) FROM agg_d;
+SELECT string_agg(distinct n,sep ORDER BY n,sep DESC),string_agg(distinct n,',' ORDER BY n DESC) FROM agg_d;
+SELECT string_agg(distinct n,sep ORDER BY sep NULLS FIRST,n) FILTER (WHERE k<=2), sum(distinct 10/(k-2)) FILTER(WHERE k<>2) FROM agg_d;
+SELECT count(distinct k),sum(distinct k),string_agg(distinct n,sep) FROM agg_d WHERE false;
+SELECT var_pop(distinct k::float8),sum(distinct k::bigint),bool_or(distinct k>2) FROM agg_d;
+ROLLBACK;
+CREATE TEMP TABLE varchar_tbl(f1 varchar(4));
+INSERT INTO varchar_tbl VALUES ('a'),('ab'),('abcd'),('abcd    ');
+select string_agg(distinct f1, ',' order by f1) from varchar_tbl;
+--error 42P10
+select string_agg(distinct f1::text, ',' order by f1) from varchar_tbl;
+--error 42P10
+select string_agg(distinct f1, ',' order by f1::text) from varchar_tbl;
+select string_agg(distinct f1::text, ',' order by f1::text) from varchar_tbl;
+--error 42P10
+select string_agg(distinct v, ',' order by k) from (values ('a',1),('b',2)) t(v,k);

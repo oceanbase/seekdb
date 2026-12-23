@@ -1,0 +1,174 @@
+k	v
+11	91
+12	92
+38	90
+QUERY PLAN
+Sort (actual rows=3.00 loops=1)
+  Output: r.k, r.v
+  Sort Key: r.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Append (actual rows=3.00 loops=1)
+        Output: r.k, r.v
+        ->  Seq Scan on public.r0 r_1 (actual rows=0.00 loops=1)
+              Output: k, v
+        ->  Seq Scan on public.r1 r_2 (actual rows=2.00 loops=1)
+              Output: k, v
+        ->  Seq Scan on public.r2 r_3 (actual rows=1.00 loops=1)
+              Output: k, v
+k
+11
+QUERY PLAN
+Limit
+  Output: root_rows.k
+  ->  Append
+        Output: root_rows.k
+        ->  Seq Scan on public.r0 root_rows_1
+              Output: k, v
+        ->  Seq Scan on public.r1 root_rows_2
+              Output: k, v
+        ->  Seq Scan on public.r2 root_rows_3
+              Output: k, v
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  Output: root_rows.k
+  ->  Append (actual rows=1.00 loops=1)
+        Output: root_rows.k
+        ->  Seq Scan on public.r0 root_rows_1 (actual rows=0.00 loops=1)
+              Output: k, v
+        ->  Seq Scan on public.r1 root_rows_2 (actual rows=1.00 loops=1)
+              Output: k, v
+        ->  Seq Scan on public.r2 root_rows_3 (never executed)
+              Output: k, v
+QUERY PLAN
+[{"Plan":{"Node Type":"Limit","Output":["root_rows.k"],"Plans":[{"Node Type":"Append","Output":["root_rows.k"],"Parent Relationship":"Outer","Plans":[{"Alias":"root_rows_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r0","Schema":"public"},{"Alias":"root_rows_2","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r1","Schema":"public"},{"Alias":"root_rows_3","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r2","Schema":"public"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Output":["root_rows.k"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Append","Output":["root_rows.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"root_rows_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r0","Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"root_rows_2","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r1","Schema":"public"},{"Actual Loops":0,"Actual Rows":0,"Alias":"root_rows_3","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r2","Schema":"public"}]}]}}]
+k	v
+11	91
+QUERY PLAN
+Seq Scan on public.r1 root_rows (actual rows=1.00 loops=1)
+  Output: root_rows.k, root_rows.v
+  Filter: (root_rows.k = 11)
+  Rows Removed by Filter: 1
+k	v
+12	92
+QUERY PLAN
+Sort (actual rows=1.00 loops=1)
+  Output: root_rows.k, root_rows.v
+  Sort Key: root_rows.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Result (actual rows=1.00 loops=1)
+        Output: root_rows.k, root_rows.v
+        Filter: (root_rows.v > 91)
+        Rows Removed by Filter: 2
+        ->  Append (actual rows=3.00 loops=1)
+              Output: k, v
+              ->  Seq Scan on public.r0 root_rows_1 (actual rows=0.00 loops=1)
+                    Output: k, v
+              ->  Seq Scan on public.r1 root_rows_2 (actual rows=2.00 loops=1)
+                    Output: k, v
+              ->  Seq Scan on public.r2 root_rows_3 (actual rows=1.00 loops=1)
+                    Output: k, v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Sort","Output":["root_rows.k","root_rows.v"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Filter":"(root_rows.v > 91)","Node Type":"Result","Output":["root_rows.k","root_rows.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Append","Output":["k","v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"root_rows_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r0","Schema":"public"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"root_rows_2","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r1","Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"root_rows_3","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"r2","Schema":"public"}]}],"Rows Removed by Filter":2.0}],"Sort Key":["root_rows.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+k
+QUERY PLAN
+Result (actual rows=0.00 loops=1)
+  Output: root_rows.k
+  Replaces: Scan on root_rows
+  One-Time Filter: false
+k	count
+11	1
+12	1
+38	1
+QUERY PLAN
+GroupAggregate (actual rows=3.00 loops=1)
+  Output: root_rows.k, count(*)
+  Group Key: root_rows.k
+  ->  Sort (actual rows=3.00 loops=1)
+        Output: root_rows.k
+        Sort Key: root_rows.k
+        Sort Method: heapsort  Memory: 1kB
+        ->  Append (actual rows=3.00 loops=1)
+              Output: root_rows.k
+              ->  Seq Scan on public.r0 root_rows_1 (actual rows=0.00 loops=1)
+                    Output: k, v
+              ->  Seq Scan on public.r1 root_rows_2 (actual rows=2.00 loops=1)
+                    Output: k, v
+              ->  Seq Scan on public.r2 root_rows_3 (actual rows=1.00 loops=1)
+                    Output: k, v
+sum
+181
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: sum(root_rows.v)
+  ->  Result (actual rows=2.00 loops=1)
+        Output: root_rows.v
+        Filter: (root_rows.v < 92)
+        Rows Removed by Filter: 1
+        ->  Append (actual rows=3.00 loops=1)
+              Output: k, v
+              ->  Seq Scan on public.r0 root_rows_1 (actual rows=0.00 loops=1)
+                    Output: k, v
+              ->  Seq Scan on public.r1 root_rows_2 (actual rows=2.00 loops=1)
+                    Output: k, v
+              ->  Seq Scan on public.r2 root_rows_3 (actual rows=1.00 loops=1)
+                    Output: k, v
+k	v
+QUERY PLAN
+Limit (actual rows=0.00 loops=1)
+  Output: root_rows.k, root_rows.v
+  ->  Append (never executed)
+        Output: root_rows.k, root_rows.v
+        ->  Seq Scan on public.r0 root_rows_1 (never executed)
+              Output: k, v
+        ->  Seq Scan on public.r1 root_rows_2 (never executed)
+              Output: k, v
+        ->  Seq Scan on public.r2 root_rows_3 (never executed)
+              Output: k, v
+k	v
+2	5
+6	7
+7	9
+QUERY PLAN
+Sort (actual rows=3.00 loops=1)
+  Output: parent_rows.k, parent_rows.v
+  Sort Key: parent_rows.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Append (actual rows=3.00 loops=1)
+        Output: parent_rows.k, parent_rows.v
+        ->  Seq Scan on public.parent_rows parent_rows_1 (actual rows=1.00 loops=1)
+              Output: k, v
+        ->  Seq Scan on public.child_rows parent_rows_2 (actual rows=2.00 loops=1)
+              Output: k, v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["parent_rows.k","parent_rows.v"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Append","Output":["parent_rows.k","parent_rows.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"parent_rows_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"parent_rows","Schema":"public"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"parent_rows_2","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"child_rows","Schema":"public"}]}],"Sort Key":["parent_rows.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+k	v
+7	9
+QUERY PLAN
+Seq Scan on public.parent_rows (actual rows=1.00 loops=1)
+  Output: parent_rows.k, parent_rows.v
+k	v
+6	7
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Output: parent_rows.k, parent_rows.v
+  Filter: (parent_rows.v = 7)
+  Rows Removed by Filter: 2
+  ->  Append (actual rows=3.00 loops=1)
+        Output: k, v
+        ->  Seq Scan on public.parent_rows parent_rows_1 (actual rows=1.00 loops=1)
+              Output: k, v
+        ->  Seq Scan on public.child_rows parent_rows_2 (actual rows=2.00 loops=1)
+              Output: k, v
+count
+3
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: count(*)
+  ->  Append (actual rows=3.00 loops=1)
+        Output: k, v
+        ->  Seq Scan on public.parent_rows parent_rows_1 (actual rows=1.00 loops=1)
+              Output: k, v
+        ->  Seq Scan on public.child_rows parent_rows_2 (actual rows=2.00 loops=1)
+              Output: k, v

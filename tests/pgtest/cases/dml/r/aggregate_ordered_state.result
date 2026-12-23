@@ -1,0 +1,10 @@
+collect_present	collect_all	collect_all
+{"(2,2,A)","(2,2,\"one,two\")","(5,1,red)"}	{"(2,2,A)","(2,2,\"one,two\")","(5,1,red)","(7,1,)","(8,,blue)"}	{"(2,2,A)","(2,2,\"one,two\")","(5,1,red)","(5,1,red)","(7,1,)"}
+b	collect_all	collect_all
+1	{"(7,1,)","(5,1,red)"}	{"(5,1,red)","(5,1,red)","(7,1,)"}
+2	{"(2,2,A)","(2,2,\"one,two\")"}	{"(2,2,A)","(2,2,\"one,two\")"}
+NULL	{"(8,,blue)"}	{"(8,,blue)","(8,,blue)"}
+collect_all	collect_present
+{"(7,7,)","(2,2,A)","(8,8,blue)","(2,2,\"one,two\")","(5,5,red)"}	{"(5,1,red)","(5,1,red)"}
+collect_all
+{}

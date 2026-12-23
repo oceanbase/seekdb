@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE entries_loop(id int PRIMARY KEY, label text);
+INSERT INTO entries_loop VALUES(1,'x'),(2,'y');
+CREATE TABLE copied_loop(id int, label text);
+--delimiter //
+DO $$
+DECLARE
+    item public.entries_loop;
+    other_item entries_loop%ROWTYPE;
+BEGIN
+    FOR item IN SELECT id AS a,label AS b FROM entries_loop ORDER BY id LOOP
+        INSERT INTO copied_loop VALUES(item.id,item.label);
+    END LOOP;
+    FOR other_item IN SELECT * FROM entries_loop WHERE id=2 LOOP
+        INSERT INTO copied_loop VALUES(other_item.id+2,other_item.label);
+    END LOOP;
+    FOR item IN SELECT * FROM entries_loop WHERE id=0 LOOP
+        INSERT INTO copied_loop VALUES(-1,'invalid');
+    END LOOP;
+    INSERT INTO copied_loop VALUES(5,item.label);
+END $$//
+--delimiter ;
+SELECT id,label FROM copied_loop ORDER BY id;
+DROP TABLE copied_loop;
+DROP TABLE entries_loop;

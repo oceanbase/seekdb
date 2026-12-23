@@ -1,0 +1,18 @@
+--disable_query_log
+create table source_row(a numeric);
+create table target_part(b text) partition by range ((('(1)'::source_row).a + length(b)));
+--error XX000
+alter table source_row alter column a type bigint;
+drop table target_part;
+create view row_test as select '(1)'::source_row = '(1.00)'::source_row as same_value,
+                                '(1)'::source_row <> '(2)'::source_row as different,
+                                '()'::source_row = '()'::source_row as null_pair,
+                                '()'::source_row <> '(2)'::source_row as one_null;
+select * from row_test;
+--error 0A000
+alter table source_row alter column a type bigint;
+select * from row_test;
+drop view row_test;
+alter table source_row alter column a type bigint;
+select atttypid::regtype as new_type from pg_attribute where attrelid='source_row'::regclass and attnum=1;
+drop table source_row;

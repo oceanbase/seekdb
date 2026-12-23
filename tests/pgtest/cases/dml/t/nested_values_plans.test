@@ -1,0 +1,25 @@
+--disable_query_log
+create temp table postings(code int,kind int,seq int,tag name);
+insert into postings select i%2032,i%5,i,'sample' from generate_series(1,2048) i;
+create index posting_key on postings(code);
+vacuum analyze postings;
+EXPLAIN (COSTS OFF)
+SELECT kind FROM postings t
+WHERE code IN (VALUES (0), ((2 IN (SELECT code FROM postings c
+  WHERE c.code = t.code))::integer));
+
+EXPLAIN (COSTS OFF)
+SELECT kind FROM postings t
+WHERE code IN (VALUES (0), ((2 IN (SELECT code FROM postings c
+  WHERE c.code IN (VALUES (sin(0.5)), (2))))::integer));
+
+-- VtA is not allowed with subqueries
+EXPLAIN (COSTS OFF)
+SELECT kind FROM postings t WHERE code IN (VALUES (0), ((2 IN
+  (SELECT (3)))::integer)
+);
+select code from postings t where code in (values (0),((2 in (select code from postings c where c.code=t.code))::int)) order by code;
+select code from postings t where code in (values (0),((1 in (select code from postings c where c.code=t.code))::int)) order by code;
+select code from postings t where code in (values (0),((2 in (select code from postings c where c.code in (values(sin(.5)),(2))))::int)) order by code;
+select code from postings t where code in (values (0),((2 in (select 3))::int)) order by code;
+select code from postings t where code in (values (0),((2 in (select 2))::int)) order by code;

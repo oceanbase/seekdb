@@ -1,0 +1,25 @@
+--disable_query_log
+begin;
+create temp table parent(k int, v bigint default 5);
+create temp table child(c text) inherits(parent);
+insert into parent values(1,1);
+explain(verbose,costs off) update parent set v=11 where k=1 returning old.*,new.*, *;
+explain(verbose,costs off) delete from parent where k=1 returning old.*, new.*, *;
+explain(verbose,costs off) update only parent set v=v+1 where k=1 returning *;
+explain(verbose,costs off) delete from only parent where k=1 returning *;
+explain(verbose,costs off) update parent set v=v+1 where k=1 returning *;
+explain(verbose,costs off) delete from parent where k=1;
+rollback;
+begin;
+create temp table parent(k int, v bigint default 5);
+create temp table child(c text) inherits(parent);
+insert into parent values(1,1);
+drop table child;
+create unique index parent_idx on parent(k);
+explain(verbose,costs off) update parent set v=11 where k=1 returning old.*,new.*, *;
+explain(verbose,costs off) delete from parent where k=1 returning old.*, new.*, *;
+explain(verbose,costs off) update only parent set v=v+1 where k=1 returning *;
+explain(verbose,costs off) delete from only parent where k=1 returning *;
+explain(verbose,costs off) update parent set v=v+1 where k=1 returning *;
+explain(verbose,costs off) delete from parent where k=1;
+rollback;

@@ -63,7 +63,7 @@ impl Resolver<'_, '_> {
             || row.oprleft != left
             || row.oprright != right
             || row.oprresult != function.result
-            || row.oprnamespace != PG_CATALOG
+            || (row.oid < Oid(crate::FIRST) && row.oprnamespace != PG_CATALOG)
         {
             return Err(Error::InvalidCatalog);
         }

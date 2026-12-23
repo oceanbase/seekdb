@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TEMP TABLE locked_rows (k integer PRIMARY KEY, label text);
+INSERT INTO locked_rows VALUES (1, 'ok'),(2, 'two');
+BEGIN;
+SELECT k, 'pg_class'::regclass, 'int4'::regtype, label FROM locked_rows WHERE k = 1 FOR UPDATE;
+SELECT k, 'pg_type'::regclass FROM locked_rows WHERE k = 0 FOR SHARE;
+ROLLBACK;
+SELECT k, 'pg_class'::regclass FROM locked_rows WHERE k = 2 FOR UPDATE;
+--error 22012
+SELECT k, 1/(2-k) FROM locked_rows ORDER BY k FOR UPDATE;
+SELECT k FROM locked_rows ORDER BY k;

@@ -1,0 +1,22 @@
+--disable_query_log
+create temp table anchors(i int);
+create temp table copies(j int);
+create temp table labels(k int);
+insert into anchors values (2),(NULL),(1),(1);
+insert into copies values (0),(0),(NULL);
+insert into labels values (-1),(-1),(-2),(2),(3),(4),(NULL),(17);
+vacuum anchors;
+vacuum copies;
+vacuum labels;
+set enable_hashjoin = off;
+set enable_nestloop = off;
+explain(verbose,costs off) select * from anchors a left join lateral (select a.i from copies c where c.j=0) s(x) on true join labels b on -s.x=b.k where a.i=2;
+select * from anchors a left join lateral (select a.i from copies c where c.j=0) s(x) on true join labels b on -s.x=b.k where a.i=2;
+reset enable_nestloop;
+select count(*) from anchors a left join lateral (select a.i from copies c where c.j=0) s(x) on true join labels b on b.k=-s.x;
+select count(*) from anchors a left join lateral (select a.i from copies c where c.j=9) s(x) on true join labels b on -s.x=b.k;
+select count(*) from anchors a left join lateral (select a.i from copies c where c.j=9) s(x) on true join labels b on coalesce(s.x,17)=b.k;
+select count(*) from anchors a left join lateral (select a.i,g.v from generate_series(1,2) g(v), copies c) s(x,y) on true join labels b on s.x+s.y=b.k;
+create index on labels(k);
+set enable_seqscan = off;
+select count(*) from anchors a left join lateral (select a.i,g.v from generate_series(1,2) g(v), copies c) s(x,y) on true join labels b on s.x+s.y=b.k;

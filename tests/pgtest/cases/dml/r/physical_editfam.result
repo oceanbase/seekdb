@@ -1,0 +1,128 @@
+QUERY PLAN
+Update on pg_temp.accounts t
+  Output: t_1.k, t_1.v
+  Update on pg_temp.accounts t_1
+  Update on pg_temp.older t_2
+  ->  Append
+        ->  Seq Scan on pg_temp.accounts t_1
+              Output: (t_1.v + 1), t_1.tableoid, t_1.ctid
+              Filter: (t_1.v >= 8)
+        ->  Seq Scan on pg_temp.older t_2
+              Output: (t_2.v + 1), t_2.tableoid, t_2.ctid
+              Filter: (t_2.v >= 8)
+k	v
+1	10
+2	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["t_1.k","t_1.v"],"Parallel Aware":false,"Plans":[{"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Alias":"t_1","Filter":"(t_1.v >= 8)","Node Type":"Seq Scan","Output":["(t_1.v + 1)","t_1.tableoid","t_1.ctid"],"Parent Relationship":"Member","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Filter":"(t_2.v >= 8)","Node Type":"Seq Scan","Output":["(t_2.v + 1)","t_2.tableoid","t_2.ctid"],"Parent Relationship":"Member","Relation Name":"older","Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"older","Schema":"pg_temp"}]}}]
+k	v
+1	10
+2	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["t_1.k","t_1.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"t_1","Filter":"(t_1.v >= 8)","Node Type":"Seq Scan","Output":["(t_1.v + 1)","t_1.tableoid","t_1.ctid"],"Parent Relationship":"Member","Relation Name":"accounts","Rows Removed by Filter":1.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_2","Filter":"(t_2.v >= 8)","Node Type":"Seq Scan","Output":["(t_2.v + 1)","t_2.tableoid","t_2.ctid"],"Parent Relationship":"Member","Relation Name":"older","Rows Removed by Filter":1.0,"Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"older","Schema":"pg_temp"}]}}]
+k	v
+1	11
+2	3
+12	7
+13	9
+15	31
+QUERY PLAN
+Update on pg_temp.accounts t (actual rows=3.00 loops=1)
+  Output: t_1.k, t_1.v
+  Update on pg_temp.accounts t_1
+  Update on pg_temp.older t_2
+  ->  Append (actual rows=3.00 loops=1)
+        ->  Seq Scan on pg_temp.accounts t_1 (actual rows=1.00 loops=1)
+              Output: (t_1.v + 1), t_1.tableoid, t_1.ctid
+              Filter: (t_1.v >= 8)
+              Rows Removed by Filter: 1
+        ->  Seq Scan on pg_temp.older t_2 (actual rows=2.00 loops=1)
+              Output: (t_2.v + 1), t_2.tableoid, t_2.ctid
+              Filter: (t_2.v >= 8)
+              Rows Removed by Filter: 1
+k	v
+1	11
+2	3
+12	7
+13	9
+15	31
+k	v
+1	11
+13	9
+15	31
+k	v
+1	11
+2	3
+12	7
+13	9
+15	31
+QUERY PLAN
+Delete on pg_temp.accounts t
+  Output: t_1.v
+  Delete on pg_temp.accounts t_1
+  Delete on pg_temp.older t_2
+  ->  Append
+        ->  Seq Scan on pg_temp.accounts t_1
+              Output: t_1.tableoid, t_1.ctid
+              Filter: (t_1.k < 10)
+        ->  Seq Scan on pg_temp.older t_2
+              Output: t_2.tableoid, t_2.ctid
+              Filter: (t_2.k < 10)
+k	v
+1	10
+2	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["t_1.v"],"Parallel Aware":false,"Plans":[{"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Alias":"t_1","Filter":"(t_1.k < 10)","Node Type":"Seq Scan","Output":["t_1.tableoid","t_1.ctid"],"Parent Relationship":"Member","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Filter":"(t_2.k < 10)","Node Type":"Seq Scan","Output":["t_2.tableoid","t_2.ctid"],"Parent Relationship":"Member","Relation Name":"older","Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"older","Schema":"pg_temp"}]}}]
+k	v
+1	10
+2	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["t_1.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_1","Filter":"(t_1.k < 10)","Node Type":"Seq Scan","Output":["t_1.tableoid","t_1.ctid"],"Parent Relationship":"Member","Relation Name":"accounts","Rows Removed by Filter":0.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"t_2","Filter":"(t_2.k < 10)","Node Type":"Seq Scan","Output":["t_2.tableoid","t_2.ctid"],"Parent Relationship":"Member","Relation Name":"older","Rows Removed by Filter":3.0,"Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"older","Schema":"pg_temp"}]}}]
+k	v
+12	7
+13	8
+15	30
+QUERY PLAN
+Delete on pg_temp.accounts t (actual rows=2.00 loops=1)
+  Output: t_1.v
+  Delete on pg_temp.accounts t_1
+  Delete on pg_temp.older t_2
+  ->  Append (actual rows=2.00 loops=1)
+        ->  Seq Scan on pg_temp.accounts t_1 (actual rows=2.00 loops=1)
+              Output: t_1.tableoid, t_1.ctid
+              Filter: (t_1.k < 10)
+        ->  Seq Scan on pg_temp.older t_2 (actual rows=0.00 loops=1)
+              Output: t_2.tableoid, t_2.ctid
+              Filter: (t_2.k < 10)
+              Rows Removed by Filter: 3
+k	v
+12	7
+13	8
+15	30
+v
+10
+3
+k	v
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"accounts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"accounts","Node Type":"Seq Scan","Output":["0","ctid"],"Parent Relationship":"Outer","Relation Name":"accounts","Schema":"pg_temp"}],"Relation Name":"accounts","Schema":"pg_temp"}}]
+k	v
+1	0
+2	0
+12	7
+13	8
+15	30

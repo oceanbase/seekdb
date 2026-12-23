@@ -1,0 +1,88 @@
+QUERY PLAN
+Update on pg_temp.scores d
+  Output: d.k, (SubPlan expr_1), (SubPlan expr_2)
+  ->  Seq Scan on pg_temp.scores d
+        Output: (d.v + 1), d.ctid
+  SubPlan expr_1
+    ->  Aggregate
+          Output: max((b.v + old.v))
+          ->  Result
+                Output: (b.v + old.v)
+                ->  Seq Scan on pg_temp.bonus b
+                      Output: b.k, b.v
+                      Filter: (b.k = d.k)
+  SubPlan expr_2
+    ->  Aggregate
+          Output: max((b_1.v + new.v))
+          ->  Result
+                Output: (b_1.v + new.v)
+                ->  Seq Scan on pg_temp.bonus b_1
+                      Output: b_1.k, b_1.v
+                      Filter: (b_1.k = d.k)
+k	v
+1	4
+2	8
+3	6
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3,"Alias":"d","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["d.k","(SubPlan expr_1)","(SubPlan expr_2)"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"d","Node Type":"Seq Scan","Output":["(d.v + 1)","d.ctid"],"Parent Relationship":"Outer","Relation Name":"scores","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["max((b.v + old.v))"],"Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["(b.v + old.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Alias":"b","Filter":"(b.k = d.k)","Node Type":"Seq Scan","Output":["b.k","b.v"],"Parent Relationship":"Outer","Relation Name":"bonus","Rows Removed by Filter":2.0,"Schema":"pg_temp"}]}],"Strategy":"Plain","Subplan Name":"SubPlan expr_1"},{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["max((b_1.v + new.v))"],"Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["(b_1.v + new.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Alias":"b_1","Filter":"(b_1.k = d.k)","Node Type":"Seq Scan","Output":["b_1.k","b_1.v"],"Parent Relationship":"Outer","Relation Name":"bonus","Rows Removed by Filter":2.0,"Schema":"pg_temp"}]}],"Strategy":"Plain","Subplan Name":"SubPlan expr_2"}],"Relation Name":"scores","Schema":"pg_temp"}}]
+k	v
+1	5
+2	9
+3	7
+QUERY PLAN
+Delete on pg_temp.scores d (actual rows=1.00 loops=1)
+  Output: (SubPlan expr_1)
+  ->  Index Scan using scores_pkey on pg_temp.scores d (actual rows=1.00 loops=1)
+        Output: d.ctid
+        Index Cond: (d.k = 3)
+  SubPlan expr_1
+    ->  Aggregate (actual rows=1.00 loops=1)
+          Output: count(*)
+          ->  Seq Scan on pg_temp.bonus b (actual rows=0.00 loops=1)
+                Output: b.k, b.v
+                Filter: (b.k = d.k)
+                Rows Removed by Filter: 3
+k	v
+1	5
+2	9
+QUERY PLAN
+[{"Plan":{"Alias":"ret_t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["ret_t.k","(SubPlan expr_1)"],"Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Node Type":"Result","Output":["nextval('ret_calls'::regclass)"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"s","Filter":"(s.k = ret_t.k)","Node Type":"Seq Scan","Output":["s.k","s.v"],"Parent Relationship":"Outer","Relation Name":"ret_s","Schema":"pg_temp"}],"Subplan Name":"SubPlan expr_1"}],"Relation Name":"ret_t","Schema":"pg_temp"}}]
+count
+0
+is_called
+f
+QUERY PLAN
+Insert on pg_temp.ret_t (actual rows=2.00 loops=1)
+  Output: ret_t.k, (SubPlan expr_1)
+  ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+        Output: "*VALUES*".column1, "*VALUES*".column2
+  SubPlan expr_1
+    ->  Result (actual rows=1.00 loops=2)
+          Output: nextval('ret_calls'::regclass)
+          ->  Seq Scan on pg_temp.ret_s s (actual rows=1.00 loops=2)
+                Output: s.k, s.v
+                Filter: (s.k = ret_t.k)
+                Rows Removed by Filter: 1
+last_value	is_called
+2	t
+k	v
+1	7
+2	8
+QUERY PLAN
+Delete on pg_temp.ret_t (actual rows=0.00 loops=1)
+  Output: (SubPlan expr_1)
+  ->  Seq Scan on pg_temp.ret_t (actual rows=0.00 loops=1)
+        Output: ret_t.ctid
+        Filter: (ret_t.k > 20)
+        Rows Removed by Filter: 2
+  SubPlan expr_1
+    ->  Result (never executed)
+          Output: nextval('ret_calls'::regclass)
+          ->  Seq Scan on pg_temp.ret_s s (never executed)
+                Output: s.k, s.v
+                Filter: (s.k = ret_t.k)
+last_value	is_called
+2	t
+k	v
+1	7
+2	8

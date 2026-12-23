@@ -1,0 +1,17 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table keys_l (id int, link int);
+create index on keys_l(id);
+create temp table keys_r (code int unique, link int);
+insert into keys_r values (11,7),(null,7),(12,8);
+analyze keys_r;
+set join_collapse_limit=1;
+set enable_seqscan=off;
+explain (costs off) select 1 from (keys_l a join keys_l b on a.id=b.id)
+join (keys_r x join keys_r y on x.code=y.code) on x.link=a.link;
+insert into keys_l values (1,7),(1,8),(2,7),(null,8);
+select a.link,b.id,x.code,y.link from (keys_l a join keys_l b on a.id=b.id)
+join (keys_r x join keys_r y on x.code=y.code) on y.link=a.link;
+select a.link,b.id,x.code,y.link from (keys_l a join keys_l b on a.id=b.id)
+join (keys_r x join keys_r y on x.code=y.code) on x.link=a.link;

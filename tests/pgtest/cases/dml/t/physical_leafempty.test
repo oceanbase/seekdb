@@ -1,0 +1,9 @@
+--disable_query_log
+create temp table empt(k int) partition by range(k);
+explain(costs off,verbose) delete from empt where k>10;
+explain(costs off,verbose,analyze,format json,timing off,buffers off,summary off) delete from empt where k>10;
+create temp table only_leaf partition of empt for values from (1) to (10);
+insert into empt values (3);
+explain(costs off,verbose,analyze,format json,timing off,buffers off,summary off) delete from empt where k>10;
+select * from empt;
+drop table empt;

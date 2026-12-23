@@ -125,10 +125,7 @@ impl CatalogEdit<'_> {
                     | Oid::TEXT
                     | Oid::BPCHAR
                     | Oid::VARCHAR
-                    | Oid::NUMERIC_ARRAY
-                    | Oid::FLOAT4_ARRAY
-                    | Oid::FLOAT8_ARRAY
-            ) && !(matches!(ty, Oid::NUMERIC | Oid::TIMESTAMP | Oid::MONEY | Oid::RECORD | Oid::INT2_ARRAY | Oid::INT4_ARRAY
+            ) && !(matches!(ty, Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8 | Oid::TIMESTAMP | Oid::MONEY | Oid::RECORD | Oid::INT4_RANGE | Oid::INT2_ARRAY | Oid::INT4_ARRAY
                 | Oid::OID_ARRAY | Oid::TEXT_ARRAY) && strategy != Strategy::Hash)
             {
                 return Err(Error::UnsupportedConstraint);
@@ -166,9 +163,9 @@ impl CatalogEdit<'_> {
             // Whole-row references depend on the row type, not on each
             // field independently. Explicit ROW constructors keep column edges.
             let specific = if expressions.iter().any(|e| matches!(e,
-                query::Expr::Call { function: query::Function::WholeRow(_), .. })) {
+                query::Expr::Call { function: query::Function::WholeRow(..), .. })) {
                 let named: Vec<_> = expressions.iter().filter(|e| !matches!(e,
-                    query::Expr::Call { function: query::Function::WholeRow(_), .. })).cloned().collect();
+                    query::Expr::Call { function: query::Function::WholeRow(..), .. })).cloned().collect();
                 Some(if named.is_empty() {
                     Default::default()
                 } else {
@@ -271,7 +268,7 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn lock_partition_tree(&self, name: TableName<'_>) -> Result<Option<ObjectAddress>, Error> {
+    pub fn lock_partition_tree(&self, name: TableName<'_>) -> Result<Option<Oid>, Error> {
         let r = self.writer().read;
         let Some(ns) = r.namespace(name.schema)? else {
             return Ok(None);
@@ -281,7 +278,7 @@ impl CatalogEdit<'_> {
         };
         if class.relkind == "p" {
             let c = self.lock_class(name, "p", catalog_storage::ObjectLockMode::AccessExclusive)?;
-            return Ok(Some(ObjectAddress::relation(c.oid)));
+            return Ok(Some(c.oid));
         }
         Ok(None)
     }
@@ -400,10 +397,21 @@ impl CatalogEdit<'_> {
                     column: String::from_utf8_lossy(&column.definition.name).into_owned(),
                 });
             }
+            self.check_child_triggers(before, true)?;
             parent.validate_persistence(before.relpersistence == "t", "attach")?;
             parent.map.validate(bound)?;
-            if !self.catalog.foreign_keys(self.snapshot, id)?.is_empty() {
-                return Err(Error::UnsupportedConstraint);
+            for key in w.read.children::<Constraint>(Oid(2665), parent.parent.oid)? {
+                if key.contype != "f" { continue; }
+                if key.confrelid == id {
+                    return Err(Error::PartitionMembership(format!(
+                        r#"cannot attach table "{}" as a partition because it is referenced by foreign key "{}""#,
+                        before.relname, key.conname,
+                    )));
+                }
+                if let Some(target) = child.tables.iter().map(|t| &t.before)
+                    .chain(child.parents.iter().map(|p| &p.parent)).find(|c| c.oid == key.confrelid) {
+                    return Err(Error::ActiveRelation("ALTER TABLE", target.relname.clone()));
+                }
             }
             crate::partition::AttributeMap::validate(
                 &parent.schema,
@@ -445,6 +453,8 @@ impl CatalogEdit<'_> {
             w.reconcile_requirements(id, schema, &[], inheritance::Membership::Detach)?;
             w.detach_triggers(id)?;
             self.detach_checks(id)?;
+            self.detach_foreign_keys(id)?;
+            self.detach_triggers(before)?;
             self.detach_indexes(id)?;
             next.relispartition = 0;
             next.relpartbound = None;
@@ -497,7 +507,8 @@ fn inherit_identity(parent: &[Attribute], attr: &mut Attribute, attach: bool) ->
     let source = parent.iter().find(|a| a.attisdropped == 0 && a.attname == attr.attname)
         .ok_or(Error::InvalidCatalog)?;
     if attach {
-        if !attr.attidentity.is_empty() || source.attgenerated != attr.attgenerated
+        super::ordinary_membership::check_child_generation(source, attr)?;
+        if !attr.attidentity.is_empty()
             || (!source.attidentity.is_empty() && attr.atthasdef != 0)
         {
             return Err(Error::InvalidPartition);

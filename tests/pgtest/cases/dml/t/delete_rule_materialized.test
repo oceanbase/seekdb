@@ -1,0 +1,29 @@
+--disable_query_log
+-- Force the self-update rule's materialized nested loop on a nullable unique key.
+BEGIN;
+SET LOCAL enable_hashjoin = off;
+SET LOCAL enable_mergejoin = off;
+CREATE TEMP TABLE rule_inventory (n integer, serial_no bigint UNIQUE);
+INSERT INTO rule_inventory VALUES (1,9),(2,NULL),(3,2),(4,-1),(5,NULL),(6,0);
+ANALYZE rule_inventory;
+CREATE RULE retire AS ON DELETE TO rule_inventory DO INSTEAD
+  UPDATE rule_inventory SET serial_no=serial_no+3000, n=n+1 WHERE serial_no=OLD.serial_no;
+EXPLAIN (COSTS OFF) DELETE FROM rule_inventory;
+DELETE FROM rule_inventory;
+SELECT n,serial_no FROM rule_inventory ORDER BY n,serial_no;
+-- Reject one candidate by a residual predicate, then accept it on the original row.
+DELETE FROM rule_inventory WHERE serial_no=3002 AND n=5;
+SELECT n,serial_no FROM rule_inventory ORDER BY n,serial_no;
+DELETE FROM rule_inventory WHERE serial_no=3002 AND n=4;
+SELECT n,serial_no FROM rule_inventory ORDER BY n,serial_no;
+-- Exercise a wider materialization with interspersed NULL keys.
+TRUNCATE rule_inventory;
+INSERT INTO rule_inventory SELECT i, CASE WHEN i%7=0 THEN NULL ELSE -i END
+FROM generate_series(1,2048) i;
+DELETE FROM rule_inventory;
+SELECT count(*), count(serial_no), count(DISTINCT serial_no), min(serial_no), max(serial_no), sum(n)
+FROM rule_inventory;
+TRUNCATE rule_inventory;
+DELETE FROM rule_inventory;
+SELECT count(*) FROM rule_inventory;
+ROLLBACK;

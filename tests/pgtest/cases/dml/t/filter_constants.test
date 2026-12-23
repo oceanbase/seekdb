@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE empty_rows(id int PRIMARY KEY, lbl text, epoch xid8);
+--error 22P02
+SELECT id FROM empty_rows WHERE pg_snapshot_xmin(('sample'::text)::pg_snapshot) < epoch;
+--error 22P02
+SELECT id FROM empty_rows WHERE NOT pg_visible_in_snapshot(epoch, ('sample'::text)::pg_snapshot);
+--error 22P02
+SELECT id FROM empty_rows WHERE ('sample'::text)::int4 > id;
+SELECT id FROM empty_rows WHERE false AND ('sample'::text)::int4 > id;
+--error 22P02
+SELECT id FROM empty_rows WHERE ('sample'::text)::int4 > id OR true;
+--error 22P02
+SELECT id FROM empty_rows WHERE false OR ('sample'::text)::int4 > id;
+SELECT id FROM empty_rows WHERE CASE WHEN false THEN ('sample'::text)::int4 ELSE 2 END > id;
+--error 22P02
+SELECT id FROM empty_rows WHERE string_to_array(lbl, '.')::int[] < string_to_array('sample'::text, '.')::int[];
+--error 22P02
+UPDATE empty_rows SET lbl='z' WHERE lbl IS NULL OR string_to_array(lbl, '.')::int[] < string_to_array('sample'::text, '.')::int[];
+--error 22P02
+SELECT string_to_array('sample'::text, '.')::int[];
+SELECT string_to_array('1.2.3'::text, '.')::int[];
+--error 22P02
+SELECT pg_snapshot_xmin(('sample'::text)::pg_snapshot);
+INSERT INTO empty_rows VALUES (1,'1.0','1'),(2,'2.2','2');
+SELECT id FROM empty_rows WHERE pg_snapshot_xmin(('2:3:'::text)::pg_snapshot) > epoch ORDER BY id;
+UPDATE empty_rows SET lbl='1.2.3' WHERE string_to_array(lbl, '.')::int[] < string_to_array('1.2.3'::text, '.')::int[];
+SELECT id, lbl FROM empty_rows ORDER BY id;
+SELECT id FROM empty_rows WHERE false AND lbl::int > id;
+SELECT id FROM empty_rows WHERE true OR ('sample'::text)::int4 > id ORDER BY id;
+DROP TABLE empty_rows;

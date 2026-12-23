@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE outer_side(a int);
+CREATE TEMP TABLE items(id int NOT NULL, v int);
+CREATE TEMP TABLE excluded(k int NOT NULL);
+INSERT INTO outer_side VALUES (NULL),(3);
+INSERT INTO items VALUES(1,9),(1,8),(2,7);
+INSERT INTO excluded VALUES(2),(2);
+EXPLAIN (COSTS OFF) SELECT * FROM outer_side a LEFT JOIN items b ON b.id NOT IN (SELECT k FROM excluded);
+SELECT * FROM outer_side a LEFT JOIN items b ON b.id NOT IN (SELECT k FROM excluded) ORDER BY a,b.v;
+INSERT INTO excluded VALUES (1);
+SELECT * FROM outer_side a LEFT JOIN items b ON b.id NOT IN (SELECT k FROM excluded) ORDER BY a,b.v;
+CREATE TEMP TABLE uncertain(k int);
+INSERT INTO uncertain VALUES(NULL),(2);
+SELECT * FROM outer_side a LEFT JOIN items b ON b.id NOT IN (SELECT k FROM uncertain) ORDER BY a,b.v;
+SELECT * FROM outer_side a LEFT JOIN items b ON a.a NOT IN (SELECT k FROM excluded) ORDER BY a,b.v;
+EXPLAIN (COSTS OFF) SELECT * FROM outer_side a LEFT JOIN items b ON b.id NOT IN (SELECT k FROM uncertain);
+ROLLBACK;

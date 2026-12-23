@@ -1,0 +1,21 @@
+--disable_query_log
+create temp table zentry(k int);
+create temp table zstage(k int);
+prepare rep(int) as with vals as materialized (select $1 as a) insert into zentry select a from vals returning *;
+prepare grouprep(int) as with stage as (insert into zstage values($1) returning k) insert into zentry select k from stage returning *;
+explain(costs off) execute rep(1);
+explain(costs off) execute grouprep(2);
+alter table zentry add column note int;
+--error 0A000
+explain(costs off) execute rep(3);
+--error 0A000
+explain(costs off,analyze,buffers off,timing off,summary off,format json) execute rep(3);
+--error 0A000
+explain(costs off) execute grouprep(4);
+--error 0A000
+explain(costs off,analyze,buffers off,timing off,summary off,format json) execute grouprep(4);
+select count(*) from zentry;
+select count(*) from zstage;
+select name,generic_plans,custom_plans from pg_prepared_statements order by name;
+deallocate all;
+drop table zentry,zstage;

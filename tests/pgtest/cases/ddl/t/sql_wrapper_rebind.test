@@ -1,0 +1,8 @@
+--disable_query_log
+begin;
+create function inside_value(x int) returns int language plpgsql volatile as 'begin if x > 0 then return x+5; end if; return 0; end;';
+create function shifted(x int) returns int language sql stable as 'select inside_value(x)';
+select shifted(5),shifted(-1);
+create or replace function inside_value(x int) returns int language plpgsql volatile as 'begin if x > 0 then return x-1; end if; return 0; end;';
+select shifted(5),shifted(-1);
+rollback;

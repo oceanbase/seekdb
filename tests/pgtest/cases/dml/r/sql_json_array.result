@@ -1,0 +1,29 @@
+json_array	a	b
+[]	[1, null, true]	[null, null]
+words	bytes
+["one", "two"]	\x5b312c20325d
+plain	binary_result	explicit_result
+json	jsonb	json
+embedded
+[{"a" : 1}, [[1,2],[3,null]]]
+k	json_array
+1	[1, 1]
+NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: l.k, (JSON_ARRAY(1, r.k RETURNING json))
+  Join Filter: false
+  ->  Seq Scan on pg_temp.ja_source l
+        Output: l.k
+  ->  Result
+        Output: JSON_ARRAY(1, r.k RETURNING json)
+        One-Time Filter: false
+        ->  Result
+              Output: JSON_ARRAY(1, r.k RETURNING json)
+              ->  Seq Scan on pg_temp.ja_source r
+                    Output: r.k
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Output":["l.k","(JSON_ARRAY(1, r.k RETURNING json))"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"l","Node Type":"Seq Scan","Output":["l.k"],"Parent Relationship":"Outer","Relation Name":"ja_source","Schema":"pg_temp"},{"Actual Loops":2,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Output":["JSON_ARRAY(1, r.k RETURNING json)"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Output":["JSON_ARRAY(1, r.k RETURNING json)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"r","Node Type":"Seq Scan","Output":["r.k"],"Parent Relationship":"Outer","Relation Name":"ja_source","Schema":"pg_temp"}]}]}],"Rows Removed by Join Filter":0.0}}]
+k	json_array
+1	NULL
+NULL	NULL

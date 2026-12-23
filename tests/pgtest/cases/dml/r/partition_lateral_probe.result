@@ -1,0 +1,34 @@
+QUERY PLAN
+Aggregate
+  ->  Append
+        ->  Nested Loop
+              ->  Seq Scan on west_trips d
+              ->  Index Scan using west_routes on west_offers o
+                    Index Cond: (route_id = d.route_id)
+                    Filter: (o.tariff = d.wanted)
+        ->  Nested Loop
+              ->  Seq Scan on east_trips d_1
+              ->  Index Scan using east_routes on east_offers o_1
+                    Index Cond: (route_id = d_1.route_id)
+                    Filter: (o_1.tariff = d_1.wanted)
+count
+52
+QUERY PLAN
+Aggregate
+  ->  Append
+        ->  Nested Loop
+              ->  Seq Scan on west_trips d
+              ->  Index Only Scan using west_routes on west_offers o
+                    Index Cond: (route_id = d.route_id)
+                    Filter: (d.wanted = o.route_id)
+        ->  Nested Loop
+              ->  Seq Scan on east_trips d_1
+              ->  Index Only Scan using east_routes on east_offers o_1
+                    Index Cond: (route_id = d_1.route_id)
+                    Filter: (d_1.wanted = o_1.route_id)
+count
+36
+count
+31
+count
+52

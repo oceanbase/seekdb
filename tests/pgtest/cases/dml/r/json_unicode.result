@@ -1,0 +1,12 @@
+pair	literal	retained
+"𝄞"	"\\u0000"	"\uD834"
+raw	decoded
+t	f
+message	detail	hint	sql_error_code
+unsupported Unicode escape sequence	\u0000 cannot be converted to text.	NULL	22P05
+message	detail	hint	sql_error_code
+invalid input syntax for type json	Unicode low surrogate must follow a high surrogate.	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type json	"\u" must be followed by four hexadecimal digits.	NULL	22P02
+raw	decoded
+[1,  2]	一

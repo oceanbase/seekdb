@@ -1,0 +1,8 @@
+--disable_query_log
+create table dest(a int primary key,b text);
+insert into dest values (1,'x') returning (select new from (values(1)));
+insert into dest values (2,'y') returning (select new from (values((select new))));
+insert into dest values (3,'z') returning (select new);
+insert into dest values (4,'other') returning (select old from (values((select new))));
+select * from dest;
+drop table dest;

@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TEMP TABLE choices (id integer, n integer);
+CREATE TEMP TABLE requests (id integer);
+INSERT INTO choices VALUES (1,1),(1,3),(2,0),(3,2);
+INSERT INTO requests VALUES (1),(2),(3),(4);
+SELECT DISTINCT ON (id) id,generate_series(1,n) AS pos FROM choices ORDER BY id,n DESC;
+SELECT DISTINCT ON (id) id,generate_series(1,2) AS pos FROM choices ORDER BY id,pos DESC;
+SELECT DISTINCT id,generate_series(1,2) AS pos FROM choices ORDER BY 1,2;
+SELECT requests.id,s.pos FROM requests LEFT JOIN (SELECT DISTINCT ON (id) id, generate_series(1,n) AS pos FROM choices ORDER BY id,n DESC) s ON requests.id=s.id ORDER BY 1,2;
+CREATE TEMP TABLE keys_only (k int PRIMARY KEY);
+INSERT INTO keys_only VALUES (2),(4);
+EXPLAIN (COSTS OFF) SELECT requests.* FROM requests LEFT JOIN (SELECT DISTINCT ON (k) k,generate_series(1,2) AS g FROM keys_only ORDER BY k) s ON requests.id=s.k ORDER BY requests.id;
+SELECT requests.* FROM requests LEFT JOIN (SELECT DISTINCT ON (k) k,generate_series(1,2) AS g FROM keys_only ORDER BY k) s ON requests.id=s.k ORDER BY requests.id;

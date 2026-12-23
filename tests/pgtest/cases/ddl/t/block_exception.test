@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE err_parent(id int PRIMARY KEY, note text);
+CREATE TABLE err_child(id int PRIMARY KEY, p int REFERENCES err_parent(id) DEFERRABLE INITIALLY DEFERRED);
+--delimiter //
+CREATE FUNCTION err_write(x int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE result_id int;
+BEGIN
+  INSERT INTO err_parent VALUES(x,'inner') RETURNING id INTO result_id;
+  RETURN result_id;
+END $$//
+DO $$
+DECLARE
+  last_id int := 1;
+BEGIN
+  INSERT INTO err_parent VALUES(1,'kept');
+  BEGIN
+    last_id := err_write(2);
+    INSERT INTO err_child VALUES (1,99);
+    RAISE EXCEPTION 'marker';
+  EXCEPTION WHEN OTHERS THEN
+    INSERT INTO err_parent VALUES(3,SQLERRM);
+    RAISE NOTICE 'caught % after %', SQLSTATE,last_id;
+  END;
+  BEGIN
+    last_id := err_write(4);
+  EXCEPTION WHEN OTHERS THEN
+    RAISE;
+  END;
+END $$//
+--error 23505
+DO $$ BEGIN
+  INSERT INTO err_parent VALUES (5,'rolled back');
+  INSERT INTO err_parent VALUES (1,'duplicate');
+EXCEPTION WHEN OTHERS THEN
+  RAISE;
+END $$//
+--delimiter ;
+SELECT * FROM err_parent ORDER BY id;
+SELECT count(*) AS children FROM err_child;
+DROP FUNCTION err_write(int);
+DROP TABLE err_child;
+DROP TABLE err_parent;

@@ -22,6 +22,7 @@ use storage_row::TabletId;
 
 #[derive(Clone)]
 pub struct Index {
+    pub timing: crate::ConstraintTiming,
     pub access: crate::IndexAccess,
     pub exclusion: bool,
     pub primary: bool,
@@ -31,6 +32,9 @@ pub struct Index {
     /// Bootstrap indexes use the record codec's physical key format.
     /// User index encoding is derived from the current row layout.
     pub catalog_encoding: Option<IndexEncoding>,
+    /// Unbuilt indexes own catalog entries and storage but do not
+    /// participate in reads or writes until backfill commits.
+    pub ready: bool,
     pub tablet: TabletId,
     pub column: u64,
     pub name: Vec<u8>,
@@ -44,11 +48,33 @@ pub struct Index {
 pub struct Relation {
     descriptor: Arc<RelationDescriptor>,
     virtuals: query::VirtualColumns,
-    pub(crate) triggers: Option<Arc<[StatementTrigger]>>,
+    pub has_rules: bool,
+    // None bypasses RLS. An empty policy list is default-deny.
+    pub(crate) policies: Option<Arc<[RowPolicy]>>,
+    pub(crate) triggers: Option<Arc<[TriggerDescriptor]>>,
     pub(crate) family: Option<Arc<[Relation]>>,
     pub(crate) mapping: Option<Arc<crate::partition::AttributeMap>>,
     pub(crate) ancestors: Option<Arc<[(Oid, crate::partition::PartitionMap)]>>,
     pub schema_name: Arc<str>,
+}
+
+pub enum PolicyCheck<'a> {
+    Expression(query::Expr),
+    Query(Box<query::Query<'a>>),
+}
+
+pub enum PolicyDecision<'a> {
+    Allowed,
+    Denied,
+    Restricted(&'a str),
+}
+
+pub(crate) struct RowPolicy {
+    pub check_query: Option<String>,
+    pub name: String,
+    pub permissive: bool,
+    pub using: Option<row_store::RowExpression>,
+    pub check: Option<row_store::RowExpression>,
 }
 
 pub struct RelationDescriptor {
@@ -83,7 +109,7 @@ impl Defaults {
         Self::load_columns(owner, schema, reader, false)
     }
 
-    fn load_columns(
+    pub(crate) fn load_columns(
         owner: Oid,
         schema: &catalog_types::native_table::VersionedColumns,
         reader: Reader<'_>,
@@ -126,7 +152,7 @@ impl Defaults {
                     &virtuals[&storage.id]
                 } else { &expr };
                 let slots = ids.get_or_insert_with(|| live.clone().map(|c| c.definition.storage.id).collect::<Vec<_>>());
-                let program = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, slots)?;
+                let program = reader.compiler.ok_or(Error::UnsupportedConstraint)?(&crate::expression::specialize_tableoid(expr, owner), slots)?;
                 result.bytes += program.heap_bytes();
                 result.generated_calls.extend(expr.called_functions());
                 result.generated.push((slot, program));
@@ -148,15 +174,19 @@ impl Defaults {
 }
 
 enum Storage {
+    Foreign(RowCodec),
     Leaf(LeafStorage),
     Partitioned {
         codec: RowCodec,
-        routing: Vec<crate::partition::Dispatch>,
+        routing: Option<Vec<crate::partition::Dispatch>>,
         leaves: Vec<Relation>,
     },
 }
 
 pub struct IndexDescriptor {
+    pub primary: bool,
+    pub exclusion_fields: Vec<String>,
+    pub timing: crate::ConstraintTiming,
     pub exclusion: bool,
     pub partial: bool,
     pub oid: Oid,
@@ -197,15 +227,24 @@ impl Table {
         self.descriptor(None)
     }
 
-    fn descriptor(self, reader: Option<Reader<'_>>) -> Result<Relation> {
+    pub(crate) fn descriptor(self, reader: Option<Reader<'_>>) -> Result<Relation> {
         let base = self.write_target();
         i64::try_from(self.revision.get())?;
         let (defaults, virtuals) = match reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
             Some(reader) => Defaults::load(self.oid, &self.schema, reader)?,
             None => Default::default(),
         };
-        let codec = RowCodec::new(self.schema)
+        let mut codec = RowCodec::new(self.schema)
             .map_err(|_| Error::InvalidCatalog)?;
+        if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
+            if let Some(options) = reader.require::<Class>(self.oid)?.reloptions {
+                if let Some(target) = options.trim_matches(['{', '}']).split(',')
+                    .find_map(|option| option.strip_prefix("toast_tuple_target="))
+                {
+                    codec.set_toast_target(target.parse().map_err(|_| Error::InvalidCatalog)?);
+                }
+            }
+        }
         let mut checks = Vec::new();
         let mut records = Vec::new();
         if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
@@ -214,6 +253,7 @@ impl Table {
             for (name, expr) in resolver.checks(self.oid)? {
                 checks.push(Check::compile(
                     self.compiler.ok_or(Error::UnsupportedConstraint)?,
+                    self.oid,
                     &codec,
                     &virtuals,
                     name,
@@ -229,17 +269,34 @@ impl Table {
         }
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
-        for index in self.indexes {
+        for index in self.indexes.into_iter().filter(|i| i.ready) {
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
                 (encoding, Vec::new())
+            } else if let Some(encoding) = index.access.projected_encoding() {
+                (encoding, crate::compile_parts(&index.parts, self.compiler, &codec, self.index_owner.as_deref(), &virtuals)?)
             } else if index.parts.is_empty() {
                 codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?
             } else {
-                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec, self.index_owner.as_deref())?)
+                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec, self.index_owner.as_deref(), &virtuals)?)
             };
+            let mut exclusion_fields = Vec::new();
+            if matches!(index.access, crate::IndexAccess::GistExclusion(_)) {
+                for part in &index.parts {
+                    let label = match part {
+                        crate::IndexPart::Column(id, _) => codec.columns().iter().find(|c| c.id == *id)
+                            .map(|c| String::from_utf8_lossy(&c.name).into_owned()),
+                        crate::IndexPart::Expression(expr, _) => expr.label.clone(),
+                        _ => None,
+                    };
+                    exclusion_fields.push(label.ok_or(Error::UnsupportedConstraint)?);
+                }
+            }
             let brin = index.access == crate::IndexAccess::Brin;
             let encoding = if brin { IndexEncoding::Brin } else { encoding };
             indexes.push(IndexDescriptor {
+                primary: index.primary,
+                exclusion_fields,
+                timing: index.timing,
                 exclusion: index.exclusion,
                 partial: index.predicate.is_some(),
                 oid: index.oid,
@@ -247,11 +304,11 @@ impl Table {
                 column: if brin { 0 } else { index.column },
             });
             targets.push(IndexTarget {
-                predicate: crate::compile_index_predicate(index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref())?,
+                predicate: crate::compile_index_predicate(index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref(), &virtuals)?,
                 parts,
                 tablet: index.tablet,
                 column: index.column,
-                unique: index.unique,
+                unique: index.unique && index.timing == crate::ConstraintTiming::Immediate,
                 nulls_not_distinct: index.nulls_not_distinct,
                 encoding,
             });
@@ -260,7 +317,9 @@ impl Table {
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
+            has_rules: false,
             triggers: None,
+            policies: None,
             mapping: None,
             family: None,
             descriptor: Arc::new(RelationDescriptor {
@@ -282,7 +341,7 @@ impl Table {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(i64)]
 pub enum TriggerEvent {
     Insert = 4,
@@ -291,51 +350,140 @@ pub enum TriggerEvent {
     Truncate = 32,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) enum TriggerProgram {
+pub struct TriggerDefinition<'a> {
+    pub linked: Option<crate::TableName<'a>>,
+    pub function: Oid,
+    pub event: i64,
+    pub arguments: &'a [&'a str],
+    pub old_table: Option<&'a str>,
+    pub new_table: Option<&'a str>,
+    pub columns: &'a [&'a str],
+    pub condition: Option<&'a query::Expr>,
+    pub replace: bool,
+    pub timing: Option<crate::ConstraintTiming>,
+}
+
+pub enum TriggerProgram {
+    SuppressRedundantUpdates,
     Block(String),
-    // Older catalogs also stored a pre-parsed subset beside prosrc.
-    Statement(Vec<(usize, String)>),
-    UpdateRow(Vec<(String, bool)>),
-    TransitionLoop { table: String, parts: Vec<String>, fields: Vec<String>, info: bool },
+    Native { library: String, symbol: String },
 }
 
-#[derive(Clone, Default)]
-pub struct TransitionNames {
-    pub old: Option<String>,
-    pub new: Option<String>,
+#[derive(Clone, Copy)]
+pub struct TriggerChange<'a> {
+    pub name: Option<&'a str>,
+    pub user_only: bool,
+    pub mode: sql_types::postgres::TriggerMode,
+    pub only: bool,
 }
 
-pub struct StatementTrigger {
-    pub deferred: bool,
+pub struct TriggerDescriptor {
+    pub oid: Oid,
+    pub definer: Option<Oid>,
     pub inherited: bool,
-    pub transitions: TransitionNames,
-    pub(crate) kind: i64,
+    pub mode: sql_types::postgres::TriggerMode,
+    pub constraint: Oid,
+    pub constraint_timing: crate::ConstraintTiming,
     pub name: String,
-    pub function_oid: Oid,
-    pub function: String,
-    pub source: String,
+    pub condition: Option<std::sync::Arc<query::Expr>>,
+    /// Storage IDs of UPDATE OF columns. Other events ignore this list.
+    pub columns: Vec<u64>,
+    pub(crate) kind: i64,
+    pub function: Oid,
+    pub program: TriggerProgram,
+    pub old_table: Option<String>,
+    pub new_table: Option<String>,
     pub arguments: Vec<String>,
 }
 
-impl StatementTrigger {
-    pub fn before(&self) -> bool { self.kind & 2 != 0 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TriggerTiming {
+    Before,
+    After,
+    InsteadOf,
+}
+
+impl TriggerDescriptor {
+    /// PostgreSQL's pg_trigger.tgtype combines timing, level and all events.
+    pub fn event_mask(&self) -> u8 { self.kind as u8 }
+
+    pub fn timing(&self) -> TriggerTiming {
+        if self.kind & 64 != 0 {
+            TriggerTiming::InsteadOf
+        } else if self.kind & 2 != 0 {
+            TriggerTiming::Before
+        } else {
+            TriggerTiming::After
+        }
+    }
+
+    pub fn row_level(&self) -> bool { self.kind & 1 != 0 }
+
+    pub fn fires_on(&self, event: TriggerEvent) -> bool { self.kind & event as i64 != 0 }
+
+    /// UPDATE OF depends on the SET list, even if the values do not change.
+    pub fn matches_columns(&self, event: TriggerEvent, assigned: &[u64]) -> bool {
+        event != TriggerEvent::Update || self.columns.is_empty()
+            || self.columns.iter().any(|id| assigned.contains(id))
+    }
 }
 
 impl Relation {
-    pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &StatementTrigger> {
-        self.triggers.as_deref().unwrap_or_default().iter()
-            .filter(move |t| t.kind & 1 != 0 && t.kind & (event as i64) != 0)
+    pub fn existing_null(&self, slot: usize) -> Error {
+        Error::ExistingNull {
+            schema: self.schema_name.to_string(),
+            table: self.name.clone(),
+            column: String::from_utf8_lossy(&self.codec().columns()[slot].name).into_owned(),
+        }
+    }
+
+    pub fn has_row_security(&self) -> bool { self.policies.is_some() }
+
+    pub fn policy_allows(&self, row: &[values::ScalarValue], new: bool) -> error::Result<bool> {
+        let decision = self.policy_decision(row, new, |_| Err(Error::UnsupportedConstraint.into()))?;
+        Ok(matches!(decision, PolicyDecision::Allowed))
+    }
+
+    pub fn policy_decision(
+        &self, row: &[values::ScalarValue], new: bool, evaluate: impl Fn(&str) -> error::Result<bool>,
+    ) -> error::Result<PolicyDecision<'_>> {
+        let Some(policies) = &self.policies else { return Ok(PolicyDecision::Allowed) };
+        let accepts = |policy: &RowPolicy| -> error::Result<bool> {
+            if new {
+                if let Some(query) = &policy.check_query { return evaluate(query); }
+            }
+            let expression = if new { policy.check.as_ref().or(policy.using.as_ref()) } else { policy.using.as_ref() };
+            let Some(expression) = expression else { return Ok(true) };
+            Ok(expression.evaluate(row)? == values::ScalarValue::boolean(true))
+        };
+        // A restrictive policy never grants access on its own.
+        let mut granted = false;
+        for policy in policies.iter().filter(|p| p.permissive) {
+            if accepts(policy)? { granted = true; break; }
+        }
+        if !granted { return Ok(PolicyDecision::Denied); }
+        for policy in policies.iter().filter(|p| !p.permissive) {
+            if !accepts(policy)? { return Ok(PolicyDecision::Restricted(&policy.name)); }
+        }
+        Ok(PolicyDecision::Allowed)
+    }
+
+    pub fn triggers(&self) -> &[TriggerDescriptor] {
+        self.triggers.as_deref().unwrap_or_default()
+    }
+
+    pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &TriggerDescriptor> {
+        self.triggers().iter()
+            .filter(move |t| t.row_level() && t.fires_on(event))
     }
 
     pub fn has_triggers(&self) -> bool {
         self.triggers.as_ref().is_some_and(|t| !t.is_empty())
-            || (self.is_partitioned() && self.leaves().iter().any(Self::has_triggers))
     }
 
-    pub fn statement_triggers(&self, event: TriggerEvent, before: bool) -> impl Iterator<Item = &StatementTrigger> {
-        self.triggers.as_deref().unwrap_or_default().iter()
-            .filter(move |t| t.kind & 1 == 0 && t.before() == before && t.kind & (event as i64) != 0)
+    pub fn statement_triggers(&self, event: TriggerEvent, before: bool) -> impl Iterator<Item = &TriggerDescriptor> {
+        self.triggers().iter()
+            .filter(move |t| !t.row_level() && (t.timing() == TriggerTiming::Before) == before && t.fires_on(event))
     }
 
     pub fn in_schema(mut self, schema: &str) -> Self {
@@ -356,9 +504,13 @@ impl Relation {
     }
     /// Checks are bound to this revision's attribute identities. Adding,
     /// validating or dropping a constraint publishes a new revision.
-    pub fn check_row(&self, row: &[values::ScalarValue], notice: &dyn Fn(String)) -> error::Result<()> {
+    pub fn check_row(&self, row: &[values::ScalarValue], notice: &dyn Fn(String), calls: Option<&row_store::RowCall<'_>>) -> error::Result<()> {
         for check in &self.checks {
-            check.verify(&self.name, row, Some(notice))?;
+            if let Some(call) = calls {
+                check.verify_with_calls(&self.name, row, Some(notice), call)?;
+            } else {
+                check.verify(&self.name, row, Some(notice))?;
+            }
         }
         Ok(())
     }
@@ -405,21 +557,61 @@ impl Relation {
         self.defaults.values.get(slot)?.clone()
     }
 
+    /// Physical key fields of a bootstrap index bound to this relation.
+    pub fn catalog_index_keys(&self, oid: Oid) -> Option<&'static [&'static str]> {
+        let definition = crate::TABLES.iter().find(|d| d.oid == self.version().oid)?;
+        definition.indexes.iter().find(|index| index.oid == oid).map(|index| index.keys)
+    }
+
+    /// Match a leading sequence of physical slots to a bootstrap index.
+    /// The descriptor exposes its first column only, so verify the entire
+    /// requested prefix against the catalog definition.
+    pub fn catalog_index(&self, encoding: IndexEncoding, slots: &[usize]) -> Option<Oid> {
+        let definition = crate::TABLES.iter().find(|d| d.oid == self.version().oid)?;
+        definition.indexes.iter().find_map(|index| {
+            if slots.is_empty() || slots.len() > index.keys.len() || !slots.iter().zip(index.keys).all(|(&slot,name)|
+                self.codec().columns().get(slot).is_some_and(|c| c.name == name.as_bytes()))
+            {
+                return None;
+            }
+            let target = self.index_target(index.oid).ok()?;
+            (target.encoding == encoding).then_some(index.oid)
+        })
+    }
+
     pub fn indexes(&self) -> &[IndexDescriptor] {
         &self.indexes
     }
     pub(crate) fn parent(
         class: &crate::records::Class,
         codec: RowCodec,
-        routing: Vec<crate::partition::Dispatch>,
+        routing: Option<Vec<crate::partition::Dispatch>>,
         leaves: Vec<Self>,
+        programs: (Defaults, query::VirtualColumns),
+    ) -> Result<Self> {
+        Self::logical(class, Storage::Partitioned { codec, routing, leaves }, programs)
+    }
+
+    /// Only DDL binds this layout. Opening a foreign scan requires a handler.
+    pub(crate) fn foreign_definition(
+        class: &crate::records::Class, schema: &catalog_types::native_table::VersionedColumns, namespace: &str,
+    ) -> Result<Self> {
+        let codec = RowCodec::new(schema.clone()).map_err(|_| Error::InvalidCatalog)?;
+        Ok(Self::logical(class, Storage::Foreign(codec), Default::default())?.in_schema(namespace))
+    }
+
+    fn logical(
+        class: &crate::records::Class,
+        storage: Storage,
         (defaults, virtuals): (Defaults, query::VirtualColumns),
     ) -> Result<Self> {
         Ok(Self {
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
+            has_rules: false,
             triggers: None,
+            policies: None,
             mapping: None,
             family: None,
             descriptor: Arc::new(RelationDescriptor {
@@ -432,7 +624,7 @@ impl Relation {
                 indexes: Vec::new(),
                 revision: NonZeroU64::new(class._revision.try_into()?)
                     .ok_or(Error::InvalidCatalog)?,
-                storage: Storage::Partitioned { codec, routing, leaves },
+                storage,
             }),
         })
     }
@@ -444,13 +636,13 @@ impl Relation {
     pub fn leaf(&self) -> Result<&LeafStorage> {
         match &self.storage {
             Storage::Leaf(leaf) => Ok(leaf),
-            Storage::Partitioned { .. } => Err(Error::WrongObjectType),
+            Storage::Foreign(_) | Storage::Partitioned { .. } => Err(Error::WrongObjectType),
         }
     }
     pub fn codec(&self) -> &RowCodec {
         match &self.storage {
             Storage::Leaf(leaf) => &leaf.codec,
-            Storage::Partitioned { codec, .. } => codec,
+            Storage::Foreign(codec) | Storage::Partitioned { codec, .. } => codec,
         }
     }
     pub fn has_descendants(&self) -> bool {
@@ -462,21 +654,11 @@ impl Relation {
             return family;
         }
         match &self.storage {
+            Storage::Foreign(_) => &[],
             Storage::Leaf(_) => std::slice::from_ref(self),
             Storage::Partitioned { leaves, .. } => leaves,
         }
     }
-    pub fn scan_partitions(
-        &self,
-        equal: &[(&query::Expr, crate::partition::Datum)],
-    ) -> Result<Option<Vec<usize>>> {
-        let Storage::Partitioned { routing, codec, leaves } = &self.storage else {
-            return Ok(None);
-        };
-        let selected = crate::partition::Dispatch::candidates(routing, codec, equal)?;
-        Ok((selected.len() < leaves.len()).then_some(selected))
-    }
-
     pub fn route(&self, row: &[values::ScalarValue]) -> error::Result<&Self> {
         for (child, map) in self.ancestors.as_deref().unwrap_or_default() {
             if map.route(row)? != *child {
@@ -485,7 +667,8 @@ impl Relation {
         }
         match &self.storage {
             Storage::Leaf(_) => Ok(self),
-            Storage::Partitioned { routing, leaves, .. } =>
+            Storage::Foreign(_) | Storage::Partitioned { routing: None, .. } => Err(Error::WrongObjectType.into()),
+            Storage::Partitioned { routing: Some(routing), leaves, .. } =>
                 crate::partition::Dispatch::route(routing, leaves, row),
         }
     }
@@ -508,27 +691,16 @@ impl Relation {
         let index = self.index_for_tablet(tablet)?;
         let slots = match self.index_target(index.oid) {
             Ok(target) if !target.parts.is_empty() => target.parts.iter().take_while(|part| !matches!(part, row_store::KeyPart::Included(_))).map(|part| match part {
-                row_store::KeyPart::Column(i, _) => Some(*i),
-                row_store::KeyPart::Expression(..) | row_store::KeyPart::Record(..) | row_store::KeyPart::Included(_) => None,
+                row_store::KeyPart::Column(i, _, _) | row_store::KeyPart::RecordImage(i, _) => Some(*i),
+                row_store::KeyPart::Record(..) | row_store::KeyPart::Expression(..) | row_store::KeyPart::Included(_) => None,
             }).collect(),
             _ => self.codec().columns().iter().position(|col| col.id == index.column).map(|i| vec![i]),
         };
         Some((String::from_utf8_lossy(&index.name).into_owned(), slots))
     }
 
-    pub fn index_build_error(&self, error: row_store::Error, row: &[values::ScalarValue]) -> error::Error {
-        let row_store::Error::DuplicateKey { tablet } = error else { return error.into() };
-        let Some((name, slots)) = self.unique_key(tablet) else { return error.into() };
-        let key = slots.map(|slots| slots.into_iter().map(|i| {
-            let col = &self.codec().columns()[i];
-            (String::from_utf8_lossy(&col.name).into_owned(),
-                col.column_type.sql_type.builtin(), row[i].clone())
-        }).collect());
-        if self.index_for_tablet(tablet).is_some_and(|index| index.exclusion) {
-            Error::ExclusionBuildConflict { name, key }.into()
-        } else {
-            Error::IndexBuildConflict { name, key }.into()
-        }
+    pub fn deferred_index(&self, tablet: TabletId) -> bool {
+        self.index_for_tablet(tablet).is_some_and(|index| index.timing != crate::ConstraintTiming::Immediate)
     }
 
     pub fn index_for_tablet(&self, tablet: TabletId) -> Option<&IndexDescriptor> {
@@ -587,7 +759,6 @@ pub(crate) fn binding_metadata(namespace: &str, version: RelationVersion, codec:
         schema: namespace.as_bytes().to_vec(),
         id: version.oid,
         version: version.revision,
-        has_triggers: false,
         columns: codec.columns().iter()
             .filter(|c| c.visibility != catalog_types::ColumnVisibility::Hidden)
             .cloned().collect(),

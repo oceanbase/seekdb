@@ -1,0 +1,12 @@
+bounds	pg_typeof
+(1,2)	ordered_pair
+low	high
+1	2
+m	?column?	pg_typeof
+(1,2)	t	ordered_pair
+low	high
+NULL	NULL
+low
+1
+quantity_of	pg_typeof
+9	quantity

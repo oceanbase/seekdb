@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TEMP TABLE sample_values(x int);
+INSERT INTO sample_values VALUES (1),(2),(NULL);
+SELECT 1 = ALL (SELECT (SELECT 1)) AS singleton;
+SELECT 1 = ALL (SELECT x FROM sample_values) AS unequal, 3 <> ANY (SELECT x FROM sample_values) AS different;
+SELECT 1 < ALL (SELECT x FROM sample_values WHERE x IS DISTINCT FROM 1) AS unknown, 2 < ANY (SELECT x FROM sample_values) AS missing;
+SELECT NULL::int > ALL (SELECT x FROM sample_values WHERE false) AS vacuous, NULL::int > ANY (SELECT x FROM sample_values WHERE false) AS no_match;
+SELECT x, x >= ALL (SELECT y.x FROM sample_values y WHERE y.x IS NOT NULL) AS largest FROM sample_values ORDER BY x;
+SELECT x, x < ANY (SELECT y.x FROM sample_values y WHERE y.x>s.x) AS smaller FROM sample_values s ORDER BY x;
+SELECT 'abc'::text < ANY (SELECT 'zzz'::text) AS text_order, true = ANY (SELECT false) AS bool_eq;
+SELECT 2.0::numeric <= ALL (SELECT 2.00::numeric) AS same_number;
+SELECT (1 = ANY(array_agg(x))) = ANY (SELECT false) AS contains_false FROM sample_values;

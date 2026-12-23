@@ -1,0 +1,19 @@
+--disable_query_log
+create table interval_sample (d interval);
+insert into interval_sample values ('2 days'),('infinity'),('-4 hours'),(NULL),('1 mon'),('30 days'),('12 days'),('-infinity');
+create index duration_idx on interval_sample(d);
+set enable_seqscan = off;
+explain (costs off) select d from interval_sample x order by d;
+select d from interval_sample x order by d;
+update interval_sample set d = '720 hours' where d='1 month';
+--kill
+--start
+set enable_seqscan = off;
+select d from interval_sample order by d;
+select d from interval_sample order by d desc;
+create table interval_unique (d interval unique);
+insert into interval_unique values ('1 mon');
+--error 23505
+insert into interval_unique values ('30 days');
+select d from interval_unique order by d;
+drop table interval_sample, interval_unique;

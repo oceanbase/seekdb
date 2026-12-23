@@ -1,0 +1,13 @@
+--disable_query_log
+create temporary table guard_rows(x int,y int);
+insert into guard_rows values(1,1),(2,1),(3,5),(4,null);
+analyze guard_rows;
+explain (costs off)
+select a.x, b.x, d.u, d.v from guard_rows a left join guard_rows b on a.y=b.x,
+lateral (select c.y, c.x from guard_rows c where b.x=b.y) d(u,v);
+select a.x, b.x, d.u, d.v from guard_rows a left join guard_rows b on a.y=b.x,
+lateral (select c.y, c.x from guard_rows c where b.x=b.y) d(u,v);
+select a.x, b.x, d.u, d.v from guard_rows a left join guard_rows b on a.y=b.x,
+lateral (select c.y, c.x from guard_rows c where b.x=b.y limit 1) d(u,v);
+select a.x, b.x, d.u from guard_rows a left join guard_rows b on a.y=b.x,
+lateral (select c.y from guard_rows c where b.x=c.x) d(u) order by a.x;

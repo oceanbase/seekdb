@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TEMP TABLE bin(id int, tag text) PARTITION BY LIST(id);
+CREATE TEMP TABLE low_bin PARTITION OF bin FOR VALUES IN (1,2);
+CREATE TEMP TABLE high_bin PARTITION OF bin DEFAULT;
+CREATE TEMP TABLE load(id int, note text);
+INSERT INTO bin VALUES(1,'first'),(3,'third');
+INSERT INTO load VALUES (3,'c'),(1,'a'),(2,'b'),(5,'e');
+BEGIN;
+explain (analyze,verbose,costs off,timing off,buffers off,summary off,format json) MERGE INTO bin b USING (SELECT id, note, 'new' AS marker FROM load WHERE id<=3) l ON b.id=l.id
+WHEN MATCHED THEN UPDATE SET tag=b.tag||l.note
+WHEN NOT MATCHED THEN INSERT VALUES(l.id,l.marker)
+RETURNING merge_action(),old,new,l.note;
+SELECT tableoid::regclass,* FROM bin ORDER BY id;
+ROLLBACK;
+explain (verbose,costs off) merge into bin b using load l on b.id=l.id when matched then update set tag=l.note when not matched then insert values(l.id,l.note);
+explain (analyze,verbose,costs off,timing off,buffers off,summary off,format json) merge into bin b using load l on b.id=l.id when matched then update set tag=l.note when not matched then insert values(l.id,l.note);
+select * from bin order by id;
+insert into load values (1,'dup');
+--error 21000
+explain (analyze,costs off,timing off,buffers off,summary off,format json) merge into bin b using load l on b.id=l.id when matched then update set tag=l.note;
+select * from bin order by id;
+drop table bin,load;

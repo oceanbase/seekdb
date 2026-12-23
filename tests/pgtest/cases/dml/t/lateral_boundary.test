@@ -1,0 +1,34 @@
+--disable_query_log
+create temporary table boundary_a (k int);
+create temporary table boundary_b (k bigint, n bigint);
+insert into boundary_a values (1),(3),(8),(null);
+insert into boundary_b values (1,2),(1,6),(8,7),(3,11),(4,9);
+vacuum analyze boundary_a;
+vacuum analyze boundary_b;
+-- likewise when the outer join above the lateral referencer is a full join
+explain (costs off)
+select count(*) from boundary_a t1 left join boundary_a t2 on true,
+  lateral (select t2.k offset 0) s1 full join boundary_b t3 on s1.k = t3.k,
+  lateral (select t3.n offset 0) s2
+where s2.n > t1.k;
+
+select count(*) from boundary_a t1 left join boundary_a t2 on true,
+  lateral (select t2.k offset 0) s1 full join boundary_b t3 on s1.k = t3.k,
+  lateral (select t3.n offset 0) s2
+where s2.n > t1.k;
+
+-- likewise when the lateral referencer is part of a sub-joinlist
+set from_collapse_limit to 4;
+
+explain (costs off)
+select count(*) from boundary_a t1 left join boundary_a t2 on true,
+  lateral (select t2.k offset 0) s1 join boundary_b t3 on s1.k = t3.k,
+  lateral (select t3.n offset 0) s2
+where s2.n > t1.k;
+
+select count(*) from boundary_a t1 left join boundary_a t2 on true,
+  lateral (select t2.k offset 0) s1 join boundary_b t3 on s1.k = t3.k,
+  lateral (select t3.n offset 0) s2
+where s2.n > t1.k;
+
+reset from_collapse_limit;

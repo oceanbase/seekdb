@@ -1,0 +1,10 @@
+--disable_query_log
+SET DateStyle='Postgres, MDY';
+CREATE TYPE time_entry AS (c timestamp, n int);
+CREATE TYPE time_entries AS (items time_entry[]);
+SELECT (json_populate_record(NULL::time_entries,'{"items":[{"c":"2020-05-06 18:37:22","n":2},null]}')).*;
+SELECT items FROM jsonb_populate_record(NULL::time_entries,'{"items":[{"c":"2001-06-02"},{"n":3}]}');
+--error 22007
+SELECT json_populate_record(NULL::time_entry,'{"c":[100,120,200]}');
+DROP TYPE time_entries;
+DROP TYPE time_entry;

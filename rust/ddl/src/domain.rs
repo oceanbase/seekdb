@@ -17,6 +17,18 @@ use catalog::{Oid, TableName};
 use sql_types::SqlType;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn create_shell(&self, name: TableName<'_>) -> error::Result<Oid> {
+        self.execute(|catalog| Ok(catalog.create_shell(name)?))
+    }
+
+    pub fn create_io_function(&self, name: TableName<'_>, arg: Oid, result: Oid, symbol: &str, library: Option<&str>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.create_io_function(name,arg,result,symbol,library)?))
+    }
+
+    pub fn complete_base_type(&self, id: Oid, input: Oid, output: Oid, layout: catalog::BaseLayout) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.complete_base_type(id,input,output,layout)?))
+    }
+
     pub fn create_domain(
         &self,
         name: TableName<'_>,
@@ -27,14 +39,31 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_domain(name, base, default, checks)?))
     }
 
-    pub fn comment_domain_constraint(
-        &self, oid: Oid, constraint: &str, text: Option<&str>,
+    pub fn comment_domain(
+        &self, oid: Oid, constraint: Option<&str>, text: Option<&str>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_domain_constraint_comment(oid, constraint, text)?))
+        self.execute(|catalog| Ok(catalog.stage_domain_comment(oid, constraint, text)?))
+    }
+
+    pub fn drop_domain_not_null(&self, oid: Oid) -> error::Result<()> {
+        self.execute(|catalog| {
+            if let Some(target) = catalog.domain_not_null_for_drop(oid)? {
+                self.delete_objects(&catalog, &[target], DropBehavior::Restrict, &mut [])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn change_domain_default(&self, oid: Oid, value: Option<query::Expr>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_domain_default(oid, value)?))
     }
 
     pub fn add_domain_check(&self, oid: Oid, check: catalog::DomainCheck) -> error::Result<()> {
         self.execute(|catalog| self.scan_domain(catalog.stage_domain_check(oid, check)?))
+    }
+
+    pub fn rename_domain_constraint(&self, oid: Oid, from: &str, to: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.rename_domain_constraint(oid, from, to)?))
     }
 
     pub fn validate_domain_check(&self, oid: Oid, name: &str) -> error::Result<()> {
@@ -60,12 +89,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let mut rows = row_store::scan(table.codec(), &source, None, None)?;
             while let Some(row) = rows.advance()? {
                 for &slot in &slots {
-                    if !validation.check.accepts_domain_value(&row.values()[slot], self.notice)? {
-                        let column = &table.codec().columns()[slot].name;
-                        return Err(catalog::Error::InvalidDomainData(
-                            String::from_utf8_lossy(column).into_owned(), table.name.clone(),
-                        ).into());
-                    }
+                    let value = &row.values()[slot];
+                    let violation = match &validation.check {
+                        Some(check) if !check.accepts_domain_value(value, self.notice)? =>
+                            catalog::Error::InvalidDomainData,
+                        None if value.is_null() => catalog::Error::NullDomainData,
+                        _ => continue,
+                    };
+                    let column = &table.codec().columns()[slot].name;
+                    return Err(violation(String::from_utf8_lossy(column).into_owned(), table.name.clone()).into());
                 }
             }
         }
@@ -74,6 +106,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn create_range(&self, name: TableName<'_>, spec: catalog::RangeSpec<'_>) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_range(name, spec)?))
+    }
+
+    pub fn add_enum_value(
+        &self, oid: Oid, label: &str, neighbor: Option<(&str, bool)>, if_absent: bool,
+    ) -> error::Result<Option<Oid>> {
+        self.execute(|catalog| Ok(catalog.add_enum_value(oid, label, neighbor, if_absent)?))
+    }
+
+    pub fn rename_enum_value(&self, oid: Oid, old: &str, new: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.rename_enum_value(oid, old, new)?))
     }
 
     pub fn create_enum(&self, name: TableName<'_>, labels: &[&str]) -> error::Result<()> {

@@ -1,0 +1,11 @@
+--disable_query_log
+create table incoming(id int unique, label text default 'fallback');
+create view incoming_v as select label, id, id+1 as next_id from incoming;
+insert into incoming_v(id) values (1);
+insert into incoming_v(id) values (1) on conflict(id) do update set label='row='||excluded.*;
+select * from incoming_v;
+insert into incoming_v(id,label) values (1,'row=(fallback,1,2)') on conflict(id) do select where incoming_v.* = excluded.* returning id;
+insert into incoming as dest values (1,'changed') on conflict(id) do update set label='base='||excluded.* where dest.* <> excluded.*;
+select * from incoming;
+drop view incoming_v;
+drop table incoming;

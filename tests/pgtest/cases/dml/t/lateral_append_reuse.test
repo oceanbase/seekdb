@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table v(k int, n int);
+insert into v values (1,1),(2,1),(null,null);
+select x.k,y.k,s.a from v x left join v y on x.n=y.k,
+ lateral (select x.k as a union all select x.k+y.n) s
+ where x.n=s.a order by x.k,y.k,s.a;
+select x.k,y.k,z.k,s.a from v x left join v y on true left join
+ (v z join lateral (select z.k as a union all select x.k-z.k) s on z.n=s.a)
+ on y.k=1 order by x.k,y.k,z.k,s.a;
+set join_collapse_limit=1;
+select x.k,y.k,s.a from v x join
+ (v y cross join lateral (select k as a from v where n=x.k
+  union all select k from v where n=y.k) s)
+ on s.a=x.k order by x.k,y.k,s.a;
+select x.k,y.k,s.a from v x join
+ (v y cross join lateral (select k as a from v where n=x.k
+  union all select y.k from v where n=x.k) s)
+ on s.a=x.k order by x.k,y.k,s.a;
+reset join_collapse_limit;

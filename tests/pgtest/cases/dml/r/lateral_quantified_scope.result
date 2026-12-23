@@ -1,0 +1,12 @@
+id	g	k
+0	8	1
+0	8	3
+1	9	2
+id	g	k
+0	8	3
+id	k	val	grp
+0	1	1	8
+0	1	1	8
+0	2	2	9
+0	3	3	8
+id	k	val	grp

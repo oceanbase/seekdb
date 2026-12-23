@@ -48,7 +48,7 @@ const CRATES: &[Crate] = &[
             member("parser").used_and_exposed_by(&["binding"]),
         ]),
     member("ddl").used_by(&["sql"]),
-    member("catalog").used_by(&["sql"]).used_and_exposed_by(&["ddl"]),
+    member("catalog").used_by(&["sql"]).used_and_exposed_by(&["binding", "ddl"]),
     member("row_store").used_by(&["sql", "ddl", "catalog"]),
 
     member("engine").used_by(&["sql", "kv"])
@@ -62,7 +62,7 @@ const CRATES: &[Crate] = &[
     member("local"),
 
     member("storage_row")
-        .used_by(&["ddl", "kv", "sql"])
+        .used_by(&["binding", "ddl", "kv", "sql"])
         .used_and_exposed_by(&[
             "catalog", "catalog_storage", "engine", "row_format", "row_store", "storage", "transaction",
         ]),
@@ -71,15 +71,15 @@ const CRATES: &[Crate] = &[
         .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
         .used_by(&["binding", "codegen", "executor", "optimizer", "server"])
-        .used_and_exposed_by(&["scalar", "sql"]),
+        .used_and_exposed_by(&["scalar", "sql", "sql_function"]),
     member("catalog_storage")
-        .used_by(&["kv", "sql"])
+        .used_by(&["binding", "kv", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),
     member("catalog_types")
         .used_by(&["executor", "optimizer", "rewrite", "sql"])
         .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "query", "row_format", "row_store"]),
     member("row_format")
-        .used_by(&["sql"])
+        .used_by(&["binding", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("values")
         .used_by(&["binding", "ddl", "server"])
@@ -113,7 +113,7 @@ const CRATES: &[Crate] = &[
     member("spatial_covering"),
 
     member("error")
-        .used_by(&["codegen", "executor", "kv", "optimizer", "scalar", "server", "storage"])
+        .used_by(&["codegen", "executor", "kv", "optimizer", "scalar", "server", "sql_function", "storage"])
         .used_and_exposed_by(&[
             "binding", "catalog", "catalog_storage", "ddl", "engine", "row_format",
             "row_store", "sql", "sql_error", "storage_row", "transaction", "wal",
@@ -121,19 +121,19 @@ const CRATES: &[Crate] = &[
     member("io_types")
         .used_by(&["logger", "server", "sql", "wal"])
         .used_and_exposed_by(&["engine", "file_io", "kv", "storage"]),
-    member("checksum").used_by(&["kv", "storage", "transaction", "wal"]),
-    member("compression").used_by(&["storage"]),
+    member("checksum").used_by(&["kv", "sql_function", "storage", "transaction", "wal"]),
+    member("compression").used_by(&["row_format", "sql_function", "storage"]),
     member("file_io")
         .used_by(&["engine", "kv", "logger", "wal"])
         .used_and_exposed_by(&["storage"]),
-    member("json").used_by(&["sql_function"]),
+    member("json").used_by(&["row_format", "scalar", "sql", "sql_function"]),
     member("logger").used_by(&["engine", "server", "variable_types"]),
-    member("math"),
+    member("math").used_by(&["sql_function"]),
     member("number_parser"),
     member("path_utils"),
-    member("uuid_generator"),
+    member("uuid_generator").used_by(&["sql_function"]),
     member("vector_kernels"),
-    member("xml_parser"),
+    member("xml_parser").used_by(&["sql_function"]),
 ];
 
 struct Crate {

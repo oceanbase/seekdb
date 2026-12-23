@@ -20,6 +20,7 @@ mod committed_scan;
 mod flush;
 mod fork;
 use backfill_log::BackfillAttempt;
+pub(crate) mod heap;
 mod history;
 pub(crate) use history::HistoryPlan;
 mod space;
@@ -338,6 +339,18 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
+    /// Pin the same physical generation and create independent scan state.
+    pub fn worker_factory(&self) -> impl Fn() -> Result<Self, Error> + Sync + use<> {
+        let physical = self.physical.clone();
+        let columns = self.columns.clone();
+        let version = self.version;
+        let overlay = self.overlay.worker_factory();
+        move || Ok(Self {
+            columns: columns.clone(), physical: physical.clone(), version,
+            overlay: Arc::new(overlay().map_err(Error::transaction)?),
+        })
+    }
+
     /// Encoded bytes in this pinned generation, including SSTable indexes
     /// and overflow blocks. Excludes the in-memory overlay and free space.
     pub fn sstable_bytes(&self) -> u64 {
@@ -428,6 +441,7 @@ impl TabletRead {
     }
 
     fn scan_in_window(&self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan, Error> {
+        self.overlay.observe_range(&range);
         let live = self
             .overlay
             .read_live_changes(&[])
@@ -845,7 +859,7 @@ impl TabletStore {
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self, Error> {
         // Row storage shares this backend with other users of the instance.
-        let store = store.restrict_families(Key::Decision as u8);
+        let store = store.restrict_families(Key::HeapLink as u8);
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),

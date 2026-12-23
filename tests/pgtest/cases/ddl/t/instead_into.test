@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE kinds (id int primary key, label text);
+INSERT INTO kinds VALUES (1,'apple'),(2,'pear');
+CREATE TABLE boxes (box serial primary key, kind int, contents text);
+CREATE VIEW package AS SELECT box,kind,contents FROM boxes;
+--delimiter //
+CREATE FUNCTION pack() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  k int;
+BEGIN
+  SELECT id, label INTO k, NEW.contents FROM kinds WHERE id=NEW.kind;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO boxes(kind,contents) VALUES(k,NEW.contents)
+    RETURNING box,contents INTO NEW.box,NEW.contents;
+  NEW.contents := NEW.contents || '!';
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER pack INSTEAD OF INSERT ON package FOR EACH ROW EXECUTE FUNCTION pack();
+INSERT INTO package(kind) VALUES(2),(99),(1) RETURNING *;
+SELECT * FROM package ORDER BY box;
+DROP VIEW package;
+DROP FUNCTION pack();
+DROP TABLE boxes,kinds;

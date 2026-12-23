@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TEMP SEQUENCE hit_count;
+CREATE TEMP TABLE audit_log(k bigint);
+WITH RECURSIVE live AS (SELECT * FROM src), cold AS (SELECT nextval('hit_count')), src AS (SELECT nextval('hit_count') AS n) SELECT n FROM live;
+SELECT nextval('hit_count');
+WITH RECURSIVE dead(n) AS (SELECT nextval('hit_count') UNION ALL SELECT n+1 FROM dead WHERE n<4) SELECT 9;
+SELECT nextval('hit_count');
+WITH RECURSIVE r(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM r WHERE n<3), saved AS (INSERT INTO audit_log SELECT n FROM r), dead AS (SELECT nextval('hit_count')) SELECT 42;
+SELECT * FROM audit_log ORDER BY k;
+SELECT nextval('hit_count');
+WITH RECURSIVE shadow AS (SELECT nextval('hit_count') AS k), live AS (WITH shadow AS (SELECT 7 AS k) SELECT k FROM shadow) SELECT * FROM live;
+SELECT nextval('hit_count');
+SELECT EXISTS(WITH RECURSIVE r(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM r WHERE n<3) SELECT n FROM r WHERE n=3);
+--error 42703
+WITH RECURSIVE invalid AS (SELECT missing_column FROM audit_log) SELECT 1;

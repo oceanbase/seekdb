@@ -49,6 +49,7 @@ pub(crate) enum AlterTableCmd<'a> {
     Exclude(super::CreateIndex<'a>),
     ReplicaIdentity(catalog::ReplicaIdentity<'a>),
     Cluster(Option<&'a str>),
+    TriggerMode(catalog::TriggerChange<'a>),
     SetPersistence(bool),
     WithoutOids,
     SetSchema(&'a str),
@@ -100,7 +101,7 @@ impl AlterTableCmd<'_> {
             Self::Validate(_) | Self::Properties(..) => Pass::Validate,
             Self::Attribute(_) => Pass::Attributes,
             Self::Rename { .. } | Self::RenameConstraint { .. }
-            | Self::ReplicaIdentity(_) | Self::Cluster(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::WithoutOids | Self::OfType(_) | Self::SetSchema(_)
+            | Self::TriggerMode(_) | Self::ReplicaIdentity(_) | Self::Cluster(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::WithoutOids | Self::OfType(_) | Self::SetSchema(_)
             | Self::Partition { .. } | Self::Inheritance { .. }
             | Self::Options(..) => Pass::Misc,
         }
@@ -128,7 +129,7 @@ impl<'a> AlterTable<'a> {
         self.commands
             .iter()
             .map(|command| match command {
-                AlterTableCmd::Attribute(_) | AlterTableCmd::Validate(_) | AlterTableCmd::Options(..) | AlterTableCmd::Cluster(_) => AlterMode::Validate,
+                AlterTableCmd::TriggerMode(_) | AlterTableCmd::Attribute(_) | AlterTableCmd::Validate(_) | AlterTableCmd::Options(..) | AlterTableCmd::Cluster(_) => AlterMode::Validate,
                 AlterTableCmd::AddForeignKey(_) => AlterMode::ForeignKey,
                 AlterTableCmd::Properties(..)
                 | AlterTableCmd::Column(_)
@@ -159,11 +160,11 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
     for action in alter.actions {
         let command = bind_command(table.name, action, alter.only)?;
         if alter.only && !matches!(command,
-            AlterTableCmd::LocalNotNull(..) | AlterTableCmd::Properties(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::Attribute(_)
+            AlterTableCmd::TriggerMode(_) | AlterTableCmd::LocalNotNull(..) | AlterTableCmd::Properties(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::AddForeignKey(_) | AlterTableCmd::Attribute(_)
             | AlterTableCmd::Exclude(_) | AlterTableCmd::AddIndex(_) | AlterTableCmd::Column(ColumnChange::Primary { .. } | ColumnChange::Storage { .. } | ColumnChange::Compression { .. } | ColumnChange::Rename(..)
-                | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Identity { .. })
+                | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Generation { .. } | ColumnChange::Identity { .. })
             | AlterTableCmd::WithoutOids | AlterTableCmd::DropConstraint { .. } | AlterTableCmd::RenameConstraint { .. }
-            | AlterTableCmd::Rename { .. }
+            | AlterTableCmd::Rename { .. } | AlterTableCmd::ReplicaIdentity(_)
         ) {
             return Err(sql_error::unsupported());
         }
@@ -191,6 +192,11 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
 
 fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Result<AlterTableCmd<'a>> {
     use AlterTableCmd::*;
+    if let Some((mode, name, user_only)) = action.trigger_mode() {
+        return Ok(TriggerMode(catalog::TriggerChange {
+            mode, name: name.map(std::str::from_utf8).transpose()?, user_only, only,
+        }));
+    }
     if let Some(unlogged) = action.table_persistence() {
         return Ok(SetPersistence(unlogged));
     }
@@ -211,7 +217,8 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
             primary,
         });
     }
-    if let Some(index) = super::definition::exclusion(table, action)? {
+    if let Some(mut index) = super::definition::exclusion(table, action)? {
+        index.only = only;
         return Ok(Exclude(index));
     }
     if let Some((kind, index)) = action.replica_identity() {
@@ -283,10 +290,12 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         return Ok(Rename { to: to.table.as_text(), index });
     }
     if let Some(parser::AlterIndexSyntax::AddPrimary(keys, name, include)) = action.alter_index() {
-        if keys.len() > 1 || !include.is_empty() {
+        if keys.len() > 1 || !include.is_empty() || !matches!(action.key_timing(), parser::ConstraintTiming::Immediate) {
             let include = include.iter().map(|k| k.as_text().to_vec()).collect();
             let columns = keys.iter().map(|k| k.as_text().to_vec()).collect();
-            return Ok(AddIndex(super::definition::primary(table, columns, include, name)));
+            let mut key = super::definition::primary(table, columns, include, name);
+            key.timing = super::definition::key_timing(action.key_timing());
+            return Ok(AddIndex(key));
         }
     }
     if let Some(index) = action.index_addition() {
@@ -314,6 +323,9 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
             }
             Properties(name, timing, enforced)
         }
+        Some(parser::AlterConstraintSyntax::NotValid(offset)) => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "constraints cannot be altered to be NOT VALID"
+        ).at_offset(offset).into()),
         Some(parser::AlterConstraintSyntax::Validate(name)) => Validate(name),
         _ => match column_change(action)? {
             ColumnChange::NotNull(name, enabled) if only => LocalNotNull(name, enabled),

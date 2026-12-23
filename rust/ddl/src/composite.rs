@@ -60,6 +60,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         cascade: bool,
         path: catalog::SearchPath<'_>,
         modify: impl FnOnce(&mut VersionedColumns) -> error::Result<CompositeChanges>,
+        mut rebind: impl FnMut(&sql_types::SqlType, &str) -> error::Result<query::Expr>,
         mut propagate: impl FnMut(TableName<'_>) -> error::Result<()>,
     ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
@@ -69,6 +70,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             let (oid, mut schema) = catalog.lock_composite_schema(name)?;
             let CompositeChanges { dropped, retyped } = modify(&mut schema)?;
+            let fields = schema.columns.iter().enumerate()
+                .filter(|(_, c)| retyped.contains(&c.definition.storage.id))
+                .map(|(index, _)| (index + 1) as i64);
+            let checks = catalog.domain_checks_for_fields(oid, fields)?;
             let mut targets = Vec::with_capacity(dropped.len());
             for (slot, behavior) in dropped {
                 targets.push((catalog::ObjectAddress::column(oid, i64::try_from(slot + 1)?)?, behavior));
@@ -86,6 +91,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let change = catalog.revise_composite(oid, schema, &retyped)?;
                 self.project_records(&catalog, change)
             })?;
+            for (stored, ty) in checks {
+                let expression = rebind(&ty, &stored.sql)?;
+                self.with_catalog(|catalog| Ok(catalog.replace_domain_check(stored, expression)?))?;
+            }
             for (schema, table) in &tables {
                 propagate(TableName { schema, table })?;
             }

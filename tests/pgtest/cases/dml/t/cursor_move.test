@@ -1,0 +1,26 @@
+--disable_query_log
+begin;
+
+declare c1 scroll cursor for
+ select * from generate_series(1,4) i
+  where i <> all (values (2),(3));
+
+move forward all in c1;
+fetch backward all in c1;
+
+commit;
+
+BEGIN;
+DECLARE series_cursor SCROLL CURSOR FOR SELECT generate_series(10,14) AS n;
+MOVE 0 IN series_cursor;
+MOVE 2 FROM series_cursor;
+FETCH 0 IN series_cursor;
+MOVE FORWARD 0 FROM series_cursor;
+MOVE PRIOR FROM series_cursor;
+FETCH NEXT FROM series_cursor;
+MOVE FORWARD ALL IN series_cursor;
+MOVE 0 IN series_cursor;
+MOVE BACKWARD 2 IN series_cursor;
+FETCH BACKWARD ALL FROM series_cursor;
+MOVE BACKWARD ALL IN series_cursor;
+ROLLBACK;

@@ -1,0 +1,16 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE base(k integer NOT NULL, x integer NOT NULL);
+CREATE TEMP TABLE matches(v integer NOT NULL, y integer NOT NULL);
+CREATE TEMP TABLE excluded(z integer NOT NULL);
+INSERT INTO base VALUES(1,1),(2,1),(2,3),(3,4),(4,4);
+INSERT INTO matches VALUES(1,5),(2,4),(2,2);
+INSERT INTO excluded VALUES(1),(1),(4);
+EXPLAIN (COSTS OFF) SELECT * FROM base a LEFT JOIN matches b ON a.k=b.v WHERE a.k NOT IN (SELECT z FROM excluded);
+SELECT * FROM base a LEFT JOIN matches b ON a.k=b.v WHERE a.k NOT IN (SELECT z FROM excluded) ORDER BY 1,2,4;
+EXPLAIN (COSTS OFF) SELECT * FROM base a LEFT JOIN matches b ON a.k=b.v WHERE b.v NOT IN (SELECT z FROM excluded);
+SELECT * FROM base a LEFT JOIN matches b ON a.k=b.v WHERE b.v NOT IN (SELECT z FROM excluded) ORDER BY 1,2,4;
+SELECT * FROM base a LEFT JOIN matches b ON a.k=b.v WHERE a.x NOT IN (SELECT z FROM excluded) ORDER BY 1,2,4;
+DELETE FROM excluded;
+SELECT * FROM base a LEFT JOIN matches b ON a.k=b.v WHERE b.v NOT IN (SELECT z FROM excluded) ORDER BY 1,2,4;
+ROLLBACK;

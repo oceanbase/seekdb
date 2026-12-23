@@ -1,0 +1,15 @@
+k	parent	state
+1	t	in progress
+2	f	in progress
+3	f	in progress
+4	f	in progress
+k	k
+1	5
+2	4
+k	state
+1	committed
+2	committed
+3	committed
+4	committed
+5	committed
+7	committed

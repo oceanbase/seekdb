@@ -1,0 +1,24 @@
+--disable_query_log
+create temp table facts (k bigint, n int);
+insert into facts values (10,3),(11,3),(12,4),(13,null);
+explain (costs off)
+select * from
+ (select * from facts f join (values (3,6)) l(id,tag) on n=id) a
+ full join
+ (select * from (values (4,7)) r(id,tag) join facts g on n=id) b on true;
+select * from
+ (select * from facts f join (values (3,6)) l(id,tag) on n=id) a
+ full join
+ (select * from (values (4,7)) r(id,tag) join facts g on n=id) b on true;
+select * from
+ (select * from facts f join (values (9,6)) l(id,tag) on n=id) a
+ full join
+ (select * from (values (4,7)) r(id,tag) join facts g on n=id) b on true;
+select * from
+ (select * from facts f join (values (3,6)) l(id,tag) on n=id) a
+ full join
+ (select * from (values (8,7)) r(id,tag) join facts g on n=id) b on true;
+select * from
+ (select * from facts f join (values (9,6)) l(id,tag) on n=id) a
+ full join
+ (select * from (values (8,7)) r(id,tag) join facts g on n=id) b on true;

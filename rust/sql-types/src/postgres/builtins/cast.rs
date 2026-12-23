@@ -15,18 +15,39 @@
 //! Initial pg_cast rows. Binary coercions have no supporting procedure.
 
 use super::{procedure, Oid};
-use crate::postgres::routines::{Cast, Coercion};
+use crate::postgres::routines::{Cast, CastMethod, Coercion};
 
 macro_rules! casts {
     ($($oid:literal: $from:ident => $to:ident, $context:ident, $proc:path;)+) => {
         pub const CASTS: &[Cast] = &[$(Cast {
             oid: Oid($oid), source: Oid::$from, target: Oid::$to,
             context: Coercion::$context, function: $proc,
+            method: match (Oid::$from, Oid::$to, $proc) {
+                (Oid::JSON, Oid::JSONB, _) | (Oid::JSONB, Oid::JSON, _) => CastMethod::InputOutput,
+                (_, _, Oid::INVALID) => CastMethod::Binary,
+                _ => CastMethod::Function,
+            },
         },)+];
     }
 }
 
 casts! {
+    10161: BYTEA => UUID, Explicit, procedure::BYTEA_TO_UUID;
+    10162: UUID => BYTEA, Explicit, procedure::UUID_TO_BYTEA;
+    10174: TIME => INTERVAL, Implicit, procedure::INTERVAL_TIME;
+    10175: TIME => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_TIME;
+    10183: INTERVAL => TIME, Assignment, procedure::TIME_INTERVAL;
+    10184: TIME_WITH_TIME_ZONE => TIME, Assignment, procedure::TIME_TIMETZ;
+    10226: TIME => TIME, Implicit, procedure::TIME_SCALE;
+    10229: INTERVAL => INTERVAL, Implicit, procedure::INTERVAL_SCALE;
+    10230: TIME_WITH_TIME_ZONE => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_SCALE;
+    10132: INT8 => OID8, Implicit, Oid::INVALID;
+    10133: INT2 => OID8, Implicit, procedure::INT8_FROM_INT2;
+    10134: INT4 => OID8, Implicit, procedure::INT8_FROM_INT4;
+    10135: OID8 => INT8, Assignment, Oid::INVALID;
+    10136: OID => OID8, Assignment, procedure::OID8_FROM_OID;
+    10199: MACADDR => MACADDR8, Implicit, procedure::MACADDR_TO_MACADDR8;
+    10200: MACADDR8 => MACADDR, Implicit, procedure::MACADDR8_TO_MACADDR;
     10000: INT8 => INT2, Assignment, procedure::INT2_FROM_INT8;
     10001: INT8 => INT4, Assignment, procedure::INT4_FROM_INT8;
     10002: INT8 => FLOAT4, Implicit, procedure::FLOAT4_FROM_INT8;
@@ -57,6 +78,8 @@ casts! {
     10027: NUMERIC => INT4, Assignment, procedure::INT4_FROM_NUMERIC;
     10028: NUMERIC => FLOAT4, Implicit, procedure::FLOAT4_FROM_NUMERIC;
     10029: NUMERIC => FLOAT8, Implicit, procedure::FLOAT8_FROM_NUMERIC;
+    10030: MONEY => NUMERIC, Assignment, procedure::NUMERIC_MONEY;
+    10031: NUMERIC => MONEY, Assignment, procedure::MONEY_NUMERIC;
     10032: INT4 => MONEY, Assignment, procedure::MONEY_INT4;
     10033: INT8 => MONEY, Assignment, procedure::MONEY_INT8;
     10034: INT4 => BOOL, Explicit, procedure::BOOL_FROM_INT4;
@@ -100,6 +123,13 @@ casts! {
     10094: REGTYPE => INT4, Assignment, Oid::INVALID;
     10109: TEXT => REGCLASS, Implicit, procedure::REGCLASS;
     10110: VARCHAR => REGCLASS, Implicit, procedure::REGCLASS;
+    10095: OID => REGCONFIG, Implicit, Oid::INVALID;
+    10096: REGCONFIG => OID, Implicit, Oid::INVALID;
+    10097: INT8 => REGCONFIG, Implicit, procedure::OID_FROM_INT8;
+    10098: INT2 => REGCONFIG, Implicit, procedure::INT4_FROM_INT2;
+    10099: INT4 => REGCONFIG, Implicit, Oid::INVALID;
+    10100: REGCONFIG => INT8, Assignment, procedure::INT8_FROM_OID;
+    10101: REGCONFIG => INT4, Assignment, Oid::INVALID;
     10111: OID => REGROLE, Implicit, Oid::INVALID;
     10112: REGROLE => OID, Implicit, Oid::INVALID;
     10113: INT8 => REGROLE, Implicit, procedure::OID_FROM_INT8;
@@ -140,11 +170,36 @@ casts! {
     10160: BYTEA => INT8, Explicit, procedure::INT8_FROM_BYTEA;
     10163: CHAR => INT4, Explicit, procedure::INT4_FROM_CHAR;
     10164: INT4 => CHAR, Explicit, procedure::CHAR_FROM_INT4;
+    10172: DATE => TIMESTAMP, Implicit, procedure::TIMESTAMP_DATE;
+    10173: DATE => TIMESTAMPTZ, Implicit, procedure::TIMESTAMPTZ_DATE;
+    10176: TIMESTAMP => DATE, Assignment, procedure::DATE_TIMESTAMP;
+    10177: TIMESTAMP => TIME, Assignment, procedure::TIME_TIMESTAMP;
+    10178: TIMESTAMP => TIMESTAMPTZ, Implicit, procedure::TIMESTAMPTZ_TIMESTAMP;
+    10179: TIMESTAMPTZ => DATE, Assignment, procedure::DATE_TIMESTAMPTZ;
+    10180: TIMESTAMPTZ => TIME, Assignment, procedure::TIME_TIMESTAMPTZ;
+    10182: TIMESTAMPTZ => TIME_WITH_TIME_ZONE, Assignment, procedure::TIMETZ_TIMESTAMPTZ;
+    10234: JSON => JSONB, Assignment, Oid::INVALID;
+    10235: JSONB => JSON, Assignment, Oid::INVALID;
+    10236: JSONB => BOOL, Explicit, procedure::BOOL_FROM_JSONB;
+    10237: JSONB => NUMERIC, Explicit, procedure::NUMERIC_FROM_JSONB;
+    10238: JSONB => INT2, Explicit, procedure::INT2_FROM_JSONB;
+    10239: JSONB => INT4, Explicit, procedure::INT4_FROM_JSONB;
+    10240: JSONB => INT8, Explicit, procedure::INT8_FROM_JSONB;
+    10241: JSONB => FLOAT4, Explicit, procedure::FLOAT4_FROM_JSONB;
+    10242: JSONB => FLOAT8, Explicit, procedure::FLOAT8_FROM_JSONB;
     10181: TIMESTAMPTZ => TIMESTAMP, Assignment, procedure::TIMESTAMP_TIMESTAMPTZ;
     10211: BOOL => TEXT, Assignment, procedure::TEXT_FROM_BOOL;
     10216: BOOL => VARCHAR, Assignment, procedure::TEXT_FROM_BOOL;
     10221: BOOL => BPCHAR, Assignment, procedure::TEXT_FROM_BOOL;
     10224: BPCHAR => BPCHAR, Implicit, procedure::BPCHAR_TYPMOD;
     10225: VARCHAR => VARCHAR, Implicit, procedure::VARCHAR_TYPMOD;
+    10203: BIT => VARBIT, Implicit, Oid::INVALID;
+    10204: VARBIT => BIT, Implicit, Oid::INVALID;
+    10205: INT8 => BIT, Explicit, procedure::BIT_FROM_INT8;
+    10206: INT4 => BIT, Explicit, procedure::BIT_FROM_INT4;
+    10207: BIT => INT8, Explicit, procedure::INT8_FROM_BIT;
+    10208: BIT => INT4, Explicit, procedure::INT4_FROM_BIT;
+    10231: BIT => BIT, Implicit, procedure::BIT_TYPMOD;
+    10232: VARBIT => VARBIT, Implicit, procedure::VARBIT_TYPMOD;
     10233: NUMERIC => NUMERIC, Implicit, procedure::NUMERIC_TYPMOD;
 }

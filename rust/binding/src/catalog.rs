@@ -16,10 +16,24 @@ pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableNa
 
 use ::sql_types::postgres::Oid;
 use sql_function::resolve::FunctionCatalog;
+use sql_error::{Diagnostic, SqlState};
+
+/// An error at the reference to a FROM item, whose position the binder owns.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub(crate) struct SourceReferenceError(pub(crate) Diagnostic);
+
+/// Mark a modifying CTE with no output at the reference to its name.
+pub fn missing_cte_returning(name: &[u8]) -> error::Error {
+    SourceReferenceError(Diagnostic::error(
+        SqlState::FEATURE_NOT_SUPPORTED,
+        format!("WITH query \"{}\" does not have a RETURNING clause", String::from_utf8_lossy(name)),
+    )).into()
+}
 
 /// Parse external array syntax before resolving each non-null element
-/// through the same search path and snapshot as a scalar regclass.
-pub fn regclass_array_input(
+/// through the same search path and snapshot as its scalar object identifier.
+pub fn object_array_input(
     text: &str,
     mut resolve: impl FnMut(&str) -> error::Result<Oid>,
 ) -> error::Result<String> {
@@ -35,6 +49,9 @@ pub fn regclass_array_input(
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins: FunctionCatalog<Error = error::Error> {
+    fn grouping_constraint(&self, _table: Oid, _keys: &[query::CatalogColumnId]) -> error::Result<Option<Oid>> {
+        Ok(None)
+    }
     fn parameter_inference(&self) -> &crate::ParameterInference;
     fn current_schema(&self) -> error::Result<Option<&str>>;
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
@@ -47,25 +64,43 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn declaration(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
         oid.as_builtin().map(Oid::sql_type).ok_or_else(sql_error::unsupported)
     }
+    fn enum_array_type(&self, _array: Oid) -> error::Result<Option<sql_types::SqlType>> { Ok(None) }
     fn record_element(&self, _array: Oid) -> error::Result<Option<Oid>> { Ok(None) }
     fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>>;
+    fn range_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(None)
+    }
+    fn is_base_definition(&self, _oid: Oid) -> error::Result<bool> { Ok(false) }
     fn domain_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
         Ok(None)
+    }
+    fn enum_input(&self, _ty: &sql_types::SqlType, _label: &str) -> error::Result<Oid> {
+        Err(sql_error::unsupported())
     }
     fn enum_type(&self, _oid: Oid) -> error::Result<sql_types::SqlType> {
         Err(sql_error::unsupported())
     }
     fn is_enum(&self, _oid: Oid) -> error::Result<bool> { Ok(false) }
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
+    fn call_type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        self.type_oid(schema, name)
+    }
     fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
         -> error::Result<Option<Oid>>;
+    fn ordered_aggregate_kernel(&self, oid: Oid) -> error::Result<Option<Oid>> {
+        Ok(sql_types::postgres::builtins::procedure::ordered_set(oid).map(|_| oid))
+    }
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>>;
     fn procedure_name_exists(&self, name: &str) -> error::Result<bool>;
     fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>>;
     fn type_label(&self, oid: Oid) -> error::Result<String>;
+    fn int4_membership(&self, _ty: Oid, _comparison: Oid, _negated: bool)
+        -> error::Result<Option<(Oid, Oid)>> { Ok(None) }
+    fn comparison_oid(&self, _schema: Option<&str>, _symbol: &str, _left: Oid, _right: Oid)
+        -> error::Result<Option<Oid>> { Ok(None) }
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
         left: Oid, right: Oid,
-    ) -> error::Result<Option<(Oid, std::sync::Arc<query::SqlFunction>)>>;
+    ) -> error::Result<Option<(Oid, query::Candidate)>>;
     fn require_execute(&self, oid: Oid) -> error::Result<()>;
     fn function_candidates(
         &self,
@@ -115,4 +150,54 @@ pub trait CatalogSnapshot {
     fn read_partition_ids(&self, _table: catalog_types::Oid, _name: &[u8]) -> Option<Vec<u64>> {
         None
     }
+}
+
+/// Input of a regclass literal or protocol parameter accepts raw OIDs.
+/// The SQL cast from a typed text expression only accepts relation names.
+pub fn regclass_input(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> error::Result<Oid> {
+    let text = text.trim();
+    if text == "-" {
+        return Ok(Oid::INVALID);
+    }
+    if let Ok(number) = text.parse::<u32>() {
+        return Ok(Oid(number));
+    }
+    lookup_regclass(resolver, text)?.ok_or_else(|| {
+        Diagnostic::error(
+            SqlState::UNDEFINED_TABLE,
+            format!(r#"relation "{text}" does not exist"#),
+        )
+        .into()
+    })
+}
+
+pub fn lookup_regclass(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> error::Result<Option<Oid>> {
+    let (schema, table) = parser::postgres_object_name(text).ok_or_else(sql_error::syntax)?;
+    Ok(resolver
+        .relation(::catalog::TableName {
+            schema: schema.as_deref().unwrap_or_default(),
+            table: &table,
+        })?
+        .map(|relation| relation.oid()))
+}
+
+pub fn enum_input(
+    resolver: ::catalog::Resolver<'_, '_>,
+    ty: &sql_types::SqlType,
+    label: &str,
+) -> error::Result<Oid> {
+    use sql_error::{Diagnostic, SqlState};
+    let Some(member) = ty.enum_members().and_then(|values| values.oid(label)) else {
+        let name = resolver.format_type(ty.oid(), None)?;
+        return Err(Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"invalid input value for enum {name}: "{label}""#)).into());
+    };
+    if !resolver.enum_value_safe(ty.oid(), member)? {
+        let name = resolver.format_type(ty.oid(), None)?;
+        let mut report = Diagnostic::error(SqlState::UNSAFE_NEW_ENUM_VALUE_USAGE,
+            format!(r#"unsafe use of new value "{label}" of enum type {name}"#));
+        report.hint = Some("New enum values must be committed before they can be used.".into());
+        return Err(report.into());
+    }
+    Ok(member)
 }

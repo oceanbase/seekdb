@@ -1,0 +1,10 @@
+--disable_query_log
+SELECT '{"a":{"x":1},"b":3}'::jsonb || '{"a":{"y":2},"c":12345678901234567890123}'::jsonb AS merged;
+SELECT '[]'::jsonb || '{}'::jsonb AS wrapped, '{}'::jsonb || '{}'::jsonb AS empty_object, '[]'::jsonb || '[]'::jsonb AS empty_array;
+SELECT '[1,2]'::jsonb || '[3,[4]]'::jsonb AS flat, 'null'::jsonb || 'true'::jsonb AS pair, '42'::jsonb || '[]'::jsonb AS singleton;
+SELECT jsonb_concat('[1]'::jsonb,'{"x":1}'::jsonb) AS mixed,NULL::jsonb || '1'::jsonb AS absent;
+SELECT to_jsonb(ARRAY[1,2,3]) AS items,to_jsonb(true) AS flag,to_jsonb('literal'::text) AS label,to_jsonb(NULL::text) AS missing;
+CREATE TABLE jsonb_rows (id int, label text, data jsonb);
+INSERT INTO jsonb_rows VALUES (1,'quoted, note','{"abc":true}'),(2,NULL,NULL);
+SELECT to_jsonb(r) || '{"id":0}'::jsonb AS masked FROM jsonb_rows r ORDER BY id;
+DROP TABLE jsonb_rows;

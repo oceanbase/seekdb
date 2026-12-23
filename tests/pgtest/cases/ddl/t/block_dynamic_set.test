@@ -1,0 +1,23 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION scaled_rows(sql_text text, multiplier int) RETURNS SETOF int
+LANGUAGE plpgsql AS $$
+DECLARE item int;
+BEGIN
+  FOR item IN EXECUTE sql_text LOOP
+    item := item * multiplier;
+    RETURN NEXT item;
+  END LOOP;
+  RETURN QUERY SELECT multiplier;
+END;
+$$//
+--delimiter ;
+SELECT scaled_rows('SELECT 4 UNION ALL SELECT 7',3);
+SELECT * FROM scaled_rows('SELECT 9 WHERE false',-1);
+CREATE TEMP TABLE sequence_log(k int);
+BEGIN;
+SELECT scaled_rows('INSERT INTO sequence_log VALUES (5),(6) RETURNING k',2);
+SELECT * FROM sequence_log ORDER BY k;
+ROLLBACK;
+SELECT count(*) FROM sequence_log;
+DROP FUNCTION scaled_rows(text,int);

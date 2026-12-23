@@ -1,0 +1,112 @@
+QUERY PLAN
+Nested Loop
+  ->  Values Scan on "*VALUES*"
+  ->  Result
+        One-Time Filter: (InitPlan startup_1).col1
+        InitPlan startup_1
+          ->  Result
+        ->  Seq Scan on startup_values
+QUERY PLAN
+[{"Plan":{"Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Alias":"*VALUES*","Node Type":"Values Scan","Parent Relationship":"Outer"},{"Node Type":"Result","One-Time Filter":"(InitPlan startup_1).col1","Parent Relationship":"Inner","Plans":[{"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan startup_1"},{"Alias":"startup_values","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"startup_values"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"*VALUES*","Node Type":"Values Scan","Parent Relationship":"Outer"},{"Actual Loops":4,"Actual Rows":1.5,"Node Type":"Result","One-Time Filter":"(InitPlan startup_1).col1","Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan startup_1"},{"Actual Loops":2,"Actual Rows":3.0,"Alias":"startup_values","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"startup_values"}]}]}}]
+QUERY PLAN
+Nested Loop (actual rows=6.00 loops=1)
+  ->  Values Scan on "*VALUES*" (actual rows=4.00 loops=1)
+  ->  Result (actual rows=1.50 loops=4)
+        One-Time Filter: (InitPlan startup_1).col1
+        InitPlan startup_1
+          ->  Result (actual rows=1.00 loops=4)
+        ->  Seq Scan on startup_values (actual rows=3.00 loops=2)
+v	k
+1	1
+1	1
+1	2
+1	2
+1	3
+1	3
+QUERY PLAN
+Nested Loop Left Join
+  ->  Values Scan on "*VALUES*"
+  ->  Result
+        Filter: (SubPlan expr_1).col1
+        ->  Seq Scan on startup_values
+        SubPlan expr_1
+          ->  Result
+QUERY PLAN
+[{"Plan":{"Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Alias":"*VALUES*","Node Type":"Values Scan","Parent Relationship":"Outer"},{"Filter":"(SubPlan expr_1).col1","Node Type":"Result","Parent Relationship":"Inner","Plans":[{"Alias":"startup_values","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"startup_values"},{"Node Type":"Result","Parent Relationship":"SubPlan","Subplan Name":"SubPlan expr_1"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"*VALUES*","Node Type":"Values Scan","Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Filter":"(SubPlan expr_1).col1","Node Type":"Result","Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":3.0,"Alias":"startup_values","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"startup_values"},{"Actual Loops":9,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"SubPlan","Subplan Name":"SubPlan expr_1"}],"Rows Removed by Filter":2.3333333333333335}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  ->  Values Scan on "*VALUES*" (actual rows=3.00 loops=1)
+  ->  Result (actual rows=0.67 loops=3)
+        Filter: (SubPlan expr_1).col1
+        Rows Removed by Filter: 2
+        ->  Seq Scan on startup_values (actual rows=3.00 loops=3)
+        SubPlan expr_1
+          ->  Result (actual rows=1.00 loops=9)
+v	k
+1	1
+2	2
+NULL	NULL
+QUERY PLAN
+Nested Loop
+  ->  Values Scan on "*VALUES*"
+  ->  Result
+        Filter: ((startup_values.k = 2) OR (InitPlan expr_1).col1)
+        InitPlan expr_1
+          ->  Result
+        ->  Seq Scan on startup_values
+QUERY PLAN
+[{"Plan":{"Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Alias":"*VALUES*","Node Type":"Values Scan","Parent Relationship":"Outer"},{"Filter":"((startup_values.k = 2) OR (InitPlan expr_1).col1)","Node Type":"Result","Parent Relationship":"Inner","Plans":[{"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Alias":"startup_values","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"startup_values"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":5.0,"Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"*VALUES*","Node Type":"Values Scan","Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":1.6666666666666667,"Filter":"((startup_values.k = 2) OR (InitPlan expr_1).col1)","Node Type":"Result","Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Actual Loops":3,"Actual Rows":3.0,"Alias":"startup_values","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"startup_values"}],"Rows Removed by Filter":1.3333333333333333}]}}]
+QUERY PLAN
+Nested Loop (actual rows=5.00 loops=1)
+  ->  Values Scan on "*VALUES*" (actual rows=3.00 loops=1)
+  ->  Result (actual rows=1.67 loops=3)
+        Filter: ((startup_values.k = 2) OR (InitPlan expr_1).col1)
+        Rows Removed by Filter: 1
+        InitPlan expr_1
+          ->  Result (actual rows=1.00 loops=3)
+        ->  Seq Scan on startup_values (actual rows=3.00 loops=3)
+v	k
+1	1
+1	2
+1	3
+2	2
+NULL	2
+QUERY PLAN
+Nested Loop
+  ->  Values Scan on "*VALUES*"
+  ->  Result
+        One-Time Filter: (InitPlan startup_2).col1
+        Filter: (startup_values.k = (InitPlan expr_1).col1)
+        InitPlan expr_1
+          ->  Result
+        InitPlan startup_2
+          ->  Result
+        ->  Seq Scan on startup_values
+QUERY PLAN
+[{"Plan":{"Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Alias":"*VALUES*","Node Type":"Values Scan","Parent Relationship":"Outer"},{"Filter":"(startup_values.k = (InitPlan expr_1).col1)","Node Type":"Result","One-Time Filter":"(InitPlan startup_2).col1","Parent Relationship":"Inner","Plans":[{"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan startup_2"},{"Alias":"startup_values","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"startup_values"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"*VALUES*","Node Type":"Values Scan","Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.3333333333333333,"Filter":"(startup_values.k = (InitPlan expr_1).col1)","Node Type":"Result","One-Time Filter":"(InitPlan startup_2).col1","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan startup_2"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"startup_values","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"startup_values"}],"Rows Removed by Filter":0.6666666666666666}]}}]
+QUERY PLAN
+Nested Loop (actual rows=1.00 loops=1)
+  ->  Values Scan on "*VALUES*" (actual rows=3.00 loops=1)
+  ->  Result (actual rows=0.33 loops=3)
+        One-Time Filter: (InitPlan startup_2).col1
+        Filter: (startup_values.k = (InitPlan expr_1).col1)
+        Rows Removed by Filter: 1
+        InitPlan expr_1
+          ->  Result (actual rows=1.00 loops=1)
+        InitPlan startup_2
+          ->  Result (actual rows=1.00 loops=3)
+        ->  Seq Scan on startup_values (actual rows=3.00 loops=1)
+v	k
+1	2
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Alias":"b","Filter":"(k IS NOT NULL)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"source_rows"},{"Node Type":"Result","One-Time Filter":"(b.value = b.k)","Parent Relationship":"SubPlan","Plans":[{"Alias":"d","Filter":"(d.k = b.k)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"details"}],"Subplan Name":"SubPlan expr_1"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Filter":"(k IS NOT NULL)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"source_rows","Rows Removed by Filter":1.0},{"Actual Loops":4,"Actual Rows":0.25,"Node Type":"Result","One-Time Filter":"(b.value = b.k)","Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":0.5,"Alias":"d","Filter":"(d.k = b.k)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"details","Rows Removed by Filter":3.5}],"Subplan Name":"SubPlan expr_1"}]}}]

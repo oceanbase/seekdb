@@ -15,24 +15,43 @@
 //! Temporary relations use ordinary catalog rows. Only their owning
 //! session searches this namespace, which is removed as a dependency root.
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const PREFIX: &str = "pg_temp_";
 
-#[derive(Clone)]
-pub struct TemporaryNamespace(String);
+pub struct TemporaryNamespace {
+    name: String,
+    accessed: AtomicBool,
+}
 
 impl Default for TemporaryNamespace {
     fn default() -> Self {
         // Startup discards orphan namespaces before accepting connections.
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(format!("{PREFIX}{}", NEXT.fetch_add(1, Ordering::Relaxed)))
+        Self::new(format!("{PREFIX}{}", NEXT.fetch_add(1, Ordering::Relaxed)))
     }
 }
 
 impl TemporaryNamespace {
+    fn new(name: String) -> Self {
+        Self { name, accessed: AtomicBool::new(false) }
+    }
+
+    // Access survives subtransaction rollback, but not a new top-level transaction.
+    pub fn reset_access(&self) {
+        self.accessed.store(false, Ordering::Relaxed);
+    }
+
+    pub fn record_access(&self) {
+        self.accessed.store(true, Ordering::Relaxed);
+    }
+
+    pub fn was_accessed(&self) -> bool {
+        self.accessed.load(Ordering::Relaxed)
+    }
+
     pub fn name(&self) -> &str {
-        &self.0
+        &self.name
     }
 }
 
@@ -49,7 +68,7 @@ impl ClusterCatalog {
             let reader = shared.database(&db.datname)?;
             for ns in reader.all::<Namespace>()? {
                 if temporary_schema(&ns.nspname) {
-                    orphans.push((db.datname.clone(), TemporaryNamespace(ns.nspname)));
+                    orphans.push((db.datname.clone(), TemporaryNamespace::new(ns.nspname)));
                 }
             }
         }

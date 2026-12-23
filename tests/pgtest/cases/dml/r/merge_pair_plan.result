@@ -1,0 +1,40 @@
+QUERY PLAN
+Merge on accounts t
+  ->  Merge Join
+        Merge Cond: (t.id = s.k)
+        ->  Sort
+              Sort Key: t.id
+              ->  Seq Scan on accounts t
+        ->  Sort
+              Sort Key: s.k
+              ->  Seq Scan on ledger s
+id	balance
+2	20
+3	30
+QUERY PLAN
+Merge on accounts t
+  ->  Hash Join
+        Hash Cond: (s.k = t.id)
+        ->  Seq Scan on ledger s
+        ->  Hash
+              ->  Seq Scan on accounts t
+QUERY PLAN
+Merge on accounts t
+  ->  Hash Left Join
+        Hash Cond: (s.k = t.id)
+        ->  Seq Scan on ledger s
+        ->  Hash
+              ->  Seq Scan on accounts t
+merge_action	old	new
+DELETE	(3,30)	NULL
+UPDATE	(2,20)	(2,28)
+INSERT	NULL	(4,9)
+merge_action	old	new
+UPDATE	(3,30)	(3,23)
+INSERT	NULL	(4,9)
+DELETE	(2,20)	NULL
+UPDATE	(1,10)	(1,0)
+id	balance
+1	0
+3	23
+4	9

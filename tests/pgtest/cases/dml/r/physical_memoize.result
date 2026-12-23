@@ -1,0 +1,42 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on limits l
+        ->  Memoize
+              Cache Key: l.n
+              Cache Mode: binary
+              ->  Function Scan on generate_series s
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":1800.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1203.0,"Alias":"l","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"limits"},{"Actual Loops":1203,"Actual Rows":1.4962593516209477,"Cache Hits":1197,"Cache Key":"l.n","Cache Misses":6,"Cache Mode":"binary","Cache Overflows":0,"Node Type":"Memoize","Parent Relationship":"Inner","Plans":[{"Actual Loops":6,"Actual Rows":1.0,"Alias":"s","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]}]}],"Strategy":"Plain"}}]
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=1800.00 loops=1)
+        ->  Seq Scan on limits l (actual rows=1203.00 loops=1)
+        ->  Memoize (actual rows=1.50 loops=1203)
+              Cache Key: l.n
+              Cache Mode: binary
+              Hits: 1197  Misses: 6  Overflows: 0
+              ->  Function Scan on generate_series s (actual rows=1.00 loops=6)
+count	sum
+1800	3000
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":1800.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1203.0,"Alias":"l","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"limits"},{"Actual Loops":1203,"Actual Rows":1.4962593516209477,"Alias":"s","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Inner"}]}],"Strategy":"Plain"}}]
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=1800.00 loops=1)
+        ->  Seq Scan on limits l (actual rows=1203.00 loops=1)
+        ->  Function Scan on generate_series s (actual rows=1.50 loops=1203)
+count	sum
+1800	3000
+QUERY PLAN
+[{"Plan":{"Node Type":"Aggregate","Partial Mode":"Simple","Plans":[{"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Alias":"d","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sizes"},{"Cache Key":"d.n","Cache Mode":"binary","Node Type":"Memoize","Parent Relationship":"Inner","Plans":[{"Alias":"s","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]}]}],"Strategy":"Plain"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":8196.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":8.0,"Alias":"d","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sizes"},{"Actual Loops":8,"Actual Rows":1024.5,"Cache Hits":4,"Cache Key":"d.n","Cache Misses":4,"Cache Mode":"binary","Cache Overflows":2,"Node Type":"Memoize","Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":2048.25,"Alias":"s","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]}]}],"Strategy":"Plain"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"d","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sizes"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"s","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Inner"}]}]}}]
+count	sum
+8196	16781316
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":8196.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":8.0,"Alias":"d","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sizes"},{"Actual Loops":8,"Actual Rows":1024.5,"Cache Hits":5,"Cache Key":"d.n","Cache Misses":3,"Cache Mode":"binary","Cache Overflows":0,"Node Type":"Memoize","Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":1365.6666666666667,"Alias":"s","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]}]}],"Strategy":"Plain"}}]
+count	sum
+8196	16781316

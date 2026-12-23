@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create table sort_pairs (k int, value int);
+insert into sort_pairs values (1,5),(1,7),(2,null),(2,3),(3,null);
+select distinct on (k) k,value from sort_pairs order by k using >,value using < nulls last;
+savepoint before_error;
+--error 42P10
+select distinct on (k,value) k,value from sort_pairs order by k using <,k+1,value;
+rollback to before_error;
+select k,value from sort_pairs order by value using > nulls last,k using <;
+explain (costs off) select distinct on (k) k,value from sort_pairs where k=1 order by 1;
+explain (costs off) select distinct on (k) k,value from sort_pairs where k=1 order by 1,2;
+select distinct on (k) k,value from sort_pairs where k=1 order by 1,2;
+select distinct on (k) k,value from sort_pairs where 1=k order by 1,value desc;
+select distinct on (k) k,value from sort_pairs where k=2 order by k,value nulls first;
+select distinct on (k) k,value from sort_pairs where k=1 order by k,value offset 1;
+select distinct on (k) k,value from sort_pairs where k=9 order by k,value;
+select distinct on (k) k,value from sort_pairs where k>=1 order by k,value;
+rollback;

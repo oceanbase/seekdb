@@ -16,11 +16,19 @@
 //! the fixed OIDs for indexed lookups of default classes.
 use super::*;
 
+pub const RECORD_IMAGE_OPS: Oid = Oid(10036);
+pub const TEXT_PATTERN_OPS: Oid = Oid(4217);
 pub(crate) const BTREE: Oid = Oid(403);
-const HASH: Oid = Oid(405);
-const GIST: Oid = Oid(783);
+pub(crate) const HASH: Oid = Oid(405);
+pub(crate) const GIN: Oid = Oid(2742);
+pub(crate) const SPGIST_TEXT_OPS: Oid = Oid(10088);
+pub(crate) const ARRAY_OPS: Oid = Oid(10066);
+pub(crate) const JSONB_OPS: Oid = Oid(10092);
+pub(crate) const JSONB_PATH_OPS: Oid = Oid(10093);
+pub(crate) const TRIGRAM_NAME: &str = "gin_trgm_ops";
+pub(crate) const GIST: Oid = Oid(783);
+pub(crate) const SPGIST: Oid = Oid(4000);
 const BRIN: Oid = Oid(3580);
-const SPGIST: Oid = Oid(4000);
 
 /// Access methods that can own a stored index. All use native tablet
 /// storage. The catalog method determines legal keys and operator classes.
@@ -28,17 +36,49 @@ const SPGIST: Oid = Oid(4000);
 pub enum IndexAccess {
     Btree,
     Gist,
+    GistExclusion(sql_types::postgres::ExclusionOps),
     Spgist,
     Brin,
+    HashScalar(Oid),
+    HashRecord,
+    GinRecordArray,
+    GinIntArray,
+    SpgistText,
+    BrinText,
+    GinPath,
+    GinJsonb,
+    GinTrigram(Oid),
 }
 
 impl IndexAccess {
+    pub fn scalar_hash(ty: Oid) -> Option<Self> {
+        matches!(ty, Oid::INT4 | Oid::OID8 | Oid::XID8 | Oid::MACADDR | Oid::MACADDR8 | Oid::UUID | Oid::ANYENUM).then_some(Self::HashScalar(ty))
+    }
+
+    pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
+        match self {
+            Self::GistExclusion(ops) => Some(row_store::IndexEncoding::ExclusionOps(ops)),
+            Self::GinIntArray => Some(row_store::IndexEncoding::IntArray),
+            Self::SpgistText => Some(row_store::IndexEncoding::TextPrefix),
+            Self::BrinText => Some(row_store::IndexEncoding::TextRange),
+            Self::HashScalar(_) => Some(row_store::IndexEncoding::ScalarHash),
+            Self::HashRecord => Some(row_store::IndexEncoding::RecordHash),
+            Self::GinRecordArray => Some(row_store::IndexEncoding::RecordArray),
+            Self::GinJsonb => Some(row_store::IndexEncoding::JsonbOps),
+            Self::GinPath => Some(row_store::IndexEncoding::JsonbPath),
+            Self::GinTrigram(_) => Some(row_store::IndexEncoding::Trigram),
+            _ => None,
+        }
+    }
+
     pub(crate) fn oid(self) -> Oid {
         match self {
             Self::Btree => BTREE,
-            Self::Gist => GIST,
-            Self::Spgist => SPGIST,
-            Self::Brin => BRIN,
+            Self::Gist | Self::GistExclusion(_) => GIST,
+            Self::Spgist | Self::SpgistText => SPGIST,
+            Self::Brin | Self::BrinText => BRIN,
+            Self::HashRecord | Self::HashScalar(_) => HASH,
+            Self::GinIntArray | Self::GinRecordArray | Self::GinPath | Self::GinJsonb | Self::GinTrigram(_) => GIN,
         }
     }
 
@@ -47,17 +87,27 @@ impl IndexAccess {
             BTREE => Ok(Self::Btree),
             GIST => Ok(Self::Gist),
             SPGIST => Ok(Self::Spgist),
-            BRIN => Ok(Self::Brin),
+            BRIN => Ok(Self::BrinText),
+            HASH => Ok(Self::HashRecord),
+            GIN => Ok(Self::GinPath),
             _ => Err(Error::InvalidCatalog),
         }
     }
 }
 
 const FAMILIES: &[(u32, Oid, &str)] = &[
+    (2745, GIN, "array_ops"),
+    (4036, GIN, "jsonb_ops"),
+    (4037, GIN, "jsonb_path_ops"),
     (2593, GIST, "box_ops"),
     (4054, BRIN, "integer_minmax_ops"),
+    (2595, GIST, "circle_ops"),
     (5000, SPGIST, "box_ops"),
+    (4017, SPGIST, "text_ops"),
+    (4056, BRIN, "text_minmax_ops"),
     (397, BTREE, "array_ops"),
+    (3901, BTREE, "range_ops"),
+    (3919, GIST, "range_ops"),
     (2099, BTREE, "money_ops"),
     (424, BTREE, "bool_ops"),
     (426, BTREE, "bpchar_ops"),
@@ -68,6 +118,16 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (1970, BTREE, "float_ops"),
     (435, HASH, "date_ops"),
     (627, HASH, "array_ops"),
+    (5032, HASH, "xid8_ops"),
+    (5067, BTREE, "xid8_ops"),
+    (6459, HASH, "oid8_ops"),
+    (6460, BTREE, "oid8_ops"),
+    (2968, BTREE, "uuid_ops"),
+    (2969, HASH, "uuid_ops"),
+    (1984, BTREE, "macaddr_ops"),
+    (1985, HASH, "macaddr_ops"),
+    (3371, BTREE, "macaddr8_ops"),
+    (3372, HASH, "macaddr8_ops"),
     (1974, BTREE, "network_ops"),
     (1988, BTREE, "numeric_ops"),
     (1976, BTREE, "integer_ops"),
@@ -88,11 +148,17 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
 ];
 
 const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
+    (ARRAY_OPS.0, GIN, "array_ops", 2745, Oid::ANYARRAY, true),
+    (JSONB_OPS.0, GIN, "jsonb_ops", 4036, Oid::JSONB, true),
+    (JSONB_PATH_OPS.0, GIN, "jsonb_path_ops", 4037, Oid::JSONB, false),
+    (10065, GIST, "circle_ops", 2595, Oid::CIRCLE, true),
     (10062, GIST, "box_ops", 2593, Oid::BOX, true),
     (10100, BRIN, "int8_minmax_ops", 4054, Oid::INT8, true),
     (10103, BRIN, "int2_minmax_ops", 4054, Oid::INT2, true),
     (10106, BRIN, "int4_minmax_ops", 4054, Oid::INT4, true),
     (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
+    (SPGIST_TEXT_OPS.0, SPGIST, "text_ops", 4017, Oid::TEXT, true),
+    (10109, BRIN, "text_minmax_ops", 4056, Oid::TEXT, true),
     (10047, BTREE, "money_ops", 2099, Oid::MONEY, true),
     (1978, BTREE, "int4_ops", 1976, Oid::INT4, true),
     (1979, BTREE, "int2_ops", 1976, Oid::INT2, true),
@@ -100,9 +166,20 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (3122, BTREE, "date_ops", 434, Oid::DATE, true),
     (3124, BTREE, "int8_ops", 1976, Oid::INT8, true),
     (3125, BTREE, "numeric_ops", 1988, Oid::NUMERIC, true),
+    (10067, BTREE, "uuid_ops", 2968, Oid::UUID, true),
+    (10068, HASH, "uuid_ops", 2969, Oid::UUID, true),
+    (10052, HASH, "xid8_ops", 5032, Oid::XID8, true),
+    (10053, BTREE, "xid8_ops", 5067, Oid::XID8, true),
+    (10054, HASH, "oid8_ops", 6459, Oid::OID8, true),
+    (10055, BTREE, "oid8_ops", 6460, Oid::OID8, true),
+    (10024, BTREE, "macaddr_ops", 1984, Oid::MACADDR, true),
+    (10025, HASH, "macaddr_ops", 1985, Oid::MACADDR, true),
+    (10026, BTREE, "macaddr8_ops", 3371, Oid::MACADDR8, true),
+    (10027, HASH, "macaddr8_ops", 3372, Oid::MACADDR8, true),
     (10015, BTREE, "inet_ops", 1974, Oid::INET, true),
     (10009, BTREE, "cidr_ops", 1974, Oid::INET, false),
     (3126, BTREE, "text_ops", 1994, Oid::TEXT, true),
+    (3127, BTREE, "timestamptz_ops", 434, Oid::TIMESTAMPTZ, true),
     (3128, BTREE, "timestamp_ops", 434, Oid::TIMESTAMP, true),
     (4217, BTREE, "text_pattern_ops", 2095, Oid::TEXT, false),
     (
@@ -122,6 +199,10 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
         false,
     ),
     (10000, BTREE, "array_ops", 397, Oid::ANYARRAY, true),
+    (10071, BTREE, "enum_ops", 3522, Oid::ANYENUM, true),
+    (10072, HASH, "enum_ops", 3523, Oid::ANYENUM, true),
+    (10078, BTREE, "range_ops", 3901, Oid::ANY_RANGE, true),
+    (10080, GIST, "range_ops", 3919, Oid::ANY_RANGE, true),
     (10001, HASH, "array_ops", 627, Oid::ANYARRAY, true),
     (10003, BTREE, "bool_ops", 424, Oid::BOOL, true),
     (10004, BTREE, "bpchar_ops", 426, Oid::BPCHAR, true),
@@ -183,6 +264,9 @@ pub(crate) fn families() -> impl Iterator<Item = OperatorFamily> {
 
 pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
     match (method, input) {
+        (GIN, Oid::ANYARRAY) => Some(Oid::ANYELEMENT),
+        (BRIN, Oid::TEXT) => Some(Oid::TEXT),
+        (GIN, Oid::INT4_ARRAY | Oid::JSONB | Oid::TEXT | Oid::VARCHAR) => Some(Oid::INT4),
         (BTREE, Oid::NAME) => Some(Oid::CSTRING),
         _ => None,
     }
@@ -205,7 +289,7 @@ pub(crate) fn classes() -> impl Iterator<Item = OperatorClass> {
             opcfamily: Oid(family),
             opcintype: input,
             opcdefault: default.into(),
-            opckeytype: index_key_type(method, input).map_or(Oid::INVALID, std::convert::identity),
+            opckeytype: if Oid(id) == JSONB_OPS { Oid::TEXT } else { index_key_type(method, input).unwrap_or(Oid::INVALID) },
         },
     )
 }
@@ -241,9 +325,26 @@ impl IndexMethod {
         }
     }
 
+    pub(crate) fn native_integer_order(oid: Oid) -> bool {
+        use sql_types::postgres::builtins::procedure;
+        matches!(oid, procedure::BTINT4CMP | procedure::BTINT8CMP)
+    }
+
+    pub(crate) fn native_array_order(input: Oid, function: &Proc) -> bool {
+        input == Oid::INT4_ARRAY && function.prolang == Oid(12) && function.prosrc == "btarraycmp"
+    }
+
+    pub(crate) fn accepts_hash(self, input: Oid, function: &Proc) -> bool {
+        self == Self::Hash && function.proargtypes == argument_vector(&[input])
+            && function.prorettype == Oid::INT4 && function.proretset == 0
+            && function.prokind == sql_types::postgres::routines::ProcedureKind::Function
+    }
+
     pub(crate) fn accepts_support(self, input: Oid, function: &Proc) -> bool {
         let (_, arguments, result) = self.partition_support(input);
-        function.prolang == Proc::SQL && function.proargtypes == argument_vector(&arguments)
+        (matches!(function.prolang, Proc::SQL | Proc::PLPGSQL)
+            || Self::native_integer_order(function.oid) || Self::native_array_order(input, function))
+            && function.proargtypes == argument_vector(&arguments)
             && function.prorettype == result && function.proretset == 0
     }
 
@@ -272,6 +373,11 @@ impl partition::Strategy {
 }
 
 impl OperatorClass {
+    pub(crate) fn is_trigram(&self) -> bool {
+        self.opcmethod == GIN && self.opcname == TRIGRAM_NAME && self.opcintype == Oid::TEXT
+            && self.opckeytype == Oid::INT4 && self.opcdefault == 0
+    }
+
     pub(crate) fn operator(&self, reader: Reader<'_>, strategy: i64) -> Result<AccessOperator> {
         let key = member_key(self.opcfamily, self.opcintype, strategy);
         reader
@@ -281,6 +387,12 @@ impl OperatorClass {
 
     pub(crate) fn support(&self, reader: Reader<'_>) -> Result<AccessProcedure> {
         self.support_member(reader)?.ok_or(Error::UnsupportedConstraint)
+    }
+
+    pub(crate) fn hash_member(&self, reader: Reader<'_>) -> Result<Option<AccessProcedure>> {
+        if self.opcmethod != HASH { return Ok(None); }
+        let key = member_key(self.opcfamily, self.opcintype, 1);
+        reader.lookup::<AccessProcedure>(Oid(2655), &key)
     }
 
     pub(crate) fn support_member(&self, reader: Reader<'_>) -> Result<Option<AccessProcedure>> {
@@ -297,6 +409,7 @@ impl OperatorClass {
         let input = match ty {
             Oid::VARCHAR => Oid::TEXT,
             Oid::CIDR => Oid::INET,
+            Oid::INT4_RANGE => Oid::ANY_RANGE,
             ty if ty.category() == "A" => Oid::ANYARRAY,
             ty => ty,
         };
@@ -311,6 +424,7 @@ impl OperatorClass {
             Some(Oid::INET) => matches!(ty, Oid::INET | Oid::CIDR),
             Some(Oid::OID) => matches!(ty, Oid::INT4 | Oid::OID),
             Some(Oid::TEXT) => matches!(ty, Oid::TEXT | Oid::VARCHAR),
+            Some(Oid::ANY_RANGE) => ty == Oid::INT4_RANGE,
             Some(Oid::ANYARRAY) => ty.category() == "A",
             input => input == Some(ty),
         }

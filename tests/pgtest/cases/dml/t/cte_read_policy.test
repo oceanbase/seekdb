@@ -1,0 +1,12 @@
+--disable_query_log
+create temporary table counts(a int);
+insert into counts values(1),(2),(3);
+create temp sequence counter;
+with c as not materialized (select a,nextval('counter') n from counts) select * from c where a=2;
+select currval('counter');
+with c as not materialized (select a,nextval('counter') n from counts) select x.n,y.n from c x,c y where x.a=y.a order by x.a;
+select currval('counter');
+with c(a,b) as not materialized (select a,a+1 from counts) select c.a,x.b from c,c x where c.a=x.a order by c.a;
+with c as (select a from counts) select * from c order by a for update;
+with c as materialized (select a from counts) select * from c order by a for update;
+with c as (select a from counts for update) select * from c where a=2;

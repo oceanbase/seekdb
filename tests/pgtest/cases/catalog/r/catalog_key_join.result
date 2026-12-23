@@ -1,0 +1,30 @@
+QUERY PLAN
+Nested Loop
+  Filter: ((a.attnum = 2) AND (((d.relname)::information_schema.sql_identifier) = 'demo_obj'::text))
+  ->  Result
+        ->  Index Scan using pg_class_relname_nsp_index on pg_class d
+              Index Cond: (relname = 'demo_obj'::text)
+  ->  Index Scan using pg_attribute_relid_attnum_index on pg_attribute a
+        Index Cond: ((attrelid = d.oid) AND (attnum = 2))
+n	attname
+demo_obj	two
+n	attname
+demo_obj	one
+relname	attname
+app_obj	beta
+relname	attname
+app_obj	ctid
+count
+0
+count
+0
+relname	attname
+NULL	beta
+QUERY PLAN
+Nested Loop (actual rows=1.00 loops=1)
+  Filter: ((a.attnum = 2) AND (((d.relname)::information_schema.sql_identifier) = 'demo_obj'::text))
+  ->  Result (actual rows=1.00 loops=1)
+        ->  Index Scan using pg_class_relname_nsp_index on pg_class d (actual rows=1.00 loops=1)
+              Index Cond: (relname = 'demo_obj'::text)
+  ->  Index Scan using pg_attribute_relid_attnum_index on pg_attribute a (actual rows=1.00 loops=1)
+        Index Cond: ((attrelid = d.oid) AND (attnum = 2))

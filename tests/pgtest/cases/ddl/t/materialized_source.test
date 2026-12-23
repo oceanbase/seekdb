@@ -1,0 +1,21 @@
+--disable_query_log
+create table samples (v int);
+insert into samples values(3),(9);
+create materialized view saved as select v from samples;
+create view via_saved as select * from saved;
+create materialized view totals as select sum(v) as total from saved;
+insert into samples values (15);
+refresh materialized view totals;
+select * from totals;
+--kill
+--start
+refresh materialized view saved;
+refresh materialized view totals;
+select * from totals;
+select * from via_saved order by v;
+--error 2BP01
+drop materialized view saved;
+drop materialized view totals;
+drop view via_saved;
+drop materialized view saved;
+drop table samples;

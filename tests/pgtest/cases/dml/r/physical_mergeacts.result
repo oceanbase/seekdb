@@ -1,0 +1,37 @@
+QUERY PLAN
+Merge on pg_temp.goods t
+  ->  Merge Left Join
+        Output: s.id, s.delta, s.ctid, t.k, t.v, t.ctid
+        Merge Cond: (s.id = t.k)
+        ->  Sort
+              Output: s.id, s.delta, s.ctid
+              Sort Key: s.id
+              ->  Seq Scan on pg_temp.orders s
+                    Output: s.id, s.delta, s.ctid
+        ->  Sort
+              Output: t.k, t.v, t.ctid
+              Sort Key: t.k
+              ->  Seq Scan on pg_temp.goods t
+                    Output: t.k, t.v, t.ctid
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Join Type":"Left","Merge Cond":"(s.id = t.k)","Node Type":"Merge Join","Output":["s.id","s.delta","s.ctid","t.k","t.v","t.ctid"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Output":["s.id","s.delta","s.ctid"],"Parent Relationship":"Outer","Plans":[{"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.delta","s.ctid"],"Parent Relationship":"Outer","Relation Name":"orders","Schema":"pg_temp"}],"Sort Key":["s.id"]},{"Node Type":"Sort","Output":["t.k","t.v","t.ctid"],"Parent Relationship":"Inner","Plans":[{"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v","t.ctid"],"Parent Relationship":"Outer","Relation Name":"goods","Schema":"pg_temp"}],"Sort Key":["t.k"]}]}],"Relation Name":"goods","Schema":"pg_temp"}}]
+k	v
+1	4
+2	5
+3	6
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Join Type":"Left","Merge Cond":"(s.id = t.k)","Node Type":"Merge Join","Output":["s.id","s.delta","s.ctid","t.k","t.v","t.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["s.id","s.delta","s.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.delta","s.ctid"],"Parent Relationship":"Outer","Relation Name":"orders","Schema":"pg_temp"}],"Sort Key":["s.id"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["t.k","t.v","t.ctid"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v","t.ctid"],"Parent Relationship":"Outer","Relation Name":"goods","Schema":"pg_temp"}],"Sort Key":["t.k"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1}]}],"Relation Name":"goods","Schema":"pg_temp","Tuples Deleted":1,"Tuples Inserted":1,"Tuples Skipped":1,"Tuples Updated":1}}]
+k	v
+2	12
+3	6
+4	9
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Join Type":"Inner","Merge Cond":"(t.k = s.id)","Node Type":"Merge Join","Output":["t.k","t.v","t.ctid","s.id","s.ctid"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Output":["t.k","t.v","t.ctid"],"Parent Relationship":"Outer","Plans":[{"Alias":"t","Filter":"(t.v < '-10'::integer)","Node Type":"Seq Scan","Output":["t.k","t.v","t.ctid"],"Parent Relationship":"Outer","Relation Name":"goods","Schema":"pg_temp"}],"Sort Key":["t.k"]},{"Node Type":"Sort","Output":["s.id","s.ctid"],"Parent Relationship":"Inner","Plans":[{"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.ctid"],"Parent Relationship":"Outer","Relation Name":"orders","Schema":"pg_temp"}],"Sort Key":["s.id"]}]}],"Relation Name":"goods","Schema":"pg_temp"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Join Type":"Inner","Merge Cond":"(t.k = s.id)","Node Type":"Merge Join","Output":["t.k","t.v","t.ctid","s.id","s.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Sort","Output":["t.k","t.v","t.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"t","Filter":"(t.v < '-10'::integer)","Node Type":"Seq Scan","Output":["t.k","t.v","t.ctid"],"Parent Relationship":"Outer","Relation Name":"goods","Rows Removed by Filter":3.0,"Schema":"pg_temp"}],"Sort Key":["t.k"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":0},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Sort","Output":["s.id","s.ctid"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.ctid"],"Parent Relationship":"Outer","Relation Name":"orders","Schema":"pg_temp"}],"Sort Key":["s.id"]}]}],"Relation Name":"goods","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":0}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Output":["t.k","t.v","'UPDATE'::text","MERGE_ACTION()","old.*","new.*"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Hash Cond":"(s.id = t.k)","Inner Unique":true,"Join Type":"Inner","Node Type":"Hash Join","Output":["s.id","s.delta","s.ctid","t.k","t.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.delta","s.ctid"],"Parent Relationship":"Outer","Relation Name":"orders","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Output":["t.k","t.ctid"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.ctid"],"Parent Relationship":"Outer","Relation Name":"goods","Schema":"pg_temp"}]}]}],"Relation Name":"goods","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":2}}]
+k	v
+1	-4
+2	7
+3	6

@@ -1,0 +1,27 @@
+--disable_query_log
+-- PurgeChatSessionTaskContent. The correlated aggregate keeps only the
+-- cleanup flags of the current run, even when another result is not an object.
+CREATE TABLE agent_task_queue (
+    id int PRIMARY KEY, chat_session_id int, result jsonb, error text,
+    work_dir text, transcript_purged_at timestamptz
+);
+INSERT INTO agent_task_queue VALUES
+    (1, 10, '{"output":"private","process_cleanup_pending":true,"process_cleanup_capability":"kill"}', 'e', 'dir', NULL),
+    (2, 10, '{"output":"reply"}', NULL, 'dir', NULL),
+    (3, 10, '["output"]', 'e', NULL, NULL),
+    (4, 10, '{"process_cleanup_pending":false}', 'e', 'dir', '2026-01-01 00:00:00+00'),
+    (5, 20, '{"output":"other"}', 'e', 'dir', NULL);
+--enable_command_tag ONCE
+UPDATE agent_task_queue AS q
+SET transcript_purged_at = coalesce(q.transcript_purged_at, now()),
+    result = (
+        SELECT jsonb_object_agg(e.key, e.value)
+        FROM jsonb_each(CASE WHEN jsonb_typeof(q.result) = 'object' THEN q.result ELSE '{}'::jsonb END) AS e
+        WHERE e.key IN ('process_cleanup_pending', 'process_cleanup_capability')
+    ),
+    error = NULL, work_dir = NULL
+WHERE q.chat_session_id = 10;
+SELECT id, result, error, work_dir, transcript_purged_at IS NOT NULL AS purged
+FROM agent_task_queue ORDER BY id;
+SELECT transcript_purged_at = '2026-01-01 00:00:00+00' AS preserved FROM agent_task_queue WHERE id = 4;
+DROP TABLE agent_task_queue;

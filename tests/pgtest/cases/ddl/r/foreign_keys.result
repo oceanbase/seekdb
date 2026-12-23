@@ -8,6 +8,8 @@ n	id
 10	NULL
 20	2
 30	3
+Warnings:
+NOTICE	00000	drop cascades to constraint child_fk on table child_key
 remaining
 0
 k

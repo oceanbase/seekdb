@@ -16,8 +16,10 @@
 
 mod settings;
 mod session;
+mod time_zone;
 pub use session::{SessionSettings, Source};
 pub use settings::{Isolation, Key, Settings, Value};
+pub use time_zone::TimeZone;
 
 use std::collections::BTreeMap;
 use std::io;

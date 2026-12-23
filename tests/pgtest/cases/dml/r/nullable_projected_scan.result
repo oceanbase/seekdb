@@ -1,0 +1,24 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on bucket
+  ->  Materialize
+        ->  Result
+              ->  Nested Loop Left Join
+                    ->  Seq Scan on bucket bucket_1
+                    ->  Materialize
+                          ->  Result
+                                ->  Seq Scan on tags a
+v
+t
+t
+t
+t
+t
+t
+t
+t
+v
+f
+f
+f
+f

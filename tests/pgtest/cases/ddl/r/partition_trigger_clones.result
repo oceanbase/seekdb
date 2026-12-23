@@ -1,0 +1,40 @@
+child	tgname	parent_table	has_constraint
+parent	ct	NULL	t
+parent	ts	NULL	f
+parent	z	NULL	f
+part1	ct	parent	t
+part1	z	parent	f
+part2	ct	parent	t
+part2	z	parent	f
+part3	ct	part2	t
+part3	z	part2	f
+deptype	refclassid	refobjsubid
+P	pg_trigger	0
+S	pg_class	0
+a	pg_class	0
+n	pg_proc	0
+n	pg_class	2
+tgrelid	tgname	tgenabled
+parent	z	D
+part1	z	O
+part2	z	O
+part3	z	O
+tgrelid	tgname	tgenabled
+parent	ct	D
+parent	ts	D
+parent	z	D
+part1	ct	D
+part1	localtr	O
+part1	z	D
+part3	ct	D
+part3	z	D
+tgrelid	tgname	tgenabled
+parent	ct	D
+parent	ts	D
+parent	znew	D
+part1	ct	D
+part1	localtr	O
+part1	znew	D
+tgrelid	tgname
+parent	ts
+part1	localtr

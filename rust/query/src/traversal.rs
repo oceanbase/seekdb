@@ -43,12 +43,14 @@ macro_rules! child_visitors {
                     }
                     Self::Aggregate(aggregate) => {
                         aggregate.arguments.$iter().try_for_each(&mut visit)?;
+                        aggregate.filter.$iter().try_for_each(&mut visit)?;
                         for key in aggregate.order.$iter() {
                             visit(& $($mutable)? key.expression)?;
                         }
                         Ok(())
                     }
                     Self::Window(window) => {
+                        window.filter.$iter().try_for_each(|test| visit(test))?;
                         window.arguments.$iter().try_for_each(&mut visit)?;
                         window.specification.partition.$iter().try_for_each(&mut visit)?;
                         for key in window.specification.order.$iter() {
@@ -101,7 +103,7 @@ macro_rules! child_visitors {
                         visit(left)?;
                         visit(right)
                     }
-                    Self::Like(operands) => operands.$iter().try_for_each(visit),
+                    Self::Like { operands, .. } => operands.$iter().try_for_each(visit),
                     Self::Logical { operands, .. } => operands.$iter().try_for_each(visit),
                     Self::Between { subject, lower, upper, .. } => {
                         visit(subject)?;
@@ -162,7 +164,7 @@ impl Expr {
                         && operands.first().and_then(Self::sql_type).is_some_and(|input| input.oid() == Oid::REGPROC))
             }
             Self::Case(case) => case.comparisons.iter().all(|operator| operator.is_immutable()),
-            Self::Aggregate(aggregate) => aggregate.function.volatility == Volatility::Immutable,
+            Self::Aggregate(aggregate) => aggregate.function.is_none_or(|f| f.volatility == Volatility::Immutable),
             Self::Window(window) => window.function.volatility == Volatility::Immutable,
             Self::Predicate(predicate) => return predicate.is_immutable(),
             Self::UserVariable(_) | Self::Subquery { .. } | Self::StatementTimestamp { .. } => false,
@@ -173,6 +175,19 @@ impl Expr {
 }
 
 impl Predicate {
+    /// Image equality can distinguish members of the same record group.
+    /// Only a direct value equality to a stable, same-type constant fixes it.
+    pub fn fixes_record_key(&self, key: &Expr) -> bool {
+        let Self::Compare {
+            operator: crate::ComparisonOperator::Native(crate::Comparison::Eq),
+            left, right, ..
+        } = self else { return false };
+        let Some(ty) = key.sql_type().filter(|t| t.is_composite()) else { return false };
+        let value = if left == key { right } else if right == key { left } else { return false };
+        value.sql_type().is_some_and(|other| other.oid() == ty.oid())
+            && value.is_immutable() && !value.depends_on_row() && !value.uses_parameter()
+    }
+
     pub fn is_immutable(&self) -> bool {
         let immutable = match self {
             Self::Compare { operator, .. } | Self::Membership { operator, .. } => operator.is_immutable(),
@@ -199,6 +214,7 @@ mod tests {
 
     fn key(index: usize) -> SortKey {
         SortKey {
+            comparison: sql_types::query::SortComparison::Default,
             expression: parameter(index),
             descending: false,
             nulls_first: false,
@@ -209,13 +225,15 @@ mod tests {
     fn replacement_visits_sort_keys_and_both_frame_offsets_once() {
         let offset = |index| {
             Some(Box::new(BoundFrameOffset {
+                implicit_cast: false,
                 value: parameter(index),
                 interval_unit: None,
             }))
         };
         let mut tree = Expr::Row(vec![
             Expr::Aggregate(Box::new(Aggregate {
-                function: routine(procedure::SUM_INT4).unwrap().into(),
+                ordered_alias: None,
+                function: Some(routine(procedure::SUM_INT4).unwrap().into()), filter: None,
                 distinct: false,
                 arguments: vec![parameter(0)],
                 order: vec![key(1)],
@@ -224,6 +242,9 @@ mod tests {
                 display_width: catalog_types::ColumnWidth::Default,
             })),
             Expr::Window(Box::new(Window {
+                aggregate: false,
+                alias: None,
+                filter: None,
                 function: routine(procedure::ROW_NUMBER).unwrap().into(),
                 arguments: vec![],
                 return_type: Some(Oid::INT8.sql_type()),
@@ -235,12 +256,15 @@ mod tests {
                     sort_text: vec![],
                 },
                 frame: Frame {
+                    exclusion: Default::default(),
                     unit: FrameUnit::Rows,
                     start: FrameBound::Preceding,
                     end: FrameBound::Following,
                 },
                 frame_offsets: [offset(4), offset(5)],
                 frame_written: true,
+                reference: None,
+                ignore_nulls: false,
             })),
         ]);
         for index in 0..6 {

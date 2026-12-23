@@ -1,0 +1,38 @@
+QUERY PLAN
+Nested Loop
+  ->  Hash Left Join
+        Hash Cond: ((b.k) = c.k)
+        ->  Nested Loop
+              ->  Nested Loop Left Join
+                    ->  Seq Scan on footprints a
+                    ->  Materialize
+                          ->  Seq Scan on footprints b
+              ->  Memoize
+                    Cache Key: b.k
+                    Cache Mode: binary
+                    ->  Seq Scan on matches m
+                          Filter: (7 IS NOT NULL)
+        ->  Hash
+              ->  Seq Scan on footprints c
+  ->  Materialize
+        ->  Seq Scan on footprints d
+y
+7
+7
+7
+7
+7
+7
+y
+y
+7
+7
+7
+7
+7
+7
+y
+y
+NULL
+NULL
+NULL

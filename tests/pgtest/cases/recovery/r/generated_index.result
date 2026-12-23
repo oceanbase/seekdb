@@ -1,0 +1,32 @@
+QUERY PLAN
+Index Scan using projected_b_idx on projected
+  Index Cond: (b = 4)
+a	b
+2	4
+QUERY PLAN
+Index Scan using projected_expr_idx on projected
+  Index Cond: ((b * 3) = 6)
+a	b
+1	2
+QUERY PLAN
+Index Scan using projected_pred_idx on projected
+  Index Cond: (a = 1)
+  Filter: (b > 0)
+a	b
+1	2
+QUERY PLAN
+Index Scan using projected_b_idx on projected
+  Index Cond: (b = 8)
+a	b
+2	8
+QUERY PLAN
+Index Scan using projected_expr_idx on projected
+  Index Cond: ((b * 3) = 12)
+a	b
+1	4
+QUERY PLAN
+Index Scan using projected_pred_idx on projected
+  Index Cond: (a = 1)
+  Filter: (b > 0)
+a	b
+1	4

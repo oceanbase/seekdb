@@ -260,6 +260,11 @@ impl PartitionEdit {
                 continue;
             }
             let mut def = column.definition.clone();
+            // An empty partition has no historical NULLs. Its physical
+            // layout must agree with the validated constraint on CREATE.
+            if def.has_unvalidated_not_null() {
+                def.not_null_validated = true;
+            }
             if def.visible {
                 def.id = id;
                 def.storage.id = id.try_into()?;
@@ -284,16 +289,26 @@ impl PartitionEdit {
 impl Relation {
     /// Ordinary children may expose additional local columns. A hidden
     /// locator is not an inherited SQL column and never appears in SELECT *.
+    pub fn inherited_slots(&self, parent: &Relation) -> Result<Vec<usize>> {
+        Ok(AttributeMap::ancestor(parent.codec(), self.codec())?.to_leaf)
+    }
+
     pub(crate) fn under_ancestor(mut self, parent: &RowCodec) -> Result<Self> {
         self.mapping = Some(Arc::new(AttributeMap::ancestor(parent, self.codec())?));
         Ok(self)
     }
 
-    pub(super) fn under_parent(mut self, parent: &RowCodec) -> Result<Self> {
+    pub(crate) fn under_parent(mut self, parent: &RowCodec) -> Result<Self> {
         self.mapping = AttributeMap::build(bound(parent), bound(self.codec()))
             .map_err(|_| Error::InvalidCatalog)?
             .map(Arc::new);
         Ok(self)
+    }
+
+    /// A changed physical attribute number (including a dropped column)
+    /// requires tuple conversion even when the live fields keep their order.
+    pub fn converts_partition_row(&self) -> bool {
+        self.mapping.as_ref().is_some_and(|m| m.reordered || m.ids.iter().any(|(k, v)| k != v))
     }
 
     pub fn leaf_slots<'a>(&self, slots: &'a [usize]) -> Result<Cow<'a, [usize]>> {

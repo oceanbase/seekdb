@@ -1,0 +1,15 @@
+--disable_query_log
+create table aa(a int, b int);
+create table bb(a int, c int);
+insert into aa values(1,2);
+insert into bb values(1,3);
+select x.a,aa.b,bb.c from aa join bb using(a) as x;
+select x.* from aa join bb using(a) as x;
+select * from (aa join bb using(a) as x) as j;
+create view v as select * from (aa join bb using(a) as x) as j;
+--kill
+--start
+select pg_get_viewdef('v',true) LIKE '%JOIN bb USING (a) AS x) j;' AS preserved;
+select * from v;
+drop view v;
+drop table aa,bb;

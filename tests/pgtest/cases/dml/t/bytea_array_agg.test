@@ -1,0 +1,10 @@
+--disable_query_log
+begin;
+create table raw_arrays (id int, a bytea[]);
+insert into raw_arrays select 1, array_agg(b order by i) from (values (1,decode('00ff','hex')), (2,NULL), (3,decode('','hex')), (4,decode('5c','hex'))) s(i,b);
+insert into raw_arrays values (2,'{test,NULL,""}'::bytea[]);
+select id,a,pg_typeof(a),encode(a[1],'hex') from raw_arrays order by id;
+select encode(v,'hex') as raw,octet_length(v) as len from (select unnest(a) as v from raw_arrays where id=1) s order by 2,1;
+set bytea_output='escape';
+select a from raw_arrays order by id;
+rollback;

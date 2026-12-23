@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create temp table source_rows(k int, label text);
+insert into source_rows values(2,'two'),(1,'one');
+create function row_source() returns setof source_rows as $$ select * from source_rows offset 0 $$ language sql stable;
+select * from row_source() order by k;
+update source_rows set label=row_source.label from row_source() where row_source.k=source_rows.k and source_rows.k=1 returning row_source;
+drop function row_source();
+create type row_pair as (k int,label text);
+create function pairs(int) returns setof row_pair language sql stable as $$ select k,label from source_rows where k>$1 order by k $$;
+select * from pairs(0);
+select * from pairs(2);
+drop function pairs(int);
+create function pairs() returns setof row_pair language sql stable as $$ select * from source_rows offset 0 $$;
+update source_rows set label=pairs.label from pairs() where pairs.k=source_rows.k and source_rows.k=1 returning pairs;
+drop function pairs();
+drop type row_pair;
+rollback;

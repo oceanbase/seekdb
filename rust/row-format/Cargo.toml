@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 
 [dependencies]
+compression = { workspace = true }
+json = { workspace = true }
+regex-syntax = "0.8"
 thiserror = { workspace = true }
 error = { workspace = true }
 catalog-types = { workspace = true }

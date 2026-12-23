@@ -39,6 +39,10 @@ pub enum LiteralForm {
     Text,
     Hex,
     Decimal,
+    Bit,
+    /// Member identity survives renames and sort position changes.
+    EnumMember(::sql_types::Oid),
+    EnumArray,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +57,10 @@ pub enum ColumnIdentity {
     Catalog(CatalogColumnId),
     /// Only the catalog codec uses this variant. Planner inputs use Catalog.
     Attribute(i16),
+    /// An old view may still mention a changed function result attribute
+    /// if the normal dependency checks were bypassed.
+    #[serde(skip)]
+    Stale { number: i16, current: Option<::sql_types::postgres::Oid> },
     Output(OutputOrdinal),
 }
 
@@ -69,7 +77,7 @@ impl Var {
     pub fn catalog_id(&self) -> Option<CatalogColumnId> {
         match self.identity {
             ColumnIdentity::Catalog(id) => Some(id),
-            ColumnIdentity::Attribute(_) | ColumnIdentity::Output(_) => None,
+            ColumnIdentity::Attribute(_) | ColumnIdentity::Stale { .. } | ColumnIdentity::Output(_) => None,
         }
     }
 }
@@ -117,6 +125,14 @@ pub enum JoinKind {
     Anti,
 }
 
+/// Constraints on matching partition routes for an equality join.
+/// A bounded interval is valid only for a single integer routing key.
+#[derive(Clone, Copy)]
+pub struct PartitionJoinBounds {
+    pub preserve: [bool; 2],
+    pub interval: Option<(i64, i64)>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sources<Predicate> {
     pub nodes: Vec<(SourceId, Source<Predicate>)>,
@@ -152,6 +168,8 @@ pub enum Source<Predicate> {
         right: SourceId,
         conditions: Vec<Predicate>,
         keys: Vec<JoinKey>,
+        #[serde(default)]
+        using_alias: Option<Vec<u8>>,
     },
 }
 
@@ -189,13 +207,14 @@ mod sql_type;
 pub use sql_type::common as common_result_type;
 
 mod function;
-pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison, Candidate, FunctionBody, FunctionAssertion, FunctionNotice, ParallelSafety, PlOutput, SqlFunction};
+pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison, Candidate, ParallelSafety, PlOutput, AtomicSelect, AtomicUpdate, FunctionBody, FunctionAssertion, FunctionNotice, SqlFunction};
 
 mod generated;
 pub use generated::{VirtualColumns, VirtualDependency};
 
 mod expression;
 mod traversal;
+mod validate;
 pub use expression::*;
 
 pub use ::sql_types::query::FulltextMode;
@@ -211,3 +230,18 @@ pub use predicate_rules::same_comparison_type;
 
 mod write;
 pub use write::{Assignment, AssignmentValue, BoundWrite};
+
+/// Context shared by initial binding and ALTER revalidation.
+#[derive(Clone)]
+pub enum RowExpressionKind {
+    Check,
+    Policy,
+    Filter,
+    CopyWhere,
+    IndexPredicate,
+    Index,
+    Statistics,
+    Assignment(sql_types::SqlType),
+    Generated { ty: sql_types::SqlType, virtual_column: bool },
+    PartitionKey,
+}

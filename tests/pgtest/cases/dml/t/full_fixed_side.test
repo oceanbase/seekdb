@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table preserved (k int, v text);
+create temp table optional_side (v text, x int, code int);
+insert into preserved values (1,'a'),(1,'b'),(2,'c'),(null,'d');
+insert into optional_side values ('e',4,1),('f',5,1),('g',6,3),('h',7,null);
+select p.k, o.code from preserved p full join optional_side o on p.k=o.code where p.k=2;
+select o.code, p.k from preserved p full join optional_side o on p.k=o.code where 3=o.code;
+create index preserved_k on preserved(k);
+create index optional_code on optional_side(code);
+select p.k, o.code from preserved p full join optional_side o on o.code=p.k where p.k=2;
+select o.code, p.k, o.code from preserved p full join optional_side o on p.k=o.code where o.code=3;
+select p.k, o.code from preserved p full join optional_side o on p.k=o.code where p.k=1 and o.code=1;
+select p.k, o.code from preserved p full join optional_side o on p.k=o.code where p.k=1 and o.code=3;
+select p.k, o.code from preserved p full join optional_side o on p.k=o.code where p.k=2 and o.code=2;
+select p.k, o.code from preserved p full join optional_side o on p.k=o.code where p.k is null order by o.code;

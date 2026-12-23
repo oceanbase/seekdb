@@ -1,0 +1,16 @@
+--disable_query_log
+--delimiter //
+CREATE TABLE batch_items (id INT PRIMARY KEY); INSERT INTO batch_items VALUES (1)//
+--error 23505
+INSERT INTO batch_items VALUES (2); INSERT INTO batch_items VALUES (1); INSERT INTO batch_items VALUES (3)//
+--error 22012
+BEGIN; INSERT INTO batch_items VALUES (4); COMMIT; INSERT INTO batch_items VALUES (5); SELECT 1/0//
+--error 42601
+BEGIN; INSERT INTO batch_items VALUES (6); COMMIT; SELECT FROM (//
+--error 22012
+CREATE TABLE batch_transient (id INT); INSERT INTO batch_transient VALUES (1); SELECT 1/0//
+--delimiter ;
+SELECT id FROM batch_items ORDER BY id;
+--error 42P01
+SELECT * FROM batch_transient;
+DROP TABLE batch_items;

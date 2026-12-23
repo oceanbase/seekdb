@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE assignments (id int PRIMARY KEY, owner_id uuid, payload jsonb, expires timestamptz);
+CREATE TABLE selected_jobs (id int PRIMARY KEY);
+INSERT INTO assignments(id) VALUES(1),(2);
+INSERT INTO selected_jobs VALUES(1);
+UPDATE assignments AS a SET owner_id='00000000-0000-0000-0000-000000000027',payload='{"amount": 2}',expires='2026-03-01 10:00:00+00' FROM selected_jobs AS j WHERE j.id=a.id RETURNING a.id, a.owner_id, a.payload;
+SELECT id,expires IS NULL AS missing FROM assignments ORDER BY id;
+UPDATE assignments AS a SET owner_id=NULL,payload=NULL FROM selected_jobs AS j WHERE j.id=a.id RETURNING a.owner_id,a.payload;
+--error 22P02
+UPDATE assignments AS a SET owner_id='invalid' FROM selected_jobs AS j WHERE j.id=a.id;
+SELECT id,owner_id FROM assignments ORDER BY id;
+DROP TABLE selected_jobs;
+DROP TABLE assignments;

@@ -263,9 +263,9 @@ impl CatalogEdit<'_> {
     }
 
     /// Recursion stops below a child that already defines the added column.
-    pub fn follows_add(&self, target: ColumnTarget<'_>, added: &BTreeSet<Oid>) -> Result<bool, Error> {
+    pub fn adding_parents(&self, target: ColumnTarget<'_>, added: &BTreeSet<Oid>) -> Result<usize, Error> {
         Ok(self.writer().read.inheritance_links(target.oid())?
-            .iter().any(|link| added.contains(&link.inhparent)))
+            .iter().filter(|link| added.contains(&link.inhparent)).count())
     }
 
     pub fn column_follows_drop(

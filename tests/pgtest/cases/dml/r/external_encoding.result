@@ -1,0 +1,8 @@
+japanese	chinese
+1	39
+encoded	decoded
+\xa4a2a5a2	あア
+encoded	decoded
+\xbabad7d6a4a29439fc36	汉字あ😀
+found	absent	empty
+3	0	1

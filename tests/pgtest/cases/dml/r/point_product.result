@@ -1,0 +1,21 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (a.id <> b.id)
+  ->  Nested Loop
+        ->  Seq Scan on tags
+        ->  Materialize
+              ->  Seq Scan on pp b
+                    Filter: (id = 1)
+  ->  Seq Scan on pp a
+id	tag
+id	x	tag
+1	22	8
+1	22	8
+1	22	9
+1	22	9
+x	id
+22	1
+22	1
+22	1
+22	1
+id	tag

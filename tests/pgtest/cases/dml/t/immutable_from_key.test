@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TEMP TABLE items(k int, v int);
+INSERT INTO items SELECT i,i+10 FROM generate_series(1,1000) i;
+VACUUM ANALYZE items;
+CREATE INDEX item_key ON items(k);
+CREATE FUNCTION label_key(i int) RETURNS int LANGUAGE sql IMMUTABLE AS 'select $1';
+EXPLAIN (COSTS OFF) SELECT k FROM items, label_key(7) x WHERE x=k;
+SELECT k, x FROM items, label_key(7) x WHERE x=k;
+SELECT k, x FROM items JOIN label_key(17) x ON k=x;
+SELECT k, x FROM items, (SELECT * FROM label_key(21) x) x WHERE x=k;
+SELECT k, x FROM items, LATERAL label_key(23) x WHERE x=k;
+SELECT k, x FROM items LEFT JOIN label_key(4) x ON x=k WHERE k IN (4,6) ORDER BY 1;
+SELECT k, x FROM items RIGHT JOIN label_key(1001) x ON k=x;
+SELECT k, x FROM items RIGHT JOIN label_key(18) x ON k=x;
+SELECT count(*),count(x) FROM items FULL JOIN label_key(19) x ON k=x;
+SELECT k, x FROM items, LATERAL label_key(k) x WHERE k=5;
+DROP FUNCTION label_key(int);

@@ -1,0 +1,25 @@
+int8inc	int8dec	int8inc_any	int8dec_any
+8	-2	1	NULL
+int4_avg_accum	int4_avg_accum_inv	int2_avg_accum
+{3,3}	{1,3}	[0:1]={3,11}
+int2int4_sum	int8_avg	int8_avg	int8_avg
+NULL	1.6666666666666667	NULL	-1.4000000000000000
+u_avg	u_sum	u_cnt	u_count	u_cnt	u_cnt
+2.6666666666666667	8	4	4	3	3
+u_avg	u_sum	u_cnt	u_count	u_cnt	u_cnt
+NULL	0	0	0	0	0
+n	u_cnt	u_avg
+1	1	1.00000000000000000000
+3	1	2.0000000000000000
+4	2	2.6666666666666667
+NULL	3	2.6666666666666667
+pronargs	proparallel	prosupport
+0	s	-
+1	u	int8inc_support
+QUERY PLAN
+WindowAgg
+  Window: w1 AS (RANGE BETWEEN CURRENT ROW AND CURRENT ROW)
+  Run Condition: (u_cnt(u_rows.n) OVER w1 = 1)
+  ->  Seq Scan on u_rows
+c
+1

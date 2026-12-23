@@ -1,0 +1,33 @@
+QUERY PLAN
+HashAggregate
+  Group Key: a, b
+  ->  Seq Scan on pairs_a
+QUERY PLAN
+HashAggregate
+  Group Key: pairs_a.a, pairs_a.b, pairs_b.z
+  ->  Hash Join
+        Hash Cond: ((pairs_b.x = pairs_a.a) AND (pairs_b.y = pairs_a.b))
+        ->  Seq Scan on pairs_b
+        ->  Hash
+              ->  Seq Scan on pairs_a
+a	b	c	d	x	y	z	n
+1	1	10	100	1	1	1	1
+1	2	20	200	1	2	2	2
+2	1	30	NULL	2	1	0	1
+x	y	a	b	n
+1	1	1	1	1
+1	2	1	2	2
+2	1	2	1	1
+a	b	x	y	n
+1	1	1	1	1
+1	2	1	2	2
+2	1	2	1	1
+3	3	NULL	NULL	1
+NULL	NULL	1	NULL	1
+NULL	NULL	9	9	1
+NULL	NULL	NULL	1	1
+a	b	x	y	n
+1	1	1	1	1
+1	2	1	2	2
+2	1	2	1	1
+3	3	NULL	NULL	1

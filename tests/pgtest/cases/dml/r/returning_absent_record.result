@@ -1,0 +1,13 @@
+?column?	?column?	old	new
+t	f	NULL	(1,one)
+t	f	NULL	(,)
+was_blank	now_blank	existed
+NULL	f	f
+NULL	t	f
+?column?	?column?	exists
+f	NULL	f
+t	NULL	f
+ctid
+(0,1)
+ctid	ctid	ctid
+(0,1)	NULL	(0,1)

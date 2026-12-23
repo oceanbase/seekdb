@@ -1,0 +1,6 @@
+--disable_query_log
+create function different(anyelement,anyelement) returns boolean language sql as 'select $1 is distinct from $2 limit 1';
+select different(3,null), different(NULL,3),different(4,5);
+select different('hi'::text,'hi'),different('bye','hi'::text);
+select different(42,42);
+drop function different(anyelement,anyelement);

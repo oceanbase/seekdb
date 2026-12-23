@@ -1,0 +1,26 @@
+--disable_query_log
+create table change_log (n integer primary key, msg text);
+create index msg_idx on change_log(msg);
+begin;
+insert into change_log values (0,'outside block');
+--delimiter //
+do $$
+begin
+  for i in 1..6 loop
+    begin
+      if exists(select * from change_log where n > 9) then
+        raise data_corrupted using message='failed rollback';
+      end if;
+      insert into change_log select x, 'pending' from generate_series(10,35) x;
+      raise reading_sql_data_not_permitted using message='rolled back';
+    exception when reading_sql_data_not_permitted then
+      insert into change_log values (i, SQLSTATE || ':' || SQLERRM);
+    end;
+  end loop;
+end;$$//
+--delimiter ;
+select * from change_log order by n;
+select pg_relation_size('msg_idx') is not null as present, pg_relation_size(0::oid) is null as missing;
+rollback;
+select count(*) from change_log;
+drop table change_log;

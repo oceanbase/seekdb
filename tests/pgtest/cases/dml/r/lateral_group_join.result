@@ -1,0 +1,14 @@
+category	sum	count	count
+10	25	2	3
+20	34	3	4
+NULL	NULL	0	2
+k	count	sum
+1	4	18
+2	1	4
+3	1	NULL
+4	2	17
+NULL	1	NULL
+category	sum	count	count
+10	25	2	3
+20	34	3	4
+NULL	NULL	0	2

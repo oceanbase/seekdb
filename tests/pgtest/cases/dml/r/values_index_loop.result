@@ -1,0 +1,43 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (kind = "*VALUES*".column2)
+  ->  Unique
+        ->  Sort
+              Sort Key: "*VALUES*".column1, "*VALUES*".column2
+              ->  Values Scan on "*VALUES*"
+  ->  Index Scan using posting_key on postings
+        Index Cond: (code = "*VALUES*".column1)
+code	kind	seq
+1	1	1
+3	3	3
+3	0	2035
+8	3	8
+QUERY PLAN
+Nested Loop
+  ->  HashAggregate
+        Group Key: "*VALUES*".column1
+        ->  Limit
+              ->  Values Scan on "*VALUES*"
+  ->  Index Scan using posting_key on postings
+        Index Cond: (code = "*VALUES*".column1)
+code	kind	seq
+2	2	2
+2	4	2034
+code	kind	seq
+1	1	1
+1	3	2033
+code	kind	seq
+1	1	1
+2	2	2
+1	3	2033
+2	4	2034
+code	kind	seq
+4	4	4
+9	4	9
+4	1	2036
+9	1	2041
+code	kind	seq
+1	1	1
+3	3	3
+3	0	2035
+8	3	8

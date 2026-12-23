@@ -1,0 +1,9 @@
+tenant	id	state	amount
+8	3	open	13
+9	5	NULL	17
+expanded	nested
+(8,3)	("(8,3)")
+tenant	id	row_to_json
+8	3	{"tenant":8,"id":3}
+id
+4

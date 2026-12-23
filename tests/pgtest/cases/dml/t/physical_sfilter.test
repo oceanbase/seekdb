@@ -1,0 +1,16 @@
+--disable_query_log
+begin;
+create table sink(k int default 99);
+create table data(k int primary key, v int, u int generated always as (v*2) stored);
+insert into data(k,v) values(1,1),(2,2),(3,3),(4,4);
+create rule skip as on update to data where new.u>10 do instead nothing;
+explain(costs off,verbose) update data set v=v+3 where k>1;
+select 'before',k,v,u from data order by k;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) update data set v=v+3 where k>1;
+select 'updated',k,v,u from data order by k;
+create rule routed as on delete to data where old.k<>2 do instead insert into sink default values;
+explain(costs off,verbose,format json) delete from data where k>1;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose) delete from data where k>1;
+select 'deleted',k,v,u from data order by k;
+select 'sink',count(*) from sink;
+rollback;

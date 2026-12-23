@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE root_tab (v int);
+CREATE TEMP TABLE west () INHERITS (root_tab);
+CREATE TEMP TABLE east () INHERITS (root_tab);
+CREATE TEMP TABLE shared_tab() INHERITS (west, east);
+CREATE TEMP TABLE shared_leaf() INHERITS (shared_tab);
+ALTER TABLE root_tab* ADD COLUMN note text;
+SELECT attrelid::regclass AS member, attinhcount, attislocal FROM pg_attribute
+WHERE attrelid IN ('shared_tab'::regclass,'shared_leaf'::regclass) AND attname='note' ORDER BY attrelid::regclass::text;

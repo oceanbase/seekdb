@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE total_items(id int,v int);
+INSERT INTO total_items VALUES (1,4),(2,6),(3,8),(4,1);
+--delimiter //
+CREATE FUNCTION totals(a int, b int) RETURNS TABLE (s int, t int, id int)
+LANGUAGE SQL BEGIN ATOMIC
+  SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN b PRECEDING AND a FOLLOWING),
+         sum(v) OVER (ORDER BY id ROWS BETWEEN a PRECEDING AND b FOLLOWING), id
+  FROM total_items;
+END//
+--delimiter ;
+SELECT * FROM totals(0,1);
+ALTER TABLE total_items RENAME COLUMN v TO amount;
+ALTER TABLE total_items RENAME TO renamed_items;
+SELECT * FROM totals(1,0);
+--error 2BP01
+DROP TABLE renamed_items RESTRICT;
+DROP FUNCTION totals(int,int);
+DROP TABLE renamed_items;
+CREATE FUNCTION narrow_test(a bigint) RETURNS TABLE(x integer,y bigint) LANGUAGE SQL AS $$SELECT a,a$$;
+SELECT * FROM narrow_test(7);
+--error 22003
+SELECT * FROM narrow_test(2147483648);
+DROP FUNCTION narrow_test(bigint);

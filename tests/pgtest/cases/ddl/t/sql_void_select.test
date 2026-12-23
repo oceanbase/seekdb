@@ -1,0 +1,12 @@
+--disable_query_log
+begin;
+create sequence observe;
+create function effects(steps int) returns void as $$ select nextval('observe') from generate_series(1,steps) $$ language sql;
+select effects(3), pg_typeof(effects(1));
+select currval('observe');
+create function ignore_result() returns void as $$ select 'xyz'::text $$ language sql;
+select ignore_result(), pg_typeof(ignore_result()), ignore_result() is null;
+create function void_step() returns void as $$ select nextval('observe') $$ language sql;
+select void_step();
+select currval('observe');
+rollback;

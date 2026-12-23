@@ -1,0 +1,20 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE xparts(i int, v numeric, k bigint);
+CREATE TABLE yparts(j int, n numeric, other bigint);
+INSERT INTO xparts VALUES(2,1.00002,9223372036854775807),(NULL, -7.2, NULL), (10, 0.00001,9223372036854775807);
+INSERT INTO yparts VALUES(3,-0.35,NULL),(NULL,NULL,-9223372036854775807),(5,NULL,1);
+ANALYZE xparts;
+ANALYZE yparts;
+SET LOCAL parallel_setup_cost=0;
+SET LOCAL parallel_tuple_cost=0;
+SET LOCAL min_parallel_table_scan_size=0;
+SET LOCAL max_parallel_workers_per_gather=2;
+EXPLAIN (COSTS OFF,VERBOSE) SELECT avg(v), variance(v), sum(k), regr_count(i::float8,k::float8) FROM (SELECT v,i,k FROM xparts UNION ALL SELECT n,j,other FROM yparts) u;
+SELECT avg(v), variance(v), sum(k), regr_count(i::float8,k::float8) FROM (SELECT v,i,k FROM xparts UNION ALL SELECT n,j,other FROM yparts) u;
+SET LOCAL parallel_leader_participation=off;
+SELECT avg(v), variance(v), sum(k), regr_count(i::float8,k::float8) FROM (SELECT v,i,k FROM xparts UNION ALL SELECT n,j,other FROM yparts) u;
+DELETE FROM yparts;
+DELETE FROM xparts;
+SELECT avg(v), variance(v), sum(k), regr_count(i::float8,k::float8) FROM (SELECT v,i,k FROM xparts UNION ALL SELECT n,j,other FROM yparts) u;
+ROLLBACK;

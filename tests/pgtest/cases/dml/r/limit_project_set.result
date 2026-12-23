@@ -1,0 +1,27 @@
+k	nextval
+2	2
+currval
+2
+i	seq
+1	3
+2	4
+1	6
+2	7
+currval
+7
+k	i
+1	1
+1	2
+1	3
+2	1
+k	i
+2	3
+1	2
+2	2
+1	1
+k	i
+1	1
+1	2
+i
+1
+2

@@ -1,0 +1,48 @@
+QUERY PLAN
+Gather
+  Workers Planned: 1
+  Single Copy: true
+  ->  Seq Scan on pw_high
+QUERY PLAN
+Gather
+  Workers Planned: 1
+  Single Copy: true
+  ->  Limit
+        ->  Merge Append
+              Sort Key: l.id DESC
+              ->  Nested Loop Left Join
+                    ->  Index Only Scan Backward using pw_low_pkey on pw_low l
+                    ->  Index Only Scan using pw_low_pkey on pw_low r
+                          Index Cond: (id = l.id)
+              ->  Nested Loop Left Join
+                    ->  Index Only Scan Backward using pw_high_pkey on pw_high l_1
+                    ->  Index Only Scan using pw_high_pkey on pw_high r_1
+                          Index Cond: (id = l_1.id)
+id	id
+1998	1998
+1997	1997
+1996	1996
+1995	1995
+id	id
+1999	1999
+1998	1998
+1997	1997
+id	id
+1998	1998
+1997	1997
+QUERY PLAN
+Limit
+  ->  Merge Append
+        Sort Key: l.id
+        ->  Nested Loop Left Join
+              ->  Index Only Scan using pw_low_pkey on pw_low l
+              ->  Index Only Scan using pw_low_pkey on pw_low r
+                    Index Cond: (id = l.id)
+        ->  Nested Loop Left Join
+              ->  Index Only Scan using pw_high_pkey on pw_high l_1
+              ->  Index Only Scan using pw_high_pkey on pw_high r_1
+                    Index Cond: (id = l_1.id)
+id	id
+0	0
+1	1
+2	2

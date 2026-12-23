@@ -1,0 +1,19 @@
+QUERY PLAN
+Result
+  ->  Seq Scan on source_rows b
+        Filter: (k IS NOT NULL)
+  SubPlan expr_1
+    ->  Result
+          One-Time Filter: (b.value = b.k)
+          ->  Seq Scan on details d
+                Filter: (d.k = b.k)
+k	result
+1	11
+2	NULL
+3	NULL
+4	NULL
+k	result
+1	11
+2	NULL
+3	NULL
+4	NULL

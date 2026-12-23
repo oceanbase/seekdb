@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE inventory_by_location (warehouse_identifier int, supplier_identifier int, product_identifier int, UNIQUE(warehouse_identifier,supplier_identifier,product_identifier));
+CREATE TABLE multibyte_keys (区域编号 int,分区标识名称 int,商品编号名称 int,库存明细编号 int, UNIQUE(区域编号,分区标识名称,商品编号名称,库存明细编号));
+SELECT conname FROM pg_constraint WHERE conrelid='inventory_by_location'::regclass AND contype='u';
+SELECT conname FROM pg_constraint WHERE conrelid='multibyte_keys'::regclass AND contype='u';
+DROP TABLE inventory_by_location;
+DROP TABLE multibyte_keys;

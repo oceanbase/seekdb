@@ -1,0 +1,45 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Output":["(a.x + 1)","a.x","b.x"],"Replaces":"Join on a, b"}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=1.00 loops=1)
+  Output: a.x, r.x
+  ->  Seq Scan on pg_temp.e1 a (actual rows=1.00 loops=1)
+        Output: a.x
+  ->  Result (actual rows=0.00 loops=1)
+        Output: r.x
+        Replaces: Join on r, s
+        One-Time Filter: false
+x	x
+3	NULL
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Filter":"(e1.x = e1_1.x)","Node Type":"Result","Output":["e1.x","e1_1.x"],"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Outer","Replaces":"Join on e1, e1_1"}],"Rows Removed by Filter":0.0}}]
+QUERY PLAN
+Nested Loop Left Join
+  Output: r.k, l.b, l.a, (r.k)
+  Join Filter: false
+  ->  Seq Scan on pg_temp.roots r
+        Output: r.k
+  ->  Materialize
+        Output: l.b, l.a, r.k
+        ->  Result
+              Output: l.b, l.a, r.k
+              Replaces: Scan on l
+              One-Time Filter: false
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Output: r.k, l.b, l.a, (r.k)
+  Join Filter: false
+  ->  Seq Scan on pg_temp.roots r (actual rows=3.00 loops=1)
+        Output: r.k
+  ->  Materialize (actual rows=0.00 loops=3)
+        Output: l.b, l.a, r.k
+        ->  Result (actual rows=0.00 loops=1)
+              Output: l.b, l.a, r.k
+              Replaces: Scan on l
+              One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Output":["r.k","l.b","l.a","(r.k)"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"r","Node Type":"Seq Scan","Output":["r.k"],"Parent Relationship":"Outer","Relation Name":"roots","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Materialize","Output":["l.b","l.a","r.k"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Output":["l.b","l.a","r.k"],"Parent Relationship":"Outer","Replaces":"Scan on l"}]}],"Rows Removed by Join Filter":0.0}}]
+k	b	a	k
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+NULL	NULL	NULL	NULL

@@ -1,0 +1,24 @@
+block_size
+8192
+temp_buffers
+8MB
+temp_buffers
+800kB
+pages
+11
+a	ctid
+1	(0,1)
+33	(0,33)
+34	(1,1)
+35	(1,2)
+99	(2,33)
+100	(3,1)
+350	(10,20)
+ctid
+(3,1)
+ctid
+(3,2)
+ctid
+(3,3)
+ctid
+(10,21)

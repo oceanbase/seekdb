@@ -1,0 +1,23 @@
+reltuples
+4
+pg_get_function_arguments	obj_description
+	all
+"any"	present
+reltuples
+5
+reltuples
+4
+count
+1
+count
+0
+reltuples
+8
+count
+0
+count
+0
+count
+0
+reltuples
+8

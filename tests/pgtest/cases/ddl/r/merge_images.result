@@ -1,0 +1,9 @@
+merge_action	a	b	a	b
+UPDATE	1	2	11	22
+INSERT	NULL	NULL	2	4
+a	b
+2	4
+11	22
+a	b
+2	4
+11	22

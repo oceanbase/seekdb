@@ -1,0 +1,23 @@
+--disable_query_log
+create temp table lhs(n int);
+create temp table rhs(a bigint,b bigint);
+insert into lhs values (1),(2),(3),(null);
+insert into rhs values (1,1),(1,2),(2,null),(null,2);
+select x.n,s.* from lhs x left join lateral
+ (select y.b,y.a from rhs y where x.n=y.a) s on true order by x.n,s.b;
+select x.n,s.* from lhs x left join lateral
+ (select coalesce(x,x),y.b from rhs y where x.n=y.a) s on true order by x.n,s.b;
+select x.n,s.* from lhs x left join lateral
+ (select y.b from rhs y where x.n=y.a) s on true order by x.n,s.b;
+select x.n,s.* from lhs x, lateral
+ (select * from lhs y left join rhs z on y.n=z.a and x.n=z.b) s
+ order by x.n,s.n,s.a,s.b;
+select x.n,s.* from lhs x, lateral
+ (select * from lhs y left join rhs z on z.b=x.n and z.a=y.n) s
+ order by x.n,s.n,s.a,s.b;
+select x.n,s.* from lhs x left join lateral
+ (select y.n,z.a,least(x.n,y.n,z.a) as m from lhs y cross join rhs z) s
+ on x.n=s.n order by x.n,s.n,s.a;
+select x.n,s.* from lhs x left join lateral
+ (select y.n,z.a,least(x.n,y.n,z.a) as m from lhs y cross join rhs z) s
+ on x.n=s.a order by x.n,s.n,s.a;

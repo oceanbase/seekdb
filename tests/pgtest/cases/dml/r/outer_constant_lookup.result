@@ -1,0 +1,20 @@
+k	v	k	w
+2	x	2	a
+2	x	2	b
+2	y	2	a
+2	y	2	b
+k	v	k	w
+5	z	NULL	NULL
+k	v	w
+2	x	a
+2	x	b
+2	y	a
+2	y	b
+k	v	w
+3	NULL	c
+k	v	w
+5	z	NULL
+k	v	w
+k	v	w
+NULL	left	NULL
+NULL	NULL	right

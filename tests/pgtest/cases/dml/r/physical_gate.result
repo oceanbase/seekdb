@@ -1,0 +1,13 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"(CURRENT_USER IS NULL)","Plans":[{"Actual Loops":0,"Actual Rows":0,"Join Type":"Left","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"i","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"ids"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"samples"}]}]}]}]}}]
+QUERY PLAN
+Result (actual rows=0.00 loops=1)
+  One-Time Filter: (CURRENT_USER IS NULL)
+  ->  Nested Loop Left Join (never executed)
+        ->  Seq Scan on ids i (never executed)
+        ->  Materialize (never executed)
+              ->  Result (never executed)
+                    ->  Seq Scan on samples s (never executed)
+v	n
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","One-Time Filter":"(CURRENT_USER IS NOT NULL)","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Join Type":"Left","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"i","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"ids"},{"Actual Loops":2,"Actual Rows":2.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"samples"}]}]}]}]}}]

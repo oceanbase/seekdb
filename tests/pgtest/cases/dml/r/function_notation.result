@@ -1,0 +1,9 @@
+upper	abs	length
+ABC	12	4
+text	numeric	pg_typeof
+42	3.14	double precision
+jsonb_object_keys
+k
+abc
+jsonb_array_length
+2

@@ -1,0 +1,15 @@
+--disable_query_log
+select scale(0.000),min_scale(0.000),trim_scale(0.000),scale('NaN'::numeric) is null,min_scale('-inf'::numeric) is null;
+select trim_scale(-23.45000),scale(1000.001),min_scale(1.230000),trim_scale('inf'::numeric);
+select gcd(3.50,1.000),lcm(3.50,1.000),gcd(-3.50,0.000),lcm(0,0.000);
+select gcd('NaN'::numeric,0),lcm(0,'-inf'::numeric),gcd('Infinity'::numeric,1),lcm('NaN'::numeric,3);
+select factorial(0),factorial(10),length(factorial(100)::text);
+--error 22003
+select factorial(-1);
+--error 22003
+select factorial(100000);
+select div(12.34,-4),div(1.5,0.50),mod(1.5,0.44),-1.5 % 0.44;
+select div(1,'Infinity'::numeric),div('Infinity'::numeric,-1),mod('NaN'::numeric,0),mod(1.50,'inf'::numeric);
+--error 22012
+select div(1.0,0);
+select div(0.00000000000001,0.0000000000000012);

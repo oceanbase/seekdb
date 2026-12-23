@@ -1,0 +1,24 @@
+--disable_query_log
+create table semantic_parent(k int primary key);
+create table semantic_child(k int references semantic_parent);
+--delimiter //
+create function semantic_provision() returns trigger language plpgsql as $$
+begin
+  insert into semantic_parent values (new.k);
+  return new;
+end
+$$//
+--delimiter ;
+--error 42804
+create trigger invalid after insert on semantic_child for each row when (new.k) execute function semantic_provision();
+create trigger "Z_late" after insert on semantic_child for each row when ('yes') execute function semantic_provision();
+--error 23503
+insert into semantic_child values (1);
+drop trigger "Z_late" on semantic_child;
+create trigger "A_early" after insert on semantic_child for each row when ('yes') execute function semantic_provision();
+insert into semantic_child values (1),(2),(3);
+--kill
+--start
+select * from semantic_parent order by k;
+drop table semantic_child,semantic_parent;
+drop function semantic_provision();

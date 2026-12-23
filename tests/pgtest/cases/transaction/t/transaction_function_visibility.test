@@ -1,0 +1,25 @@
+--disable_query_log
+create table seen_now(a int);
+insert into seen_now values(7),(9),(2);
+create function current_peak() returns int language sql stable as 'select max(a) from seen_now';
+begin;
+update seen_now set a=current_peak()+1;
+select a from seen_now order by a;
+rollback;
+create or replace function current_peak() returns int language sql volatile as 'select max(a) from seen_now';
+begin;
+update seen_now set a=current_peak()+1;
+select a from seen_now order by a;
+rollback;
+create or replace function current_peak() returns int language plpgsql stable as 'begin return max(a) from seen_now; end';
+begin;
+update seen_now set a=current_peak()+1;
+select a from seen_now order by a;
+rollback;
+create or replace function current_peak() returns int language plpgsql volatile as 'begin return max(a) from seen_now; end';
+begin;
+update seen_now set a=current_peak()+1;
+select a from seen_now order by a;
+rollback;
+drop function current_peak();
+drop table seen_now;

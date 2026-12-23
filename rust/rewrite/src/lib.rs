@@ -17,9 +17,42 @@
 use query::{Expr, LogicalOperator, Predicate, Query, RangeTableEntry, SetInput, Source};
 
 mod generated;
-pub use generated::{expand_virtuals, expand_write};
+mod exists;
+mod lateral;
+mod derived;
+mod product;
+pub use generated::{expand_virtuals, expand_write, nullable_inputs};
+
+/// An inline view retains its physical output width. Do not evaluate an
+/// invalidated attribute just to fill a slot the consumer never reads.
+fn discard_unused_attributes(block: &mut Query<'_>) {
+    use query::{ColumnIdentity, ColumnRef};
+    let stale = |e: &Expr| matches!(e, Expr::Column(ColumnRef::Column(v))
+        if matches!(v.identity, ColumnIdentity::Stale { .. }));
+    if !block.relations.iter().any(|r| matches!(r, RangeTableEntry::View { query, .. }
+        if query.projection.iter().any(|c| stale(&c.expression)))) { return; }
+    let mut needed = std::collections::BTreeSet::new();
+    if block.visit_selected_columns(|_, oid, id| {
+        if let Some(i) = id { needed.insert((oid, i)); }
+        false
+    }) { return; }
+    for entry in &mut block.relations {
+        let RangeTableEntry::View { table, query } = entry else { continue };
+        if !query.order.is_empty() || query.grouping.is_some() || query.options.distinct { continue; }
+        for (i, target) in query.projection.iter_mut().enumerate() {
+            if stale(&target.expression) && !needed.contains(&(table.id, i as u64 + 1)) {
+                let Some(ty) = target.sql_type.clone() else { continue };
+                target.expression = Expr::Call {
+                    function: query::Function::Cast, sql: None, operands: Box::new([Expr::Null]),
+                    return_type: ty, nullable: true,
+                };
+            }
+        }
+    }
+}
 
 pub fn query(block: &mut Query<'_>) {
+    discard_unused_attributes(block);
     for child in &mut block.subqueries {
         query(child);
     }
@@ -66,7 +99,7 @@ pub fn query(block: &mut Query<'_>) {
                 }
             }
             SetInput::Values { rows, .. } => rows.iter_mut().for_each(expression),
-            SetInput::Recursive(branches) => branches.iter_mut().for_each(query),
+            SetInput::Recursive(branches, _) => branches.iter_mut().for_each(query),
         }
     }
     for key in block
@@ -85,6 +118,22 @@ pub fn query(block: &mut Query<'_>) {
         }
     }
     conditions(&mut block.filter);
+    exists::lift(block);
+    lateral::pull_up(block);
+    derived::push_filters(block);
+    product::lift(block);
+    // Simple integer equalities supply fixed grouping keys. As in the
+    // planner's equivalence-class pass, append these implied restrictions
+    // after the ordinary filters. Never move a call with observable effects.
+    if block.options.distinct && block.filter.len() > 1 && block.filter.iter().all(|p| {
+        let Predicate::Compare { left, right, operator, .. } = p else { return false };
+        operator.operation().is_some() && [left, right].iter().all(|e|
+            matches!(e, Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
+                && e.sql_type().is_some_and(|t| t.is_signed_integer()))
+    }) {
+        block.filter.sort_by_key(|p| matches!(p, Predicate::Compare { operator, .. }
+            if operator.operation() == Some(query::Comparison::Eq)));
+    }
     conditions(&mut block.having);
     for (_, source) in &mut block.sources.nodes {
         if let Source::Join { conditions: on, .. } = source {
@@ -116,7 +165,37 @@ fn conditions(values: &mut Vec<Predicate>) {
     *values = rewritten;
 }
 
+// A column of a null-extended base tuple is itself null-extended. Project
+// the column directly before the whole-row presence marker is introduced.
+// Do not discard other fields of arbitrary ROW expressions.
+fn selected_field(expr: &Expr) -> Option<Expr> {
+    use query::{ColumnRef, Function};
+    let inlined;
+    let field = if let Expr::Call { sql: Some(def), operands, .. } = expr {
+        if def.plpgsql || !matches!(operands.as_ref(),
+            [Expr::Call { function: Function::WholeRow(_, 0), .. }]) {
+            return None;
+        }
+        inlined = def.inline(operands)?;
+        &inlined
+    } else { expr };
+    let Expr::Call { function: Function::Field(slot), operands, return_type, .. } = field
+        else { return None };
+    let [Expr::Call { function: Function::WholeRow(id, 0), operands: columns, .. }] = operands.as_ref()
+        else { return None };
+    let value = columns.get(*slot)?;
+    if !columns.iter().all(|v| matches!(v, Expr::Column(ColumnRef::Column(c)) if c.relation == *id))
+        || value.try_return_type()? != return_type || expr.try_return_type()? != return_type {
+        return None;
+    }
+    Some(value.clone())
+}
+
 fn expression(expr: &mut Expr) {
+    if let Some(column) = selected_field(expr) {
+        *expr = column;
+        return;
+    }
     if let Expr::Predicate(test) = expr {
         predicate(test);
     } else {
@@ -201,10 +280,20 @@ fn expand_block<E>(
         expand_block(&mut cte.query, resolve, path)?;
     }
     if let Some(set) = &mut block.set {
-        if let SetInput::Compound(branches) = &mut set.input {
-            for branch in branches {
-                expand_block(&mut branch.query, resolve, path)?;
+        match &mut set.input {
+            SetInput::Compound(branches) => {
+                for branch in branches {
+                    expand_block(&mut branch.query, resolve, path)?;
+                }
             }
+            SetInput::Recursive(branches, _) => {
+                // The working relation has no storage of its own. Resolve
+                // and authorize the real inputs of both arms as usual.
+                for branch in branches.iter_mut() {
+                    expand_block(branch, resolve, path)?;
+                }
+            }
+            SetInput::Values { .. } => {}
         }
     }
     Ok(())

@@ -1,0 +1,18 @@
+--disable_query_log
+create type coordinates as (x float8, y float8);
+create domain point_d as coordinates check ((value).x <= (value).y);
+create domain points as coordinates[];
+create table sample(id int, pt point_d, pts points, a int[]);
+insert into sample values(1,row(2,3),array[row(3,4)::coordinates],array[4,5]);
+explain(verbose,costs off) update sample set pt.x=(pt).x-2,pt.y=(pt).y+2 where (pt).y>0;
+explain(verbose,costs off,format json) update sample set pt.x=(pt).x-2,pt.y=(pt).y+2 where (pt).y>0;
+select * from sample;
+explain(analyze,verbose,costs off,timing off,buffers off,summary off) update sample set pt.x=(pt).x-2,pt.y=(pt).y+2 where (pt).y>0;
+explain(analyze,verbose,costs off,timing off,buffers off,summary off,format json) update sample set pts[1].x=pts[1].x-1,pts[1].y=pts[1].y+1 where pts[1].x>0;
+explain(analyze,verbose,costs off,timing off,buffers off,summary off,format json) update sample set a[1]=id,a[2]=id+1;
+select * from sample;
+begin;
+explain(analyze,verbose,costs off,timing off,buffers off,summary off) update sample set a[1:2]=array[3,4] where id=1;
+select * from sample;
+rollback;
+select * from sample;

@@ -1,0 +1,57 @@
+QUERY PLAN
+Append
+  ->  Result
+        Output: (NULL::integer[])::bigint[]
+        ->  Append
+              ->  Result
+                    Output: NULL::integer[]
+              ->  Result
+                    Output: NULL::integer[]
+  ->  Result
+        Output: NULL::bigint[]
+QUERY PLAN
+Append
+  ->  Result
+        Output: (1)::bigint
+        ->  Append
+              ->  Result
+                    Output: 1
+              ->  Result
+                    Output: 2
+  ->  Result
+        Output: '3'::bigint
+pg_typeof	x
+bigint[]	{3,7}
+bigint[]	{2,NULL}
+bigint[]	{4444444444}
+pg_typeof	x	pg_typeof	y
+bigint	1	numeric	4
+bigint	2	numeric	5
+bigint	3	numeric	6
+bigint	4	numeric	7.5
+QUERY PLAN
+Append
+  ->  Result
+        Output: 1
+  ->  Result
+        Output: 2
+x
+3
+2
+1
+QUERY PLAN
+Append
+  ->  Result
+        Output: '1'::smallint, '1'::bigint, '1'::numeric
+  ->  Result
+        Output: '2'::smallint, '2'::bigint, '2'::numeric
+x
+2
+3
+x
+123
+124
+125
+126
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Append","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Output":["(1)::bigint"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1"],"Parent Relationship":"Member"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["2"],"Parent Relationship":"Member"}]}]},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["'3'::bigint"],"Parent Relationship":"Member"}]}}]

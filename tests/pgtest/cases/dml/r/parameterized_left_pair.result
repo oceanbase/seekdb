@@ -1,0 +1,13 @@
+bucket	link	cost
+1	10	5
+1	11	6
+2	NULL	NULL
+3	NULL	NULL
+NULL	NULL	NULL
+bucket	link	cost
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+NULL	NULL	NULL
+count
+0

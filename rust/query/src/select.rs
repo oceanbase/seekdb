@@ -26,8 +26,10 @@ pub struct Query<'sql> {
     pub options: SelectOptions,
     #[serde(skip)]
     pub hints: QueryHints<'sql>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<QueryLock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lock_targets: Vec<super::RelationIndex>,
     #[serde(skip)]
     pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<TargetEntry<'sql>>,
@@ -56,8 +58,7 @@ pub struct ValuesColumn {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum RangeTableEntry<'sql> {
     Values { column_types: Vec<ValuesColumn>, cells: Vec<Expr>, generated: Option<(i64, Vec<u8>)> },
-    #[serde(skip)]
-    Generator { argument: Expr, function_source: bool, ordinality: bool, alias: Cow<'sql, [u8]>, #[serde(skip)] name: &'sql [u8], generated_id: Option<i64> },
+    Generator { columns: Vec<Vec<u8>>, cast: bool, argument: Expr, function_source: bool, ordinality: bool, alias: Cow<'sql, [u8]>, #[serde(skip)] name: &'sql [u8], generated_id: Option<i64> },
     #[serde(skip)]
     JsonTable(BoundJsonTable<'sql>),
     Table(RelationRef<'sql>),
@@ -67,6 +68,8 @@ pub enum RangeTableEntry<'sql> {
         query: Box<Query<'sql>>,
     },
     Derived {
+        #[serde(default)]
+        joined: bool,
         query: Box<Query<'sql>>,
         alias: Cow<'sql, [u8]>,
         anonymous_id: Option<i64>,
@@ -80,7 +83,6 @@ pub enum RangeTableEntry<'sql> {
         name: Cow<'sql, [u8]>,
         alias: Option<Cow<'sql, [u8]>>,
     },
-    #[serde(skip)]
     WorkingTable {
         schema: Vec<u8>,
         name: Vec<u8>,
@@ -90,6 +92,9 @@ pub enum RangeTableEntry<'sql> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RelationRef<'sql> {
+    /// OLD and NEW have no physical row for one side of INSERT or DELETE.
+    #[serde(skip)]
+    pub returning_image: bool,
     #[serde(default)]
     pub only: bool,
     pub id: catalog_types::Oid,
@@ -104,15 +109,24 @@ pub struct RelationRef<'sql> {
     #[serde(skip)]
     pub index_hints: Option<TableIndexHints<'sql>>,
     #[serde(skip)]
-    pub sampling: Option<Sampling>,
+    pub sampling: Option<SampleClause>,
     #[serde(skip)]
     pub snapshot: Option<Box<Expr>>,
     #[serde(skip)]
     pub partitions: Option<Box<PartitionSelection>>,
+    /// Visible names keyed by catalog column ID, retained through lowering
+    /// only for a caller that requested plan provenance.
+    #[serde(skip)]
+    pub column_labels: Option<Box<ColumnLabels<'sql>>>,
+}
+
+pub struct ColumnLabels<'sql> {
+    pub names: Vec<(u64, &'sql [u8])>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct CommonTableExpr<'sql> {
+    pub materialized: bool,
     pub name: Cow<'sql, [u8]>,
     pub query: Query<'sql>,
     pub column_aliases: Vec<Cow<'sql, [u8]>>,
@@ -132,7 +146,13 @@ pub struct BindingWarning {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Grouping {
+    /// Each set indexes the distinct grouping keys. An empty outer list
+    /// denotes an ordinary GROUP BY, while an empty inner list is ().
+    pub sets: Vec<Vec<usize>>,
     pub keys: Vec<SortKey>,
+    /// Each occurrence of a relation and the primary key that allows its
+    /// ungrouped values to appear in this query block.
+    pub dependencies: Vec<(super::RelationIndex, catalog_types::Oid)>,
     pub explicit_direction: bool,
     pub rollup: bool,
 }
@@ -146,14 +166,46 @@ pub struct SetOperation<'sql> {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum SetInput<'sql> {
     Compound(Vec<SetBranch<'sql>>),
-    Recursive(Box<[Query<'sql>; 2]>),
+    Recursive(Box<[Query<'sql>; 2]>, Option<Box<TraversalSpec>>),
     Values { rows: Vec<Expr>, generated: Option<(i64, Vec<u8>)> },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct TraversalSpec {
+    /// Field indices refer to the non-recursive projection. Generated
+    /// targets are appended to the UNION, never to either user arm.
+    pub search: Option<(Vec<usize>, bool)>,
+    pub cycle: Option<(Vec<usize>, [Expr; 2])>,
+}
+
+impl TraversalSpec {
+    pub fn width(&self) -> usize {
+        usize::from(self.search.is_some()) + 2 * usize::from(self.cycle.is_some())
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SetBranch<'sql> {
     pub query: Query<'sql>,
     pub pull_up: bool,
+    /// Planning decision, never part of a stored query.
+    #[serde(skip)]
+    pub execution: SetBranchExecution,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum SetBranchExecution {
+    #[default]
+    Read,
+    /// Retain the typed input to a binary operator without scanning it.
+    Empty,
+    /// Remove the input and simplify the parent operation.
+    Pruned,
+}
+
+pub enum SampleClause {
+    Fixed(Sampling),
+    Table { block: bool, percent: Box<Expr>, seed: Option<Box<Expr>> },
 }
 
 pub struct Sampling {
@@ -172,6 +224,8 @@ pub struct TableIndexHints<'sql> {
 
 #[derive(Default)]
 pub struct QueryHints<'sql> {
+    /// Bound on flattening independent FROM groups in this planning run.
+    pub from_collapse_limit: Option<usize>,
     pub name: Vec<u8>,
     pub items: Vec<QueryHint<'sql>>,
     pub enable_hidden_rowid: bool,
@@ -204,15 +258,34 @@ pub struct AccessPathHint<'sql> {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct SelectOptions {
+    /// Append a non-null marker after the derived plan has produced its
+    /// visible tuple. This is planning state, never part of a stored view.
     #[serde(skip)]
+    pub row_presence: bool,
+    #[serde(default)]
     pub values_list: bool,
     pub distinct: bool,
+    /// Nonzero for DISTINCT ON. Only this prefix of the order defines equality.
+    #[serde(default)]
+    pub distinct_on: usize,
+    /// ORDER BY keys explicitly requested before adding grouping keys.
+    #[serde(default)]
+    pub requested_order: usize,
     pub straight_join: bool,
     pub calc_found_rows: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum QueryLock {
+    KeyShare,
+    KeyShareNoWait,
+    KeyShareSkipLocked,
+    Share,
+    ShareNoWait,
+    ShareSkipLocked,
+    NoKeyUpdate,
+    NoKeyUpdateNoWait,
+    NoKeyUpdateSkipLocked,
     DefaultWait,
     WaitMicros(i64),
     SkipLocked,
@@ -383,3 +456,26 @@ impl Sampling {
         self.seed.is_some_and(|seed| seed > i64::from(u32::MAX))
     }
 }
+
+impl Query<'_> {
+    fn singleton_source(&self) -> bool {
+        match self.relations.as_slice() {
+            [] => true,
+            [RangeTableEntry::Derived { query, .. }] => {
+                // A one-row VALUES list is represented as SELECT with no
+                // input. Only discard unused, side-effect-free expressions.
+                query.relations.is_empty() && query.filter.is_empty()
+                    && query.common_tables.is_empty() && query.having.is_empty()
+                    && query.order.is_empty() && query.grouping.is_none()
+                    && query.limit.is_none() && query.set.is_none() && query.lock.is_none()
+                    && (0..query.projection.len()).all(|slot| query.scalar_projection(slot)
+                        .is_some_and(|expr| !expr.contains_set_returning_call()
+                            && !expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable)))
+            }
+            _ => false,
+        }
+    }
+
+}
+
+mod singleton;

@@ -1,0 +1,99 @@
+QUERY PLAN
+Limit
+  ->  Merge Append
+        Sort Key: (parts.a || parts.b)
+        ->  Merge Append
+              Sort Key: (parts.a || parts.b)
+              ->  Result
+                    ->  Index Scan using parts_ab on parts
+              ->  Result
+                    ->  Index Scan using fragments_ab on fragments parts_1
+        ->  Merge Append
+              Sort Key: labels.ab
+              ->  Result
+                    ->  Index Scan using labels_pkey on labels
+              ->  Result
+                    ->  Index Scan using extra_labels_pkey on extra_labels labels_1
+QUERY PLAN
+Limit (actual rows=8.00 loops=1)
+  ->  Merge Append (actual rows=8.00 loops=1)
+        Sort Key: (parts.a || parts.b)
+        ->  Merge Append (actual rows=4.00 loops=1)
+              Sort Key: (parts.a || parts.b)
+              ->  Result (actual rows=2.00 loops=1)
+                    ->  Index Scan using parts_ab on parts (actual rows=2.00 loops=1)
+              ->  Result (actual rows=3.00 loops=1)
+                    ->  Index Scan using fragments_ab on fragments parts_1 (actual rows=3.00 loops=1)
+        ->  Merge Append (actual rows=5.00 loops=1)
+              Sort Key: labels.ab
+              ->  Result (actual rows=2.00 loops=1)
+                    ->  Index Scan using labels_pkey on labels (actual rows=2.00 loops=1)
+              ->  Result (actual rows=4.00 loops=1)
+                    ->  Index Scan using extra_labels_pkey on extra_labels labels_1 (actual rows=4.00 loops=1)
+ab
+ab
+ab
+cd
+dc
+ef
+fe
+mn
+nm
+coalesce
+nm
+vw
+wv
+xy
+xy
+null
+QUERY PLAN
+Merge Append
+  Sort Key: parent_keys.id
+  ->  Merge Append
+        Sort Key: parent_keys.id
+        ->  Index Scan using parent_keys_pkey on parent_keys
+        ->  Sort
+              Sort Key: parent_keys_1.id
+              ->  Seq Scan on more_keys parent_keys_1
+  ->  Index Scan using peer_keys_pkey on peer_keys
+coalesce
+-2
+1
+2
+3
+4
+4
+5
+6
+id
+1
+2
+3
+5
+id
+6
+5
+4
+id
+-2
+1
+1
+2
+3
+4
+4
+5
+5
+6
+coalesce
+
+aa
+ab
+cd
+ef
+mn
+vw
+xy
+中文
+null
+null

@@ -16,7 +16,7 @@ use std::{cell::Cell, mem::size_of};
 
 use values::ScalarValue;
 
-pub(super) const DEFAULT_MEMORY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+pub(super) use sql_function::DEFAULT_MEMORY_BUDGET_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryLimit;
@@ -30,6 +30,7 @@ impl From<MemoryLimit> for error::Error {
 pub struct MemoryBudget {
     limit: usize,
     used: Cell<usize>,
+    pub(super) sort_target: Option<usize>,
     pub(super) spill: Option<super::spill::SpillBudget>,
 }
 
@@ -55,18 +56,13 @@ pub struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
-    pub fn reserve_slot<T>(&mut self, buffer: &mut Vec<T>) -> Result<(), MemoryLimit> {
-        if buffer.len() == buffer.capacity() {
-            let before = buffer.capacity();
-            let extra = before.max(4);
-            self.grow(extra.saturating_mul(size_of::<T>()))?;
-            buffer.try_reserve_exact(extra).map_err(|_| MemoryLimit)?;
-            self.grow((buffer.capacity() - before - extra).saturating_mul(size_of::<T>()))?;
-        }
-        Ok(())
+    pub(super) fn bytes(&self) -> usize { self.bytes }
+
+    pub(super) fn exceeds_sort_target(&self, additional: usize) -> bool {
+        self.budget.sort_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
     }
 
-    pub fn grow(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
+    pub(super) fn grow(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
         self.resize(self.bytes.checked_add(bytes).ok_or(MemoryLimit)?)
     }
 

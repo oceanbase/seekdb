@@ -1,0 +1,9 @@
+kind	id	val
+new	2	new two
+old	2	two
+id	label
+1	new one
+2	new two
+label	id
+new one	1
+new two	2

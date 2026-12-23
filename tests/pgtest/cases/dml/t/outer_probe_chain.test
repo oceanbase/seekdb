@@ -1,0 +1,22 @@
+--disable_query_log
+create temp table base_key (k int, alt int, flag int, bound int);
+create temp table options (k int, alt int, flag int, tag text);
+insert into base_key select i,i+10,i%3,i from generate_series(1,100) i;
+insert into options select i,i+10,i%3,'original' from generate_series(1,100) i where i>4;
+insert into options values (1,11,1,'a'),(1,11,1,'b'),(2,12,1,'wrong flag'),(3,99,0,'wrong alt'),(null,14,1,'null key');
+create index base_k on base_key(k);
+create index opt_k on options(k);
+create index opt_alt on options(alt);
+vacuum analyze base_key;
+vacuum analyze options;
+select a.k, b.alt, c.k, d.tag
+ from base_key a left join base_key b on a.k=b.k
+ left join base_key c on b.k=c.k
+ left join options d on c.k=d.k and c.flag=d.flag+0 and b.alt=d.alt+0
+ where a.k<6 order by 1,4;
+select a.k, d.tag, e.k
+ from base_key a left join base_key b on a.k=b.k
+ left join base_key c on b.k=c.k
+ left join (options d join base_key e on d.flag=e.flag)
+ on c.k=e.k and c.bound=d.k+e.flag- e.flag and b.alt=d.alt
+ where a.k<6 order by 1,2;

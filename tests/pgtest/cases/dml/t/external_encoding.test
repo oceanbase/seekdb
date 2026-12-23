@@ -1,0 +1,9 @@
+--disable_query_log
+select pg_char_to_encoding('EUC_JP') as japanese, pg_char_to_encoding('gb18030') as chinese;
+select convert_to('あア','EUC_JP') as encoded, convert_from(convert_to('あア','EUC_JP'),'EUC_JP') as decoded;
+select convert_to('汉字あ😀','GB18030') as encoded, convert_from(convert_to('汉字あ😀','GB18030'),'GB18030') as decoded;
+select position('\xe9'::bytea in '\x00ffe901'::bytea) as found, position('\xc3a9'::bytea in '\xe9'::bytea) as absent, position(''::bytea in ''::bytea) as empty;
+--error 22021
+select convert_from('\xe38182'::bytea,'EUC_JP');
+--error 22021
+select convert_from('\x813081'::bytea,'GB18030');

@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE ROLE filtered_reader;
+CREATE TABLE policy_items(k int);
+INSERT INTO policy_items VALUES (1), (2), (3);
+CREATE POLICY pairs ON policy_items FOR SELECT USING (k % 2 = 0);
+--error 42601
+CREATE POLICY broken ON policy_items FOR SELECT WITH CHECK (k > 0);
+ALTER TABLE policy_items ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, DELETE, UPDATE ON policy_items TO filtered_reader;
+--kill
+--start
+SET ROLE filtered_reader;
+SELECT k FROM policy_items;
+UPDATE policy_items SET k=9;
+DELETE FROM policy_items;
+--error 42501
+INSERT INTO policy_items VALUES (4);
+RESET ROLE;
+SELECT k FROM policy_items ORDER BY k;
+SELECT polcmd FROM pg_policy WHERE polname='pairs';
+ALTER TABLE policy_items OWNER TO filtered_reader;
+SET ROLE filtered_reader;
+SELECT count(*) FROM policy_items;
+RESET ROLE;
+ALTER TABLE policy_items FORCE ROW LEVEL SECURITY;
+--kill
+--start
+SELECT count(*) FROM policy_items;
+SET ROLE filtered_reader;
+SELECT count(*) FROM policy_items;
+RESET ROLE;
+ALTER TABLE policy_items NO FORCE ROW LEVEL SECURITY;
+SET ROLE filtered_reader;
+SELECT count(*) FROM policy_items;
+RESET ROLE;
+DROP TABLE policy_items;
+DROP ROLE filtered_reader;

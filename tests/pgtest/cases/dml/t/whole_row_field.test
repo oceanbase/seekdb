@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TEMP TABLE parent_keys(k integer);
+CREATE TEMP TABLE line_items(id int, units integer);
+CREATE TEMP TABLE repeats(n int);
+INSERT INTO parent_keys VALUES (1),(2),(3),(4);
+INSERT INTO line_items VALUES (1,12),(1,13),(2,NULL),(NULL,NULL);
+INSERT INTO repeats VALUES (0),(1);
+CREATE FUNCTION units_of(t line_items) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'select t.units';
+SELECT p.k,(d.*).id,units_of(d),r.n FROM parent_keys p
+ LEFT JOIN line_items d ON p.k=d.id LEFT JOIN repeats r ON true
+ ORDER BY p.k,3,r.n;
+SELECT p.k,count(d),count((d.*).id),count(units_of(d))
+ FROM parent_keys p LEFT JOIN line_items d ON p.k=1 AND d.id IS NULL GROUP BY 1 ORDER BY 1;
+SELECT p.k, d::text, units_of(d) FROM parent_keys p
+ LEFT JOIN line_items d ON p.k=1 AND d.id IS NULL ORDER BY 1;
+DROP FUNCTION units_of(line_items);

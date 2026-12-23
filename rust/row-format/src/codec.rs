@@ -16,7 +16,7 @@ use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
-use storage_row::{Encoder, Layout, Selection, StorageType};
+use storage_row::{Encoder, Layout, StorageType};
 use sql_types::{ColumnDesc, RowLayout};
 use sql_types::{IntegerWidth, SqlType};
 use values::{Row, ScalarValue, ScalarValueView};
@@ -37,10 +37,12 @@ pub struct RowCodec {
     columns: Vec<Column>,
     defaults: Vec<Option<ScalarValue>>,
     physical: Layout,
+    toast: crate::toast::Policy,
 }
 
 impl RowCodec {
     pub fn new(schema: VersionedColumns) -> Result<Self, Error> {
+        let toast = crate::toast::Policy::new(&schema);
         let virtual_slots = schema.columns.iter()
             .filter(|c| c.lifetime.contains(schema.generation))
             .enumerate()
@@ -67,7 +69,12 @@ impl RowCodec {
             columns,
             defaults,
             physical,
+            toast,
         })
+    }
+
+    pub fn set_toast_target(&mut self, target: usize) {
+        self.toast.target = target;
     }
 
     pub fn is_virtual(&self, slot: usize) -> bool {
@@ -79,7 +86,7 @@ impl RowCodec {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.layout.heap_bytes()
+        self.layout.heap_bytes() + self.toast.heap_bytes()
             + self.virtual_slots.capacity() * size_of::<usize>()
             + self.columns.capacity() * size_of::<Column>()
             + self
@@ -158,6 +165,7 @@ impl RowCodec {
 
     pub fn column_type(c: &ColumnDefinition) -> Result<ColumnDesc, Error> {
         let storage = match c.data_type {
+            ColumnKind::Range => sql_types::Oid::INT4_RANGE.sql_type(),
             ColumnKind::Composite => sql_types::Oid::RECORD.sql_type(),
             ColumnKind::NamedEnum => sql_types::Oid::INT8.sql_type(),
             kind => kind.declared_type(c.size).ok_or(Error::Unsupported)?,
@@ -167,6 +175,28 @@ impl RowCodec {
             return Err(Error::Unsupported);
         }
         Ok(ColumnDesc::new(sql_type.clone(), c.nullable && c.key_position != 1))
+    }
+
+    /// Logical columns can be bound before any physical row layout is needed.
+    pub fn column_metadata(c: &ColumnDefinition) -> Result<Column, Error> {
+        let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
+        let column_type = Self::column_type(c)?;
+        let nullable = column_type.nullable;
+        Ok(Column {
+            id: c.storage.id,
+            name: c.name.clone(),
+            visibility: if c.visible {
+                ColumnVisibility::Visible
+            } else {
+                ColumnVisibility::Hidden
+            },
+            // Historical rows may still contain NULL until validation succeeds.
+            not_null_for_read: !nullable && !c.has_unvalidated_not_null(),
+            auto_increment: false,
+            generated: c.generated,
+            column_type,
+            width: ColumnWidth::declared(c.storage.precision, length),
+        })
     }
 
     fn layout_for<'a>(columns: impl IntoIterator<Item = &'a ColumnDefinition>) -> Result<TableLayout, Error> {
@@ -186,30 +216,16 @@ impl RowCodec {
             {
                 return Err(Error::Unsupported);
             }
-            let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
-            let column_type = Self::column_type(c)?;
-            let nullable = column_type.nullable;
+            let column = Self::column_metadata(c)?;
+            let column_type = &column.column_type;
             let default = if c.storage.has_current_default && !c.storage.current_default_is_expression {
                 Some(decode_default(&column_type.sql_type, &c.storage.current_default)?)
             } else {
                 None
             };
-            typed.push(ColumnDesc::new(column_type.sql_type.clone(), nullable || c.has_unvalidated_not_null()));
+            typed.push(ColumnDesc::new(column_type.sql_type.clone(), !column.not_null_for_read));
             defaults.push(default);
-            metadata.push(Column {
-                id: c.storage.id,
-                name: c.name.clone(),
-                visibility: if c.visible {
-                    ColumnVisibility::Visible
-                } else {
-                    ColumnVisibility::Hidden
-                },
-                not_null_for_read: !nullable,
-                auto_increment: false,
-                generated: c.generated,
-                column_type,
-                width: ColumnWidth::declared(c.storage.precision, length),
-            });
+            metadata.push(column);
         }
         if keys != 1 {
             return Err(Error::Unsupported);
@@ -266,6 +282,15 @@ impl RowCodec {
             .as_i64()
             .map_err(|_| Error::InvalidRow)?;
         match value {
+            // Full non-unique index walks must see nulls last. All signed
+            // bounds end at a 16-byte key, even for MAX with the last ID.
+            // Constraint checks request a logical key without a locator.
+            // A NULL is absent from that key, even for a deferred index.
+            None if !unique && !primary.is_empty() => {
+                let mut encoded = vec![u8::MAX; 16];
+                encoded.extend_from_slice(primary);
+                Ok(Some(encoded))
+            }
             None => Ok(None),
             Some(value) => {
                 let mut encoded = Vec::with_capacity(16);
@@ -281,15 +306,37 @@ impl RowCodec {
     /// Before images must round-trip rows predating NOT VALID constraints.
     /// Only a newly written row must satisfy every enabled constraint.
     pub fn encode_before(&self, values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
-        self.encode_fields(values, None, false)?.finish_image(self.physical.generation()).ok_or(Error::InvalidRow)
+        let mut fields = self.encode_fields(values, None, false)?;
+        // Before images are reconstructed from logical values. Reserve the
+        // field for the replacement supplied by every update delta.
+        fields.push(Layout::WRITER_XID, None).ok_or(Error::InvalidRow)?;
+        fields.finish_image(self.physical.generation()).ok_or(Error::InvalidRow)
     }
 
     pub fn encode(
         &self,
         values: &[ScalarValue],
         assigned: Option<&[u64]>,
+        writer: u32,
     ) -> Result<Vec<u8>, Error> {
-        let fields = self.encode_fields(values, assigned, true)?;
+        self.encode_row(values, assigned, writer, true)
+    }
+
+    /// Rewriting an existing tuple preserves NULLs predating NOT VALID.
+    /// The layout still enforces every validated requirement.
+    pub fn encode_rewrite(&self, values: &[ScalarValue], writer: u32) -> Result<Vec<u8>, Error> {
+        self.encode_row(values, None, writer, false)
+    }
+
+    fn encode_row(
+        &self,
+        values: &[ScalarValue],
+        assigned: Option<&[u64]>,
+        writer: u32,
+        enforce: bool,
+    ) -> Result<Vec<u8>, Error> {
+        let mut fields = self.encode_fields(values, assigned, enforce)?;
+        fields.push(Layout::WRITER_XID, Some(&writer.to_le_bytes())).ok_or(Error::InvalidRow)?;
         match assigned {
             None => fields.finish_image(self.physical.generation()).ok_or(Error::InvalidRow),
             Some(_) => Ok(fields.finish()),
@@ -317,9 +364,10 @@ impl RowCodec {
         {
             return Err(Error::InvalidRow);
         }
+        let packed = self.toast.pack(values, &self.layout)?;
         let mut encoded =
             Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
-        let mut size = storage_row::IMAGE_HEADER_BYTES;
+        let mut size = storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(Some(&[0; 4]));
         for (slot, value) in values.iter().enumerate() {
             // Old images never carry virtual fields, even for NOT NULL.
             if self.is_virtual(slot) {
@@ -365,11 +413,16 @@ impl RowCodec {
                     Some(decimal.as_bytes())
                 }
                 (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
-                    Some(stored_text(sql_type, bytes)?)
+                    if self.toast.applies(slot) && sql_type.oid() == sql_types::Oid::TEXT && value.is_native_text() {
+                        Some(bytes)
+                    } else {
+                        Some(stored_text(sql_type, bytes)?)
+                    }
                 }
                 (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
-                    let limit = sql_type.max_bytes().ok_or(Error::InvalidRow)?;
-                    if value.len() > limit as usize {
+                    // A PostgreSQL bytea declaration has no column width.
+                    // The physical row builder enforces the overall limit.
+                    if sql_type.max_bytes().is_some_and(|limit| value.len() > limit as usize) {
                         return Err(Error::InvalidRow);
                     }
                     Some(value)
@@ -380,6 +433,7 @@ impl RowCodec {
             if slot == self.primary_slot {
                 continue;
             }
+            let bytes = packed.get(slot).and_then(Option::as_deref).or(bytes);
             size += storage_row::field_size(bytes);
             if size > storage_row::MAX_ROW_BYTES {
                 return Err(Error::RowTooLarge);
@@ -400,6 +454,15 @@ impl RowCodec {
         row: &[u8],
         selected: Option<&[u32]>,
     ) -> Result<Row, Error> {
+        self.decode_with_writer(key, row, selected).map(|(row, _)| row)
+    }
+
+    pub fn decode_with_writer(
+        &self,
+        key: &[u8],
+        row: &[u8],
+        selected: Option<&[u32]>,
+    ) -> Result<(Row, Option<u32>), Error> {
         let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
         let primary_type = &self
             .layout
@@ -410,11 +473,60 @@ impl RowCodec {
         primary.validate_type(primary_type).map_err(|_| Error::InvalidRow)?;
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
         values[self.primary_slot] = primary;
-        self.visit_values(row, selected, |slot, column, bytes| {
-            values[slot] = decode_value(bytes, column)?;
+        let writer = self.visit_values(row, selected, |slot, column, bytes| {
+            values[slot] = match bytes.filter(|_| self.toast.applies(slot)) {
+                Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw)?,
+                None => decode_value(bytes, column)?,
+            };
             Some(())
         })?;
-        Ok(Row::from_values(values))
+        Ok((Row::from_values(values), writer))
+    }
+
+    /// PostgreSQL tuple width for the visible row image. The primary key
+    /// travels separately in storage but occupies its declared heap slot.
+    pub fn heap_tuple_bytes(&self, image: &[u8]) -> Result<usize, Error> {
+        let mut widths = vec![None; self.columns.len()];
+        self.visit_values(image, None, |slot, column, raw| {
+            if let Some(bytes) = raw {
+                let len = column.sql_type.base_type().oid().len_bytes();
+                widths[slot] = Some(if len > 0 {
+                    (len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 })
+                } else {
+                    self.toast.heap_field(slot, bytes)?
+                });
+            }
+            Some(())
+        })?;
+        let key = self.columns[self.primary_slot].column_type.sql_type.base_type().oid().len_bytes();
+        if key > 0 {
+            widths[self.primary_slot] = Some((key as usize, key as usize));
+        }
+        let visible = || self.columns.iter().zip(&widths)
+            .filter(|(column, _)| column.visibility == ColumnVisibility::Visible);
+        let bitmap = if visible().any(|(_, width)| width.is_none()) {
+            visible().count().div_ceil(8)
+        } else { 0 };
+        let mut size = (23 + bitmap).next_multiple_of(8);
+        for (_, width) in visible() {
+            if let Some((len, align)) = width {
+                size = size.next_multiple_of(*align) + len;
+            }
+        }
+        Ok(size.next_multiple_of(8))
+    }
+
+    /// Inspect the persisted bytes without decompressing the column.
+    pub fn visit_external(&self, row: &[u8], mut visit: impl FnMut(u64, &[u8])) -> Result<(), Error> {
+        self.visit_values(row, None, |slot, _, bytes| {
+            if self.toast.applies(slot) {
+                if let Some(payload) = bytes.and_then(crate::toast::external) {
+                    visit(self.columns[slot].id, payload);
+                }
+            }
+            Some(())
+        })?;
+        Ok(())
     }
 
     fn visit_values(
@@ -422,7 +534,7 @@ impl RowCodec {
         row: &[u8],
         selected: Option<&[u32]>,
         mut write: impl FnMut(usize, &ColumnDesc, Option<&[u8]>) -> Option<()>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<u32>, Error> {
         let mut slot = 0;
         let emit = |id: u32, bytes: Option<&[u8]>| {
             while self.columns.get(slot)?.id < u64::from(id) {
@@ -435,11 +547,7 @@ impl RowCodec {
             slot += 1;
             Some(())
         };
-        match selected {
-            Some(ids) => self.physical.visit_projected(row, ids, emit),
-            None => self.physical.visit(row, Selection::All, emit),
-        }
-        .ok_or(Error::InvalidRow)
+        self.physical.visit_with_writer(row, selected, emit).ok_or(Error::InvalidRow)
     }
 
     /// Convert the supported native physical representations at the DDL boundary.
@@ -477,6 +585,11 @@ impl RowCodec {
                     )).to_le_bytes().to_vec(),
                     sql_type if sql_type.text_collation().is_some() => {
                         stored_text(sql_type, raw)?.to_vec()
+                    }
+                    _ if column.definition.storage_strategy.is_some()
+                        && descriptor.sql_type.base_type().oid() == sql_types::Oid::BYTEA =>
+                    {
+                        crate::toast::escape(raw).unwrap_or_else(|| raw.clone())
                     }
                     _ => raw.clone(),
                 })
@@ -550,7 +663,9 @@ impl RowCodec {
 
 fn stored_text<'a>(declaration: &SqlType, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
     ScalarValueView::try_bytes(declaration, bytes).map_err(|_| Error::InvalidRow)?;
-    Ok(super::KeyFormat::new(declaration).bytes(bytes))
+    // BPCHAR padding is part of the stored value. Comparisons and casts to
+    // text discard trailing spaces, but raw output and octet_length do not.
+    Ok(bytes)
 }
 
 // Map SQL declarations at the table/engine boundary. The storage engine
@@ -666,6 +781,7 @@ pub fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<[u8; 8], Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use storage_row::Selection;
     use catalog_types::column_history::ColumnKind;
     use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 
@@ -692,9 +808,15 @@ mod tests {
                 ScalarValue::integer(id),
                 ScalarValue::bigint(i64::from(id) * 10),
             ];
-            let image = codec.encode(&row, None).unwrap();
+            let image = codec.encode(&row, None, 42).unwrap();
             let key = key(i64::from(id));
-            assert_eq!(codec.decode(&key, &image, None).unwrap().values(), row);
+            let (stored, writer) = codec.decode_with_writer(&key, &image, None).unwrap();
+            assert_eq!(stored.values(), row);
+            assert_eq!(writer, Some(42));
+            let before = codec.encode_before(&row).unwrap();
+            let delta = codec.encode(&row, Some(&[18]), 43).unwrap();
+            let updated = storage_row::merge(&before, &delta).unwrap();
+            assert_eq!(codec.decode_with_writer(&key, &updated, None).unwrap().1, Some(43));
             let mut ids = codec.projection(&[1, 2]).unwrap().unwrap();
             assert_eq!(ids, [18]);
             // A projected tablet read always carries the image generation.

@@ -1,0 +1,46 @@
+QUERY PLAN
+Nested Loop
+  Output: l.k, (l.k)
+  ->  Merge Left Join
+        Output: l.k, l.v, r.k, r.v
+        Merge Cond: (l.k = r.v)
+        ->  Sort
+              Output: l.k, l.v
+              Sort Mode: If Needed
+              Sort Key: l.k
+              ->  Seq Scan on pg_temp.keys l
+                    Output: l.k, l.v
+        ->  Sort
+              Output: r.k, r.v
+              Sort Mode: If Needed
+              Sort Key: r.v
+              ->  Seq Scan on pg_temp.keys r
+                    Output: r.k, r.v
+  ->  Append
+        ->  Result
+              Output: l.k
+        ->  Result
+              Output: r.k
+              Filter: (r.k IS NOT NULL)
+k	x
+10	10
+10	10
+20	20
+k	x
+10	10
+10	10
+10	10
+10	50
+20	20
+40	40
+50	50
+k	x
+10	10
+10	10
+10	10
+10	50
+20	30
+50	10
+k	x
+10	10
+10	50

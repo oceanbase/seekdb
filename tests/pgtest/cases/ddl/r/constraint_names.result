@@ -5,6 +5,7 @@ b_id_not_null	n
 b_v_key	u
 bb	p
 c_key1	u
+cardinal_number_domain_check	c
 d_key1	u
 vv	u
 conname
@@ -16,9 +17,11 @@ b_id_not_null
 b_v_key
 bb
 c_key1
+cardinal_number_domain_check
 d_key1
 series_v_key1
 vv
 conname
+cardinal_number_domain_check
 r_k_not_null
 r_k_not_null1

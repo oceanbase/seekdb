@@ -1,0 +1,13 @@
+jsonb_insert
+{"x": [2, 3, 7]}
+jsonb_insert	jsonb_insert
+["a", "b"]	[2, 1]
+?column?	?column?
+{"x": [1, 2]}	[2, 3]
+jsonb_set_lax
+{"x": null}
+jsonb_set_lax
+{"x": null}
+{}
+jsonb_set_lax
+{"k": 1}

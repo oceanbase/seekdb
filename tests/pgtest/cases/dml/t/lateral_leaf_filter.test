@@ -1,0 +1,18 @@
+--disable_query_log
+create table visits_by_day(k int,d int,txt text) partition by range(k);
+create table recent partition of visits_by_day for values from (0) to (30) partition by range(d);
+create table earlier partition of visits_by_day for values from (30) to (60);
+create table morning partition of recent for values from (0) to (10);
+create table evening partition of recent for values from (10) to (20);
+insert into visits_by_day values (5,1,'first'),(5,15,'second'),(36,2,'third'),(38,2,'fourth');
+create table matches_by_key(k int,ref int);
+insert into matches_by_key values(5,5),(2,5),(36,36),(null,38),(9,null),(38,99);
+explain (verbose,costs off)
+select a.ref,s.m from matches_by_key a left join lateral
+(select b.k as bk,c.k as ck,least(a.k,b.k,c.k) m from visits_by_day b join matches_by_key c on b.k=c.ref) s
+on a.k=s.bk order by a.k;
+select a.k,a.ref,s.m from matches_by_key a left join lateral
+(select b.k as bk,c.k as ck,least(a.k,b.k,c.k) m from visits_by_day b join matches_by_key c on b.k=c.ref) s
+on a.k=s.bk order by a.k,s.m;
+drop table visits_by_day;
+drop table matches_by_key;

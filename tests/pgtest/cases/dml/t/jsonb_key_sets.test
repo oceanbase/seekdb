@@ -1,0 +1,7 @@
+--disable_query_log
+select '{"a":1,"b":2,"c":[3]}'::jsonb - array['a','b'];
+select jsonb_delete('{"a":1,"b":2,"c":3}', 'a'::text,'b'::text);
+select jsonb_delete('{"a":1,"b":2,"c":3}', variadic array['b','c']);
+select '["a",1,"2","3","a",null]'::jsonb - array['2', 'a', null];
+select '["a",1,"2","3","a",null]'::jsonb ?& array['2','a', null];
+select '{"t":null}'::jsonb ?| array[null,'t'];

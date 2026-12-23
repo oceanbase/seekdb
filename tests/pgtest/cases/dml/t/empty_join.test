@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table e1 (x int);
+create temp table e2 (x int);
+insert into e1 values (3);
+insert into e2 values (4);
+explain (verbose,costs off) select a.x,b.x from e1 a join e2 b on false;
+explain (verbose,costs off) select 11 from e1 a join e2 b on false, lateral (select a.x, b.x as y from e1 limit 1) c;
+explain (costs off) select 11 from e1 a join lateral (select a.x from e2 limit 1) c on true join (select 3 from e2 r join e1 s on false) z on true;
+select a.x, z.x from e1 a left join (select r.x from e2 r join e1 s on false) z on true;
+select a.x, z.x from e1 a left join (select r.x from e2 r join e1 s on false) z on true right join e2 b on true;
+select count(*) from e1 a join e2 b on false;
+select a.x,b.x from e1 a full join e2 b on false order by 1,2;
+select a.x,b.x from e1 a right join e2 b on false;
+select a.x, z.n from e1 a join (select count(*) n from e2 r join e1 s on false) z on true;
+select a.x from e1 a join lateral (select 10 / (a.x-3) from e2 limit 1) c on true join e2 b on false;

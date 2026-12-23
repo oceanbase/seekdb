@@ -1,0 +1,9 @@
+--disable_query_log
+create temp table j(k int);
+insert into j values (1),(2);
+select * from j a right join lateral (select 9 as k) s on a.k=s.k;
+select * from j p, j a right join lateral (select p.k as k) s on a.k=s.k order by 1;
+select * from j a full join lateral (select 9 as k) s on a.k=s.k order by 1;
+create temp table e(k int);
+select * from j p, e a right join lateral (select p.k + 3 as k) s on a.k=s.k order by 1;
+select * from j p, j a full join lateral (select p.k as k) s on a.k=s.k order by 1,2,3;

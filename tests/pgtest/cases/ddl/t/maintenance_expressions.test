@@ -1,0 +1,26 @@
+--disable_query_log
+set search_path = public;
+--delimiter //
+create function observed(v int) returns int immutable language plpgsql as $$
+begin
+  raise notice '% in %', v, current_setting('search_path');
+  return v;
+end;
+$$//
+--delimiter ;
+select observed(7) as input;
+create table items(v int);
+insert into items values (1),(2);
+create index by_value on items (observed(v) desc);
+--kill
+--start
+set search_path = public;
+reindex table items;
+analyze items;
+select reltuples from pg_class where oid = 'by_value'::regclass;
+vacuum full items;
+cluster items using by_value;
+select v from items order by ctid;
+show search_path;
+drop table items;
+drop function observed(int);

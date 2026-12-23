@@ -1,0 +1,15 @@
+i	k	i
+4	c	4
+5	d	5
+i	k	i
+3	NULL	NULL
+i	k	i
+1	a	1
+2	b	NULL
+4	c	4
+k	i	i	k	i
+a	1	1	NULL	NULL
+b	2	2	NULL	NULL
+b	2	2	NULL	NULL
+c	3	NULL	c	3
+NULL	NULL	NULL	e	5

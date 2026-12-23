@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TABLE du_target(id int PRIMARY KEY, grp int, name text);
+CREATE TABLE du_detail(id int PRIMARY KEY, owner_id int REFERENCES du_target(id) ON DELETE CASCADE);
+INSERT INTO du_target VALUES (1,1,'a'),(2,1,'a'),(3,2,'a'),(4,1,'b');
+INSERT INTO du_detail VALUES (21,1),(22,1),(23,3);
+BEGIN;
+DELETE FROM du_target USING du_detail WHERE du_detail.owner_id=du_target.id;
+SELECT * FROM du_target ORDER BY id;
+SELECT count(*) AS remaining FROM du_detail;
+ROLLBACK;
+DELETE FROM du_target t USING (
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY grp,name ORDER BY id DESC) AS rn FROM du_target
+) r WHERE t.id=r.id AND r.rn>1;
+SELECT * FROM du_target ORDER BY id;
+SELECT * FROM du_detail ORDER BY id;
+DROP TABLE du_detail;
+DROP TABLE du_target;

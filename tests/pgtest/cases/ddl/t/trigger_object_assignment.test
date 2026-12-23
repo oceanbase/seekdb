@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE object_ids(i int, rel text, coltype text);
+--delimiter //
+CREATE FUNCTION describe_object() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  relname text;
+  initial_name text := TG_RELID::regclass;
+  saved regclass;
+BEGIN
+  relname := TG_RELID::regclass;
+  SELECT TG_RELID::regclass, 23::regtype INTO saved, NEW.coltype;
+  NEW.rel := saved;
+  IF NEW.rel <> initial_name OR NEW.rel <> relname THEN
+    RAISE EXCEPTION 'inconsistent label';
+  END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER show_name BEFORE INSERT OR UPDATE ON object_ids FOR EACH ROW EXECUTE FUNCTION describe_object();
+INSERT INTO object_ids(i) VALUES(1) RETURNING *;
+ALTER TABLE object_ids RENAME TO new_object;
+UPDATE new_object SET i=2 RETURNING *;
+DROP TABLE new_object;
+DROP FUNCTION describe_object();

@@ -1,0 +1,20 @@
+addr	expanded	eui	shortened
+0a:0b:00:00:0f:01	0a:0b:00:ff:fe:00:0f:01	00:00:00:ff:fe:01:02:03	00:00:00:01:02:03
+0a:0b:00:00:0f:02	0a:0b:00:ff:fe:00:0f:02	0a:0b:00:ff:fe:00:0f:02	0a:0b:00:00:0f:02
+NULL	NULL	NULL	NULL
+addr	earlier	vendor
+0a:0b:00:00:0f:01	t	0a:0b:00:00:00:00
+0a:0b:00:00:0f:02	f	0a:0b:00:00:00:00
+NULL	NULL	NULL
+port	inverted	local_addr
+1	f5:f4:ff:ff:f0:fe	02:00:00:ff:fe:01:02:03
+mixed	groups
+f	f
+macaddr
+01:23:45:67:89:ab
+port
+2
+old_address
+0
+removed
+0

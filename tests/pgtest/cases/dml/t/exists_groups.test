@@ -1,0 +1,13 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE eg_l(k int);
+CREATE TEMP TABLE eg_r(k int,v int);
+INSERT INTO eg_l VALUES (1),(2),(3),(NULL);
+INSERT INTO eg_r VALUES (1,4),(1,4),(1,5),(2,NULL),(NULL,7);
+CREATE INDEX eg_key ON eg_r(k);
+SELECT l.k FROM eg_l l WHERE EXISTS (SELECT 1 FROM eg_r r WHERE l.k=r.k GROUP BY r.v) ORDER BY 1;
+SELECT l.k FROM eg_l l WHERE NOT EXISTS (SELECT 1 FROM eg_r r WHERE l.k=r.k GROUP BY r.v) ORDER BY 1;
+SELECT l.k FROM eg_l l WHERE EXISTS (SELECT 1 FROM eg_r r WHERE l.k=r.k GROUP BY r.v HAVING count(*)>1) ORDER BY 1;
+SELECT l.k FROM eg_l l WHERE EXISTS (SELECT 1 FROM eg_r r WHERE l.k=r.k GROUP BY r.v OFFSET 1) ORDER BY 1;
+SELECT l.k FROM eg_l l WHERE EXISTS (SELECT 1 FROM eg_r r WHERE l.k=r.k GROUP BY ()) ORDER BY 1;
+ROLLBACK;

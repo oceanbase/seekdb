@@ -23,8 +23,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         target: Oid,
         function: Oid,
         context: Coercion,
+        method: sql_types::postgres::routines::CastMethod,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_cast(source, target, function, context)?))
+        self.execute(|catalog| Ok(catalog.stage_cast(source, target, function, context, method)?))
     }
 
     pub fn drop_cast(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {

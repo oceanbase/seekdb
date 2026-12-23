@@ -1,0 +1,15 @@
+--disable_query_log
+select width_bucket(0.1,0,1,10),width_bucket(0.1,1,0,10),width_bucket(0.1::float8,1,0,10);
+select width_bucket('-Infinity'::numeric,1,2,5),width_bucket('NaN'::numeric,1,2,5),width_bucket('NaN'::numeric,2,1,5);
+select width_bucket(0::float8,'-1.7e308'::float8,'1.7e308'::float8,20),width_bucket('NaN'::float8,2,1,5);
+select width_bucket(0.99999999999999999999999,0,1,2147483647);
+--error 22003
+select width_bucket(1.0,0,1,2147483647);
+--error 2201G
+select width_bucket(1.0,0,1,0);
+--error 2201G
+select width_bucket(1.0,1,1,10);
+--error 2201G
+select width_bucket(1.0,'NaN'::numeric,1,10);
+--error 2201G
+select width_bucket(1::float8,'-Infinity'::float8,1,10);

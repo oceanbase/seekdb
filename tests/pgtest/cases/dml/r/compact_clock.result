@@ -1,0 +1,24 @@
+time	time	time	time	time
+09:08:23.12345	09:10:00	09:08:07	09:08:00.5	09:08:00
+timetz	timetz	timetz
+09:08:23.12345+03	09:10:00-06	09:08:07+05:30
+timetz
+04:05:06.789-08
+timestamptz	timestamptz
+1996-02-29 08:08:23-08	1996-02-29 08:08:23.123-08
+timestamptz	timestamptz	timestamptz
+2001-12-27 06:00:00-08	2001-12-26 14:00:00-08	2001-12-27 04:05:06.789-08
+timestamptz	timestamptz
+2001-12-26 18:05:06.789-08	2001-12-26 16:00:00-08
+?column?	?column?
+10:30:00	-1 days -00:15:00
+DateStyle
+Postgres, DMY
+timestamp
+Thu 13 Jun 00:00:00 1957
+DateStyle
+SQL, MDY
+date
+09/23/1997
+time
+04:05:00.12

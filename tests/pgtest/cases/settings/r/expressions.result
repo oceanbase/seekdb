@@ -3,12 +3,12 @@ alpha	5
 strict	missing
 t	t
 id	val
-1	UTC
+1	-08:00
 2	Alpha
 id
 2
 name	val
-TimeZone	UTC
+TimeZone	-08:00
 k
 ALPHA
 application_name

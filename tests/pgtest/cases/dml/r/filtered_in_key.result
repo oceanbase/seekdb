@@ -1,0 +1,27 @@
+QUERY PLAN
+Nested Loop
+  Output: a.token
+  Inner Unique: true
+  Join Filter: (a.value = c.value)
+  ->  Seq Scan on pg_temp.offers a
+        Output: a.token, a.value, a.ticket
+  ->  Materialize
+        Output: c.value
+        ->  HashAggregate
+              Output: c.value
+              Group Key: c.value
+              ->  Seq Scan on pg_temp.offers c
+                    Output: c.token, c.value, c.ticket
+                    Filter: (c.ticket IS NOT NULL)
+token
+1
+2
+6
+token
+token	present
+1	t
+2	t
+3	NULL
+4	NULL
+5	NULL
+6	t

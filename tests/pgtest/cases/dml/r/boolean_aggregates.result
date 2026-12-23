@@ -1,0 +1,13 @@
+team	bool_or	bool_and	every
+1	t	t	t
+2	f	f	f
+3	NULL	NULL	NULL
+4	t	f	f
+bool_or	bool_and	every
+NULL	NULL	NULL
+some	all_true	empty_group
+f	t	NULL
+bool_or	every
+t	f
+bool_or	bool_and	every
+NULL	NULL	NULL

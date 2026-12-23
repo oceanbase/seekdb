@@ -1,0 +1,7 @@
+merge_action	old	new
+UPDATE	(1,first)	(1,seen)
+DELETE	(3,three)	NULL
+UPDATE	(4,two)	(4,seen)
+k	v
+1	seen
+4	seen

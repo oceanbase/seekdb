@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+create table parent_key(k int, v int);
+create table child_key() inherits(parent_key);
+insert into parent_key values (1,11),(1,11),(2,22);
+insert into child_key values (3,33);
+select distinct p.k from parent_key* p order by k using >;
+select distinct k from only parent_key order by k;
+select count(*) from (select distinct k,v,k from parent_key) s;
+select s.* from (select distinct k,v,k from parent_key order by 1) s;
+--error 42702
+select s.k from (select k,v,k from parent_key) s;
+rollback;

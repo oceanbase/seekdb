@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create table feed1(k int);
+create table feed2(k int);
+insert into feed1 values(1),(2),(3);
+insert into feed2 values(4),(5);
+explain (format json) select k from feed1 union all select k from feed2 limit 1 offset 3;
+explain (costs off) select k from feed1 union all select k from feed2;
+explain (analyze,format json) select k from feed1 union all select k from feed2;
+explain (analyze,format json) select k from feed1 union all select k from feed2 limit 2;
+explain (analyze,format json) select k from feed1 union all select k from feed2 limit 1 offset 3;
+explain (analyze,format json) select k from feed1 union all select k from feed2 limit 0;
+explain (analyze,format json) select k from feed1 where k>1 union all select k from feed2 where k<5 limit 2;
+select k from feed1 union all select k from feed2 limit 1 offset 3;
+explain (analyze,format json) select 1 union all select 2;
+explain (analyze,format json) select k from feed1 union all select k from feed2 union all select k from feed1;
+explain (analyze,format json) select k from feed1 union all select k from feed2 limit 2 offset 10;
+explain (analyze, timing off, costs off, summary off, buffers off) select k from feed1 union all select k from feed2 limit 1 offset 3;
+rollback;

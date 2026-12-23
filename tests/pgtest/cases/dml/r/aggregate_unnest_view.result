@@ -1,0 +1,8 @@
+k	v	parsed
+1	12	12
+1	12	12
+1	14	14
+2	NULL	NULL
+k	count	min	max
+1	2	12	14
+2	0	NULL	NULL

@@ -28,15 +28,23 @@ use call::FunctionCall;
 use info::ScalarFunction;
 use registry::FunctionRegistry;
 
+pub use builtins::cast::{bytea_output, literal_output};
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
-pub use context::{with_standalone_context, ExecutionControl, ExecutionServices, FunctionContext, SetContext};
+pub use builtins::Moments;
+pub use context::{
+    with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
+    FunctionContext, DEFAULT_MEMORY_BUDGET_BYTES,
+};
 pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
 pub use manager::{FunctionManager, PrepareError};
 
 /// Value conversions shared with the scalar evaluator.
 pub mod conversion {
-    pub use crate::builtins::cast::{cast_integer, convert_value, postgres_input, postgres_text};
+    pub use crate::builtins::timestamp_input::{timestamp_literal, validate_timestamp};
+    pub use crate::builtins::encoding::{decode_bytes, encode_text};
+    pub use crate::builtins::bits::check_bit_length;
+    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date};
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -44,3 +52,11 @@ pub mod test_support;
 
 #[cfg(test)]
 mod tests;
+
+pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>>>;
+pub use builtins::numeric::numeric_series;
+pub use builtins::range_bound::RangeBound;
+pub use builtins::timestamp_ops::timestamp_series;
+pub use builtins::like::like_pattern;
+pub use builtins::regexp::{regexp_matches, regexp_prefix, regexp_split};
+pub use builtins::extended::{interval, make_interval, regexp_replace, replace_native_text};

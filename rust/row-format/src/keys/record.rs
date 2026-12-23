@@ -72,9 +72,53 @@ impl RecordKey {
         let text = std::str::from_utf8(record).map_err(|_| Error::InvalidRow)?;
         let array =
             sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
-        values::order_key::append_array(key, &array, |key, value| {
-            self.append_record(key, value.as_bytes())
-        })
+        // The end marker precedes any next element. NULL elements sort last.
+        // Equal-length arrays with equal elements compare by lower bound.
+        for item in array.elements {
+            if let Some(value) = item {
+                key.push(1);
+                self.append_record(key, value.as_bytes())?;
+            } else {
+                key.push(2);
+            }
+        }
+        key.push(0);
+        key.extend_from_slice(&crate::key(array.dimensions.len() as i64));
+        for d in &array.dimensions {
+            key.extend_from_slice(&crate::key(i64::from(d.len)));
+        }
+        for d in &array.dimensions {
+            key.extend_from_slice(&crate::key(i64::from(d.lower)));
+        }
+        Ok(())
+    }
+
+    /// A GIN posting is per distinct element, independent of its position
+    /// and the array lower bound. Reserve separate keys for nulls and empties.
+    pub(super) fn postings(&self, bytes: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Error> {
+        if !self.array {
+            return Err(Error::InvalidRow);
+        }
+        let Some(bytes) = bytes else { return Ok(vec![vec![3]]) };
+        let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+        let array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
+        if array.elements.is_empty() {
+            return Ok(vec![vec![2]]);
+        }
+        let mut keys = Vec::with_capacity(array.elements.len());
+        for element in array.elements {
+            let mut key = Vec::new();
+            if let Some(value) = element {
+                key.push(0);
+                self.append_record(&mut key, value.as_bytes())?;
+            } else {
+                key.push(1);
+            }
+            keys.push(key);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        Ok(keys)
     }
 
     fn append_record(&self, key: &mut Vec<u8>, record: &[u8]) -> Result<(), Error> {

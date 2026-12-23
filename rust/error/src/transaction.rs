@@ -27,6 +27,8 @@ pub enum Failure {
     Deadlock,
     #[error("stale write")]
     StaleWrite,
+    #[error("could not serialize access due to read/write dependencies among transactions")]
+    Serialization,
     #[error("stale schema")]
     StaleSchema,
     #[error("duplicate key at batch offset {row}")]
@@ -35,7 +37,7 @@ pub enum Failure {
     ReadOnly,
     #[error("transaction timed out")]
     TimedOut,
-    #[error("statement timeout")]
+    #[error("canceling statement due to statement timeout")]
     StatementTimedOut,
     #[error("canceling statement due to user request")]
     Cancelled,

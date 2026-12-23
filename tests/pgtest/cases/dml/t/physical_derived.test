@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create temp table base(i int);
+insert into base values(4),(8),(9);
+analyze base;
+explain (verbose,costs off) select * from base b left join (select text 'abc' union all select text 'xyz') s(v) on true where s.v is null;
+explain (analyze,format json) select * from base b left join (select text 'abc' union all select text 'xyz') s(v) on true where s.v is null;
+select count(*) from base b left join (select text 'abc' union all select text 'xyz') s(v) on true where s.v is null;
+explain (analyze,format json) select * from base b left join (select text 'abc' union all select text 'xyz') s(v) on b.i<>8 where s.v is null;
+select * from base b left join (select text 'abc' union all select text 'xyz') s(v) on b.i<>8 where s.v is null;
+rollback;
+begin;
+create table users(id int,age int);
+insert into users values(1,25),(2,17),(3,31);
+explain (analyze,format json) select key_id from (select age,id as key_id from users where age>18) t where key_id=1;
+select key_id from (select age,id as key_id from users where age>18) t where key_id=1;
+explain (analyze,format json) select * from (select age+2 as k from users u where id>0) t where k>20;
+select * from (select age+2 as k from users u where id>0) t where k>20 order by 1;
+rollback;

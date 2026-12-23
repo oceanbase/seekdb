@@ -1,0 +1,24 @@
+--disable_query_log
+select parse_ident(' MiXeD_1$ . "A""B" . 汉字 ') as qualified;
+select parse_ident('MiXeD[]', strict => false) as relaxed, parse_ident(strict => true, str => 'Ab.CD') as reversed;
+select parse_ident(NULL), parse_ident('prefix',NULL);
+select length((parse_ident(repeat('x',72)))[1]) as original,
+       octet_length((parse_ident(repeat('x',62)||'汉')::name[])[1]::text) as clipped;
+select E'\101\x42\103' as bytes, ascii(E'\002') as control, ascii('树') as codepoint, ascii('') as empty_string;
+--error 22023
+select parse_ident('public..foo',false);
+--error 22023
+select parse_ident('a.""');
+--error 22023
+select parse_ident('"abc');
+--error 22023
+select parse_ident('a []');
+--delimiter //
+do $$
+declare parts text[];
+begin
+  parts := parse_ident('Foo."My Column"');
+  raise notice '%', format('%I.%I', parts[1], parts[2]);
+end;
+$$//
+--delimiter ;

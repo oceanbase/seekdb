@@ -1,0 +1,12 @@
+summer	historical	before_era
+Mon May 01 00:00:00 2000 PDT	Thu Jan 01 00:00:00 1801 LMT	Tue Jan 01 00:00:00 0100 LMT BC
+c	m	d
+Thu Jan 01 00:00:00 0200 LMT BC	Mon Jan 01 00:00:00 2000 LMT BC	Sat Jan 01 00:00:00 0001 LMT BC
+absolute	wall	back
+Sat Jan 01 00:00:00 0001 LMT BC	Sat Jan 01 00:00:00 0001 BC	01-01-0001 BC
+wall	summer	winter
+Thu 04 May 00:00:00 2023	Thu 04 May 00:00:00 2023 PDT	Wed 04 Jan 00:00:00 2023 PST
+absolute	wall
+0001-01-01 00:00:00-07:52:58 BC	0001-01-01 00:00:00 BC
+future	past	far
+infinity	-infinity	infinity

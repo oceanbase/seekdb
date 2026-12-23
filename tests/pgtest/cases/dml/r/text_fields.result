@@ -1,0 +1,10 @@
+unicode	missing	start_pos	absent
+3	0	1	NULL
+middle	reverse_pos	overlap
+二	b	a
+single	beyond	negative	empty_field	first_field
+a				x
+one_column	pair	mixed
+one	first:last	t|1|two|3|4.500
+absent	skipped	empty_tail
+NULL		f-

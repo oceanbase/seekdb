@@ -20,6 +20,16 @@ pub use crate::ast::{NullPlacement, SortDirection};
 use crate::node::{Kind, Node};
 use crate::AstExpr;
 
+pub(crate) mod explain;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PgExplainOptions {
+    pub verbose: bool,
+    pub analyze: bool,
+    pub buffers: bool,
+    pub json: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct Query<'a>(&'a Node);
 
@@ -31,12 +41,32 @@ pub enum IdentityOverride {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExplainFormat {
+    AnalyzeCostsOff { verbose: bool },
     CostsOff { verbose: bool },
+    Json { verbose: bool, analyze: bool, buffers: bool },
     Access,
     Extended,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConflictSelect {
+    Unlocked,
+    Update,
+    NoKeyUpdate,
+    Share,
+    KeyShare,
+}
+
 pub enum LockClause<'a> {
+    KeyShare,
+    KeyShareNoWait,
+    KeyShareSkipLocked,
+    Share,
+    ShareNoWait,
+    ShareSkipLocked,
+    NoKeyUpdate,
+    NoKeyUpdateNoWait,
+    NoKeyUpdateSkipLocked,
     Wait,
     NoWait,
     SkipLocked,
@@ -44,6 +74,7 @@ pub enum LockClause<'a> {
 }
 
 pub struct SortKey<'a> {
+    pub comparison: sql_types::query::SortComparison,
     pub expression: &'a Node,
     pub direction: SortDirection,
     pub nulls: NullPlacement,
@@ -52,8 +83,20 @@ pub struct SortKey<'a> {
 pub struct Grouping<'a>(&'a Node);
 
 impl<'a> Grouping<'a> {
-    pub fn keys(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
-        grouping_keys(self.0).iter().map(sort_key)
+    pub fn keys(&self) -> impl Iterator<Item = SortKey<'a>> {
+        grouping_keys(self.0).map(sort_key)
+    }
+
+    /// Sizes refer to consecutive slices of keys(), before key deduplication.
+    pub fn set_factors(&self) -> Option<Vec<(bool, Vec<usize>)>> {
+        child(self.0, Kind::GroupingSets)?;
+        Some(self.0.children.iter().map(|sets| (
+            sets.value != 0, sets.children.iter().map(|set| set.children.len()).collect()
+        )).collect())
+    }
+
+    pub fn distinct(&self) -> bool {
+        self.0.value != 0
     }
 
     pub fn rollup(&self) -> bool {
@@ -62,6 +105,7 @@ impl<'a> Grouping<'a> {
 }
 
 pub struct Limit<'a> {
+    pub ties_at: Option<usize>,
     pub count: Option<&'a Node>,
     pub offset: Option<&'a Node>,
 }
@@ -88,6 +132,7 @@ pub struct NamedTable<'a> {
     pub schema: Option<&'a Node>,
     pub name: &'a Node,
     pub alias: Option<&'a Node>,
+    pub columns: &'a [Node],
     pub index_hints: &'a [Node],
     pub sampling: Option<&'a Node>,
     pub snapshot: Option<&'a Node>,
@@ -102,6 +147,7 @@ pub struct SamplingClause<'a> {
 }
 
 pub struct DerivedTable<'a> {
+    pub joined: bool,
     pub query: &'a Node,
     pub alias: Option<&'a Node>,
     pub columns: &'a [Node],
@@ -142,9 +188,19 @@ pub struct WithClause<'a>(Option<&'a Node>);
 impl<'a> WithClause<'a> {
     pub fn definitions(self) -> impl ExactSizeIterator<Item = CommonTable<'a>> {
         self.0.map_or(&[][..], |with| with.children.as_slice()).iter().map(|cte| CommonTable {
+            materialized: cte.value == 1,
+            inline_requested: cte.value == 2,
             name: cte_name(cte),
             columns: cte_columns(cte),
             query: cte_query(cte),
+            search: child(cte, Kind::SearchClause).map(|n| SearchClause {
+                offset: n.start, breadth: n.value != 0,
+                keys: &n.children[0].children, sequence: &n.children[1],
+            }),
+            cycle: child(cte, Kind::CycleClause).map(|n| CycleClause {
+                offset: n.start, keys: &n.children[0].children,
+                mark: &n.children[1], path: &n.children[2], values: n.children.get(3),
+            }),
         })
     }
 
@@ -153,10 +209,66 @@ impl<'a> WithClause<'a> {
     }
 }
 
+pub enum ConflictTarget<'a> {
+    Columns(&'a [Node]),
+    Constraint(&'a [u8]),
+}
+
+#[derive(Clone, Copy)]
+pub struct SearchClause<'a> {
+    pub offset: usize,
+    pub breadth: bool,
+    pub keys: &'a [Node],
+    pub sequence: &'a Node,
+}
+
+#[derive(Clone, Copy)]
+pub struct CycleClause<'a> {
+    pub offset: usize,
+    pub keys: &'a [Node],
+    pub mark: &'a Node,
+    pub path: &'a Node,
+    pub values: Option<&'a Node>,
+}
+
 pub struct CommonTable<'a> {
+    pub search: Option<SearchClause<'a>>,
+    pub cycle: Option<CycleClause<'a>>,
+    pub materialized: bool,
+    pub inline_requested: bool,
     pub name: &'a Node,
     pub columns: &'a [Node],
     pub query: &'a Node,
+}
+
+impl CommonTable<'_> {
+    /// Carry the parent's generated columns through joins and projection.
+    /// During iteration these columns are addressable by name but omitted
+    /// from star expansion, so the original UNION width is unchanged.
+    pub fn traversal_step(&self, step: &Node) -> Option<Node> {
+        fn source<'a>(table: &'a Node, name: &[u8]) -> Option<&'a Node> {
+            if let Some(join) = table.as_joined_table() {
+                return source(join.left, name).or_else(|| source(join.right, name));
+            }
+            let item = table.as_named_query_table()?;
+            (item.schema.is_none() && item.name.as_text() == name)
+                .then_some(item.alias.unwrap_or(item.name))
+        }
+        let parent = step.as_query()?.sources().iter()
+            .find_map(|table| source(table, self.name.as_text()))?;
+        let mut result = step.copy_subtree();
+        for key in self.search.map(|s| s.sequence).into_iter()
+            .chain(self.cycle.into_iter().flat_map(|c| [c.mark, c.path])) {
+            let column = Node::new(Kind::Column, vec![parent.copy_subtree(), key.copy_subtree()]);
+            if let Some(group) = result.children.iter_mut().find(|node| node.kind == Kind::GroupBy) {
+                let list = group.children.first_mut().filter(|n| n.kind == Kind::SortList)?;
+                list.children.push(Node::new(Kind::SortKey, vec![column.copy_subtree()]));
+            }
+            result.children.iter_mut().find(|n| n.kind == Kind::ProjectList)?
+                .children.push(Node::projection(column, None));
+        }
+        Some(result)
+    }
 }
 
 pub struct SetQuery<'a> {
@@ -181,7 +293,7 @@ impl<'a> RelationName<'a> {
 }
 
 pub struct JoinedTable<'a> {
-    pub alias: Option<&'a Node>,
+    pub using_alias: Option<&'a Node>,
     pub kind: JoinKind,
     pub left: &'a Node,
     pub right: &'a Node,
@@ -213,22 +325,275 @@ impl Node {
         (self.kind == Kind::Select).then_some(Query(self))
     }
 
-    pub fn explained_select(&self) -> Option<(&Node, ExplainFormat)> {
-        match (self.kind, self.children.as_slice()) {
-            (Kind::Explain, [query]) if query.kind == Kind::Select => Some((query, ExplainFormat::Access)),
-            (Kind::Explain, [format, query]) if query.kind == Kind::Select => match format.kind {
-                Kind::ExplainCostsOff | Kind::ExplainVerboseCostsOff => Some((query,
-                    ExplainFormat::CostsOff { verbose: format.kind == Kind::ExplainVerboseCostsOff })),
-                Kind::ExplainTraditional => Some((query, ExplainFormat::Access)),
-                Kind::ExplainExtended => Some((query, ExplainFormat::Extended)),
-                _ => None,
-            },
-            _ => None,
-        }
+    pub fn with_clause(&self) -> WithClause<'_> {
+        WithClause(if self.kind == Kind::WithClause { Some(self) } else { child(self, Kind::WithClause) })
     }
 
-    pub fn with_clause(&self) -> WithClause<'_> {
-        WithClause(child(self, Kind::WithClause))
+    // A standalone EXISTS projection has no outer relations or siblings.
+    // Its recursive work tables can be bound for the duration of this query
+    // without making them visible to unrelated expressions or FROM items.
+    fn recursive_exists(&self) -> Option<&Self> {
+        if self.kind != Kind::Select || self.children.len() != 1 { return None; }
+        let [item] = query_projection(self) else { return None };
+        let mut value = projection_expression(item).unparenthesized();
+        if value.kind == Kind::Cast {
+            value = crate::expression::cast_argument(value);
+        }
+        value.exists_query().filter(|query| query.with_clause().is_recursive())
+    }
+
+    pub fn materialized_with_clause(&self) -> WithClause<'_> {
+        self.recursive_exists().unwrap_or(self).with_clause()
+    }
+
+    // Inline planning moves each definition into one consumer. Share rows
+    // for repeated reads (including later CTEs) and lateral references
+    // across a join boundary. A nested WITH can shadow an outer name.
+    fn shared_cte_input<'a>(&'a self, visible: &'a [Self], seen: &mut std::collections::HashSet<&'a [u8]>) -> bool {
+        self.any_cte_input(|name, lateral| {
+            visible.iter().any(|cte| cte_name(cte).as_text() == name)
+                && (lateral || !seen.insert(name))
+        })
+    }
+
+    /// Names read by this query body, excluding shadowed names and
+    /// definitions inside its own WITH list.
+    pub fn cte_inputs(&self) -> Vec<&[u8]> {
+        let mut inputs = Vec::new();
+        self.any_cte_input(|name, _| {
+            inputs.push(name);
+            false
+        });
+        inputs
+    }
+
+    // A read-only definition is demanded by the main body or by a later
+    // demanded definition. A data-changing definition always runs.
+    pub fn required_ctes(&self) -> Vec<bool> {
+        let Some(clause) = self.materialized_with_clause().0 else { return Vec::new() };
+        if self.materialized_with_clause().is_recursive() {
+            return vec![true; clause.children.len()];
+        }
+        let mut referenced = std::collections::HashSet::new();
+        let mut record = |name, _| {
+            referenced.insert(name);
+            false
+        };
+        self.any_cte_input(&mut record);
+        let mut required = vec![false; clause.children.len()];
+        for (i, cte) in clause.children.iter().enumerate().rev() {
+            let body = cte_query(cte);
+            if body.kind != Kind::Select || referenced.contains(cte_name(cte).as_text()) {
+                required[i] = true;
+                body.any_cte_input(|name, _| {
+                    referenced.insert(name);
+                    false
+                });
+            }
+        }
+        required
+    }
+
+    fn any_cte_input<'a>(&'a self, mut visit: impl FnMut(&'a [u8], bool) -> bool) -> bool {
+        // Consumers request inputs in query order, including across UNION arms.
+        let mut pending: Vec<_> = self.children.iter().rev().filter(|n| n.kind != Kind::WithClause)
+            .map(|n| (n, false, 0)).collect();
+        let mut shadowed = Vec::new();
+        while let Some((node, lateral, depth)) = pending.pop() {
+            shadowed.truncate(depth);
+            if node.kind == Kind::Relation {
+                let relation = RelationName::from_node(node);
+                let name = relation.name.as_text();
+                if relation.schema.is_none() && !shadowed.contains(&name) && visit(name, lateral) {
+                    return true;
+                }
+                continue;
+            }
+            if node.kind == Kind::Select {
+                shadowed.extend(node.with_clause().definitions().map(|cte| cte.name.as_text()));
+            }
+            let lateral = lateral || table_lateral(node);
+            pending.extend(node.children.iter().rev().map(|n| (n, lateral, shadowed.len())));
+        }
+        false
+    }
+
+    /// Inline INSERT planning pushes a leading WITH into the SELECT.
+    /// Rewrite restrictions apply to a command WITH, never to the
+    /// SELECT's own WITH in INSERT INTO t WITH ... SELECT ...
+    pub fn has_command_with(&self) -> bool {
+        self.with_clause().0.is_some()
+            || child(self, Kind::InsertQuery).is_some_and(|source| source.value != 0)
+    }
+
+    // Both the joined source and its RETURNING projection can bind a
+    // single read-only passthrough definition in their own namespaces.
+    pub(crate) fn simple_write_source(&self) -> bool {
+        if self.kind != Kind::Update || self.with_clause().is_recursive() { return false; }
+        let mut definitions = self.with_clause().definitions();
+        let Some(def) = definitions.next() else { return false };
+        if definitions.next().is_some() || def.materialized || !def.columns.is_empty() { return false; }
+        let Some(q) = def.query.as_query() else { return false };
+        let [projection] = query_projection(def.query) else { return false };
+        let [base] = q.sources() else { return false };
+        let [source] = self.write_sources() else { return false };
+        q.has_only_projection_source_filter() && q.filter().is_none()
+            && matches!(projection_expression(projection).wildcard_path(), Some([]))
+            && base.as_named_query_table().is_some_and(|r| r.sampling.is_none() && r.snapshot.is_none())
+            && source.as_named_query_table().is_some_and(|r| r.schema.is_none() && r.name.as_text()==def.name.as_text())
+    }
+
+    pub fn requires_cte_materialization(&self) -> bool {
+        if self.materialized_with_clause().is_recursive() { return true; }
+        let Some(clause) = self.with_clause().0 else { return false };
+        let mut seen = std::collections::HashSet::new();
+        // A subquery in the write body can refer back to the outer WITH
+        // definitions. They must be accessible below that query boundary.
+        matches!(self.kind, Kind::Merge | Kind::Insert)
+            || matches!(self.kind, Kind::Update | Kind::Delete)
+            && (self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
+                || child(self, Kind::WriteSources).is_some() && child(self, Kind::Returning).is_some()
+                    && !self.simple_write_source())
+            || self.kind == Kind::Select && self.shared_cte_input(&clause.children, &mut seen)
+            || clause.children.iter().enumerate().any(|(i, cte)| {
+                let body = cte_query(cte);
+                // A nonrecursive definition can only read earlier siblings.
+                cte.value == 1 || matches!(body.kind, Kind::Insert | Kind::Delete | Kind::Update | Kind::Merge)
+                    || i > 0 && body.shared_cte_input(&clause.children[..i], &mut seen)
+            })
+    }
+
+    /// A repeated read in a sole non-lateral derived table may need a
+    /// materialization shared by both arms of a set operation. Move only
+    /// read definitions, and never widen their scope over sibling queries.
+    pub fn lift_shared_definitions(&self) -> Option<Node> {
+        if self.with_clause().0.is_some() || self.children.iter()
+            .any(|n| n.kind != Kind::FromList && n.contains_subquery()) { return None; }
+        let [source] = query_sources(self) else { return None };
+        let table = source.as_derived_table()?;
+        let clause = table.query.with_clause();
+        if table.lateral || clause.is_recursive() || !table.query.requires_cte_materialization()
+            || clause.definitions().any(|d| d.query.as_query().is_none() || d.inline_requested)
+        { return None; }
+        let mut result = self.copy_subtree();
+        let from = result.children.iter_mut().find(|n| n.kind == Kind::FromList)?;
+        let derived = &mut from.children.first_mut()?.children;
+        *derived.first_mut()? = table.query.without_with_clause();
+        result.children.push(clause.0?.copy_subtree());
+        Some(result)
+    }
+
+    /// Unqualified table references visible outside this syntax subtree.
+    /// A nonrecursive name shadows an enclosing definition only AFTER
+    /// its own body, while a recursive list is visible as a whole.
+    pub fn free_relations(&self) -> Vec<&Node> {
+        fn visit<'a>(n: &'a Node, shadow: &mut Vec<&'a [u8]>, out: &mut Vec<&'a Node>) {
+            if n.kind == Kind::Table {
+                if let Some(r) = n.table_relation() {
+                    if r.schema.is_none() && !shadow.contains(&r.name.as_text()) {
+                        out.push(r.name);
+                    }
+                }
+            }
+            let depth = shadow.len();
+            let clause = n.with_clause();
+            if clause.is_recursive() {
+                shadow.extend(clause.definitions().map(|c| c.name.as_text()));
+            }
+            for c in clause.definitions() {
+                visit(c.query, shadow, out);
+                if !clause.is_recursive() { shadow.push(c.name.as_text()); }
+            }
+            for part in &n.children {
+                if part.kind != Kind::WithClause { visit(part, shadow, out); }
+            }
+            shadow.truncate(depth);
+        }
+        let mut result = Vec::new();
+        visit(self, &mut Vec::new(), &mut result);
+        result
+    }
+
+    /// Keep the same source locations and parameter numbers when a binding
+    /// decision adds a materialization fence.
+    pub fn materialize_definition(&self) -> Option<Self> {
+        let mut node = self.copy_subtree();
+        let clause = node.children.iter_mut().find(|n| n.kind == Kind::WithClause)?;
+        let [definition] = &mut clause.children[..] else { return None };
+        definition.value = 1;
+        Some(node)
+    }
+
+    // A SELECT of literals has no free identifiers that could be captured
+    // at a deeper query level, and no effects that require materialization.
+    fn literal_definition(&self) -> bool {
+        let Some(cte) = self.with_clause().definitions().next() else { return false };
+        cte.query.kind == Kind::Select && cte.query.children.len() == 1
+            && !query_projection(cte.query).is_empty()
+            && query_projection(cte.query).iter().all(|item|
+                crate::expression::is_literal(projection_expression(item).unparenthesized()))
+    }
+
+    /// Copy a safe NOT MATERIALIZED input at each direct reference. Binding
+    /// each copy independently gives self joins separate scan handles. Never
+    /// move a definition into a scope where its table names could be captured.
+    pub fn inline_shared_definition(&self) -> Option<Self> {
+        let mut definitions = self.with_clause().definitions();
+        let cte = definitions.next()?;
+        if definitions.next().is_some() || !cte.inline_requested || self.with_clause().is_recursive()
+            || self.as_query()?.lock().is_some() { return None; }
+        let name = cte.name.as_text();
+        let mut remaining = self.cte_inputs().into_iter().filter(|n| *n == name).count();
+        if remaining < 2 { return None; }
+        let mut node = self.without_with_clause();
+        let nested = self.literal_definition();
+        let mut pending = if nested {
+            vec![&mut node]
+        } else {
+            node.children.iter_mut().find(|n| n.kind == Kind::FromList)?
+                .children.iter_mut().collect()
+        };
+        while let Some(table) = pending.pop() {
+            let Some(relation) = table.table_relation() else {
+                if nested {
+                    // Leave nested WITH visibility and row locks to the binder.
+                    if table.kind == Kind::WithClause || table.as_query().is_some_and(|q| q.lock().is_some()) {
+                        return None;
+                    }
+                    pending.extend(&mut table.children);
+                }
+                continue;
+            };
+            if relation.schema.is_some() || relation.name.as_text() != name { continue; }
+            if table.children[1..].iter().any(|n| n.kind != Kind::TableAlias) { return None; }
+            table.children[0] = cte.query.copy_subtree();
+            if table.children.len() == 1 {
+                table.children.push(Node::new(Kind::TableAlias, vec![cte.name.copy_subtree()]));
+            }
+            if !cte.columns.is_empty() {
+                table.children.push(Node::new(Kind::DerivedColumns,
+                    cte.columns.iter().map(Node::copy_subtree).collect()));
+            }
+            remaining = remaining.checked_sub(1)?;
+        }
+        (remaining == 0).then_some(node)
+    }
+
+    pub fn without_with_clause(&self) -> Self {
+        let mut node = self.copy_subtree();
+        if self.recursive_exists().is_some() {
+            let mut stack = vec![&mut node];
+            while let Some(expr) = stack.pop() {
+                if expr.kind == Kind::Exists {
+                    expr.children[0].children.retain(|child| child.kind != Kind::WithClause);
+                    break;
+                }
+                stack.extend(&mut expr.children);
+            }
+        } else {
+            node.children.retain(|child| child.kind != Kind::WithClause);
+        }
+        node
     }
 
     pub(crate) fn with_returning(self, projection: Vec<Node>) -> Result<Self, &'static str> {
@@ -270,32 +635,16 @@ impl Node {
     }
 
     pub fn array_assignment_target(&self) -> Option<(&Node, &[Node])> {
-        if let (Kind::ArrayTarget, [column, key @ ..]) = (self.kind, self.children.as_slice()) {
-            Some((column, key))
+        if let (Kind::ArrayTarget, [column, path @ ..]) = (self.kind, self.children.as_slice()) {
+            Some((column, path))
         } else {
             None
         }
     }
 
-    /// An independent FROM predicate gates one update of the target, even
-    /// when several source tuples qualify. Correlated joins need row locators.
-    pub fn independent_update_from(&self) -> Option<(&Node, &Node)> {
-        let [target, source] = self.children.as_slice() else { return None };
-        if self.kind != Kind::Update || source.kind != Kind::Select {
-            return None;
-        }
-        let update = target.as_update()?;
-        let [dest] = update.sources() else { return None };
-        let [input] = query_sources(source) else { return None };
-        let dest = dest.as_named_table()?;
-        let input = input.as_named_table()?;
-        if dest.alias.unwrap_or(dest.name).as_text() == input.alias.unwrap_or(input.name).as_text()
-            || source.references_unqualified_column(&|_| true)
-            || update.assignments().any(|(_, value)| value.literal().is_none())
-        {
-            return None;
-        }
-        Some((target, source))
+    pub fn joined_update(&self) -> Option<Update<'_>> {
+        self.joined_write_target()?;
+        (self.kind == Kind::Update).then_some(Update { syntax: self })
     }
 
     pub fn as_update(&self) -> Option<Update<'_>> {
@@ -309,37 +658,6 @@ impl Node {
             return None;
         }
         Some(Update { syntax: self })
-    }
-
-    pub fn on_conflict(&self) -> Option<Conflict<'_>> {
-        let [insert, clause] = self.children.as_slice() else { return None };
-        if self.kind != Kind::Insert || insert.kind != Kind::Insert || clause.kind != Kind::PgConflict {
-            return None;
-        }
-        let [key, action, output] = clause.children.as_slice() else { return None };
-        let constraint = key.kind == Kind::Ident;
-        let key = if constraint { key } else { key.children.first()? };
-        let action = match action.kind {
-            Kind::Select => ConflictAction::Select { lock: action.value != 0, filter: action.children.first() },
-            Kind::AssignList => {
-                let mut excluded = Vec::new();
-                let mut values = action.copy_subtree();
-                for assignment in &mut values.children {
-                    let input = &mut assignment.children[1];
-                    if let Some([table, column]) = input.column_path() {
-                        if table.as_text() == b"excluded" {
-                            let slot = excluded.len();
-                            excluded.push(column.as_text().to_vec());
-                            *input = Node::new(Kind::Parameter, vec![]).text(format!("${}", slot + 1)).value(slot as u64);
-                        }
-                    }
-                }
-                let target = Node::new(Kind::FromList, vec![insert_target(insert).copy_subtree()]);
-                ConflictAction::Update { node: Node::new(Kind::Update, vec![target, values]), excluded }
-            }
-            _ => ConflictAction::Nothing,
-        };
-        Some(Conflict { insert, key, constraint, action, returning: &output.children })
     }
 
     pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
@@ -356,6 +674,7 @@ impl Node {
                         | Kind::Replace
                         | Kind::Ignore
                         | Kind::DuplicateKeyAssignments
+                        | Kind::OnConflictDoNothing
                 ) || is_timeout_hint_clause(child)
             })
         {
@@ -366,6 +685,25 @@ impl Node {
             return None;
         }
         table.alias.is_none().then(|| (table, insert_columns(self)))
+    }
+
+    /// A single default row, optionally exposing one RETURNING expression.
+    pub fn default_insert(&self) -> Option<(NamedTable<'_>, Option<&Node>)> {
+        if self.kind != Kind::Insert || self.children.iter().any(|node| !matches!(node.kind,
+            Kind::InsertTarget | Kind::InsertRows | Kind::WithClause | Kind::Returning)) {
+            return None;
+        }
+        let mut rows = self.insert_value_rows()?;
+        if rows.len() != 1 || !rows.next()?.is_empty() { return None; }
+        let table = insert_target(self).as_named_query_table()?;
+        let output = match child(self, Kind::Returning) {
+            None => None,
+            Some(items) => {
+                let [item] = items.children.as_slice() else { return None };
+                Some(projection_expression(item))
+            }
+        };
+        Some((table, output))
     }
 
     pub fn insert_value_rows(&self) -> Option<impl ExactSizeIterator<Item = &[Node]>> {
@@ -383,7 +721,7 @@ impl Node {
 
     pub fn plain_values_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
         if !self.children.iter().all(|child| {
-            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows)
+            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows | Kind::OnConflictDoNothing)
                 || is_timeout_hint_clause(child)
         }) {
             return None;
@@ -395,6 +733,10 @@ impl Node {
     pub fn insert_set_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
         let assignments = child(self, Kind::InsertAssignments)?;
         Some(assignments.children.iter().map(assignment_pair))
+    }
+
+    pub fn on_conflict_do_nothing(&self) -> bool {
+        child(self, Kind::OnConflictDoNothing).is_some()
     }
 
     pub fn insert_source_kind(&self) -> InsertSource {
@@ -422,7 +764,7 @@ impl Node {
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
         self.as_named_query_table()
             .filter(|table| table.index_hints.is_empty() && table.sampling.is_none()
-                && table.snapshot.is_none() && table.partitions.is_empty())
+                && table.snapshot.is_none() && table.partitions.is_empty() && table.columns.is_empty())
     }
 
     pub fn as_named_query_table(&self) -> Option<NamedTable<'_>> {
@@ -439,11 +781,11 @@ impl Node {
             return None;
         }
         Some(NamedTable {
-            columns: table_columns(self),
-            only: self.value != 0,
+            only: self.value & 1 != 0,
             schema: relation_has_schema(relation).then(|| relation_schema(relation)),
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),
+            columns: table_columns(self),
             index_hints: table_index_hints(self),
             sampling: child(self, Kind::Sample),
             snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
@@ -464,7 +806,13 @@ impl Node {
         }
         let call = collection_table_expression(self).unparenthesized();
         if self.value != 0 {
-            let (_, name, _) = call.function_call()?;
+            let name = if is_call_expression(call) {
+                call_name(call)
+            } else if let Some([name]) = call.column_path() {
+                std::str::from_utf8(name.as_text()).ok()?
+            } else {
+                return None;
+            };
             return Some(GeneratorTable {
                 function_source: true,
                 ordinality: self.value == 2,
@@ -533,6 +881,7 @@ impl Node {
             return None;
         }
         Some(DerivedTable {
+            joined: self.value != 0,
             query,
             alias: table_has_alias(self).then(|| table_alias(self)),
             columns: table_columns(self),
@@ -546,7 +895,7 @@ impl Node {
             return None;
         }
         Some(JoinedTable {
-            alias: table_has_alias(self).then(|| table_alias(self)),
+            using_alias: table_has_alias(self).then(|| table_alias(self)),
             kind: join_kind(self),
             left: join_left(self),
             right: join_right(self),
@@ -671,6 +1020,8 @@ impl<'a> Query<'a> {
                     | Kind::Union
                     | Kind::UnionAll
                     | Kind::Intersect
+                    | Kind::IntersectAll
+                    | Kind::ExceptAll
                     | Kind::Except
             ) || (allow_into && matches!(node.kind,
                 Kind::IntoVariables | Kind::TrailingIntoVariables | Kind::IntoOutfile
@@ -684,8 +1035,20 @@ impl<'a> Query<'a> {
             .then(|| list(target, Kind::IntoVariableList))
     }
 
+    pub fn values_list(self) -> bool {
+        self.0.value & 2 != 0
+    }
+
     pub fn options(self) -> &'a [Node] {
         query_options(self.0)
+    }
+
+    pub fn distinct_on(self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        self.options().iter().find(|node| node.kind == Kind::Distinct)
+            .map_or(&[][..], |node| node.children.as_slice()).iter()
+            .map(|expression| SortKey {
+                expression, comparison: Default::default(), direction: SortDirection::Unspecified, nulls: NullPlacement::Default,
+            })
     }
 
     pub fn hints(self) -> &'a [Node] {
@@ -696,9 +1059,29 @@ impl<'a> Query<'a> {
         query_windows(self.0)
     }
 
+    pub fn lock_targets(self) -> &'a [Node] {
+        child(self.0, Kind::QueryLock).and_then(|lock| child(&lock.children[0], Kind::Names))
+            .map_or(&[], |names| names.children.as_slice())
+    }
+
     pub fn lock(self) -> Option<LockClause<'a>> {
         let lock = &child(self.0, Kind::QueryLock)?.children[0];
         Some(match lock.kind {
+            Kind::RowShare => match lock.children.first().map(Node::kind) {
+                None | Some(Kind::Names) => LockClause::Share,
+                Some(Kind::SkipLocked) => LockClause::ShareSkipLocked,
+                _ => LockClause::ShareNoWait,
+            },
+            Kind::NoKeyUpdate => match lock.children.first().map(Node::kind) {
+                None | Some(Kind::Names) => LockClause::NoKeyUpdate,
+                Some(Kind::SkipLocked) => LockClause::NoKeyUpdateSkipLocked,
+                _ => LockClause::NoKeyUpdateNoWait,
+            },
+            Kind::KeyShare => match lock.children.first().map(Node::kind) {
+                None | Some(Kind::Names) => LockClause::KeyShare,
+                Some(Kind::SkipLocked) => LockClause::KeyShareSkipLocked,
+                _ => LockClause::KeyShareNoWait,
+            },
             Kind::SkipLocked => LockClause::SkipLocked,
             _ if lock.value == u64::MAX && lock.text.is_empty() => LockClause::Wait,
             _ if lock.start == lock.end => LockClause::NoWait,
@@ -722,6 +1105,11 @@ impl<'a> Query<'a> {
 
     pub fn sources(self) -> &'a [Node] {
         query_sources(self.0)
+    }
+
+    /// True for the read side of UPDATE FROM and DELETE USING.
+    pub fn has_write_target(self) -> bool {
+        child(self.0, Kind::FromList).is_some_and(|list| list.value != 0)
     }
 
     pub fn filter(self) -> Option<AstExpr<'a>> {
@@ -758,6 +1146,8 @@ impl<'a> Query<'a> {
         self.0.with_clause()
     }
 
+    pub fn free_relations(self) -> Vec<&'a Node> { self.0.free_relations() }
+
     pub fn relations(self) -> impl Iterator<Item = RelationName<'a>> {
         let mut references = new_relation_references(self.0);
         std::iter::from_fn(move || {
@@ -792,18 +1182,18 @@ impl<'a> Query<'a> {
         else {
             return false;
         };
+        fn literal(mut value: &Node) -> bool {
+            while let Some(operand) = value.named_cast().map(|cast| cast.0)
+                .or_else(|| value.explicit_collation().map(|collate| collate.0))
+            {
+                value = operand;
+            }
+            crate::expression::is_literal(value)
+                || value.array_constructor_elements().or_else(|| value.row_expression())
+                    .is_some_and(|fields| fields.iter().all(literal))
+        }
         projection.kind == Kind::ProjectList
-            && self.projections().all(|item| {
-                let mut value = item.expression().as_node();
-                while let Some(operand) = value
-                    .named_cast()
-                    .map(|cast| cast.0)
-                    .or_else(|| value.explicit_collation().map(|collate| collate.0))
-                {
-                    value = operand;
-                }
-                crate::expression::is_literal(value)
-            })
+            && self.projections().all(|item| literal(item.expression().as_node()))
     }
 }
 
@@ -814,6 +1204,11 @@ fn sort_keys(query: &Node) -> impl ExactSizeIterator<Item = SortKey<'_>> {
 pub(crate) fn sort_key(sort: &Node) -> SortKey<'_> {
     SortKey {
         expression: sort_expression(sort),
+        comparison: match sort.as_text() {
+            b"pattern" => sql_types::query::SortComparison::TextPattern,
+            b"image" => sql_types::query::SortComparison::RecordImage,
+            _ => sql_types::query::SortComparison::Default,
+        },
         direction: sort_direction(sort),
         nulls: sort_null_placement(sort),
     }
@@ -823,6 +1218,7 @@ fn limit_parts(query: &Node) -> Option<Limit<'_>> {
     query_has_limit(query).then(|| {
         let limit = query_limit(query);
         Limit {
+            ties_at: limit.value.checked_sub(1).map(|n| n as usize),
             count: limit_count(limit),
             offset: limit_has_offset(limit).then(|| limit_offset(limit)),
         }
@@ -978,7 +1374,7 @@ fn set(query: &Node) -> Option<&Node> {
     query.children.iter().find(|child| {
         matches!(
             child.kind,
-            Kind::Union | Kind::UnionAll | Kind::Intersect | Kind::Except
+            Kind::Union | Kind::UnionAll | Kind::Intersect | Kind::IntersectAll | Kind::Except | Kind::ExceptAll
         )
     })
 }
@@ -987,6 +1383,8 @@ pub(crate) fn query_set_operator(query: &Node) -> SetOperator {
         None => SetOperator::None,
         Some(Kind::Union) => SetOperator::Union,
         Some(Kind::UnionAll) => SetOperator::UnionAll,
+        Some(Kind::IntersectAll) => SetOperator::IntersectAll,
+        Some(Kind::ExceptAll) => SetOperator::ExceptAll,
         Some(Kind::Intersect) => SetOperator::Intersect,
         Some(Kind::Except) => SetOperator::Except,
         _ => unreachable!(),
@@ -1045,8 +1443,12 @@ pub(crate) fn projection_alias_form(projection: &Node) -> AliasForm {
 pub(crate) fn projection_alias(projection: &Node) -> &Node {
     &projection.children[0].children[1]
 }
-pub(crate) fn grouping_keys(grouping: &Node) -> &[Node] {
-    list(grouping, Kind::SortList)
+pub(crate) fn grouping_keys(grouping: &Node) -> impl Iterator<Item = &Node> {
+    grouping.children.iter().flat_map(|node| match node.kind {
+        Kind::GroupingSets => node.children.as_slice(),
+        Kind::SortList => std::slice::from_ref(node),
+        _ => &[],
+    }).flat_map(|list| list.children.iter())
 }
 pub(crate) fn grouping_with_rollup(grouping: &Node) -> bool {
     child(grouping, Kind::Rollup).is_some()
@@ -1085,7 +1487,7 @@ pub(crate) fn cte_columns(cte: &Node) -> &[Node] {
     list(cte, Kind::ColumnList)
 }
 pub(crate) fn cte_query(cte: &Node) -> &Node {
-    required(cte, Kind::Select)
+    &cte.children[2]
 }
 pub fn assignment_target(assignment: &Node) -> &Node {
     &assignment.children[0]
@@ -1207,7 +1609,11 @@ pub(crate) fn table_alias(table: &Node) -> &Node {
 }
 
 pub(crate) fn query_qualifier_names(query: &Node) -> Vec<&Node> {
-    let mut tables: Vec<_> = query_sources(query).iter().rev().collect();
+    table_qualifier_names(query_sources(query))
+}
+
+pub(crate) fn table_qualifier_names(from: &[Node]) -> Vec<&Node> {
+    let mut tables: Vec<_> = from.iter().rev().collect();
     let mut names = Vec::new();
     while let Some(table) = tables.pop() {
         if table_has_alias(table) {
@@ -1247,6 +1653,10 @@ pub(crate) fn table_has_snapshot(table: &Node) -> bool {
 pub(crate) fn table_snapshot(table: &Node) -> &Node {
     &required(table, Kind::Snapshot).children[0]
 }
+pub fn is_table_sample(sample: &Node) -> bool {
+    sample.kind == Kind::Sample && sample.value == 1
+}
+
 pub fn sampling_clause(sample: &Node) -> SamplingClause<'_> {
     let method = match sample.children[0].value {
         1 => SampleMethod::Row,
@@ -1279,8 +1689,11 @@ pub fn index_hint_kind(hint: &Node) -> IndexHintKind {
 pub fn index_hint_names(hint: &Node) -> &[Node] {
     list(hint, Kind::Names)
 }
-pub(crate) fn joined_table(kind: Kind, left: Node, right: Node, condition: Node) -> Result<Node, &'static str> {
+pub(crate) fn joined_table(kind: Kind, left: Node, right: Node, mut condition: Node) -> Result<Node, &'static str> {
     let mut children = vec![Node::new(kind, vec![]), left, right];
+    if condition.kind == Kind::ColumnList && condition.children.last().is_some_and(|n| n.kind == Kind::TableAlias) {
+        children.extend(condition.children.pop());
+    }
     if condition.kind != Kind::Missing {
         children.push(condition);
     }
@@ -1527,18 +1940,4 @@ pub(crate) fn hybrid_search_table(table: &Node) -> &Node {
 
 pub(crate) fn hybrid_search_parameters(table: &Node) -> &Node {
     &table.children[1]
-}
-
-pub struct Conflict<'a> {
-    pub insert: &'a Node,
-    pub key: &'a Node,
-    pub constraint: bool,
-    pub action: ConflictAction<'a>,
-    pub returning: &'a [Node],
-}
-
-pub enum ConflictAction<'a> {
-    Update { node: Node, excluded: Vec<Vec<u8>> },
-    Select { lock: bool, filter: Option<&'a Node> },
-    Nothing,
 }

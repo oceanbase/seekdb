@@ -1,0 +1,30 @@
+parts	numbers
+{1,02,10}	{1,2,10}
+parts	chars	one
+{a,b,"",c,""}	{中,文,🚀}	{xy}
+empty_values	missing	missing_char
+{}	NULL	{a,NULL,c}
+items	literal	blanks
+{a,NULL,c,""}	{"a,b,c"}	{a,NULL,b}
+bounds	small_numbers	large_numbers
+[0:2]={-2,NULL,3}	{1,-5}	{9223372036854775807}
+numeric_order	high	prefix	same
+t	t	t	t
+nulls_last	bounds	missing
+t	t	NULL
+id	version
+1	1.10.0
+2	1.10.0
+3	1.10.0
+4	1.11.1
+version
+1.11.1
+less	same
+t	t
+promoted	narrowed
+{1,10}	{1,2}
+id
+2
+3
+1
+4

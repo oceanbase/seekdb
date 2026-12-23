@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TEMP TABLE inbox(id int, balance int);
+--delimiter //
+CREATE FUNCTION enqueue(k int) RETURNS TABLE(i int, val int)
+LANGUAGE sql AS $$
+INSERT INTO inbox VALUES ($1,4),($1+1,6) RETURNING id, balance
+$$//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION apply_credit(k int, delta int, OUT act text, OUT key_out int, OUT amount int)
+LANGUAGE sql AS $$
+MERGE INTO inbox t USING (VALUES ($1,$2)) s(k,d) ON t.id=s.k
+WHEN MATCHED THEN UPDATE SET balance=t.balance+s.d
+WHEN NOT MATCHED THEN INSERT VALUES(s.k,s.d)
+RETURNING merge_action(), t.*;
+$$//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION take_credit(k int, OUT key_out int, OUT amount int)
+LANGUAGE plpgsql AS $$
+BEGIN
+ DELETE FROM inbox WHERE id=$1 RETURNING id,balance INTO key_out,amount;
+END;
+$$//
+--delimiter ;
+SELECT count(*) FROM inbox;
+SELECT * FROM enqueue(2);
+BEGIN;
+SELECT p.* FROM (VALUES (3,6),(8,4)) x(id,delta),
+LATERAL (SELECT * FROM apply_credit(id,delta)) p;
+SELECT * FROM take_credit(3);
+SELECT * FROM take_credit(99);
+SELECT * FROM inbox ORDER BY id;
+ROLLBACK;
+SELECT * FROM inbox ORDER BY id;
+DROP FUNCTION enqueue(int);
+DROP FUNCTION apply_credit(int,int);
+DROP FUNCTION take_credit(int);

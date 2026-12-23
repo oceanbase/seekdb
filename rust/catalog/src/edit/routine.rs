@@ -17,14 +17,24 @@ use crate::DependencyEdge;
 use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
+pub enum FunctionChange<'a> {
+    RenameAggregate(&'a str),
+    CommentAggregate(Option<&'a str>),
+    Strict(bool),
+    Volatility(Volatility),
+    Owner(&'a str),
+    Security(bool),
+}
+
 pub struct FunctionDefinition {
-    pub procedure: bool,
     pub security_definer: bool,
     pub errors_only: bool,
-    pub parallel: &'static str,
+    pub cost: f32,
     pub leakproof: bool,
-    pub replace: bool,
+    pub parallel: &'static str,
+    pub kind: sql_types::postgres::routines::ProcedureKind,
     pub defaults: Vec<query::Expr>,
+    pub replace: bool,
     pub standard: bool,
     pub atomic: bool,
     pub args: Vec<SqlType>,
@@ -55,60 +65,18 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn stage_aggregate(&self, name: TableName<'_>, input: Oid, state: Oid, transition: Oid) -> Result<(), Error> {
-        use sql_types::postgres::{builtins::procedure, routines::ProcedureKind};
-        check_name(name.table)?;
-        let w = self.writer();
-        let ns = self.creation_namespace(w.read, name.schema)?;
-        let base = if input >= Oid(FIRST) {
-            let ty = self.bound_type(input)?;
-            self.require_type_usage(&ty)?;
-            if ty.typtype != "d" { return Err(Error::UnsupportedConstraint); }
-            ty.typbasetype
-        } else { input };
-        if !matches!(transition, procedure::INT4PL | procedure::INT4_SUM)
-            || procedure::signature(transition).is_none_or(|s| s.args != [state, base] || s.result != state)
-        {
-            return Err(Error::UnsupportedConstraint);
-        }
-        w.read.resolver().with_search_path(self.path).require_execute(transition)?;
-        let signature = argument_vector(&[input]);
-        let key = procedure_key(name.table, &signature, ns.oid);
-        if w.read.lookup::<Proc>(Oid(2691), &key)?.is_some() {
-            return Err(Error::FunctionExists(name.table.into()));
-        }
-        let oid = w.oid()?;
-        let mut refs = query::codec::References::default();
-        if input >= Oid(FIRST) { refs.row_types.insert(input); }
-        self.lock_references(&refs)?;
-        w.insert_with_defaults(&Proc {
-            oid, proname: name.table.into(), pronamespace: ns.oid, proowner: self.actor,
-            proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None, prolang: Oid(12),
-            prorettype: state, pronargs: 1, provariadic: Oid::INVALID, proargtypes: signature,
-            proargnames: None, proisstrict: 0, proretset: 0, provolatile: Volatility::Immutable,
-            prokind: ProcedureKind::Aggregate, prosrc: "aggregate_dummy".into(), prosqlbody: None, proconfig: None,
-            pronargdefaults: 0, proargdefaults: None, _body: Vec::new(),
-        }, ns.oid)?;
-        w.change(None, Some(&crate::bootstrap::aggregate::ordinary(oid, transition, Oid::INVALID, state)))?;
-        let address = ObjectAddress::procedure(oid);
-        w.record_dependency(address, ObjectAddress::namespace(ns.oid), DependencyKind::Normal)?;
-        if input >= Oid(FIRST) {
-            w.record_dependency(address, ObjectAddress::row_type(input), DependencyKind::Normal)?;
-        }
-        Ok(())
+    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
+        self.insert_function(name, def).map(|(_, indexes)| indexes)
     }
 
-    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
-        if def.leakproof && !self.superuser()? {
-            return Err(Error::LeakproofRequiresSuperuser);
-        }
+    pub(super) fn insert_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(Oid, RecordIndexes), Error> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
-        let language = if def.internal { Oid(12) } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL };
+        let language = if matches!(&def.body, query::FunctionBody::Native { .. }) { Proc::C } else if def.internal { Oid(12) } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL };
         self.require_language(language)?;
         use sql_types::postgres::routines::ProcedureKind;
-        let kind = if def.procedure { ProcedureKind::Procedure } else { ProcedureKind::Function };
+        let procedure = def.kind == ProcedureKind::Procedure;
         let signature = signature_vector(&def.args);
         let key = procedure_key(name.table, &signature, ns.oid);
         let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
@@ -123,7 +91,8 @@ impl CatalogEdit<'_> {
             if old.pronargdefaults > def.defaults.len() as i64 {
                 return Err(Error::RemoveFunctionDefaults);
             }
-            if old.prokind != kind || old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
+            if old.prokind != def.kind { return Err(Error::WrongObjectType); }
+            if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
             if def.plpgsql && old.prorettype == Oid::RECORD {
@@ -137,29 +106,41 @@ impl CatalogEdit<'_> {
                 }
             }
         }
-        if (matches!(&def.body, query::FunctionBody::Block { .. } if
-                !def.plpgsql || !def.body.valid_pl_outputs(&def.args, def.returns_set) || !def.notices.is_empty()))
+        if (matches!(&def.body, query::FunctionBody::Block { outputs, .. } if
+                !def.plpgsql || (!def.returns_set && def.result.oid() != Oid::RECORD && !outputs.is_empty()) || !def.notices.is_empty()))
+            || matches!(&def.body, query::FunctionBody::SqlQuery { .. } if
+                def.plpgsql || (!def.returns_set && def.result.is_composite()) || !def.notices.is_empty())
             || def.args.len() != def.names.len()
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
             || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
             || def
                 .body
                 .sql_type()
-                .is_none_or(|ty| if def.procedure { def.result.oid() != Oid::VOID || language != Proc::SQL || def.returns_set } else { ty.oid() != def.result.oid() })
+                .is_none_or(|ty| if procedure { def.result.oid() != Oid::VOID || language != Proc::SQL || def.returns_set } else { ty.oid() != def.result.oid() })
         {
             return Err(Error::UnsupportedConstraint);
         }
         let needs_session = !matches!(&def.body, query::FunctionBody::Expression(_));
-        let (body, mut refs) = if matches!(def.body, query::FunctionBody::SqlSource(_)) {
+        let probin = match &def.body {
+            query::FunctionBody::Native { library, .. } => {
+                if def.plpgsql || def.internal || def.standard || def.returns_set
+                    || !def.notices.is_empty() || library.is_empty() || def.source.is_empty() {
+                    return Err(Error::UnsupportedConstraint);
+                }
+                Some(library.clone())
+            }
+            _ => None,
+        };
+        let (body, mut refs) = if matches!(&def.body, query::FunctionBody::SqlSource(_)) {
             if def.standard || def.plpgsql || def.returns_set || def.source.is_empty() || !def.notices.is_empty() {
                 return Err(Error::UnsupportedConstraint);
             }
             (Vec::new(), query::codec::References::default())
         } else {
             query::codec::encode_body(
-                query::codec::RoutineBody { result: def.body, assertions: def.assertions, notices: def.notices, atomic: def.atomic },
-                &def.args, &w.read.resolver(),
-            ).map_err(|_| Error::UnsupportedConstraint)?
+            query::codec::RoutineBody { assertions: def.assertions, cost: Some(def.cost), result: def.body, notices: def.notices, atomic: def.atomic },
+            &def.args, &w.read.resolver(),
+        ).map_err(|_| Error::UnsupportedConstraint)?
         };
         let immutable_defaults = def.defaults.iter()
             .all(|value| !value.exceeds_volatility(Volatility::Immutable));
@@ -189,12 +170,16 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: self.actor, proparallel: def.parallel.into(), prosecdef: def.security_definer.into(), proleakproof: def.leakproof.into(), proacl: None,
+            proowner: self.actor, prosupport: Oid::INVALID, proparallel: def.parallel.into(), prosecdef: def.security_definer.into(), proleakproof: def.leakproof.into(), proacl: None,
             prolang: language,
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
             provariadic: def.variadic,
             proargtypes: signature,
+            proallargtypes: (def.variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
+                def.args.iter().map(|t| t.oid().0.to_string()))),
+            proargmodes: (def.variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
+                (1..=def.args.len()).map(|i| if i == def.args.len() { "v".into() } else { "i".into() }))),
             proargnames: def
                 .names
                 .iter()
@@ -203,8 +188,8 @@ impl CatalogEdit<'_> {
             proisstrict: def.strict.into(),
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
-            prokind: kind,
-            prosrc, prosqlbody, pronargdefaults, proargdefaults,
+            prokind: def.kind,
+            prosrc, probin, prosqlbody, pronargdefaults, proargdefaults,
             proconfig: def.errors_only.then(|| "{client_min_messages=error}".into()),
             _body: body,
         };
@@ -249,7 +234,10 @@ impl CatalogEdit<'_> {
             // Keep callers bound to the same OID. Only the new body and
             // signature determine which objects the function depends on.
             for dep in w.read.outgoing(ObjectAddress::procedure(oid))? {
-                w.remove(&dep)?;
+                // Replacing a function body does not detach its extension membership.
+                if dep.edge()?.kind != DependencyKind::Extension {
+                    w.remove(&dep)?;
+                }
             }
             self.invalidate_function_users(oid)?;
         } else {
@@ -263,7 +251,7 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
-        Ok(indexes)
+        Ok((oid, indexes))
     }
 
     pub(super) fn lock_procedure(&self, oid: Oid, mode: ObjectLockMode) -> Result<(), Error> {
@@ -276,44 +264,66 @@ impl CatalogEdit<'_> {
         self.lock_record(&row, catalog_storage::ObjectLockKind::Procedure, mode)
     }
 
-    pub fn change_function_owner(&self, oid: Oid, to: &str) -> Result<(), Error> {
-        let read = self.writer().read;
-        let row = read.require::<Proc>(oid)?;
-        if !row.user_defined() {
-            return Err(Error::WrongObjectType);
-        }
-        let owner = read.role_id(to)?;
-        if owner == row.proowner {
-            return Ok(());
-        }
-        if !self.superuser()? {
-            if !read.role_privilege(self.actor, row.proowner, "USAGE")? {
-                return Err(Error::NotOwner(row.prokind.object_type(), row.proname));
-            }
-            if !read.role_privilege(self.actor, owner, "SET")? {
-                return Err(Error::CannotSetRole(to.into()));
-            }
-            if !read.schema_access(owner, row.pronamespace, sql_types::postgres::acl::Privileges::CREATE)? {
-                let schema = read.require::<Namespace>(row.pronamespace)?;
-                return Err(Error::RelationPermission("schema", schema.nspname));
-            }
-        }
-        self.reassign_object(ObjectAddress::procedure(oid), owner)
-    }
-
-    pub fn set_function_strict(&self, oid: Oid, strict: bool) -> Result<(), Error> {
+    pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<(), Error> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let old = w.read.require::<Proc>(oid)?;
         if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
             return Err(Error::NotOwner("function", old.proname));
         }
-        if old.proisstrict == i64::from(strict) {
-            return Ok(());
-        }
         let mut next = old.clone();
-        next.proisstrict = strict.into();
-        w.change(Some(&old), Some(&next))?;
+        match change {
+            FunctionChange::CommentAggregate(text) => {
+                if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {
+                    return Err(Error::WrongObjectType);
+                }
+                return w.set_comment(ObjectAddress::procedure(oid), text);
+            }
+            FunctionChange::RenameAggregate(name) => {
+                if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate || !old.user_defined() {
+                    return Err(Error::WrongObjectType);
+                }
+                check_name(name)?;
+                let key = procedure_key(name, &old.proargtypes, old.pronamespace);
+                if w.read.lookup::<Proc>(Oid(2691), &key)?.is_some() {
+                    return Err(Error::FunctionExists(name.into()));
+                }
+                next.proname = name.into();
+                w.change(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Owner(name) => {
+                let owner = w.read.role_id(name)?;
+                if owner == old.proowner { return Ok(()); }
+                if !w.read.role_privilege(self.actor, owner, "SET")? {
+                    return Err(Error::CannotSetRole(name.into()));
+                }
+                if !self.superuser()? && !w.read.schema_access(
+                    owner, old.pronamespace, sql_types::postgres::acl::Privileges::CREATE,
+                )? {
+                    let ns = w.read.require::<Namespace>(old.pronamespace)?;
+                    return Err(Error::RelationPermission("schema", ns.nspname));
+                }
+                next.proowner = owner;
+                w.transfer_acl(&old, &mut next)?;
+                w.change_owned(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Volatility(volatility) => {
+                if old.provolatile == volatility { return Ok(()); }
+                next.provolatile = volatility;
+                w.change(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Strict(strict) => {
+                if old.proisstrict == i64::from(strict) { return Ok(()); }
+                next.proisstrict = strict.into();
+                w.change(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Security(definer) => {
+                if old.prorettype != Oid::TRIGGER { return Err(Error::WrongObjectType); }
+                if old.prosecdef == i64::from(definer) { return Ok(()); }
+                next.prosecdef = definer.into();
+                w.change(Some(&old), Some(&next))?;
+            }
+        }
         self.invalidate_function_users(oid)
     }
 

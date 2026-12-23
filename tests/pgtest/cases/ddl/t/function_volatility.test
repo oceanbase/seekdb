@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE FUNCTION keep_positive(v integer) RETURNS boolean AS 'SELECT $1 > 0' LANGUAGE sql VOLATILE;
+SELECT provolatile FROM pg_proc WHERE proname='keep_positive';
+ALTER FUNCTION keep_positive(v integer) STABLE;
+SELECT provolatile FROM pg_proc WHERE proname='keep_positive';
+BEGIN;
+ALTER FUNCTION keep_positive(integer) IMMUTABLE;
+SELECT provolatile FROM pg_proc WHERE proname='keep_positive';
+ROLLBACK;
+SELECT provolatile FROM pg_proc WHERE proname='keep_positive';
+ALTER FUNCTION keep_positive(integer) VOLATILE;
+SELECT provolatile FROM pg_proc WHERE proname='keep_positive';
+DROP FUNCTION keep_positive(integer);

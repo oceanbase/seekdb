@@ -1,0 +1,14 @@
+current_db	trigger_schema	trigger_name	event_manipulation	same_db	event_object_schema	event_object_table	action_order	action_condition	action_statement	action_orientation	action_timing	action_reference_old_table	action_reference_new_table	action_reference_old_row	action_reference_new_row	created
+t	public	count_items	UPDATE	t	public	inventory	1	NULL	EXECUTE FUNCTION collect_item()	STATEMENT	AFTER	was	now	NULL	NULL	NULL
+t	public	first	INSERT	t	public	inventory	1	NULL	EXECUTE FUNCTION collect_item('a''b')	ROW	BEFORE	NULL	NULL	NULL	NULL	NULL
+t	public	first	UPDATE	t	public	inventory	1	NULL	EXECUTE FUNCTION collect_item('a''b')	ROW	BEFORE	NULL	NULL	NULL	NULL	NULL
+t	public	next	UPDATE	t	public	inventory	2	(new.n > 0)	EXECUTE FUNCTION collect_item()	ROW	BEFORE	NULL	NULL	NULL	NULL	NULL
+t	public	place	INSERT	t	public	sale	1	NULL	EXECUTE FUNCTION collect_item()	ROW	INSTEAD OF	NULL	NULL	NULL	NULL	NULL
+count
+0
+trigger_name	event_manipulation	action_order	action_condition
+count_items	UPDATE	1	NULL
+first	INSERT	1	NULL
+first	UPDATE	1	NULL
+next	UPDATE	2	NULL
+place	INSERT	1	NULL

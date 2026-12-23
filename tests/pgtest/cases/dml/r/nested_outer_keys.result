@@ -1,0 +1,181 @@
+QUERY PLAN
+Hash Left Join
+  Output: a.w
+  Hash Cond: (c.q = e.k)
+  ->  Nested Loop Left Join
+        Output: a.w, b.p, b.q, ('match'::text), c.p, c.q, d.p, d.q, (NULL::integer)
+        Join Filter: (a.w = ('match'::text))
+        ->  Seq Scan on pg_temp.words a
+              Output: a.w
+        ->  Materialize
+              Output: b.p, b.q, ('match'::text), c.p, c.q, d.p, d.q, (NULL::integer)
+              ->  Hash Right Join
+                    Output: b.p, b.q, ('match'::text), c.p, c.q, d.p, d.q, (NULL::integer)
+                    Hash Cond: ((NULL::integer) = b.q)
+                    ->  Hash Join
+                          Output: c.p, c.q, d.p, d.q, (NULL::integer)
+                          Hash Cond: (c.p = d.p)
+                          ->  Seq Scan on pg_temp.dim c
+                                Output: c.p, c.q
+                          ->  Hash
+                                Output: d.p, d.q, NULL::integer
+                                ->  Result
+                                      Output: d.p, d.q, NULL::integer
+                                      ->  Seq Scan on pg_temp.dim d
+                                            Output: d.p, d.q
+                    ->  Hash
+                          Output: b.p, b.q, 'match'::text
+                          ->  Result
+                                Output: b.p, b.q, 'match'::text
+                                ->  Seq Scan on pg_temp.dim b
+                                      Output: b.p, b.q
+  ->  Hash
+        Output: e.k
+        ->  Seq Scan on pg_temp.keys e
+              Output: e.k
+w	p	q	p	k
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	7	2	7
+match	1	7	2	7
+match	1	9	3	NULL
+match	1	9	3	NULL
+match	2	NULL	NULL	NULL
+match	3	NULL	NULL	NULL
+miss	NULL	NULL	NULL	NULL
+w	p	q	p	k
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	7	2	7
+match	1	7	2	7
+match	1	7	2	7
+match	1	7	2	7
+match	1	7	2	7
+match	1	7	2	7
+match	1	7	2	7
+match	1	7	2	7
+match	1	9	3	NULL
+match	1	9	3	NULL
+match	1	9	3	NULL
+match	1	9	3	NULL
+match	1	9	3	NULL
+match	1	9	3	NULL
+match	1	9	3	NULL
+match	1	9	3	NULL
+match	2	NULL	NULL	NULL
+match	3	NULL	NULL	NULL
+miss	NULL	NULL	NULL	NULL
+w	p	q	p	k
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	5	1	5
+match	1	7	2	7
+match	1	7	2	7
+match	2	NULL	NULL	NULL
+match	3	NULL	NULL	NULL
+miss	NULL	NULL	NULL	NULL

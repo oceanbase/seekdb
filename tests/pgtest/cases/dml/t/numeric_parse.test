@@ -1,0 +1,16 @@
+--disable_query_log
+set lc_numeric='C';
+select to_number('-34,338,492.654,878','99G999G999D999G999'),to_number('<564646.654564>','999999.999999PR');
+select to_number('5.01-', 'FM9.999999MI'), to_number('.-01','S99.99'), to_number('123456','99999V99');
+select to_number('$1,234.56','L99,999.99'),to_number('34,50','999,99'),to_number('42nd','99th');
+select to_number('CvIiI','rn'),to_number('  XIV  ','  RN');
+select bool_and(to_number(to_char(i, 'RN'), 'RN')=i) from generate_series(1,3999) i;
+--error 22P02
+select to_number('viv','RN');
+--error 22P02
+select to_number('MMMDCM','RN');
+--error 42601
+select to_number('CM','MIRN');
+--error 22003
+select to_number('123.45','99.99');
+reset lc_numeric;

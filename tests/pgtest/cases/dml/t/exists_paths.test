@@ -1,0 +1,20 @@
+--disable_query_log
+create temp table lookup_rows(k int,r int,bucket int,padding text);
+insert into lookup_rows select n, n+1, n%400, repeat('x',140) from generate_series(1,4000) n;
+insert into lookup_rows values (null,3,0,'x'),(null,null,0,'y'),(8,4,0,'z');
+create index lookup_k on lookup_rows(k);
+create index lookup_bucket on lookup_rows(bucket,r);
+vacuum analyze lookup_rows;
+explain (costs off) select count(*) from lookup_rows o where (exists (select 1 from lookup_rows i where i.k=o.r) or bucket<0);
+select count(*) from lookup_rows o where (exists (select 1 from lookup_rows i where i.k=o.r) or bucket<0);
+explain (costs off) select count(*) from lookup_rows o where (exists (select 1 from lookup_rows i where i.k=o.r) or bucket<0) and bucket=0;
+select count(*) from lookup_rows o where (exists (select 1 from lookup_rows i where i.k=o.r) or bucket<0) and bucket=0;
+select count(*) from lookup_rows o where (exists (select 1 from lookup_rows i where i.k=o.r) or k is null) and bucket=0;
+create temp table probes (a int,b int,c int) partition by list(a);
+create temp table probes_null partition of probes for values in (null);
+create temp table probes_def partition of probes default;
+insert into probes select n,n/2,n+1 from generate_series(0,14) n;
+analyze probes;
+explain (costs off) select * from probes x where (exists(select 1 from probes y where x.a=y.b) or c<0);
+insert into probes values (null,12,-1),(null,null,2);
+select * from probes x where (exists(select 1 from probes y where x.a=y.b) or c<0) order by a,c;

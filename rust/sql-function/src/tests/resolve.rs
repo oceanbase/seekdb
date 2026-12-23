@@ -105,16 +105,18 @@ fn a_missing_signature_is_distinct_from_a_catalog_failure_or_missing_kernel() {
         Err(ResolutionError::Catalog("snapshot failed"))
     );
     let catalog = Catalog(&[
-        procedure::JSONB_DELETE_TEXT,
+        procedure::JSONB_DELETE_INT4,
         procedure::JSONB_DELETE_TEXT_ARRAY,
     ]);
+    let FunctionMatch::Routine(selected) =
+        function(&catalog, "jsonb_delete", &[Some(Oid::JSONB), Some(Oid::INT4)], true).unwrap()
+    else {
+        panic!("expected a routine")
+    };
+    assert_eq!(selected.routine.oid, procedure::JSONB_DELETE_INT4);
+    let missing_kernel = Catalog(&[procedure::POINT_SUB]);
     assert_eq!(
-        function(
-            &catalog,
-            "jsonb_delete",
-            &[Some(Oid::JSONB), Some(Oid::TEXT)],
-            true
-        ),
+        function(&missing_kernel, "point_sub", &[Some(Oid::POINT), Some(Oid::POINT)], true),
         Err(ResolutionError::Unsupported)
     );
 }

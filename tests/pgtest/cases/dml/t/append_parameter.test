@@ -1,0 +1,41 @@
+--disable_query_log
+create temp table src(k int primary key);
+insert into src values(0),(1),(2),(5);
+explain (verbose,costs off)
+select * from
+ (select key from
+   (select k,coalesce(k,u) as key from
+      (select k from src union all select 2)
+      join (select 2 u limit 1) on k=u)
+   right join (select 4) on true
+   join (select 5) on k is not null),
+ lateral (select key copy limit 1);
+select * from
+ (select key from
+   (select k,coalesce(k,u) as key from
+      (select k from src union all select 2)
+      join (select 2 u limit 1) on k=u)
+   right join (select 4) on true
+   join (select 5) on k is not null),
+ lateral (select key copy limit 1);
+select * from
+ (select key from
+   (select k,coalesce(k,u) as key from
+      (select k from src union all select 2)
+      join (select 13 u limit 1) on k=u)
+   right join (select 4) on true
+   join (select 5) on k is not null),
+ lateral (select key copy limit 1);
+drop table src;
+create temp table src(k int);
+create index ik on src(k);
+insert into src values(0),(1),(2),(2),(null);
+select * from
+ (select key from
+   (select k,coalesce(k,u) as key from
+      (select k from src union all select 2)
+      join (select 2 u limit 1) on k=u)
+   right join (select 4) on true
+   join (select 5) on k is not null),
+ lateral (select key copy limit 1);
+EXPLAIN (VERBOSE, COSTS OFF) select * from (select key from (select k,coalesce(k,u) as key from (select k from src union all select 2) join (select 2 u limit 1) on k=u) right join (select 4) on true join (select 5) on k is not null), lateral (select key copy limit 1);

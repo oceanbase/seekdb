@@ -1,0 +1,11 @@
+--disable_query_log
+set timezone='UTC';
+set datestyle='ISO, MDY';
+select array['2024-03-05 02:00:00+02','2000-01-01 01:01:01+00']::timestamptz[];
+select width_bucket(now(),array['yesterday','today','tomorrow']::timestamptz[]);
+select '{0 second  ,0 second}'::interval[], array['1 hour','2 seconds']::interval[];
+set intervalstyle='postgres_verbose';
+select '{0 second  ,0 second}'::interval[], array['1 hour','2 seconds']::interval[];
+set timezone='Asia/Shanghai';
+select array['2024-03-05 02:00:00+02','2000-01-01 01:01:01+00']::timestamptz[];
+select '@ 1 hour @ 42 minutes @ 20 seconds'::interval;

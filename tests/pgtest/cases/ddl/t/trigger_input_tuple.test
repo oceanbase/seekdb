@@ -1,0 +1,30 @@
+--disable_query_log
+begin isolation level repeatable read;
+create table document(id int, enabled boolean default true not null, label text default 'initial' not null);
+--delimiter //
+create function preserve_input() returns trigger language plpgsql as $$
+begin
+ if tg_op='INSERT' then return new; end if;
+ return old;
+end; $$//
+create function advance_id() returns trigger language plpgsql as $$
+begin
+ new.id:=new.id*10;
+ return new;
+end; $$//
+--delimiter ;
+create trigger keep before insert or update or delete on document for each row execute function preserve_input();
+insert into document values(1) returning *;
+alter table document add column score int default 42 not null;
+update document set id=2, label='changed' returning *;
+alter table document drop column enabled;
+update document set id=2 returning *;
+create trigger a before insert or update on document for each row execute function advance_id();
+update document set id=7 returning *;
+create trigger z before insert or update on document for each row execute function advance_id();
+insert into document values(4) returning *;
+update document set id=7 where id=1 returning *;
+select * from document order by id;
+delete from document where id=10 returning *;
+select * from document;
+rollback;

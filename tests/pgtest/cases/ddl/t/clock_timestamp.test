@@ -1,0 +1,11 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE clock_events(id int PRIMARY KEY, created timestamptz DEFAULT clock_timestamp(), tx timestamptz DEFAULT now());
+INSERT INTO clock_events(id) VALUES (1);
+INSERT INTO clock_events(id) VALUES (2);
+SELECT a.created < b.created AS advancing, a.tx=b.tx AS same_tx, a.created > a.tx AS after_begin, b.created <= clock_timestamp() AS ordered FROM clock_events a CROSS JOIN clock_events b WHERE a.id=1 AND b.id=2;
+COMMIT;
+SELECT oid,provolatile,prorettype FROM pg_proc WHERE proname='clock_timestamp';
+--error 42P17
+CREATE INDEX clock_index ON clock_events((clock_timestamp()));
+DROP TABLE clock_events;

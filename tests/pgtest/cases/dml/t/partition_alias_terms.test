@@ -1,0 +1,12 @@
+--disable_query_log
+BEGIN;
+SET enable_partitionwise_aggregate = on;
+SET max_parallel_workers_per_gather = 0;
+CREATE TABLE gr(k text, v int) PARTITION BY LIST(k);
+CREATE TABLE gr_a PARTITION OF gr FOR VALUES IN ('a','b');
+CREATE TABLE gr_b PARTITION OF gr FOR VALUES IN ('c',NULL);
+INSERT INTO gr VALUES ('a',1),('a',2),('b',3),('c',4);
+EXPLAIN (COSTS OFF) SELECT k,count(*) FROM gr AS p WHERE k <> 'p.x' GROUP BY k;
+EXPLAIN (COSTS OFF) SELECT k,count(*) FROM gr AS p GROUP BY k HAVING min(k) <> 'p.x';
+EXPLAIN (COSTS OFF) SELECT k,count(*) FROM gr AS "A p" GROUP BY k HAVING min(k) <> '"A p".x';
+ROLLBACK;

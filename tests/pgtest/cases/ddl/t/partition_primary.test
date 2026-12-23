@@ -1,0 +1,24 @@
+--disable_query_log
+create table kid(k int) partition by hash(k);
+create table kid0 partition of kid (k primary key) for values with (modulus 2, remainder 0);
+create table kid1 partition of kid (k) for values with (modulus 2, remainder 1);
+insert into kid select g from generate_series(1,10) g;
+--error 23505
+insert into kid0 select k from kid0;
+alter table kid add primary key(k);
+--kill
+--start
+select conrelid::regclass,conname,conislocal,coninhcount,connoinherit from pg_constraint where contype in ('p', 'n') and conrelid::regclass::text like 'kid%' order by conname, conrelid::regclass::text;
+--error 42P16
+alter table kid0 drop constraint kid0_pkey;
+--error 42P16
+alter table kid1 drop constraint kid1_pkey;
+alter table kid drop constraint kid_pkey;
+select count(*) as indexes from pg_index where indrelid::regclass::text like 'kid%';
+drop table kid;
+create table kid(k int primary key, v int) partition by range(k);
+--error 42P16
+create table kid0 partition of kid (k primary key) default;
+--error 42P16
+create table kid1 partition of kid (v primary key) default;
+drop table kid;

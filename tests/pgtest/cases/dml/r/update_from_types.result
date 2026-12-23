@@ -1,0 +1,10 @@
+id	owner_id	payload
+1	00000000-0000-0000-0000-000000000027	{"amount": 2}
+id	missing
+1	f
+2	t
+owner_id	payload
+NULL	NULL
+id	owner_id
+1	NULL
+2	NULL

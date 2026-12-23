@@ -1,4 +1,5 @@
 definition
-SELECT "tableoid" AS "origin" FROM "public"."measurements";
+ SELECT tableoid AS origin
+   FROM measurements;
 source_table
 measurements

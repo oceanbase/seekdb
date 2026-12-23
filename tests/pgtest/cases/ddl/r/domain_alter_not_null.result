@@ -1,0 +1,8 @@
+conname	pg_get_constraintdef
+required_number	NOT NULL
+typnotnull
+t
+conname	pg_get_constraintdef
+maybe_number_not_null	NOT NULL
+a	b
+7	NULL

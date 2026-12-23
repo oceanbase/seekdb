@@ -1,0 +1,26 @@
+--disable_query_log
+SELECT oid, pronargs, pronargdefaults, provariadic, provolatile
+FROM pg_proc WHERE oid IN (1269,3217,3262,3305,3940) ORDER BY oid;
+SELECT oid,castsource,casttarget,castmethod FROM pg_cast
+WHERE oid IN (10172,10173,10234,10235) ORDER BY oid;
+CREATE TABLE payloads(k int PRIMARY KEY, doc jsonb);
+INSERT INTO payloads VALUES(1,'{"k":[null,{"x":2,"y":null},null]}');
+CREATE VIEW cleaned AS SELECT jsonb_strip_nulls(doc) AS normal,
+  jsonb_strip_nulls(doc,true) AS compact,
+  jsonb_extract_path_text(doc,'k','1','x') AS part,
+  doc #>> '{k,1,x}' AS op FROM payloads;
+SELECT * FROM cleaned;
+--kill
+--start
+SELECT * FROM cleaned;
+PREPARE path(text,text,text) AS SELECT jsonb_extract_path(doc,$1,$2,$3) AS result FROM payloads;
+EXECUTE path('k','1','x');
+EXECUTE path('k','1','y');
+EXECUTE path('k',NULL,'x');
+DEALLOCATE path;
+SELECT jsonb_set('{}'::jsonb,'{a}','true') AS created,
+  jsonb_set('{}'::jsonb,'{a}','true',false) AS unchanged;
+--error 42P17
+CREATE INDEX sizes ON payloads(pg_column_size(doc));
+DROP VIEW cleaned;
+DROP TABLE payloads;

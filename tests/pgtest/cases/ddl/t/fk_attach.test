@@ -1,0 +1,22 @@
+--disable_query_log
+create table entities(id int primary key);
+create table items(n int, owner_id int references entities) partition by list(n);
+create table batch(owner_id int, n int);
+insert into batch values (5,1);
+alter table batch add constraint local_key foreign key(owner_id) references entities not valid;
+--error 23503
+alter table items attach partition batch for values in (1);
+select conname,convalidated,conislocal from pg_constraint where conrelid='batch'::regclass;
+insert into entities values (5);
+alter table items attach partition batch for values in (1);
+--kill
+--start
+select conname,convalidated,conislocal from pg_constraint where conrelid='batch'::regclass;
+--error 23503
+insert into items values(1,7);
+alter table items detach partition batch;
+--error 23503
+delete from entities;
+alter table items attach partition batch for values in (1);
+select conname,convalidated,conislocal from pg_constraint where conrelid='batch'::regclass;
+drop table items,entities;

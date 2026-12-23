@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table chain_keys(k int, v int);
+insert into chain_keys select i, 1000-i from generate_series(1,1000) as i;
+create index chain_k on chain_keys(k);
+create index chain_v on chain_keys(v);
+vacuum analyze chain_keys;
+explain (costs off) select * from chain_keys a
+left join chain_keys b on a.k=b.k
+left join chain_keys c on b.k=c.k
+left join chain_keys d on c.k=d.k and b.v=d.v;
+insert into chain_keys values(1,0),(null,null),(2,null);
+select count(*),count(b.k),count(c.k),count(d.k) from chain_keys a
+left join chain_keys b on a.k=b.k
+left join chain_keys c on b.k=c.k
+left join chain_keys d on c.k=d.k and b.v=d.v;
+select a.k,b.v,c.v,d.v from chain_keys a
+left join chain_keys b on a.k=b.k
+left join chain_keys c on b.k=c.k
+left join chain_keys d on c.k=d.k and b.v=d.v where a.k=2 order by 1,2,3,4;

@@ -1,0 +1,42 @@
+QUERY PLAN
+Insert on orchard
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: by_pattern, by_locale, by_both
+  ->  Result
+QUERY PLAN
+Insert on orchard
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: by_locale, by_both
+  ->  Result
+QUERY PLAN
+Insert on orchard
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: by_pattern, by_both
+  ->  Result
+QUERY PLAN
+Insert on orchard
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: by_both
+  ->  Result
+QUERY PLAN
+Insert on orchard
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: by_lower
+  ->  Result
+QUERY PLAN
+Insert on orchard
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: by_lower
+  ->  Result
+QUERY PLAN
+Insert on orchard
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: by_mixed
+  ->  Result
+QUERY PLAN
+Insert on orchard
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: by_pattern, by_locale, by_both
+  ->  Result
+id	label
+2	Blue

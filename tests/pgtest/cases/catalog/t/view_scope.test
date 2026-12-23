@@ -18,8 +18,21 @@ SELECT * FROM subt ORDER BY v;
 SELECT * FROM filt ORDER BY k;
 --error 42P02
 CREATE VIEW bad_param AS SELECT $1 AS n;
---error 0A000
 CREATE VIEW for_update AS SELECT * FROM source_t FOR UPDATE;
+--connect probe
+--switch default
+BEGIN;
+SELECT * FROM for_update ORDER BY k;
+--switch probe
+--error 55P03
+SELECT k FROM source_t WHERE k=1 FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+--switch probe
+SELECT k FROM source_t WHERE k=1 FOR UPDATE NOWAIT;
+--disconnect probe
+--switch default
+DROP VIEW for_update;
 --let $columns = SELECT c.relname,a.attname,a.atttypid FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relkind='v' AND c.relnamespace='public'::regnamespace ORDER BY c.relname,a.attnum
 --eval $columns
 --let $rules = query_digest("SELECT * FROM pg_rewrite")

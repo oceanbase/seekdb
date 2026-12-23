@@ -1,0 +1,16 @@
+--disable_query_log
+begin;
+set work_mem='64kB';
+set enable_hashagg=off;
+explain (costs off) select distinct g%1000 from generate_series(0,9999) g;
+set enable_hashagg=on;
+set enable_sort=off;
+explain (costs off) select distinct g%1000 from generate_series(0,9999) g;
+explain (costs off) select distinct (g%1000)::text from generate_series(0,9999) g;
+select count(*) from (select distinct (g%1000)::text from generate_series(0,9999) g) t;
+create table labels(k int, a text, b text);
+insert into labels values (null,'',''),(null,null,''),(null,'',''),(1,'ab','c'),(1,'a','bc'),(1,'ab','c'),(0,'','');
+select * from (select distinct k,a,b,k as n from labels) t order by n,a,b;
+reset enable_sort;
+show enable_sort;
+rollback;

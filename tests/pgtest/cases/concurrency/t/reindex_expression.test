@@ -1,0 +1,28 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+create table reidx(k int, v int);
+insert into reidx values(1,1);
+create index concurrently expr_idx on reidx((k/v));
+begin;
+update reidx set v=2 where k=1;
+--switch waiter
+set lock_timeout='8s';
+--send
+reindex index concurrently expr_idx;
+--source include/wait_for_ddl_lock.inc
+--switch observer
+set lock_timeout='1500ms';
+insert into reidx values(2,3);
+--switch default
+commit;
+--switch waiter
+--reap
+--switch default
+--disconnect observer
+--disconnect waiter
+--kill
+--start
+select * from reidx order by k;
+--error 22012
+insert into reidx values(1,0);
+drop table reidx;

@@ -1,0 +1,10 @@
+proname	aggtransfn	aggmtransfn	aggminvtransfn	aggminitval
+agg_w	trans_w	trans_w	int4mi	1
+count
+1
+count
+0
+Warnings:
+NOTICE	00000	drop cascades to function agg_drop(integer)
+count
+0

@@ -1,0 +1,33 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (a.id = b.id)
+  ->  Seq Scan on versioned a
+        Filter: ((tag IS NOT NULL) AND (id IS NOT NULL) AND (v = 1))
+  ->  Materialize
+        ->  Seq Scan on versioned b
+              Filter: ((tag IS NOT NULL) AND (id IS NOT NULL) AND (v = 2))
+QUERY PLAN
+Seq Scan on pg_temp.versioned b
+  Output: b.id, b.v, b.tag, b.id, b.v, b.tag
+  Filter: ((b.id IS NOT NULL) AND (b.tag IS NOT NULL) AND (b.v = 1))
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (a.id = versioned.id)
+  ->  Seq Scan on versioned a
+  ->  Materialize
+        ->  Seq Scan on versioned
+              Filter: ((tag IS NOT NULL) AND (id IS NOT NULL) AND (v IS NOT NULL))
+id	id
+1	1
+1	1
+2	NULL
+3	3
+QUERY PLAN
+Nested Loop
+  Join Filter: (a.i <> b.i)
+  ->  Seq Scan on ids b
+        Filter: (i = 1)
+  ->  Seq Scan on ids a
+i	i
+2	1
+3	1

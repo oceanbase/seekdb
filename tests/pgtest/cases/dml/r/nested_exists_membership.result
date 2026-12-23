@@ -1,0 +1,18 @@
+QUERY PLAN
+Nested Loop Semi Join
+  Join Filter: (a.k = ANY (ARRAY(SubPlan array_1)))
+  ->  Seq Scan on lhs a
+  ->  Materialize
+        ->  Seq Scan on rhs b
+  SubPlan array_1
+    ->  Seq Scan on lookup c
+          Filter: (c.v = b.v)
+k	v
+1	1
+1	5
+2	2
+k	v
+3	1
+9	2
+k	v
+k	v

@@ -1,0 +1,22 @@
+v	sum	count	count	min	max	avg
+1	12	3	3	0	9	4.0000000000000000
+k	sum
+a	3
+b	9
+c	0
+NULL	10
+k	sum	count
+a	3	2
+b	9	1
+c	0	2
+NULL	10	1
+NULL	22	6
+k	count
+NULL	0
+k	count
+count
+2
+v	avg	count
+1	4.0000000000000000	3
+2	10.0000000000000000	2
+3	NULL	1

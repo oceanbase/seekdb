@@ -1,0 +1,16 @@
+id	seen	changed
+1	t	1
+id	grp	seen
+1	10	t
+2	10	t
+3	20	f
+id	grp
+id	grp	old_total
+1	20	1
+3	30	0
+remaining
+3
+id	before_delete
+3	3
+id	inserted	before_insert
+4	t	2

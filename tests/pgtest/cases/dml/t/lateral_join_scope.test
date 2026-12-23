@@ -1,0 +1,23 @@
+--disable_query_log
+create temp table j(k int);
+insert into j values (1),(2);
+--error 42P10
+select * from j a right join lateral generate_series(1,a.k) g on true;
+--error 42P10
+select * from j a full join generate_series(1,k) g on true;
+--error 42P10
+select * from j a right join lateral (select a.k) s on true;
+--error 42P10
+select * from j a full join lateral (select a.*) s on true;
+--error 42P10
+select * from j a right join (j b cross join lateral (select a.k) s) on true;
+--error 42P09
+select * from j a cross join (j a cross join lateral (select a.k) s);
+--error 42712
+select * from j a cross join (j a cross join lateral (select 1) s);
+--error 42803
+select * from j a, lateral (select max(a.k) from j b) s;
+--error 42803
+select * from j a, lateral (select (select max(a.k))) s;
+select a.k,s.m from j a, lateral (select max(b.k+a.k) m from j b) s order by 1;
+select * from j a left join generate_series(1,a.k) g on true order by 1,2;

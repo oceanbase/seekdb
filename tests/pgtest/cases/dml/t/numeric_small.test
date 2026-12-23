@@ -1,0 +1,9 @@
+--disable_query_log
+create table small_measures (x numeric);
+insert into small_measures values (1e-40),(1e-42);
+--kill
+--start
+select x from small_measures order by x;
+select 1e-40 + 1e-41 as sum, 1e-40 * 10 as product, 1e-40 / 2 as quotient, 1e-40 % 3e-41 as remainder;
+select pg_typeof(1.175494e-38) as type_name,1.175494e-38::float4 as small_real;
+drop table small_measures;

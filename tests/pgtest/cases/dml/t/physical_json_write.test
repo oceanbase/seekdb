@@ -1,0 +1,20 @@
+--disable_query_log
+begin;
+create temp table edits(k int, v int);
+create temp table changes(k int, v int);
+insert into changes values (2,5);
+prepare add_one(int) as insert into edits values($1,10);
+explain (format json) insert into edits values (1,10);
+explain (format json) execute add_one(1);
+select count(*) as untouched from edits;
+explain (format json, analyze) insert into edits values (1,10);
+explain (format json, analyze) execute add_one(3);
+explain (format json) update edits set v=v+1;
+explain (format json) delete from edits where k=3;
+explain (format json) merge into edits e using changes c on e.k=c.k when not matched then insert values(c.k,c.v);
+select * from edits order by k;
+explain (format json, analyze) update edits set v=v+1;
+explain (format json, analyze) delete from edits where k=3;
+explain (format json, analyze) merge into edits e using changes c on e.k=c.k when not matched then insert values(c.k,c.v);
+select * from edits order by k;
+rollback;

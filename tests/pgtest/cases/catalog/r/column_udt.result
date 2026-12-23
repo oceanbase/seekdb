@@ -1,0 +1,27 @@
+db	udt_schema	udt_name	db2	table_name	column_name
+t	pg_catalog	int4	t	records	k
+t	usage_info	code	t	records	label
+t	usage_info	state	t	records	phase
+t	pg_catalog	text	t	records	token
+t	pg_catalog	int4	t	summary	k
+t	usage_info	state	t	summary	phase
+ident
+information_schema.sql_identifier
+attnum	attname	atttypid
+1	udt_catalog	13476
+2	udt_schema	13476
+3	udt_name	13476
+4	table_catalog	13476
+5	table_schema	13476
+6	table_name	13476
+7	column_name	13476
+QUERY PLAN
+Result
+  Output: (current_database())::information_schema.sql_identifier, (c.relname)::information_schema.sql_identifier
+  Replaces: Join on l, r, a, c, nc, t, nt, bt, nbt
+  One-Time Filter: false
+count
+0
+k	k
+1	NULL
+2	NULL

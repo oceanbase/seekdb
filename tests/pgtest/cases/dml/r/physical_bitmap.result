@@ -1,0 +1,23 @@
+QUERY PLAN
+Bitmap Heap Scan on locators
+  Recheck Cond: (k < 3)
+  ->  Bitmap Index Scan on locators_k
+        Index Cond: (k < 3)
+QUERY PLAN
+[{"Plan":{"Alias":"locators","Node Type":"Bitmap Heap Scan","Plans":[{"Index Cond":"(k < 3)","Index Name":"locators_k","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"(k < 3)","Relation Name":"locators"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Alias":"locators","Node Type":"Bitmap Heap Scan","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Index Cond":"(k < 3)","Index Name":"locators_k","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"(k < 3)","Relation Name":"locators"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"locators","Node Type":"Bitmap Heap Scan","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Index Cond":"(k < 3)","Index Name":"locators_k","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"(k < 3)","Relation Name":"locators"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Alias":"locators","Filter":"(v > 0)","Node Type":"Bitmap Heap Scan","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Index Cond":"(k < 3)","Index Name":"locators_k","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"(k < 3)","Relation Name":"locators","Rows Removed by Filter":1.0}}]
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Bitmap Heap Scan on locators (actual rows=1.00 loops=1)
+        Recheck Cond: (k < 3)
+        ->  Bitmap Index Scan on locators_k (actual rows=3.00 loops=1)
+              Index Cond: (k < 3)
+k	v
+0	0
+1	9179
+2	8358

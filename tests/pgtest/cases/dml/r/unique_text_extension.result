@@ -1,0 +1,19 @@
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on docs d
+        Filter: (owner_id = 'bob'::text)
+count
+2
+count
+5
+count
+0
+count
+0
+name	id
+bob	a
+NULL	b
+bob	c
+NULL	d
+QUERY PLAN
+Seq Scan on docs d

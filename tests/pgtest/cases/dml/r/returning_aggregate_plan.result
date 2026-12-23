@@ -1,0 +1,68 @@
+QUERY PLAN
+Insert on pg_temp.metrics
+  Output: (SubPlan expr_1), (SubPlan expr_2)
+  ->  Result
+        Output: 1, '7'::bigint
+  SubPlan expr_1
+    ->  Aggregate
+          Output: max((old.v + n.n))
+          ->  Result
+                Output: (old.v + n.n)
+                ->  Function Scan on pg_catalog.generate_series n
+                      Output: n.n
+                      Function Call: generate_series(2, 5)
+  SubPlan expr_2
+    ->  Aggregate
+          Output: max((new.v + n_1.n))
+          ->  Result
+                Output: (new.v + n_1.n)
+                ->  Function Scan on pg_catalog.generate_series n_1
+                      Output: n_1.n
+                      Function Call: generate_series(2, 5)
+QUERY PLAN
+Update on pg_temp.metrics
+  Output: (SubPlan expr_1), (SubPlan expr_2), (SubPlan expr_3)
+  ->  Seq Scan on pg_temp.metrics
+        Output: (metrics.v + 1), metrics.ctid
+        Filter: (metrics.k = 1)
+  SubPlan expr_1
+    ->  Result
+          Output: (old.v = new.v)
+  SubPlan expr_2
+    ->  Aggregate
+          Output: max((old.v + n.n))
+          ->  Result
+                Output: (old.v + n.n)
+                ->  Function Scan on pg_catalog.generate_series n
+                      Output: n.n
+                      Function Call: generate_series(2, 5)
+  SubPlan expr_3
+    ->  Aggregate
+          Output: max((new.v + n_1.n))
+          ->  Result
+                Output: (new.v + n_1.n)
+                ->  Function Scan on pg_catalog.generate_series n_1
+                      Output: n_1.n
+                      Function Call: generate_series(2, 5)
+QUERY PLAN
+Delete on pg_temp.metrics
+  Output: (SubPlan expr_1), (SubPlan expr_2)
+  ->  Seq Scan on pg_temp.metrics
+        Output: metrics.ctid
+        Filter: (metrics.k = 1)
+  SubPlan expr_1
+    ->  Aggregate
+          Output: max((old.v + n.n))
+          ->  Result
+                Output: (old.v + n.n)
+                ->  Function Scan on pg_catalog.generate_series n
+                      Output: n.n
+                      Function Call: generate_series(2, 5)
+  SubPlan expr_2
+    ->  Aggregate
+          Output: max((new.v + n_1.n))
+          ->  Result
+                Output: (new.v + n_1.n)
+                ->  Function Scan on pg_catalog.generate_series n_1
+                      Output: n_1.n
+                      Function Call: generate_series(2, 5)

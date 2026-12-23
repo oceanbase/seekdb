@@ -1,0 +1,9 @@
+--disable_query_log
+BEGIN;
+SET TIME ZONE 'America/New_York';
+SELECT to_char(timestamp '0001-01-01 BC','CC YYYY IYYY IDDD AD DAY Dy DY FMDAY Month FMMONTH RM W IW WW') AS bc, to_char(timestamp '2016-01-02','YYYY IYYY IW ID IDDD DDD WW Q') AS iso;
+SELECT to_char(timestamp '2024-11-11 12:01:02.123456','HH:MI:SS.MS AM HH24 SSSSS YYYYth DDth "at" FMDDth FF4') AS ordinal, to_char(timestamptz '2024-07-04 12:00','TZ tz TZH:TZM OF') AS tz;
+SELECT to_char(interval '-1 mon','FMRM') AS previous, to_char(interval '-12 months','FMRM') AS prior_year, to_char(interval '15 months','YYYY-MM-FMRM') AS next_year;
+SELECT to_char(timestamp 'infinity','YYYY') IS NULL AS missing, to_char(interval '-infinity','HH24') IS NULL AS infinite;
+SELECT to_char(interval '2 months 5 days 26:59:32','YYYY MM DD HH24:MI:SS') AS elapsed;
+ROLLBACK;

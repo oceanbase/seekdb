@@ -1,0 +1,13 @@
+--disable_query_log
+create table candidates(n integer);
+insert into candidates values (null),(1),(2),(3);
+create table choices(n integer, v int generated always as (nullif(n,0)) virtual);
+select n from candidates where n not in (select v from choices) order by n nulls last;
+insert into choices values (2),(2);
+select n from candidates where n not in (select v from choices) order by n;
+insert into choices values (0);
+select n from candidates where n not in (select v from choices);
+select n from candidates where n in (select v from choices);
+select n from candidates c where exists (select 1 from choices s where s.v = 2 and s.n < c.n);
+select n,v from choices group by grouping sets(n,v) order by n nulls first,v nulls first;
+drop table choices,candidates;

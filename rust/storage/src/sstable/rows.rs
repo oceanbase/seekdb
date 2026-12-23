@@ -129,12 +129,16 @@ impl<'a> RowWriter<'a> {
         let upper_bound = self.table.limit / 2;
         let layout = self.table.layout.clone();
         let count = width(layout.as_deref());
-        let mut header = [tag; 5];
+        // Keep the version's writer beside the schema generation so it
+        // survives column projection without changing column ordinals.
+        let mut header = [tag; 9];
+        let mut header_len = 1;
         let mut values = Vec::with_capacity(count - 2);
         if let (0, Some(layout)) = (tag, layout.as_ref()) {
             let generation = u32::from_le_bytes(*payload.last_chunk().ok_or(InvalidData)?);
             if generation > layout.generation() { return Err(InvalidData.into()); }
-            header[1..].copy_from_slice(&generation.to_le_bytes());
+            header[1..5].copy_from_slice(&generation.to_le_bytes());
+            header_len = 5;
             let mut fields = Fields::new(payload).ok_or(InvalidData)?;
             for col in &layout.columns()[1..] {
                 values.push(if col.present(generation) {
@@ -143,7 +147,14 @@ impl<'a> RowWriter<'a> {
                     value.map_or(FlatDatum::Null, FlatDatum::RawBytes)
                 } else { FlatDatum::Nop });
             }
-            if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&header[1..])))
+            let mut trailer = fields.next_value().flatten().ok_or(InvalidData)?;
+            if let (Layout::WRITER_XID, Some(bytes)) = trailer {
+                if bytes.len() != 4 { return Err(InvalidData.into()); }
+                header[5..].copy_from_slice(bytes);
+                header_len = 9;
+                trailer = fields.next_value().flatten().ok_or(InvalidData)?;
+            }
+            if trailer != (Layout::GENERATION, Some(&header[1..5]))
                 || fields.next_value() != Some(None) { return Err(InvalidData.into()); }
         } else {
             values.push(FlatDatum::RawBytes(payload));
@@ -163,7 +174,7 @@ impl<'a> RowWriter<'a> {
         let spill = ordinals.iter().any(Option::is_some);
         let mut cells = Vec::with_capacity(count);
         cells.push(FlatDatum::RawBytes(&key));
-        cells.push(FlatDatum::RawBytes(if tag == 0 && layout.is_some() { &header[..] } else { &header[..1] }));
+        cells.push(FlatDatum::RawBytes(&header[..header_len]));
         cells.extend(values.into_iter().zip(&ordinals).map(|(value, ordinal)| match ordinal {
             Some(bytes) => FlatDatum::Outrow(bytes),
             None => value,
@@ -232,7 +243,7 @@ struct StoredRow {
 enum StoredValue {
     Inline(Arc<[u8]>),
     Overflow(crate::io::BlockObject),
-    Columns(u32, Vec<(u32, Option<StoredValue>)>),
+    Columns(u32, Option<[u8; 4]>, Vec<(u32, Option<StoredValue>)>),
 }
 
 impl StoredValue {
@@ -251,14 +262,18 @@ impl StoredValue {
 
     fn read(self) -> Result<Arc<[u8]>> {
         match self {
-            StoredValue::Columns(generation, fields) => {
+            StoredValue::Columns(generation, writer, fields) => {
                 let mut row = Encoder::with_capacity(20 + fields.len() * 16);
-                let mut size = storage_row::IMAGE_HEADER_BYTES;
+                let mut size = storage_row::IMAGE_HEADER_BYTES
+                    + writer.as_ref().map_or(0, |id| storage_row::field_size(Some(id)));
                 for (id, value) in fields {
                     let bytes = value.map(Self::read).transpose()?;
                     size += storage_row::field_size(bytes.as_deref());
                     if size > crate::sstable::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
                     row.push(id, bytes.as_deref()).ok_or(InvalidData)?;
+                }
+                if let Some(xid) = writer {
+                    row.push(Layout::WRITER_XID, Some(&xid)).ok_or(InvalidData)?;
                 }
                 Ok(Arc::from(row.finish_image(generation).ok_or(InvalidData)?))
             }
@@ -419,7 +434,7 @@ impl RowCursor {
         };
         if let Some((lo, hi)) = narrow {
             if let Some(data) = crate::sstable::directory::read(item, lo, hi)? {
-                let micro = crate::sstable::Micro::open(&data, &mut scratch, columns)?;
+                let micro = crate::sstable::Micro::open(&data, &mut scratch, columns, bounds)?;
                 self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
                 return Ok(rows);
             }
@@ -436,7 +451,7 @@ impl RowCursor {
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
         for position in first..end {
-            let micro = block.projected(position, &mut scratch, columns)?;
+            let micro = block.projected_range(position, &mut scratch, columns, bounds)?;
             self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
         }
         Ok(rows)
@@ -468,14 +483,16 @@ impl RowCursor {
             }
             let tag = micro.cell(position, 1)?.bytes()?;
             let deleted = match (tag, table.layout.as_deref()) {
-                ([0], None) | ([0, _, _, _, _], Some(_)) => false,
+                ([0], None) => false,
+                ([0, ..], Some(_)) if matches!(tag.len(), 5 | 9) => false,
                 ([1], _) => true,
                 _ => return Err(InvalidData.into()),
             };
             let payload = if matches!(self.selection, ReadSelection::Keys) {
                 StoredValue::Inline(Arc::default())
             } else if let (false, Some(layout)) = (deleted, &table.layout) {
-                let generation = u32::from_le_bytes(tag[1..].try_into().unwrap());
+                let generation = u32::from_le_bytes(tag[1..5].try_into().unwrap());
+                let writer = tag.get(5..9).map(|bytes| bytes.try_into().unwrap());
                 if generation > layout.generation() {
                     return Err(InvalidData.into());
                 }
@@ -493,7 +510,7 @@ impl RowCursor {
                     };
                     fields.push((col.id, value));
                 }
-                StoredValue::Columns(generation, fields)
+                StoredValue::Columns(generation, writer, fields)
             } else {
                 StoredValue::cell(table, micro.cell(position, 2)?)?
             };

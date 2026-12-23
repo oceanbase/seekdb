@@ -1,0 +1,32 @@
+QUERY PLAN
+HashAggregate
+  Group Key: "*VALUES*".column1
+  ->  Append
+        ->  Values Scan on "*VALUES*"
+        ->  Values Scan on "*VALUES*_1"
+x
+{1,4}
+{1,2}
+{1,3}
+QUERY PLAN
+HashSetOp Intersect
+  ->  Append
+        ->  Values Scan on "*VALUES*"
+        ->  Values Scan on "*VALUES*_1"
+x
+{1,2}
+x
+{1,3}
+v
+[0:1]={1,NULL}
+{1,NULL}
+NULL
+count
+501
+QUERY PLAN
+HashAggregate
+  Disabled: true
+  Group Key: ('123'::xid)
+  ->  Append
+        ->  Result
+        ->  Result

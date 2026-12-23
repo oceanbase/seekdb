@@ -1,0 +1,17 @@
+--disable_query_log
+create temp table cache_dst(k int primary key, v int);
+insert into cache_dst values(1,100);
+set plan_cache_mode=force_custom_plan;
+set enable_nestloop = off;
+prepare joined(int) as merge into cache_dst t using (select $1 as a) s on t.k=s.a when matched then update set v=t.v+10 when not matched then insert values(s.a, 20);
+explain(costs off,verbose) execute joined(1);
+explain(costs off,verbose,analyze,buffers off,timing off,summary off,format json) execute joined(1);
+select * from cache_dst order by k;
+prepare skip(int) as merge into cache_dst t using (select $1 as a) s on t.k=s.a when matched then do nothing;
+explain(costs off,verbose) execute skip(1);
+explain(costs off,verbose,analyze,buffers off,timing off,summary off,format json) execute skip(1);
+execute skip(1);
+select * from cache_dst order by k;
+select name,generic_plans,custom_plans from pg_prepared_statements order by name;
+deallocate all;
+drop table cache_dst;

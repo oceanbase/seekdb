@@ -1,0 +1,38 @@
+report_order
+Limit (actual rows=4.00 loops=1)
+  ->  Subquery Scan on s (actual rows=6.00 loops=1)
+        ->  Sort (actual rows=6.00 loops=1)
+              Sort Key: ranks.k DESC, ranks.id
+              Sort Method: top-N heapsort  Memory: measured
+              ->  Seq Scan on ranks (actual rows=60.00 loops=1)
+id	val
+26	val26
+35	val35
+44	val44
+53	val53
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: k, id
+        ->  Seq Scan on ranks
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: ranks.k, ranks.id
+        ->  Seq Scan on ranks
+QUERY PLAN
+Sort
+  Sort Key: ranks.id
+  ->  Seq Scan on ranks
+QUERY PLAN
+Limit
+  ->  Subquery Scan on s
+        ->  Sort
+              Sort Key: ranks.k DESC, ranks.id
+              ->  Seq Scan on ranks
+QUERY PLAN
+Limit (actual rows=0.00 loops=1)
+  ->  Subquery Scan on s (never executed)
+        ->  Sort (never executed)
+              Sort Key: ranks.k DESC, ranks.id
+              ->  Seq Scan on ranks (never executed)

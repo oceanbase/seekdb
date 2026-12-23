@@ -1,0 +1,38 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on items a
+  ->  Materialize
+        ->  Result
+              ->  Nested Loop Left Join
+                    ->  Seq Scan on items b
+                    ->  Materialize
+                          ->  Seq Scan on items d
+id	link	coalesce
+1	3	3
+1	3	3
+1	3	42
+1	3	42
+2	NULL	3
+2	NULL	3
+2	NULL	42
+2	NULL	42
+id	id	id
+1	1	1
+2	NULL	NULL
+id	id	id
+1	NULL	NULL
+2	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: ((b.link = 2) AND ((b.id = c.link) OR (b.id = 1)))
+  ->  Seq Scan on items b
+  ->  Materialize
+        ->  Seq Scan on items c
+QUERY PLAN
+Result
+  Replaces: Join on items, a, c
+  One-Time Filter: false
+?column?
+id
+1
+2

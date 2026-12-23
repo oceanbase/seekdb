@@ -1,0 +1,46 @@
+--disable_query_log
+create table parent (i int, id int, primary key(i,id));
+create table child (i int, id int, primary key(id),
+ foreign key(i,id) references parent(i,id) on update cascade on delete cascade,
+ constraint child_i unique(i) deferrable initially deferred);
+create table audit(n serial, op text, id int, was int, now_i int);
+--delimiter //
+create function log_cascade() returns trigger language plpgsql as $$
+begin
+ insert into audit(op,id,was,now_i) values(tg_op, old.id, old.i, new.i);
+ return null;
+end; $$//
+--delimiter ;
+create constraint trigger log_change after update or delete on child
+ deferrable initially deferred for each row execute function log_cascade();
+insert into parent values(1,1),(2,2);
+insert into child select * from parent;
+begin;
+update parent set i=3 where id=1;
+select * from child order by id;
+select count(*) from audit;
+savepoint s;
+delete from parent where id=2;
+select count(*) from audit;
+set constraints log_change immediate;
+select op,id,was,now_i from audit order by n;
+rollback to s;
+select count(*) from audit;
+commit;
+select op,id,was,now_i from audit order by n;
+begin;
+update parent set i=2 where id=1;
+select * from child order by id;
+update parent set i=3 where id=2;
+select count(*) from audit;
+set constraints all immediate;
+select op,id,was,now_i from audit order by n;
+commit;
+begin;
+update parent set i=2 where id=2;
+--error 23505
+commit;
+select * from child order by id;
+select op,id,was,now_i from audit order by n;
+drop table child,parent,audit;
+drop function log_cascade();

@@ -1,0 +1,23 @@
+--disable_query_log
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+create temp table mapping (id int unique, v int);
+insert into mapping values (2,12),(null,300),(3,13);
+analyze mapping;
+explain (verbose, costs off)
+select x.v from mapping a join mapping b on a.id=b.id
+join lateral (select * from (select b.v offset 0) offset 0) x on true;
+select x.v from mapping a join mapping b on a.id=b.id
+join lateral (select * from (select b.v offset 0) offset 0) x on true;
+select x.v from mapping a join mapping b on a.id=b.id
+join lateral (select * from (select a.v offset 0) offset 0) x on true;
+select x.v from mapping a join mapping b on a.id=b.id
+join lateral (select c.v from mapping c, (select b.v) offset 0) x on true;
+select x.v from mapping a join mapping b on a.id=b.id
+join lateral (select b.v offset 1) x on true;
+select x.v from mapping a join mapping b on a.id=b.id
+join lateral (select * from lateral (select b.v offset 0) offset 0) x on true;
+select * from (
+  select x.v from mapping a join mapping b on a.id=b.id
+  join lateral (select y.v from mapping c, lateral (select c.v offset 0) y offset 0) x on true
+) result order by v;

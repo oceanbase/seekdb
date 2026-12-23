@@ -1,0 +1,20 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"src","Node Type":"Seq Scan","Output":["src.k","src.v"],"Parent Relationship":"Outer","Relation Name":"src","Schema":"pg_temp"},{"Actual Loops":0,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.ctid"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"pg_temp"}],"Relation Name":"items","Schema":"pg_temp","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":0}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"src","Node Type":"Seq Scan","Output":["src.k","src.v"],"Parent Relationship":"Outer","Relation Name":"src","Schema":"pg_temp"},{"Actual Loops":2,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":0.5,"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.ctid"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"pg_temp"}],"Relation Name":"items","Schema":"pg_temp","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":1,"Tuples Skipped":0,"Tuples Updated":1}}]
+item	label	hidden
+7	seen	f
+8	hidden	t
+9	add	f
+QUERY PLAN
+[{"Plan":{"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["$1","$2","false"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.ctid"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"pg_temp"}],"Relation Name":"items","Schema":"pg_temp","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"pg_temp"}}]
+item	label	hidden
+7	seen	f
+8	hidden	t
+9	add	f
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["$1","$2","false"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.ctid"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"pg_temp"}],"Relation Name":"items","Schema":"pg_temp","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":1}}]
+item	label	hidden
+7	seen	f
+8	back	f
+9	add	f

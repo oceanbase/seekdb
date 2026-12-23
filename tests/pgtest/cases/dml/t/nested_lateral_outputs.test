@@ -1,0 +1,47 @@
+--disable_query_log
+create temp table pairs(p bigint,v bigint);
+create temp table bounds(c int);
+insert into pairs values (1,1),(2,1),(1,null),(4,2),(3,7);
+insert into bounds values (-1),(0),(1),(2),(3);
+vacuum pairs;
+vacuum bounds;
+explain (verbose, costs off)
+select * from
+  pairs c left join (
+    pairs a left join (select p, coalesce(v,8) as x from pairs b) ss1
+      on a.v = ss1.p
+    cross join
+    lateral (select p, coalesce(ss1.x,v) as y from pairs d) ss2
+  ) on c.v = ss2.p,
+  lateral (select ss2.y offset 0) ss3;
+select * from
+  pairs c left join (
+    pairs a left join (select p, coalesce(v,8) as x from pairs b) ss1
+      on a.v = ss1.p
+    cross join
+    lateral (select p, coalesce(ss1.x,v) as y from pairs d) ss2
+  ) on c.v = ss2.p,
+  lateral (select ss2.y offset 0) ss3
+order by 1,2,3,4,5,6,7,8,9;
+explain (verbose, costs off)
+select c.*,a.*,ss1.p,ss2.p,ss3.* from
+  pairs c left join (
+    pairs a left join
+      (select p, coalesce(v,c) as x from pairs b, bounds b2
+       where p < c) ss1
+      on a.v = ss1.p
+    cross join
+    lateral (select p, coalesce(ss1.x,v) as y from pairs d) ss2
+  ) on c.v = ss2.p,
+  lateral (select * from bounds i where ss2.y > c) ss3;
+select c.*,a.*,ss1.p,ss2.p,ss3.* from
+  pairs c left join (
+    pairs a left join
+      (select p, coalesce(v,c) as x from pairs b, bounds b2
+       where p < c) ss1
+      on a.v = ss1.p
+    cross join
+    lateral (select p, coalesce(ss1.x,v) as y from pairs d) ss2
+  ) on c.v = ss2.p,
+  lateral (select * from bounds i where ss2.y > c) ss3
+order by 1,2,3,4,5,6,7;

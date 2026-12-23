@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE watched (id int PRIMARY KEY, qty int, cost int, tag text);
+INSERT INTO watched VALUES(1,2,3,'old');
+CREATE TABLE watch_history (r watched);
+--delimiter //
+CREATE FUNCTION watch_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO watch_history VALUES (NEW);
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER watch_row AFTER UPDATE OF cost,qty ON watched FOR EACH ROW EXECUTE FUNCTION watch_change();
+SELECT tgattr,pg_get_triggerdef(oid,true) AS def FROM pg_trigger WHERE tgrelid='watched'::regclass;
+UPDATE watched SET tag='noop';
+UPDATE watched SET qty=qty;
+--kill
+--start
+UPDATE watched SET tag='skipped';
+UPDATE watched SET cost=9,qty=4;
+SELECT r FROM watch_history ORDER BY (r).cost;
+--error 42703
+CREATE TRIGGER bad_row AFTER UPDATE OF missing ON watched FOR EACH ROW EXECUTE FUNCTION watch_change();
+--error 42701
+CREATE TRIGGER twice AFTER UPDATE OF qty,qty ON watched FOR EACH ROW EXECUTE FUNCTION watch_change();
+DROP TABLE watch_history;
+DROP TABLE watched;
+DROP FUNCTION watch_change();

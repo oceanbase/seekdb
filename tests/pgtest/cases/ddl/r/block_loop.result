@@ -1,0 +1,16 @@
+Warnings:
+NOTICE	00000	id 1 changed a to a-2
+NOTICE	00000	id 2 changed a to a-3
+NOTICE	00000	id 4 changed b to b-1
+id	tag
+1	a-2
+2	a-3
+3	a-1
+4	b-1
+5	c
+id	tag
+1	a-2
+2	a-3
+3	a-1
+4	b-1
+5	c

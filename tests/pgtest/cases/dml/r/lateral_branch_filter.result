@@ -1,0 +1,66 @@
+QUERY PLAN
+Nested Loop
+  Output: u.v, s.keep, s.n
+  ->  Seq Scan on pg_temp.inputs u
+        Output: u.v
+        Filter: (u.v >= 0)
+  ->  Append
+        Output: s.keep, s.n
+        ->  Result
+              Output: (u.v > 2), 10
+              ->  Result
+                    Filter: (u.v > 2)
+                    ->  Sort
+                          Output: random()
+                          Sort Key: random()
+                          ->  Result
+                                Output: random()
+        ->  Result
+              Output: true, 20
+v	keep	n
+1	t	20
+3	t	10
+3	t	10
+3	t	20
+3	t	20
+v	keep	n
+3	t	10
+3	t	10
+v	keep	n
+3	t	10
+3	t	10
+v	keep	n
+3	t	10
+3	t	10
+QUERY PLAN
+Sort
+  Output: u.v, s.keep, s.n
+  Sort Key: u.v, s.n
+  ->  Nested Loop
+        Output: u.v, s.keep, s.n
+        Filter: s.keep
+        ->  Seq Scan on pg_temp.inputs u
+              Output: u.v
+        ->  Limit
+              Output: s.keep, s.n
+              ->  Append
+                    Output: s.keep, s.n
+                    ->  Result
+                          Output: (u.v > 2), 10
+                    ->  Result
+                          Output: true, 20
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["u.v","s.keep","s.n"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Filter":"s.keep","Join Type":"Inner","Node Type":"Nested Loop","Output":["u.v","s.keep","s.n"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Alias":"u","Node Type":"Seq Scan","Output":["u.v"],"Parent Relationship":"Outer","Relation Name":"inputs","Schema":"pg_temp"},{"Actual Loops":5,"Actual Rows":1.0,"Node Type":"Limit","Output":["s.keep","s.n"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":5,"Actual Rows":1.0,"Node Type":"Append","Output":["s.keep","s.n"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":5,"Actual Rows":1.0,"Node Type":"Result","Output":["(u.v > 2)","10"],"Parent Relationship":"Member"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Output":["true","20"],"Parent Relationship":"Member"}]}]}],"Rows Removed by Filter":3.0}],"Sort Key":["u.v","s.n"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+QUERY PLAN
+Sort (actual rows=2.00 loops=1)
+  Sort Key: u.v, s.n
+  Sort Method: heapsort  Memory: 1kB
+  ->  Nested Loop (actual rows=2.00 loops=1)
+        ->  Seq Scan on inputs u (actual rows=5.00 loops=1)
+        ->  Append (actual rows=0.40 loops=5)
+              ->  Result (actual rows=0.40 loops=5)
+                    ->  Result (actual rows=0.40 loops=5)
+                          Filter: (u.v > 2)
+                          Rows Removed by Filter: 1
+              ->  Result (actual rows=0.00 loops=5)
+                    One-Time Filter: false

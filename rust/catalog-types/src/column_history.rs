@@ -19,9 +19,11 @@ pub enum ColumnKind {
     Float8,
     Date,
     Composite,
+    Range,
     NamedEnum,
     CatalogScalar(sql_types::postgres::Oid),
     PgTimestamp,
+    PgTimestampTz,
     Signed(sql_types::IntegerWidth),
     Float4,
     Varbinary,
@@ -39,18 +41,24 @@ impl ColumnKind {
     pub fn from_type(ty: &sql_types::SqlType) -> Option<(Self, u32)> {
         use sql_types::{postgres::Oid, IntegerWidth, LobSize};
         let ty = ty.base_type();
+        if ty.range_subtype().is_some() {
+            return Some((Self::Range, 64));
+        }
         if ty.is_composite() || ty.record_element().is_some() {
             return Some((Self::Composite, u16::MAX.into()));
         }
         if ty.is_named_enum() {
             return Some((Self::NamedEnum, 4));
         }
-        let lob = LobSize::Normal;
+        // Unbounded PostgreSQL text and bytea must fit any payload the
+        // row codec can store. The codec checks the combined encoded row.
+        let lob = ty.lob_size().unwrap_or(LobSize::Medium);
         Some(match ty.builtin()? {
             Oid::BOOL => (ColumnKind::Boolean, 1),
             Oid::FLOAT4 => (ColumnKind::Float4, 4),
             Oid::FLOAT8 => (ColumnKind::Float8, 8),
             Oid::DATE => (ColumnKind::Date, 10),
+            Oid::TIMESTAMPTZ => (ColumnKind::PgTimestampTz, ty.typmod().try_into().unwrap_or(7)),
             Oid::TIMESTAMP => (ColumnKind::PgTimestamp, ty.typmod().try_into().unwrap_or(7)),
             Oid::INT2 => (ColumnKind::Signed(IntegerWidth::I16), 6),
             Oid::INT4 => (ColumnKind::Signed(IntegerWidth::I32), 11),
@@ -68,17 +76,19 @@ impl ColumnKind {
         let width = match ty {
             Oid::CHAR => 1,
             Oid::NAME => 63,
-            Oid::REFCURSOR => u16::MAX.into(),
-            Oid::POINT | Oid::INET | Oid::CIDR => 64,
+            Oid::INT4_RANGE | Oid::POINT | Oid::INET | Oid::CIDR => 64,
             Oid::NUMERIC => 68,
-            Oid::LSEG | Oid::BOX | Oid::INTERVAL => 160,
-            Oid::POINT_ARRAY | Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::NUMERIC_ARRAY => u16::MAX.into(),
+            Oid::LINE | Oid::LSEG | Oid::BOX | Oid::CIRCLE | Oid::INTERVAL => 160,
+            Oid::BIT | Oid::VARBIT | Oid::INET_ARRAY | Oid::CIDR_ARRAY | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => u16::MAX.into(),
             Oid::MONEY => 20,
-            Oid::XID8 => 20,
+            Oid::XID8 | Oid::OID8 => 20,
             Oid::PG_LSN => 17,
             Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::REGTYPE | Oid::XID | Oid::CID => 10,
+            Oid::UUID => 16,
+            Oid::MACADDR => 6,
+            Oid::MACADDR8 => 8,
             Oid::TID => 18,
-            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSON | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY => u16::MAX.into(),
+            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSONB | Oid::JSON | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::BPCHAR | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::UUID_ARRAY | Oid::BYTEA_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::TEXT_ARRAY | Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NAME_ARRAY | Oid::CHAR_ARRAY | Oid::ACLITEM_ARRAY => u16::MAX.into(),
             _ => return None,
         };
         Some((Self::CatalogScalar(ty), width))
@@ -91,6 +101,7 @@ impl ColumnKind {
             Self::CatalogScalar(ty) => Some(ty.sql_type()),
             Self::Date => Some(Oid::DATE.sql_type()),
             Self::PgTimestamp => Oid::TIMESTAMP.declared(size),
+            Self::PgTimestampTz => Oid::TIMESTAMPTZ.declared(size),
             Self::Float8 => Some(Oid::FLOAT8.sql_type()),
             Self::Boolean => Some(Oid::BOOL.sql_type()),
             Self::Signed(width) => SqlType::integer(width),
@@ -119,7 +130,10 @@ impl ColumnKind {
                     | Self::Float8
                     | Self::Date
                     | Self::PgTimestamp
+                    | Self::PgTimestampTz
                     | Self::CatalogScalar(_)
+                    | Self::NamedEnum
+                    | Self::Composite
             )
     }
 
@@ -322,6 +336,16 @@ pub struct ColumnStorage {
     pub has_current_default: bool,
     pub current_default_is_expression: bool,
     pub current_default: Vec<u8>,
+}
+
+impl ColumnStorage {
+    /// A new expression changes future writes only. The missing value for
+    /// older tuples belongs to the generation that introduced the column.
+    pub fn replace_default_expression(&mut self, expression: Option<Vec<u8>>) {
+        self.has_current_default = expression.is_some();
+        self.current_default_is_expression = expression.is_some();
+        self.current_default = expression.unwrap_or_default();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

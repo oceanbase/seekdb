@@ -1,0 +1,40 @@
+--disable_query_log
+SET enable_partitionwise_join = on;
+CREATE TABLE lv_x (a int, b int, c varchar) PARTITION BY RANGE (a);
+CREATE TABLE lv_x0 PARTITION OF lv_x FOR VALUES FROM (0) TO (10);
+CREATE TABLE lv_x1 PARTITION OF lv_x FOR VALUES FROM (10) TO (20) PARTITION BY LIST(c);
+CREATE TABLE lv_x1a PARTITION OF lv_x1 FOR VALUES IN ('x','y');
+CREATE TABLE lv_x1b PARTITION OF lv_x1 FOR VALUES IN ('z');
+CREATE TABLE lv_x2 PARTITION OF lv_x FOR VALUES FROM (20) TO (30) PARTITION BY RANGE(b);
+CREATE TABLE lv_x2a PARTITION OF lv_x2 FOR VALUES FROM (0) TO (5);
+CREATE TABLE lv_x2b PARTITION OF lv_x2 FOR VALUES FROM (5) TO (10);
+CREATE TABLE lv_y (d int, e int, f varchar) PARTITION BY RANGE (e);
+CREATE TABLE lv_y0 PARTITION OF lv_y FOR VALUES FROM (0) TO (10);
+CREATE TABLE lv_y1 PARTITION OF lv_y FOR VALUES FROM (10) TO (20) PARTITION BY LIST(f);
+CREATE TABLE lv_y1a PARTITION OF lv_y1 FOR VALUES IN ('x','y');
+CREATE TABLE lv_y1b PARTITION OF lv_y1 FOR VALUES IN ('z');
+CREATE TABLE lv_y2 PARTITION OF lv_y FOR VALUES FROM (20) TO (30) PARTITION BY RANGE(d);
+CREATE TABLE lv_y2a PARTITION OF lv_y2 FOR VALUES FROM (0) TO (5);
+CREATE TABLE lv_y2b PARTITION OF lv_y2 FOR VALUES FROM (5) TO (10);
+INSERT INTO lv_x VALUES (2,0,'x'),(10,0,'x'),(10,0,'y'),(13,0,'z'),(21,0,'z'),(21,7,'y'),(24,0,NULL);
+INSERT INTO lv_y VALUES (2,2,'x'),(10,10,'x'),(0,10,'z'),(0,13,'z'),(8,21,'z'),(0,21,'y'),(0,24,NULL);
+ANALYZE lv_x;
+ANALYZE lv_y;
+SELECT x.a,x.c,y.e,y.f FROM lv_x x JOIN lv_y y ON x.a=y.e WHERE x.b=0 ORDER BY x.a,x.c,y.e,y.f;
+SELECT x.a,x.c,y.e,y.f FROM lv_x x,lv_y y WHERE x.a=y.d AND x.a=y.e AND x.c=y.f ORDER BY x.a,y.e;
+SELECT x.a,x.c,y.e,y.f FROM lv_x x LEFT JOIN lv_y y ON x.a=y.e AND x.c=y.f WHERE x.b=0 ORDER BY x.a,x.c,y.e;
+SELECT x.a,x.c,y.e,y.f FROM lv_x x RIGHT JOIN lv_y y ON x.a=y.e AND x.c=y.f WHERE y.d=0 ORDER BY x.a,x.c,y.e,y.f;
+SELECT x.a,x.c,y.e,y.f FROM (SELECT * FROM lv_x WHERE b=0) x FULL JOIN (SELECT * FROM lv_y WHERE d=0) y ON x.a=y.e AND x.c=y.f ORDER BY x.a,x.c,y.e,y.f;
+SELECT x.a,x.c,y.e,y.f FROM (SELECT * FROM lv_x WHERE a=1 AND a=2) x RIGHT JOIN lv_y y ON x.a=y.e AND x.b=y.d AND x.c=y.f ORDER BY y.e,y.f;
+SELECT x.a,x.c,s.ym,s.zt,s.lowest FROM lv_x x LEFT JOIN LATERAL
+  (SELECT y.a AS ya, y.c AS yc, y.b AS ym, z.d AS zt, least(x.a,y.a,z.e) AS lowest
+     FROM lv_x y JOIN lv_y z ON y.a=z.e AND y.c=z.f) s
+  ON x.a=s.ya AND x.c=s.yc WHERE x.b=0 ORDER BY x.a,x.c,s.ym,s.zt;
+SELECT count(*) FROM lv_x x LEFT JOIN LATERAL
+  (SELECT x.b AS bx,y.* FROM lv_y y) s
+  ON x.a=s.e AND x.b=s.d AND x.c=s.f WHERE s.bx=s.d;
+SELECT x.a,x.b,x.c,s.a,s.b,s.c FROM lv_x x JOIN LATERAL
+  (SELECT * FROM lv_x y TABLESAMPLE SYSTEM (100+0*x.a) REPEATABLE(x.b)) s
+  ON x.a=s.a AND x.b=s.b AND x.c=s.c ORDER BY x.a,x.b,x.c;
+DROP TABLE lv_x,lv_y;
+RESET enable_partitionwise_join;

@@ -1,0 +1,9 @@
+--disable_query_log
+SELECT bit_and(i::smallint), bit_or(i), bit_xor(i::bigint), bit_or(i) FILTER (WHERE i < 3)
+FROM (VALUES (3),(5),(NULL),(1)) v(i);
+SELECT bit_and(b), bit_or(b), bit_xor(b) FROM (VALUES (B'0101'),(B'1010'),(B'0001')) v(b);
+SELECT bit_xor(i), bit_and(i), bit_or(i) FROM (VALUES (NULL::int)) v(i);
+SELECT booland_statefunc(true, false), boolor_statefunc(true, false), booland_statefunc(NULL, true), boolor_statefunc(false, NULL);
+SELECT min(row(i,v)), max(row(i,v)), max(row(v,i))
+FROM (VALUES (2,1),(10,NULL),(10,3),(4,100)) t(i,v);
+SELECT max(row(i,v)), min(row(i,v)) FROM (VALUES (1,2),(1,10),(1,3)) t(i,v);

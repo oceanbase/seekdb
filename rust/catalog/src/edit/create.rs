@@ -122,6 +122,9 @@ impl CatalogEdit<'_> {
         }
         let primary = schema.primary_key().is_some();
         class.relhasindex = (primary || !indexes.is_empty()).into();
+        if indexes.iter().any(|i| i.timing != crate::ConstraintTiming::Immediate) {
+            class.relhastriggers = 1;
+        }
         w.reconcile_toast(&mut class, schema, false)?;
         w.insert_relation(&class)?;
         self.write_attributes(&class, schema, not_null, parent.map(|(_, _, names)| names))?;

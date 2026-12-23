@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE flags (n int, p bool, q bool, r bool);
+INSERT INTO flags VALUES
+  (1, 1 < 2, 2 <> 2, NULL::int = 1),
+  (2, 3 < 2, current_user = session_user, 1 IS NOT NULL);
+SELECT * FROM flags ORDER BY n;
+DROP TABLE flags;

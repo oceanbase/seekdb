@@ -1,0 +1,10 @@
+pad	bytes
+61	007f80ff
+escaped	tail
+61005cff	00
+last_byte	first_byte
+255	0
+absent	ignored	empty_size
+NULL	NULL	0
+roundtrip
+616263

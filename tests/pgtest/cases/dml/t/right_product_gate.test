@@ -1,0 +1,18 @@
+--disable_query_log
+create temp table samples(k int);
+create temp table ids(n int);
+insert into samples values (4),(8);
+insert into ids values (2),(3);
+explain (costs off)
+select x.v, i.n from (select k/2 as v from samples s) x right join ids i on true where current_user is not null;
+select x.v, i.n from (select k/2 as v from samples s) x right join ids i on true where current_user is not null;
+select x.v, i.n from (select k/(k-k) as v from samples s) x right join ids i on true where current_user is null;
+explain (costs off)
+select i.n, j.k from ids i left join
+ (samples p join (select k from samples s) j on p.k=j.k)
+ on false;
+select i.n, j.k from ids i left join
+ (samples p join (select k/(k-k) as k from samples s) j on p.k=j.k)
+ on false;
+delete from samples;
+select x.v, i.n from (select k/2 as v from samples s) x right join ids i on true where current_user is not null;

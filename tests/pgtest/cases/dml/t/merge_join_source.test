@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE dst(k int, payload text);
+CREATE TEMP TABLE ids(key int, v text);
+CREATE TEMP TABLE items(id int, v text, active boolean);
+INSERT INTO dst VALUES (3,'three'),(1,'one'),(1,'other');
+INSERT INTO ids VALUES (3,'C'),(1,'A'),(2,'B'),(4,'D');
+INSERT INTO items VALUES (1,'a',true),(2,'b',true),(3,'c',true),(4,'d',false);
+MERGE INTO dst d USING ids a JOIN items b ON a.key=b.id AND b.active
+ON d.k=b.id
+WHEN MATCHED AND d.payload = 'other' THEN DELETE
+WHEN MATCHED THEN UPDATE SET payload=a.v||b.v
+WHEN NOT MATCHED THEN INSERT VALUES (b.id,b.v||a.v)
+RETURNING merge_action(),old,new,a.v,b.v;
+SELECT * FROM dst ORDER BY k;
+MERGE INTO dst d USING (SELECT key, v, '!' AS tag FROM ids) a FULL JOIN items b ON a.key=b.id+2
+ON d.k=a.key
+WHEN NOT MATCHED THEN INSERT VALUES (a.key,a.tag||b.v)
+RETURNING a.key,a.v,b.id,b.v,new;
+SELECT * FROM dst ORDER BY k,payload;

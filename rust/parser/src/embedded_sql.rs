@@ -92,7 +92,7 @@ pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
             (!misplaced_into && (!targets.is_empty() || into.is_none())).then_some(targets)
         }
         Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete
-        | Kind::Begin | Kind::Commit | Kind::Rollback | Kind::Savepoint
+        | Kind::Begin | Kind::PrepareTransaction | Kind::Commit | Kind::Rollback | Kind::Savepoint
         | Kind::ReleaseSavepoint | Kind::RollbackSavepoint | Kind::Diagnostics
         | Kind::Prepare | Kind::Execute | Kind::Deallocate
         | Kind::Explain | Kind::ShowTables | Kind::ShowColumns | Kind::ShowVariables
@@ -239,7 +239,7 @@ impl<'a> PlSqlExpression<'a> {
         if !matches!(root.kind, Kind::Binary | Kind::Unary | Kind::Case | Kind::If | Kind::IsNull
             | Kind::GetUserVariable | Kind::SystemVariable
             | Kind::CurrentTimestamp | Kind::CurrentTime | Kind::CurrentDate
-            | Kind::Cast | Kind::Is | Kind::In | Kind::Between | Kind::Function)
+            | Kind::Cast | Kind::Is | Kind::In | Kind::Between | Kind::Function | Kind::ArraySubscript)
         {
             return None;
         }
@@ -393,6 +393,7 @@ fn pl_scalar_syntax(
             Kind::Column if in_routine && !name_is_wildcard(node) && name_parts(node).len() == 1 => {}
             Kind::Column if matches!(scope, PlScalarScope::Trigger) && trigger_field_reference(node).is_some() => {}
             Kind::Parenthesized | Kind::Unary | Kind::Between | Kind::In | Kind::Is
+            | Kind::ArraySubscript | Kind::ArraySlice
             | Kind::ExprList | Kind::Case | Kind::WhenList | Kind::When => {
                 pending.extend(&node.children);
             }
@@ -485,6 +486,7 @@ fn is_pl_scalar_query(expression: &Node) -> bool {
                 Kind::Column | Kind::GetUserVariable | Kind::UserVariable
                 | Kind::SystemVariable | Kind::Missing => {}
                 Kind::Parenthesized | Kind::Binary | Kind::Unary | Kind::Between | Kind::In
+                | Kind::ArraySubscript | Kind::ArraySlice
                 | Kind::Is | Kind::Exists | Kind::Any | Kind::All | Kind::ExprList
                 | Kind::Case | Kind::WhenList | Kind::When => {
                     pending.extend(node.children.iter().map(|child| (child, false)));

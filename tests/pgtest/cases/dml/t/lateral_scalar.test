@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TABLE items(id int PRIMARY KEY, parent_id int);
+INSERT INTO items VALUES(1,NULL),(2,1),(3,1),(4,2);
+SELECT p.id,ch.val FROM items p CROSS JOIN LATERAL (SELECT p.id AS val) ch ORDER BY p.id;
+SELECT p.id,ch.val FROM items p CROSS JOIN LATERAL (SELECT (SELECT count(*) FROM items) AS val) ch ORDER BY p.id;
+SELECT p.id,ch.val FROM items p CROSS JOIN LATERAL (SELECT (SELECT count(*) FROM items ci WHERE ci.parent_id=p.id) AS val) ch ORDER BY p.id;
+SELECT p.id,ch.val FROM items p CROSS JOIN LATERAL (SELECT (SELECT ci.id FROM items ci WHERE ci.id=p.id) AS val) ch ORDER BY p.id;
+SELECT p.id,ch.val FROM items p CROSS JOIN LATERAL (SELECT CASE WHEN p.id=1 THEN (SELECT count(*) FROM items ci WHERE ci.parent_id=p.id) ELSE 0 END AS val) ch ORDER BY p.id;
+SELECT p.id,ch.val FROM items p CROSS JOIN LATERAL (SELECT count(*) AS n FROM items ci WHERE ci.parent_id=p.id) agg CROSS JOIN LATERAL (SELECT agg.n AS val) ch ORDER BY p.id;
+SELECT p.id,ch.val FROM items p CROSS JOIN LATERAL (SELECT count(*) AS n FROM items ci WHERE ci.parent_id=p.id) agg CROSS JOIN LATERAL (SELECT CASE WHEN agg.n>0 THEN (SELECT count(*) FROM items ci WHERE ci.parent_id=p.id) ELSE 0 END AS val) ch ORDER BY p.id;
+SELECT p.id,q.v FROM items p CROSS JOIN LATERAL (SELECT d.v FROM (SELECT p.id AS v) d) q ORDER BY p.id;
+SELECT p.id,q.v FROM items p LEFT JOIN LATERAL (SELECT d.v FROM (SELECT i.id AS v FROM items i WHERE i.parent_id=p.id) d ORDER BY d.v DESC LIMIT 1) q ON true ORDER BY p.id;
+SELECT p.id,q.v FROM items p LEFT JOIN LATERAL (SELECT d.v FROM ((SELECT i.id AS v,1 AS pr FROM items i WHERE i.parent_id=p.id ORDER BY i.id DESC LIMIT 1) UNION ALL (SELECT i.id AS v,0 AS pr FROM items i WHERE i.id=p.id AND i.id<>4 LIMIT 1)) d ORDER BY pr DESC LIMIT 1) q ON true ORDER BY p.id;
+SELECT p.id,q.v FROM items p CROSS JOIN LATERAL (SELECT d.v FROM (SELECT 5 AS v) d) q ORDER BY p.id;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT p.id,q.v FROM items p LEFT JOIN LATERAL (SELECT d.v FROM ((SELECT i.id AS v,1 AS pr FROM items i WHERE i.parent_id=p.id ORDER BY i.id DESC LIMIT 1) UNION ALL (SELECT i.id AS v,0 AS pr FROM items i WHERE i.id=p.id AND i.id<>4 LIMIT 1)) d ORDER BY pr DESC LIMIT 1) q ON true ORDER BY p.id;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) SELECT p.id,q.v FROM items p LEFT JOIN LATERAL (SELECT d.v FROM ((SELECT i.id AS v,1 AS pr FROM items i WHERE i.parent_id=p.id ORDER BY i.id DESC LIMIT 1) UNION ALL (SELECT i.id AS v,0 AS pr FROM items i WHERE i.id=p.id AND i.id<>4 LIMIT 1)) d ORDER BY pr DESC LIMIT 1) q ON true ORDER BY p.id;
+DROP TABLE items;

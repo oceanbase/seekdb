@@ -158,9 +158,6 @@ impl<'a> Triggers<'a> {
                     old: old.as_deref(),
                     new: new.as_deref(),
                 };
-                if action.deferred && self.session.defer_insert(&call, self.settings, pending)? {
-                    continue;
-                }
                 self.session.run_trigger(self.tx, call, self.settings, pending)?;
             }
         }

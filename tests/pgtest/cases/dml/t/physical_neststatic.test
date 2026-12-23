@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create temp table nout(i int primary key);
+--delimiter //
+CREATE FUNCTION trace_nested_static() RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  FOR line IN EXPLAIN (COSTS OFF,FORMAT JSON) SELECT i FROM nout LOOP
+    RETURN NEXT line;
+  END LOOP;
+  FOR line IN EXPLAIN (COSTS OFF,ANALYZE,TIMING OFF,BUFFERS OFF,SUMMARY OFF) INSERT INTO nout VALUES (3) RETURNING i LOOP
+    RETURN NEXT line;
+  END LOOP;
+END;
+$$//
+--delimiter ;
+select * from trace_nested_static();
+select * from nout order by i;
+rollback;

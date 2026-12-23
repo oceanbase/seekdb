@@ -1,0 +1,31 @@
+code	qty	label	tag	code	qty	label	tag
+5	3	a	high	5	30	a	high
+5	4	b	high	5	30	b	high
+code	qty	label	tag
+code	qty	label	tag	code	qty	label	tag	code	qty	label	tag	?column?
+2	1	d	low	2	7	d	low	2	7	d	low	6
+code	qty	label
+5	30	a
+5	30	b
+NULL	20	c
+2	7	d
+QUERY PLAN
+Update on pg_temp.tagged
+  Output: old.code, old.qty, old.label, old.tag, new.code, new.qty, new.label, new.tag, tagged.code, tagged.qty, tagged.label, tagged.tag
+  ->  Hash Join
+        Output: (stocks.qty + 3), ROW(stocks.code, stocks.qty, stocks.label, tags.category), stocks.ctid, tags.ctid
+        Hash Cond: (tags.ref = stocks.code)
+        ->  Seq Scan on pg_temp.tags
+              Output: tags.category, tags.ctid, tags.ref
+        ->  Hash
+              Output: stocks.qty, stocks.code, stocks.label, stocks.ctid
+              ->  Seq Scan on pg_temp.stocks
+                    Output: stocks.qty, stocks.code, stocks.label, stocks.ctid
+                    Filter: (stocks.qty = 7)
+code	qty	label	tag	code	qty	label	tag	code	qty	label	tag
+2	7	d	low	2	10	d	low	2	10	d	low
+code	qty	label
+5	30	a
+5	30	b
+NULL	20	c
+2	11	d

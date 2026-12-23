@@ -1,0 +1,50 @@
+k	x	y	k	k
+3	NULL	3	3	3
+NULL	NULL	NULL	0	0
+NULL	NULL	NULL	1	1
+NULL	NULL	NULL	NULL	NULL
+k	x	y	k	k
+0	1	1	NULL	0
+0	1	1	NULL	0
+0	1	1	NULL	0
+0	1	1	NULL	0
+0	1	1	NULL	1
+0	1	1	NULL	1
+k	y	k
+0	0	0
+1	1	1
+3	3	3
+NULL	NULL	NULL
+QUERY PLAN
+Hash Right Join
+  Output: 9
+  Hash Cond: (c.k = p.k)
+  ->  Hash Right Join
+        Hash Cond: ((a.k = c.k) AND ((COALESCE((1), b.k)) = c.k))
+        ->  Nested Loop
+              ->  Nested Loop Left Join
+                    Join Filter: (a.k < 1)
+                    ->  Seq Scan on pg_temp.j a
+                          Output: a.k
+                    ->  Materialize
+                          ->  Append
+                                ->  Result
+                                      Output: 1
+                                ->  Result
+                                      Output: 2
+              ->  Memoize
+                    Output: COALESCE((1), b.k)
+                    Cache Key: (1)
+                    Cache Mode: logical
+                    ->  Result
+                          Output: COALESCE((1), b.k)
+                          ->  Seq Scan on pg_temp.j b
+                                Output: b.k
+        ->  Hash
+              Output: c.k
+              ->  Seq Scan on pg_temp.j c
+                    Output: c.k
+  ->  Hash
+        Output: p.k
+        ->  Seq Scan on pg_temp.j p
+              Output: p.k

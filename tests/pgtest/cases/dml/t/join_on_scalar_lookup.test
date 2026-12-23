@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE stock (item int, price float8);
+CREATE TEMP TABLE feed (i int);
+INSERT INTO stock VALUES(1,1),(2,2),(3,3);
+INSERT INTO feed VALUES(1),(2);
+SELECT a.i, b.i FROM feed a JOIN feed b ON a.i=(SELECT c.i FROM feed c WHERE c.i=b.i) ORDER BY 1,2;
+SELECT x.item,a.i,b.i FROM stock x, feed a JOIN feed b ON a.i=(SELECT c.i FROM feed c WHERE c.i=b.i) WHERE x.item=a.i ORDER BY 1,2,3;
+UPDATE stock SET price = 5 FROM feed a JOIN feed b ON a.i = (SELECT c.i FROM feed c WHERE c.i=b.i) WHERE item = a.i;
+SELECT * FROM stock ORDER BY 1;
+INSERT INTO feed VALUES(1);
+--error 21000
+SELECT a.i, b.i FROM feed a JOIN feed b ON a.i=(SELECT c.i FROM feed c WHERE c.i=b.i) ORDER BY 1,2;
+ROLLBACK;

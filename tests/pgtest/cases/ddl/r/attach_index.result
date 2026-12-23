@@ -1,0 +1,13 @@
+relname	relhassubclass	indisvalid
+mid_idx	f	f
+root_idx	t	f
+valid
+2
+valid
+0
+relname	relhassubclass	indisvalid
+mid_idx	t	t
+root_idx	t	t
+child	parent
+leaf_idx	mid_idx
+mid_idx	root_idx

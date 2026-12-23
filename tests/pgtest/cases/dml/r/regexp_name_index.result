@@ -1,0 +1,26 @@
+QUERY PLAN
+Index Scan using pg_proc_proname_args_nsp_index on pg_proc
+  Index Cond: ((proname >= 'pattern_do'::text) AND (proname < 'pattern_dp'::text))
+  Filter: (proname ~ '^pattern_do(g|t)$'::text)
+proname
+pattern_dog
+pattern_dog
+pattern_dot
+proname
+pattern_dog
+pattern_dog
+proname
+pattern_dogwood
+proname
+pattern_树
+proname
+pattern_dog
+pattern_dog
+pattern_dot
+proname
+pattern_dog
+pattern_dog
+proname
+pattern_dogwood
+proname
+pattern_树

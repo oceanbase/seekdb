@@ -1,0 +1,20 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table draws(k int unique, rate int);
+insert into draws values(1,100),(2,0),(3,100);
+analyze draws;
+explain (costs off)
+select * from draws d join lateral (select * from draws tablesample system(d.rate)) s on d.k=s.k;
+select * from draws d join lateral (select * from draws tablesample system(d.rate)) s on d.k=s.k;
+create temp table controls(k int, rate int);
+insert into controls values (1,100),(1,0),(2,100),(1,100),(null,100);
+analyze controls;
+explain (costs off) select * from controls c join lateral (select * from draws tablesample system(c.rate)) s on c.k=s.k;
+select * from controls c join lateral (select * from draws tablesample system(c.rate)) s on c.k=s.k;
+set enable_memoize=off;
+select * from controls c join lateral (select * from draws tablesample system(c.rate)) s on c.k=s.k;
+select * from draws d join lateral (select * from draws tablesample bernoulli(d.rate) repeatable(1)) s on d.k=s.k;
+reset enable_memoize;
+reset enable_hashjoin;
+reset enable_mergejoin;

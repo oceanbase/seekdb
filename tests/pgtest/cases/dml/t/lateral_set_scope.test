@@ -1,0 +1,16 @@
+--disable_query_log
+create temp table pairs(a int, b int);
+insert into pairs values (1,2),(2,2),(null,7);
+select x.a,y.a,z.a,s.v from pairs x left join pairs y on true left join
+  (pairs z join lateral(select z.a as v union all select y.a+z.a) s on z.b=s.v)
+  on y.a=1 order by x.a,y.a,z.a;
+set join_collapse_limit=1;
+select t1.a,t2.a,s.v from pairs t1 join (pairs t2 cross join lateral
+  (select b as v from pairs where a<t1.a union all select b from pairs where a<t1.a) s)
+  on t1.a=s.v order by t1.a,t2.a,s.v;
+select t1.a,t2.a,s.v from pairs t1 join (pairs t2 cross join lateral
+  (select b as v from pairs where a<t1.a union all select b from pairs where a<t1.a) s)
+  on t1.a=s.v+t1.a;
+reset join_collapse_limit;
+--error 42P01
+select * from pairs x left join (pairs y join pairs z on x.a=z.a) on true;

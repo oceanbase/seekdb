@@ -1,0 +1,23 @@
+--disable_query_log
+create temp table left_keys(i int);
+create temp table right_keys(j bigint,k bigint);
+insert into left_keys values (1),(2),(null);
+insert into right_keys values (1,1),(2,1);
+vacuum left_keys;
+vacuum right_keys;
+explain (costs off)
+select 9 from left_keys a
+left join right_keys b on a.i is not null
+left join (select 8 as x) c on null
+join left_keys d on c.x is null or b.j<>b.k
+right join (select 1 as y) e on e.y<a.i;
+select a.i,b.j,b.k,c.x,d.i,e.y from left_keys a
+left join right_keys b on a.i is not null
+left join (select 8 as x) c on null
+join left_keys d on c.x is null or b.j<>b.k
+right join (select 1 as y) e on e.y<a.i order by b.j,d.i;
+select a.i,b.j,b.k,c.x,d.i,e.y from left_keys a
+left join right_keys b on a.i is not null
+left join (select 8 as x) c on null
+join left_keys d on c.x is null or b.j<>b.k
+right join (select 3 as y) e on e.y<a.i order by b.j,d.i;

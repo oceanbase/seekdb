@@ -1,0 +1,46 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"facts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"facts","Filter":"((facts.k = 8) AND (SubPlan visible_1).col1)","Node Type":"Seq Scan","Output":["'blocked'::text","facts.ctid"],"Parent Relationship":"Outer","Relation Name":"facts","Rows Removed by Filter":3.0,"Schema":"public"},{"Actual Loops":1,"Actual Rows":0.0,"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"p","Filter":"(p.k = old.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Rows Removed by Filter":3.0,"Schema":"public","Subplan Name":"InitPlan exists_1"}],"Rows Removed by Filter":1.0,"Subplan Name":"SubPlan visible_1"},{"Actual Loops":0,"Actual Rows":0,"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"p","Filter":"(p.k = new.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Schema":"public","Subplan Name":"InitPlan exists_1"}],"Subplan Name":"SubPlan check_1"}],"Relation Name":"facts","Schema":"public"}}]
+k	label
+1	one
+2	two
+8	hidden
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"facts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"facts","Filter":"(SubPlan visible_1).col1","Node Type":"Seq Scan","Output":["'seen'::text","facts.ctid"],"Parent Relationship":"Outer","Relation Name":"facts","Rows Removed by Filter":1.0,"Schema":"public"},{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Alias":"p","Filter":"(p.k = old.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Rows Removed by Filter":1.3333333333333333,"Schema":"public","Subplan Name":"InitPlan exists_1"}],"Rows Removed by Filter":0.3333333333333333,"Subplan Name":"SubPlan visible_1"},{"Actual Loops":2,"Actual Rows":1.0,"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Alias":"p","Filter":"(p.k = new.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Rows Removed by Filter":0.5,"Schema":"public","Subplan Name":"InitPlan exists_1"}],"Rows Removed by Filter":0.0,"Subplan Name":"SubPlan check_1"}],"Relation Name":"facts","Schema":"public"}}]
+k	label
+1	seen
+2	seen
+8	hidden
+k	label
+1	one
+2	two
+8	hidden
+QUERY PLAN
+[{"Plan":{"Alias":"facts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Alias":"facts","Filter":"((SubPlan visible_1).col1 AND (facts.k = $2))","Node Type":"Seq Scan","Output":["$1","facts.ctid"],"Parent Relationship":"Outer","Relation Name":"facts","Schema":"public"},{"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"p","Filter":"(p.k = old.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Schema":"public","Subplan Name":"InitPlan exists_1"}],"Subplan Name":"SubPlan visible_1"},{"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"p","Filter":"(p.k = new.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Schema":"public","Subplan Name":"InitPlan exists_1"}],"Subplan Name":"SubPlan check_1"}],"Relation Name":"facts","Schema":"public"}}]
+QUERY PLAN
+Update on public.facts (actual rows=0.00 loops=1)
+  ->  Seq Scan on public.facts (actual rows=1.00 loops=1)
+        Output: $1, facts.ctid
+        Filter: ((SubPlan visible_1).col1 AND (facts.k = $2))
+        Rows Removed by Filter: 2
+  SubPlan visible_1
+    ->  Result (actual rows=0.67 loops=3)
+          Output: true
+          Filter: EXISTS(InitPlan exists_1)
+          Rows Removed by Filter: 0
+          InitPlan exists_1
+            ->  Seq Scan on public.permitted p (actual rows=0.67 loops=3)
+                  Output: true
+                  Filter: (p.k = old.k)
+                  Rows Removed by Filter: 1
+  SubPlan check_1
+    ->  Result (actual rows=1.00 loops=1)
+          Output: true
+          Filter: EXISTS(InitPlan exists_1)
+          InitPlan exists_1
+            ->  Seq Scan on public.permitted p (actual rows=1.00 loops=1)
+                  Output: true
+                  Filter: (p.k = new.k)
+k	label
+1	checked
+2	two
+8	hidden

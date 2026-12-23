@@ -1,0 +1,7 @@
+pg_get_viewdef
+ SELECT ('Wed Jan 01 18:10:00 2020'::timestamp without time zone AT LOCAL) AS instant,
+    ('Wed Jan 01 15:10:00 2020 UTC'::timestamp with time zone AT LOCAL) AS wall;
+instant	wall
+Wed Jan 01 18:10:00 2020 UTC	Wed Jan 01 15:10:00 2020
+instant	wall
+Wed Jan 01 18:10:00 2020 +0545	Wed Jan 01 20:55:00 2020

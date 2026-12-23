@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE event_keys(id int PRIMARY KEY, k int, CONSTRAINT event_key_unique UNIQUE(k));
+CREATE TABLE errors_seen(state text, key_name text);
+INSERT INTO event_keys VALUES(1,1);
+--delimiter //
+DO $$
+DECLARE violated text;
+BEGIN
+  BEGIN
+    INSERT INTO event_keys VALUES (2,2);
+    INSERT INTO event_keys VALUES (3,1);
+  EXCEPTION WHEN unique_violation THEN
+    GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
+    INSERT INTO errors_seen VALUES (SQLSTATE,violated);
+  END;
+  BEGIN
+    RAISE EXCEPTION 'capacity' USING ERRCODE='23514',CONSTRAINT='event_limit';
+  EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS violated := CONSTRAINT_NAME;
+    INSERT INTO errors_seen VALUES (SQLSTATE,violated);
+  END;
+END $$//
+--error 23514
+DO $$ BEGIN
+  RAISE EXCEPTION 'other' USING ERRCODE='23514';
+EXCEPTION WHEN unique_violation THEN
+  INSERT INTO errors_seen VALUES ('invalid','mismatch');
+END $$//
+--error 0Z002
+DO $$ DECLARE name_seen text; BEGIN
+  GET STACKED DIAGNOSTICS name_seen = CONSTRAINT_NAME;
+END $$//
+--delimiter ;
+SELECT * FROM errors_seen ORDER BY state;
+SELECT * FROM event_keys ORDER BY id;
+DROP TABLE errors_seen;
+DROP TABLE event_keys;

@@ -1,0 +1,76 @@
+QUERY PLAN
+[
+  {
+    "Plan": {
+      "Node Type": "ModifyTable",
+      "Operation": "Insert",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "Things",
+      "Alias": "dst",
+      "Disabled": false,
+      "Conflict Resolution": "UPDATE",
+      "Conflict Arbiter Indexes": ["My index", "another_idx"],
+      "Conflict Filter": "(dst.descr <> 'abc'::text)",
+      "Plans": [
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false
+        }
+      ]
+    }
+  }
+]
+QUERY PLAN
+[
+  {
+    "Plan": {
+      "Node Type": "ModifyTable",
+      "Operation": "Insert",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "Things",
+      "Alias": "Things",
+      "Disabled": false,
+      "Conflict Resolution": "NOTHING",
+      "Plans": [
+        {
+          "Node Type": "Values Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Alias": "*VALUES*",
+          "Disabled": false
+        }
+      ]
+    }
+  }
+]
+QUERY PLAN
+[
+  {
+    "Plan": {
+      "Node Type": "ModifyTable",
+      "Operation": "Insert",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "Things",
+      "Alias": "Things",
+      "Disabled": false,
+      "Plans": [
+        {
+          "Node Type": "Result",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Disabled": false
+        }
+      ]
+    }
+  }
+]
+count
+0

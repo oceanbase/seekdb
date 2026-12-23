@@ -1,0 +1,22 @@
+--disable_query_log
+create table permitted(k int primary key);
+insert into permitted values(1),(2),(5);
+create table facts(k int primary key, label text);
+create view allowed as select * from facts f where exists(select 1 from permitted p where p.k=f.k);
+insert into facts values(1,'one'),(2,'two'),(8,'hidden');
+create rule revise as on update to allowed do instead update facts set label=new.label where k=old.k returning new.*;
+create rule erase as on delete to allowed do instead delete from facts where k=old.k returning old.*;
+explain(costs off) update allowed set label='ok' where k=1;
+explain(costs off,verbose,format json) update allowed set label='ok' where k=1 returning *;
+begin;
+update allowed set label='ok' where k=1 returning *;
+select * from facts order by k;
+rollback;
+begin;
+explain(analyze,verbose,costs off,timing off,buffers off,summary off,format json) update allowed set label='ok' where k=1 returning *;
+select * from facts order by k;
+rollback;
+explain(analyze,verbose,costs off,timing off,buffers off,summary off) delete from allowed where k=2 returning *;
+select * from facts order by k;
+drop view allowed;
+drop table facts, permitted;

@@ -1,0 +1,24 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+CREATE TABLE audit_log(tstamp timestamp NOT NULL DEFAULT timeofday()::timestamp, value int);
+CREATE TABLE audited(i int);
+--delimiter //
+CREATE FUNCTION log_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO audit_log(value) VALUES(NEW.i);
+    RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER wrote AFTER INSERT ON audited FOR EACH ROW EXECUTE FUNCTION log_insert();
+INSERT INTO audited VALUES(2),(1);
+SELECT count(*),sum(value),min(tstamp) > timestamp '2020-01-01' AS recent FROM audit_log;
+SELECT right(timeofday(),3) AS zone_name,
+       ('Fri Dec 18 03:04:05.765432 2026 UTC'::text)::timestamp AS wall;
+SET TIME ZONE 'GMT';
+SELECT right(timeofday(),3) AS zone_name, timeofday()::timestamp IS NOT NULL AS ts;
+RESET timezone;
+INSERT INTO audit_log(value) VALUES(3);
+SELECT count(tstamp) FROM audit_log;
+DROP TABLE audited, audit_log;
+DROP FUNCTION log_insert();

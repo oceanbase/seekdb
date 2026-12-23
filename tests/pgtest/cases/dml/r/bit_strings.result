@@ -1,0 +1,20 @@
+id	f	v	d	joined	ones
+1	00101	00001111	1	0010100001111	4
+2	11110		1	11110	0
+3	10100	101010101	1	10100101010101	5
+id	inverted	r	low	p
+1	11010	00010	00000	2
+2	00001	01111	00011	0
+3	01011	01010	00010	2
+part	changed
+01	01010
+padded	clipped	negative	positive
+11000	11111	111101	15
+message	detail	hint	sql_error_code
+"Q" is not a valid hexadecimal digit	NULL	NULL	22P02
+message	detail	hint	sql_error_code
+bit string length 3 does not match type bit(5)	NULL	NULL	22026
+id	f	v	width	d
+2	11110		0	1
+1	00101	00001111	8	1
+3	10100	101010101	9	1

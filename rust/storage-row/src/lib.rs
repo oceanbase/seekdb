@@ -30,6 +30,10 @@ const FORMAT: [u8; 4] = (-1_i32).to_be_bytes();
 const HEADER: usize = 8;
 const INROW_LOB: u32 = 1 << 30;
 
+/// Sorted, distinct physical keys projected from one base row. Ordinary
+/// indexes produce at most one entry, which stays inline.
+pub type IndexRows = smallvec::SmallVec<[IndexRow; 1]>;
+
 /// Secondary index entries point to the primary key. Covering indexes
 /// append a row image of their non-key columns to that locator.
 #[derive(PartialEq)]

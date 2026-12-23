@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table look_data(x int,y int,z text);
+create temp table first_data(z int);
+create temp table second_data(z int);
+insert into look_data values(3,9,'l'),(3,9,'r'),(4,11,'s'),(null,null,'n'),(3,10,'x');
+insert into first_data values(2);
+insert into look_data select i%10,i+1000,'filler' from generate_series(20,5020) as i;
+insert into second_data values(1),(2);
+create index look_xy on look_data(x,y);
+vacuum analyze look_data;
+vacuum analyze first_data;
+vacuum analyze second_data;
+explain (costs off)
+select a.u,b.v,t.x,t.y from look_data t,(select sum(z)+1 as u from first_data aa) a,(select sum(z) as v from second_data bb) b where b.v=t.x and a.u=b.v and (a.u+b.v+3)=t.y;
+select a.u,b.v,t.x,t.y from look_data t,(select sum(z)+1 as u from first_data aa) a,(select sum(z) as v from second_data bb) b where b.v=t.x and a.u=b.v and (a.u+b.v+3)=t.y;
+select t.y,t.x,b.v from look_data t,(select sum(z)+2 as u from first_data aa) a,(select sum(z) as v from second_data bb) b where b.v=t.x and a.u=b.v and (a.u+b.v+3)=t.y;
+select t.y,t.x,b.v from look_data t,(select sum(z)+1 as u from first_data aa) a,(select sum(z) as v from second_data bb) b where (a.u+b.v+3)=t.y and a.u=b.v and b.v=t.x;
+delete from first_data;
+select t.y,t.x,b.v from look_data t,(select sum(z) as u from first_data aa) a,(select sum(z) as v from second_data bb) b where b.v=t.x and a.u=b.v and (a.u+b.v+3)=t.y;

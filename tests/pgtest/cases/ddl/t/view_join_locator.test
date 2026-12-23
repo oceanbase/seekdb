@@ -1,0 +1,12 @@
+--disable_query_log
+create table heaps (id int, txt text, active boolean);
+insert into heaps values (1,'a',true),(1,'a',true),(1,'a',false),(2,'b',true);
+create view v1 as select txt,id from heaps where active;
+create view v2 as select id as num,txt as label from v1;
+update v2 t set label=v.b from (values (1,'x')) as v(a,b) where t.num=v.a returning old,new;
+merge into v2 t using (values (2,'c'),(3,'d')) v(a,b) on t.num=v.a when matched then update set label=v.b when not matched then insert values(v.a,v.b);
+select * from heaps order by id,txt;
+delete from v2 t using (values(1)) v(a) where t.num=v.a returning t.*;
+select * from heaps order by id,txt;
+drop view v2,v1;
+drop table heaps;

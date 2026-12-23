@@ -1,0 +1,35 @@
+--disable_query_log
+begin read only;
+explain (format json, costs off) create temp table if not exists plain as select 1 as v;
+select to_regclass('plain') is null;
+rollback;
+begin;
+create temp table feed(k int, v int);
+insert into feed values(1,2),(2,5),(3,null);
+create temp sequence seq;
+explain (verbose, costs off) create temp table dest as select k as t, v + 1 as n from feed where v is not null;
+explain (format json, verbose, costs off) create temp table dest as select k as t, v + 1 as n from feed where v is not null;
+select to_regclass('dest') is null;
+explain (analyze off, verbose, format json, costs off) create temp table dest as select nextval('seq') as k;
+select is_called from seq;
+explain (format json, costs off, timing off, summary off, buffers off, analyze, verbose) create temp table dest as select k as t, v + 1 as n from feed where v is not null;
+select * from dest order by t;
+explain (format json, costs off, analyze, timing off, buffers off, summary off) create temp table nodata as select nextval('seq') as k with no data;
+select is_called from seq;
+select count(*) from nodata;
+explain (format json, costs off, analyze, timing off, buffers off, summary off) select nextval('seq') as k into temp made;
+table made;
+select last_value from seq;
+explain (format json, costs off) create temp table if not exists dest as select nextval('seq') as k;
+explain (format json, format text, costs off, verbose) create temp table another as select k from feed;
+rollback;
+--error 22023
+explain (timing, costs off) create temp table invalid as select 1;
+begin;
+create temp table existing(k int);
+create temp sequence seen;
+explain (costs off) create temp table if not exists existing as select nextval('seen');
+explain (analyze,costs off,timing off,buffers off,summary off) create temp table if not exists existing as select nextval('seen');
+explain (format json,analyze,costs off,timing off,buffers off,summary off) create temp table if not exists existing as select nextval('seen');
+select is_called from seen;
+rollback;

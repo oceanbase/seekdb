@@ -34,11 +34,12 @@ impl CatalogEdit<'_> {
         let class = read.require::<Class>(entry.indexrelid)?;
         edit.table.primary_name = None;
         edit.add_index(Index {
+            timing: Default::default(),
             access: crate::IndexAccess::Btree,
             exclusion: false,
             oid: class.oid, name: class.relname.into_bytes(), column, tablet,
-            parts: vec![IndexPart::Column(column)], primary: true, unique: true, nulls_not_distinct: false,
-            predicate: None, catalog_encoding: None,
+            parts: vec![IndexPart::Column(column, Default::default())], primary: true, unique: true, nulls_not_distinct: false,
+            predicate: None, ready: true, catalog_encoding: None,
         })
     }
 
@@ -178,19 +179,20 @@ impl Writer<'_> {
             if !column.definition.data_type.supports_index_key() {
                 return Err(Error::UnsupportedConstraint);
             }
-            let part = IndexPart::Column(column.definition.storage.id);
+            let part = IndexPart::Column(column.definition.storage.id, Default::default());
             if parts.contains(&part) {
                 return Err(Error::DuplicateColumn);
             }
             parts.push(part);
         }
-        let Some(IndexPart::Column(column)) = parts.first().cloned() else {
+        let Some(IndexPart::Column(column, _)) = parts.first().cloned() else {
             return Err(Error::InvalidCatalog);
         };
         if parts.len() == 1 && !declaration.primary && !declaration.nulls_not_distinct {
             parts.clear();
         }
         Ok(Index {
+            timing: declaration.timing,
             access: crate::IndexAccess::Btree,
             exclusion: false,
             oid: root.oid,
@@ -201,7 +203,7 @@ impl Writer<'_> {
             primary: declaration.primary,
             column,
             predicate: None,
-            catalog_encoding: None,
+            ready: true, catalog_encoding: None,
             parts,
         })
     }
@@ -238,7 +240,7 @@ impl Writer<'_> {
                 continue;
             }
             key_count += 1;
-            let IndexPart::Column(id) = part else {
+            let IndexPart::Column(id, _) = part else {
                 return Err(Error::InvalidCatalog);
             };
             keys.push(column(*id)?);
@@ -262,7 +264,7 @@ impl Writer<'_> {
         } else {
             IndexRole::Ordinary
         };
-        self.add_index(class, relation, role, index.nulls_not_distinct, key_count, &keys)
+        self.add_index(class, relation, role, index.timing, index.nulls_not_distinct, key_count, &keys)
     }
 
     pub(super) fn add_primary(
@@ -285,7 +287,7 @@ impl Writer<'_> {
             Oid::INVALID,
             1,
         );
-        self.add_index(class, index, IndexRole::Primary, false, 1, &[(attnum, column)])
+        self.add_index(class, index, IndexRole::Primary, Default::default(), false, 1, &[(attnum, column)])
     }
 
     pub(super) fn add_index(
@@ -293,6 +295,7 @@ impl Writer<'_> {
         base: &Class,
         mut index: Class,
         role: IndexRole,
+        timing: crate::ConstraintTiming,
         nulls_not_distinct: bool,
         key_count: usize,
         keys: &[(usize, &catalog_types::native_table::VersionedColumn)],
@@ -301,6 +304,7 @@ impl Writer<'_> {
         index.relpersistence.clone_from(&base.relpersistence);
         self.insert(&index)?;
         let mut numbers = Vec::new();
+        let mut collations = Vec::new();
         let mut types = Vec::new();
         for (slot, (num, column)) in keys.iter().enumerate() {
             if column.definition.storage.virtual_only {
@@ -312,8 +316,16 @@ impl Writer<'_> {
             }
             let attr =
                 Attribute::new(index.oid, slot + 1, column)?.into_index(index.oid, slot + 1)?;
+            if slot < key_count && attr.atttypid == Oid::CIRCLE {
+                return Err(Error::NoOperatorClass("circle", "btree"));
+            }
             self.insert(&attr)?;
-            types.push(attr.atttypid);
+            collations.push(attr.attcollation);
+            types.push(if column.definition.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
+                Oid::ANYENUM
+            } else {
+                attr.atttypid
+            });
             numbers.push(num.to_string());
         }
         self.insert(&IndexEntry {
@@ -328,9 +340,10 @@ impl Writer<'_> {
             indislive: 1,
             indnatts: keys.len().try_into()?,
             indnkeyatts: key_count.try_into()?,
-            indimmediate: 1,
+            indimmediate: (timing == crate::ConstraintTiming::Immediate).into(),
             indnullsnotdistinct: nulls_not_distinct.into(),
             indpred: None,
+            indcollation: crate::records::argument_vector(&collations[..key_count]),
             indclass: IndexEntry::btree_classes(types.into_iter().take(key_count)),
             indoption: vec!["0"; key_count].join(" "),
             indkey: numbers.join(" "),
@@ -353,6 +366,7 @@ impl Writer<'_> {
                 &columns,
                 key_count,
                 crate::index_keys::KeyConstraint {
+                    timing,
                     oid: self.oid()?,
                     primary: role == IndexRole::Primary,
                     parent: Oid::INVALID,

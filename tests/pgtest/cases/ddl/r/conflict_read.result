@@ -1,0 +1,14 @@
+old	new
+(x,1,X)	(x,1,X)
+label	key	tag
+X	1	X
+label	key	tag
+X	1	X
+label	key	tag
+X	1	X
+a	b	active
+1	X	t
+2	secret	f
+a	b	active
+1	X	t
+1	X	t

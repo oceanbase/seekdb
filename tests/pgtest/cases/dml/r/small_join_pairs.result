@@ -1,0 +1,39 @@
+id	tag	fk
+1	11	1
+1	11	1
+id	tag	fk
+1	11	1
+1	11	1
+NULL	NULL	3
+NULL	NULL	NULL
+id	tag	fk
+1	11	1
+1	11	1
+2	22	NULL
+4	44	NULL
+NULL	NULL	3
+NULL	NULL	NULL
+id	tag	fk
+1	11	1
+1	11	1
+2	22	NULL
+4	44	NULL
+k	part	k	part
+1	5	1	5
+1	7	1	5
+k	part	k	part
+1	5	1	5
+k	part	k	part
+1	5	1	5
+1	5	1	8
+1	7	1	5
+1	7	1	8
+k	part	k	part
+1	5	1	8
+1	7	1	8
+k	part	k
+1	5	1
+1	7	1
+k	part	k
+1	5	1
+1	7	1

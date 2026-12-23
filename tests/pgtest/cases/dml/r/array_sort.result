@@ -1,0 +1,12 @@
+array_sort	array_sort
+{1,2,8,10,NULL}	[0:3]={4,2,-1,NULL}
+array_sort	array_sort
+[-2:0][20:21]={{1,-4},{1,2},{10,20}}	{{6,5},{2,4},{2,1}}
+array_sort	array_sort
+{0.03,1.09,1.100,1.101,1.11}	{NULL,NaN,1,0,-Infinity}
+array_sort
+{ABC,bar,foo,x}
+array_sort
+{"1 2","1 4"}
+array_sort
+{1}

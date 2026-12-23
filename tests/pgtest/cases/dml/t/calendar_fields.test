@@ -1,0 +1,24 @@
+--disable_query_log
+SELECT extract(hour FROM timestamp '1969-12-31 23:59:59') AS pre_epoch,
+       extract(hour FROM interval '-25 hours 1 second') AS elapsed,
+       extract(hour FROM NULL::timestamp) AS missing;
+SELECT extract(isodow FROM date '1969-12-28') AS sunday,
+       extract(isodow FROM date '2024-03-04') AS monday,
+       extract(epoch FROM date '1969-12-31') AS seconds;
+SELECT date '2024-03-01'-1 AS leap_day, 7+date '2024-12-26' AS next_year, date '1970-01-01'+(-1) AS prior;
+SELECT extract(dow FROM date '2024-03-03') AS sunday_zero, extract(hour FROM interval '27 hours') AS hours;
+SELECT extract(hour FROM timestamptz '2024-03-10 06:30:00+00' AT TIME ZONE 'America/New_York') AS before_dst,
+       extract(hour FROM timestamptz '2024-03-10 07:30:00+00' AT TIME ZONE 'America/New_York') AS after_dst,
+       extract(isodow FROM timestamptz '2024-03-11 01:02:03+00' AT TIME ZONE 'America/New_York') AS local_day;
+SET TIME ZONE 'UTC';
+CREATE TABLE samples (id int primary key, t timestamptz, d date);
+INSERT INTO samples VALUES (1,'2024-03-10 06:30:00+00','2024-03-03'),(2,'2024-03-10 07:30:00+00','2024-03-04'),(3,'2024-03-11 07:30:00+00','2024-03-10');
+SELECT extract(HOUR FROM t AT TIME ZONE 'America/New_York')::int AS hr, count(*) AS n FROM samples GROUP BY hr ORDER BY hr;
+SELECT id,d-(extract(isodow FROM d)::int-1) AS week_start,d+7 AS next_week FROM samples ORDER BY id;
+--error 0A000
+SELECT extract(hour FROM date '2024-01-01');
+--error 0A000
+SELECT extract(isodow FROM interval '1 day');
+--error 22008
+SELECT date '2000-01-01'+2147483647;
+DROP TABLE samples;

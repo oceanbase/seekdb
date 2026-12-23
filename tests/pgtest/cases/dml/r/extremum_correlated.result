@@ -1,0 +1,62 @@
+QUERY PLAN
+Result
+  ->  Seq Scan on probes
+  SubPlan expr_1
+    ->  Result
+          Replaces: MinMaxAggregate
+          InitPlan minmax_2
+            ->  Limit
+                  ->  Index Only Scan using match_idx on matches
+                        Index Cond: ((v IS NOT NULL) AND (v > probes.k))
+QUERY PLAN
+Result (actual rows=6.00 loops=1)
+  ->  Seq Scan on probes (actual rows=6.00 loops=1)
+  SubPlan expr_1
+    ->  Result (actual rows=1.00 loops=6)
+          Replaces: MinMaxAggregate
+          InitPlan minmax_2
+            ->  Limit (actual rows=0.67 loops=6)
+                  ->  Index Only Scan using match_idx on matches (actual rows=0.67 loops=6)
+                        Index Cond: ((v IS NOT NULL) AND (v > probes.k))
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Result","Output":["probes.k","(SubPlan expr_1).col1"],"Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"probes","Node Type":"Seq Scan","Output":["probes.k"],"Parent Relationship":"Outer","Relation Name":"probes","Schema":"public"},{"Actual Loops":6,"Actual Rows":1.0,"Node Type":"Result","Output":["(InitPlan minmax_2).col1"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":6,"Actual Rows":0.6666666666666666,"Node Type":"Limit","Output":["matches.v"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":6,"Actual Rows":0.6666666666666666,"Alias":"matches","Index Cond":"((matches.v IS NOT NULL) AND (matches.v > probes.k))","Index Name":"match_idx","Node Type":"Index Only Scan","Output":["matches.v"],"Parent Relationship":"Outer","Relation Name":"matches","Scan Direction":"Forward","Schema":"public"}],"Subplan Name":"InitPlan minmax_2"}],"Replaces":"MinMaxAggregate","Subplan Name":"SubPlan expr_1"}]}}]
+k	min
+-9223372036854775808	-5000
+3	4
+4	5
+NULL	NULL
+9	10
+9223372036854775807	NULL
+k	max
+-9223372036854775808	NULL
+3	2
+4	3
+NULL	NULL
+9	8
+9223372036854775807	4999
+k	max
+-9223372036854775808	NULL
+3	3
+4	4
+NULL	NULL
+9	9
+9223372036854775807	4999
+QUERY PLAN
+Result
+  ->  Seq Scan on probes t
+  SubPlan expr_1
+    ->  HashAggregate
+          Group Key: (InitPlan minmax_2).col1
+          ->  Result
+                Replaces: MinMaxAggregate
+                InitPlan minmax_2
+                  ->  Limit
+                        ->  Seq Scan on probes p
+                              Filter: ((p.k IS NOT NULL) AND (p.k = t.k))
+k	min
+-9223372036854775808	-9223372036854775808
+3	3
+4	4
+NULL	NULL
+9	9
+9223372036854775807	9223372036854775807

@@ -1,0 +1,14 @@
+same_day	same_instant
+t	t
+zoned	local_time
+2024-06-01 05:30:00-04	2024-06-01 10:30:00
+message	sql_error_code
+time zone "noplace/mars" not recognized	22023
+message	sql_error_code
+date out of range: "6765432-03-04"	22008
+message	sql_error_code
+invalid input syntax for type timestamp with time zone: "unusable"	22007
+message	sql_error_code
+invalid input syntax for type interval: "@ 3 spans"	22007
+duration
+-15 days -18:00:00

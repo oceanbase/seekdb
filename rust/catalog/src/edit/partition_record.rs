@@ -60,7 +60,7 @@ impl CatalogEdit<'_> {
                 continue;
             }
             *operands = match function {
-                Function::WholeRow(_) => fields
+                Function::WholeRow(..) => fields
                     .clone()
                     .map(|c| {
                         Expr::Column(ColumnRef::Column(Var {

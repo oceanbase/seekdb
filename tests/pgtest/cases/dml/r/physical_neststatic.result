@@ -1,0 +1,6 @@
+trace_nested_static
+[{"Plan":{"Alias":"nout","Node Type":"Seq Scan","Relation Name":"nout"}}]
+Insert on nout (actual rows=1.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+i
+3

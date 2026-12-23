@@ -15,16 +15,21 @@
 use super::*;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
 
+pub struct OperatorOptions<'a> {
+    pub restrict: Oid,
+    pub commutes: bool,
+    pub merges: bool,
+    pub negator: Option<(&'a str, Option<Oid>)>,
+}
+
 impl Operator {
     pub(crate) fn address(&self) -> ObjectAddress {
         ObjectAddress::whole(Self::DEF.oid, self.oid)
     }
 
     pub(crate) fn references(&self) -> std::collections::BTreeSet<ObjectAddress> {
-        let mut refs = std::collections::BTreeSet::from([
-            ObjectAddress::namespace(self.oprnamespace),
-            ObjectAddress::procedure(self.oprcode),
-        ]);
+        let mut refs = std::collections::BTreeSet::from([ObjectAddress::namespace(self.oprnamespace)]);
+        if self.oprcode != Oid::INVALID { refs.insert(ObjectAddress::procedure(self.oprcode)); }
         refs.extend(
             [self.oprleft, self.oprright, self.oprresult]
                 .into_iter()
@@ -36,7 +41,7 @@ impl Operator {
 
     pub(crate) fn accepts(&self, p: &Proc) -> bool {
         use sql_types::postgres::builtins::procedure;
-        p.user_defined()
+        (p.user_defined() || procedure::signature(p.oid).is_some_and(|s| !s.support_only))
             && (self.oprrest == Oid::INVALID || (self.oprresult == Oid::BOOL
                 && matches!(self.oprrest, procedure::SCALARLTSEL | procedure::SCALARGTSEL
                     | procedure::SCALARLESEL | procedure::SCALARGESEL)))
@@ -71,15 +76,28 @@ impl CatalogEdit<'_> {
         left: Oid,
         right: Oid,
         function: Oid,
-        restrict: Oid,
+        options: OperatorOptions<'_>,
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
-        self.lock_procedure(function, ObjectLockMode::AccessShare)?;
+        if function >= Oid(FIRST) {
+            self.lock_procedure(function, ObjectLockMode::AccessShare)?;
+        }
         let p = w.read.require::<Proc>(function)?;
-        let op = Operator {
-            oid: w.oid()?,
+        let previous = w.read.operator_by_signature(name.table, left, right, ns.oid)?;
+        let oid = if let Some(row) = &previous {
+            if row.oprcode != Oid::INVALID {
+                return Err(Error::MemberExists("operator", name.table.into()));
+            }
+            self.lock_operator(row.oid, ObjectLockMode::AccessExclusive)?;
+            row.oid
+        } else { w.oid()? };
+        let mut op = Operator {
+            oid,
+            oprcom: if options.commutes { oid } else { Oid::INVALID },
+            oprcanmerge: i64::from(options.merges),
+            oprnegate: previous.as_ref().map_or(Oid::INVALID, |op| op.oprnegate),
             oprname: name.table.into(),
             oprnamespace: ns.oid,
             oprowner: self.actor,
@@ -87,17 +105,56 @@ impl CatalogEdit<'_> {
             oprleft: left,
             oprright: right,
             oprcode: function,
-            oprrest: restrict,
+            oprrest: options.restrict,
             oprresult: p.prorettype,
         };
-        if !op.accepts(&p) {
+        if !op.accepts(&p) || (options.commutes && left != right)
+            || ((options.merges || options.negator.is_some() || op.oprnegate != Oid::INVALID)
+                && p.prorettype != Oid::BOOL)
+        {
             return Err(Error::UnsupportedConstraint);
         }
         self.lock_column_types(None, [left, right, p.prorettype].into_iter().collect())?;
-        op.ensure_free(w.read)?;
         w.pin_owner(self.actor)?;
-        w.change_owned(None, Some(&op))?;
-        for target in op.references() {
+        if let Some((symbol, resolved)) = options.negator {
+            if symbol == name.table && resolved.is_none_or(|peer| peer == oid) {
+                return Err(Error::UnsupportedConstraint);
+            }
+            let peer = match resolved {
+                Some(id) => Some(w.read.require::<Operator>(id)?),
+                None => w.read.operator_by_signature(symbol, left, right, ns.oid)?,
+            };
+            if let Some(peer) = peer {
+                self.lock_operator(peer.oid, ObjectLockMode::AccessExclusive)?;
+                if (peer.oprnegate != Oid::INVALID && peer.oprnegate != oid)
+                    || (op.oprnegate != Oid::INVALID && op.oprnegate != peer.oid)
+                    || (peer.oprcode != Oid::INVALID && peer.oprresult != Oid::BOOL)
+                {
+                    return Err(Error::UnsupportedConstraint);
+                }
+                op.oprnegate = peer.oid;
+                if peer.oprnegate != oid {
+                    w.change(Some(&peer), Some(&Operator { oprnegate: oid, ..peer.clone() }))?;
+                }
+            } else {
+                if op.oprnegate != Oid::INVALID { return Err(Error::UnsupportedConstraint); }
+                // Reserve the signature and stable OID until the reciprocal
+                // operator is defined, even if the server restarts in between.
+                let shell = Operator {
+                    oid: w.oid()?, oprname: symbol.into(), oprcode: Oid::INVALID,
+                    oprresult: Oid::INVALID, oprrest: Oid::INVALID, oprnegate: oid, oprcom: Oid::INVALID,
+                    oprcanmerge: 0, ..op.clone()
+                };
+                op.oprnegate = shell.oid;
+                w.change_owned(None, Some(&shell))?;
+                for target in shell.references() {
+                    w.record_dependency(shell.address(), target, DependencyKind::Normal)?;
+                }
+            }
+        }
+        let existing = previous.as_ref().map(Operator::references).unwrap_or_default();
+        w.change_owned(previous.as_ref(), Some(&op))?;
+        for &target in op.references().difference(&existing) {
             w.record_dependency(op.address(), target, DependencyKind::Normal)?;
         }
         Ok(())

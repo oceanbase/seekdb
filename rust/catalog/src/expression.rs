@@ -19,6 +19,26 @@ use values::ScalarValue;
 
 pub type RowExpressionCompiler = fn(&query::Expr, &[u64]) -> Result<RowExpression>;
 
+/// Keep the catalog Var in stored definitions so LIKE and inheritance can
+/// rebind it. Only the executable scalar knows the actual owning relation.
+pub(crate) fn specialize_tableoid(expr: &Expr, owner: Oid) -> std::borrow::Cow<'_, Expr> {
+    let id = query::CatalogColumnId(crate::TABLE_OID_COLUMN);
+    if !expr.references_column(id) {
+        return std::borrow::Cow::Borrowed(expr);
+    }
+    let mut value = expr.clone();
+    value.substitute_columns(&mut |var, level| {
+        (level == 0 && var.catalog_id() == Some(id)).then(|| Expr::Call {
+            sql: None,
+            function: query::Function::Cast,
+            operands: vec![Expr::SignedInteger { value: owner.into(), length: 10, precision: 10 }].into(),
+            return_type: sql_types::Oid::OID.sql_type(),
+            nullable: false,
+        })
+    });
+    std::borrow::Cow::Owned(value)
+}
+
 // Index keys, partition bounds and statistics retain the result type even
 // when it is only implied by a function signature. Restore exactly the same edges on load.
 fn reference_results(refs: &mut codec::References, values: &[Expr]) {
@@ -95,15 +115,27 @@ impl CheckState {
     }
 }
 
+#[derive(Clone, Copy)]
+enum DomainSource {
+    Column,
+    RangeBounds,
+    ArrayElement { base: Option<Oid>, modifier: i32 },
+}
+
 enum CheckTarget {
-    Row,
-    Domain { slot: usize, schema: String, name: String },
+    Row(Oid),
+    Domain { slot: usize, name: String, source: DomainSource },
+}
+
+enum CheckProgram {
+    Expression(RowExpression),
+    DomainNotNull { schema: String },
 }
 
 pub struct Check {
     target: CheckTarget,
     pub(crate) name: String,
-    program: RowExpression,
+    program: CheckProgram,
     pub(crate) calls: Box<[Oid]>,
 }
 
@@ -114,6 +146,7 @@ impl Check {
 
     pub(crate) fn compile(
         compiler: RowExpressionCompiler,
+        owner: Oid,
         codec: &RowCodec,
         virtuals: &query::VirtualColumns,
         name: String,
@@ -129,9 +162,9 @@ impl Check {
             &expanded
         };
         Ok(Self {
-            target: CheckTarget::Row,
+            target: CheckTarget::Row(owner),
             name,
-            program: compiler(expression, &slots)?,
+            program: CheckProgram::Expression(compiler(&specialize_tableoid(expression, owner), &slots)?),
             calls: expression.called_functions().into_iter().collect(),
         })
     }
@@ -142,7 +175,14 @@ impl Check {
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<()> {
-        self.verify_row(table, row, notice, None)
+        self.verify_row(table, row, notice, None, None)
+    }
+
+    pub fn verify_with_calls(
+        &self, table: &str, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
+        calls: &row_store::RowCall<'_>,
+    ) -> error::Result<()> {
+        self.verify_row(table, row, notice, None, Some(calls))
     }
 
     pub fn validate_existing(
@@ -151,17 +191,28 @@ impl Check {
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<()> {
-        self.verify_row(&table.name, row, notice, Some(&table.schema_name))
+        self.verify_row(&table.name, row, notice, Some(&table.schema_name), None)
     }
 
     pub fn accepts_domain_value(
         &self, value: &ScalarValue, notice: Option<&dyn Fn(String)>,
     ) -> error::Result<bool> {
-        self.accepts(std::slice::from_ref(value), notice)
+        self.accepts(std::slice::from_ref(value), notice, None, None)
     }
 
-    fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>) -> error::Result<bool> {
-        match self.program.evaluate_with_notice(input, notice)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
+    fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>, relation: Option<(Oid, &str)>,
+        calls: Option<&row_store::RowCall<'_>>) -> error::Result<bool> {
+        let program = match &self.program {
+            CheckProgram::Expression(expr) => expr,
+            CheckProgram::DomainNotNull { schema } => {
+                let CheckTarget::Domain { name, .. } = &self.target else { return Err(Error::InvalidCatalog.into()) };
+                if input.first().ok_or(Error::InvalidCatalog)?.is_null() {
+                    return Err(Error::DomainNull { domain: name.clone(), schema: schema.clone() }.into());
+                }
+                return Ok(true);
+            }
+        };
+        match program.evaluate_with_calls(input, notice, relation, calls)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
             Some(1) | None => Ok(true),
             Some(0) => Ok(false),
             _ => Err(Error::InvalidCatalog.into()),
@@ -174,14 +225,52 @@ impl Check {
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
         existing_schema: Option<&str>,
+        calls: Option<&row_store::RowCall<'_>>,
     ) -> error::Result<()> {
-        let input = match &self.target {
-            CheckTarget::Row => row,
+        if let CheckTarget::Domain { slot, name, source: DomainSource::ArrayElement { base, modifier } } = &self.target {
+            let value = row.get(*slot).ok_or(Error::InvalidCatalog)?;
+            let Some(bytes) = value.as_bytes().map_err(|_| Error::InvalidCatalog)? else {
+                return Ok(());
+            };
+            let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?;
+            let array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
+                .ok_or(Error::InvalidCatalog)?;
+            for item in array.elements {
+                let mut value = item.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.into_bytes().into()));
+                if let Some(oid) = base.filter(|_| !value.is_null()) {
+                    let input = sql_types::postgres::routines::SessionFunction::ArrayDomainInput(oid, *modifier);
+                    value = calls.ok_or(Error::UnsupportedConstraint)?(input, &[value])?;
+                }
+                if !self.accepts(std::slice::from_ref(&value), notice, None, calls)? {
+                    return Err(Error::DomainCheckViolation {
+                        domain: name.clone(), constraint: self.name.clone(),
+                    }.into());
+                }
+            }
+            return Ok(());
+        }
+        if let CheckTarget::Domain { slot, name, source: DomainSource::RangeBounds } = &self.target {
+            let value = row.get(*slot).ok_or(Error::InvalidCatalog)?;
+            let Some(bytes) = value.as_bytes().map_err(|_| Error::InvalidCatalog)? else { return Ok(()) };
+            if bytes == b"empty" { return Ok(()); }
+            let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?;
+            let (lo, hi, _) = sql_types::postgres::range_bounds(text).ok_or(Error::InvalidCatalog)?;
+            for endpoint in [lo, hi].into_iter().flatten() {
+                if !self.accepts(&[ScalarValue::integer(endpoint)], notice, None, calls)? {
+                    return Err(Error::DomainCheckViolation {
+                        domain: name.clone(), constraint: self.name.clone(),
+                    }.into());
+                }
+            }
+            return Ok(());
+        }
+        let (input, relation) = match &self.target {
+            CheckTarget::Row(owner) => (row, Some((*owner, table))),
             CheckTarget::Domain { slot, .. } => {
-                std::slice::from_ref(row.get(*slot).ok_or(Error::InvalidCatalog)?)
+                (std::slice::from_ref(row.get(*slot).ok_or(Error::InvalidCatalog)?), None)
             }
         };
-        match self.accepts(input, notice)? {
+        match self.accepts(input, notice, relation, calls)? {
             true => Ok(()),
             false if let CheckTarget::Domain { schema, name, .. } = &self.target => {
                 Err(Error::DomainCheckViolation {
@@ -204,9 +293,12 @@ impl Check {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        std::mem::size_of_val(&*self.calls) + self.name.capacity() + self.program.heap_bytes() + match &self.target {
-            CheckTarget::Row => 0,
-            CheckTarget::Domain { schema, name, .. } => schema.capacity() + name.capacity(),
+        std::mem::size_of_val(&*self.calls) + self.name.capacity() + match &self.program {
+            CheckProgram::Expression(expr) => expr.heap_bytes(),
+            CheckProgram::DomainNotNull { schema } => schema.capacity(),
+        } + match &self.target {
+            CheckTarget::Row(_) => 0,
+            CheckTarget::Domain { name, .. } => name.capacity(),
         }
     }
 }
@@ -221,13 +313,31 @@ impl crate::storage::Reader<'_> {
     ) -> Result<Vec<Check>> {
         let mut checks = Vec::new();
         for (slot, column) in codec.columns().iter().enumerate() {
-            let Some(ty) = Some(&column.column_type.sql_type).filter(|ty| ty.is_domain()) else {
-                continue;
-            };
-            if !affected(column.id) {
-                continue;
+            if !affected(column.id) { continue; }
+            let ty = &column.column_type.sql_type;
+            if ty.is_domain() {
+                self.append_domain_checks(self.resolver(), ty.oid(), slot, &mut checks)?;
+            } else {
+                let (domain, source) = if let Some(domain) = ty.range_subtype().filter(|oid| *oid >= Oid(FIRST)) {
+                    (domain, DomainSource::RangeBounds)
+                } else if let Some(element) = ty.record_element() {
+                    if self.require::<crate::records::TypeDefinition>(element)?.typtype != "d" {
+                        continue;
+                    }
+                    let ty = self.resolver().domain_type(element)?.ok_or(Error::InvalidCatalog)?;
+                    let base = ty.base_type();
+                    (element, DomainSource::ArrayElement { base: base.builtin(), modifier: base.typmod() })
+                } else {
+                    continue;
+                };
+                let start = checks.len();
+                self.append_domain_checks(self.resolver(), domain, slot, &mut checks)?;
+                for check in &mut checks[start..] {
+                    if let CheckTarget::Domain { source: target, .. } = &mut check.target {
+                        *target = source;
+                    }
+                }
             }
-            self.append_domain_checks(ty.oid(), slot, &mut checks)?;
         }
         Ok(checks)
     }
@@ -238,26 +348,34 @@ impl crate::storage::Reader<'_> {
         let expr = self.domain_check(c)?;
         let compile = self.compiler.ok_or(Error::UnsupportedConstraint)?;
         Ok(Check {
-            target: CheckTarget::Domain {
-                slot,
-                schema: self.require::<crate::records::Namespace>(domain.typnamespace)?.nspname,
-                name: domain.typname.clone(),
-            },
+            target: CheckTarget::Domain { slot, source: DomainSource::Column, name: name.into() },
             name: c.conname.clone(),
-            program: compile(&expr, &[1])?,
+            program: CheckProgram::Expression(compile(&expr, &[1])?),
             calls: expr.called_functions().into_iter().collect(),
         })
     }
 
-    pub(crate) fn append_domain_checks(self, oid: Oid, slot: usize, checks: &mut Vec<Check>) -> Result<()> {
+    pub(crate) fn append_domain_checks(self, resolver: Resolver<'_, '_>, oid: Oid, slot: usize, checks: &mut Vec<Check>) -> Result<()> {
         let domain = self.require::<crate::records::TypeDefinition>(oid)?;
+        let name = domain.typname.clone();
+        let ns = domain.typnamespace;
+        if domain.is_base_definition() { return Ok(()); }
         let chain = self.domain_chain(domain)?;
-        let target = chain.first().ok_or(Error::InvalidCatalog)?;
-        for parent in chain.iter().rev() {
+        if chain.iter().any(|d| d.typnotnull != 0) {
+            checks.push(Check {
+                target: CheckTarget::Domain { slot, source: DomainSource::Column, name: name.clone() },
+                name: String::new(),
+                program: CheckProgram::DomainNotNull { schema: self.require::<crate::records::Namespace>(ns)?.nspname },
+                calls: Box::default(),
+            });
+        }
+        for parent in chain.into_iter().rev() {
             let mut constraints = self.children::<crate::records::Constraint>(Oid(2666), parent.oid)?;
             constraints.sort_by(|a, b| a.conname.cmp(&b.conname));
-            for c in constraints {
-                checks.push(self.compile_domain_check(&c, slot, target)?);
+            for c in constraints.into_iter().filter(|c| c.contype == "c") {
+                // Predefined domains can live outside the visible schemas.
+                let label = if oid < Oid(FIRST) { resolver.format_type(oid, None)? } else { name.clone() };
+                checks.push(self.compile_domain_check(&c, slot, &label)?);
             }
         }
         Ok(())

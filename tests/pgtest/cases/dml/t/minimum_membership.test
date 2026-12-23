@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create temp table l(n int);
+create temp table b(n int, k int, g int);
+create temp table c(k int,g int,dummy text,pad text);
+insert into l values(1),(2);
+insert into b values (1,4,1),(2,-3,1),(3,-3,2),(4,4,2),(5,4,2),(6,7,3),(7,null,3),(8,1,null),(9,22,4);
+insert into c values(4,2),(4,1),(-3,1),(null,1),(null,3),(-30,5),(4,2),(1,null);
+create index valkey on c(k);
+select * from l a left join b on b.k in (select min(c.k) from c where c.g=b.g) order by a.n,b.n;
+set enable_memoize=off;
+select * from l a left join b on b.k in (select min(c.k) from c where c.g=b.g) order by a.n,b.n;
+set enable_memoize=on;
+set enable_indexscan=off;
+select * from l a left join b on b.k in (select min(c.k) from c where c.g=b.g) order by a.n,b.n;
+set enable_indexscan=on;
+delete from c;
+select * from l a left join b on b.k in (select min(c.k) from c where c.g=b.g) order by a.n,b.n;
+rollback;

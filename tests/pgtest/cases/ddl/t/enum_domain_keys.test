@@ -1,0 +1,32 @@
+--disable_query_log
+create type pref_access as enum ('read','write','manage');
+create domain safe_pref as pref_access check (value in ('read','write'));
+select 'read'::safe_pref as initial_value;
+--error 23514
+select 'manage'::safe_pref;
+--error 23514
+select 'manage'::pref_access::safe_pref;
+create table pref_parent(k pref_access primary key);
+create table pref_child(k pref_access references pref_parent);
+insert into pref_parent values ('read'),('write');
+insert into pref_child values ('read');
+--error 23503
+insert into pref_child values ('manage');
+--error 23503
+delete from pref_parent where k='read';
+alter type pref_access rename value 'read' to 'browse';
+--kill
+--start
+select * from pref_parent order by k;
+select * from pref_child;
+select 'browse'::safe_pref as renamed;
+--error 23514
+select 'manage'::safe_pref;
+create type separate_access as enum ('browse','write');
+--error 42804
+create table wrong_access(k separate_access references pref_parent);
+drop type separate_access;
+drop table pref_child;
+drop table pref_parent;
+drop domain safe_pref;
+drop type pref_access;

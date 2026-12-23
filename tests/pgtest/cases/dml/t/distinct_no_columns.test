@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create table index_stream(k int, payload text);
+create index stream_k on index_stream(k);
+create sequence next_label;
+create function new_label() returns bigint language plpgsql parallel unsafe as 'begin return nextval(''next_label''); end;';
+set enable_hashagg = off;
+set enable_seqscan = off;
+set enable_bitmapscan = off;
+select distinct new_label() as label from index_stream;
+insert into index_stream values (null,'first'),(2,'second'),(2,'third'),(1,'last');
+explain (costs off) select distinct new_label() as label from index_stream;
+select distinct new_label() as label from index_stream;
+rollback;

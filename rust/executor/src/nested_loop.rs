@@ -25,11 +25,12 @@ use values::ScalarValue;
 pub(super) fn join_where<S, E>(
     outer: &mut Pull<'_, E>,
     slot: Option<InputSlot>,
+    mut stats: Option<&mut crate::ProbeStats>,
     mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
     output: JoinOutput,
-    mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, Error>,
+    mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
 ) -> Result<(), E>
 where
     S: BatchSource<Row = Vec<ScalarValue>, Error = E>,
@@ -37,51 +38,25 @@ where
 {
     let mut state = JoinState::default();
     let mut reservation = budget.reserve();
-    run(&mut |max| state.pull(max, outer, slot, &mut probe, &mut reservation, output, &mut accept))
-}
-
-pub(super) struct JoinState<S> {
-    inner: Option<S>,
-    unmatched: bool,
-    held: Vec<ScalarValue>,
-}
-
-impl<S> Default for JoinState<S> {
-    fn default() -> Self {
-        Self { inner: None, unmatched: false, held: Vec::new() }
-    }
-}
-
-impl<S> JoinState<S> {
-    pub(super) fn pull<E>(
-        &mut self,
-        max: NonZeroUsize,
-        outer: &mut Pull<'_, E>,
-        slot: Option<InputSlot>,
-        mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
-        reservation: &mut crate::memory::Reservation<'_>,
-        output: JoinOutput,
-        mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, Error>,
-    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E>
-    where
-        S: BatchSource<Row = Vec<ScalarValue>, Error = E>,
-        E: From<Error> + From<MemoryLimit>,
-    {
-        loop {
-            if let Some(source) = &mut self.inner {
-                if let Some(rows) = source.next_batch(max)? {
-                    let mut accepted = Vec::new();
-                    for right in rows {
-                        let mut row = Vec::with_capacity(self.held.len() + right.len());
-                        row.extend(self.held.iter().cloned());
-                        row.extend(right);
-                        if accept(&row)? {
-                            self.unmatched = false;
-                            if output == JoinOutput::Anti {
-                                self.inner = None;
-                                break;
-                            }
-                            accepted.push(row);
+    run(&mut |max| loop {
+        if let Some(source) = &mut inner {
+            if let Some(rows) = source.next_batch(max)? {
+                if let Some(sample) = &mut stats { sample.rows += rows.len() as u64; }
+                let mut accepted = Vec::new();
+                for right in rows {
+                    let mut row = Vec::with_capacity(held.len() + right.len());
+                    row.extend(held.iter().cloned());
+                    row.extend(right);
+                    if accept(&row)? {
+                        unmatched = false;
+                        if output == JoinOutput::Semi {
+                            inner = None;
+                            reservation.resize(0)?;
+                            return Ok(Some(vec![std::mem::take(&mut held)]));
+                        }
+                        if output == JoinOutput::Anti {
+                            inner = None;
+                            break;
                         }
                     }
                     if !accepted.is_empty() {
@@ -105,17 +80,24 @@ impl<S> JoinState<S> {
             if rows.len() != 1 {
                 return Err(Error::InvalidRow.into());
             }
-            self.held = rows.pop().unwrap();
-            let key = slot.map(|slot| self.held.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
-            self.unmatched = output != JoinOutput::Matches;
-            if key.is_some_and(ScalarValue::is_null) {
-                continue;
-            }
-            reservation.resize(row_bytes(&self.held))?;
-            self.inner = Some(probe(&self.held, key)?);
+            return Ok(Some(vec![row]));
         }
-    }
-
+        let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
+            return Ok(None);
+        };
+        if rows.len() != 1 {
+            return Err(Error::InvalidRow.into());
+        }
+        held = rows.pop().unwrap();
+        let key = slot.map(|slot| held.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
+        unmatched = matches!(output, JoinOutput::Anti | JoinOutput::PreserveLeft { .. });
+        if key.is_some_and(ScalarValue::is_null) {
+            continue;
+        }
+        reservation.resize(row_bytes(&held))?;
+        inner = Some(probe(&held, key)?);
+        if let Some(sample) = &mut stats { sample.loops += 1; }
+    })
 }
 
 /// RIGHT and FULL need a stable identity for every right row, including
@@ -126,7 +108,9 @@ pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
     mut next: impl FnMut() -> Result<Option<Vec<ScalarValue>>, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
-    condition: &JoinCondition,
+    mut stats: Option<&mut (usize, crate::ProbeStats)>,
+    left_width: usize,
+    right_width: Option<usize>,
     mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
 ) -> Result<(), E> {
     let left_width = condition.left_nulls.ok_or(Error::InvalidRow)?;
@@ -153,6 +137,7 @@ pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
         }
         inner.push((row, false));
     }
+    if let Some((stored, _)) = &mut stats { *stored = inner.len(); }
     let mut reservation = budget.reserve();
     let mut held = None;
     let mut matched = false;
@@ -182,16 +167,13 @@ pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
                     return Err(Error::InvalidRow.into());
                 }
                 reservation.resize(row_bytes(&rows[0]))?;
-                if let Some((slot, _)) = keys {
-                    candidates = key(&rows[0], slot)?.and_then(|v| buckets.get(&v))
-                        .map(Vec::as_slice).unwrap_or_default();
-                }
+                if let Some((_, read)) = &mut stats { read.loops += 1; }
                 held = rows.pop();
                 cursor = 0;
                 matched = false;
             }
-            let index = if keys.is_some() { candidates.get(cursor).copied() } else { Some(cursor) };
-            if let Some((right, seen)) = index.and_then(|i| inner.get_mut(i)) {
+            if let Some((right, seen)) = inner.get_mut(cursor) {
+                if let Some((_, read)) = &mut stats { read.rows += 1; }
                 cursor += 1;
                 let mut row = held.as_ref().unwrap().clone();
                 row.extend(right.iter().cloned());
@@ -241,6 +223,7 @@ mod tests {
         join_where(
             &mut outer,
             Some(InputSlot(0)),
+            None,
             |_, key| {
                 let n = match key.unwrap().as_i64() {
                     Ok(Some(1)) => 5,

@@ -29,21 +29,49 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub(super) fn validate_foreign_key(&self, fk: catalog::ForeignKey) -> error::Result<()> {
+        self.validate_reference_rows(fk, false)
+    }
+
+    pub(super) fn check_detach(&self, fk: &catalog::ForeignKey, partition: catalog::Oid) -> error::Result<()> {
+        let snapshot = self.storage.view()?;
+        let branch = self.catalog.foreign_branch(snapshot.as_ref(), fk, partition, true)?;
+        self.validate_reference_rows(branch, true)
+    }
+
+    fn validate_reference_rows(&self, fk: catalog::ForeignKey, removing: bool) -> error::Result<()> {
         // Reopen after waiting for prior writers and under both relation locks.
         let snapshot = self.storage.view()?;
         let parent = self.catalog.validation_relation(&self.storage, snapshot.as_ref(), fk.parent)?;
         let child = self.catalog.validation_relation(&self.storage, snapshot.as_ref(), fk.child)?;
         let slots = fk.slots(&child, false)?;
-        let contains = self.catalog.reference_lookup(snapshot.as_ref(), &fk, &parent,
+        let probes = self.catalog.reference_probes(snapshot.as_ref(), &fk, &parent)?;
+        let lookup = row_store::ReferenceLookup::open(probes,
             |tablet| self.storage.read(tablet))?;
+        let mut authorized = false;
         for leaf in child.leaves() {
             let base = self.storage.read(leaf.leaf()?.base.tablet)?;
             let mut rows = row_store::scan(leaf.codec(), &base, None, None)?;
             let physical = leaf.leaf_slots(&slots)?;
             while let Some(row) = rows.advance()? {
                 let values = physical.iter().map(|&i| row.values()[i].clone()).collect::<Vec<_>>();
-                if fk.needs_probe(&values, &child.schema_name, &child.name)? && !contains(&values)? {
-                    return Err(fk.missing_reference(&child, &parent, &slots, values, true).into());
+                // DETACH must reject only existing references to this
+                // subtree. Unrelated rows may predate a NOT VALID key.
+                if removing {
+                    if !values.iter().any(|v| v.is_null()) && lookup.contains(&values)? {
+                        let disclose = self.catalog.resolver(snapshot.as_ref()).with_search_path(self.path)
+                            .can_read_columns(fk.parent, &fk.referenced)?;
+                        return Err(fk.removal_error(&child, &parent, values, disclose)?.into());
+                    }
+                    continue;
+                }
+                if !fk.needs_probe(&values, &leaf.schema_name, &leaf.name)? { continue; }
+                if !authorized {
+                    self.catalog.authorize_reference(snapshot.as_ref(), &fk, Some(self.actor))?;
+                    authorized = true;
+                }
+                if !lookup.contains(&values)? {
+                    let check = self.catalog.leaf_check(snapshot.as_ref(), &fk, leaf.oid())?;
+                    return Err(check.missing_reference(leaf, &parent, &physical, values, true).into());
                 }
             }
         }

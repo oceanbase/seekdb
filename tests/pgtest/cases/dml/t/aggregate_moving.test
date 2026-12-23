@@ -1,0 +1,16 @@
+--disable_query_log
+BEGIN;
+SELECT quote_nullable(NULL::text),quote_nullable(NULL::int),quote_nullable('can''t'::text),quote_nullable(42);
+CREATE FUNCTION trail_add(text,anyelement) RETURNS text LANGUAGE SQL IMMUTABLE AS 'SELECT coalesce($1,'''') || ''+'' || quote_nullable($2)';
+CREATE FUNCTION trail_remove(text,anyelement) RETURNS text LANGUAGE SQL IMMUTABLE AS 'SELECT $1 || ''-'' || quote_nullable($2)';
+CREATE FUNCTION try_sub(int,int) RETURNS int LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT CASE WHEN $2=2 THEN NULL ELSE $1-$2 END';
+CREATE AGGREGATE trace_values(anyelement) (stype=text,sfunc=trail_add,mstype=text,msfunc=trail_add,minvfunc=trail_remove,minitcond='seed');
+CREATE AGGREGATE retry_sum(int) (stype=int,sfunc=int4pl,mstype=int,msfunc=int4pl,minvfunc=try_sub);
+CREATE TEMP TABLE history(i int, v int, keep bool);
+INSERT INTO history VALUES (1,2,true),(2,NULL,true),(3,3,false),(4,4,true),(5,5,true),(6,6,false);
+SELECT i,trace_values(v) OVER w,retry_sum(v) OVER w,trace_values(v) FILTER (WHERE keep) OVER w
+ FROM history WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) ORDER BY i;
+SELECT i,trace_values(v) OVER w,retry_sum(v) OVER w
+ FROM history WINDOW w AS (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) ORDER BY i;
+SELECT i,trace_values(v) OVER w FROM history WINDOW w AS (ORDER BY i ROWS CURRENT ROW) ORDER BY i;
+ROLLBACK;

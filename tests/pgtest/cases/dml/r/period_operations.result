@@ -1,0 +1,26 @@
+?column?	?column?
+2020-02-29 23:56:00	2020-02-29 23:56:00
+timestamptz	timestamptz
+2020-07-31 11:23:45-04	2020-07-31 05:23:45-04
+?column?	?column?
+infinity	2020-02-29 12:23:00-05
+?column?	interval
+1999-12-31 23:59:59	2 days -12:34:56
+?column?
+294276-12-31 00:00:00
+overlaps
+f
+overlaps
+t
+overlaps
+t
+overlaps
+NULL
+overlaps
+t
+overlaps
+t
+overlaps
+t
+overlaps
+f

@@ -1,0 +1,19 @@
+--disable_query_log
+select 5_001 as x, .1_0 as fraction, 1_2.3_4 as amount, 0.0_1e+0_3 as tens;
+select 1_2.3e-0_1 as tenth, 0x_Ff as hex, 0B_1100 as binary_num, 0O_017 as octal_num;
+select pg_typeof(1.20e0) as kind, 1.20e0 as scaled, 120e-2 as scaled_again, 1_0.1_2e+1 as shifted;
+select '12_345' as raw, $$12_345$$ as quoted, 1 as "3rd";
+--error 42601
+select 0x_;
+--error 42601
+select 42e+oops;
+--error 42601
+select 0b02;
+--error 42601
+select 1_2_.3;
+--error 42601
+prepare invalid_param as select $1a;
+--error 42601
+prepare oversized_param as select $2147483648;
+--error 22003
+select 9e+123456789012;

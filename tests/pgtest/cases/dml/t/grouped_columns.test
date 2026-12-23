@@ -1,0 +1,30 @@
+--disable_query_log
+create table part_rates (region int, item int, description text, rate int, primary key(region,item));
+create table orders_by_item (region int, item int, amount int);
+insert into part_rates values(1,0,'coffee',6),(1,1,'tea',2),(2,0,'milk',3);
+insert into orders_by_item values(1,0,5),(1,0,3),(1,1,4),(2,0,1);
+select r.region,r.item,r.description,sum(o.amount)*r.rate as total
+from part_rates r join orders_by_item o on r.region=o.region and r.item=o.item
+group by r.region,r.item order by r.region,r.item;
+select region,item,description from part_rates group by 1,2 order by 1,2;
+select count(*) as groupsize from part_rates group by region,item having rate > 2 order by description;
+--error 42803
+select description from part_rates group by region;
+--error 42803
+select count(*) from part_rates group by item order by region;
+--error 42803
+select 1 from part_rates having item > 1;
+--error 42803
+select description from part_rates having sum(rate)>1;
+select 42 as answer from part_rates where 1/item=0 having true;
+select 42 as answer from part_rates having false;
+select count(*) as empty_count from part_rates where false having count(*)=0;
+select region,item,rate+1 as updated_rate from part_rates group by region,item order by region,item;
+create view rate_view as select region,item,rate from part_rates group by 1,2;
+--kill
+--start
+select * from rate_view order by region,item;
+--error 2BP01
+alter table part_rates drop constraint part_rates_pkey restrict;
+drop view rate_view;
+drop table orders_by_item, part_rates;

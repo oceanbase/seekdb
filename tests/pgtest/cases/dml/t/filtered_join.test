@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE TEMP TABLE fj (k integer);
+INSERT INTO fj VALUES (1),(2),(3),(NULL);
+VACUUM fj;
+EXPLAIN (COSTS OFF) SELECT * FROM fj a LEFT JOIN (fj b LEFT JOIN fj c ON b.k>1) ON b.k>1 LEFT JOIN fj d ON b.k>2 AND c.k>2 WHERE a.k=coalesce(b.k,1);
+SELECT * FROM fj a LEFT JOIN (fj b LEFT JOIN fj c ON b.k>1) ON b.k>1 LEFT JOIN fj d ON b.k>2 AND c.k>2 WHERE a.k=coalesce(b.k,1) ORDER BY 1,2,3,4;
+SELECT * FROM fj a LEFT JOIN (fj b LEFT JOIN fj c ON b.k>1) ON b.k>5 LEFT JOIN fj d ON b.k>2 AND c.k>2 WHERE a.k=coalesce(b.k,1) ORDER BY 1,2,3,4;
+SELECT * FROM fj a LEFT JOIN (fj b LEFT JOIN fj c ON b.k IS NULL) ON b.k>5 WHERE a.k=coalesce(b.k,1) ORDER BY 1,2,3;

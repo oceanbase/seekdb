@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE packets(k int PRIMARY KEY, v int);
+INSERT INTO packets VALUES (1,10),(2,20);
+--delimiter //
+CREATE FUNCTION modify_next() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF pg_trigger_depth() = 1 THEN
+    IF OLD.k=1 THEN
+      UPDATE packets SET v=55 WHERE k=2;
+    ELSE
+      RETURN NULL;
+    END IF;
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER revise BEFORE DELETE OR UPDATE ON packets FOR EACH ROW EXECUTE FUNCTION modify_next();
+--error 27000
+DELETE FROM packets;
+--error 27000
+UPDATE packets SET v = v+1;
+SELECT * FROM packets ORDER BY k;
+DROP TABLE packets;
+DROP FUNCTION modify_next();

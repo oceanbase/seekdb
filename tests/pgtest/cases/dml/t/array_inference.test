@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE labels(id int primary key, label text, members uuid[]);
+INSERT INTO labels VALUES (1,'aa','[0:1]={DEADBEEF-0000-0000-0000-000000000000,NULL}'), (2,'bb','{}'), (3,'cc',NULL);
+SELECT id,members::text[] AS names FROM labels ORDER BY id;
+SELECT count(*) FROM labels WHERE label=ANY('{aa,cc}');
+SELECT id FROM labels WHERE id=ANY('{1,NULL,3}') ORDER BY id;
+SELECT id FROM labels WHERE label<>ALL('{cc,aa}') ORDER BY id;
+SELECT id FROM labels WHERE id=ANY(NULL);
+SELECT '{-5,0,NULL,2}'::bigint[]::text[] AS strings;
+DROP TABLE labels;

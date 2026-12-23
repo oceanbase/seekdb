@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE groups_list(id int PRIMARY KEY);
+CREATE TABLE labels_by_group(g int, code text, label text, PRIMARY KEY(g,code));
+INSERT INTO groups_list VALUES(1),(2);
+INSERT INTO labels_by_group SELECT g.id, t.code, t.label FROM groups_list g CROSS JOIN (VALUES ('a','alpha'),('b','beta')) AS t(code,label) ON CONFLICT DO NOTHING;
+INSERT INTO labels_by_group SELECT g.id, t.code, t.label FROM groups_list g CROSS JOIN (VALUES ('a','other'),('c','gamma')) AS t(code,label) ON CONFLICT (g,code) DO NOTHING;
+SELECT * FROM labels_by_group ORDER BY g,code;
+DROP TABLE labels_by_group;
+DROP TABLE groups_list;

@@ -1,0 +1,37 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3,"Alias":"b","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Output":["MERGE_ACTION()","old.*","new.*","l.note"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Hash Cond":"(b.id = load.id)","Join Type":"Right","Node Type":"Hash Join","Output":["b.id","b.tag","b.tableoid","b.ctid","load.id","load.note","'new'::text"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Append","Output":["b.id","b.tag","b.tableoid","b.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"b_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"low_bin","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"b_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"high_bin","Schema":"pg_temp"}]},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Output":["load.id","load.note","'new'::text"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Output":["load.id","load.note","'new'::text"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"load","Filter":"(load.id <= 3)","Node Type":"Seq Scan","Output":["load.id","load.note"],"Parent Relationship":"Outer","Relation Name":"load","Rows Removed by Filter":1.0,"Schema":"pg_temp"}]}]}]}],"Relation Name":"bin","Schema":"pg_temp","Target Tables":[{"Alias":"b_1","Relation Name":"low_bin","Schema":"pg_temp"},{"Alias":"b_2","Relation Name":"high_bin","Schema":"pg_temp"}],"Tuples Deleted":0,"Tuples Inserted":1,"Tuples Skipped":0,"Tuples Updated":2}}]
+tableoid	id	tag
+low_bin	1	firsta
+low_bin	2	new
+high_bin	3	thirdc
+QUERY PLAN
+Merge on pg_temp.bin b
+  Merge on pg_temp.low_bin b_1
+  Merge on pg_temp.high_bin b_2
+  ->  Merge Left Join
+        Output: l.id, l.note, l.ctid, b.id, b.tableoid, b.ctid
+        Merge Cond: (l.id = b.id)
+        ->  Sort
+              Output: l.id, l.note, l.ctid
+              Sort Key: l.id
+              ->  Seq Scan on pg_temp.load l
+                    Output: l.id, l.note, l.ctid
+        ->  Sort
+              Output: b.id, b.tableoid, b.ctid
+              Sort Key: b.id
+              ->  Append
+                    Output: b.id, b.tableoid, b.ctid
+                    ->  Seq Scan on pg_temp.low_bin b_1
+                    ->  Seq Scan on pg_temp.high_bin b_2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"b","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Join Type":"Left","Merge Cond":"(l.id = b.id)","Node Type":"Merge Join","Output":["l.id","l.note","l.ctid","b.id","b.tableoid","b.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["l.id","l.note","l.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"l","Node Type":"Seq Scan","Output":["l.id","l.note","l.ctid"],"Parent Relationship":"Outer","Relation Name":"load","Schema":"pg_temp"}],"Sort Key":["l.id"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1},{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["b.id","b.tableoid","b.ctid"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Append","Output":["b.id","b.tableoid","b.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"b_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"low_bin","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"b_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"high_bin","Schema":"pg_temp"}]}],"Sort Key":["b.id"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1}]}],"Relation Name":"bin","Schema":"pg_temp","Target Tables":[{"Alias":"b_1","Relation Name":"low_bin","Schema":"pg_temp"},{"Alias":"b_2","Relation Name":"high_bin","Schema":"pg_temp"}],"Tuples Deleted":0,"Tuples Inserted":2,"Tuples Skipped":0,"Tuples Updated":2}}]
+id	tag
+1	a
+2	b
+3	c
+5	e
+id	tag
+1	a
+2	b
+3	c
+5	e

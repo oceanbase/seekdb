@@ -15,7 +15,7 @@
 //! Compress sampled values to per-column codes before computing joint
 //! frequencies. NULL is a distinct code for multivariate grouping, but is
 //! excluded from the scalar distinct estimate.
-use super::{Error, Statistics, StatisticsData};
+use super::{Attribute, Error, Reader, Statistic, Statistics, StatisticsData};
 use sql_types::{
     postgres::{encode_text_array, Oid},
     SqlType,
@@ -81,7 +81,7 @@ impl Dimension {
         Ok(())
     }
 
-    pub(super) fn summary(&self, population: u64, equality: Option<Oid>, target: usize) -> String {
+    fn estimates(&self, population: u64) -> (f32, usize, f32) {
         let rows = self.codes.len();
         let nulls = self.counts[0];
         let present = rows - nulls;
@@ -94,6 +94,23 @@ impl Dimension {
         } else {
             estimate as f32
         };
+        (null_frac, width, n_distinct)
+    }
+
+    fn common(&self, target: usize) -> Vec<usize> {
+        let mut common = (1..self.counts.len())
+            .filter(|&i| {
+                self.counts[i] > 1 && self.values[i].as_ref().is_some_and(|v| v.len() <= 1024)
+            })
+            .collect::<Vec<_>>();
+        common.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.counts[i]), i));
+        common.truncate(target);
+        common
+    }
+
+    pub(super) fn summary(&self, population: u64, equality: Option<Oid>, target: usize) -> String {
+        let rows = self.codes.len();
+        let (null_frac, width, n_distinct) = self.estimates(population);
         // pg_statistic's six fixed fields followed by five slots each for
         // kind, operator, collation, numbers and values. No relation owns an
         // expression attribute. Uncollected slot payloads are SQL NULL.
@@ -108,13 +125,7 @@ impl Dimension {
         fields.resize(21, "0".into());
         fields.resize(31, String::new());
         if let Some(operator) = equality {
-            let mut common = (1..self.counts.len())
-                .filter(|&i| {
-                    self.counts[i] > 1 && self.values[i].as_ref().is_some_and(|v| v.len() <= 1024)
-                })
-                .collect::<Vec<_>>();
-            common.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.counts[i]), i));
-            common.truncate(target);
+            let common = self.common(target);
             if !common.is_empty() {
                 fields[6] = "1".into();
                 fields[11] = operator.0.to_string();
@@ -139,6 +150,84 @@ impl Dimension {
         }
         record.push(b')');
         String::from_utf8(record).expect("record fields are UTF-8")
+    }
+
+    /// Use the same per-value codes for the MCV list and the histogram.
+    /// The latter describes only the remaining (non-null, non-MCV) rows.
+    pub(super) fn column_stats(
+        &self, read: Reader<'_>, attr: &Attribute, population: u64,
+        rows: &[Vec<ScalarValue>], slot: usize,
+    ) -> Result<Statistic, Error> {
+        let (null_frac, width, distinct) = self.estimates(population);
+        let target = attr.attstattarget.unwrap_or(100) as usize;
+        let ty = self.ty.base_type();
+        let oid = ty.oid();
+        let operator = |name| read.resolver().operator_oid(Some("pg_catalog"), name, oid, oid);
+        let mut stats = Statistic {
+            _key: attr._key, starelid: attr.attrelid, staattnum: attr.attnum, stainherit: 0,
+            stanullfrac: null_frac.into(), stawidth: width as i64, stadistinct: distinct.into(),
+            stakind1: 0, stakind2: 0, stakind3: 0, stakind4: 0, stakind5: 0,
+            staop1: Oid::INVALID, staop2: Oid::INVALID, staop3: Oid::INVALID, staop4: Oid::INVALID, staop5: Oid::INVALID,
+            stacoll1: Oid::INVALID, stacoll2: Oid::INVALID, stacoll3: Oid::INVALID, stacoll4: Oid::INVALID, stacoll5: Oid::INVALID,
+            stanumbers1: None, stanumbers2: None, stanumbers3: None, stanumbers4: None, stanumbers5: None,
+            stavalues1: None, stavalues2: None, stavalues3: None, stavalues4: None, stavalues5: None,
+
+        };
+        let mut omitted = vec![false; self.values.len()];
+        omitted[0] = true;
+        if let Some(eq) = operator("=")? {
+            let common = self.common(target);
+            if !common.is_empty() {
+                stats.stakind1 = 1;
+                stats.staop1 = eq;
+                stats.stacoll1 = attr.attcollation;
+                stats.stanumbers1 = Some(encode_text_array(common.iter().map(|&i| {
+                    (self.counts[i] as f32 / rows.len() as f32).to_string()
+                })));
+                stats.stavalues1 = Some(encode_text_array(common.iter().filter_map(|&i| {
+                    omitted[i] = true;
+                    self.values[i].clone()
+                })));
+            }
+        }
+        let Some(lt) = operator("<")? else { return Ok(stats) };
+        let usable = |code: usize| !omitted[code] && self.values[code].as_ref().is_some_and(|v| v.len() <= 1024);
+        let bins = (1..self.values.len()).filter(|&i| usable(i)).count().min(target + 1);
+        if bins < 2 {
+            return Ok(stats);
+        }
+        let mut ordered = Vec::new();
+        for (&code, row) in self.codes.iter().zip(rows) {
+            if usable(code as usize) {
+                let value = row[slot].view(ty).map_err(|_| Error::UnsupportedConstraint)?;
+                ordered.push((value, code as usize));
+            }
+        }
+        // Keep the scalar estimates even when no ordering is available.
+        let mut comparable = true;
+        ordered.sort_unstable_by(|a, b| a.0.compare(b.0).unwrap_or_else(|_| {
+            comparable = false;
+            std::cmp::Ordering::Equal
+        }));
+        if !comparable {
+            return Ok(stats);
+        }
+        let bounds = encode_text_array((0..bins).filter_map(|i| {
+            let index = i * (ordered.len() - 1) / (bins - 1);
+            self.values[ordered[index].1].clone()
+        }));
+        if stats.stakind1 == 0 {
+            stats.stakind1 = 2;
+            stats.staop1 = lt;
+            stats.stacoll1 = attr.attcollation;
+            stats.stavalues1 = Some(bounds);
+        } else {
+            stats.stakind2 = 2;
+            stats.staop2 = lt;
+            stats.stacoll2 = attr.attcollation;
+            stats.stavalues2 = Some(bounds);
+        }
+        Ok(stats)
     }
 }
 

@@ -1,0 +1,21 @@
+QUERY PLAN
+Finalize Aggregate
+  ->  Gather
+        Workers Planned: 4
+        ->  Partial Aggregate
+              ->  Parallel Seq Scan on pieces
+sum_plus_one	cleared_sum
+4619066	NULL
+QUERY PLAN
+Finalize Aggregate
+  ->  Gather
+        Workers Planned: 3
+        ->  Partial Aggregate
+              ->  Parallel Seq Scan on pieces
+sum_plus_one	cleared_sum
+4619066	NULL
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on pieces
+sum_plus_one	cleared_sum
+4619066	4619065

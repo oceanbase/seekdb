@@ -15,6 +15,9 @@
 //! Resolve function and operator overloads using only snapshot metadata and
 //! input type OIDs. None denotes an unknown literal or untyped parameter.
 
+mod coercion;
+pub use coercion::{common_candidate, compatible_array, conversion_path, ConversionPath};
+
 use sql_types::postgres::{
     routines::{CallName, Cast, Coercion, Routine},
     Oid,
@@ -33,8 +36,8 @@ pub trait FunctionCatalog {
     /// pg_type.typcategory and pg_type.typispreferred.
     fn preference(&self, oid: Oid) -> Result<(u8, bool), Self::Error>;
     fn lookup_type(&self, name: &str) -> Result<Option<Oid>, Self::Error>;
-    fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
-        Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
+    fn named_array_element(&self, _array: Oid) -> Result<Option<Oid>, Self::Error> {
+        Ok(None)
     }
 }
 
@@ -59,15 +62,13 @@ pub trait Signature: Clone {
     fn accepts(&self, count: usize) -> bool;
     fn input_type(&self, index: usize) -> Oid;
 
-    fn checked_polymorphic(&self) -> bool {
-        false
-    }
-
-    fn expands_variadic(&self) -> bool {
-        self.builtin().is_some_and(Routine::expands_variadic)
-    }
-
     fn category_type(&self, index: usize) -> Oid {
+        self.input_type(index)
+    }
+
+    // Exact matches use the declared domain. Implicit conversion checks
+    // use its base, without giving it an exact match score.
+    fn coercion_type(&self, index: usize) -> Oid {
         self.input_type(index)
     }
 }
@@ -107,10 +108,10 @@ pub enum ArgumentConversion {
     Exact,
     /// Let the binder type the literal or parameter at this position.
     Unknown(Oid),
-    /// Apply the element conversion while preserving the array shape.
-    Array(Oid),
     /// The specific pg_cast edge selected while ranking this signature.
     Cast(Cast),
+    /// A derived array conversion or binary-compatible relabel.
+    Derived(Oid),
 }
 
 /// Only a plain call without star, DISTINCT or OVER permits a type name.
@@ -143,7 +144,7 @@ pub fn function_candidates<C: FunctionCatalog + ?Sized, S: Signature>(
             }
         }
     }
-    select(catalog, inputs, candidates).map(FunctionMatch::Routine)
+    select(catalog, inputs, candidates, false).map(FunctionMatch::Routine)
 }
 
 /// The snapshot resolves operator symbols, including unary operators, to
@@ -153,34 +154,8 @@ pub fn operator<C: FunctionCatalog + ?Sized>(
     symbol: &str,
     inputs: &[Option<Oid>],
 ) -> Result<ResolvedFunction, ResolutionError<C::Error>> {
-    let mut candidates = catalog.candidates(CallName::Operator(symbol), inputs)?;
-    // For an array and an unknown operand PostgreSQL first tries the
-    // known type on both sides. A typed NULL element still selects push.
-    if symbol == "||" && inputs.iter().flatten().any(|ty| ty.category() == "A")
-        && inputs.iter().flatten().all(|ty| ty.category() == "A")
-    {
-        use sql_types::postgres::routines::Implementation::{ArrayAppend, ArrayPrepend};
-        candidates.retain(|r| !matches!(r.implementation, ArrayAppend | ArrayPrepend));
-    }
-    select(catalog, inputs, candidates)
-}
-
-fn implicit_cast<C: FunctionCatalog + ?Sized>(
-    catalog: &C,
-    from: Oid,
-    to: Oid,
-) -> Result<Option<ArgumentConversion>, C::Error> {
-    if let Some(cast) = catalog.cast(from, to)?.filter(|cast| cast.context == Coercion::Implicit) {
-        return Ok(Some(ArgumentConversion::Cast(cast)));
-    }
-    if let (Some(source), Some(target)) = (from.array_element(), to.array_element()) {
-        if !matches!(to, Oid::INT2_VECTOR | Oid::OID_VECTOR)
-            && catalog.cast(source, target)?.is_some_and(|c| c.context == Coercion::Implicit && c.sql_function().is_none())
-        {
-            return Ok(Some(ArgumentConversion::Array(to)));
-        }
-    }
-    Ok(None)
+    let candidates = catalog.candidates(CallName::Operator(symbol), inputs)?;
+    select(catalog, inputs, candidates, true)
 }
 
 /// PostgreSQL func_select_candidate evaluates all unknown positions against
@@ -239,7 +214,7 @@ fn prefer_known_type<C: FunctionCatalog + ?Sized, S: Signature>(
     'candidate: for (position, candidate) in candidates.iter().enumerate() {
         for &conversion in &candidate.conversions {
             if let ArgumentConversion::Unknown(target) = conversion {
-                if target != first && implicit_cast(catalog, first, target)?.is_none() {
+                if target != first && conversion_path(catalog, first, target, Coercion::Implicit)?.is_none() {
                     continue 'candidate;
                 }
             }
@@ -255,9 +230,9 @@ fn prefer_known_type<C: FunctionCatalog + ?Sized, S: Signature>(
 
 fn hidden_by_fixed_signature<S: Signature>(routine: &S, candidates: &[S], arity: usize) -> bool {
     // A fixed signature hides an identical variadic expansion in the same namespace.
-    routine.expands_variadic()
+    routine.builtin().is_some_and(Routine::expands_variadic)
         && candidates.iter().any(|other| {
-            !other.expands_variadic()
+            !other.builtin().is_some_and(Routine::expands_variadic)
                 && other.accepts(arity)
                 && (0..arity).all(|index| other.input_type(index) == routine.input_type(index))
         })
@@ -267,6 +242,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
     catalog: &C,
     inputs: &[Option<Oid>],
     candidates: Vec<S>,
+    is_operator: bool,
 ) -> Result<ResolvedFunction<S>, ResolutionError<C::Error>> {
     let mut best = (0, 0);
     let mut matches = Vec::new();
@@ -277,31 +253,46 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         if hidden_by_fixed_signature(routine, &candidates, inputs.len()) {
             continue;
         }
+        if let Some(proc) = routine.builtin().filter(|p| p.args.contains(&Oid::ANYCOMPATIBLEARRAY)) {
+            if compatible_array(catalog, proc.args, inputs)?.is_none() {
+                continue;
+            }
+        }
+        let mut enum_type = None;
+        for (index, ty) in inputs.iter().copied().enumerate() {
+            if routine.input_type(index) != Oid::ANYENUM { continue; }
+            if let Some(ty) = ty {
+                if ty.is_builtin() || catalog.preference(ty)?.0 != b'E'
+                    || enum_type.replace(ty).is_some_and(|other| other != ty)
+                {
+                    continue 'candidate;
+                }
+            }
+        }
         let mut array = None;
         let mut score = (0, 0);
         let mut conversions = Vec::with_capacity(inputs.len());
         for (index, &source) in inputs.iter().enumerate() {
             let target = routine.input_type(index);
             conversions.push(match source {
-                _ if routine.checked_polymorphic() && target.family().is_some() => ArgumentConversion::Any,
+                _ if target == Oid::ANYCOMPATIBLE && is_operator => {
+                    let Some(ty) = source else { continue 'candidate };
+                    if ty.array_element().is_some() { continue 'candidate; }
+                    ArgumentConversion::Any
+                }
                 _ if matches!(target, Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) => {
                     ArgumentConversion::Any
                 }
-                Some(ty) if target == Oid::ANY_RANGE => {
-                    if catalog.range_subtype(ty)?.is_none() {
-                        continue 'candidate;
-                    }
-                    ArgumentConversion::Any
-                }
                 _ if target == Oid::ANYNONARRAY => {
-                    if source.is_some_and(|ty| ty.category() == "A") {
+                    if source.is_some_and(|ty| ty.array_element().is_some()) {
                         continue 'candidate;
                     }
                     ArgumentConversion::Any
                 }
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
-                        if ty.category() != "A"
+                        if (ty.array_element().is_none()
+                                && (target == Oid::ANYARRAY || catalog.named_array_element(ty)?.is_none()))
                             || (target == Oid::ANYARRAY && array.replace(ty).is_some_and(|previous| previous != ty))
                         {
                             continue 'candidate;
@@ -309,7 +300,12 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                     }
                     ArgumentConversion::Any
                 }
-                Some(ty) if matches!(target, Oid::RECORD | Oid::ANYENUM) && !ty.is_builtin() => {
+                _ if target == Oid::ANYENUM => {
+                    let Some(ty) = enum_type else { continue 'candidate };
+                    if source.is_some() { ArgumentConversion::Exact } else { ArgumentConversion::Unknown(ty) }
+                }
+                Some(ty) if target == Oid::RECORD && !ty.is_builtin() => {
+                    if catalog.preference(ty)?.0 != b'C' { continue 'candidate; }
                     ArgumentConversion::Any
                 }
                 None => ArgumentConversion::Unknown(target),
@@ -318,13 +314,18 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                     ArgumentConversion::Exact
                 }
                 Some(from) => {
-                    let Some(conversion) = implicit_cast(catalog, from, target)? else {
+                    let target = routine.coercion_type(index);
+                    let Some(path) = conversion_path(catalog, from, target, Coercion::Implicit)? else {
                         continue 'candidate;
                     };
                     if catalog.preference(target)? == (catalog.preference(from)?.0, true) {
                         score.1 += 1;
                     }
-                    conversion
+                    match path {
+                        ConversionPath::Catalog(cast) => ArgumentConversion::Cast(cast),
+                        ConversionPath::Identity => ArgumentConversion::Exact,
+                        _ => ArgumentConversion::Derived(target),
+                    }
                 }
             });
         }
@@ -353,15 +354,20 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
     let Some(routine) = selected.routine.builtin() else {
         return Ok(selected);
     };
+    // A unary RECORD aggregate retains its argument's field descriptor.
+    // The binder checks that the caller really supplies such a layout.
+    let record_aggregate = routine.result == Oid::RECORD && routine.args == [Oid::RECORD]
+        && routine.kind == sql_types::postgres::routines::ProcedureKind::Aggregate;
     if !routine.executable
-        || (!routine.result.supports_value()
+        || (!routine.result.supports_value() && !record_aggregate
             && !matches!(routine.implementation,
                 sql_types::postgres::routines::Implementation::Session(function)
-                    if routine.result == Oid::RECORD && !function.output_fields().is_empty()))
+                    if routine.result == Oid::RECORD && (!function.output_fields().is_empty()
+                        || matches!(function, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }))))
         || routine
             .args
             .iter()
-            .any(|argument| !argument.supports_value())
+            .any(|argument| *argument != Oid::RECORD && !argument.supports_value())
     {
         return Err(ResolutionError::Unsupported);
     }

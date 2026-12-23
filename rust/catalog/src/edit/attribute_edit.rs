@@ -84,7 +84,7 @@ impl CatalogEdit<'_> {
             .lookup::<Attribute>(Oid(2658), &relation_name_key(old.attrelid, to))?
             .is_some()
         {
-            return Err(Error::DuplicateColumn);
+            return Err(Error::ColumnNameCollision(edit.owner.relname.clone(), to.into()));
         }
         let mut next = old.clone();
         next.attname = to.into();

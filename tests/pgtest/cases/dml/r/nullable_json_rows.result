@@ -1,0 +1,29 @@
+k	row_to_json
+1	{"k":1,"x":7}
+2	NULL
+k	row_to_json
+1	{"k":1}
+2	NULL
+k	row_to_json
+1	{"x":null,"y":null}
+2	NULL
+k	row_to_json
+1	{"k":1}
+2	NULL
+QUERY PLAN
+Result
+  Output: a.k, CASE WHEN ((true) IS NOT NULL) THEN JSON_OBJECT('x'::text VALUE (NULL::integer), 'y'::text VALUE (NULL::integer) NULL ON NULL) ELSE NULL::json END
+  ->  Sort
+        Output: a.k, NULL::json, (true), (NULL::integer), (NULL::integer)
+        Sort Key: a.k
+        ->  Nested Loop Left Join
+              Output: a.k, NULL::json, (true), (NULL::integer), (NULL::integer)
+              Join Filter: (a.k = 1)
+              ->  Seq Scan on pg_temp.j a
+                    Output: a.k
+              ->  Materialize
+                    Output: NULL::integer, NULL::integer, true
+                    ->  Result
+                          Output: NULL::integer, NULL::integer, true
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Output":["a.k","CASE WHEN ((true) IS NOT NULL) THEN JSON_OBJECT('x'::text VALUE (NULL::integer), 'y'::text VALUE (NULL::integer) NULL ON NULL) ELSE NULL::json END"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["a.k","NULL::json","(true)","(NULL::integer)","(NULL::integer)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Join Filter":"(a.k = 1)","Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","NULL::json","(true)","(NULL::integer)","(NULL::integer)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"a","Node Type":"Seq Scan","Output":["a.k"],"Parent Relationship":"Outer","Relation Name":"j","Schema":"pg_temp"},{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Materialize","Output":["NULL::integer","NULL::integer","true"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["NULL::integer","NULL::integer","true"],"Parent Relationship":"Outer"}]}],"Rows Removed by Join Filter":1.0}],"Sort Key":["a.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}]}}]

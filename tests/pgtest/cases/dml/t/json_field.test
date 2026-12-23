@@ -1,0 +1,11 @@
+--disable_query_log
+SELECT '5'::json->0 AS j, '5'::jsonb->0 AS b, '5'::json->>-1 AS jt, '5'::jsonb->>-1 AS bt;
+SELECT '{"a":null}'::jsonb->'a' IS NULL AS sql_null, '{"a":null}'::jsonb->>'a' IS NULL AS text_null, '{"a":null}'::jsonb->'missing' IS NULL AS absent;
+SELECT '{"k":1,"k": {"b": 2, "a":1}}'::json->'k' AS raw_value, '{"k":"a\u0062"}'::json->>'k' AS txt;
+SELECT '[1,2]'::jsonb->'1' AS string_key, '[1,2]'::jsonb->2 AS too_large, '[1,2]'::jsonb->-3 AS too_small, '{"0":5}'::jsonb->0 AS obj;
+CREATE TABLE field_test_doc (id int primary key, payload jsonb, field text);
+INSERT INTO field_test_doc VALUES (1,'{"key":[true,"xyz"]}','key'), (2,'{"x":[42]}','x'), (3,NULL,'x'), (4,'{"y":1}',NULL);
+SELECT id,payload->field->0 AS first_item,payload->field->>-1 AS last_item FROM field_test_doc ORDER BY id;
+SELECT id FROM field_test_doc WHERE payload->field->>0 = '42';
+SELECT jsonb_object_field_text(payload,field) AS obj FROM field_test_doc WHERE id = 1;
+DROP TABLE field_test_doc;

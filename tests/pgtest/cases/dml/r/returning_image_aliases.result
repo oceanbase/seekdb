@@ -1,0 +1,6 @@
+k	v	k	v	k	v
+NULL	NULL	1	alpha	1	alpha
+k	v	k	v
+1	alpha	1	beta
+k	v	previous	new
+1	NULL	(1,beta)	NULL

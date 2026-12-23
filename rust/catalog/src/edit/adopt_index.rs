@@ -67,6 +67,7 @@ impl CatalogEdit<'_> {
         Ok((
             entry.indexrelid,
             InlineIndex {
+                timing: Default::default(),
                 include,
                 only: false,
                 columns,
@@ -137,6 +138,7 @@ impl CatalogEdit<'_> {
             &attributes(&entry)?,
             usize::try_from(entry.indnkeyatts)?,
             crate::index_keys::KeyConstraint {
+                timing: Default::default(),
                 oid: w.oid()?,
                 primary: key.primary,
                 parent: Oid::INVALID,

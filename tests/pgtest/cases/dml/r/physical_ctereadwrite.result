@@ -1,0 +1,48 @@
+QUERY PLAN
+Insert on pg_temp.dst
+  Output: dst.k
+  CTE incoming
+    ->  Seq Scan on pg_temp.src
+          Output: src.k, src.v
+          Filter: (src.k < 3)
+  ->  CTE Scan on incoming
+        Output: incoming.k, incoming.v
+QUERY PLAN
+[{"Plan":{"Alias":"dst","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["dst.k"],"Parallel Aware":false,"Plans":[{"Alias":"src","Filter":"(src.k < 3)","Node Type":"Seq Scan","Output":["src.k","src.v"],"Parent Relationship":"InitPlan","Relation Name":"src","Schema":"pg_temp","Subplan Name":"CTE incoming"},{"Alias":"incoming","CTE Name":"incoming","Node Type":"CTE Scan","Output":["incoming.k","incoming.v"],"Parent Relationship":"Outer"}],"Relation Name":"dst","Schema":"pg_temp"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"dst","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["dst.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"src","Filter":"(src.k < 3)","Node Type":"Seq Scan","Output":["src.k","src.v"],"Parent Relationship":"InitPlan","Relation Name":"src","Rows Removed by Filter":1.0,"Schema":"pg_temp","Subplan Name":"CTE incoming"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"incoming","CTE Name":"incoming","Node Type":"CTE Scan","Output":["incoming.k","incoming.v"],"Parent Relationship":"Outer"}],"Relation Name":"dst","Schema":"pg_temp"}}]
+k	v
+1	10
+2	20
+QUERY PLAN
+Update on pg_temp.dst d
+  Output: d.k, d.v
+  CTE incoming
+    ->  Seq Scan on pg_temp.src
+          Output: src.k, src.v
+          Filter: (src.k = 1)
+  ->  Result
+        Output: d.ctid, (d.v + i.v)
+        ->  Merge Join
+              Output: d.k, d.v, i.k, i.v
+              Merge Cond: (d.k = i.k)
+              Filter: (d.k = i.k)
+              ->  Sort
+                    Output: d.k, d.v
+                    Sort Mode: If Needed
+                    Sort Key: d.k
+                    ->  Seq Scan on pg_temp.dst d
+                          Output: d.k, d.v
+              ->  Sort
+                    Output: i.k, i.v
+                    Sort Mode: If Needed
+                    Sort Key: i.k
+                    ->  CTE Scan on incoming i
+                          Output: i.k, i.v
+QUERY PLAN
+[{"Plan":{"Alias":"d","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["d.k","d.v"],"Parallel Aware":false,"Plans":[{"Alias":"src","Filter":"(src.k = 1)","Node Type":"Seq Scan","Output":["src.k","src.v"],"Parent Relationship":"InitPlan","Relation Name":"src","Schema":"pg_temp","Subplan Name":"CTE incoming"},{"Node Type":"Result","Output":["d.ctid","(d.v + i.v)"],"Parent Relationship":"Outer","Plans":[{"Filter":"(d.k = i.k)","Join Type":"Inner","Merge Cond":"(d.k = i.k)","Node Type":"Merge Join","Output":["d.k","d.v","i.k","i.v"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Output":["d.k","d.v"],"Parent Relationship":"Outer","Plans":[{"Alias":"d","Node Type":"Seq Scan","Output":["d.k","d.v"],"Parent Relationship":"Outer","Relation Name":"dst","Schema":"pg_temp"}],"Sort Key":["d.k"],"Sort Mode":"If Needed"},{"Node Type":"Sort","Output":["i.k","i.v"],"Parent Relationship":"Inner","Plans":[{"Alias":"i","CTE Name":"incoming","Node Type":"CTE Scan","Output":["i.k","i.v"],"Parent Relationship":"Outer"}],"Sort Key":["i.k"],"Sort Mode":"If Needed"}]}]}],"Relation Name":"dst","Schema":"pg_temp"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"d","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["d.k","d.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"src","Filter":"(src.k = 1)","Node Type":"Seq Scan","Output":["src.k","src.v"],"Parent Relationship":"InitPlan","Relation Name":"src","Rows Removed by Filter":2.0,"Schema":"pg_temp","Subplan Name":"CTE incoming"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["d.ctid","(d.v + i.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Filter":"(d.k = i.k)","Join Type":"Inner","Merge Cond":"(d.k = i.k)","Node Type":"Merge Join","Output":["d.k","d.v","i.k","i.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["d.k","d.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"d","Node Type":"Seq Scan","Output":["d.k","d.v"],"Parent Relationship":"Outer","Relation Name":"dst","Schema":"pg_temp"}],"Presorted Runs":1,"Sort Key":["d.k"],"Sort Mode":"If Needed","Sort Runs":0},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Sort","Output":["i.k","i.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"i","CTE Name":"incoming","Node Type":"CTE Scan","Output":["i.k","i.v"],"Parent Relationship":"Outer"}],"Presorted Runs":1,"Sort Key":["i.k"],"Sort Mode":"If Needed","Sort Runs":0}],"Rows Removed by Filter":0.0}]}],"Relation Name":"dst","Schema":"pg_temp"}}]
+k	v
+1	20
+2	20

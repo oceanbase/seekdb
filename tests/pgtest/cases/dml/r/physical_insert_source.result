@@ -1,0 +1,59 @@
+QUERY PLAN
+Insert on public.sink
+  Output: sink.k
+  ->  Limit
+        Output: f.k, (f.v + 1)
+        ->  Result
+              Output: f.k, (f.v + 1), f.v
+              ->  Sort
+                    Output: f.k, NULL::integer, f.v
+                    Sort Key: f.v
+                    ->  Seq Scan on public.feed f
+                          Output: f.k, NULL::integer, f.v
+                          Filter: (f.k > 1)
+QUERY PLAN
+[{"Plan":{"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["sink.k"],"Parallel Aware":false,"Plans":[{"Node Type":"Limit","Output":["f.k","(f.v + 1)"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Result","Output":["f.k","(f.v + 1)","f.v"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Output":["f.k","NULL::integer","f.v"],"Parent Relationship":"Outer","Plans":[{"Alias":"f","Filter":"(f.k > 1)","Node Type":"Seq Scan","Output":["f.k","NULL::integer","f.v"],"Parent Relationship":"Outer","Relation Name":"feed","Schema":"public"}],"Sort Key":["f.v"]}]}]}],"Relation Name":"sink","Schema":"public"}}]
+count
+0
+QUERY PLAN
+Insert on public.sink (actual rows=2.00 loops=1)
+  Output: sink.k
+  ->  Limit (actual rows=2.00 loops=1)
+        Output: f.k, (f.v + 1)
+        ->  Result (actual rows=2.00 loops=1)
+              Output: f.k, (f.v + 1), f.v
+              ->  Sort (actual rows=2.00 loops=1)
+                    Output: f.k, NULL::integer, f.v
+                    Sort Key: f.v
+                    Sort Method: heapsort  Memory: 1kB
+                    ->  Seq Scan on public.feed f (actual rows=3.00 loops=1)
+                          Output: f.k, NULL::integer, f.v
+                          Filter: (f.k > 1)
+                          Rows Removed by Filter: 1
+k	v
+2	10
+3	11
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["sink.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Limit","Output":["f.k","(f.v + 1)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Output":["f.k","(f.v + 1)","f.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["f.k","NULL::integer","f.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"f","Filter":"(f.k > 1)","Node Type":"Seq Scan","Output":["f.k","NULL::integer","f.v"],"Parent Relationship":"Outer","Relation Name":"feed","Rows Removed by Filter":1.0,"Schema":"public"}],"Sort Key":["f.v"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}]}]}],"Relation Name":"sink","Schema":"public"}}]
+k	v
+2	10
+3	11
+QUERY PLAN
+Insert on sink (actual rows=0.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+        ->  Hash Join (actual rows=1.00 loops=1)
+              Hash Cond: (a.k = b.k)
+              ->  Seq Scan on feed a (actual rows=1.00 loops=1)
+                    Filter: (k = 1)
+                    Rows Removed by Filter: 3
+              ->  Hash (actual rows=4.00 loops=1)
+                    ->  Seq Scan on feed b (actual rows=4.00 loops=1)
+QUERY PLAN
+Insert on sink (actual rows=0.00 loops=1)
+  ->  Seq Scan on feed (actual rows=0.00 loops=1)
+        Filter: (k < 0)
+        Rows Removed by Filter: 4
+k	v
+2	10
+3	11
+11	4

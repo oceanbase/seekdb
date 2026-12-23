@@ -1,0 +1,28 @@
+--disable_query_log
+set timezone to 'UTC';
+create table clocks_pg(id integer primary key, wall time(2), zoned time(3) with time zone);
+insert into clocks_pg values
+ (1, '11:59:59.995 PM', '2024-01-24 12:00 America/New_York'),
+ (2, '01:22:33.335', '2024-07-24 12:00 America/New_York'),
+ (3, '15:12:03.334', '10:12:20.0005-05'),
+ (4, '2001-01-02 12:00 UTC', '02:00:00+11');
+select * from clocks_pg order by zoned;
+select time '24:00' as midnight, time(0) '04:33:20.5' as rounded, '13:00-04'::timetz::time as wall;
+select time '12:34:56'::interval as elapsed, time '23:59:59'::timetz as local_clock;
+select extract(timezone_minute from timetz '02:00-04:30') as mins, extract(epoch from timetz '00:01+11') as epoch;
+select extract(second from time '10:00') as sec, extract(millisecond from time '11:00') as ms, date_part('hour',time '24:00') as hour;
+--error 22008
+select time '24:00:00.01';
+--error 22007
+select time '18:00 America/New_York';
+--error 0A000
+select extract(day from time '12:00');
+--error 22023
+select extract(fortnight from time '12:00');
+--error 42725
+select time '00:01' + time '00:01';
+--kill
+--start
+select id, wall, zoned from clocks_pg where wall >= '12:00' order by id;
+select attname,format_type(atttypid,atttypmod) as decl from pg_attribute where attrelid = 'clocks_pg'::regclass and attnum>0 order by attnum;
+drop table clocks_pg;

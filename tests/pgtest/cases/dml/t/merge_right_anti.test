@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TEMP TABLE rac(k int, n int);
+CREATE TEMP TABLE rax(v int);
+INSERT INTO rac VALUES (2,0),(2,1),(3,0),(3,1),(4,0),(NULL,0),(1,8),(8,NULL);
+INSERT INTO rax VALUES (2),(2),(4),(NULL),(6);
+CREATE INDEX ON rac(n);
+CREATE INDEX ON rax(v);
+ANALYZE rac;
+ANALYZE rax;
+SET enable_hashjoin=off;
+SET enable_nestloop=off;
+SELECT * FROM rac c WHERE NOT EXISTS(SELECT 1 FROM rax x WHERE x.v=c.k) AND c.n<2 ORDER BY 1,2;
+INSERT INTO rac SELECT 3,0 FROM generate_series(1,1400);
+SELECT count(*),count(k) FROM rac c WHERE NOT EXISTS(SELECT 1 FROM rax x WHERE c.k=x.v) AND c.n<=1;
+TRUNCATE rax;
+SELECT count(*),count(k) FROM rac c WHERE NOT EXISTS(SELECT 1 FROM rax x WHERE x.v=c.k) AND c.n>=0;
+RESET enable_hashjoin;
+RESET enable_nestloop;

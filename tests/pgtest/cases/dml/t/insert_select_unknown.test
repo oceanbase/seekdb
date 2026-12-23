@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE dest_types(id integer PRIMARY KEY, v uuid, body jsonb);
+INSERT INTO dest_types SELECT '1','00000000-0000-0000-0000-000000000001','{"b":true}';
+WITH removed AS (DELETE FROM dest_types WHERE id=1 RETURNING body)
+INSERT INTO dest_types (body,id,v) SELECT body,'2',NULL FROM removed RETURNING id,v,body;
+--error 42804
+INSERT INTO dest_types (id) SELECT '3'::text;
+--error 22P02
+INSERT INTO dest_types (id) SELECT 'bad';
+SELECT id FROM dest_types ORDER BY id;
+DROP TABLE dest_types;

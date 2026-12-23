@@ -1,0 +1,10 @@
+--disable_query_log
+begin;
+create table scores(k int,v int);
+insert into scores select i%2,i%4 from generate_series(1,10000) i;
+analyze scores;
+explain (verbose,costs off) select count(*) from (select distinct k,v,k from scores) t;
+select count(*) from (select distinct k,v,k from scores) t;
+set enable_hashagg=off;
+select count(*) from (select distinct k,v,k from scores) t;
+rollback;

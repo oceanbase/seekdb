@@ -126,6 +126,29 @@ impl CatalogEdit<'_> {
         };
         let projected = r.resolver().projecting_record(class.reltype, &fields);
         let mut routines = BTreeSet::new();
+        // A field selection can reference the column via a function result,
+        // with no whole-type dependency on the stored expression itself.
+        for number in changed {
+            for dep in r.incoming(ObjectAddress::column(class.oid, *number)?)? {
+                if dep.classid == Proc::DEF.oid {
+                    routines.insert(dep.objid);
+                } else if dep.classid == Class::DEF.oid && dep.objsubid == 0
+                    && dep.objid != class.oid
+                {
+                    // An external partition expression can depend on both
+                    // the selected field and the composite constant. The
+                    // field is checked first, before whole-type consumers.
+                    let owner = r.require::<Class>(dep.objid)?;
+                    if owner.relkind == "p" {
+                        let attr = r.require::<Attribute>((i64::from(class.oid) << 16) | number)?;
+                        if attr.attgenerated == "v" {
+                            return Err(record_in_use(class, format!("table {}", owner.relname)));
+                        }
+                        return Err(Error::UnexpectedColumnDependent(owner.relname));
+                    }
+                }
+            }
+        }
         let mut seen = BTreeSet::from([class.reltype]);
         let mut pending = vec![direct];
         while let Some(deps) = pending.pop() {
@@ -154,15 +177,6 @@ impl CatalogEdit<'_> {
             }
         }
 
-        // A field selection can reference the column via a function result,
-        // with no whole-type dependency on the stored expression itself.
-        for number in changed {
-            for dep in r.incoming(ObjectAddress::column(class.oid, *number)?)? {
-                if dep.classid == Proc::DEF.oid {
-                    routines.insert(dep.objid);
-                }
-            }
-        }
         let mut indexes = RecordIndexes::default();
         for oid in routines {
             // Pair with lock_references when another transaction installs a

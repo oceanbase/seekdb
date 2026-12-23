@@ -1,0 +1,9 @@
+QUERY PLAN
+Result
+  Output: ((int4(random()))::numeric IN ('1'::numeric, '4'::numeric, '8.0'::numeric))
+QUERY PLAN
+Result
+  Output: (random() NOT IN ('1'::double precision, '4'::double precision, NULL::double precision, float8('8.0'::numeric)))
+QUERY PLAN
+Result
+  Output: (random() IN (float8('0.25'::numeric), float8('0.5'::numeric), float8('0.75'::numeric))), (random() NOT IN (float8('2.0'::numeric), float8('3.0'::numeric)))

@@ -1,0 +1,22 @@
+QUERY PLAN
+Insert on combos
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: nn_expr
+  ->  Result
+QUERY PLAN
+Insert on combos
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: nn_expr
+  ->  Result
+a	b
+1	X
+QUERY PLAN
+Insert on nonnull
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: nn_only
+  ->  Result
+QUERY PLAN
+Insert on nonnull
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: nn_only
+  ->  Result

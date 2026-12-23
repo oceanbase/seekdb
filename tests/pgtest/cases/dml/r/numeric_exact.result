@@ -1,0 +1,16 @@
+scale	min_scale	trim_scale	?column?	?column?
+3	0	0	t	t
+trim_scale	scale	min_scale	trim_scale
+-23.45	3	2	Infinity
+gcd	lcm	gcd	lcm
+0.500	7.000	3.500	0.000
+gcd	lcm	gcd	lcm
+NaN	NaN	NaN	NaN
+factorial	factorial	length
+1	3628800	158
+div	div	mod	?column?
+-3	3	0.18	-0.18
+div	div	mod	mod
+0	-Infinity	NaN	1.50
+div
+8

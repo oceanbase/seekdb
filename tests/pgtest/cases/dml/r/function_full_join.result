@@ -1,0 +1,46 @@
+QUERY PLAN
+Nested Loop
+  Output: 9
+  ->  Result
+        Output: (3)::bigint, z.v
+        ->  Merge Full Join
+              Output: x.k, 3, z.v
+              ->  Nested Loop Left Join
+                    Output: x.k, 3
+                    ->  Result
+                          Output: 3
+                    ->  Materialize
+                          Output: x.k
+                          ->  Function Scan on pg_catalog.unnest x
+                                Output: x.k
+                                Function Call: unnest(ARRAY['3'::bigint, (InitPlan expr_1).col1])
+                                Filter: (x.k = 3)
+                                ->  Result
+                                      Output: ARRAY['3'::bigint, (InitPlan expr_1).col1]
+                                      InitPlan expr_1
+                                        ->  Aggregate
+                                              Output: sum(members.m)
+                                              ->  Seq Scan on pg_temp.members
+                                                    Output: members.m
+              ->  Materialize
+                    Output: z.v
+                    ->  Seq Scan on pg_temp.payloads z
+                          Output: z.v
+  ->  Function Scan on pg_catalog.length n
+        Output: n.n
+        Function Call: length((ROW((3)::bigint, z.v))::text)
+j	n
+(3,7)	5
+(3,7)	5
+(3,9)	5
+(3,9)	5
+k	k
+NULL	9
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["9"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Output":["(3)::bigint","z.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Join Type":"Full","Node Type":"Merge Join","Output":["x.k","3","z.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Join Type":"Left","Node Type":"Nested Loop","Output":["x.k","3"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["3"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Materialize","Output":["x.k"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"x","Filter":"(x.k = 3)","Function Call":"unnest(ARRAY['3'::bigint, (InitPlan expr_1).col1])","Function Name":"unnest","Node Type":"Function Scan","Output":["x.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["ARRAY['3'::bigint, (InitPlan expr_1).col1]"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["sum(members.m)"],"Parent Relationship":"InitPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"members","Node Type":"Seq Scan","Output":["members.m"],"Parent Relationship":"Outer","Relation Name":"members","Schema":"pg_temp"}],"Strategy":"Plain","Subplan Name":"InitPlan expr_1"}]}],"Rows Removed by Filter":0.0,"Schema":"pg_catalog"}]}]},{"Actual Loops":2,"Actual Rows":2.0,"Node Type":"Materialize","Output":["z.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"z","Node Type":"Seq Scan","Output":["z.v"],"Parent Relationship":"Outer","Relation Name":"payloads","Schema":"pg_temp"}]}]}]},{"Actual Loops":4,"Actual Rows":1.0,"Alias":"n","Function Call":"length((ROW((3)::bigint, z.v))::text)","Function Name":"length","Node Type":"Function Scan","Output":["n.n"],"Parent Relationship":"Inner","Schema":"pg_catalog"}]}}]
+QUERY PLAN
+Function Scan on unnest x (actual rows=2.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+        InitPlan expr_1
+          ->  Aggregate (actual rows=1.00 loops=1)
+                ->  Seq Scan on members (actual rows=2.00 loops=1)

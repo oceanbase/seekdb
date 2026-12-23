@@ -27,7 +27,7 @@ pub enum Coercion {
 
 /// Rebuilt from visible pg_aggregate and pg_proc entries during planning.
 /// State layout and executable support are checked by sql-function.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AggregateDefinition {
     pub transition: Oid,
     pub transition_strict: bool,
@@ -38,9 +38,19 @@ pub struct AggregateDefinition {
     pub initial_value: Option<String>,
 }
 
-/// A selected pg_cast edge. Zero castfunc denotes a binary coercion.
+/// A zero castfunc is ambiguous: both I/O and binary casts omit a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CastMethod {
+    Binary,
+    InputOutput,
+    Function,
+}
+
+/// One visible pg_cast edge. Its minimum context is independent of how
+/// a particular expression invokes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cast {
+    pub method: CastMethod,
     pub oid: Oid,
     pub source: Oid,
     pub target: Oid,
@@ -99,9 +109,96 @@ impl NullBehavior {
     }
 }
 
+/// The original txid functions expose bigint, while pg_* functions use xid8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransactionIdFormat {
+    Bigint,
+    Xid8,
+}
+
+impl TransactionIdFormat {
+    pub fn encode(self, id: u64) -> i64 {
+        match self {
+            Self::Bigint => id as i64,
+            Self::Xid8 => super::integer::pack_unsigned(id),
+        }
+    }
+
+    pub fn decode(self, value: i64) -> u64 {
+        match self {
+            Self::Bigint => value as u64,
+            Self::Xid8 => super::integer::unpack_unsigned(value),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopulateMode {
+    ToRecord,
+    ToSet,
+    One,
+    Set,
+    Validate,
+}
+
 /// Resolved at bind time, evaluated against the executing session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionFunction {
+    ViewPredicate(Oid),
+    // The same procedure can back several operators. Keep the chosen
+    // identity for display without resolving the name again at execution.
+    UserComparison { procedure: Oid, operator: Option<Oid> },
+    ArrayPosition(Oid),
+    ArrayPositions(Oid),
+    JsonArrayElements,
+    JsonArrayElementsText,
+    JsonEach,
+    JsonEachText,
+    JsonObjectKeys,
+    JsonbArrayElementsText,
+    JsonbArrayElements,
+    JsonbEach,
+    JsonbEachText,
+    JsonbObjectKeys,
+    ToJsonb(Option<Oid>),
+    JsonKey(Oid),
+    JsonBuild { object: bool, binary: bool },
+    JsonRecord,
+    JsonPopulate { mode: PopulateMode, target: Oid, scan: bool },
+    JsonArray { absent: bool, binary: bool },
+    Strpos,
+    SplitPart,
+    Ascii,
+    ParseIdent,
+    StringToArray,
+    StringToTable,
+    Left,
+    Right,
+    Repeat,
+    Lpad,
+    Rpad,
+    RegexpReplace,
+    TypeOutput(Oid),
+    CurrentSnapshot,
+    SnapshotXmin(TransactionIdFormat),
+    SnapshotXmax(TransactionIdFormat),
+    SnapshotXip(TransactionIdFormat),
+    VisibleInSnapshot(TransactionIdFormat),
+    // For keyed advisory functions the flag selects shared mode.
+    AdvisoryLock(bool),
+    TryAdvisoryLock(bool),
+    AdvisoryXactLock(bool),
+    TryAdvisoryXactLock(bool),
+    AdvisoryUnlock(bool),
+    AdvisoryUnlockAll,
+    BlockingPids,
+    MakeInterval,
+    JsonbSet,
+    JsonbSetLax,
+    JsonbInsert,
+    JsonbDeletePath,
+    JsonbDeleteIndex,
+    JsonbDeleteKey,
     ObjectName(Oid),
     ObjectId(Oid),
     ToRegclass,
@@ -113,15 +210,17 @@ pub enum SessionFunction {
     PartitionKey,
     PartitionConstraint,
     GenerateSeries,
+    NumericSeries,
+    TimestampSeries { zoned: bool },
+    GenerateSubscripts(Oid),
+    Keywords,
     AvailableExtensions,
     Unnest(Oid),
     CurrentSchemas,
     SqlSource { oid: Oid, strict: bool },
-    Block { oid: Oid, strict: bool, returns_set: bool, types: super::polymorphic::PolymorphicTypes },
+    Block { oid: Oid, strict: bool, returns_set: bool, polymorphic: Option<Oid>, scan_width: usize },
+    Native { oid: Oid, strict: bool, element: Option<Oid> },
     ToJson(Option<Oid>),
-    TrimBoth,
-    TrimLeft,
-    TrimRight,
     StartsWith,
     Replace,
     PartitionTree,
@@ -134,15 +233,22 @@ pub enum SessionFunction {
     Database,
     User,
     SessionUser,
+    CurrentDate,
+    CurrentTime(bool),
+    SystemUser,
     UserById,
     TableVisible,
     FunctionVisible,
     FunctionResult,
     FunctionArguments,
+    FunctionIdentityArguments,
     RuleDefinition,
     ObjectDescription,
     ColumnDescription,
+    ReadBinaryFile,
+    RelationSize,
     TableSize,
+    CurrentTid,
     RelationFilenode,
     FilenodeRelation,
     SizePretty,
@@ -194,27 +300,43 @@ pub enum SessionFunction {
     FunctionDefinition,
     QuoteLiteral,
     QuoteLiteralAny,
+    QuoteNullable,
+    QuoteNullableAny,
     OptionsToTable,
     FormatType,
+    BaseType,
     IndexDef,
+    DescribeObject,
     ConstraintDef,
     TriggerDef,
     ExpressionDef,
     CurrentSchema,
-    CurrentXactId,
+    MyTempSchema,
+    CurrentXactId(TransactionIdFormat),
+    AssignedXactId(TransactionIdFormat),
+    XactStatus(TransactionIdFormat),
     CurrentValue,
     SetValue,
     LastValue,
     EnumInput(Oid),
-    DomainInput(Oid),
+    EnumEndpoint { ty: Oid, last: bool },
+    EnumRange(Oid),
+    DomainInput(Oid, Option<usize>),
+    ArrayDomainInput(Oid, i32),
     RecordInput(Oid),
     RangeConstructor(Oid),
     RangeBound { upper: bool, subtype: Oid },
     BackendPid,
     TerminateBackend,
+    TimeOfDay,
+    TriggerDepth,
     CurrentSetting,
     SetConfig,
     IsBlocked,
+    ExportSnapshot,
+    RegexpMatch,
+    RegexpMatches,
+    RegexpSplitTable,
 }
 
 impl SessionFunction {
@@ -222,6 +344,7 @@ impl SessionFunction {
     pub fn variadic_start(self) -> Option<usize> {
         match self {
             Self::Format | Self::ConcatWs => Some(1),
+            Self::JsonBuild { .. } => Some(0),
             _ => None,
         }
     }
@@ -229,9 +352,12 @@ impl SessionFunction {
     /// OUT columns of functions, independently of whether they return a set.
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
-            Self::InputErrorInfo => &[
-                ("message", Oid::TEXT), ("detail", Oid::TEXT), ("hint", Oid::TEXT), ("sql_error_code", Oid::TEXT),
-            ],
+            Self::JsonArrayElements => &[("value", Oid::JSON)],
+            Self::JsonArrayElementsText | Self::JsonbArrayElementsText => &[("value", Oid::TEXT)],
+            Self::JsonEach => &[("key", Oid::TEXT), ("value", Oid::JSON)],
+            Self::JsonbArrayElements => &[("value", Oid::JSONB)],
+            Self::JsonbEach => &[("key", Oid::TEXT), ("value", Oid::JSONB)],
+            Self::JsonEachText | Self::JsonbEachText => &[("key", Oid::TEXT), ("value", Oid::TEXT)],
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
             Self::SequenceData => &[
                 ("last_value", Oid::INT8), ("is_called", Oid::BOOL), ("page_lsn", Oid::PG_LSN),
@@ -246,18 +372,25 @@ impl SessionFunction {
                 ("isleaf", Oid::BOOL), ("level", Oid::INT4),
             ],
             Self::PartitionAncestors => &[("relid", Oid::REGCLASS)],
+            Self::InputErrorInfo => &[
+                ("message", Oid::TEXT), ("detail", Oid::TEXT),
+                ("hint", Oid::TEXT), ("sql_error_code", Oid::TEXT),
+            ],
+            Self::Keywords => &[("word", Oid::TEXT), ("catcode", Oid::CHAR), ("barelabel", Oid::BOOL),
+                ("catdesc", Oid::TEXT), ("baredesc", Oid::TEXT)],
             Self::AvailableExtensions => &[("name", Oid::NAME), ("default_version", Oid::TEXT),
-                ("location", Oid::TEXT), ("comment", Oid::TEXT)],
+                ("comment", Oid::TEXT)],
             _ => &[],
         }
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
+            | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::RangeConstructor(_) | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::SqlSource { strict: false, .. })
+        !matches!(self, Self::SqlSource { strict: false, .. } | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
     }
 }
 
@@ -277,6 +410,7 @@ pub enum Implementation {
     ArrayAppend,
     ArrayPrepend,
     ArrayRemove,
+    ArrayReplace,
     ArrayPredicate(ArrayPredicate),
     ArrayToString,
     ArrayLower,
@@ -392,6 +526,33 @@ pub struct Routine {
     pub comparison: Option<Comparison>,
 }
 
+/// Built-in defaults are attached to the selected procedure, not its SQL name.
+#[derive(Clone, Copy)]
+pub enum ArgumentDefault {
+    Boolean(bool),
+    Text(&'static str),
+}
+
+pub fn trailing_defaults(oid: Oid) -> &'static [ArgumentDefault] {
+    use ArgumentDefault::{Boolean, Text};
+    match oid {
+        procedure::PARSE_IDENT | procedure::JSONB_SET => &[Boolean(true)],
+        procedure::JSONB_SET_LAX => &[Boolean(true), Text("use_json_null")],
+        procedure::JSONB_INSERT | procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS
+        | procedure::JSON_POPULATE_RECORD | procedure::JSON_POPULATE_RECORDSET => &[Boolean(false)],
+        _ => &[],
+    }
+}
+
+pub fn json_path_arguments(oid: Oid) -> Option<&'static [&'static str]> {
+    match oid {
+        procedure::JSONB_SET => Some(&["jsonb_in", "path", "replacement", "create_if_missing"]),
+        procedure::JSONB_SET_LAX => Some(&["jsonb_in", "path", "replacement", "create_if_missing", "null_value_treatment"]),
+        procedure::JSONB_INSERT => Some(&["jsonb_in", "path", "replacement", "insert_after"]),
+        _ => None,
+    }
+}
+
 impl Routine {
     pub fn returns_set(self) -> bool {
         matches!(self.implementation, Implementation::Session(f) if f.returns_set())
@@ -399,6 +560,8 @@ impl Routine {
 
     pub fn accepts_arity(self, count: usize) -> bool {
         count == self.args.len() || (self.expands_variadic() && count > self.args.len())
+            || (self.operator.is_none() && self.args.len().checked_sub(count)
+                .is_some_and(|missing| missing <= trailing_defaults(self.oid).len()))
             || self.default_integer(count).is_some()
     }
 
@@ -469,7 +632,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     };
     // Some names have additional PostgreSQL overloads outside the local seed.
     if matches!(name, "char" | "varchar" | "numeric" | "unnest" | "pg_size_pretty"
-        | "generate_series" | "rank" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
+        | "pow" | "power" | "generate_series" | "rank" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
         || procedure::PROCEDURES.iter().filter(|p| p.name == name).nth(1).is_some()
     {
         Owned(format!("pg_catalog.{label}"))

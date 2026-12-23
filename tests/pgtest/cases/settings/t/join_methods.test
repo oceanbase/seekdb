@@ -1,0 +1,31 @@
+--disable_query_log
+SHOW enable_nestloop;
+SHOW enable_hashjoin;
+SHOW enable_mergejoin;
+--error 22023
+SET enable_hashjoin = 'sometimes';
+BEGIN;
+CREATE TABLE outer_keys (k int, label text);
+CREATE TABLE inner_keys (k int, n int);
+INSERT INTO outer_keys VALUES (3,'c'),(1,'a'),(2,'b'),(1,'d'),(NULL,'e');
+INSERT INTO inner_keys VALUES (2,0),(1,7),(NULL,99),(1,8),(4,1);
+PREPARE pairs AS SELECT o.label, i.n FROM outer_keys o LEFT JOIN inner_keys i
+ ON o.k = i.k AND i.n > 0 ORDER BY o.label, i.n;
+SET LOCAL enable_nestloop = off;
+SHOW enable_nestloop;
+EXECUTE pairs;
+SAVEPOINT choose_join;
+SET LOCAL enable_hashjoin = off;
+SHOW enable_hashjoin;
+EXECUTE pairs;
+ROLLBACK TO choose_join;
+SHOW enable_hashjoin;
+SET LOCAL enable_mergejoin = off;
+SET LOCAL enable_hashjoin = off;
+SHOW enable_mergejoin;
+EXECUTE pairs;
+DEALLOCATE pairs;
+ROLLBACK;
+SHOW enable_nestloop;
+SHOW enable_hashjoin;
+SHOW enable_mergejoin;

@@ -1,0 +1,36 @@
+id	label
+2	one/t
+12	two/t
+id	label
+12	change/t
+id	label
+15	one/t/t/t
+id	label
+3	three/t
+seq	target	action	v	payload
+1	north	BEFORE INSERT	2	one
+2	south	BEFORE INSERT	12	two
+3	north	AFTER INSERT	2	one/t
+4	south	AFTER INSERT	12	two/t
+5	south	AFTER INSERT	12	two/t
+6	ledger	AFTER INSERT	NULL	NULL
+7	north	BEFORE INSERT	3	three
+8	north	AFTER INSERT	3	three/t
+9	south	BEFORE UPDATE	12	change
+10	south	AFTER UPDATE	12	change/t
+11	ledger	AFTER UPDATE	NULL	NULL
+12	north	BEFORE UPDATE	15	one/t
+13	north	BEFORE DELETE	2	one/t
+14	south	BEFORE INSERT	15	one/t/t
+15	north	AFTER DELETE	2	one/t
+16	south	AFTER INSERT	15	one/t/t/t
+17	south	AFTER INSERT	15	one/t/t/t
+18	ledger	AFTER UPDATE	NULL	NULL
+19	north	BEFORE DELETE	3	three/t
+20	north	AFTER DELETE	3	three/t
+21	ledger	AFTER DELETE	NULL	NULL
+id	label
+12	change/t
+15	one/t/t/t
+tgname
+extra

@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE cc_items(i int CONSTRAINT cc_pk PRIMARY KEY, j int CONSTRAINT cc_check CHECK(j>0));
+CREATE UNIQUE INDEX cc_index ON cc_items(j);
+INSERT INTO cc_items VALUES(1,2) ON CONFLICT ON CONSTRAINT cc_pk DO NOTHING;
+INSERT INTO cc_items VALUES(1,3) ON CONFLICT ON CONSTRAINT cc_pk DO UPDATE SET j=excluded.j RETURNING i,j;
+--error 42704
+INSERT INTO cc_items VALUES(2,4) ON CONFLICT ON CONSTRAINT cc_index DO NOTHING;
+--error 42809
+INSERT INTO cc_items VALUES(2,4) ON CONFLICT ON CONSTRAINT cc_check DO NOTHING;
+--error 23505
+INSERT INTO cc_items VALUES(2,3) ON CONFLICT ON CONSTRAINT cc_pk DO NOTHING;
+CREATE TABLE cc_groups(k int, tag text, n int, CONSTRAINT cc_uniq UNIQUE NULLS NOT DISTINCT(k,tag));
+INSERT INTO cc_groups VALUES(1,NULL,10),(1,'x',22),(2,NULL,33);
+INSERT INTO cc_groups VALUES(1,NULL,11) ON CONFLICT ON CONSTRAINT cc_uniq DO UPDATE SET n=excluded.n RETURNING k,tag,n;
+INSERT INTO cc_groups VALUES(2,NULL,44) ON CONFLICT(k,tag) DO UPDATE SET n=excluded.n;
+INSERT INTO cc_groups VALUES(1,NULL,55) ON CONFLICT ON CONSTRAINT cc_uniq DO NOTHING;
+--error 21000
+INSERT INTO cc_groups VALUES(1,NULL,66),(1,NULL,77) ON CONFLICT ON CONSTRAINT cc_uniq DO UPDATE SET n=excluded.n;
+SELECT * FROM cc_groups ORDER BY k,tag;
+DELETE FROM cc_groups g USING cc_items i WHERE g.k=i.i AND g.tag IS NULL RETURNING g.k,g.tag,g.n;
+SELECT * FROM cc_groups ORDER BY k,tag;
+CREATE TABLE cc_null(k int CONSTRAINT cc_nullable UNIQUE);
+INSERT INTO cc_null VALUES(NULL),(NULL) ON CONFLICT ON CONSTRAINT cc_nullable DO UPDATE SET k=excluded.k;
+SELECT count(*) AS nullable_rows FROM cc_null;
+DROP TABLE cc_null;
+DROP TABLE cc_groups;
+DROP TABLE cc_items;

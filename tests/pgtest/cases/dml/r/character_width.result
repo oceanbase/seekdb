@@ -1,0 +1,9 @@
+id	bytes	chars	variable_bytes	same_text
+1	6	1	3	t
+2	4	0	0	t
+3	4	2	4	f
+4	4	2	4	f
+updated
+8
+id	bytes	trimmed
+1	8	叶子

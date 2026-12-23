@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE sample_input (mark int, descr text);
+INSERT INTO sample_input VALUES (1, 'a'),(2,'b'),(3,'c');
+PREPARE filtered(int, text) AS SELECT mark, descr FROM sample_input WHERE mark >= $1 OR descr = $2 ORDER BY mark;
+BEGIN;
+CREATE TEMP TABLE rows_kept (num) AS EXECUTE filtered(1 + 2, 'a');
+SELECT * FROM rows_kept ORDER BY num;
+CREATE TEMP TABLE empty_rows AS EXECUTE filtered(1,'c') WITH NO DATA;
+SELECT count(descr) FROM empty_rows;
+SELECT generic_plans,custom_plans FROM pg_prepared_statements WHERE name='filtered';
+ROLLBACK;
+--error 42601
+CREATE TEMP TABLE no_rows AS EXECUTE filtered(1);
+--error 42601
+CREATE TEMP TABLE extra_names (id, data, extra) AS EXECUTE filtered(1, 'd') WITH NO DATA;
+PREPARE change_row AS UPDATE sample_input SET mark=0 RETURNING mark;
+--error 42809
+CREATE TEMP TABLE reject_write AS EXECUTE change_row;
+SELECT sum(mark) FROM sample_input;
+DEALLOCATE ALL;
+DROP TABLE sample_input;

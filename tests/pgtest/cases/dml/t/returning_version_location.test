@@ -1,0 +1,12 @@
+--disable_query_log
+begin;
+create temp table rr(k int, v text);
+savepoint one;
+insert into rr values(1,'x'),(2,'y') returning ctid, tableoid::regclass, *;
+rollback to one;
+insert into rr values(3,'three') returning old.tableoid::regclass,old.ctid,old.*,new.tableoid::regclass,new.ctid,new.*, *;
+savepoint two;
+update rr set v = 'new' returning old.tableoid::regclass,old.ctid,old.*,old,new.tableoid::regclass,new.ctid,new.*,new,ctid;
+rollback to two;
+delete from rr returning old.tableoid::regclass,old.ctid,old.*,new.tableoid::regclass,new.ctid,new.*, *;
+rollback;

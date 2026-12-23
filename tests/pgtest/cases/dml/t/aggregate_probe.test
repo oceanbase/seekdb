@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE entries(id int primary key, group_id int);
+CREATE TABLE marked(id int, active bool);
+INSERT INTO entries VALUES (1,1),(2,1),(3,2),(4,2);
+INSERT INTO marked VALUES (1,true),(1,true),(2,false),(3,NULL);
+SELECT e.group_id, bool_or(EXISTS(SELECT 1 FROM marked m WHERE m.id=e.id AND m.active)) AS any_marked FROM entries e GROUP BY e.group_id ORDER BY e.group_id;
+SELECT jsonb_agg(jsonb_build_object('marked',EXISTS(SELECT 1 FROM marked m WHERE m.id=e.id AND m.active))) AS marks FROM entries e WHERE e.id=1;
+SELECT count(*) FILTER (WHERE EXISTS(SELECT 1 FROM marked m WHERE m.id=e.id)) AS matches FROM entries e;
+DROP TABLE entries;
+DROP TABLE marked;

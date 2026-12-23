@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE facts(k int);
+CREATE TEMP TABLE pairs(a int,b int);
+INSERT INTO facts VALUES (1),(1),(2),(NULL);
+INSERT INTO pairs VALUES (1,1),(1,1),(1,2),(3,4),(NULL,1);
+SELECT f.k,g.k,p.a,p.b FROM facts f CROSS JOIN facts g RIGHT JOIN pairs p ON p.a=f.k AND p.b=g.k ORDER BY 1,2,3,4;
+SELECT f.k,g.k,p.a,p.b FROM facts f CROSS JOIN facts g RIGHT JOIN pairs p ON p.a=f.k AND p.b=g.k AND f.k < g.k ORDER BY 1,2,3,4;
+TRUNCATE facts;
+SELECT f.k,g.k,p.a,p.b FROM facts f CROSS JOIN facts g RIGHT JOIN pairs p ON p.a=f.k AND p.b=g.k ORDER BY 1,2,3,4;

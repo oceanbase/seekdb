@@ -1,0 +1,17 @@
+who	prior	current_label
+a	initial	middle
+a	middle	last
+who	prior	current_label
+a	initial	middle
+a	middle	last
+b	initial	middle
+b	middle	last
+who	prior	current_label
+a	initial	middle
+a	middle	last
+b	initial	middle
+b	middle	last
+c	initial	middle
+id	label
+1	last
+2	other

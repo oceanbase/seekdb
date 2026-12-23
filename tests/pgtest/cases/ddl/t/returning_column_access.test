@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE queue(id int,val text);
+CREATE ROLE sender;
+GRANT INSERT ON queue TO sender;
+SET ROLE sender;
+INSERT INTO queue VALUES(1,'one') RETURNING 7 AS received;
+--error 42501
+INSERT INTO queue VALUES(2,'two') RETURNING val;
+--error 42501
+INSERT INTO queue VALUES(3,'three') RETURNING (SELECT 42 FROM queue LIMIT 1);
+--error 42501
+INSERT INTO queue VALUES(4,'four') RETURNING (SELECT val FROM queue LIMIT 1);
+RESET ROLE;
+GRANT SELECT(id) ON queue TO sender;
+SET ROLE sender;
+INSERT INTO queue VALUES(5,'five') RETURNING id;
+--error 42501
+INSERT INTO queue VALUES(6,'six') RETURNING val;
+RESET ROLE;
+SELECT * FROM queue ORDER BY id;
+DROP TABLE queue;
+DROP ROLE sender;

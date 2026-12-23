@@ -66,6 +66,7 @@ pub struct RelationOption<'a> {
 /// very statement. Resolve its storage ID only against the final layout.
 #[derive(Clone)]
 pub struct InlineIndex {
+    pub timing: ConstraintTiming,
     pub include: Vec<Vec<u8>>,
     pub only: bool,
     pub columns: Vec<Vec<u8>>,
@@ -96,5 +97,19 @@ impl<'a> From<&'a VersionedColumns> for TableDefinition<'a> {
             indexes: &[],
             not_null: &[],
         }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub enum ConstraintTiming {
+    #[default]
+    Immediate,
+    Deferrable,
+    Deferred,
+}
+
+impl ConstraintTiming {
+    pub fn flags(self) -> (i64, i64) {
+        ((self != Self::Immediate).into(), (self == Self::Deferred).into())
     }
 }

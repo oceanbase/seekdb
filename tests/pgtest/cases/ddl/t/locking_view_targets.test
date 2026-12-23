@@ -1,0 +1,27 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE q_left(i int);
+CREATE TABLE q_right(j bigint, v text);
+INSERT INTO q_left VALUES (42),(17);
+INSERT INTO q_right VALUES (42,'ok'),(0,'extra');
+CREATE VIEW q_lock AS SELECT * FROM (SELECT * FROM q_left), q_right AS unnamed_subquery WHERE i=j FOR UPDATE OF unnamed_subquery;
+SELECT pg_get_viewdef('q_lock'::regclass, true);
+SELECT * FROM q_lock;
+CREATE VIEW q_share AS SELECT i FROM q_left FOR KEY SHARE SKIP LOCKED;
+SELECT pg_get_viewdef('q_share'::regclass, true);
+SELECT * FROM q_share;
+CREATE VIEW q_nowait AS SELECT v FROM q_right t FOR NO KEY UPDATE OF t NOWAIT;
+SELECT pg_get_viewdef('q_nowait'::regclass, true);
+SELECT * FROM q_nowait;
+CREATE VIEW q_basic AS SELECT * FROM (SELECT * FROM q_left);
+SELECT pg_get_viewdef('q_basic'::regclass, true);
+CREATE VIEW q_both AS SELECT i, j FROM q_left x, q_right y WHERE i=j FOR SHARE OF y, x NOWAIT;
+SELECT pg_get_viewdef('q_both'::regclass, true);
+SELECT * FROM q_both;
+ROLLBACK;
+CREATE TEMP TABLE q_auto(k int);
+INSERT INTO q_auto VALUES (2);
+CREATE TEMP VIEW v_auto AS SELECT * FROM q_auto FOR UPDATE;
+SELECT * FROM v_auto;
+DROP VIEW v_auto;
+DROP TABLE q_auto;

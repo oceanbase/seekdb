@@ -1,0 +1,12 @@
+--disable_query_log
+create domain rate as int;
+create function rate_eq(rate,rate) returns bool language plpgsql immutable as 'begin if $1 is null and $2 is null then return true; else return $1::int = $2::int; end if; end';
+create function rate_ne(rate,rate) returns bool language plpgsql immutable as 'begin return not rate_eq($1,$2); end';
+select rate_eq(null::rate,null::rate) as both, rate_ne(1::rate,null::rate) as one, rate_ne(1::rate,2::rate) as neither;
+create or replace function rate_eq(rate,rate) returns bool language plpgsql immutable as 'begin if $1 is null and $2 is null then return false; else return $1::int = $2::int; end if; end';
+--kill
+--start
+select rate_eq(null::rate,null::rate) as both, rate_ne(null::rate,null::rate) as inverted;
+drop function rate_ne(rate,rate);
+drop function rate_eq(rate,rate);
+drop domain rate;

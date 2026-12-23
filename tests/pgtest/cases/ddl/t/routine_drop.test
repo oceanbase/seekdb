@@ -1,0 +1,20 @@
+--disable_query_log
+--delimiter //
+create procedure mark(int) as $$ begin end; $$ language plpgsql//
+create procedure mark(text) language plpgsql as $$ begin end; $$//
+--delimiter ;
+--kill
+--start
+select proname,prokind,pronargs from pg_proc where proname='mark' order by oid;
+--error 42725
+drop routine if exists mark;
+--error 42725
+drop procedure mark;
+--error 42809
+drop function mark(int);
+drop procedure mark(int);
+drop routine mark;
+drop aggregate if exists no_total(integer);
+drop function if exists gone(int,text,int[]);
+drop function if exists gone(unknown_namespace.bad);
+drop database if exists gone_db with (force);

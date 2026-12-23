@@ -63,6 +63,8 @@ impl RoleSetting {
 
 #[derive(Clone, Default)]
 struct Overrides {
+    custom: BTreeMap<String, String>,
+    custom_local: BTreeMap<String, String>,
     session: BTreeMap<Key, Value>,
     local: BTreeMap<Key, Value>,
     authorization: RoleSetting,
@@ -73,6 +75,9 @@ struct Overrides {
 /// RESET removes an override, so it restores the login value and its source.
 #[derive(Clone)]
 pub struct SessionSettings {
+    // PostgreSQL retains the name of a placeholder after its first
+    // assignment, even if a rollback removes its value.
+    placeholders: Arc<BTreeMap<String, String>>,
     inherited: Arc<Snapshot>,
     defaults: BTreeMap<Key, (Source, Value)>,
     values: Arc<Overrides>,
@@ -86,6 +91,7 @@ pub struct SessionSettings {
 impl SessionSettings {
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
+            placeholders: Arc::default(),
             inherited: global,
             defaults: BTreeMap::new(),
             values: Arc::default(),
@@ -104,10 +110,11 @@ impl SessionSettings {
         }
         let mut changes = Vec::new();
         for key in Key::all().filter(|key| key.report()) {
-            let text = key.show(
-                self.get(key)
-                    .unwrap_or_else(|| self.inherited.effective.get(key)),
-            );
+            let value = self.get(key).unwrap_or_else(|| self.inherited.effective.get(key));
+            let text = match value {
+                Value::TimeZone(zone) => zone.parameter_status(),
+                _ => key.show(value),
+            };
             if self.reported.get(&key) != Some(&text) {
                 self.reported.insert(key, text.clone());
                 changes.push((key.name(), text));
@@ -164,6 +171,7 @@ impl SessionSettings {
 
     pub fn get(&self, key: Key) -> Option<&Value> {
         let key = match key {
+            Key::TransactionDeferrable if !self.configured(key) => Key::DefaultDeferrable,
             Key::TransactionIsolation if !self.configured(key) => Key::DefaultIsolation,
             Key::TransactionReadOnly if !self.configured(key) => Key::DefaultReadOnly,
             _ => key,
@@ -181,6 +189,11 @@ impl SessionSettings {
                 .or_else(|| self.values.session.get(&key))
                 .unwrap_or_else(|| self.reset_value(key))
         })
+    }
+
+    pub fn work_mem_bytes(&self) -> usize {
+        let Some(Value::Integer(kb)) = self.get(Key::WorkMem) else { unreachable!() };
+        usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
     }
 
     pub fn boolean(&self, key: Key) -> bool {
@@ -287,11 +300,41 @@ impl SessionSettings {
         }
     }
 
+    pub fn custom_label(&self, name: &str) -> Option<&str> {
+        self.placeholders.get(&name.to_ascii_lowercase()).map(String::as_str)
+    }
+
+    pub fn custom(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.placeholders.contains_key(&name).then(|| {
+            self.values.custom_local.get(&name).or_else(|| self.values.custom.get(&name))
+                .map_or("", String::as_str)
+        })
+    }
+
+    pub fn assign_custom(&mut self, name: &str, value: &str, local: bool, transaction: bool) {
+        let original = name;
+        let name = original.to_ascii_lowercase();
+        if !self.placeholders.contains_key(&name) {
+            Arc::make_mut(&mut self.placeholders).insert(name.clone(), original.to_owned());
+        }
+        if local && !transaction { return; }
+        let values = self.edit(transaction);
+        if local {
+            values.custom_local.insert(name, value.to_owned());
+        } else {
+            values.custom_local.remove(&name);
+            values.custom.insert(name, value.to_owned());
+        }
+    }
+
     pub fn reset_all(&mut self, transaction: bool) {
         self.report_pending = true;
         self.path.take();
         let values = self.edit(transaction);
         values.local.clear();
+        values.custom.clear();
+        values.custom_local.clear();
         values.session.retain(|key, _| !key.session());
     }
 
@@ -330,9 +373,12 @@ impl SessionSettings {
             self.report_pending = true;
             if !commit {
                 self.values = old;
-            } else if !self.values.local.is_empty() || self.values.role.local.is_some() || self.values.authorization.local.is_some() {
+            } else if !self.values.local.is_empty() || !self.values.custom_local.is_empty()
+                || self.values.role.local.is_some() || self.values.authorization.local.is_some()
+            {
                 let values = Arc::make_mut(&mut self.values);
                 values.local.clear();
+                values.custom_local.clear();
                 values.role.local = None;
                 values.authorization.local = None;
             }

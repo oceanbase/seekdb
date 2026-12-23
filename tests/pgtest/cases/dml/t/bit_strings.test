@@ -1,0 +1,27 @@
+--disable_query_log
+create table bit_samples (id int primary key, f bit(5), v bit varying(9), d bit default b'1');
+insert into bit_samples(id,f,v) values (1,b'00101',x'0F'),(2,b'11110',b''),(3,b'10100',b'101010101');
+--error 22026
+insert into bit_samples(id,f) values (4,b'10');
+--error 22001
+insert into bit_samples(id,v) values (5,x'fff');
+--error 22P02
+select x'0Z';
+--error 22P02
+select b' 0';
+--error 22026
+select bitxor(b'101',b'1');
+--error 2202E
+select get_bit(b'0110',4);
+--error 22023
+select set_bit(b'001',1,2);
+select id,f,v,d,f||v as joined,bit_count(v) as ones from bit_samples order by id;
+select id, ~f as inverted,f << -1 as r,f >> 3 as low,position(b'01' in f) as p from bit_samples order by id;
+select substring(b'01101' from -1 for 4) as part, overlay(b'011' placing b'1010' from 2) as changed;
+select b'11'::bit(5) as padded, x'ff'::varbit(5) as clipped, (-3)::bit(6) as negative, b'01111'::int as positive;
+select * from pg_input_error_info('xQ', 'bit(4)');
+select * from pg_input_error_info('010', 'bit(5)');
+--kill
+--start
+select id, f, v, length(v) as width, d from bit_samples order by v;
+drop table bit_samples;

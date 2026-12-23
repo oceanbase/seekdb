@@ -1,0 +1,18 @@
+--disable_query_log
+show block_size;
+show temp_buffers;
+set temp_buffers = 100;
+show temp_buffers;
+begin;
+create temp table test_heap (a int not null unique, b text not null, cnt int not null);
+insert into test_heap select generate_series(1, 350), repeat('a',200), 0;
+select pg_relation_size('test_heap') / current_setting('block_size')::int8 as pages;
+select a,ctid from test_heap where a in (1,33,34,35,99,100,350) order by a;
+declare h cursor for select ctid from test_heap where ctid >= '( 3, 1)'::tid;
+fetch next from h;
+fetch next from h;
+fetch next from h;
+close h;
+update test_heap set cnt=2 where a=2;
+select ctid from test_heap where a=2;
+rollback;

@@ -64,8 +64,26 @@ pub struct RelationLock {
     pub waiting_since: Option<std::time::SystemTime>,
 }
 
+pub struct AdvisoryLock {
+    pub database: u32,
+    pub client_id: u32,
+    pub class_id: u32,
+    pub object_id: u32,
+    pub sub_id: i16,
+    pub shared: bool,
+    pub waiting_since: Option<std::time::SystemTime>,
+}
+
+pub struct LockOwner {
+    pub id: u64,
+    pub client_id: u32,
+    /// The blocking transaction and start of the current row conflict.
+    pub waiting_for: Option<(u64, std::time::SystemTime)>,
+}
+
 pub struct LockSnapshot {
-    pub owners: Vec<(u64, u32)>,
+    pub advisory: Vec<AdvisoryLock>,
+    pub owners: Vec<LockOwner>,
     pub objects: Vec<RelationLock>,
 }
 
@@ -101,9 +119,11 @@ pub trait View: Sync {
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
+    /// None when the snapshot sees private catalog changes or predates the slot.
     fn cache_generation(&self, slot: u16) -> Option<u64>;
-    fn has_transaction_writes(&self) -> bool;
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>>;
+    /// Whether a visible catalog key was absent before the caller's writes.
+    fn inserted_here(&self, tablet: TabletId, key: &[u8]) -> error::Result<bool>;
     fn get(&self, tablet: TabletId, key: &[u8]) -> error::Result<Option<Vec<u8>>>;
     fn scan(
         &self,
@@ -121,8 +141,10 @@ pub enum RowLockResult {
 
 /// Catalog edits can refresh their view after locking, but cannot finish the transaction.
 pub trait Edit {
+    fn writer_xid(&self) -> u32;
     fn is_read_only(&self) -> bool;
     fn view(&self) -> error::Result<Box<dyn View>>;
+    fn wait_for_relation_holders(&self, relation: NonZeroU64, mode: ObjectLockMode) -> error::Result<()>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
     /// Reserve one primary key and check it against the catalog view that selected it.
     fn lock_row(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<RowLockResult>;
@@ -157,14 +179,20 @@ pub trait Bootstrap {
     ) -> Result<(), E>;
 }
 
+pub struct IndexSource {
+    pub tablet: TabletId,
+    pub revision: NonZeroU64,
+    /// Concurrent builds defer the write fence until after the scan.
+    pub concurrent_lock: Option<LockObject>,
+}
+
 /// Only a newly staged index can be backfilled without reading existing rows.
 pub trait NewIndex {
     fn backfill(
         self,
-        table: TabletId,
-        revision: NonZeroU64,
+        source: IndexSource,
         unique: bool,
-        project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()>;
 }

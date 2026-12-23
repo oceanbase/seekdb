@@ -1,0 +1,47 @@
+--disable_query_log
+create domain positive_int as integer constraint positive_only check (value>0);
+create table ratings(a positive_int[]);
+insert into ratings values ('{1,2}');
+--error 23514
+insert into ratings values ('{1,-2}');
+--error 23514
+insert into ratings values (array[-1]);
+update ratings set a[3] = a[1]+a[2];
+--error 23514
+update ratings set a[1] = -3;
+select a, pg_typeof(a), a[2], pg_typeof(a[2]) from ratings;
+alter domain positive_int drop constraint positive_only;
+update ratings set a[1] = -3;
+select a from ratings;
+drop table ratings;
+drop domain positive_int;
+create domain posnum as int;
+create table used(a posnum[]);
+insert into used values ('{-2}');
+--error 0A000
+alter domain posnum add constraint valid_number check(value>0);
+drop table used;
+drop domain posnum;
+create domain short_label as varchar(4);
+create table labels(tags short_label[]);
+--error 22001
+insert into labels values (array['overlong']);
+insert into labels values (array['overlong']::short_label[]);
+select tags, tags[1], pg_typeof(tags[1]) from labels;
+drop table labels;
+drop domain short_label;
+create domain amount as integer check (value >= 0);
+create domain amounts as amount[];
+create table readings (slots amounts[]);
+--error 42804
+insert into readings values(array[array[5]]);
+--error 42804
+insert into readings values(array[array[5]::amount[]]);
+insert into readings values(array[array[5]::amounts]);
+update readings set slots[2] = array[6];
+select slots, slots[1], (slots[2])[1], pg_typeof(slots[2]), pg_typeof((slots[2])[1]) from readings;
+--error 2202E
+update readings set slots[2][1] = array[8];
+drop table readings;
+drop domain amounts;
+drop domain amount;
