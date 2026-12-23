@@ -582,7 +582,7 @@ impl<C: Catalog> Context<'_, C> {
                 let mut def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
                 // Binding specializes anyelement before comparing a view's
                 // definition with pg_proc. Restore the same signature on load.
-                if let Some(index) = def.args.iter().position(|ty| ty.oid() == Oid::ANYELEMENT) {
+                if let Some(index) = def.args.iter().position(|ty| ty.oid() == Oid::ANYELEMENT).filter(|_| !self.row_expression) {
                     if let Some(element) = operands.get(index).and_then(Expr::sql_type)
                         .and_then(|ty| ty.builtin()).filter(|oid| !oid.pseudo())
                     {
