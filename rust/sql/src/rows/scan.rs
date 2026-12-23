@@ -151,8 +151,7 @@ impl Access<'_> {
     }
 }
 
-pub(crate) struct LeafCursor<'a> {
-    remaining: Option<(&'a TabletRead, std::vec::IntoIter<(i64, i64)>)>,
+pub(super) struct LeafCursor<'a> {
     parent: &'a Relation,
     table: &'a Relation,
     rows: crate::RowCursor<'a>,
@@ -172,25 +171,16 @@ impl<'a> LeafCursor<'a> {
         Ok(())
     }
 
-    fn next_row(&mut self) -> error::Result<Option<(values::Row, Option<u32>)>> {
-        loop {
-            if let Some(row) = self.rows.advance_with_writer()? { return Ok(Some(row)); }
-            let Some((read, ranges)) = &mut self.remaining else { return Ok(None) };
-            let Some((first, last)) = ranges.next() else { return Ok(None) };
-            self.rows = row_store::scan(self.table.codec(), *read, Some(first), Some(last))?;
-        }
-    }
-
     pub(super) fn advance_for_arbiter(&mut self) -> error::Result<Option<values::Row>> {
-        Ok(self.next_row()?.map(|(row, _)| self.table.parent_row(self.parent.codec().layout(), row)).transpose()?)
+        Ok(self.rows.advance()?.map(|row| self.table.parent_row(self.parent.codec().layout(), row)).transpose()?)
     }
 
-    pub(crate) fn advance(&mut self) -> error::Result<Option<values::Row>> {
+    pub(super) fn advance(&mut self) -> error::Result<Option<values::Row>> {
         Ok(self.advance_with_writer()?.map(|(row, _)| row))
     }
 
     pub(super) fn advance_with_writer(&mut self) -> error::Result<Option<(values::Row, Option<u32>)>> {
-        while let Some((row, writer)) = self.next_row()? {
+        while let Some((row, writer)) = self.rows.advance_with_writer()? {
             let row = self.table.parent_row(self.parent.codec().layout(), row)?;
             if self.parent.policy_allows(row.values(), false)? { return Ok(Some((row, writer))); }
         }
@@ -347,20 +337,10 @@ fn clustered_range<T>(
 
 fn resume_leaf(
     table: Relation, index: usize, extended: Option<RowLayout>, read: Resumable,
-    range: engine::ScanRange<'_>, ranges: Vec<(i64, i64)>,
+    range: engine::ScanRange<'_>,
 ) -> error::Result<executor::OwnedScan<error::Error>> {
     use storage_row::RowRead;
-    let rows = if ranges.is_empty() {
-        read.scan(range)?
-    } else {
-        let source = read.clone();
-        Box::new(ranges.into_iter().flat_map(move |(first, last)| {
-            source.scan(engine::ScanRange {
-                lower: Included(&row_store::key(first)), upper: Included(&row_store::key(last)),
-                reverse: false, limit: usize::MAX,
-            }).unwrap_or_else(|err| Box::new(std::iter::once(Err(err))))
-        }))
-    };
+    let rows = read.scan(range)?;
     Ok(Box::new(rows.filter_map(move |record| {
         let next = || -> error::Result<Option<Vec<ScalarValue>>> {
             let (key, value) = record?;
@@ -390,7 +370,7 @@ impl executor::ResumableReader for Access<'_> {
             let (index, read) = &reads[0];
             let open = |range: engine::ScanRange<'_>| {
                 let read = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
-                resume_leaf(table.clone(), *index, extended.clone(), read, range, Vec::new())
+                resume_leaf(table.clone(), *index, extended.clone(), read, range)
             };
             if !extended.as_ref().is_some_and(has_command) {
                 match key {
@@ -467,37 +447,16 @@ impl executor::ResumableReader for Access<'_> {
                         }
                         ScanBounds::Encoded(key) => (Some(key.to_vec()), Some(key.to_vec())),
                     };
-                    let ranges = if matches!(bounds, ScanBounds::Full) { self.heap_ranges(leaf)? } else { Vec::new() };
                     resume_leaf(table, index, extended, read, engine::ScanRange {
                         lower: first.as_deref().map_or(Unbounded, Included),
                         upper: last.as_deref().map_or(Unbounded, Included),
                         reverse: false,
                         limit: usize::MAX,
-                    }, ranges)
+                    })
                 }).collect::<error::Result<Vec<_>>>()?;
                 Ok(Box::new(streams.into_iter().flatten()))
             }
         }
-    }
-}
-
-impl Access<'_> {
-    fn heap_ranges(&self, table: &Relation) -> error::Result<Vec<(i64, i64)>> {
-        self.commands.map_or_else(|| Ok(Vec::new()), |c| c.borrow().scan_ranges(table))
-    }
-
-    pub(crate) fn table_scan<'a>(
-        &self, parent: &'a Relation, table: &'a Relation, read: &'a TabletRead, bounds: ScanBounds<'_>,
-    ) -> error::Result<LeafCursor<'a>> {
-        if matches!(bounds, ScanBounds::Full) {
-            let mut ranges = self.heap_ranges(table)?.into_iter();
-            if let Some((first, last)) = ranges.next() {
-                let mut cursor = scan(parent, table, read, ScanBounds::PrimaryRange { first, last })?;
-                cursor.remaining = Some((read, ranges));
-                return Ok(cursor);
-            }
-        }
-        scan(parent, table, read, bounds)
     }
 }
 
@@ -514,7 +473,6 @@ pub(super) fn scan<'a>(
             return scan(parent, table, read, ScanBounds::Encoded(&key));
         }
         ScanBounds::Encoded(key) => return Ok(LeafCursor {
-            remaining: None,
             parent, table,
             rows: row_store::scan_bytes(table.codec(), read, read.columns(), Included(key), Included(key))?,
         }),
@@ -522,7 +480,6 @@ pub(super) fn scan<'a>(
         ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
     };
     Ok(LeafCursor {
-        remaining: None,
         parent,
         table,
         rows: row_store::scan(table.codec(), read, first, last)?,
@@ -764,7 +721,7 @@ impl ScanReader for Access<'_> {
         match table {
             BaseRead::Stored { table, reads, extended } => {
                 let cursors = reads.iter()
-                    .map(|(i, read)| self.table_scan(table, &table.leaves()[*i], read, selection))
+                    .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
                     .collect::<error::Result<Vec<_>>>()?;
                 Ok(QueryCursor::Stored(StoredCursor {
                     cursors: cursors.into_iter(), extended: extended.as_ref(), commands: self.commands,
@@ -912,7 +869,7 @@ impl<'tx> IndexReader for Access<'tx> {
             let Some(rows) = clustered_tuple(codec, key, |range| {
                 Ok(row_store::scan_physical(codec, read, read.columns(), range)?)
             })? else { return Ok(Box::new(std::iter::empty())) };
-            let mut cursor = LeafCursor { remaining: None, parent: table, table: leaf, rows };
+            let mut cursor = LeafCursor {parent:table, table:leaf, rows};
             return Ok(Box::new(std::iter::from_fn(move || {
                 cursor.advance_with_writer().transpose().map(|result| {
                     let (row, writer) = result?;
@@ -1155,7 +1112,7 @@ impl<'tx> IndexReader for Access<'tx> {
         let rows = clustered_range(codec, key, |range| {
             Ok(row_store::scan_physical(codec, read, read.columns(), range)?)
         })?;
-        let cursor = LeafCursor { remaining: None, parent: table, table: leaf, rows };
+        let cursor = LeafCursor { parent: table, table: leaf, rows };
         Ok(Some(QueryCursor::Stored(StoredCursor {
             cursors: vec![cursor].into_iter(), extended: extended.as_ref(), commands: self.commands,
         })))
@@ -1276,7 +1233,7 @@ impl PartitionReader for WorkerRead<'_> {
             .map(|(i, read, columns)| {
                 let table = &self.table.leaves()[*i];
                 let rows = row_store::scan_projected(table.codec(), &read()?, *columns, Some(first), Some(last))?;
-                Ok(LeafCursor { remaining: None, parent: self.table, table, rows })
+                Ok(LeafCursor { parent: self.table, table, rows })
             })
             .collect::<error::Result<Vec<_>>>()?;
         Ok(QueryCursor::Stored(StoredCursor { cursors: cursors.into_iter(), extended: self.extended, commands: None }))

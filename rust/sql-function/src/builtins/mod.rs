@@ -74,7 +74,6 @@ pub(crate) use string::*;
 pub(crate) use system::*;
 
 mod search;
-pub use search::debug_document;
 pub(crate) use search::{document_vector, headline};
 pub(crate) mod extended;
 pub(crate) use extended::*;

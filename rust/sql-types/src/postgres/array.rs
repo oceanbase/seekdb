@@ -74,7 +74,6 @@ impl Oid {
             Self::FLOAT8_ARRAY => Self::FLOAT8,
             Self::OID_ARRAY | Self::OID_VECTOR => Self::OID,
             Self::REGCLASS_ARRAY => Self::REGCLASS,
-            Self::REGDICTIONARY_ARRAY => Self::REGDICTIONARY,
             Self::REGTYPE_ARRAY => Self::REGTYPE,
             Self::POINT_ARRAY => Self::POINT,
             Self::CHAR_ARRAY => Self::CHAR,

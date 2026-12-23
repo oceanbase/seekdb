@@ -75,7 +75,7 @@ mod snapshot;
 pub use snapshot::PgSnapshot;
 mod tsvector;
 mod search_config;
-pub use search_config::{SearchConfig, SearchDictionary};
+pub use search_config::SearchConfig;
 pub use tsvector::{TsVector, VectorError};
 mod hash;
 pub use hash::{hash_bytes_extended, hash_int4};
@@ -254,8 +254,6 @@ types! {
     OID_VECTOR = 30, "oidvector", -1;
     TSVECTOR = 3614, "tsvector", -1;
     TSQUERY = 3615, "tsquery", -1;
-    REGDICTIONARY = 3769, "regdictionary", 4;
-    REGDICTIONARY_ARRAY = 3770, "_regdictionary", -1;
     REGCONFIG = 3734, "regconfig", 4;
     JSONPATH = 4072, "jsonpath", -1;
     JSONPATH_ARRAY = 4073, "_jsonpath", -1;
@@ -556,7 +554,6 @@ impl Oid {
             Self::VARBIT_ARRAY => "bit varying[]",
             Self::OID_ARRAY => "oid[]",
             Self::REGCLASS_ARRAY => "regclass[]",
-            Self::REGDICTIONARY_ARRAY => "regdictionary[]",
             Self::REGTYPE_ARRAY => "regtype[]",
             Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
@@ -612,7 +609,7 @@ impl Oid {
             | Self::OID_VECTOR_ARRAY
             | Self::TIMESTAMPTZ_ARRAY | Self::INTERVAL_ARRAY | Self::TIMESTAMP_ARRAY
             | Self::INT2_ARRAY
-            | Self::BOOL_ARRAY | Self::BYTEA_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGDICTIONARY_ARRAY | Self::REGTYPE_ARRAY
+            | Self::BOOL_ARRAY | Self::BYTEA_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
             | Self::POINT_ARRAY | Self::CHAR_ARRAY
             | Self::BPCHAR_ARRAY | Self::VARCHAR_ARRAY | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",

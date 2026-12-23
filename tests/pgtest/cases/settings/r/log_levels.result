@@ -1,8 +1,0 @@
-log_min_messages
-fatal, archiver:debug2, autovacuum:debug1, backend:error, checkpointer:debug3, walsender:debug3
-log_min_messages
-warning, autovacuum:debug1
-log_min_messages
-fatal, archiver:debug2, autovacuum:debug1, backend:error, checkpointer:debug3, walsender:debug3
-log_min_messages
-warning

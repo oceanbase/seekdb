@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-tracing = { workspace = true }
 pg_interval = { version = "0.6", default-features = false }
 json = { workspace = true }
 sql-spi = { workspace = true }

@@ -404,8 +404,6 @@ macro_rules! builtin_procedures {
             ARRAY_GE = 396: array_ge(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 1075 Ge;
             TS_HEADLINE_BYID_OPT = 3743: ts_headline(REGCONFIG, TEXT, TSQUERY, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(headline);
             TS_HEADLINE_BYID = 3744: ts_headline(REGCONFIG, TEXT, TSQUERY) -> TEXT, null Strict, Immutable, Propagate, scalar(headline);
-            TS_DEBUG_CONFIG = 6183: ts_debug(REGCONFIG, TEXT) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TextSearchDebug);
-            TS_DEBUG = 6184: ts_debug(TEXT) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TextSearchDebug);
             TO_TSVECTOR_BYID = 3745: to_tsvector(REGCONFIG, TEXT) -> TSVECTOR, null Strict, Immutable, Propagate, scalar(document_vector);
             TO_TSVECTOR = 3749: to_tsvector(TEXT) -> TSVECTOR, null Strict, Stable, Propagate, scalar(document_vector);
             TS_HEADLINE_OPT = 3754: ts_headline(TEXT, TSQUERY, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(headline);

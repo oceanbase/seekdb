@@ -12,32 +12,36 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use pgwire::api::{ClientInfo, ErrorHandler};
 use pgwire::error::{ErrorInfo, PgWireError};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn on_error(session: &sql::Session, error: &mut PgWireError) {
-    // pgwire calls this hook before deciding whether to close the session.
-    // UserError is also used by pgwire itself (e.g. invalid Bind messages).
-    // pgwire groups missing statements and missing portals under 26000.
-    if let PgWireError::PortalNotFound(name) = error {
-        let mut diagnostic = Diagnostic::error(
-            SqlState::INVALID_CURSOR_NAME,
-            format!("portal \"{name}\" does not exist"),
-        );
-        *error = encode(session, &mut diagnostic);
-        return;
-    }
-    if let PgWireError::ApiError(source) = error {
-        if let Some(diagnostic) = source.downcast_mut::<Diagnostic>() {
-            *error = encode(session, diagnostic);
+pub(super) struct ProtocolErrors;
+
+impl ErrorHandler for ProtocolErrors {
+    fn on_error<C: ClientInfo>(&self, _client: &C, error: &mut PgWireError) {
+        // pgwire calls this hook before deciding whether to close the session.
+        // UserError is also used by pgwire itself (e.g. invalid Bind messages).
+        // pgwire groups missing statements and missing portals under 26000.
+        if let PgWireError::PortalNotFound(name) = error {
+            let mut diagnostic = Diagnostic::error(
+                SqlState::INVALID_CURSOR_NAME,
+                format!("portal \"{name}\" does not exist"),
+            );
+            *error = encode(&mut diagnostic);
             return;
         }
+        if let PgWireError::ApiError(source) = error {
+            if let Some(diagnostic) = source.downcast_mut::<Diagnostic>() {
+                *error = encode(diagnostic);
+                return;
+            }
+        }
+        report(error.code(), error.severity(), None);
     }
-    report(session, error.code(), error.severity(), None);
 }
 
-fn report(session: &sql::Session, sqlstate: &str, severity: &str, cause: Option<&str>) {
-    if !session.log_backend_message(severity) { return; }
+fn report(sqlstate: &str, severity: &str, cause: Option<&str>) {
     // Message and detail can include SQL text, credentials, or row values.
     let condition = SqlState::condition(sqlstate).unwrap_or("UNKNOWN");
     if cause.is_some()
@@ -61,8 +65,8 @@ pub(super) fn diagnostic(diagnostic: Diagnostic) -> PgWireError {
     PgWireError::ApiError(Box::new(diagnostic))
 }
 
-fn encode(session: &sql::Session, diagnostic: &mut Diagnostic) -> PgWireError {
-    report(session, diagnostic.state.code(), diagnostic.severity.as_str(), diagnostic.log_detail());
+fn encode(diagnostic: &mut Diagnostic) -> PgWireError {
+    report(diagnostic.state.code(), diagnostic.severity.as_str(), diagnostic.log_detail());
     PgWireError::UserError(Box::new(take_info(diagnostic)))
 }
 

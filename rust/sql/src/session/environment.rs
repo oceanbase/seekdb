@@ -321,12 +321,6 @@ impl Session {
                 return sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
                     format!(r#"parameter "{}" requires a Boolean value"#, key.name())).into();
             }
-            if key == Key::LogMinMessages {
-                let mut report = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                    format!(r#"invalid value for parameter "{}": "{text}""#, key.name()));
-                report.detail = Some(e.to_string());
-                return report.into();
-            }
             let Some(choices) = key.choices() else {
                 return crate::diagnostic::configuration(e);
             };

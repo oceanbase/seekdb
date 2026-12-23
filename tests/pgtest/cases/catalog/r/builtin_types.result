@@ -87,8 +87,6 @@ oid	typname	typlen
 3614	tsvector	-1
 3615	tsquery	-1
 3734	regconfig	4
-3769	regdictionary	4
-3770	_regdictionary	-1
 3802	jsonb	-1
 3807	_jsonb	-1
 3905	_int4range	-1
@@ -126,5 +124,3 @@ oid	typname	typlen
 2205	regclass	4
 2210	_regclass	-1
 2211	_regtype	-1
-3769	regdictionary	4
-3770	_regdictionary	-1

@@ -221,10 +221,6 @@ fn encode_element(element: Oid, value: &str, out: &mut BytesMut) -> Option<()> {
             out.put_i32(16);
             out.put_slice(id.as_bytes());
         }
-        Oid::REGDICTIONARY => {
-            out.put_i32(4);
-            out.put_u32(sql_types::postgres::SearchDictionary::parse_oid(value)?);
-        }
         Oid::OID | Oid::REGCLASS | Oid::REGTYPE => {
             out.put_i32(4);
             out.put_u32(value.parse().ok()?);

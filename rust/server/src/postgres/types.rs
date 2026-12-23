@@ -345,10 +345,6 @@ fn encode_value(
             let label=if format==FieldFormat::Text {names.ok_or_else(sql_error::invalid_row)?.label(oid,id)?}else{String::new()};
             encoder.encode_field(&Object(id,label))
         }
-        ScalarValueView::Signed { value, .. } if oid == Oid::REGDICTIONARY => {
-            let id = u32::try_from(value).map_err(|_| sql_error::invalid_row())?;
-            encoder.encode_field(&Object(id, sql_types::postgres::SearchDictionary::label(id)))
-        }
         ScalarValueView::Signed { value, .. } if oid == Oid::REGCONFIG => {
             let id = u32::try_from(value).map_err(|_| sql_error::invalid_row())?;
             encoder.encode_field(&Object(id, sql_types::postgres::SearchConfig::label(id)))

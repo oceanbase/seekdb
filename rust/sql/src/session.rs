@@ -864,10 +864,6 @@ impl Session {
         self.notices.borrow_mut().push(Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
     }
 
-    pub fn log_backend_message(&self, severity: &str) -> bool {
-        self.settings.log_backend_message(severity)
-    }
-
     pub fn drain_notices(&mut self) -> impl Iterator<Item = Notice> + '_ {
         self.take_notices(..)
     }
@@ -877,18 +873,7 @@ impl Session {
             Some(Setting::Text(level)) => level.as_ref(),
             _ => "notice",
         };
-        let settings = &self.settings;
-        self.notices.get_mut().drain(range).inspect(move |notice| {
-            if settings.log_backend_message(notice.severity) {
-                let sqlstate = notice.state.code();
-                let severity = notice.severity;
-                if severity == "WARNING" {
-                    tracing::warn!(sqlstate, severity, "SQL diagnostic");
-                } else {
-                    tracing::info!(sqlstate, severity, "SQL diagnostic");
-                }
-            }
-        }).filter(move |Notice { severity, .. }| *severity == "INFO" || match minimum {
+        self.notices.get_mut().drain(range).filter(move |Notice { severity, .. }| *severity == "INFO" || match minimum {
             "error" => false,
             "warning" => *severity == "WARNING",
             _ => true,

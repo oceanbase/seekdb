@@ -152,7 +152,6 @@ settings! {
     LcNumeric => lc_numeric: SessionDefault, Text(Cow::Borrowed("C")), "locale for numeric formatting";
     LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
-    LogMinMessages => log_min_messages: SessionDefault, Text(Cow::Borrowed("warning")), "minimum server log severity by process type";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
     MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "maximum parallel workers per gather";
@@ -194,8 +193,6 @@ settings! {
     TransactionDeferrable => transaction_deferrable: SessionDefault, Bool(false), "whether the current transaction is deferrable";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
-    VacuumCostDelay => vacuum_cost_delay: SessionDefault, Text(Cow::Borrowed("0")), "maintenance cost delay in milliseconds", unit = "ms";
-    VacuumCostLimit => vacuum_cost_limit: SessionDefault, Integer(200) { min: 1, max: 10000, bytes: false }, "maintenance cost before sleeping";
     Version => version: ReadOnly, Text(Cow::Borrowed("8.0.0-seekdb")), "server version";
     VersionComment => version_comment: ReadOnly, Text(Cow::Borrowed("SeekDB")), "server version description";
     WorkMem => work_mem: SessionDefault, Integer(4096) { min: 64, max: i32::MAX as u64, bytes: false }, "memory target per sort before spilling row data", unit = "kB";
@@ -261,13 +258,11 @@ impl Key {
             JitAboveCost | MinParallelIndexScanSize | MinParallelTableScanSize |
                 ParallelSetupCost | ParallelTupleCost => "Query Tuning / Planner Cost Constants",
             LoCompatPrivileges | StandardStrings => "Version and Platform Compatibility / Previous PostgreSQL Versions",
-            LogMinMessages => "Reporting and Logging / When to Log",
             MaxParallelWorkersPerGather | ParallelLeaderParticipation => "Resource Usage / Worker Processes",
             MaxPreparedTransactions | MaxStackDepth | TempBuffers | WorkMem => "Resource Usage / Memory",
             Port => "Connections and Authentication / Connection Settings",
             SynchronousCommit => "Write-Ahead Log / Settings",
             TrackActivities => "Statistics / Cumulative Query and Index Statistics",
-            VacuumCostDelay | VacuumCostLimit => "Vacuuming / Cost-Based Vacuum Delay",
             _ => "Other",
         }
     }
@@ -302,7 +297,6 @@ impl Key {
 
     pub fn raw(self, value: &Value) -> String {
         match value {
-            Value::Text(ms) if self == Self::VacuumCostDelay => ms.to_string(),
             Value::Integer(_) => value.to_string(),
             _ => self.show(value),
         }
@@ -322,7 +316,7 @@ impl Key {
 
     pub fn superuser_only(self) -> bool {
         matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole | Self::AllowInPlaceTablespaces
-            | Self::ComputeQueryId | Self::TrackActivities | Self::LogMinMessages)
+            | Self::ComputeQueryId | Self::TrackActivities)
     }
 
     pub fn context(self) -> &'static str {
@@ -340,7 +334,7 @@ impl Key {
             Kind::Bool => "bool",
             Kind::Signed | Kind::Integer { .. } => "integer",
             Kind::Isolation | Kind::Charset | Kind::Collation => "enum",
-            Kind::Text if matches!(self, Self::JitAboveCost | Self::ParallelSetupCost | Self::ParallelTupleCost | Self::VacuumCostDelay) => "real",
+            Kind::Text if matches!(self, Self::JitAboveCost | Self::ParallelSetupCost | Self::ParallelTupleCost) => "real",
             Kind::Text if self.choices().is_some() => "enum",
             Kind::Text | Kind::TimeZone => "string",
         }
@@ -348,7 +342,6 @@ impl Key {
 
     pub fn bounds(self) -> Option<(i128, i128)> {
         match self.definition().kind {
-            Kind::Text if self == Self::VacuumCostDelay => Some((0, 100)),
             Kind::Integer { min, max, .. } => Some((min.into(), max.into())),
             Kind::Signed if self == Self::ExtraFloatDigits => Some((-15, 3)),
             Kind::Signed => Some((i64::MIN.into(), i64::MAX.into())),
@@ -396,12 +389,6 @@ impl Key {
 
     pub fn show(self, value: &Value) -> String {
         match value {
-            Value::Text(value) if self == Self::VacuumCostDelay => {
-                let ms = value.parse::<f64>().expect("validated vacuum cost delay");
-                if ms == 0.0 { return "0".into(); }
-                if ms.fract() == 0.0 { return format!("{ms}ms"); }
-                format!("{}us", ms * 1000.0)
-            }
             Value::Integer(n) if self.unit() == Some("8kB") && *n != 0 => {
                 Self::WorkMem.show(&Value::Integer(n * 8))
             }
@@ -475,19 +462,6 @@ impl Key {
         }
         if self.unit() == Some("8kB") {
             return parse_size(text, 8., 0.).map(Value::Integer).ok_or_else(invalid);
-        }
-        if self == Self::LogMinMessages {
-            return crate::log_level::parse(text).map(|s| Value::Text(Cow::Owned(s)))
-                .map_err(|detail| io::Error::new(io::ErrorKind::InvalidInput, detail));
-        }
-        if self == Self::VacuumCostDelay {
-            let ms = duration_millis(text, true).filter(|n| n.is_finite()).ok_or_else(|| io::Error::new(
-                io::ErrorKind::InvalidInput, format!(r#"invalid value for parameter "{}": "{text}""#, self.name())))?;
-            if !(0.0..=100.0).contains(&ms) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput,
-                    format!(r#"{ms} ms is outside the valid range for parameter "{}" (0 ms .. 100 ms)"#, self.name())));
-            }
-            return Ok(Value::Text(Cow::Owned(ms.to_string())));
         }
         if self.unit() == Some("ms") {
             return parse_millis(text).map(Value::Integer).ok_or_else(invalid);
@@ -688,14 +662,10 @@ fn parse_size(text: &str, unit_kb: f64, min: f64) -> Option<u64> {
 }
 
 fn parse_millis(text: &str) -> Option<u64> {
-    let millis = duration_millis(text, false)?.round_ties_even();
-    (millis <= i32::MAX as f64).then_some(millis as u64)
-}
-
-fn duration_millis(text: &str, real: bool) -> Option<f64> {
     let text = text.trim();
-    let end = text.find(|c: char| !(c.is_ascii_digit() || c == '.' ||
-        (real && matches!(c, '+' | '-' | 'e' | 'E')))).unwrap_or(text.len());
+    let end = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
     let amount = text[..end].parse::<f64>().ok()?;
     let scale = match text[end..].trim() {
         "us" => 0.001,
@@ -706,7 +676,8 @@ fn duration_millis(text: &str, real: bool) -> Option<f64> {
         "d" => 86400000.,
         _ => return None,
     };
-    Some(amount * scale)
+    let millis = (amount * scale).round_ties_even();
+    (millis <= i32::MAX as f64).then_some(millis as u64)
 }
 
 const CAPACITY_UNITS: &[(&str, u64)] = &[

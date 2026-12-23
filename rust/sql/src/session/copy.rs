@@ -581,8 +581,10 @@ impl Session {
             // multiple levels of attached partitions with dropped attributes.
             for leaf in table.leaves() {
                 let read = self.instance.engine().read(leaf.leaf()?.base.tablet, &access.snapshot, None)?;
-                let mut rows = access.table_scan(table, leaf, &read, executor::ScanBounds::Full)?;
+                let mut rows = row_store::scan(leaf.codec(), &read, None, None)?;
                 while let Some(row) = rows.advance()? {
+                    let row = leaf.parent_row(table.codec().layout(), row)?;
+                    if !table.policy_allows(row.values(), false)? { continue; }
                     if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
                     if copy.options.binary {
                         binary::write_row(&copy.fields, row.values(), output)?;

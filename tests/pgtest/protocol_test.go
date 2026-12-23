@@ -2118,7 +2118,7 @@ func TestLockingDiagnostics(t *testing.T) {
 	}
 }
 
-func TestTemporaryHeapScanOrder(t *testing.T) {
+func TestTemporaryCursorAndCopySnapshot(t *testing.T) {
 	ctx, c := connect(t)
 	exec := func(sql string) []*pgconn.Result {
 		t.Helper()
@@ -2129,8 +2129,8 @@ func TestTemporaryHeapScanOrder(t *testing.T) {
 		return results
 	}
 	exec("create temp table h(i int); insert into h values (1),(2),(3),(4); update h set i=9 where i=1; insert into h values(5); update h set i=8 where i=3")
-	exec("begin; declare cur cursor for select i from h; savepoint s; update h set i=7 where i=2")
-	const original = "2\n4\n9\n5\n8\n"
+	exec("begin; declare cur cursor for select i from h order by i; savepoint s; update h set i=7 where i=2")
+	const original = "2\n4\n5\n8\n9\n"
 	check := func(sql string) {
 		t.Helper()
 		var data bytes.Buffer
@@ -2146,16 +2146,16 @@ func TestTemporaryHeapScanOrder(t *testing.T) {
 	copyRows := func(want string) {
 		t.Helper()
 		var out bytes.Buffer
-		tag, err := c.CopyTo(ctx, &out, "copy h to stdout")
+		tag, err := c.CopyTo(ctx, &out, "copy (select i from h order by i) to stdout")
 		if err != nil || tag.RowsAffected() != 5 || out.String() != want {
 			t.Fatalf("copy returned %q, %v, %v", out.String(), tag, err)
 		}
 	}
-	copyRows("4\n9\n5\n8\n7\n")
+	copyRows("4\n5\n7\n8\n9\n")
 	exec("rollback to s")
 	copyRows(original)
 	exec("commit")
-	check("select i from h")
+	check("select i from h order by i")
 }
 
 func TestActivityQueryID(t *testing.T) {

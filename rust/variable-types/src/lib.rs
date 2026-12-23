@@ -14,7 +14,6 @@
 
 //! Values and snapshots shared by configuration storage and SQL sessions.
 
-mod log_level;
 mod settings;
 mod session;
 mod time_zone;
