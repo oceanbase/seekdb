@@ -1176,12 +1176,13 @@ peg::parser! {
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("interval".into()),arguments).expression(start,end)
             }
         rule field_operand(level: usize) -> Node = value:atom(level)
-            field:("." _ name:(name:ident() { Node::name(name) } / enabled(mode.postgres) s:star() { s }) { name })? {?
-            if let Some(name) = field {
-                let start=value.start;
-                let end=name.end;
+            fields:("." _ name:(name:ident() { Node::name(name) } / enabled(mode.postgres) s:star() { s }) { name })* {?
+            if !mode.postgres && fields.len() > 1 { return Err("single field"); }
+            fields.into_iter().try_fold(value, |value, name| {
+                let start = value.start;
+                let end = name.end;
                 Node::new(Kind::FieldSelect,vec![value,name]).expression(start,end)
-            } else { Ok(value) }
+            })
         }
         rule array_index(level: usize) -> Node
             = start:position!() lower:(!":" value:expr(level) { value })? ":" _ upper:expr(level)? end:position!() {

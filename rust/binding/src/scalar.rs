@@ -549,6 +549,19 @@ impl<'sql> OperandInput<'sql> {
                 };
                 match column {
                     Ok(column) => Expr::Column(column),
+                    Err(error @ LookupError::MissingField(..)) => {
+                        if let (true, [range, field], Some(catalog)) = (context.catalog_types, *path, parameters.builtins()) {
+                            let name = std::str::from_utf8(field.as_text())?;
+                            if catalog.procedure_name_exists(name)? {
+                                if let Some(row) = crate::namespace::whole_row_at(scope, range, catalog, 0)? {
+                                    if let Some(call) = field_routine(catalog, name, row, field.span().start)? {
+                                        return Ok(Some(call));
+                                    }
+                                }
+                            }
+                        }
+                        return Err(error.into());
+                    }
                     Err(error @ LookupError::UnknownColumn(..)) => {
                         if let (true, [name], Some(catalog)) = (context.catalog_types, *path, parameters.builtins()) {
                             if let Some(row) = crate::namespace::using_row(scope, name, 0, context)? {
@@ -726,13 +739,8 @@ impl<'sql> OperandInput<'sql> {
                     let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
                     // SQL field notation also admits unary routines and type
                     // conversions. Preserve the field diagnostic on a miss.
-                    match crate::overload::function(catalog, name, vec![value]) {
-                        Ok(call) => return Ok(Some(call)),
-                        Err(error) => match error.downcast::<sql_error::Diagnostic>() {
-                            Ok(report) if report.state == sql_error::SqlState::UNDEFINED_FUNCTION => {}
-                            Ok(report) => return Err(report.at_offset(*offset).into()),
-                            Err(error) => return Err(error),
-                        },
+                    if let Some(call) = field_routine(catalog, name, value, *offset)? {
+                        return Ok(Some(call));
                     }
                     let label = catalog.type_label(ty.oid())?;
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
@@ -758,11 +766,13 @@ impl<'sql> OperandInput<'sql> {
                 } else {
                     parameters.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.base_type().oid())?
                 };
-                let (slot, (_, result)) = fields
-                    .into_iter()
-                    .enumerate()
-                    .find(|(_, (n, _))| n == name)
-                    .ok_or_else(missing)?;
+                let Some((slot, (_, result))) = fields.into_iter().enumerate().find(|(_, (n, _))| n == name) else {
+                    let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                    if let Some(call) = field_routine(catalog, name, value, *offset)? {
+                        return Ok(Some(call));
+                    }
+                    return Err(missing().into());
+                };
                 return crate::overload::call(query::Function::Field(slot), vec![value], result)
                     .map(Some);
             }
@@ -1218,5 +1228,20 @@ fn numeric_literal(kind: LiteralKind, integer: u64, text: &[u8]) -> Option<Expr>
             precision: length,
         }),
         _ => None,
+    }
+}
+
+// A field lookup takes precedence over a unary routine. Preserve the
+// original column diagnostic when neither interpretation binds.
+fn field_routine(
+    catalog: &dyn crate::catalog::Builtins, name: &str, row: Expr, offset: usize,
+) -> error::Result<Option<Expr>> {
+    match crate::overload::function(catalog, name, vec![row]) {
+        Ok(call) => Ok(Some(call)),
+        Err(error) => match error.downcast::<sql_error::Diagnostic>() {
+            Ok(report) if report.state == sql_error::SqlState::UNDEFINED_FUNCTION => Ok(None),
+            Ok(report) => Err(report.at_offset(offset).into()),
+            Err(error) => Err(error),
+        },
     }
 }
