@@ -636,7 +636,7 @@ impl Statements for Invocation<'_, '_> {
                 );
                 *pending = queue.into_inner();
                 self.run.settings.replace(settings);
-                result
+                result.map_err(|error| parsed.locate(error))
             }
             crate::Statement::Session(crate::SessionCommand::SetConstraints {
                 names,
