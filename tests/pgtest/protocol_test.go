@@ -2117,3 +2117,43 @@ func TestLockingDiagnostics(t *testing.T) {
 		t.Fatalf("nested aggregate got %v, %v", r, err)
 	}
 }
+
+func TestTemporaryHeapScanOrder(t *testing.T) {
+	ctx, c := connect(t)
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	exec("create temp table h(i int); insert into h values (1),(2),(3),(4); update h set i=9 where i=1; insert into h values(5); update h set i=8 where i=3")
+	exec("begin; declare cur cursor for select i from h; savepoint s; update h set i=7 where i=2")
+	const original = "2\n4\n9\n5\n8\n"
+	check := func(sql string) {
+		t.Helper()
+		var data bytes.Buffer
+		for _, row := range exec(sql)[0].Rows {
+			data.Write(row[0])
+			data.WriteByte('\n')
+		}
+		if data.String() != original {
+			t.Fatalf("%s returned %q", sql, data.String())
+		}
+	}
+	check("fetch all from cur")
+	copyRows := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		tag, err := c.CopyTo(ctx, &out, "copy h to stdout")
+		if err != nil || tag.RowsAffected() != 5 || out.String() != want {
+			t.Fatalf("copy returned %q, %v, %v", out.String(), tag, err)
+		}
+	}
+	copyRows("4\n9\n5\n8\n7\n")
+	exec("rollback to s")
+	copyRows(original)
+	exec("commit")
+	check("select i from h")
+}

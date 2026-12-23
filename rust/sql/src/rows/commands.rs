@@ -181,6 +181,43 @@ impl HeapCommands {
         Ok(None)
     }
 
+    // A replacement keeps its storage key but moves to a new heap slot.
+    // Split the original key runs at moved rows and page/insert boundaries.
+    // Snapshot the ranges, not row images: MVCC still decides visibility.
+    pub(super) fn scan_ranges(&self, table: &Relation) -> error::Result<Vec<(i64, i64)>> {
+        if !table.is_temporary() || !super::has_heap_locator(table) { return Ok(Vec::new()); }
+        let tablet = table.leaf()?.base.tablet;
+        let Some(state) = self.tables.get(&tablet) else { return Ok(Vec::new()) };
+        let mut starts = Vec::new();
+        for (&id, word) in &state.runs {
+            if word.replacement.is_some() {
+                starts.push(id);
+                if let Some(next) = id.checked_add(1) { starts.push(next); }
+            }
+        }
+        if starts.is_empty() { return Ok(Vec::new()); }
+        starts.extend(state.placements.keys().map(|&id| id as i64));
+        starts.sort_unstable();
+        starts.dedup();
+        let mut runs = Vec::with_capacity(starts.len());
+        for (i, &first) in starts.iter().enumerate() {
+            let last = starts.get(i + 1).map_or(i64::MAX, |next| next - 1);
+            let tid = self.tuple_id(tablet, first.try_into()?).ok_or_else(sql_error::invalid_row)?;
+            runs.push((tid.packed(), first, last));
+        }
+        runs.sort_unstable();
+        let mut ranges: Vec<(i64, i64)> = Vec::new();
+        for (_, first, last) in runs {
+            if let Some(prev) = ranges.last_mut().filter(|prev| prev.1.checked_add(1) == Some(first)) {
+                prev.1 = last;
+            } else {
+                ranges.push((first, last));
+            }
+        }
+        if ranges.len() == 1 { ranges.clear(); }
+        Ok(ranges)
+    }
+
     pub(crate) fn page_at(&self, tablet: TabletId, id: u64, mark: usize) -> Option<u64> {
         // Looking up one pin must not reconstruct the entire cursor view.
         let key = i64::try_from(id).ok()?;
