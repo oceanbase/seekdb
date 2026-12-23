@@ -1192,8 +1192,10 @@ pub(crate) fn resolve_column_type(
     Ok(())
 }
 
-pub(crate) fn check_column_name(name: &[u8]) -> error::Result<()> {
-    if catalog::is_system_column(name) {
+// Only heap tables have a physical locator. A clustered table can have
+// a user column named ctid, including its declared primary key.
+pub(crate) fn check_column_name(name: &[u8], heap: bool) -> error::Result<()> {
+    if catalog::is_system_column(name) || (heap && name == b"ctid") {
         return Err(sql_error::Diagnostic::error(
             sql_error::SqlState::DUPLICATE_COLUMN,
             format!(

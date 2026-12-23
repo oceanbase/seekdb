@@ -88,7 +88,6 @@ impl Session {
         }
         parents.merge_requirements(&mut columns.not_null);
         for col in &columns.columns {
-            crate::ddl::check_column_name(&col.name)?;
             if col.key_position != 0 && col.storage.virtual_only {
                 return Err(catalog::Error::VirtualPrimary.into());
             }
@@ -123,6 +122,10 @@ impl Session {
                 }
                 primary_include = key.include;
             }
+        }
+        let heap = schema.primary_key().is_none();
+        for column in schema.columns.iter().filter(|c| c.definition.visible) {
+            crate::ddl::check_column_name(&column.definition.name, heap)?;
         }
         RowCodec::validate_columns(&schema)?;
         let partition = self.prepare_partition_key(tx, name, table.unlogged, table.partition)?;

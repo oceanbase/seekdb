@@ -1,0 +1,25 @@
+--disable_query_log
+create temporary table versions(k integer);
+--error 42701
+alter table versions add column ctid int;
+--error 42701
+alter table versions rename k to ctid;
+--error 42701
+create temporary table bad_locator(ctid int);
+insert into versions values (1),(2) returning ctid,k;
+begin;
+savepoint original;
+update versions set k=k+10 returning old.ctid as prior, new.ctid as current_tid, old.k as before_k, new.k as after_k;
+rollback to original;
+select ctid,k from versions order by k;
+commit;
+insert into versions values (3);
+begin;
+declare old_rows cursor for select ctid,k from versions order by k;
+update versions set k=k+20;
+fetch all from old_rows;
+rollback;
+create index version_keys on versions(k);
+select ctid,k from versions where k=3;
+delete from versions where k=2 returning old.ctid as prior, new.ctid is null as removed;
+drop table versions;

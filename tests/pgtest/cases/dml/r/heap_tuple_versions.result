@@ -1,0 +1,17 @@
+ctid	k
+(0,1)	1
+(0,2)	2
+prior	current_tid	before_k	after_k
+(0,1)	(0,3)	1	11
+(0,2)	(0,4)	2	12
+ctid	k
+(0,1)	1
+(0,2)	2
+ctid	k
+(0,1)	1
+(0,2)	2
+(0,5)	3
+ctid	k
+(0,5)	3
+prior	removed
+(0,2)	t
