@@ -1383,6 +1383,8 @@ macro_rules! builtin_procedures {
             BIT_OCTET_LENGTH = 1682: octet_length(BIT) -> INT4, null Strict, Immutable, Propagate, scalar(bit_operation);
             BIT_POSITION = 1698: position(BIT, BIT) -> INT4, null Strict, Immutable, Propagate, scalar(bit_operation);
             BIT_SUBSTRING = 1699: substring(BIT, INT4) -> BIT, null Strict, Immutable, Propagate, scalar(bit_operation);
+            BIT_LENGTH_BYTEA = 1810: bit_length(BYTEA) -> INT4, null Strict, Immutable, Propagate, scalar(bit_length);
+            BIT_LENGTH_TEXT = 1811: bit_length(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(bit_length);
             BIT_LENGTH_BIT = 1812: bit_length(BIT) -> INT4, null Strict, Immutable, Propagate, scalar(bit_operation);
             BIT_OVERLAY_LENGTH = 3030: overlay(BIT, BIT, INT4, INT4) -> BIT, null Strict, Immutable, Propagate, scalar(bit_operation);
             BIT_OVERLAY = 3031: overlay(BIT, BIT, INT4) -> BIT, null Strict, Immutable, Propagate, scalar(bit_operation);

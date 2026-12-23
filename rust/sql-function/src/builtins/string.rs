@@ -47,6 +47,11 @@ pub(crate) fn reverse_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     Ok(ScalarValue::binary(bytes.into()))
 }
 
+pub(crate) fn bit_length(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    size_result(bytes.len().checked_mul(8).ok_or(FunctionError::StringTooLong)?)
+}
+
 pub(crate) fn octets(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let bytes = call
         .value(0)?
