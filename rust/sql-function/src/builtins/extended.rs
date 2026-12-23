@@ -568,6 +568,10 @@ pub(crate) fn json_type_of(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
     Ok(text(kind.to_string()))
 }
 
+pub(crate) fn column_toast_chunk_id(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(call.value(0)?.toast_chunk_id().map_or(ScalarValue::NULL, |id| ScalarValue::bigint(i64::from(id))))
+}
+
 pub(crate) fn column_compression(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     if call.value(0)?.is_pglz() { call.text_result("pglz") } else { Ok(ScalarValue::NULL) }
 }

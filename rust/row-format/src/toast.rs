@@ -239,7 +239,7 @@ pub(crate) fn external(raw: &[u8]) -> Option<&[u8]> {
     (flags & EXTERNAL != 0).then_some(data)
 }
 
-pub(crate) fn decode(ty: &SqlType, raw: &[u8]) -> Option<ScalarValue> {
+pub(crate) fn decode(ty: &SqlType, raw: &[u8], chunk: impl FnOnce() -> Option<std::num::NonZeroU32>) -> Option<ScalarValue> {
     let Some(encoded) = raw.strip_prefix(MAGIC) else {
         return ScalarValue::from_bytes(ty, raw).ok();
     };
@@ -247,7 +247,7 @@ pub(crate) fn decode(ty: &SqlType, raw: &[u8]) -> Option<ScalarValue> {
     match flags {
         RAW => ScalarValue::from_bytes(ty, data).ok(),
         NATIVE_TEXT if ty.oid() == Oid::TEXT => Some(ScalarValue::native_text(data.into())),
-        EXTERNAL => ScalarValue::stored_bytes(ty, data.into(), data.len(), false).ok(),
+        EXTERNAL => ScalarValue::storage_value(ty, data.into(), data.len(), false, chunk()).ok(),
         COMPRESSED | EXTERNAL_COMPRESSED => {
             let (&length, stream) = data.split_first_chunk::<4>()?;
             let length = u32::from_le_bytes(length) as usize;
@@ -256,7 +256,7 @@ pub(crate) fn decode(ty: &SqlType, raw: &[u8]) -> Option<ScalarValue> {
             }
             let decoded = pglz::decompress(stream, length)?;
             let size = data.len() + if flags == COMPRESSED { 4 } else { 0 };
-            ScalarValue::stored_bytes(ty, decoded.into(), size, true).ok()
+            ScalarValue::storage_value(ty, decoded.into(), size, true, if flags == EXTERNAL_COMPRESSED { chunk() } else { None }).ok()
         }
         _ => None,
     }

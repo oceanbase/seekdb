@@ -110,7 +110,6 @@ impl Resolver<'_, '_> {
     }
 
     pub fn toast_rows(self, oid: Oid, role: Oid) -> Result<Vec<Vec<ScalarValue>>> {
-        use std::hash::{Hash, Hasher};
         let class = self.reader.require::<Class>(oid)?;
         if class.relkind != "t" {
             return Err(Error::WrongObjectType);
@@ -127,9 +126,7 @@ impl Resolver<'_, '_> {
         self.visit_toast(&class, |key, field, payload| {
             // The physical locator is wider than a PostgreSQL OID. Map the
             // owner key and field into the auxiliary table's OID space.
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (key, field).hash(&mut hash);
-            let mut id = hash.finish() as u32;
+            let mut id = row_store::RowCodec::toast_chunk_id(key, field).get();
             while id == 0 || !ids.insert(id) {
                 id = id.wrapping_add(1);
             }

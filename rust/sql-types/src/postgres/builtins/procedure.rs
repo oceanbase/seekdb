@@ -207,6 +207,7 @@ macro_rules! builtin_procedures {
             FLOAT8_FROM_JSONB = 2580: float8(JSONB) -> FLOAT8, null Strict, Immutable, Always, scalar(convert);
             JSONB_TYPEOF = 3210: jsonb_typeof(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
             PG_COLUMN_COMPRESSION = 2121: pg_column_compression(ANY) -> TEXT, null Strict, Stable, Always, scalar(column_compression);
+            PG_COLUMN_TOAST_CHUNK_ID = 6316: pg_column_toast_chunk_id(ANY) -> OID, null Strict, Stable, Always, scalar(column_toast_chunk_id);
             PG_COLUMN_SIZE = 1269: pg_column_size(ANY) -> INT4, null Strict, Stable, Propagate, scalar(column_size);
             JSONB_INSERT = 3579: jsonb_insert(JSONB, TEXT_ARRAY, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbInsert);
             JSONB_SET_LAX = 5054: jsonb_set_lax(JSONB, TEXT_ARRAY, JSONB, BOOL, TEXT) -> JSONB, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbSetLax);

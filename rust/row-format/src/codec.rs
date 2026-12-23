@@ -587,11 +587,20 @@ impl RowCodec {
     ) -> Result<(Row, Option<u32>), Error> {
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
         self.restore_primary(key, &mut values)?;
-        let writer = self.decode_fields(row, selected, &mut values)?;
+        let writer = self.decode_fields(Some(key), row, selected, &mut values)?;
         Ok((Row::from_values(values), writer))
     }
 
-    pub(crate) fn decode_fields(&self, row: &[u8], selected: Option<&[u32]>, values: &mut [ScalarValue])
+    /// Use the same logical OID for a datum and its pg_toast chunks.
+    /// A covering index does not carry a reference to the heap datum.
+    pub fn toast_chunk_id(key: &[u8], field: u64) -> std::num::NonZeroU32 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (key, field).hash(&mut hash);
+        std::num::NonZeroU32::new(hash.finish() as u32).unwrap_or(std::num::NonZeroU32::MIN)
+    }
+
+    pub(crate) fn decode_fields(&self, key: Option<&[u8]>, row: &[u8], selected: Option<&[u32]>, values: &mut [ScalarValue])
         -> Result<Option<u32>, Error>
     {
         self.visit_values(row, selected, |slot, column, bytes| {
@@ -602,7 +611,8 @@ impl RowCodec {
                 return residue.is_empty().then_some(());
             }
             values[slot] = match bytes.filter(|_| self.toast.applies(slot)) {
-                Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw)?,
+                Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw,
+                    || key.map(|key| Self::toast_chunk_id(key, self.columns[slot].id)))?,
                 None => decode_value(bytes, column)?,
             };
             Some(())
