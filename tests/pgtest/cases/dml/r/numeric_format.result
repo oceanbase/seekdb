@@ -2,6 +2,8 @@ to_char	to_char	to_char
 .12	0.	<12.30>
 to_char	to_char	to_char
  1e+02	-1.00e+01	 1.235e-16379
+partial_carry	no_carry
+ 1.300e+00	 1.299e+00
 to_char	to_char	to_char
  #.#######	 ##.##	-  Infinity
 to_char	to_char	to_char
