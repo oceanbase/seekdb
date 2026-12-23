@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{text, CopyActivity, Field, Oid};
+use super::{CopyActivity, Encoding, Field, Oid, text};
 use sql_error::{Diagnostic, SqlState};
 use std::io::{BufRead, Read};
 use values::ScalarValue;
@@ -67,6 +67,7 @@ fn read<const N: usize>(source: &mut impl Read) -> error::Result<[u8; N]> {
 fn decode(
     field: &Field,
     data: Vec<u8>,
+    encoding: Encoding,
     resolver: catalog::Resolver<'_, '_>,
 ) -> error::Result<ScalarValue> {
     let invalid = || {
@@ -98,6 +99,16 @@ fn decode(
         }
         Oid::BYTEA => ScalarValue::binary(data.into()),
         Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
+            let data = if matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii)
+                && std::str::from_utf8(&data).is_ok()
+                && !data.contains(&0)
+            {
+                data
+            } else {
+                sql_function::conversion::decode_bytes(encoding, &data)
+                    .map_err(scalar::Error::from)?
+                    .into_bytes()
+            };
             text::input_value(field, resolver, Some(data))?
         }
         _ => return Err(invalid().into()),
@@ -106,6 +117,7 @@ fn decode(
 
 pub(super) fn read_rows(
     fields: &[Field],
+    encoding: Encoding,
     resolver: catalog::Resolver<'_, '_>,
     source: &mut impl BufRead,
     progress: &CopyActivity,
@@ -154,7 +166,7 @@ pub(super) fn read_rows(
                 if source.take(len).read_to_end(&mut data)? as u64 != len {
                     return Err(malformed("unexpected EOF in COPY data"));
                 }
-                decode(field, data, resolver)?
+                decode(field, data, encoding, resolver)?
             };
             progress.advance(4 + len.max(0) as usize, 0, 0, 0);
             text::check_input(field, &value, eval)?;
@@ -167,6 +179,7 @@ pub(super) fn read_rows(
 
 pub(super) fn write_row(
     fields: &[Field],
+    encoding: Encoding,
     row: &[ScalarValue],
     out: &mut Vec<u8>,
 ) -> error::Result<()> {
@@ -199,12 +212,20 @@ pub(super) fn write_row(
             Oid::FLOAT4 => out.extend((float()? as f32).to_be_bytes()),
             Oid::FLOAT8 => out.extend(float()?.to_be_bytes()),
             Oid::BYTEA | Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
-                out.extend_from_slice(
-                    value
-                        .as_bytes()
-                        .map_err(scalar::Error::from)?
-                        .ok_or_else(sql_error::invalid_row)?,
-                );
+                let bytes = value
+                    .as_bytes()
+                    .map_err(scalar::Error::from)?
+                    .ok_or_else(sql_error::invalid_row)?;
+                if field.ty == Oid::BYTEA || matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii)
+                {
+                    out.extend_from_slice(bytes);
+                } else {
+                    let text = std::str::from_utf8(bytes)?;
+                    out.extend(
+                        sql_function::conversion::encode_text(encoding, text)
+                            .map_err(scalar::Error::from)?,
+                    );
+                }
             }
             _ => return Err(sql_error::unsupported()),
         }

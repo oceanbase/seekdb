@@ -1957,6 +1957,46 @@ func TestBinaryCopy(t *testing.T) {
 	}
 }
 
+func TestBinaryCopyClientEncoding(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "create temp table encoded_rows(v text, b bytea, n text); set client_encoding='LATIN1'").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	// PostgreSQL 19 binary frame for é, two raw octets and a null.
+	frame := []byte("PGCOPY\n\xff\r\n\x00\x00\x00\x00\x00\x00\x00\x00\x00" +
+		"\x00\x03\x00\x00\x00\x01\xe9\x00\x00\x00\x02\x00\xff\xff\xff\xff\xff\xff\xff")
+	tag, err := c.CopyFrom(ctx, bytes.NewReader(frame), "copy encoded_rows from stdin (format binary)")
+	if err != nil || tag.String() != "COPY 1" {
+		t.Fatalf("load %v %v", tag, err)
+	}
+	for _, sql := range []string{"copy encoded_rows to stdout (format binary)", "copy (select * from encoded_rows) to stdout (format binary, encoding 'UTF8')"} {
+		var data bytes.Buffer
+		tag, err = c.CopyTo(ctx, &data, sql)
+		if err != nil || tag.String() != "COPY 1" || !bytes.Equal(data.Bytes(), frame) {
+			t.Fatalf("export %s: %x %v %v", sql, data.Bytes(), tag, err)
+		}
+	}
+	if _, err := c.Exec(ctx, "set client_encoding='UTF8'").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.Exec(ctx, "select v from encoded_rows").ReadAll()
+	if err != nil || len(rows) != 1 || len(rows[0].Rows) != 1 || string(rows[0].Rows[0][0]) != "é" {
+		t.Fatalf("decoded row %v %v", rows, err)
+	}
+	if _, err := c.Exec(ctx, "insert into encoded_rows(v) values ('€'); set client_encoding='LATIN1'").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	_, err = c.CopyTo(ctx, &out, "copy encoded_rows to stdout (format binary)")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "22P05" {
+		t.Fatalf("unrepresentable character: %v", err)
+	}
+	if _, err := c.Exec(ctx, "select 1").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDescribeExecute(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "create temp table events(k integer); prepare add_event(int) as insert into events values ($1) returning k as event_id").ReadAll(); err != nil {

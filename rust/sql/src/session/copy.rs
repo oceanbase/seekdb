@@ -152,7 +152,7 @@ impl TableCopy {
             Ok(())
         };
         if self.options.binary {
-            binary::read_rows(&self.fields, access.resolver()?, source, progress, eval, insert)?;
+            binary::read_rows(&self.fields, self.options.encoding, access.resolver()?, source, progress, eval, insert)?;
         } else {
             text::read_rows(self, access, source, session, progress, eval, insert)?;
         }
@@ -231,12 +231,13 @@ fn bind_flags(
     Ok(())
 }
 
-fn emit_record(sink: &mut impl CopyOutput, encoding: Encoding, bytes: &[u8], progress: &CopyActivity, data: bool) -> error::Result<()> {
-    if matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii) {
+fn emit_record(sink: &mut impl CopyOutput, options: &Options, bytes: &[u8], progress: &CopyActivity, data: bool) -> error::Result<()> {
+    // Binary frames already contain individually encoded field payloads.
+    if options.binary || matches!(options.encoding, Encoding::Utf8 | Encoding::SqlAscii) {
         sink.record(bytes)?;
         progress.advance(bytes.len(), data.into(), 0, 0);
     } else {
-        let encoded = sql_function::conversion::encode_text(encoding, std::str::from_utf8(bytes)?)
+        let encoded = sql_function::conversion::encode_text(options.encoding, std::str::from_utf8(bytes)?)
             .map_err(scalar::Error::from)?;
         sink.record(&encoded)?;
         progress.advance(encoded.len(), data.into(), 0, 0);
@@ -569,11 +570,11 @@ impl Session {
             let mut bytes = Vec::new();
             let output = &mut bytes;
             let mut count = 0;
-            if copy.options.binary { emit_record(sink, copy.options.encoding, binary::HEADER, &progress, false)?; }
-            if copy.options.force_array { emit_record(sink, copy.options.encoding, b"[\n", &progress, false)?; }
+            if copy.options.binary { emit_record(sink, &copy.options, binary::HEADER, &progress, false)?; }
+            if copy.options.force_array { emit_record(sink, &copy.options, b"[\n", &progress, false)?; }
             if copy.options.header != 0 {
                 text::write_header(&copy.options, copy.fields.iter().map(|f| table.codec().columns()[f.slot].name.as_slice()), output)?;
-                emit_record(sink, copy.options.encoding, output, &progress, false)?;
+                emit_record(sink, &copy.options, output, &progress, false)?;
                 output.clear();
             }
             let functions = super::functions::Calls::new(self, &access);
@@ -587,7 +588,7 @@ impl Session {
                     if !table.policy_allows(row.values(), false)? { continue; }
                     if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
                     if copy.options.binary {
-                        binary::write_row(&copy.fields, row.values(), output)?;
+                        binary::write_row(&copy.fields, copy.options.encoding, row.values(), output)?;
                     } else if copy.options.json {
                         output.write_all(b"{")?;
                         for (index, field) in copy.fields.iter().enumerate() {
@@ -613,13 +614,13 @@ impl Session {
                             self.type_io(access.owner, io, Some(bytes))
                         })?;
                     }
-                    emit_record(sink, copy.options.encoding, output, &progress, true)?;
+                    emit_record(sink, &copy.options, output, &progress, true)?;
                     output.clear();
                     count += 1;
                 }
             }
-            if copy.options.binary { emit_record(sink, copy.options.encoding, binary::TRAILER, &progress, false)?; }
-            if copy.options.force_array { emit_record(sink, copy.options.encoding, b"]\n", &progress, false)?; }
+            if copy.options.binary { emit_record(sink, &copy.options, binary::TRAILER, &progress, false)?; }
+            if copy.options.force_array { emit_record(sink, &copy.options, b"]\n", &progress, false)?; }
             sink.flush()?;
             Ok(CopySummary { columns: copy.fields.len(), rows: count, leading_notices: Vec::new() })
         })();
@@ -639,8 +640,8 @@ impl Session {
         let mut fields = None;
         let mut count = 0;
         let mut bytes = Vec::new();
-        if copy.options.binary { emit_record(sink, copy.options.encoding, binary::HEADER, &progress, false)?; }
-        if copy.options.force_array { emit_record(sink, copy.options.encoding, b"[\n", &progress, false)?; }
+        if copy.options.binary { emit_record(sink, &copy.options, binary::HEADER, &progress, false)?; }
+        if copy.options.force_array { emit_record(sink, &copy.options, b"[\n", &progress, false)?; }
         let mut emit = |columns: &[crate::SelectColumn], rows: Vec<Vec<values::ScalarValue>>, names: super::ObjectNames<'_>| {
             let output = &mut bytes;
             if fields.is_none() {
@@ -655,7 +656,7 @@ impl Session {
                 bind_flags(&copy.options, &mut schema, &names, &[])?;
                 if copy.options.header != 0 {
                     text::write_header(&copy.options, columns.iter().map(|c| c.name.as_slice()), output)?;
-                    emit_record(sink, copy.options.encoding, output, &progress, false)?;
+                    emit_record(sink, &copy.options, output, &progress, false)?;
                     output.clear();
                 }
                 fields = Some(schema);
@@ -664,7 +665,7 @@ impl Session {
             for row in rows {
                 if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
                 if copy.options.binary {
-                    binary::write_row(schema, &row, output)?;
+                    binary::write_row(schema, copy.options.encoding, &row, output)?;
                 } else if copy.options.json {
                     let access = match names.labels {
                         Some(super::Labels::Live(_, access)) => Some(access),
@@ -688,7 +689,7 @@ impl Session {
                 } else {
                     text::write_row(schema, &copy.options, &row, output, |io, bytes| names.render_native(io, bytes))?;
                 }
-                emit_record(sink, copy.options.encoding, output, &progress, true)?;
+                emit_record(sink, &copy.options, output, &progress, true)?;
                 output.clear();
                 count += 1;
             }
@@ -704,8 +705,8 @@ impl Session {
             let (_, notices) = self.write(crate::WriteSource { node, source, settings }, None, &mut emit)?;
             notices
         };
-        if copy.options.binary { emit_record(sink, copy.options.encoding, binary::TRAILER, &progress, false)?; }
-        if copy.options.force_array { emit_record(sink, copy.options.encoding, b"]\n", &progress, false)?; }
+        if copy.options.binary { emit_record(sink, &copy.options, binary::TRAILER, &progress, false)?; }
+        if copy.options.force_array { emit_record(sink, &copy.options, b"]\n", &progress, false)?; }
         sink.flush()?;
         Ok(CopySummary {
             columns: fields.ok_or_else(sql_error::invalid_row)?.len(),

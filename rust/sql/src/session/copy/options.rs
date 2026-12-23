@@ -240,7 +240,8 @@ impl Options {
             force_quote: Columns::parse(args.get("force_quote"))?,
             force_null: Columns::parse(args.get("force_null"))?,
             force_not_null: Columns::parse(args.get("force_not_null"))?,
-            encoding: if binary { Encoding::Utf8 } else { session.copy_encoding(raw("encoding"))? },
+            // Binary send/receive functions use the client encoding for text fields.
+            encoding: session.copy_encoding(if binary { None } else { raw("encoding") })?,
             bytea_escape: session.bytea_output() == "escape",
         })
     }
