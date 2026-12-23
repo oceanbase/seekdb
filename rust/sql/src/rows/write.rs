@@ -451,7 +451,7 @@ impl StatementRows<'_, '_> {
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own: false };
-        self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, None, Some(written))?;
+        self.writer.references.record(self.writer.resolver, self.writer.snapshot, target, storage, false, None, Some(written))?;
         let captured = self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image), &self.writer.session.memory)?;
         self.writer.queue_after_row(storage, catalog::TriggerEvent::Insert, None, Some(row), &[], captured)?;
         if let Some(rows) = &mut self.writer.returned {
@@ -813,6 +813,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         if self.writer.before_row(storage, leaf, Some(row), None, &[])?.is_none() {
             return Ok(false);
         }
+        let target = storage;
         let storage = leaf;
         let values = storage.leaf_values(row)?;
         self.writer.check_reentry(storage, &values, Modification::Delete)?;
@@ -826,7 +827,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         } else {
             None
         };
-        self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, Some(row), None)?;
+        self.writer.references.record(self.writer.resolver, self.writer.snapshot, target, storage, false, Some(row), None)?;
         if storage.is_system() {
             if storage.oid() != catalog::Oid(2608) { return Err(sql_error::unsupported()); }
             let key = values[storage.codec().primary_slot()].as_i64().map_err(scalar::Error::from)?
@@ -910,7 +911,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.delete(source.leaf()?, before)?;
             self.writer.queue_after_row(source, catalog::TriggerEvent::Delete, Some(before), None, &[], Default::default())?;
             let Some(image) = self.writer.before_row(storage, dest, None, Some(after), &[])? else {
-                self.writer.references.record(self.writer.resolver, self.writer.snapshot, source, Some(storage.oid()), Some(old), None)?;
+                self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, source, true, Some(old), None)?;
                 self.writer.queue_references();
                 return Ok(false);
             };
@@ -992,7 +993,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own };
-        self.writer.references.record(self.writer.resolver, self.writer.snapshot, dest, moved.then_some(storage.oid()), Some(old), Some(written))?;
+        self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, dest, moved, Some(old), Some(written))?;
         self.check_view(dest, after)?;
         let captured = self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image), &self.writer.session.memory)?;
         if moved {

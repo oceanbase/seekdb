@@ -240,15 +240,16 @@ impl References {
         &mut self,
         resolver: catalog::Resolver<'_, '_>,
         snapshot: &engine::Snapshot,
+        target: &Relation,
         leaf: &Relation,
-        moved_root: Option<catalog::Oid>,
+        moved: bool,
         old: Option<&[ScalarValue]>,
         new: Option<WrittenRow<'_>>,
     ) -> error::Result<()> {
         if let Some(WrittenRow { image: row, key: physical_key, replaces_own }) = new {
             // A cross-partition UPDATE checks the INSERT on the destination
             // even when its key is unchanged or the UPDATE trigger is off.
-            let prior = old.filter(|_| moved_root.is_none());
+            let prior = old.filter(|_| !moved);
             let mut position = None;
             let mut write_position = || -> error::Result<engine::WritePosition> {
                 Ok(match position {
@@ -296,12 +297,14 @@ impl References {
         if let Some(old) = old {
             // Referenced-side actions on a move are UPDATE events at the
             // named target. A leaf-local DELETE is queued on departure.
-            let id = moved_root.unwrap_or_else(|| leaf.oid());
+            let id = if moved { target.oid() } else { leaf.oid() };
             for action in self.plans.get_mut(&id).into_iter().flat_map(|p| &mut p.actions) {
                 let name = if new.is_some() { &action.events.on_update } else { &action.events.on_delete };
                 let Some(name) = name.clone() else { continue };
                 let previous = project(old, &action.slots);
-                let Some(key) = leaf.codec().reference_key(&action.slots, &previous)? else {
+                // The target owns both the row image and the bound slots.
+                // A partition can omit its parent's hidden locator column.
+                let Some(key) = target.codec().reference_key(&action.slots, &previous)? else {
                     continue;
                 };
                 let next = new.map(|row| project(row.image, &action.slots));
@@ -319,7 +322,7 @@ impl References {
                 }
                 // The event belongs to the parent even when no child currently
                 // references this key. Its final-state probe runs at commit.
-                let parent = if moved_root.is_some() { action.key.parent } else { leaf.oid() };
+                let parent = if moved { action.key.parent } else { leaf.oid() };
                 action.schedule(name, key, parent, next, leaf.has_triggers(), &mut self.queued);
             }
         }
