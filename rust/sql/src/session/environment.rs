@@ -129,7 +129,7 @@ impl Session {
         use system_view::text;
         use values::ScalarValue;
         let snapshot = config.snapshot();
-        Key::all()
+        Key::listed()
             .map(|key| {
                 let value = Self::effective_parameter(key, &snapshot.effective, settings, owner);
                 let reset = if key.session() {
@@ -172,7 +172,7 @@ impl Session {
                 [b"name".as_slice(), b"setting", b"description"]
                     .map(|n| column(n, Oid::TEXT))
                     .into(),
-                Key::all()
+                Key::listed()
                     .map(|key| vec![text(key.name()), text(show(key)), text(key.description())])
                     .collect(),
             ));
@@ -195,7 +195,18 @@ impl Session {
                 "seed"
             } else {
                 let key = Self::session_key(action.as_text())?;
-                let Some(value) = self.parameter_input(key, action)? else { continue };
+                let value = self.parameter_input(key, action).inspect_err(|_| {
+                    if key == Key::DefaultTextSearchConfig && self.execution_settings().superuser() {
+                        if let [node] = parser::setting_assignments(action) {
+                            if node.kind() != parser::NodeKind::Null {
+                                let name = String::from_utf8_lossy(node.as_text());
+                                self.notices.borrow_mut().push(super::Notice::new("NOTICE", SqlState::UNDEFINED_OBJECT,
+                                    format!(r#"text search configuration "{name}" does not exist"#)));
+                            }
+                        }
+                    }
+                })?;
+                let Some(value) = value else { continue };
                 // Function definition runs with a statement snapshot. Check
                 // transaction mode changes before testing function-local scope.
                 match key {
@@ -275,6 +286,15 @@ impl Session {
     pub(super) fn parse_parameter(
         settings: &variables::SessionSettings, key: Key, text: &str,
     ) -> error::Result<variables::Value> {
+        // PostgreSQL accepts unambiguous Boolean prefixes such as "t" and
+        // "of". Keep configuration-file parsing separate from SQL input.
+        let text = if matches!(key.default_value(), variables::Value::Bool(_)) {
+            match sql_types::postgres::parse_boolean(text) {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => text,
+            }
+        } else { text };
         settings.parse(key, text).map_err(|e| {
             if matches!(key.default_value(), variables::Value::Bool(_)) && e.kind() == std::io::ErrorKind::InvalidInput {
                 return sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,

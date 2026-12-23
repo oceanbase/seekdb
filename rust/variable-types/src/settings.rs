@@ -121,6 +121,7 @@ settings! {
     DefaultDeferrable => default_transaction_deferrable: SessionDefault, Bool(false), "defer snapshot acquisition in new serializable read-only transactions";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
+    DefaultWithOids => default_with_oids: SessionDefault, Bool(false), "legacy default for table OIDs";
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
     EnableEagerAggregate => enable_eager_aggregate: SessionDefault, Bool(true), "enable aggregation before joins";
     EnableHashagg => enable_hashagg: SessionDefault, Bool(true), "enable hashed aggregation plans";
@@ -199,6 +200,11 @@ settings! {
 impl Key {
     pub fn all() -> impl Iterator<Item = Self> {
         CATALOG.iter().map(|definition| definition.key)
+    }
+
+    /// Obsolete parameters accepted by name are omitted from SHOW ALL and pg_settings.
+    pub fn listed() -> impl Iterator<Item = Self> {
+        Self::all().filter(|key| *key != Self::DefaultWithOids)
     }
 
     pub fn named(name: &[u8]) -> Option<Self> {
@@ -418,6 +424,9 @@ impl Key {
                 return Err(invalid());
             }
         }
+        if self == Self::DefaultWithOids && Kind::Bool.parse(text) == Some(Value::Bool(true)) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "tables declared WITH OIDS are not supported"));
+        }
         if self == Self::StandardStrings && self.definition().kind.parse(text) == Some(Value::Bool(false)) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
         }
@@ -441,7 +450,8 @@ impl Key {
             return match name {
                 "english" => Ok(Value::Text(Cow::Borrowed("pg_catalog.english"))),
                 "simple" => Ok(Value::Text(Cow::Borrowed("pg_catalog.simple"))),
-                _ => Err(invalid()),
+                _ => Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    format!(r#"invalid value for parameter "{}": "{text}""#, self.name()))),
             };
         }
         if self == Self::ClientEncoding {

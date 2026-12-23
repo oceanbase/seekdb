@@ -1,0 +1,8 @@
+default_with_oids
+off
+enabled
+off
+listed
+0
+default_text_search_config
+pg_catalog.english
