@@ -62,7 +62,9 @@ impl Proc {
 
 impl Resolver<'_, '_> {
     pub fn extension_oid(self, name: &str) -> Result<Option<Oid>> {
-        Ok(self.reader.lookup::<Extension>(Oid(3081), name.as_bytes())?.map(|e| e.oid))
+        Ok(self.reader
+            .lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?
+            .map(|e| e.oid))
     }
 
     pub fn wasm_function(self, oid: Oid) -> Result<(String, String, Arc<SqlFunction>)> {
