@@ -18,6 +18,12 @@ import json
 
 # First data line (one-based in Core expected), row count and echoed statement.
 UNORDERED = {
+    "merge": [
+        (1323, 3, "SELECT * FROM sq_target;"),
+        (1340, 3, "SELECT * FROM sq_target;"),
+        (2491, 4, "SELECT * FROM cj_target;"),
+        (2507, 9, "SELECT * FROM cj_target;"),
+    ],
     "transactions": [(n, 5, "select * from xacttest;") for n in (520, 536, 552, 567)],
     "update": [
         *((n, 4, "SELECT * FROM update_test;") for n in (89, 99, 115, 128, 143)),
@@ -41,6 +47,85 @@ WRITE_PLAN = """ Group
                ->  Seq Scan on tenk1"""
 
 PLANS = {
+    "portals": [
+        (1354, 2, """ Seq Scan on onek
+   Filter: (stringu1 = 'DZAAAA'::text)"""),
+        (1494, 4, """ Result
+   InitPlan expr_1
+     ->  Result"""),
+        (1525, 3, """ ProjectSet
+   ->  Result"""),
+    ],
+    "merge": [
+        (1814, 32, """ Merge on public.tgt t
+   ->  Result
+         Output: t._rowid, (SubPlan expr_1).col1
+         Filter: ((t.a = s.a) AND (t.b < (SubPlan expr_2).col1) AND (t.c > (SubPlan expr_3).col1))
+         ->  Hash Join
+               Output: t.a, t.b, t.c, t.d, s.a, s.b, s.c, s.d
+               Hash Cond: (t.a = s.a)
+               ->  Seq Scan on public.tgt t
+                     Output: t.a, t.b, t.c, t.d
+               ->  Hash
+                     Output: s.a, s.b, s.c, s.d
+                     ->  Seq Scan on public.src s
+                           Output: s.a, s.b, s.c, s.d
+         SubPlan expr_1
+           ->  Result
+                 Output: ROW(s.b, (SubPlan expr_4).col1)
+                 ->  Result
+                 SubPlan expr_4
+                   ->  Aggregate
+                         Output: count(*)
+                         ->  Seq Scan on public.ref r
+                               Output: r.ab, r.cd
+                               Filter: ((r.ab = (s.a + s.b)) AND (r.cd = (s.c - s.d)))
+         SubPlan expr_2
+           ->  Aggregate
+                 Output: count(*)
+                 ->  Seq Scan on public.ref r_1
+                       Output: r_1.ab, r_1.cd
+                       Filter: ((r_1.ab = (s.a + s.b)) AND (r_1.cd = (s.c - s.d)))
+         SubPlan expr_3
+           ->  Aggregate
+                 Output: count(*)
+                 ->  Seq Scan on public.ref r_2
+                       Output: r_2.ab, r_2.cd
+                       Filter: ((r_2.ab = (s.a + s.b)) AND (r_2.cd = (s.c - s.d)))"""),
+        (2389, 12, """ Merge on public.pa_target t
+   Merge on public.pa_targetp t_1
+   ->  Hash Left Join
+         Output: s.sid, s._rowid, t_1.tableoid, t_1.tid
+         Inner Unique: true
+         Hash Cond: (s.sid = t_1.tid)
+         ->  Seq Scan on public.pa_source s
+               Output: s.sid, s._rowid
+         ->  Hash
+               Output: t_1.tid, t_1.tableoid
+               ->  Seq Scan on public.pa_targetp t_1
+                     Output: t_1.tid, t_1.tableoid"""),
+        (2420, 13, """ Merge on public.pa_target t
+   ->  Hash Left Join
+         Output: s.sid, s._rowid
+         Inner Unique: true
+         Hash Cond: (s.sid = t.tid)
+         ->  Seq Scan on public.pa_source s
+               Output: s.sid, s._rowid
+         ->  Hash
+               Output: t.tid
+               ->  Result
+                     Output: t.tid
+                     Replaces: Scan on t
+                     One-Time Filter: false"""),
+        (2718, 6, """ Merge on measurement m
+   ->  Result
+         ->  Nested Loop Left Join
+               Filter: (m.city_id IS NULL)
+               ->  Result
+               ->  Materialize
+                     ->  Seq Scan on measurement_y2007m01 m
+                           Filter: ((city_id = 1) AND (logdate = '01-17-2007'::date))"""),
+    ],
     "write_parallel": [(n, 7, WRITE_PLAN) for n in (16, 32, 48)],
     "pg_lsn": [(145, 12, """ Sort
    Sort Key: ((((i.i)::text || '/'::text) || (j.j)::text))::pg_lsn
@@ -107,6 +192,12 @@ def matches(name, expected, actual):
             alternative = "DETAIL:  Failing row contains (6, 125, b, 9, 6).\n"
             if alternative in got:
                 ref[413] = alternative
+        if name == "merge":
+            for i in range(1635, 1790):
+                if ref[i] == "               Sort Method: quicksort  Memory: xxx\n":
+                    alternative = ref[i].replace("quicksort", "sort_unstable_by_key")
+                    if got[i] == alternative:
+                        ref[i] = alternative
         for line, count, body in PLANS.get(name, []):
             i = line - 1 + sum(delta for _, delta in shifts)
             end = i + count + 3
@@ -114,9 +205,13 @@ def matches(name, expected, actual):
                 return False
             if ref[i:end] == got[i:end]:
                 continue
+            # The full schedule also builds the shared onek index.
+            if name == "portals" and line == 1354 and got[i + 2] == " Index Scan using onek_stringu1 on onek\n":
+                body = " Index Scan using onek_stringu1 on onek\n   Index Cond: (stringu1 = 'DZAAAA'::name)"
             nodes = body.splitlines()
             width = max(map(len, nodes)) + 1
-            block = ["QUERY PLAN".center(width), "-" * width, *nodes, f"({len(nodes)} rows)"]
+            heading = (" " * ((width - len("QUERY PLAN")) // 2) + "QUERY PLAN").ljust(width)
+            block = [heading, "-" * width, *nodes, f"({len(nodes)} rows)"]
             ref[i:end] = [s + "\n" for s in block]
             shifts.append((line, len(nodes) - count))
         if name == "insert_conflict":

@@ -1,6 +1,7 @@
 test: test_setup
 test: pg_lsn
 test: insert_conflict
-test: transactions update
+test: transactions portals update
+test: merge
 test: write_parallel
 test: temp

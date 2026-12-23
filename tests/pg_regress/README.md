@@ -107,7 +107,7 @@ python3 tests/pg_regress/sync_from_pg.py --pg-repo /path/to/postgres
 ## Focused Core compatibility run
 
 Use PostgreSQL 19 clients and a fresh instance. The schedule runs `test_setup`
-and the six cases below in Core order. It does not cover the full Core suite.
+and the eight cases below in Core order. It does not cover the full Core suite.
 
 ```bash
 work=$(mktemp -d)
@@ -126,6 +126,8 @@ unchanged strict suite.
 
 | Case | Additional accepted behavior |
 | --- | --- |
+| portals | Check the scan with or without the shared index and the two SCROLL plans. Every FETCH, MOVE, error, and positioned write must match. See pgtest `dml.cursor_family`. |
+| merge | Check four alternate plans and the sort method. Compare all rows including duplicates for the four unordered reads of sq_target and cj_target. See pgtest `dml.heap_presence`. |
 | transactions | Four unordered reads of xacttest preserve every row and duplicate. |
 | insert_conflict | JSON object key order and formatting may vary. Array order, values and types must match. Five unordered reads preserve row multiplicity. |
 | pg_lsn | The distinct query may use the specified hash aggregation and sort plan. |
