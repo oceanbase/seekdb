@@ -301,7 +301,7 @@ pub(super) fn local_operator(predicate: &Predicate, slot: usize) -> bool {
         match expr {
             Expr::Collate { value, .. } => local(value, slot),
             Expr::Column(ColumnRef::Column(var)) => var.relation.0 == slot,
-            Expr::Literal(_) | Expr::SignedInteger { .. } => true,
+            Expr::Null | Expr::Literal(_) | Expr::SignedInteger { .. } => true,
             Expr::Call { operands, .. } => operands.iter().all(|e| local(e, slot)),
             _ => false,
         }
