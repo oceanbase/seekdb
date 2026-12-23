@@ -455,6 +455,20 @@ trait Seed: Copy {
         for ty in builtin_types() {
             self.accept(&ty)?;
         }
+        self.accept(&RangeDefinition {
+            rngtypid: Oid::INT4_RANGE,
+            rngsubtype: Oid::INT4,
+            rngmultitypid: Oid::INT4_MULTIRANGE,
+            rngcollation: Oid::INVALID,
+            rngsubopc: Oid(1978),
+            rngconstruct2: procedure::INT4_RANGE_2,
+            rngconstruct3: procedure::INT4_RANGE_3,
+            rngmltconstruct0: Oid::INVALID,
+            rngmltconstruct1: Oid::INVALID,
+            rngmltconstruct2: Oid::INVALID,
+            rngcanonical: Oid::INVALID,
+            rngsubdiff: Oid::INVALID,
+        })?;
         for cast in CASTS {
             self.accept(&Cast {
                 oid: cast.oid,
@@ -598,7 +612,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
         oid: ty,
         typname: ty.name().into(),
         typnamespace: PG_CATALOG,
-        typtype: if ty.pseudo() { "p" } else { "b" }.into(),
+        typtype: ty.type_kind().into(),
         typrelid: Oid::INVALID,
         typlen: ty.len_bytes().into(),
         typcollation: ty.default_collation(),

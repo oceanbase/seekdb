@@ -15,18 +15,35 @@
 //! SQL diagnostics. Only public fields are eligible for the client response.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SqlState(&'static str);
+pub struct SqlState([u8; 5]);
+
+impl SqlState {
+    pub const fn from_code(code: &str) -> Option<Self> {
+        let bytes = code.as_bytes();
+        if bytes.len() != 5 {
+            return None;
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            if !bytes[i].is_ascii_digit() && !bytes[i].is_ascii_uppercase() {
+                return None;
+            }
+            i += 1;
+        }
+        Some(Self([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]]))
+    }
+
+    pub fn code(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("SQLSTATE contains only ASCII letters and digits")
+    }
+}
 
 // Generate both the typed codes used by SQL and the names used in server
 // logs, including errors supplied directly by the PostgreSQL protocol library.
 macro_rules! sql_states {
     ($($name:ident => $code:literal;)+) => {
         impl SqlState {
-            $(pub const $name: Self = Self($code);)+
-
-            pub const fn code(self) -> &'static str {
-                self.0
-            }
+            $(pub const $name: Self = Self::from_code($code).expect("invalid SQLSTATE");)+
 
             #[deny(unreachable_patterns)]
             pub fn condition(code: &str) -> Option<&'static str> {
@@ -36,26 +53,7 @@ macro_rules! sql_states {
                 }
             }
         }
-
-        const _: () = {
-            $(assert!(valid_code($code), concat!("invalid SQLSTATE for ", stringify!($name)));)+
-        };
     };
-}
-
-const fn valid_code(code: &str) -> bool {
-    let bytes = code.as_bytes();
-    if bytes.len() != 5 {
-        return false;
-    }
-    let mut i = 0;
-    while i < bytes.len() {
-        if !bytes[i].is_ascii_digit() && !bytes[i].is_ascii_uppercase() {
-            return false;
-        }
-        i += 1;
-    }
-    true
 }
 
 sql_states! {
@@ -65,6 +63,10 @@ sql_states! {
     TRIGGER_PROTOCOL_VIOLATED => "39P01";
     FEATURE_NOT_SUPPORTED => "0A000";
     CARDINALITY_VIOLATION => "21000";
+    ERROR_IN_ASSIGNMENT => "22005";
+    NO_DATA_FOUND => "P0002";
+    TOO_MANY_ROWS => "P0003";
+    STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER => "0Z002";
     DATA_EXCEPTION => "22000";
     STRING_DATA_RIGHT_TRUNCATION => "22001";
     NUMERIC_VALUE_OUT_OF_RANGE => "22003";
@@ -74,9 +76,11 @@ sql_states! {
     DIVISION_BY_ZERO => "22012";
     INVALID_ARGUMENT_FOR_POWER_FUNCTION => "2201F";
     NULL_VALUE_NOT_ALLOWED => "22004";
+    CHARACTER_NOT_IN_REPERTOIRE => "22021";
     INVALID_ESCAPE_SEQUENCE => "22025";
     INVALID_REGULAR_EXPRESSION => "2201B";
     INVALID_PARAMETER_VALUE => "22023";
+    ARRAY_SUBSCRIPT_ERROR => "2202E";
     SEQUENCE_GENERATOR_LIMIT_EXCEEDED => "2200H";
     BAD_COPY_FILE_FORMAT => "22P04";
     INVALID_TEXT_REPRESENTATION => "22P02";
@@ -88,6 +92,8 @@ sql_states! {
     WITH_CHECK_OPTION_VIOLATION => "44000";
     EXCLUSION_VIOLATION => "23P01";
     UNIQUE_VIOLATION => "23505";
+    INVALID_CURSOR_STATE => "24000";
+    INVALID_TRANSACTION_STATE => "25000";
     NO_ACTIVE_SQL_TRANSACTION => "25P01";
     ACTIVE_SQL_TRANSACTION => "25001";
     READ_ONLY_SQL_TRANSACTION => "25006";
@@ -99,6 +105,9 @@ sql_states! {
     PRIVILEGE_NOT_REVOKED => "01006";
     INVALID_GRANT_OPERATION => "0LP01";
     DEPENDENT_OBJECTS_STILL_EXIST => "2BP01";
+    FUNCTION_EXECUTED_NO_RETURN_STATEMENT => "2F005";
+    RAISE_EXCEPTION => "P0001";
+    UNDEFINED_CURSOR => "34000";
     INVALID_SAVEPOINT_SPECIFICATION => "3B001";
     INVALID_CATALOG_NAME => "3D000";
     INVALID_SCHEMA_NAME => "3F000";
@@ -128,13 +137,16 @@ INVALID_FUNCTION_DEFINITION => "42P13";
     WRONG_OBJECT_TYPE => "42809";
     GENERATED_ALWAYS => "428C9";
     UNDEFINED_TABLE => "42P01";
+    DUPLICATE_CURSOR => "42P03";
     DUPLICATE_DATABASE => "42P04";
     DUPLICATE_PREPARED_STATEMENT => "42P05";
     DUPLICATE_SCHEMA => "42P06";
     DUPLICATE_TABLE => "42P07";
     INVALID_COLUMN_DEFINITION => "42611";
     INVALID_TABLE_DEFINITION => "42P16";
+    ASSERT_FAILURE => "P0004";
     INVALID_COLUMN_REFERENCE => "42P10";
+    INVALID_CURSOR_DEFINITION => "42P11";
     INVALID_OBJECT_DEFINITION => "42P17";
     INDETERMINATE_DATATYPE => "42P18";
     INVALID_RECURSION => "42P19";
@@ -143,6 +155,7 @@ INVALID_FUNCTION_DEFINITION => "42P13";
     DISK_FULL => "53100";
     OUT_OF_MEMORY => "53200";
     PROGRAM_LIMIT_EXCEEDED => "54000";
+    STATEMENT_TOO_COMPLEX => "54001";
     TOO_MANY_COLUMNS => "54011";
     OBJECT_NOT_IN_PREREQUISITE_STATE => "55000";
     OBJECT_IN_USE => "55006";
@@ -150,14 +163,32 @@ INVALID_FUNCTION_DEFINITION => "42P13";
     LOCK_NOT_AVAILABLE => "55P03";
     QUERY_CANCELED => "57014";
     IO_ERROR => "58030";
-    ASSERT_FAILURE => "P0004";
     INTERNAL_ERROR => "XX000";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
+    Debug,
+    Log,
+    Info,
+    Notice,
+    Warning,
     Error,
     Fatal,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "DEBUG",
+            Self::Log => "LOG",
+            Self::Info => "INFO",
+            Self::Notice => "NOTICE",
+            Self::Warning => "WARNING",
+            Self::Error => "ERROR",
+            Self::Fatal => "FATAL",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -169,6 +200,7 @@ pub struct Diagnostic {
     pub detail: Option<String>,
     pub hint: Option<String>,
     pub context: Option<String>,
+    pub internal_query: Option<(String, usize)>,
     /// One-based character offset in the original statement.
     pub position: Option<usize>,
     pub schema: Option<String>,
@@ -190,18 +222,28 @@ pub struct LocatedDiagnostic {
 }
 
 impl Diagnostic {
+    pub fn from_error(error: &error::Error) -> Option<&Self> {
+        error.downcast_ref::<Self>()
+            .or_else(|| error.downcast_ref::<LocatedDiagnostic>().map(|located| &located.diagnostic))
+    }
+
     pub fn at_offset(self, offset: usize) -> LocatedDiagnostic {
         LocatedDiagnostic { diagnostic: self, offset }
     }
 
     pub fn error(state: SqlState, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, state, message)
+    }
+
+    pub fn new(severity: Severity, state: SqlState, message: impl Into<String>) -> Self {
         Self {
             state,
-            severity: Severity::Error,
+            severity,
             message: message.into(),
             detail: None,
             hint: None,
             context: None,
+            internal_query: None,
             position: None,
             schema: None,
             table: None,

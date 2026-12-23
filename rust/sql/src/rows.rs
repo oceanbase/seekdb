@@ -25,11 +25,15 @@ mod exclusion;
 mod scan;
 mod tuple;
 mod write;
+mod triggers;
+mod transitions;
+pub(crate) use transitions::TransitionTables;
 mod views;
 mod references;
 mod deferred;
 pub(crate) use deferred::{AfterTrigger, DeferredChecks};
-pub(crate) use write::{Writer, RowInsert, InsertInput};
+pub(crate) use write::{Writer, RowInsert};
+pub(crate) use triggers::{TriggerCall, Triggers};
 
 /// A relation version identifies a catalog object. Its separate scan
 /// bindings may have different ONLY clauses and partition restrictions.
@@ -40,8 +44,12 @@ pub(crate) struct BindingId {
 }
 
 impl BindingId {
+    pub(crate) fn is_transition(&self) -> bool {
+        matches!(self.source, ScanSource::Transition(_))
+    }
+
     pub(crate) fn is_virtual(&self) -> bool {
-        matches!(self.source, ScanSource::Virtual(_))
+        !matches!(self.source, ScanSource::Stored(_))
     }
 }
 
@@ -49,6 +57,7 @@ impl BindingId {
 enum ScanSource {
     Stored(usize),
     Virtual(VirtualSource),
+    Transition(transitions::Image),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,12 +99,15 @@ impl Binding {
 }
 
 pub(crate) struct Access<'a> {
+    pub memory: &'a executor::MemoryBudget,
+    pub parallel_worker: bool,
     pub settings: Option<(
         &'a dyn variables::instance::Configuration,
         &'a variables::SessionSettings,
     )>,
     pub path: catalog::SearchPath<'a>,
     pub bindings: RefCell<Vec<Binding>>,
+    pub transitions: Option<std::sync::Arc<TransitionTables>>,
     pub owner: Option<&'a Transaction>,
     pub reads: Option<&'a RefCell<catalog::StatementReads>>,
     pub instance: &'a RowStore,
@@ -115,7 +127,7 @@ impl Access<'_> {
     /// Resolving a relation may wait on a DDL lock. An invalidation during
     /// that wait can also invalidate a negative routine lookup.
     pub(crate) fn needs_rebind<T>(&self, binding: &error::Result<T>) -> error::Result<bool> {
-        if binding.as_ref().is_err_and(|error| !error.is::<sql_error::Diagnostic>())
+        if binding.as_ref().is_err_and(|error| sql_error::Diagnostic::from_error(error).is_none())
             || self.snapshot.catalog_generation().is_some()
         {
             return Ok(false);
@@ -327,6 +339,10 @@ impl Access<'_> {
         descendants: Option<&mut Vec<Relation>>,
     ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
+        if self.transitions.as_ref().and_then(|t| t.lookup(name)).is_some() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!(r#"relation "{}" cannot be the target of a modifying statement"#, name.table)).into());
+        }
         let mode = engine::ObjectLockMode::RowExclusive;
         let insert = matches!(kind, Some(crate::WriteKind::Insert));
         let mut access = None;
@@ -461,6 +477,7 @@ pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Res
 pub(crate) enum Source {
     Stored(Relation),
     Virtual(catalog::RelationVersion, VirtualSource),
+    Transition(catalog::RelationVersion, transitions::Image),
 }
 
 impl ReadCatalog for &Access<'_> {
@@ -469,11 +486,17 @@ impl ReadCatalog for &Access<'_> {
     type Index = Oid;
 
     fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Source>> {
+        if let Some(table) = self.transition_table(table_name(source)?) {
+            return Ok(table);
+        }
         base_table(self.table(source)?)
     }
 
     fn lookup_source(&mut self, source: TableReference<'_>, checks: Option<&mut crate::select::ColumnChecks>) -> error::Result<Option<ReadSource<Source>>> {
         let name = table_name(source)?;
+        if let Some(table) = self.transition_table(name) {
+            return Ok(Some(ReadSource::Base(table)));
+        }
         self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
             if let Some(checks) = checks {
                 checks.add(&r, self.actor()?, None)?;
@@ -523,7 +546,14 @@ impl ReadCatalog for &Access<'_> {
 
     fn authorize_select(&mut self, source: Source) -> error::Result<BindingId> {
         Ok(match source {
+            Source::Stored(table) if self.parallel_worker && table.is_temporary() => {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_TRANSACTION_STATE,
+                    "cannot access temporary tables during a parallel operation",
+                ).into());
+            }
             Source::Stored(table) => self.bind(table),
+            Source::Transition(version, image) => BindingId { version, source: ScanSource::Transition(image) },
             Source::Virtual(version, source) => BindingId { version, source: ScanSource::Virtual(source) },
         })
     }

@@ -27,13 +27,26 @@ pub struct OutputError(#[source] pub io::Error);
 impl From<crate::statement::SyntaxError> for error::Error {
     fn from(error: crate::statement::SyntaxError) -> Self {
         let mut diagnostic = match error.kind {
-            parser::ParseErrorKind::Syntax => {
+            parser::ParseErrorKind::Syntax | parser::ParseErrorKind::InvalidStringLiteral => {
+                let reason = if error.kind == parser::ParseErrorKind::InvalidStringLiteral {
+                    error.detail.as_str()
+                } else {
+                    "syntax error"
+                };
                 let message = match error.token.as_deref() {
-                    Some("") => "syntax error at end of input".to_owned(),
-                    Some(token) => format!(r#"syntax error at or near "{token}""#),
-                    None => "syntax error".to_owned(),
+                    Some("") => format!("{reason} at end of input"),
+                    Some(token) => format!(r#"{reason} at or near "{token}""#),
+                    None => reason.to_owned(),
                 };
                 Diagnostic::error(SqlState::SYNTAX_ERROR, message)
+            }
+            parser::ParseErrorKind::InvalidEncoding => {
+                return Diagnostic::error(SqlState::CHARACTER_NOT_IN_REPERTOIRE, error.detail).into();
+            }
+            parser::ParseErrorKind::InvalidEscapeSequence => {
+                let mut diagnostic = Diagnostic::error(SqlState::INVALID_ESCAPE_SEQUENCE, error.detail);
+                diagnostic.hint = Some(r"Unicode escapes must be \uXXXX or \UXXXXXXXX.".into());
+                diagnostic
             }
             parser::ParseErrorKind::StackLimit => Diagnostic::error(
                 SqlState::PROGRAM_LIMIT_EXCEEDED,
@@ -83,6 +96,13 @@ pub(crate) fn unknown_variable() -> error::Error {
         "unknown configuration parameter",
     )
     .into()
+}
+
+pub(crate) fn parallel_write(command: &str) -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_TRANSACTION_STATE,
+        format!("cannot execute {command} during a parallel operation"),
+    ).into()
 }
 
 pub(crate) fn configuration(error: io::Error) -> error::Error {
@@ -204,6 +224,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some("Use CASCADE to revoke them too.".into());
                 return Ok(report);
             }
+            Catalog::LeakproofRequiresSuperuser => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::CannotGrantAs(_) | Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::IndexNotUnique(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
@@ -256,7 +277,14 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.constraint = Some(constraint.clone());
                 return Ok(report);
             }
-            Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } | Catalog::DomainCheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
+            Catalog::DomainCheckViolation { schema, domain, constraint } => {
+                let mut report = Diagnostic::error(SqlState::CHECK_VIOLATION, catalog.to_string());
+                report.schema = Some(schema.clone());
+                report.datatype = Some(domain.clone());
+                report.constraint = Some(constraint.clone());
+                return Ok(report);
+            }
+            Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::OnlyPartitionConstraint => {
                 let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
                 report.hint = Some("Do not specify the ONLY keyword.".into());
@@ -283,12 +311,34 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::InheritedTrigger(name, _, parent) => {
+                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                report.hint = Some(format!("You can drop trigger {name} on table {parent} instead."));
+                return Ok(report);
+            }
+            Catalog::PartitionedRowTransition(_) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some("ROW triggers with transition tables are not supported on partitioned tables.".into());
+                return Ok(report);
+            }
+            Catalog::AttachRowTransition(..) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some("ROW triggers with transition tables are not supported on partitions.".into());
+                return Ok(report);
+            }
+            Catalog::PartitionRowTransition => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::TriggerExists(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),
+            Catalog::ChangedOutputColumns(signature) => {
+                let mut report = Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, catalog.to_string());
+                report.detail = Some("Row type defined by OUT parameters is different.".into());
+                report.hint = Some(format!("Use DROP FUNCTION {signature} first."));
+                return Ok(report);
+            }
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
             Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),
             Catalog::TypeExists(_) | Catalog::OperatorClassExists(..) => Some(SqlState::DUPLICATE_OBJECT),

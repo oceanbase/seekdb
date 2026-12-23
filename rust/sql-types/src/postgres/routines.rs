@@ -116,7 +116,8 @@ pub enum SessionFunction {
     AvailableExtensions,
     Unnest(Oid),
     CurrentSchemas,
-    Block { oid: Oid, strict: bool, returns_set: bool },
+    SqlSource { oid: Oid, strict: bool },
+    Block { oid: Oid, strict: bool, returns_set: bool, types: super::polymorphic::PolymorphicTypes },
     ToJson(Option<Oid>),
     TrimBoth,
     TrimLeft,
@@ -207,6 +208,8 @@ pub enum SessionFunction {
     EnumInput(Oid),
     DomainInput(Oid),
     RecordInput(Oid),
+    RangeConstructor(Oid),
+    RangeBound { upper: bool, subtype: Oid },
     BackendPid,
     TerminateBackend,
     CurrentSetting,
@@ -254,7 +257,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::RangeConstructor(_) | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::SqlSource { strict: false, .. })
     }
 }
 
@@ -271,11 +274,17 @@ pub enum Implementation {
     Builtin,
     ReferentialTrigger,
     ArrayConcat,
+    ArrayAppend,
+    ArrayPrepend,
     ArrayRemove,
     ArrayPredicate(ArrayPredicate),
     ArrayToString,
+    ArrayLower,
     ArrayUpper,
     ArrayLength,
+    ArrayDims,
+    ArrayNDims,
+    ArrayCardinality,
     ConcatWithCast,
     NextValue,
     SerialSequence,

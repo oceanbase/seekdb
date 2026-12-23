@@ -30,7 +30,7 @@ impl Session {
         ddl: Ddl<'_>,
         statement: CreateAsStatement<'_>,
         notices: &mut super::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::super::functions::AttemptSettings,
     ) -> error::Result<u64> {
         let CreateAsStatement {
             target, query, aliases, materialized, data, if_not_exists, unlogged, storage,
@@ -120,7 +120,7 @@ impl Session {
                 .ok_or(catalog::Error::InvalidCatalog)?
                 .open()?;
             if materialized {
-                self.restricted_operation(|| self.populate(&access, &table, plan, &mut None))
+                self.restricted_operation(|| self.populate(&access, &table, plan, &Default::default()))
             } else {
                 self.populate(&access, &table, plan, settings)
             }
@@ -152,7 +152,12 @@ impl Session {
             }
             if !data { return Ok(()); }
             let outer = self.read_access()?;
-            let settings = self.routine_settings(&outer, owner)?;
+            // As in RestrictSearchPath(), run the stored query and any nested
+            // routines with the owner's identity and a private search path.
+            let mut settings = self.routine_settings(&outer, owner)?;
+            let key = variables::Key::SearchPath;
+            let path = settings.parse(key, "pg_catalog, pg_temp").map_err(crate::diagnostic::configuration)?;
+            settings.assign(key, Some(path), false, false);
             let access = crate::rows::Access {
                 path: catalog::SearchPath::new(settings.search_path(), settings.current_user()),
                 settings: Some((self.config.as_ref(), &settings)), ..outer
@@ -171,7 +176,7 @@ impl Session {
                 }
                 let table = target.into_descriptor()?;
                 let plan = crate::select::plan_stored(access.resolver()?, query, &access)?;
-                self.populate(&access, &table, plan, &mut None)
+                self.populate(&access, &table, plan, &Default::default())
             })?;
             Ok(())
         })
@@ -179,14 +184,14 @@ impl Session {
 
     fn populate(
         &self, access: &crate::rows::Access<'_>, table: &catalog::Relation, plan: super::super::ReadPlan,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::super::functions::AttemptSettings,
     ) -> error::Result<u64> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         let statement = engine.begin_statement(tx)?;
         let writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement));
         let mut count = 0;
-        let functions = super::super::functions::Calls::new(self, access);
+        let functions = super::super::functions::Calls::new(self, access).with_settings(settings);
         let result = functions.evaluate(|eval| {
             plan.execute(&[], access, Default::default(), eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
@@ -201,7 +206,6 @@ impl Session {
         });
         engine.end_statement(tx, &statement, result.is_err())?;
         result?;
-        *settings = functions.changes();
         Ok(count)
     }
 }

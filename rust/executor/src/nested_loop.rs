@@ -14,7 +14,8 @@
 
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
-use crate::plan::JoinOutput;
+use crate::plan::{JoinCondition, JoinOutput};
+use std::collections::HashMap;
 use crate::{BatchSource, MemoryLimit};
 use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
@@ -34,57 +35,87 @@ where
     S: BatchSource<Row = Vec<ScalarValue>, Error = E>,
     E: From<Error> + From<MemoryLimit>,
 {
-    let mut inner: Option<S> = None;
-    let mut unmatched = false;
-    let mut held = Vec::<ScalarValue>::new();
+    let mut state = JoinState::default();
     let mut reservation = budget.reserve();
-    run(&mut |max| loop {
-        if let Some(source) = &mut inner {
-            if let Some(rows) = source.next_batch(max)? {
-                let mut accepted = Vec::new();
-                for right in rows {
-                    let mut row = Vec::with_capacity(held.len() + right.len());
-                    row.extend(held.iter().cloned());
-                    row.extend(right);
-                    if accept(&row)? {
-                        unmatched = false;
-                        if output == JoinOutput::Anti {
-                            inner = None;
-                            break;
+    run(&mut |max| state.pull(max, outer, slot, &mut probe, &mut reservation, output, &mut accept))
+}
+
+pub(super) struct JoinState<S> {
+    inner: Option<S>,
+    unmatched: bool,
+    held: Vec<ScalarValue>,
+}
+
+impl<S> Default for JoinState<S> {
+    fn default() -> Self {
+        Self { inner: None, unmatched: false, held: Vec::new() }
+    }
+}
+
+impl<S> JoinState<S> {
+    pub(super) fn pull<E>(
+        &mut self,
+        max: NonZeroUsize,
+        outer: &mut Pull<'_, E>,
+        slot: Option<InputSlot>,
+        mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
+        reservation: &mut crate::memory::Reservation<'_>,
+        output: JoinOutput,
+        mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, Error>,
+    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E>
+    where
+        S: BatchSource<Row = Vec<ScalarValue>, Error = E>,
+        E: From<Error> + From<MemoryLimit>,
+    {
+        loop {
+            if let Some(source) = &mut self.inner {
+                if let Some(rows) = source.next_batch(max)? {
+                    let mut accepted = Vec::new();
+                    for right in rows {
+                        let mut row = Vec::with_capacity(self.held.len() + right.len());
+                        row.extend(self.held.iter().cloned());
+                        row.extend(right);
+                        if accept(&row)? {
+                            self.unmatched = false;
+                            if output == JoinOutput::Anti {
+                                self.inner = None;
+                                break;
+                            }
+                            accepted.push(row);
                         }
-                        accepted.push(row);
                     }
+                    if !accepted.is_empty() {
+                        return Ok(Some(accepted));
+                    }
+                    continue;
                 }
-                if !accepted.is_empty() {
-                    return Ok(Some(accepted));
+                self.inner = None;
+            }
+            reservation.resize(0)?;
+            if std::mem::take(&mut self.unmatched) {
+                let mut row = std::mem::take(&mut self.held);
+                if let JoinOutput::PreserveLeft { null_width } = output {
+                    row.resize(row.len() + null_width, ScalarValue::NULL);
                 }
+                return Ok(Some(vec![row]));
+            }
+            let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
+                return Ok(None);
+            };
+            if rows.len() != 1 {
+                return Err(Error::InvalidRow.into());
+            }
+            self.held = rows.pop().unwrap();
+            let key = slot.map(|slot| self.held.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
+            self.unmatched = output != JoinOutput::Matches;
+            if key.is_some_and(ScalarValue::is_null) {
                 continue;
             }
-            inner = None;
+            reservation.resize(row_bytes(&self.held))?;
+            self.inner = Some(probe(&self.held, key)?);
         }
-        reservation.resize(0)?;
-        if std::mem::take(&mut unmatched) {
-            let mut row = std::mem::take(&mut held);
-            if let JoinOutput::PreserveLeft { null_width } = output {
-                row.resize(row.len() + null_width, ScalarValue::NULL);
-            }
-            return Ok(Some(vec![row]));
-        }
-        let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
-            return Ok(None);
-        };
-        if rows.len() != 1 {
-            return Err(Error::InvalidRow.into());
-        }
-        held = rows.pop().unwrap();
-        let key = slot.map(|slot| held.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
-        unmatched = output != JoinOutput::Matches;
-        if key.is_some_and(ScalarValue::is_null) {
-            continue;
-        }
-        reservation.resize(row_bytes(&held))?;
-        inner = Some(probe(&held, key)?);
-    })
+    }
+
 }
 
 /// RIGHT and FULL need a stable identity for every right row, including
@@ -95,14 +126,31 @@ pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
     mut next: impl FnMut() -> Result<Option<Vec<ScalarValue>>, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
-    left_width: usize,
-    right_width: Option<usize>,
+    condition: &JoinCondition,
     mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
 ) -> Result<(), E> {
+    let left_width = condition.left_nulls.ok_or(Error::InvalidRow)?;
+    let right_width = match condition.output {
+        JoinOutput::PreserveLeft { null_width } => Some(null_width),
+        JoinOutput::Matches => None,
+        JoinOutput::Anti => return Err(Error::InvalidRow.into()),
+    };
+    let keys = condition.full_hash_keys();
+    let key = |row: &[ScalarValue], slot: InputSlot| {
+        row.get(slot.0).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)
+    };
     let mut saved = budget.reserve();
+    let mut buckets = HashMap::<i64, Vec<usize>>::new();
     let mut inner = Vec::new();
     while let Some(row) = next()? {
         saved.grow(row_bytes(&row).saturating_add(size_of::<(Vec<ScalarValue>, bool)>()))?;
+        if let Some((_, slot)) = keys {
+            if let Some(value) = key(&row, slot)? {
+                // Include hash table and vector capacity in the query budget.
+                saved.grow(2 * size_of::<(i64, Vec<usize>)>() + 4 * size_of::<usize>())?;
+                buckets.entry(value).or_default().push(inner.len());
+            }
+        }
         inner.push((row, false));
     }
     let mut reservation = budget.reserve();
@@ -110,6 +158,7 @@ pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
     let mut matched = false;
     let mut cursor = 0;
     let mut draining = false;
+    let mut candidates = &[][..];
     run(&mut |limit| {
         let mut batch = Vec::new();
         while batch.len() < limit.get() {
@@ -133,11 +182,16 @@ pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
                     return Err(Error::InvalidRow.into());
                 }
                 reservation.resize(row_bytes(&rows[0]))?;
+                if let Some((slot, _)) = keys {
+                    candidates = key(&rows[0], slot)?.and_then(|v| buckets.get(&v))
+                        .map(Vec::as_slice).unwrap_or_default();
+                }
                 held = rows.pop();
                 cursor = 0;
                 matched = false;
             }
-            if let Some((right, seen)) = inner.get_mut(cursor) {
+            let index = if keys.is_some() { candidates.get(cursor).copied() } else { Some(cursor) };
+            if let Some((right, seen)) = index.and_then(|i| inner.get_mut(i)) {
                 cursor += 1;
                 let mut row = held.as_ref().unwrap().clone();
                 row.extend(right.iter().cloned());

@@ -15,9 +15,11 @@
 //! Text plans use the same prepared scan and partition selection as execution.
 //! Only EXPLAIN retains SQL expressions for display.
 mod joins;
-use super::{Access, Oid, Parameters, QueryRows};
+mod transition;
+use super::{parallel::Mode, Access, Oid, Parameters, QueryRows};
 use crate::{select, system_view};
 use query::{Expr, Function, Predicate};
+mod sources;
 
 pub(super) fn columns() -> Vec<crate::SelectColumn> {
     vec![system_view::column(b"QUERY PLAN", Oid::TEXT)]
@@ -39,14 +41,28 @@ pub(super) fn describe(
     )?;
     let mut description = None;
     let mut join = None;
+    let mut projection = Vec::new();
+    let mut transition = None;
+    let mut sources = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, |expanded, inputs| {
         join = inputs;
         description = describe_scan(expanded, verbose);
+        sources = sources::describe(resolver, expanded, verbose);
+        if let Some(tables) = &access.transitions {
+            transition = transition::Output::bind(expanded, tables.columns());
+        }
+        if verbose && select::scalar_function_safety(expanded).is_some() {
+            projection.extend(expanded.projection.iter().map(|target| target.expression.clone()));
+        }
         Ok(())
     })?;
     let mut lines = Vec::new();
     if let (Some(join), Some((index, hash))) = (join, plan.join_path()) {
         lines = joins::render(access, &join, index.copied(), hash)?;
+    } else if let Some(output) = transition.and_then(|output| output.describe(&plan, verbose)) {
+        lines = output;
+    } else if plan.scalar_safety.is_some() {
+        lines = scalar_result(resolver, Mode::for_plan(access, &plan), &projection)?;
     } else if let (Some((scan, index, key, limit)), Some(desc)) = (plan.tuple_scan(), &description) {
         let root = access.resolve(scan)?;
         let relation = sql_types::postgres::identifier::quote(root.name.clone());
@@ -137,6 +153,8 @@ pub(super) fn describe(
                 lines.push(format!("{indent}Filter: {condition}"));
             }
         }
+    } else if let Some(rendered) = sources.and_then(|s| s.render(plan.root())) {
+        lines = rendered;
     } else {
         let bindings = access.bindings.borrow();
         let text = plan.explain_extended(
@@ -163,6 +181,46 @@ pub(super) fn describe(
             .map(|s| vec![system_view::text(s)])
             .collect(),
     ))
+}
+
+fn scalar_result(
+    resolver: catalog::Resolver<'_, '_>, mode: Mode, projection: &[Expr],
+) -> error::Result<Vec<String>> {
+    let gather = mode == Mode::SingleCopy { invisible: false };
+    let mut lines = Vec::new();
+    let mut output = Vec::new();
+    let mut parent = Vec::new();
+    if !projection.is_empty() {
+        let mut render = resolver.plan_renderer(Oid::INVALID, "", Some(Vec::new()))?;
+        for expression in projection {
+            let text = render(expression)?;
+            if gather {
+                parent.push(if matches!(expression, Expr::Call { .. }) {
+                    format!("({text})")
+                } else {
+                    text.clone()
+                });
+            }
+            output.push(text);
+        }
+    }
+    let indent = if gather {
+        lines.push("Gather".into());
+        if !parent.is_empty() {
+            lines.push(format!("  Output: {}", parent.join(", ")));
+        }
+        lines.push("  Workers Planned: 1".into());
+        lines.push("  Single Copy: true".into());
+        lines.push("  ->  Result".into());
+        "        "
+    } else {
+        lines.push("Result".into());
+        "  "
+    };
+    if !output.is_empty() {
+        lines.push(format!("{indent}Output: {}", output.join(", ")));
+    }
+    Ok(lines)
 }
 
 struct ScanDescription {

@@ -637,7 +637,17 @@ impl Reader<'_> {
                 && t.tgnargs == t.tgargs.iter().filter(|&&b| b == 0).count() as i64
                 && (t.tgargs.is_empty() || t.tgargs.last() == Some(&0)))?;
             ensure(self.require::<Proc>(t.tgfoid)?.prolang == Proc::PLPGSQL)?;
-            ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
+            let kind = if t.tgparentid == Oid::INVALID {
+                DependencyKind::Auto
+            } else {
+                let parent = self.require::<Trigger>(t.tgparentid)?;
+                ensure(self.partition_link(t.tgrelid)?.inhparent == parent.tgrelid
+                    && t.tgtype & 1 != 0 && t.tgname == parent.tgname && t.tgfoid == parent.tgfoid
+                    && t.tgtype == parent.tgtype)?;
+                ensure(edges.remove(&edge(address, Address::whole(Trigger::DEF.oid, parent.oid), DependencyKind::PartitionPrimary)))?;
+                DependencyKind::PartitionSecondary
+            };
+            ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), kind)))?;
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
         }
         for p in self.all::<Proc>()? {
@@ -655,7 +665,7 @@ impl Reader<'_> {
                     ensure(edges.remove(&edge(Address::procedure(p.oid), Address::row_type(input), Normal)))?;
                 }
             } else if p.prorettype == sql_types::postgres::Oid::TRIGGER {
-                p.trigger_program()?;
+                p.trigger_source()?;
             } else {
                 let address = Address::procedure(p.oid);
                 let (_, refs) = self.resolver().function_definition(p)?;
@@ -682,9 +692,20 @@ impl Reader<'_> {
             if range.rngcollation != Oid::INVALID {
                 self.require::<Collation>(range.rngcollation)?;
             }
-            for routine in [range.rngconstruct2, range.rngconstruct3, range.rngmltconstruct0,
-                range.rngmltconstruct1, range.rngmltconstruct2, range.rngcanonical, range.rngsubdiff] {
+            if main.oid >= first {
+                ensure(range.rngconstruct2 == Oid::INVALID && range.rngconstruct3 == Oid::INVALID)?;
+            }
+            for routine in [range.rngmltconstruct0,
+                range.rngmltconstruct1, range.rngmltconstruct2, range.rngcanonical] {
                 ensure(routine == Oid::INVALID)?;
+            }
+            if range.rngsubdiff != Oid::INVALID {
+                let proc = self.require::<Proc>(range.rngsubdiff)?;
+                ensure(proc.prorettype == Oid::FLOAT8
+                    && proc.proargtypes == format!("{} {}", base.oid, base.oid))?;
+                if proc.user_defined() {
+                    ensure(edges.remove(&edge(Address::row_type(main.oid), Address::procedure(proc.oid), Normal)))?;
+                }
             }
             if base.oid >= first {
                 ensure(edges.remove(&edge(Address::row_type(main.oid), Address::row_type(base.oid), Normal)))?;
@@ -692,7 +713,9 @@ impl Reader<'_> {
             if class.oid >= first {
                 ensure(edges.remove(&edge(Address::row_type(main.oid), Address::opclass(class.oid), Normal)))?;
             }
-            ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
+            if main.oid >= first {
+                ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
+            }
         }
         for ty in self.all::<TypeDefinition>()?.into_iter().filter(|t| t.oid >= first) {
             if ty.typelem != Oid::INVALID {

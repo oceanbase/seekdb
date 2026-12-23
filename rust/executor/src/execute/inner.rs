@@ -35,7 +35,7 @@ pub(super) enum Prepared<'a, S> {
         entries: Vec<Entry>,
         _memory: Reservation<'a>,
     },
-    Function(&'a RowLayout, &'a scalar::PhysicalExpr, bool),
+    Function(&'a RowLayout, &'a scalar::PhysicalExpr, bool, &'a MemoryBudget),
     Rows {
         layout: &'a RowLayout,
         values: Vec<Vec<ScalarValue>>,
@@ -58,7 +58,7 @@ pub(super) fn prepare<'a, R: StatementReader>(
                 let mut lateral = false;
                 function.visit_inputs(&mut |_| lateral = true);
                 if lateral {
-                    return Ok(Prepared::Function(&plan.output, function, *ordinality));
+                    return Ok(Prepared::Function(&plan.output, function, *ordinality, memory));
                 }
             }
             let mut reservation = memory.reserve();
@@ -391,7 +391,7 @@ impl<'m, S> Prepared<'m, S> {
                 }
                 Ok(Rows::Union(layout, ranges))
             }
-            Self::Function(layout, function, ordinality) => {
+            Self::Function(layout, function, ordinality, memory) => {
                 let (left, parameters, eval) = outer.ok_or_else(R::invalid_row)?;
                 // Bound slots start with the enclosing query, then preceding
                 // local FROM entries. Only correlated scans need both.
@@ -402,6 +402,7 @@ impl<'m, S> Prepared<'m, S> {
                 } else {
                     left
                 };
+                let mut reserved = memory.reserve();
                 let rows = super::function_rows(
                     function,
                     *ordinality,
@@ -410,8 +411,9 @@ impl<'m, S> Prepared<'m, S> {
                         outer: Some(left),
                         ..eval
                     },
+                    &mut reserved,
                 )?;
-                Ok(Rows::Generated(layout, rows, None))
+                Ok(Rows::Generated { layout, rows, current: None, _memory: reserved })
             }
             Self::Rows { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
                 Ok(Rows::Saved(layout, values.iter()))
@@ -425,7 +427,12 @@ enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, Box<dyn Iterator<Item = Vec<ScalarValue>>>, Option<Vec<ScalarValue>>),
+    Generated {
+        layout: &'a RowLayout,
+        rows: Box<dyn Iterator<Item = Vec<ScalarValue>>>,
+        current: Option<Vec<ScalarValue>>,
+        _memory: Reservation<'a>,
+    },
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
@@ -447,7 +454,7 @@ impl<C: Cursor> Cursor for Rows<'_, C> {
                 Ok(rows.next().map(|entry| Item::Saved(layout, &entry.2)))
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
-            Self::Generated(layout, rows, current) => {
+            Self::Generated { layout, rows, current, .. } => {
                 *current = rows.next();
                 Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
             }

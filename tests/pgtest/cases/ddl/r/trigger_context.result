@@ -1,0 +1,10 @@
+trig	op	phase	lev	ns	rel	same_rel	nargs	arg0	arg1	oldval	newval
+c_one	DELETE	BEFORE	ROW	public	sample	t	2	one	two	5	NULL
+c_three	DELETE	AFTER	STATEMENT	public	sample	t	1	after	NULL	NULL	NULL
+c_two	DELETE	AFTER	ROW	public	sample	t	0	NULL	NULL	5	NULL
+c_one	INSERT	BEFORE	ROW	public	sample	t	2	one	two	NULL	3
+c_three	INSERT	AFTER	STATEMENT	public	sample	t	1	after	NULL	NULL	NULL
+c_two	INSERT	AFTER	ROW	public	sample	t	0	NULL	NULL	NULL	3
+c_one	UPDATE	BEFORE	ROW	public	sample	t	2	one	two	3	5
+c_three	UPDATE	AFTER	STATEMENT	public	sample	t	1	after	NULL	NULL	NULL
+c_two	UPDATE	AFTER	ROW	public	sample	t	0	NULL	NULL	3	5

@@ -77,6 +77,10 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         crate::relation_names::input(self.resolver, text)
     }
 
+    fn declaration(&self, oid: Oid) -> error::Result<SqlType> {
+        Ok(self.resolver.function_type(oid)?)
+    }
+
     fn record_element(&self, array: Oid) -> error::Result<Option<Oid>> {
         let resolver = self.resolver;
         Ok(resolver.array_type(array)?.and_then(|ty| ty.record_element()))
@@ -104,6 +108,10 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
     fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
         -> error::Result<Option<Oid>> {
         Ok(self.resolver.function_oid(schema, name, args)?)
+    }
+
+    fn procedure_name_exists(&self, name: &str) -> error::Result<bool> {
+        Ok(self.resolver.procedure_name_exists(name)?)
     }
 
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>> {
@@ -147,6 +155,10 @@ impl<F> FunctionCatalog for Snapshot<'_, F> {
 
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {
         Ok(self.resolver.cast(from, to)?)
+    }
+
+    fn range_subtype(&self, oid: Oid) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.range_subtype(oid)?)
     }
 
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {

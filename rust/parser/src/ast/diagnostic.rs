@@ -57,4 +57,7 @@ pub enum ParseMode {
 pub enum ParseErrorKind {
     Syntax,
     StackLimit,
+    InvalidStringLiteral,
+    InvalidEscapeSequence,
+    InvalidEncoding,
 }

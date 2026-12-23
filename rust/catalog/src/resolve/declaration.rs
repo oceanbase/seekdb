@@ -90,6 +90,14 @@ impl Resolver<'_, '_> {
         Err(Error::VirtualType(name))
     }
 
+    /// Function signatures carry an OID without an explicit typmod or collation.
+    pub fn function_type(self, oid: Oid) -> Result<SqlType> {
+        match oid.as_builtin() {
+            Some(ty) => Ok(ty.sql_type()),
+            None => self.resolve_type(oid, -1, Oid::INVALID),
+        }
+    }
+
     /// A complete declaration supplies the actual collation. In particular
     /// an indeterminate expression collation (0) must stay indeterminate.
     pub fn resolve_type(self, oid: Oid, typmod: i32, collation: Oid) -> Result<SqlType> {
@@ -122,6 +130,8 @@ impl Resolver<'_, '_> {
                 return Err(Error::InvalidCatalog);
             }
             SqlType::record_array(oid, row.typelem)
+        } else if row.typtype == "r" && typmod == -1 && collation == Oid::INVALID {
+            SqlType::range(oid, self.reader.require::<RangeDefinition>(oid)?.rngsubtype)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);
@@ -162,7 +172,7 @@ impl TypeDefinition {
         if let Some(ty) = self.oid.as_builtin() {
             if self.typnamespace != PG_CATALOG
                 || self.typname != ty.name()
-                || self.typtype != (if ty.pseudo() { "p" } else { "b" })
+                || self.typtype != ty.type_kind()
                 || self.typlen != i64::from(ty.len_bytes())
                 || self.typcollation != ty.default_collation()
             {

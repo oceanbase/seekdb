@@ -1,0 +1,22 @@
+Warnings:
+NOTICE	00000	row 3 6
+NOTICE	00000	row 4 8
+NOTICE	00000	sum 20
+NOTICE	00000	empty row <NULL> f
+Warnings:
+NOTICE	00000	typed 2 4 <NULL>
+NOTICE	00000	typed 3 5 <NULL>
+NOTICE	00000	typed 4 6 <NULL>
+Warnings:
+NOTICE	00000	values 2
+NOTICE	00000	values 4
+Warnings:
+NOTICE	00000	with 123
+Warnings:
+NOTICE	00000	table 7 a
+Warnings:
+NOTICE	00000	tuple 42 val
+Warnings:
+NOTICE	00000	null field <NULL>
+NOTICE	00000	null cast <NULL>
+NOTICE	00000	one 123

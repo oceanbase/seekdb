@@ -68,10 +68,11 @@ impl ColumnKind {
         let width = match ty {
             Oid::CHAR => 1,
             Oid::NAME => 63,
+            Oid::REFCURSOR => u16::MAX.into(),
             Oid::POINT | Oid::INET | Oid::CIDR => 64,
             Oid::NUMERIC => 68,
             Oid::LSEG | Oid::BOX | Oid::INTERVAL => 160,
-            Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => u16::MAX.into(),
+            Oid::POINT_ARRAY | Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::NUMERIC_ARRAY => u16::MAX.into(),
             Oid::MONEY => 20,
             Oid::XID8 => 20,
             Oid::PG_LSN => 17,

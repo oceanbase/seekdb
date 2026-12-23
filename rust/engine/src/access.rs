@@ -129,6 +129,10 @@ impl Snapshot {
         self.view.has_transaction_writes()
     }
 
+    pub fn is_own_insert(&self, tablet: TabletId, key: &[u8]) -> Result<bool, TransactionError> {
+        self.view.is_own_insert(tablet, key).map_err(TransactionError::classify)
+    }
+
     pub fn try_statement_locks(
         &self,
         relations: Vec<NonZeroU64>,

@@ -82,7 +82,7 @@ impl SqlType {
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         let valid = match oid {
             Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
-            Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
+            Oid::NUMERIC | Oid::NUMERIC_ARRAY => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
             Oid::VARCHAR | Oid::BPCHAR => {
                 typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + MAX_CHARACTERS).contains(&typmod)
             }
@@ -150,7 +150,7 @@ impl SqlType {
     #[inline]
     pub fn oid(&self) -> Oid {
         match self.type_info() {
-            Some(TypeInfo::Composite { oid } | TypeInfo::RecordArray { oid, .. } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
+            Some(TypeInfo::Composite { oid } | TypeInfo::Range { oid, .. } | TypeInfo::RecordArray { oid, .. } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
             None => self.0.inline_oid().expect("inline type"),
         }
     }

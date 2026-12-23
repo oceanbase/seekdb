@@ -44,6 +44,7 @@ pub enum Function {
     EnumCast(Oid),
     DomainCast(Oid),
     RecordInput(Oid),
+    RangeConstructor(Oid),
     /// Assignment coercion added around a typed expression. Evaluation
     /// retains the conversion, but its destination is implicit in the DDL.
     AssignmentCast,
@@ -60,16 +61,27 @@ pub enum Function {
     ArrayComparison { procedure: ProcedureRef, all: bool },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ParallelSafety {
+    Safe,
+    Restricted,
+    Unsafe,
+}
+
 /// Resolved once at binding or definition load. Only the procedure OID
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
+    pub plpgsql: bool,
+    pub parallel: ParallelSafety,
     pub atomic: bool,
     pub strict: bool,
     pub assertions: Vec<FunctionAssertion>,
     pub notices: Vec<FunctionNotice>,
     pub oid: Oid,
     pub args: Vec<sql_types::SqlType>,
+    pub variadic: Oid,
+    pub polymorphic: sql_types::postgres::polymorphic::PolymorphicTypes,
     pub defaults: Vec<crate::Expr>,
     pub result: sql_types::SqlType,
     pub returns_set: bool,
@@ -77,18 +89,58 @@ pub struct SqlFunction {
     pub body: FunctionBody,
 }
 
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlOutput {
+    pub position: usize,
+    pub inout: bool,
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
+    SqlSource(Oid),
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
-    Block { result: Oid, outputs: Vec<(String, Oid)> },
+    Block {
+        result: Oid,
+        outputs: Vec<(String, Oid)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        bindings: Vec<PlOutput>,
+    },
 }
 
 impl FunctionBody {
+    pub fn valid_pl_outputs(&self, args: &[SqlType], returns_set: bool) -> bool {
+        let Self::Block { result, outputs, bindings } = self else { return false };
+        if !bindings.is_empty() {
+            if bindings.len() != outputs.len() || bindings.windows(2).any(|w| w[0].position >= w[1].position) {
+                return false;
+            }
+            let mut out_only = 0;
+            for (binding, (_, ty)) in bindings.iter().zip(outputs) {
+                let Some(index) = binding.position.checked_sub(out_only) else { return false };
+                if binding.inout {
+                    if args.get(index).map(SqlType::oid) != Some(*ty) { return false; }
+                } else {
+                    if index > args.len() { return false; }
+                    out_only += 1;
+                }
+            }
+        }
+        let valid = |ty: Oid| !ty.pseudo() ||
+            (ty.family().is_some() && ty.missing_polymorphic_input(args).is_none());
+        match outputs.as_slice() {
+            [] => result.missing_polymorphic_input(args).is_none() && (!returns_set || *result != Oid::VOID),
+            [(_, ty)] => ty == result && valid(*ty),
+            _ => *result == Oid::RECORD && outputs.iter().all(|(_, ty)| valid(*ty)),
+        }
+    }
+
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::SqlSource(result) => result.as_builtin().filter(|ty| *ty == Oid::VOID || !ty.pseudo()).map(Oid::sql_type),
+            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type)
+                .or_else(|| sql_types::SqlType::composite(*result)),
         }
     }
 }
@@ -106,6 +158,30 @@ pub struct FunctionNotice {
 }
 
 impl SqlFunction {
+    pub fn specialize<E>(
+        &mut self,
+        types: sql_types::postgres::polymorphic::PolymorphicTypes,
+        mut declaration: impl FnMut(Oid) -> Result<SqlType, E>,
+    ) -> Result<(), E> {
+        for ty in self.args.iter_mut().chain([&mut self.result]) {
+            if ty.oid().family().is_some() {
+                *ty = declaration(types.resolve(ty.oid()))?;
+            }
+        }
+        if let FunctionBody::Block { result, outputs, .. } = &mut self.body {
+            *result = self.result.oid();
+            for (_, oid) in outputs {
+                *oid = types.resolve(*oid);
+            }
+        }
+        self.polymorphic = types;
+        Ok(())
+    }
+
+    pub fn uses_block(&self) -> bool {
+        self.plpgsql && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
+    }
+
     /// Compare SQL types, as for explicit call operands. For example, the
     /// physical representation of a text literal carries a varchar width.
     pub fn valid_defaults(args: &[sql_types::SqlType], defaults: &[crate::Expr]) -> bool {
@@ -126,7 +202,7 @@ impl SqlFunction {
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
         let FunctionBody::Expression(expr) = &self.body else { return None };
-        if self.strict || !self.assertions.is_empty() || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
+        if self.uses_block() || self.strict || !self.assertions.is_empty() || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
             return None;
         }
         let mut used = vec![false; args.len()];
@@ -197,6 +273,7 @@ impl Function {
         use sql_types::postgres::routines::SessionFunction;
         Some(match self {
             Self::Procedure(p) => routine(p.oid)?.implementation,
+            Self::RangeConstructor(oid) => Implementation::Session(SessionFunction::RangeConstructor(oid)),
             Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
             Self::DomainCast(oid) => Implementation::Session(SessionFunction::DomainInput(oid)),
             Self::EnumCast(oid) => Implementation::Session(SessionFunction::EnumInput(oid)),

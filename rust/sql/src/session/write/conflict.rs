@@ -14,7 +14,8 @@
 
 //! Single-row conflict handling. Only the chosen unique index arbitrates
 //! conflicts. Other constraints and index writes use the ordinary row writer.
-use super::{Access, Writer, compile_write};
+use super::{Access, Writer};
+use crate::session::compile_write;
 use catalog::{AttributeColumn, Oid, Relation};
 use executor::{StatementWriter, plan::write::WriteOperation};
 use parser::query::{Conflict, ConflictAction};
@@ -35,7 +36,7 @@ pub(super) struct Plan {
 enum Action {
     Nothing,
     Update {
-        update: Target,
+        update: Box<Target>,
         excluded: Vec<usize>,
     },
     Select {
@@ -218,7 +219,7 @@ impl Plan {
                 if update.table.version != target.table.version {
                     return Err(error::transaction::Failure::StaleSchema.into());
                 }
-                Action::Update { update, excluded }
+                Action::Update { update: Box::new(update), excluded }
             }
         };
         let returning = clause
@@ -263,7 +264,7 @@ impl Plan {
         statement.lock_key(probe.tablet, &key)?;
         let id = if let Some(index) = index {
             let read = writer.engine.read(index.tablet, writer.snapshot, None)?;
-            let Some(id) = row_store::lookup(&read, index.encoding, value)?
+            let Some(id) = row_store::lookup(&read, index.encoding, index.key_format(0).unwrap_or_default(), value)?
                 .next()
                 .transpose()?
             else {
@@ -296,7 +297,8 @@ impl Plan {
         table: &Relation,
         parameters: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
-    ) -> error::Result<(u64, Option<crate::session::QueryRows>)> {
+        output: &mut super::Destination<'_>,
+    ) -> error::Result<u64> {
         let WriteOperation::Insert(input) = &target.operation else {
             return Err(sql_error::invalid_row());
         };
@@ -376,19 +378,10 @@ impl Plan {
                 }
             },
         };
-        let count = u64::from(image.is_some());
-        let rows = (!self.returning.is_empty()).then(|| {
-            let result = image
-                .into_iter()
-                .map(|row| {
-                    self.returning
-                        .iter()
-                        .map(|&i| row.values()[i].clone())
-                        .collect()
-                })
-                .collect();
-            (self.columns.clone(), result)
-        });
-        Ok((count, rows))
+        let Some(row) = image else { return Ok(0) };
+        if !self.returning.is_empty() {
+            output.emit(self.returning.iter().map(|&i| row.values()[i].clone()));
+        }
+        Ok(1)
     }
 }

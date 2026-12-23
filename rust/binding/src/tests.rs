@@ -1451,6 +1451,7 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
                 ..
             })),
             negated: true,
+            row_width: None,
         }]
     ));
 
@@ -1850,7 +1851,8 @@ fn full_join_exposes_merged_keys_to_outer_using_and_where() {
         bound.filter.as_slice(),
         [Predicate::NullTest {
             operand: Expr::Column(ColumnRef::Coalesced { index: 0, .. }),
-            negated: true
+            negated: true,
+            row_width: None,
         }]
     ));
 }
@@ -1898,7 +1900,8 @@ fn binds_native_literals_and_parameters_in_predicates() {
             },
             Predicate::NullTest {
                 operand: Expr::Null,
-                negated: false
+                negated: false,
+                row_width: None,
             },
         ] if expected == &::sql_types::Oid::INT4.sql_type()
     ));

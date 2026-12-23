@@ -1,0 +1,42 @@
+--disable_query_log
+--delimiter //
+DO $$
+DECLARE i int := 42;
+BEGIN
+  FOR i IN REVERSE 5..1 BY 2 LOOP
+    RAISE NOTICE 'descending %, found %',i,found;
+  END LOOP;
+  RAISE NOTICE 'outer %, found %',i,found;
+  FOR i IN 1 .. 0 LOOP NULL; END LOOP;
+  RAISE NOTICE 'empty %',found;
+  FOR i IN 2147483646..2147483647 BY 2 LOOP RAISE NOTICE 'upper %',i; END LOOP;
+  FOR i IN REVERSE -2147483647 .. -2147483648 BY 2 LOOP RAISE NOTICE 'lower %',i; END LOOP;
+END$$//
+--delimiter ;
+--delimiter //
+--error 22004
+DO $$ BEGIN FOR i IN NULL..1 LOOP NULL; END LOOP; END$$//
+--delimiter ;
+--delimiter //
+--error 22004
+DO $$ BEGIN FOR i IN 1..NULL LOOP NULL; END LOOP; END$$//
+--delimiter ;
+--delimiter //
+--error 22023
+DO $$ BEGIN FOR i IN 1..2 BY 0 LOOP NULL; END LOOP; END$$//
+--delimiter ;
+--delimiter //
+--error 22004
+DO $$ BEGIN FOR i IN 1..2 BY NULL LOOP NULL; END LOOP; END$$//
+--delimiter ;
+--delimiter //
+DO $$
+DECLARE x int;
+        y text;
+BEGIN
+  SELECT INTO x,y 3,'hello';
+  RAISE NOTICE 'pair % %', x,y;
+  EXECUTE 'select $2 + $2*3 + length($1)' INTO x USING 'foobar', 5;
+  RAISE NOTICE 'computed %', x;
+END$$//
+--delimiter ;

@@ -1,0 +1,44 @@
+--disable_query_log
+SELECT ROW(NULL,NULL) IS NULL AS all_null, ROW(1,NULL) IS NOT NULL AS mixed_present;
+SELECT id FROM (VALUES (1,1,NULL),(2,NULL,NULL),(3,1,2)) AS r(id,a,b)
+WHERE (a,b) IS NOT NULL;
+SELECT id, (a,b) IS NULL AS is_null, (a,b) IS NOT NULL AS is_not_null,
+       NOT ((a,b) IS NULL) AS negated
+FROM (VALUES (1,1,NULL),(2,NULL,NULL),(3,1,2)) AS r(id,a,b) ORDER BY id;
+
+-- Only the immediate fields count. An empty row satisfies both tests.
+SELECT ROW(ROW(NULL,NULL),1) IS NOT NULL AS nested,
+       ROW(ROW(NULL,NULL),NULL) IS NULL AS outer_null;
+SELECT ROW() IS NULL AS empty_null, ROW() IS NOT NULL AS empty_present,
+       ROW(NULL) IS NULL AS single_null, ROW(NULL) IS NOT NULL AS single_present;
+SELECT NULL IS NULL AS scalar_null, 1 IS NOT NULL AS scalar_present,
+       '(,)'::text IS NULL AS plain_text;
+SELECT ROW(NULL,NULL)::text IS NULL AS text_null, ROW(NULL,1)::text IS NOT NULL AS text_present,
+       ROW(NULL,NULL) IS DISTINCT FROM NULL AS distinct_from_null;
+
+-- Composite columns distinguish a NULL record, null fields and quoted empty text.
+CREATE TYPE null_pair AS (a int, b text);
+CREATE TABLE null_pairs (id int PRIMARY KEY, p null_pair);
+INSERT INTO null_pairs VALUES (1,NULL), (2,'(,)'), (3,'(1,)'), (4,'(,"a,b")'), (5,'(1,"")');
+SELECT id, p IS NULL AS is_null, p IS NOT NULL AS is_not_null, NOT (p IS NULL) AS negated
+FROM null_pairs ORDER BY id;
+SELECT id FROM null_pairs WHERE p IS NOT NULL ORDER BY id;
+SELECT id FROM null_pairs WHERE p IS NULL ORDER BY id;
+SELECT id FROM null_pairs r WHERE r IS NOT NULL ORDER BY id;
+DROP TABLE null_pairs;
+DROP TYPE null_pair;
+
+-- Both stored records print as (), but only the first has no fields.
+CREATE TYPE empty_row AS ();
+CREATE TYPE one_field AS (v int);
+CREATE TABLE row_widths (id int PRIMARY KEY, e empty_row, s one_field,
+                         CHECK (NOT (s IS NOT NULL)));
+INSERT INTO row_widths VALUES (1,'()','()'), (2,NULL,NULL);
+CREATE INDEX empty_present_idx ON row_widths (id) WHERE e IS NOT NULL;
+SELECT id FROM row_widths WHERE e IS NOT NULL ORDER BY id;
+SELECT id, e IS NULL AS empty_null, e IS NOT NULL AS empty_present,
+       s IS NULL AS single_null, s IS NOT NULL AS single_present
+FROM row_widths ORDER BY id;
+DROP TABLE row_widths;
+DROP TYPE one_field;
+DROP TYPE empty_row;

@@ -1,0 +1,65 @@
+--disable_query_log
+--delimiter //
+DO $$
+DECLARE r record; n int := 0;
+BEGIN
+  FOR r IN SELECT v, v * 2 AS seq FROM generate_series(1,4) AS s(v) ORDER BY v LOOP
+    n := n + r.seq;
+    CONTINUE WHEN r.v < 3;
+    RAISE NOTICE 'row % %',r.v,r.seq;
+  END LOOP;
+  RAISE NOTICE 'sum %',n;
+  FOR r IN SELECT 1 AS no_rows WHERE false LOOP NULL; END LOOP;
+  RAISE NOTICE 'empty row % %',r.no_rows,found;
+END $$//
+DO $$
+DECLARE r record; s record; x int := 2;
+BEGIN
+  FOR r IN EXECUTE 'SELECT $1 AS hi, $2 AS lo, NULL::integer AS missing' USING 4,x LOOP
+    FOR s IN SELECT v FROM generate_series(r.lo,r.hi) AS src(v) LOOP
+      RAISE NOTICE 'typed % % %', s.v, r.hi - r.lo + s.v, r.missing + s.v;
+    END LOOP;
+  END LOOP;
+END $$//
+DO $$
+DECLARE r record; x int;
+BEGIN
+  FOR r IN VALUES (1), (2) LOOP
+    x := r.column1 + r.column1;
+    RAISE NOTICE 'values %', x;
+  END LOOP;
+END $$//
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN WITH items AS (SELECT 123 AS item) SELECT * FROM items LOOP
+    RAISE NOTICE 'with %',r.item;
+  END LOOP;
+END $$//
+CREATE TABLE source_rows(x int, y text)//
+INSERT INTO source_rows VALUES (7,'a')//
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN TABLE source_rows LOOP RAISE NOTICE 'table % %',r.x,r.y; END LOOP;
+END $$//
+DO $$
+DECLARE r source_rows;
+BEGIN
+  FOR r IN SELECT 42,'val' LOOP RAISE NOTICE 'tuple % %',r.x,r.y; END LOOP;
+END $$//
+DROP TABLE source_rows//
+DO $$
+DECLARE r record; v int;
+BEGIN
+  FOR r IN SELECT NULL::integer AS k LOOP
+    FOR v IN EXECUTE 'SELECT $1 + 1' USING r.k LOOP
+      RAISE NOTICE 'null field %', v;
+    END LOOP;
+  END LOOP;
+  FOR v IN EXECUTE 'SELECT $1 + 1' USING NULL::integer LOOP
+    RAISE NOTICE 'null cast %', v;
+  END LOOP;
+  FOR v IN EXECUTE ' ; SELECT 123; ;' LOOP RAISE NOTICE 'one %', v; END LOOP;
+END $$//
+--delimiter ;

@@ -6,3 +6,8 @@ pending_count
 1
 committed_count
 2
+before_commit
+0
+committed_value
+41
+42

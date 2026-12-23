@@ -154,6 +154,7 @@ impl SelectColumn {
 
 pub(crate) struct CompiledQuery<T, I> {
     pub(crate) requires_transaction: bool,
+    pub(crate) scalar_safety: Option<query::ParallelSafety>,
     expanded: bool,
     plan: PhysicalPlan<T, I>,
     parameter_types: BTreeMap<usize, SqlType>,
@@ -168,6 +169,41 @@ pub(crate) struct SelectExplanation<'a, T> {
 }
 
 impl<T, I> CompiledQuery<T, I> {
+    pub(crate) fn materialized(columns: Vec<SelectColumn>, values: Vec<Vec<ScalarValue>>) -> error::Result<Self> {
+        let mut rows = Vec::with_capacity(values.len());
+        for row in values {
+            if row.len() != columns.len() {
+                return Err(sql_error::invalid_row());
+            }
+            rows.push(row.into_iter().zip(&columns).map(|(value, column)| {
+                scalar::PhysicalExpr::constant(value, column.descriptor.sql_type.clone())
+            }).collect());
+        }
+        let output = sql_types::RowLayout::new(columns.iter().map(|c| c.descriptor.clone()).collect());
+        Ok(Self {
+            plan: PhysicalPlan { root: PhysicalNode::Values { rows }, output },
+            columns, requires_transaction: false, expanded: false, scalar_safety: None,
+            parameter_types: BTreeMap::new(), timeout_hint_us: None,
+        })
+    }
+
+    pub(crate) fn full_hash_join(&self) -> Option<((&T, usize), (&T, usize))> {
+        let mut node = &self.plan.root;
+        while let PhysicalNode::Projection { input, .. } = node {
+            node = input;
+        }
+        let PhysicalNode::NestedLoop {
+            outer, inner: executor::plan::Inner::Table(right), condition, ..
+        } = node else { return None };
+        let PhysicalNode::Scan { table: left, .. } = outer.as_ref() else { return None };
+        let (a, b) = condition.full_hash_keys()?;
+        (condition.predicates.len() == 1).then_some(((left, a.0), (right, b.0)))
+    }
+
+    pub(crate) fn into_physical(self) -> PhysicalPlan<T, I> {
+        self.plan
+    }
+
     pub fn timeout_hint_us(&self) -> Option<u64> {
         self.timeout_hint_us
     }
@@ -196,6 +232,18 @@ impl<T, I> CompiledQuery<T, I> {
         self.plan.streaming_scan()
     }
 
+    pub(crate) fn supports_backward_scan(&self) -> bool {
+        let mut node = &self.plan.root;
+        while let PhysicalNode::Projection { input, .. }
+            | PhysicalNode::Filter { input, .. }
+            | PhysicalNode::Limit { input, .. } = node
+        {
+            node = input;
+        }
+        matches!(node, PhysicalNode::Scan { .. } | PhysicalNode::FunctionScan { .. }
+            | PhysicalNode::Values { .. } | PhysicalNode::Sort { .. })
+    }
+
     pub fn primary_point_table(&self) -> Option<&T> {
         if self.expanded {
             return None;
@@ -215,6 +263,10 @@ impl<T, I> CompiledQuery<T, I> {
             PhysicalNode::NestedLoop { condition, .. } => Some((None, !condition.hash_filter.is_empty())),
             _ => None,
         }
+    }
+
+    pub(crate) fn root(&self) -> &PhysicalNode<T, I> {
+        &self.plan.root
     }
 
     pub(crate) fn sequential_scan(&self) -> Option<&T> {
@@ -353,8 +405,12 @@ fn describe_node<'a, T, I>(
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             inner_plan(description, inner, false)
         }
-        PhysicalNode::NestedLoop { outer, inner, probe, .. } => {
-            writeln!(description, "Nested loop join")?;
+        PhysicalNode::NestedLoop { outer, inner, probe, condition } => {
+            if condition.full_hash_keys().is_some() {
+                writeln!(description, "Hash Full Join")?;
+            } else {
+                writeln!(description, "Nested loop join")?;
+            }
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             inner_plan(description, inner, probe.is_some())
         }
@@ -475,6 +531,40 @@ pub fn prepare_select<C: ReadCatalog>(
     analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?.plan(resolver)
 }
 
+impl AnalyzedSelect<'_, &crate::rows::Access<'_>> {
+    pub(crate) fn cursor_locator(&mut self) -> error::Result<Option<::catalog::RelationVersion>> {
+        let [table] = self.tables.as_slice() else { return Ok(None) };
+        let query = &mut self.query;
+        if table.handle.is_virtual() || table.primary_key.is_none()
+            || !matches!(query.relations.as_slice(), [query::RangeTableEntry::Table(_)])
+            || query.options.distinct || query.set.is_some() || query.grouping.is_some()
+            || !query.having.is_empty() || !query.order.is_empty()
+            || query.projection.iter().any(|item| {
+                item.expression.contains_aggregate() || item.expression.contains_window()
+                    || item.expression.contains_set_returning_call()
+            })
+        {
+            return Ok(None);
+        }
+        let relation = self.catalog.resolve(&table.handle)?;
+        let column = &relation.codec().columns()[relation.codec().primary_slot()];
+        let var = query::Var {
+            relation: query::RelationIndex(0),
+            identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(column.id)),
+            column_type: column.column_type.clone(),
+            width: column.width,
+            generated: false,
+        };
+        query.projection.push(query::TargetEntry {
+            sql_type: Some(column.column_type.sql_type.clone()),
+            expression: query::Expr::Column(query::ColumnRef::Column(var)),
+            source_name: Default::default(), original_name: None, display_name: Default::default(),
+            from_star: false, explicit_alias: false, parameter_template: None,
+        });
+        Ok(Some(table.handle.version))
+    }
+}
+
 impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
     pub(crate) fn plan(self, resolver: ::catalog::Resolver<'_, '_>) -> error::Result<CompiledQuery<C::Table, C::Index>> {
         plan_observing_rewrite(resolver, self, |_, _| Ok(()))
@@ -493,6 +583,41 @@ pub(crate) fn plan_stored<C: ReadCatalog>(
         query, catalog, views: Default::default(), tables: Vec::new(), parallel: false, timeout_hint_us: None,
     };
     plan_sources(resolver, analyzed, true, |_, _| Ok(()))
+    }
+
+// Only a single, uncorrelated PL projection can use the debug worker.
+// Unclassified expressions stay on the ordinary execution path.
+pub(crate) fn scalar_function_safety(query: &query::Query<'_>) -> Option<query::ParallelSafety> {
+    use query::{Function, ParallelSafety};
+
+    fn inspect(expr: &Expr, safety: &mut Option<ParallelSafety>) -> Option<()> {
+        let operands = match expr {
+            Expr::Null | Expr::Boolean(_) | Expr::Literal(_) | Expr::Parameter(_)
+                | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } => return Some(()),
+            Expr::Call { function: Function::Sql { .. }, sql: Some(def), operands, .. }
+                if def.plpgsql && !def.returns_set && !def.result.is_composite()
+                    && !def.result.is_domain() && def.result.oid() != sql_types::Oid::RECORD => {
+                *safety = Some(safety.map_or(def.parallel, |other| other.max(def.parallel)));
+                operands
+            }
+            Expr::Call { function: Function::Cast | Function::AssignmentCast, operands, .. } => operands,
+            _ => return None,
+        };
+        operands.iter().try_for_each(|operand| inspect(operand, safety))
+    }
+
+    if !query.relations.is_empty() || query.lock.is_some() || query.output_target.is_some()
+        || !query.filter.is_empty() || !query.order.is_empty() || query.limit.is_some()
+        || !query.subqueries.is_empty() || !query.common_tables.is_empty() || query.set.is_some()
+        || query.options.distinct || query.grouping.is_some() || !query.having.is_empty()
+    {
+        return None;
+    }
+    let mut safety = None;
+    for target in &query.projection {
+        inspect(&target.expression, &mut safety)?;
+    }
+    safety
 }
 
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
@@ -577,12 +702,16 @@ fn plan_sources<C: ReadCatalog>(
         catalog.for_update(&table.handle)?;
         bound.lock = None;
     }
+    let scalar_safety = scalar_function_safety(&bound);
     let logical = optimizer::optimize(bound)?;
     let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
     plan.requires_transaction = requires_transaction;
+    if matches!(&plan.plan.root, PhysicalNode::Projection { input, .. } if matches!(&**input, PhysicalNode::OneRow)) {
+        plan.scalar_safety = scalar_safety;
+    }
     plan.expanded = expanded;
     plan.timeout_hint_us = timeout_hint_us;
     Ok(plan)
@@ -599,6 +728,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Index = C::Index;
     type Error = error::Error;
 
+    fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> {
+        Ok(self.resolver.function_type(oid)?)
+    }
+
     fn aggregate(
         &self,
         call: &query::Aggregate,
@@ -610,7 +743,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
-        let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
+        // Both transition tables retain the triggering relation's version.
+        // Prefer the bound name even if the planner visits inputs in a different order.
+        let matches = |t: &ReadTable<_>| t.columns.id == source.id && t.columns.version == source.version;
+        let index = self.tables.iter().position(|t| matches(t) && t.name == source.name)
+            .or_else(|| self.tables.iter().position(matches))
             .ok_or_else(sql_error::unsupported)?;
         let table = self.tables.remove(index);
         self.catalog.scan_scope(&table.handle, source.only)?;
@@ -644,36 +781,42 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 }
 
+pub(crate) fn output_column(
+    item: query::TargetEntry<'_>, descriptor: ColumnDesc, origins: &ColumnOrigins,
+) -> SelectColumn {
+    let ColumnOrigin { schema, alias, table, primary_key } =
+        origins.get(item.source_relation()).cloned().unwrap_or_default();
+    let catalog_id = match &item.expression {
+        Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
+        _ => None,
+    };
+    let display_length = match &item.expression {
+        Expr::Predicate(_) => u32::try_from(item.expression.precision()).ok(),
+        _ => None,
+    };
+    let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
+    let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
+    SelectColumn {
+        procedure_labels: None,
+        descriptor,
+        display_length,
+        computed,
+        primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),
+        schema,
+        table: alias,
+        original_table: table,
+        name: item.display_name.into_owned(),
+        original_name,
+    }
+}
+
 fn make_plan<T, I>(
     codegen::LoweredQuery { plan, parameter_types, output_columns }: codegen::LoweredQuery<'_, T, I>,
     origins: ColumnOrigins,
 ) -> error::Result<CompiledQuery<T, I>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
         let descriptor = plan.output.column(slot).ok_or_else(sql_error::unsupported)?;
-        let ColumnOrigin { schema, alias, table, primary_key } =
-            origins.get(item.source_relation()).cloned().unwrap_or_default();
-        let catalog_id = match &item.expression {
-            Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
-            _ => None,
-        };
-        let display_length = match &item.expression {
-            Expr::Predicate(_) => u32::try_from(item.expression.precision()).ok(),
-            _ => None,
-        };
-        let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
-        let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
-        Ok(SelectColumn {
-            procedure_labels: None,
-            descriptor: descriptor.clone(),
-            display_length,
-            computed,
-            primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),
-            schema,
-            table: alias,
-            original_table: table,
-            name: item.display_name.into_owned(),
-            original_name,
-        })
+        Ok(output_column(item, descriptor.clone(), &origins))
     }).collect::<error::Result<_>>()?;
-    Ok(CompiledQuery { requires_transaction: false, expanded: false, plan, parameter_types, columns, timeout_hint_us: None })
+    Ok(CompiledQuery { requires_transaction: false, scalar_safety: None, expanded: false, plan, parameter_types, columns, timeout_hint_us: None })
 }

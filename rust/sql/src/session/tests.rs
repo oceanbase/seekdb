@@ -24,6 +24,8 @@ use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
 
+mod parallel;
+mod plpgsql;
 mod simple_case;
 mod stored_query;
 
@@ -1738,6 +1740,35 @@ fn write_conflict_retries_without_observing_unpublished_settings() {
     query(&mut owner, "ROLLBACK").unwrap();
     assert_eq!(task.join().unwrap(), [vec![text("x")]]);
     assert!(blocked);
+    assert_eq!(query(&mut owner, "SELECT application FROM apps ORDER BY id").unwrap(),
+        [vec![text("x")], vec![text("x")]]);
+}
+
+#[test]
+fn nested_settings_restart_with_the_write_attempt() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut owner = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut owner, "CREATE TABLE apps(id int PRIMARY KEY, application text)").unwrap();
+    query(&mut owner, "CREATE FUNCTION bump_app() RETURNS text LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM set_config('application_name', current_setting('application_name') || 'x', false);
+            RETURN current_setting('application_name');
+        END $$").unwrap();
+    query(&mut owner, "BEGIN").unwrap();
+    query(&mut owner, "INSERT INTO apps VALUES (2, 'held')").unwrap();
+    let task = std::thread::spawn(move || {
+        query(&mut waiter, "INSERT INTO apps VALUES
+            (1, bump_app()), (2, current_setting('application_name'))").unwrap();
+        query(&mut waiter, "SELECT current_setting('application_name')").unwrap()
+    });
+    let blocked = wait_for_conflict(&instance, &task);
+    query(&mut owner, "ROLLBACK").unwrap();
+    assert!(blocked);
+    assert_eq!(task.join().unwrap(), [vec![text("x")]]);
     assert_eq!(query(&mut owner, "SELECT application FROM apps ORDER BY id").unwrap(),
         [vec![text("x")], vec![text("x")]]);
 }

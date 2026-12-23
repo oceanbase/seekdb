@@ -1,0 +1,120 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION mixed_rows(n int) RETURNS TABLE (v int, cnt int) LANGUAGE plpgsql STRICT AS $$
+BEGIN
+  v := n; cnt := -1;
+  RETURN NEXT;
+  RETURN QUERY SELECT g, g * 10 FROM generate_series(1,n) s(g);
+  GET DIAGNOSTICS cnt = ROW_COUNT;
+  IF found THEN RETURN NEXT; END IF;
+  RETURN QUERY EXECUTE 'select $1,$2' USING n+1,n+2;
+  RETURN QUERY EXECUTE 'select $1,$2 where false' USING n,n;
+  GET DIAGNOSTICS cnt = ROW_COUNT;
+  IF NOT found THEN RETURN NEXT; END IF;
+  RETURN;
+  RAISE EXCEPTION 'unreachable';
+END $$//
+CREATE FUNCTION dynamic_shape(n int) RETURNS SETOF record LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN
+  IF n = 0 THEN
+    RETURN NEXT r;
+  END IF;
+  IF n = 1 THEN
+    SELECT n, 'first'::text INTO r;
+  ELSE
+    SELECT n, n+1 INTO r;
+  END IF;
+  RETURN NEXT r;
+  RETURN NEXT r;
+END $$//
+CREATE FUNCTION produce(IN n int, OUT v int) RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN
+  v := n+1;
+  RETURN NEXT;
+  v := n+2;
+  RETURN NEXT;
+END $$//
+CREATE FUNCTION unnamed(OUT int, OUT int) RETURNS SETOF record LANGUAGE plpgsql AS $$
+BEGIN
+  $1 := 5; $2 := 6;
+  RETURN NEXT;
+  RETURN QUERY VALUES (7,8);
+  RETURN NEXT;
+END $$//
+CREATE TABLE live_rows(a int, dead int, value text)//
+INSERT INTO live_rows VALUES (7,9,'foo'),(9,11,'bar')//
+CREATE FUNCTION live_scan() RETURNS SETOF live_rows LANGUAGE plpgsql AS $$
+DECLARE v live_rows%ROWTYPE;
+BEGIN
+  FOR v IN SELECT * FROM live_rows ORDER BY a LOOP RETURN NEXT v; END LOOP;
+  RETURN QUERY EXECUTE 'SELECT * FROM live_rows ORDER BY a DESC';
+END $$//
+CREATE FUNCTION composite_rows() RETURNS SETOF live_rows LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NEXT (3,4,'entry'::text);
+  RETURN NEXT NULL::live_rows;
+  RETURN NEXT (7,8,'end')::live_rows;
+END $$//
+--delimiter ;
+SELECT * FROM composite_rows();
+SELECT composite_rows();
+DROP FUNCTION composite_rows();
+SELECT * FROM mixed_rows(2);
+SELECT * FROM mixed_rows(NULL::int);
+SELECT * FROM produce(3);
+SELECT * FROM unnamed();
+SELECT * FROM dynamic_shape(1) AS (id int, label text);
+SELECT * FROM live_scan();
+ALTER TABLE live_rows DROP COLUMN dead;
+--shutdown
+--start
+SELECT * FROM mixed_rows(1) WITH ORDINALITY AS f(x,y,i);
+SELECT * FROM dynamic_shape(2) AS f(l int, r int);
+SELECT * FROM live_scan();
+ALTER TABLE live_rows ADD COLUMN dead int;
+SELECT * FROM live_scan();
+--error 55000
+SELECT * FROM dynamic_shape(0) AS (l int, r int);
+--error 42804
+SELECT * FROM dynamic_shape(2) AS (l int, r text);
+--error 42601
+SELECT * FROM dynamic_shape(2);
+--delimiter //
+--error 42P13
+CREATE OR REPLACE FUNCTION mixed_rows(n int) RETURNS TABLE(v int, changed int) LANGUAGE plpgsql AS $$
+BEGIN RETURN NEXT; END $$//
+--error 42804
+CREATE FUNCTION invalid_next() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN NEXT 1; END $$//
+--error 42804
+CREATE FUNCTION invalid_query() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN QUERY SELECT 1; END $$//
+--error 42804
+CREATE FUNCTION invalid_out() RETURNS TABLE(v int) LANGUAGE plpgsql AS $$ BEGIN RETURN NEXT 1; END $$//
+--error 42601
+CREATE FUNCTION invalid_empty() RETURNS SETOF int LANGUAGE plpgsql AS $$ BEGIN RETURN NEXT; END $$//
+--error 42804
+CREATE FUNCTION invalid_return() RETURNS SETOF int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$//
+CREATE FUNCTION wrong_type() RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO live_rows VALUES (12,'lost',15);
+  RETURN NEXT 1;
+  RETURN QUERY SELECT 1::bigint WHERE false;
+END $$//
+CREATE FUNCTION wrong_width() RETURNS TABLE (x int,y int) LANGUAGE plpgsql AS $$
+BEGIN RETURN QUERY EXECUTE 'select 1'; END $$//
+CREATE FUNCTION bad_into() RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN RETURN QUERY EXECUTE 'select 1 into must_not_exist'; END $$//
+--delimiter ;
+--error 42804
+SELECT * FROM wrong_type();
+SELECT count(*) FROM live_rows;
+--error 42804
+SELECT * FROM wrong_width();
+--error 42601
+SELECT * FROM bad_into();
+--error 42P01
+SELECT * FROM must_not_exist;
+SELECT * FROM mixed_rows(0);
+SELECT mixed_rows(0);
+DROP FUNCTION mixed_rows(int), dynamic_shape(int), produce(int), unnamed(), live_scan(), wrong_type(), wrong_width(), bad_into();
+DROP TABLE live_rows;

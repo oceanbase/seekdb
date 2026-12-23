@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE fixed_key(k char(5), v int);
+CREATE UNIQUE INDEX fixed_key_idx ON fixed_key(k);
+INSERT INTO fixed_key VALUES ('中',1),('b  ',2);
+--error 23505
+INSERT INTO fixed_key VALUES ('中 ',3);
+UPDATE fixed_key SET v = v + 10;
+UPDATE fixed_key SET k = 'a' WHERE v = 12;
+INSERT INTO fixed_key VALUES ('b',3);
+SELECT k::text AS key_name, octet_length(k), length(k), v FROM fixed_key ORDER BY v;
+DROP TABLE fixed_key;

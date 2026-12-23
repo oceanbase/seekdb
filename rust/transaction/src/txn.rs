@@ -615,6 +615,17 @@ impl Snapshot {
         self.branch.is_some() || self.view.transaction.is_some_and(|own| own.sequence != 0)
     }
 
+    pub fn is_own_insert(&self, tablet: TabletId, key: &[u8]) -> Result<bool> {
+        if !self.has_transaction_writes() {
+            return Ok(false);
+        }
+        let state = self.handles.reader.state.read().unwrap();
+        self.handles.reader.validate_snapshot(&state, self)?;
+        Ok(state.rows.with_visible(tablet, self.view_for(tablet), key, |value, version, was_present| {
+            version == VisibleVersion::OwnWrite && was_present == Some(false) && value.is_some()
+        }).unwrap_or(false))
+    }
+
     pub fn reader(&self) -> &Arc<Reader> {
         &self.handles.reader
     }
@@ -1611,7 +1622,7 @@ impl State {
             };
             if keys.any(|key| {
                 matches!(
-                    self.rows.with_visible(tablet, latest_committed, key, |_, version| version),
+                    self.rows.with_visible(tablet, latest_committed, key, |_, version, _| version),
                     Some(VisibleVersion::Committed { version: committed })
                         if committed > version
                 )

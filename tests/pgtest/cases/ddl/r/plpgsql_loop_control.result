@@ -1,0 +1,10 @@
+Warnings:
+NOTICE	00000	while 4 4 f
+NOTICE	00000	loop 42 217 t
+NOTICE	00000	shadow
+NOTICE	00000	index 3
+NOTICE	00000	index 1
+Warnings:
+NOTICE	00000	non-for t
+Warnings:
+NOTICE	00000	quoted 3

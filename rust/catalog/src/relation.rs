@@ -292,19 +292,29 @@ pub enum TriggerEvent {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub enum TriggerProgram {
-    Statement(Vec<(usize, String)>),
+pub(crate) enum TriggerProgram {
     Block(String),
-    Perform { line: usize, query: Vec<u8> },
+    // Older catalogs also stored a pre-parsed subset beside prosrc.
+    Statement(Vec<(usize, String)>),
     UpdateRow(Vec<(String, bool)>),
     TransitionLoop { table: String, parts: Vec<String>, fields: Vec<String>, info: bool },
 }
 
+#[derive(Clone, Default)]
+pub struct TransitionNames {
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
 pub struct StatementTrigger {
     pub deferred: bool,
+    pub inherited: bool,
+    pub transitions: TransitionNames,
     pub(crate) kind: i64,
+    pub name: String,
+    pub function_oid: Oid,
     pub function: String,
-    pub program: TriggerProgram,
+    pub source: String,
     pub arguments: Vec<String>,
 }
 
@@ -320,6 +330,7 @@ impl Relation {
 
     pub fn has_triggers(&self) -> bool {
         self.triggers.as_ref().is_some_and(|t| !t.is_empty())
+            || (self.is_partitioned() && self.leaves().iter().any(Self::has_triggers))
     }
 
     pub fn statement_triggers(&self, event: TriggerEvent, before: bool) -> impl Iterator<Item = &StatementTrigger> {
@@ -497,8 +508,8 @@ impl Relation {
         let index = self.index_for_tablet(tablet)?;
         let slots = match self.index_target(index.oid) {
             Ok(target) if !target.parts.is_empty() => target.parts.iter().take_while(|part| !matches!(part, row_store::KeyPart::Included(_))).map(|part| match part {
-                row_store::KeyPart::Column(i) => Some(*i),
-                row_store::KeyPart::Expression(_) | row_store::KeyPart::Record(..) | row_store::KeyPart::Included(_) => None,
+                row_store::KeyPart::Column(i, _) => Some(*i),
+                row_store::KeyPart::Expression(..) | row_store::KeyPart::Record(..) | row_store::KeyPart::Included(_) => None,
             }).collect(),
             _ => self.codec().columns().iter().position(|col| col.id == index.column).map(|i| vec![i]),
         };

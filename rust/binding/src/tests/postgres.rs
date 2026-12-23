@@ -127,6 +127,9 @@ impl Builtins for Catalog {
     fn procedure_oids(&self, _: Option<&str>, _: &str) -> error::Result<Vec<Oid>> {
         Ok(Vec::new())
     }
+    fn procedure_name_exists(&self, _: &str) -> error::Result<bool> {
+        Ok(false)
+    }
 }
 
 impl FunctionCatalog for Catalog {

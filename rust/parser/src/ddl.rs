@@ -284,7 +284,7 @@ impl Node {
     pub fn prepared_types(&self) -> Option<&[Node]> {
         let (body, types) = self.children.split_last()?;
         (self.kind == Kind::Prepare && matches!(body.kind,
-            Kind::Select | Kind::Insert | Kind::Update | Kind::Delete)).then_some(types)
+            Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete)).then_some(types)
     }
 
     pub fn execution_arguments(&self) -> Option<&[Node]> {
@@ -1484,6 +1484,7 @@ impl Node {
     pub fn range_option(&self) -> Option<RangeOption<'_>> {
         Some(match self.kind {
             Kind::RangeSubtype => RangeOption::Subtype(&self.children[0]),
+            Kind::RangeSubtypeDiff => RangeOption::SubtypeDiff(TableNameSyntax::from_relation(&self.children[0])),
             Kind::RangeOperatorClass => RangeOption::OperatorClass(TableNameSyntax::from_relation(&self.children[0])),
             Kind::RangeCollation => RangeOption::Collation(TableNameSyntax::from_relation(&self.children[0])),
             Kind::MultirangeName => RangeOption::Multirange(TableNameSyntax::from_relation(&self.children[0])),
@@ -2594,6 +2595,21 @@ pub struct RelationPrivileges<'a> {
 }
 
 impl Node {
+    fn function_reference(&self) -> FunctionReference<'_> {
+        let args = &self.children[1];
+        FunctionReference {
+            name: TableNameSyntax::from_relation(&self.children[0]),
+            args: (args.kind != Kind::Missing).then(||
+                args.children.iter().filter(|arg| arg.value != 1).map(|arg| &arg.children[0]).collect()),
+        }
+    }
+
+    pub fn function_comment(&self) -> Option<(FunctionReference<'_>, Option<&[u8]>)> {
+        if self.kind != Kind::CommentFunction { return None; }
+        let text = &self.children[1];
+        Some((self.children[0].function_reference(), (text.kind != Kind::Missing).then(|| text.as_text())))
+    }
+
     pub fn relation_privileges(&self) -> Option<RelationPrivileges<'_>> {
         if !matches!(self.kind, Kind::PgGrant | Kind::PgRevoke) { return None; }
         let [rights, objects, users, by] = self.children.as_slice() else { return None };
@@ -2620,15 +2636,7 @@ impl Node {
             if kind.ends_with('s') {
                 GrantTarget::Functions(label, FunctionTargets::InSchemas(objects.role_names()))
             } else {
-                let names = objects.children.iter().map(|target| {
-                    let args = &target.children[1];
-                    FunctionReference {
-                        name: TableNameSyntax::from_relation(&target.children[0]),
-                        args: (args.kind != Kind::Missing).then(||
-                            args.children.iter().map(|arg| &arg.children[0]).collect()),
-                    }
-                }).collect();
-                GrantTarget::Functions(label, FunctionTargets::Named(names))
+                GrantTarget::Functions(label, FunctionTargets::Named(objects.children.iter().map(Node::function_reference).collect()))
             }
         } else if matches!(kind, "schema" | "database" | "large object" | "language") {
             GrantTarget::Scope { kind, names: objects.role_names() }
@@ -2767,7 +2775,7 @@ pub enum PartitionAction<'a> {
 
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, deferred: bool, old_table: Option<&'a [u8]>, arguments: &'a [Node] },
+    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, deferred: bool, transitions: Vec<(bool, &'a [u8])>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
@@ -2780,7 +2788,7 @@ impl Node {
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2), event: (self.value & 63) as i64, deferred: self.value & 64 != 0,
-                old_table: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
+                transitions: self.children[3].children.iter().map(|n| (n.value != 0, n.as_text())).collect(),
                 arguments: &self.children[4..],
             },
             Kind::DropStatementTrigger => StatementTrigger::Drop {
@@ -2793,6 +2801,7 @@ impl Node {
 
 pub struct FunctionSyntax<'a> {
     pub kind: RoutineTarget,
+    parameters: &'a [Node],
     pub omitted_signature: bool,
     pub alter_strict: Option<bool>,
     pub set_owner: Option<&'a [u8]>,
@@ -2803,18 +2812,28 @@ pub struct FunctionSyntax<'a> {
     pub if_exists: bool,
 }
 
+impl<'a> FunctionSyntax<'a> {
+    pub fn parameter_types(&self) -> impl Iterator<Item = (&'a Node, bool, bool)> {
+        self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, matches!(arg.value, 1 | 2)))
+    }
+}
+
 pub struct SqlBodySyntax<'a> {
     pub security_definer: bool,
     pub errors_only: bool,
     pub internal: bool,
+    pub parallel: &'static str,
+    pub leakproof: bool,
+    pub variadic: Option<usize>,
     pub defaults: Vec<Option<&'a Node>>,
     pub standard: bool,
     pub atomic: bool,
-    pub outputs: Vec<(&'a [u8], &'a Node)>,
+    pub outputs: Vec<(usize, bool, &'a [u8], &'a Node)>,
     pub replace: bool,
     pub strict: bool,
     pub plpgsql: bool,
     pub source: &'a [u8],
+    pub source_span: crate::Span,
     pub result: &'a Node,
     pub returns_set: bool,
     pub volatility: FunctionVolatility,
@@ -2838,6 +2857,17 @@ impl Node {
         (self.kind == Kind::PgCall).then(|| (TableNameSyntax::from_relation(&self.children[0]), self.children[1].children.as_slice()))
     }
 
+    pub fn column_type_reference(&self) -> Option<(Option<&str>, &str, &str)> {
+        if self.kind != Kind::ColumnTypeReference {
+            return None;
+        }
+        match self.children.as_slice() {
+            [table, column] => Some((None, table.text.as_str(), column.text.as_str())),
+            [schema, table, column] => Some((Some(schema.text.as_str()), table.text.as_str(), column.text.as_str())),
+            _ => None,
+        }
+    }
+
     pub fn sql_functions(&self) -> Option<Vec<FunctionSyntax<'_>>> {
         if self.kind == Kind::DropSqlFunction {
             self.children.iter().map(Self::sql_function).collect()
@@ -2854,30 +2884,36 @@ impl Node {
             kind: match self.text.as_str() {
                 "aggregate" => RoutineTarget::Aggregate,
                 "procedure" => RoutineTarget::Procedure,
-                _ if self.value & 256 != 0 => RoutineTarget::Procedure,
+                _ if self.value & 8192 != 0 => RoutineTarget::Procedure,
                 _ => RoutineTarget::Function,
             },
+            parameters: &self.children[1].children,
             omitted_signature: self.children[1].kind == Kind::Missing,
             alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
             set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3
                 && self.children[2].kind != Kind::PgOwner).then(|| self.children[2].as_text()),
             set_owner: self.children.get(2).filter(|n| n.kind == Kind::PgOwner).map(Node::as_text),
             name: TableNameSyntax::from_relation(&self.children[0]),
-            args: self.children[1].children.iter().filter(|arg| arg.value == 0).map(|arg| {
+            args: self.children[1].children.iter().filter(|arg| arg.value != 1).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
-                security_definer: self.value & 512 != 0,
-                errors_only: self.value & 1024 != 0,
-                internal: self.value & 128 != 0,
-                defaults: self.children[1].children.iter().filter(|arg| arg.value == 0)
+                security_definer: self.value & 2048 != 0,
+                errors_only: self.value & 4096 != 0,
+                internal: self.value & 1024 != 0,
+                parallel: match (self.value >> 7) & 3 { 1 => "r", 2 => "s", _ => "u" },
+                leakproof: self.value & 512 != 0,
+                variadic: self.children[1].children.iter().filter(|arg| arg.value != 1)
+                    .position(|arg| arg.value == 3),
+                defaults: self.children[1].children.iter().filter(|arg| arg.value != 1)
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
-                outputs: self.children[1].children.iter().filter(|arg| arg.value == 1)
-                    .map(|arg| (arg.children[1].as_text(), &arg.children[0])).collect(),
+                outputs: self.children[1].children.iter().enumerate().filter(|(_,arg)| matches!(arg.value, 1 | 2))
+                    .map(|(index,arg)| (index, arg.value == 2, arg.children.get(1).map_or(&[][..], Node::as_text), &arg.children[0])).collect(),
                 replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
+                source_span: self.children[3].span(),
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
                 plpgsql: self.value & 16 != 0,
@@ -2921,6 +2957,7 @@ pub enum SupportCommand<'a> {
 }
 
 pub enum RangeOption<'a> {
+    SubtypeDiff(TableNameSyntax<'a>),
     Subtype(&'a Node),
     OperatorClass(TableNameSyntax<'a>),
     Collation(TableNameSyntax<'a>),

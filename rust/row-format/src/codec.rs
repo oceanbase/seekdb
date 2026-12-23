@@ -549,13 +549,8 @@ impl RowCodec {
 }
 
 fn stored_text<'a>(declaration: &SqlType, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
-    let rule = declaration.text_collation().ok_or(Error::InvalidRow)?;
     ScalarValueView::try_bytes(declaration, bytes).map_err(|_| Error::InvalidRow)?;
-    Ok(if declaration.is_char() {
-        rule.charset().trim_end_spaces(bytes)
-    } else {
-        bytes
-    })
+    Ok(super::KeyFormat::new(declaration).bytes(bytes))
 }
 
 // Map SQL declarations at the table/engine boundary. The storage engine
@@ -597,6 +592,16 @@ fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue
             }
         }
         (Some(bytes), StorageType::Bytes) if declaration.is_decimal() => decode_default(declaration, bytes).ok(),
+        (Some(bytes), StorageType::Bytes) if declaration.is_char() => {
+            // The heap omits BPCHAR padding. Restore it before projecting the
+            // value or computing an index entry from an UPDATE's old row.
+            let charset = declaration.text_collation()?.charset();
+            let width = declaration.max_chars()? as usize;
+            let padding = width.checked_sub(charset.char_count(bytes).ok()?)?;
+            let mut value = bytes.to_vec();
+            charset.append_spaces(&mut value, padding).ok()?;
+            ScalarValue::bytes(declaration, value.into()).ok()
+        }
         (Some(bytes), StorageType::Bytes) => {
             ScalarValue::from_bytes(declaration, bytes).ok()
         }
@@ -646,9 +651,7 @@ pub fn decode_default(sql_type: &SqlType, raw: &[u8]) -> Result<ScalarValue, Err
     }
 }
 
-pub fn key(value: i64) -> [u8; 8] {
-    ((value as u64) ^ (1 << 63)).to_be_bytes()
-}
+pub use values::order_key::signed as key;
 
 pub fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<[u8; 8], Error> {
     let slot = table.primary_slot();

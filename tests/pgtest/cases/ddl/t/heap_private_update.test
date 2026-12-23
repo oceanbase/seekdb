@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE coffee (i int, label text);
+CREATE UNIQUE INDEX coffee_label ON coffee(label);
+BEGIN;
+INSERT INTO coffee VALUES (1,'a'),(2,'b');
+SAVEPOINT old;
+UPDATE coffee SET i = 100, label = 'c' WHERE i = 1;
+SELECT * FROM coffee;
+SELECT * FROM coffee WHERE label = 'c';
+ROLLBACK TO old;
+SELECT * FROM coffee;
+UPDATE coffee SET i = 100 WHERE i = 1;
+INSERT INTO coffee VALUES (3,'d');
+UPDATE coffee SET i = i+1 WHERE i=2;
+SELECT * FROM coffee;
+COMMIT;
+SELECT * FROM coffee WHERE label = 'a';
+--error 23505
+INSERT INTO coffee VALUES (4,'a');
+SELECT count(*) FROM coffee;
+DROP TABLE coffee;
+--enable_query_log

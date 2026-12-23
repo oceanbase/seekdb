@@ -121,6 +121,10 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         self
     }
 
+    pub fn active_relation(&self) -> Option<catalog::Oid> {
+        self.active
+    }
+
     pub fn storage(&self) -> &S {
         &self.storage
     }

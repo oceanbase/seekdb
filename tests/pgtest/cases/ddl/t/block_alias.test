@@ -1,0 +1,56 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION pl_alias(a int, b int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+  l ALIAS FOR $1;
+  r ALIAS FOR b;
+  again ALIAS FOR l;
+BEGIN
+  l := a + 1;
+  a := again + 1;
+  $2 := r + 5;
+  RETURN l * 10 + r;
+END$$//
+CREATE FUNCTION pl_alias_expr(int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x ALIAS FOR $1;
+BEGIN RETURN x + 1; END$$//
+--delimiter ;
+SELECT pl_alias(3,2), pl_alias(0,0), pl_alias_expr(7);
+DROP FUNCTION pl_alias(int,int);
+DROP FUNCTION pl_alias_expr(int);
+--delimiter //
+DO $$
+<<parent>>
+DECLARE x int := 3; y ALIAS FOR x; init int := y;
+BEGIN
+  DECLARE x int := 9; z ALIAS FOR parent.x;
+  BEGIN
+    z := z + 1;
+    RAISE NOTICE 'inner=%, outer=%', x, parent.x;
+  END;
+  SELECT 5 INTO y;
+  RAISE NOTICE 'x=%, y=%, init=%', x, y, init;
+END$$//
+DO $$
+DECLARE
+  r record; s ALIAS FOR r;
+  a int[] := ARRAY[1,2]; v ALIAS FOR a;
+  ok ALIAS FOR found;
+BEGIN
+  SELECT 3 AS n INTO s;
+  v[2] := 4;
+  RAISE NOTICE 'r=%, s=%, a=%, ok=%', r.n, s.n, a, ok;
+END$$//
+--error 42704
+DO $$ DECLARE y ALIAS FOR unknown_var; BEGIN NULL; END$$//
+--error 42704
+CREATE FUNCTION pl_alias_bad(int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x ALIAS FOR $2; BEGIN RETURN x; END$$//
+--error 42601
+DO $$ DECLARE x int; x ALIAS FOR x; BEGIN NULL; END$$//
+--error 22005
+DO $$ DECLARE x CONSTANT int := 7; y ALIAS FOR x; BEGIN y := 9; END$$//
+--error 22004
+DO $$ DECLARE x int NOT NULL := 1; y ALIAS FOR x; BEGIN y := NULL; END$$//
+--delimiter ;
+--enable_query_log

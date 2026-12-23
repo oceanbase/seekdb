@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TYPE measurements AS RANGE (subtype = float8, subtype_diff = float8mi);
+CREATE TYPE labels AS RANGE (subtype = text, collation = "C");
+--delimiter //
+CREATE FUNCTION bounds_of(r anyrange) RETURNS anyarray LANGUAGE plpgsql AS $$
+BEGIN RETURN ARRAY[lower(r),upper(r)]; END $$//
+CREATE FUNCTION sample(r anycompatiblerange, a anycompatible, b anycompatible) RETURNS anycompatiblearray LANGUAGE plpgsql AS $$
+BEGIN RETURN ARRAY[lower(r),upper(r),a,b]; END $$//
+CREATE FUNCTION split(r anycompatiblerange, OUT low anycompatible, OUT endpoints anycompatiblearray) LANGUAGE plpgsql AS $$
+BEGIN low := lower(r); endpoints := ARRAY[low, upper(r)]; END $$//
+CREATE FUNCTION keep_range(r anycompatiblerange, vals anycompatiblearray) RETURNS anycompatiblerange LANGUAGE plpgsql AS $$
+BEGIN RETURN r; END $$//
+CREATE FUNCTION pairs_of(r anyrange) RETURNS SETOF anyrange LANGUAGE plpgsql AS $$
+BEGIN RETURN NEXT r; RETURN NEXT r; END $$//
+CREATE FUNCTION with_low(r anyrange, OUT original anyrange, OUT low anyelement) LANGUAGE plpgsql AS $$
+BEGIN original := r; low := lower(r); END $$//
+--delimiter ;
+SELECT bounds_of(int4range(2,9,'(]')) AS ints, bounds_of(measurements(2.5,6.25)) AS floats;
+SELECT * FROM split(labels('foo','zoo'));
+SELECT sample(int4range(2,3),5,8::smallint) AS ints, sample(measurements(2.5,8.5),7.5,10::real) AS floats;
+SELECT keep_range(int4range(4,5),ARRAY[5,7]) AS r;
+SELECT lower(labels('a,b','x')) AS first_label, upper(labels('abc','x,y')) AS last_label;
+SELECT int4range(NULL,5) AS low_inf, int4range(1,1) AS no_values, upper(int4range(4,NULL)) AS high_inf;
+SELECT * FROM pairs_of(measurements(0.25,1.5));
+SELECT * FROM with_low(labels('apple','banana'));
+SELECT * FROM with_low(int4range(1,8));
+--error 22000
+SELECT int4range(2,1);
+--error 22000
+SELECT int4range(1,2,NULL);
+--error 22003
+SELECT int4range(1,2147483647,'[]');
+--error 42804
+SELECT sample(NULL,1,2);
+--error 42601
+SELECT measurements(2,4,'bad');
+--error 42883
+SELECT sample(int4range(2,3),4,5.25);
+DROP FUNCTION pairs_of(anyrange), with_low(anyrange), bounds_of(anyrange), split(anycompatiblerange), sample(anycompatiblerange,anycompatible,anycompatible), keep_range(anycompatiblerange,anycompatiblearray);
+DROP TYPE labels, measurements;

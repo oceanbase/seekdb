@@ -60,6 +60,7 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
 
+    fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
     fn aggregate(
         &self,
         call: &query::Aggregate,
@@ -125,9 +126,9 @@ fn input<C: PlanCatalog>(
             let mut output = if fields.is_empty() {
                 vec![lower::output_column(&argument)?]
             } else {
-                fields.iter().map(|(_, ty)| sql_types::ColumnDesc {
-                    sql_type: ty.sql_type(), nullable: true,
-                }).collect()
+                fields.iter().map(|(_, ty)| Ok(sql_types::ColumnDesc {
+                    sql_type: catalog.function_type(*ty)?, nullable: true,
+                })).collect::<Result<Vec<_>, C::Error>>()?
             };
             if ordinality {
                 output.push(sql_types::ColumnDesc {
@@ -214,7 +215,7 @@ fn join_inputs<C: PlanCatalog>(
         // Never use a post-join filter to decide whether a left join matched.
         // Keep every original predicate as a residual check.
         let keys = conditions.iter().chain(filters.iter().filter(|_| !anti && !preserve_left && !nullable_prefix))
-            .filter(|_| left_nulls.is_none()).find_map(|p| access::join_keys(p, relation));
+            .filter(|_| left_nulls.is_none() || preserve_left).find_map(|p| access::join_keys(p, relation));
         let mut lookup = None;
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
@@ -228,14 +229,17 @@ fn join_inputs<C: PlanCatalog>(
                 Ok(InputSlot(offset + index))
             }).collect::<Result<Vec<_>, Unsupported>>()?;
             let ty=&outer_keys[0].column_type.sql_type;
-            if let ([slot], Some(primary)) = (outer_slots.as_slice(), inner.origin.primary_key) {
+            // FULL joins must retain every unmatched right row, even when
+            // a matching index exists. Use only a complete build-side scan.
+            let primary = inner.origin.primary_key.filter(|_| left_nulls.is_none());
+            if let ([slot], Some(primary)) = (outer_slots.as_slice(), primary) {
                 if primary == key && ty.is_integer() {
                     probe = Some(*slot);
                 }
                 index_probe = catalog.index(handle, primary, |_| true, |id, _| (id == key).then_some(*slot))?;
             }
             if index_probe.is_none() && probe.is_none()
-                && ty.is_signed_integer()
+                && ty.is_signed_integer() && (left_nulls.is_none() || outer_slots.len() == 1)
             {
                 lookup = inner.slots.iter().position(|id| *id == key).map(|i| (outer_slots, InputSlot(i)));
             }
@@ -381,8 +385,10 @@ fn generate_block<'sql, C: PlanCatalog>(
         LogicalPlan::Aggregate {
             input,
             keys,
+            having,
             columns,
         } => {
+            spec.having = having;
             spec.group_keys = keys;
             spec.projection = columns;
             node = *input;

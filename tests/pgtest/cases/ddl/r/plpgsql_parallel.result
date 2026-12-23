@@ -1,0 +1,57 @@
+debug_parallel_query
+off
+debug_parallel_query
+on
+QUERY PLAN
+Gather
+  Output: (gather_exception())
+  Workers Planned: 1
+  Single Copy: true
+  ->  Result
+        Output: gather_exception()
+trapped
+caught
+QUERY PLAN
+Gather
+  Workers Planned: 1
+  Single Copy: true
+  ->  Result
+answer
+21
+QUERY PLAN
+Result
+  Output: gather_restricted()
+QUERY PLAN
+Result
+  Output: gather_unsafe()
+written
+15
+n
+10
+15
+first_value
+1
+QUERY PLAN
+Result
+  Output: gather_read()
+inside_transaction
+40
+debug_parallel_query
+on
+after_rollback
+15
+QUERY PLAN
+Result
+  Output: gather_insert()
+no_workers
+12
+QUERY PLAN
+Result
+  Output: gather_exception()
+ordinary
+14
+n
+10
+12
+14
+15

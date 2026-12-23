@@ -1,0 +1,14 @@
+prepend	append
+{11,1,2}	{1,2,3}
+prepended	appended
+[5:7]={0,1,2}	[5:7]={1,2,3}
+first	last	same
+{NULL,1,2}	{1,NULL}	{1}
+a	b
+{5}	{0}
+a	b	c
+{1,2,2.2}	{2.2,3}	{1,2,3.4}
+a	b
+{a,foo}	{b,a}
+a	b
+{{1,2},{3,4}}	{{1,2},{3,4}}

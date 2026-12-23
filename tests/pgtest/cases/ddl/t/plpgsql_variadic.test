@@ -1,0 +1,25 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION scaled(factor int, VARIADIC terms int[]) RETURNS int AS $$
+DECLARE s int := 0;
+BEGIN
+  FOR i IN array_lower(terms,1)..array_upper(terms,1) LOOP
+    s := s + terms[i] * factor;
+  END LOOP;
+  RETURN s;
+END $$ LANGUAGE plpgsql STRICT//
+CREATE FUNCTION scaled(int,int) RETURNS int AS $$
+BEGIN RETURN $1 - $2; END $$ LANGUAGE plpgsql//
+--error 42P13
+CREATE FUNCTION badarg(VARIADIC x integer) RETURNS int AS $$ BEGIN RETURN x; END $$ LANGUAGE plpgsql//
+--error 42P13
+CREATE FUNCTION badarg(VARIADIC x integer[], y int) RETURNS int AS $$ BEGIN RETURN y; END $$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT scaled(2,4,5,6) AS total, scaled(3,VARIADIC '[0:1]={6,9}'::int[]) AS shifted, scaled(9,2) AS fixed;
+SELECT scaled(3,VARIADIC ARRAY[8]) AS single, scaled(2,VARIADIC NULL::int[]) AS missing;
+SELECT array_lower('{}'::int[],1) AS empty_dim, array_lower(ARRAY[4],2) AS absent_dim;
+--error 42883
+SELECT scaled(3,ARRAY[8]);
+DROP FUNCTION scaled(int,int);
+SELECT scaled(2,4) AS expanded;
+DROP FUNCTION scaled(int,VARIADIC int[]);

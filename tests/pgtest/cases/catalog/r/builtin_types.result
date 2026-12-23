@@ -34,6 +34,7 @@ oid	typname	typlen
 1007	_int4	-1
 1009	_text	-1
 1016	_int8	-1
+1017	_point	-1
 1021	_float4	-1
 1022	_float8	-1
 1028	_oid	-1
@@ -47,8 +48,10 @@ oid	typname	typlen
 1114	timestamp	8
 1184	timestamptz	8
 1186	interval	16
+1231	_numeric	-1
 1266	timetz	12
 1700	numeric	-1
+1790	refcursor	-1
 2202	regprocedure	4
 2204	regoperator	4
 2205	regclass	4

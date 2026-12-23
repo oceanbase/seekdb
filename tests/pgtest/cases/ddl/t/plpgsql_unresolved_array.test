@@ -1,0 +1,13 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION first_value_of(items anyarray) RETURNS anyelement AS $$
+BEGIN RETURN items[1]; END $$ LANGUAGE plpgsql//
+CREATE FUNCTION echo_array(items anyarray) RETURNS anyarray AS $$
+BEGIN RETURN items; END $$ LANGUAGE plpgsql//
+--delimiter ;
+--error 42804
+SELECT first_value_of(stavalues2) FROM pg_statistic;
+--error 0A000
+SELECT echo_array(stavalues3) FROM pg_statistic;
+SELECT echo_array(ARRAY['after']), first_value_of(ARRAY[3,4]);
+DROP FUNCTION echo_array(anyarray), first_value_of(anyarray);

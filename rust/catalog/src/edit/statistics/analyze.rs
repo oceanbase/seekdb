@@ -147,7 +147,7 @@ impl StatisticsSample {
         }
         for index in self.relation.indexes().iter().filter(|i| !i.partial) {
             let target = self.relation.index_target(index.oid)?;
-            if let [row_store::KeyPart::Expression(expr)] = target.parts.as_slice() {
+            if let [row_store::KeyPart::Expression(expr, _)] = target.parts.as_slice() {
                 for row in &self.rows { observe(-i64::from(index.oid), &expr.evaluate(row)?); }
             }
         }

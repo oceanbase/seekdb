@@ -33,6 +33,9 @@ pub trait FunctionCatalog {
     /// pg_type.typcategory and pg_type.typispreferred.
     fn preference(&self, oid: Oid) -> Result<(u8, bool), Self::Error>;
     fn lookup_type(&self, name: &str) -> Result<Option<Oid>, Self::Error>;
+    fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
+        Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,6 +58,14 @@ pub trait Signature: Clone {
     fn builtin(&self) -> Option<Routine>;
     fn accepts(&self, count: usize) -> bool;
     fn input_type(&self, index: usize) -> Oid;
+
+    fn checked_polymorphic(&self) -> bool {
+        false
+    }
+
+    fn expands_variadic(&self) -> bool {
+        self.builtin().is_some_and(Routine::expands_variadic)
+    }
 
     fn category_type(&self, index: usize) -> Oid {
         self.input_type(index)
@@ -96,6 +107,8 @@ pub enum ArgumentConversion {
     Exact,
     /// Let the binder type the literal or parameter at this position.
     Unknown(Oid),
+    /// Apply the element conversion while preserving the array shape.
+    Array(Oid),
     /// The specific pg_cast edge selected while ranking this signature.
     Cast(Cast),
 }
@@ -140,7 +153,15 @@ pub fn operator<C: FunctionCatalog + ?Sized>(
     symbol: &str,
     inputs: &[Option<Oid>],
 ) -> Result<ResolvedFunction, ResolutionError<C::Error>> {
-    let candidates = catalog.candidates(CallName::Operator(symbol), inputs)?;
+    let mut candidates = catalog.candidates(CallName::Operator(symbol), inputs)?;
+    // For an array and an unknown operand PostgreSQL first tries the
+    // known type on both sides. A typed NULL element still selects push.
+    if symbol == "||" && inputs.iter().flatten().any(|ty| ty.category() == "A")
+        && inputs.iter().flatten().all(|ty| ty.category() == "A")
+    {
+        use sql_types::postgres::routines::Implementation::{ArrayAppend, ArrayPrepend};
+        candidates.retain(|r| !matches!(r.implementation, ArrayAppend | ArrayPrepend));
+    }
     select(catalog, inputs, candidates)
 }
 
@@ -148,10 +169,18 @@ fn implicit_cast<C: FunctionCatalog + ?Sized>(
     catalog: &C,
     from: Oid,
     to: Oid,
-) -> Result<Option<Cast>, C::Error> {
-    Ok(catalog
-        .cast(from, to)?
-        .filter(|cast| cast.context == Coercion::Implicit))
+) -> Result<Option<ArgumentConversion>, C::Error> {
+    if let Some(cast) = catalog.cast(from, to)?.filter(|cast| cast.context == Coercion::Implicit) {
+        return Ok(Some(ArgumentConversion::Cast(cast)));
+    }
+    if let (Some(source), Some(target)) = (from.array_element(), to.array_element()) {
+        if !matches!(to, Oid::INT2_VECTOR | Oid::OID_VECTOR)
+            && catalog.cast(source, target)?.is_some_and(|c| c.context == Coercion::Implicit && c.sql_function().is_none())
+        {
+            return Ok(Some(ArgumentConversion::Array(to)));
+        }
+    }
+    Ok(None)
 }
 
 /// PostgreSQL func_select_candidate evaluates all unknown positions against
@@ -226,9 +255,9 @@ fn prefer_known_type<C: FunctionCatalog + ?Sized, S: Signature>(
 
 fn hidden_by_fixed_signature<S: Signature>(routine: &S, candidates: &[S], arity: usize) -> bool {
     // A fixed signature hides an identical variadic expansion in the same namespace.
-    routine.builtin().is_some_and(Routine::expands_variadic)
+    routine.expands_variadic()
         && candidates.iter().any(|other| {
-            !other.builtin().is_some_and(Routine::expands_variadic)
+            !other.expands_variadic()
                 && other.accepts(arity)
                 && (0..arity).all(|index| other.input_type(index) == routine.input_type(index))
         })
@@ -254,7 +283,14 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         for (index, &source) in inputs.iter().enumerate() {
             let target = routine.input_type(index);
             conversions.push(match source {
+                _ if routine.checked_polymorphic() && target.family().is_some() => ArgumentConversion::Any,
                 _ if matches!(target, Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) => {
+                    ArgumentConversion::Any
+                }
+                Some(ty) if target == Oid::ANY_RANGE => {
+                    if catalog.range_subtype(ty)?.is_none() {
+                        continue 'candidate;
+                    }
                     ArgumentConversion::Any
                 }
                 _ if target == Oid::ANYNONARRAY => {
@@ -266,7 +302,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
                         if ty.category() != "A"
-                            || array.replace(ty).is_some_and(|previous| previous != ty)
+                            || (target == Oid::ANYARRAY && array.replace(ty).is_some_and(|previous| previous != ty))
                         {
                             continue 'candidate;
                         }
@@ -282,13 +318,13 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                     ArgumentConversion::Exact
                 }
                 Some(from) => {
-                    let Some(cast) = implicit_cast(catalog, from, target)? else {
+                    let Some(conversion) = implicit_cast(catalog, from, target)? else {
                         continue 'candidate;
                     };
                     if catalog.preference(target)? == (catalog.preference(from)?.0, true) {
                         score.1 += 1;
                     }
-                    ArgumentConversion::Cast(cast)
+                    conversion
                 }
             });
         }

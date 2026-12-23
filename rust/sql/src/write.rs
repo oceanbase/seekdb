@@ -19,6 +19,8 @@ use sql_types::SqlType;
 
 use crate::{catalog::Snapshot, TableReference, WriteSource};
 
+mod returning;
+pub(crate) use returning::{Returning, RowOutput};
 mod view;
 pub(crate) use view::{WriteView, ViewCheck};
 
@@ -53,9 +55,11 @@ impl<T> WriteTable<T> {
 }
 
 pub(crate) struct CompiledWrite<T> {
+    pub current_row: Option<values::ScalarValue>,
     pub details: crate::diagnostic::RowDetails,
     pub table: T,
     pub kind: WriteKind,
+    pub returning: Option<Returning>,
     pub(crate) operation: WriteOperation,
     checks: Vec<ViewCheck>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
@@ -64,9 +68,10 @@ pub(crate) struct CompiledWrite<T> {
 pub fn prepare_write<T>(
     resolver: ::catalog::Resolver<'_, '_>,
     statement: WriteSource<'_>, parameters: crate::catalog::Parameters<'_>,
+    input_types: Option<&[Option<SqlType>]>,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
 ) -> error::Result<CompiledWrite<T>> {
-    let WriteSource { node, source, settings } = statement;
+    let WriteSource { node, source, settings, returning } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
     let input = table.views.last().map_or(&table.catalog, |v| &v.metadata);
@@ -74,7 +79,7 @@ pub fn prepare_write<T>(
         query: settings.binding(&input.schema, false),
         safe_updates: false,
     };
-    let snapshot = Snapshot::new(|name: &catalog_types::TableName<'_>| {
+    let lookup = |name: &catalog_types::TableName<'_>| {
         let matches = catalog_types::name_matches(true, &input.schema, name.schema)
             && catalog_types::name_matches(true, &table.name, name.name);
         Ok::<_, error::Error>(if matches {
@@ -82,11 +87,18 @@ pub fn prepare_write<T>(
         } else {
             catalog_types::RelationLookup::Missing
         })
-    }, parameters, resolver);
-    let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
+    };
+    let snapshot = Snapshot::new(lookup, parameters, resolver);
+    let row = input_types.map(|types| Snapshot::new(lookup, crate::catalog::Parameters::Prepared(types), resolver));
+    let mut bound = target.bind(node, source, context, row.as_ref().unwrap_or(&snapshot))?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;
     }
+    let returning = returning.map(|items| {
+        let query = binding::bind_native_read(items, source, settings.binding(&input.schema, false), &snapshot)?
+            .ok_or_else(sql_error::unsupported)?;
+        Returning::compile(query, &table, resolver)
+    }).transpose()?;
     let mut checks = view::ViewChecks::default();
     let mut layers = table.views.iter().rev().peekable();
     while let Some(view) = layers.next() {
@@ -130,6 +142,8 @@ pub fn prepare_write<T>(
         }
     }
     Ok(CompiledWrite {
+        current_row: None,
+        returning,
         checks,
         details,
         table: table.handle,
@@ -243,8 +257,10 @@ impl<T> CompiledWrite<T> {
     pub fn execute(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+        output: Option<RowOutput<'_>>,
     ) -> error::Result<(u64, u64)> {
-        let mut rows = writer.statement(&self.checks, eval);
+        let mut rows = writer.statement(&self.checks, eval, output);
+        rows.current_row = self.current_row.as_ref();
         executor::execute_write(&self.operation, parameters, &mut rows, storage, eval, control)
     }
 }

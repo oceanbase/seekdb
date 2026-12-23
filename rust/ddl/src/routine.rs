@@ -20,10 +20,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: TableName<'_>,
         source: String,
-        commands: &catalog::TriggerProgram,
         replace: bool,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, commands, replace)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, replace)?))
     }
 
     pub fn create_trigger(
@@ -58,6 +57,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn change_function_owner(&self, oid: Oid, to: &str) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.change_function_owner(oid, to)?))
+    }
+
+    pub fn comment_function(&self, oid: Oid, text: Option<&str>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_function_comment(oid, text)?))
     }
 
     pub fn set_function_strict(&self, oid: Oid, strict: bool) -> error::Result<()> {

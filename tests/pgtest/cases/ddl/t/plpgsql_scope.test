@@ -1,0 +1,60 @@
+--disable_query_log
+--delimiter //
+DO $$
+DECLARE
+  n int DEFAULT 6;
+BEGIN
+  DECLARE
+    m int := n + 3;
+    n int := n * 2;
+    p int = m + n;
+  BEGIN
+    RAISE NOTICE 'inner % % % %%', m, n, p;
+  END;
+  RAISE NOTICE 'outer % %', n, FOUND;
+END;
+$$//
+--error 42703
+DO $$ DECLARE n int := n + 1; BEGIN NULL; END $$//
+--error 42703
+DO $$ DECLARE n int := v; v int := 7; BEGIN NULL; END $$//
+--error 42804
+DO LANGUAGE plpgsql $$ BEGIN IF false THEN RETURN 1; END IF; END $$//
+CREATE FUNCTION slots_test(n int) RETURNS int LANGUAGE plpgsql AS $$
+<<t>>
+DECLARE n int := slots_test.n + 1;
+BEGIN
+  $1 := $1 + 2;
+  DECLARE n int := n + slots_test.n;
+  BEGIN
+    t.n := t.n + 1;
+    RAISE NOTICE 'slots % % % %', n, t.n, $1, slots_test.n;
+    IF n > 0 THEN RETURN n + t.n + $1; ELSE RETURN NULL; END IF;
+  END;
+  RAISE EXCEPTION 'unreachable';
+END t;
+$$//
+--error 42601
+CREATE OR REPLACE FUNCTION slots_test(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  IF false THEN RAISE NOTICE 'missing %'; END IF;
+  RETURN 1;
+END;
+$$//
+CREATE FUNCTION count_down(int) RETURNS int AS $$
+DECLARE return int;
+BEGIN
+  IF $1 <= 0 THEN return = 1;
+  ELSE return := $1 + count_down($1 - 1);
+  END IF;
+  RETURN return;
+END;
+$$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT slots_test(3) AS first_call;
+SELECT slots_test(-6) AS second_call;
+SELECT count_down(4) AS depth;
+--shutdown
+--start
+SELECT slots_test(3) AS reloaded, count_down(3) AS total;
+DROP FUNCTION slots_test(int), count_down(int);

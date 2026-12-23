@@ -1,0 +1,47 @@
+--disable_query_log
+CREATE TEMP TABLE arr_matrix (id int, a int[]);
+INSERT INTO arr_matrix VALUES (1, array[[1,2],[3,4]]);
+UPDATE arr_matrix SET a[1][1] = 99, a[2][1] = NULL WHERE id = 1;
+INSERT INTO arr_matrix(id, a[3][2]) VALUES (2, 42);
+SELECT id, a, a[1][1] AS cell, a[2][1] AS missing, a[1] AS short FROM arr_matrix ORDER BY id;
+--error 2202E
+UPDATE arr_matrix SET a[3][3] = 0 WHERE id = 1;
+--error 2202E
+UPDATE arr_matrix SET a[1] = 0 WHERE id = 1;
+SELECT a, a[NULL][1] AS n FROM arr_matrix WHERE id = 1;
+DROP TABLE arr_matrix;
+--delimiter //
+DO $$
+DECLARE a text[]; i int := 1; lr text := 'fool';
+BEGIN
+  a := array[array['foo','bar'],array['baz','quux']];
+  a[(SELECT i)][(SELECT i+1)] := (SELECT lr);
+  RAISE NOTICE '%', a;
+END $$//
+DO $$
+DECLARE a int[] := '[2:3][0:1]={{1,2},{3,4}}'; i int := 2;
+BEGIN
+  a[(SELECT i)][(SELECT i-1)] := (SELECT 9);
+  RAISE NOTICE '% / %', a, a[i][1];
+  a := NULL;
+  a[0][-1] := 3;
+  RAISE NOTICE '% / %', a, a[0][-1];
+END $$//
+--error 22004
+DO $$ DECLARE a int[] := array[[1]]; BEGIN a[1][null] := 42; END $$//
+--error 2202E
+DO $$ DECLARE a int[] := array[[1]]; BEGIN a[1][2] := 42; END $$//
+--delimiter ;
+--error 2202E
+SELECT '[2:1]={}'::int[];
+--error 54000
+SELECT '[2147483647:2147483647]={1}'::int[];
+--error 54000
+SELECT '[-2147483648:2147483646]={1}'::int[];
+--error 54000
+SELECT '{{{{{{{1}}}}}}}'::int[];
+--error 22P02
+SELECT '{{1},{2,3}}'::int[];
+--error 22P02
+SELECT '[1:3]={1,2}'::int[];
+--enable_query_log

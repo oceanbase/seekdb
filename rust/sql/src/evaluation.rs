@@ -24,6 +24,7 @@ impl Access<'_> {
         oid: Oid,
         counters: &RefCell<BTreeMap<Oid, catalog::SequenceCounter>>,
         sequences: &RefCell<catalog::SequenceSession>,
+        parallel: bool,
     ) -> error::Result<i64> {
         let tx = self.owner.ok_or_else(sql_error::invalid_row)?;
         let mut counters = counters.borrow_mut();
@@ -48,6 +49,9 @@ impl Access<'_> {
                 "cannot execute nextval() in a read-only transaction",
             )
             .into());
+        }
+        if parallel {
+            return Err(crate::diagnostic::parallel_write("nextval()"));
         }
         Ok(sequences
             .borrow_mut()

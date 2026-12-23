@@ -108,6 +108,20 @@ impl Session {
         Ok(settings)
     }
 
+    pub(super) fn invocation_settings(
+        &self,
+        outer: &Access<'_>,
+        block: &catalog::BlockFunction,
+    ) -> error::Result<variables::SessionSettings> {
+        let mut settings = self.routine_settings(outer, block.role)?;
+        if block.errors_only {
+            let key = variables::Key::ClientMinMessages;
+            let value = settings.parse(key, "error").map_err(crate::diagnostic::configuration)?;
+            settings.assign(key, Some(value), false, false);
+        }
+        Ok(settings)
+    }
+
     // EXECUTE is checked against the caller by block_function. Keep the
     // effective user confined to this invocation, including on errors.
     pub(super) fn run_sql_body(
@@ -115,60 +129,25 @@ impl Session {
         outer: &Access<'_>,
         block: &catalog::BlockFunction,
         args: &[ScalarValue],
-        guarded: Option<parser::GuardedReturn>,
+        commands: &[parser::RoutineCommand],
     ) -> error::Result<ScalarValue> {
-        let role = block.role;
         let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
-        let mut settings = self.routine_settings(outer, role)?;
-        if block.errors_only {
-            let key = variables::Key::ClientMinMessages;
-            let value = settings
-                .parse(key, "error")
-                .map_err(crate::diagnostic::configuration)?;
-            settings.assign(key, Some(value), false, false);
-        }
-        let path = catalog::SearchPath::new(settings.search_path(), settings.current_user())
-            .with_temporary(self.temporary.get());
+        let settings = self.invocation_settings(outer, block)?;
+        let path = self.path_for(&settings);
         let access = Access {
             path,
             settings: Some((self.config.as_ref(), &settings)),
             bindings: Default::default(),
             owner: Some(tx),
+            memory: outer.memory,
+            parallel_worker: outer.parallel_worker,
+            transitions: outer.transitions.clone(),
             reads: outer.reads,
             instance: &self.instance,
             snapshot: self.instance.engine().snapshot(Some(tx))?,
         };
         let start = self.notices.borrow().len();
-        let run = |sql: &[u8], discard| {
-            self.run_routine_statement(&access, role, sql, &block.definition, args, discard)
-        };
-        let result = if let Some(body) = guarded {
-            match self.instance.engine().with_savepoint(tx, || {
-                for sql in &body.perform {
-                    run(sql, true)?;
-                }
-                if let Some(message) = &body.warning {
-                    let mut notices = Notices::default();
-                    notices.warning(
-                        sql_error::SqlState::WARNING,
-                        String::from_utf8_lossy(message).into_owned(),
-                    );
-                    self.notices.borrow_mut().extend(notices.0);
-                }
-                run(&body.query, false)
-            }) {
-                Ok(value) => Ok(value),
-                Err(error) => {
-                    let diagnostic = crate::diagnostic::into_diagnostic(error)?;
-                    match diagnostic.state.code() {
-                        "57014" | "P0004" | "XX000" => Err(diagnostic.into()),
-                        _ => run(&body.fallback, false),
-                    }
-                }
-            }
-        } else {
-            self.run_sql_commands(&access, block, args)
-        };
+        let result = self.run_sql_commands(&access, block, args, commands);
         if block.errors_only {
             self.notices.borrow_mut().truncate(start);
         }
@@ -207,15 +186,8 @@ impl Session {
         access: &Access<'_>,
         block: &catalog::BlockFunction,
         args: &[ScalarValue],
+        commands: &[parser::RoutineCommand],
     ) -> error::Result<ScalarValue> {
-        let commands = parser::routine_commands(
-            block.source.as_bytes(),
-            parser::StackBounds {
-                low: 0,
-                high: usize::MAX,
-            },
-        )
-        .ok_or_else(sql_error::syntax)?;
         let mut result = ScalarValue::NULL;
         for (index, step) in commands.iter().enumerate() {
             let value = match step {
@@ -301,11 +273,15 @@ impl Session {
             crate::Statement::Write(write) => {
                 let types = function.args.iter().cloned().map(Some).collect::<Vec<_>>();
                 let mut pending = crate::rows::DeferredChecks::default();
+                let settings = super::super::AttemptSettings::default();
+                settings.restore(Some(self.routine_settings(access, role)?.into()));
                 self.block_write(
                     access,
                     &mut pending,
-                    write,
+                    (write, None),
                     (Parameters::Prepared(&types), args),
+                    None,
+                    &settings,
                 )?;
                 self.validate_pending(access.owner.ok_or_else(sql_error::invalid_row)?, &pending)?;
                 Ok(ScalarValue::binary(Default::default()))
@@ -326,7 +302,7 @@ impl Session {
                     ddl,
                     command,
                     &mut notices,
-                    &mut None,
+                    &Default::default(),
                     &mut Default::default(),
                 )?;
                 self.notices.borrow_mut().extend(notices.0);

@@ -259,7 +259,7 @@ impl Resolver<'_, '_> {
         }
         // The engine does not publish per-backend PG memory contexts,
         // shared allocation tracking, AIO descriptors or column histograms.
-        if view == Stats || view.restricted_stats() { return Ok(rows); }
+        if matches!(view, Stats | Statistic) || view.restricted_stats() { return Ok(rows); }
         if view == UserMappings {
             for mapping in reader.all::<UserMapping>()? {
                 let server = reader.require::<ForeignServer>(mapping.umserver)?;

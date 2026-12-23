@@ -40,7 +40,7 @@ pub trait StatementWriter {
         consume: impl FnMut(Self::Row<'_>) -> Result<(), Self::Error>,
     ) -> Result<(), Self::Error>;
 
-    fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<(), Self::Error>;
+    fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<bool, Self::Error>;
     fn delete(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<bool, Self::Error>;
     fn update(
         &mut self,
@@ -48,7 +48,7 @@ pub trait StatementWriter {
         before: &[ScalarValue],
         after: &[ScalarValue],
         columns: &[u64],
-    ) -> Result<(), Self::Error>;
+    ) -> Result<bool, Self::Error>;
 }
 
 // INSERT has no input tuple, so a subscripted target starts at NULL even
@@ -73,7 +73,10 @@ fn evaluate_assignment<W: StatementWriter>(
                 Some(row) => row.values().get(assignment.slot.0).ok_or(Error::InvalidProgram)?,
                 None => &ScalarValue::NULL,
             };
-            let edits = changes.iter().map(|[key, value]| Ok((evaluate(key)?, evaluate(value)?)));
+            let edits = changes.iter().map(|(keys, value)| {
+                let indices = keys.iter().map(|key| evaluate(key)).collect::<Result<_, _>>()?;
+                Ok((indices, evaluate(value)?))
+            });
             Ok(scalar::assign_array(base, *ty, W::MAX_ROW_BYTES, edits)?)
         }
     }
@@ -110,11 +113,11 @@ pub fn execute_write<W: StatementWriter>(
     let eval = eval.with_control(&execution);
     match operation {
         WriteOperation::Insert(rows) => {
-            let count = rows.len() as u64;
+            let mut count = 0;
             for (index, assignments) in rows.iter().enumerate() {
                 control.check()?;
                 let row = form_write_row(writer, storage, assignments, None, parameters, eval, index as u64 + 1)?;
-                writer.insert(storage, row.values())?;
+                count += u64::from(writer.insert(storage, row.values())?);
             }
             Ok((count, count))
         }
@@ -130,7 +133,7 @@ pub fn execute_write<W: StatementWriter>(
         }
         WriteOperation::Update { rows, assignments } => {
             let rows = read_images(rows, writer, storage, parameters, eval, control)?;
-            let matched = rows.len() as u64;
+            let mut matched = 0;
             let columns = assignments
                 .iter()
                 .map(|assignment| W::column_id(storage, assignment.slot.0))
@@ -140,8 +143,10 @@ pub fn execute_write<W: StatementWriter>(
                 control.check()?;
                 let after = form_write_row(writer, storage, assignments, Some(&before), parameters, eval, index as u64 + 1)?;
                 let (before, after) = (before.values(), after.values());
-                changed += u64::from(before != after);
-                writer.update(storage, before, after, &columns)?;
+                if writer.update(storage, before, after, &columns)? {
+                    matched += 1;
+                    changed += u64::from(before != after);
+                }
             }
             Ok((matched, changed))
         }

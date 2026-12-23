@@ -1,0 +1,89 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION give_portal(c refcursor) RETURNS refcursor AS $$
+BEGIN
+  OPEN c SCROLL FOR SELECT * FROM generate_series(1,4) n;
+  RETURN c;
+END $$ LANGUAGE plpgsql//
+CREATE FUNCTION take_portal(c refcursor) RETURNS int AS $$
+DECLARE x int;
+BEGIN
+  FETCH c INTO x;
+  RETURN x;
+END $$ LANGUAGE plpgsql//
+SELECT take_portal(give_portal('nested')) AS first_value//
+DO $$
+DECLARE c refcursor; x int;
+BEGIN
+  OPEN c FOR SELECT 6/(3-i) FROM generate_series(1,3) i;
+  x := take_portal(c);
+  RAISE NOTICE 'nested fetch %', x;
+  FETCH c INTO x;
+  RAISE NOTICE 'next %',x;
+END $$//
+CREATE FUNCTION rc_first() RETURNS int AS $$
+DECLARE c refcursor; x int;
+BEGIN
+  OPEN c NO SCROLL FOR SELECT 7/(2-i) FROM generate_series(1,2) i;
+  FETCH c INTO x;
+  RETURN x;
+END $$ LANGUAGE plpgsql//
+SELECT rc_first() AS early//
+DROP FUNCTION rc_first()//
+--error 34000
+FETCH NEXT IN nested//
+BEGIN//
+SELECT give_portal('kept') AS handle//
+FETCH NEXT IN kept//
+SAVEPOINT sp//
+SELECT take_portal('kept') AS second_value//
+SELECT give_portal('gone') AS handle//
+ROLLBACK TO sp//
+DO $$
+DECLARE c refcursor := 'gone';
+BEGIN
+  CLOSE c;
+EXCEPTION WHEN invalid_cursor_name THEN RAISE NOTICE 'rolled back %',SQLSTATE;
+END $$//
+FETCH ALL FROM kept//
+MOVE BACKWARD 2 FROM kept//
+FETCH RELATIVE 0 FROM kept//
+FETCH ABSOLUTE -1 IN kept//
+FETCH BACKWARD 2 FROM kept//
+COMMIT//
+--error 34000
+FETCH NEXT FROM kept//
+BEGIN//
+SELECT give_portal('Mixed Case') AS handle//
+FETCH 2 FROM "Mixed Case"//
+CLOSE "Mixed Case"//
+SELECT give_portal('Mixed Case') AS handle//
+CLOSE ALL//
+COMMIT//
+--error 34000
+FETCH ALL FROM "Mixed Case"//
+DO $$
+DECLARE c refcursor := 'local'; d refcursor; x int;
+BEGIN
+  BEGIN
+    OPEN c NO SCROLL FOR SELECT * FROM generate_series(7,9);
+    FETCH c INTO x;
+    d := c;
+  END;
+  c := NULL;
+  FETCH d INTO x;
+  RAISE NOTICE 'alias % %',x,found;
+  CLOSE d;
+  BEGIN
+    OPEN d FOR SELECT 9;
+    RAISE EXCEPTION 'abort';
+  EXCEPTION WHEN raise_exception THEN NULL;
+  END;
+  OPEN d FOR SELECT 10;
+  FETCH d INTO x;
+  RAISE NOTICE 'reused %',x;
+  CLOSE d;
+END $$//
+DROP FUNCTION take_portal(refcursor)//
+DROP FUNCTION give_portal(refcursor)//
+--delimiter ;

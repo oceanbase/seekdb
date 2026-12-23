@@ -645,6 +645,7 @@ pub struct FunctionSyntax<'a> {
     pub name: &'a str,
     pub quoted: bool,
     pub arguments: &'a [Node],
+    pub variadic: bool,
     pub quantifier: AggregateQuantifier,
     pub window: Option<WindowSpec<'a>>,
     order: &'a [Node],
@@ -671,6 +672,7 @@ impl Node {
             name: name.text.as_str(),
             quoted: name.value != 0,
             arguments: call_arguments(call),
+            variadic: child(call, Kind::CallArguments)?.value != 0,
             quantifier: aggregate_quantifier(call),
             window,
             order: aggregate_order(call),
@@ -811,7 +813,7 @@ pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
         "date" => "date", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
         "smallint" => "int2", "int" => "int4", "bigint" => "int8",
         "bool" | "boolean" => "bool", "char" => "bpchar",
-        "varchar" => "varchar", "text" => "text", "json" => "json",
+        "varchar" => "varchar", "text" => "text", "decimal" => "numeric", "json" => "json",
         _ => return None,
     };
     Some((Some("pg_catalog"), canonical))

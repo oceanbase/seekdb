@@ -82,6 +82,9 @@ impl ScalarEntry {
             } else {
                 signature.args[index]
             };
+            if expected == Oid::ANY_RANGE && argument.range_subtype() == Some(result) {
+                continue;
+            }
             if !matches_type(argument.base_type().oid(), expected)
                 && !(signature.comparison.is_some()
                     && comparison_layout(argument.base_type(), expected))

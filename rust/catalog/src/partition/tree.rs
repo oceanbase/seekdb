@@ -172,7 +172,7 @@ impl Reader<'_> {
         Ok(constraints)
     }
 
-    pub(crate) fn open_parent(self, class: &Class) -> Result<Relation> {
+    pub(crate) fn open_parent(self, class: &Class, write: Option<SearchPath<'_>>) -> Result<Relation> {
         let schema = self.column_schema(class)?;
         let root = self.partition_children(class, &schema, false)?;
         let defaults = crate::relation::Defaults::load(class.oid, &schema, self)?;
@@ -196,10 +196,13 @@ impl Reader<'_> {
                     queue.push_back((next, children));
                 } else {
                     let ns = self.require::<Namespace>(child.relnamespace)?;
-                    let leaf = self
+                    let mut leaf = self
                         .cached_relation(&child, || self.open(&child))?
                         .in_schema(&ns.nspname)
                         .under_parent(&codec)?;
+                    if let Some(path) = write {
+                        self.load_triggers(&child, path, &mut leaf)?;
+                    }
                     targets.push(Target::Leaf(leaves.len()));
                     leaves.push(leaf);
                 }

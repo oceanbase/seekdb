@@ -46,7 +46,7 @@ pub struct IndexTarget {
 
 pub mod brin;
 mod keys;
-pub use keys::{append as append_key, CoveringKey, equality_key, KeyPart, RecordKey, UniqueProbe};
+pub use keys::{append as append_key, CoveringKey, equality_key, KeyFormat, KeyPart, RecordKey, UniqueProbe};
 mod expression;
 pub use expression::{RowExpression, RowTransform};
 mod codec;

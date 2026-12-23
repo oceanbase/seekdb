@@ -1,0 +1,51 @@
+--disable_query_log
+CREATE TABLE base(id int PRIMARY KEY, x int, y int GENERATED ALWAYS AS (x+1) STORED, z int GENERATED ALWAYS AS (x+2) VIRTUAL);
+INSERT INTO base VALUES(1,10) RETURNING y, z, x AS "Actual",id;
+UPDATE base AS b SET x=22 WHERE b.id=1 RETURNING b.y,b.z,b.id;
+DELETE FROM base RETURNING *;
+CREATE TABLE plain(id int PRIMARY KEY, name text);
+PREPARE p(int,int) AS INSERT INTO plain VALUES($1,'a') RETURNING id+$2 AS adjusted, name;
+EXECUTE p(1,10);
+PREPARE q(int,int) AS INSERT INTO plain SELECT $1,'b' RETURNING id+$2 AS adjusted;
+EXECUTE q(2,20);
+PREPARE upd AS UPDATE plain SET name='x' WHERE id=$1 RETURNING name,id+$2::int AS val;
+EXECUTE upd(1,9);
+--delimiter //
+DO $$
+DECLARE r record; delta int := 10; v int := 4;
+BEGIN
+  INSERT INTO plain SELECT v,'xyz' RETURNING id+delta AS new_id, name INTO r;
+  RAISE NOTICE 'select % %', r.new_id, r.name;
+END $$//
+--delimiter ;
+--delimiter //
+DO $$
+DECLARE r record; n bigint;
+BEGIN
+  PERFORM 1 WHERE false;
+  EXECUTE 'INSERT INTO plain VALUES(5,$1),(6,$2) RETURNING id+$3 AS key, name' INTO r USING 'A','B',100;
+  GET DIAGNOSTICS n=ROW_COUNT;
+  RAISE NOTICE 'dynamic % % % %',r.key,r.name,n,FOUND;
+  EXECUTE 'DELETE FROM plain WHERE id=99 RETURNING id AS code' INTO r;
+  RAISE NOTICE 'dynamic empty %', r.code;
+END $$//
+--delimiter ;
+INSERT INTO plain VALUES(7,'C') RETURNING plain.*, name || '!' AS msg;
+UPDATE plain AS p SET name='b' WHERE p.id=7 RETURNING p.*, p.name AS item;
+DELETE FROM plain AS p WHERE p.id=7 RETURNING p.id,p.name;
+SELECT * FROM plain ORDER BY id;
+CREATE ROLE projected;
+GRANT INSERT ON plain TO projected;
+GRANT SELECT (id) ON plain TO projected;
+SET ROLE projected;
+--error 42501
+INSERT INTO plain VALUES(8,'secret') RETURNING name;
+INSERT INTO plain VALUES(9,'ok') RETURNING id;
+RESET ROLE;
+SELECT id,name FROM plain WHERE id>7 ORDER BY id;
+DEALLOCATE p;
+DEALLOCATE q;
+DEALLOCATE upd;
+DROP TABLE base;
+DROP TABLE plain;
+DROP ROLE projected;

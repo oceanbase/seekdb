@@ -18,9 +18,9 @@ use ::sql_types::SqlType;
 pub enum AssignmentValue {
     Default,
     Scalar(Expr),
-    /// Ordered subscript/value pairs for one target. Preserving the rest
-    /// of the array is part of the write, not a user SELECT reference.
-    ArrayElements(Vec<[Expr; 2]>),
+    /// Each write contributes its subscripts followed by its value. Keep
+    /// expressions contiguous for parameter binding and rewrite passes.
+    ArrayElements { ranks: Vec<usize>, inputs: Vec<Expr> },
 }
 
 impl AssignmentValue {
@@ -28,7 +28,7 @@ impl AssignmentValue {
         match self {
             Self::Default => &[],
             Self::Scalar(expr) => std::slice::from_ref(expr),
-            Self::ArrayElements(changes) => changes.as_flattened(),
+            Self::ArrayElements { inputs, .. } => inputs,
         }
     }
 
@@ -36,7 +36,7 @@ impl AssignmentValue {
         match self {
             Self::Default => &mut [],
             Self::Scalar(expr) => std::slice::from_mut(expr),
-            Self::ArrayElements(changes) => changes.as_flattened_mut(),
+            Self::ArrayElements { inputs, .. } => inputs,
         }
     }
 }

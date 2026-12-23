@@ -27,4 +27,23 @@ SELECT count(*) AS committed_count FROM event_log;
 DROP MATERIALIZED VIEW refresh_deferred;
 DROP TABLE refresh_queue;
 DROP FUNCTION refresh_step(),on_refresh(),record_refresh();
+CREATE TABLE queued_values(n int);
+--delimiter //
+CREATE FUNCTION log_value() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO event_log VALUES (NEW.n);
+    RETURN NULL;
+END$$//
+CREATE CONSTRAINT TRIGGER log_insert AFTER INSERT ON queued_values INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION log_value()//
+--delimiter ;
+BEGIN;
+INSERT INTO queued_values VALUES (41), (42);
+SAVEPOINT before_third;
+INSERT INTO queued_values VALUES (43);
+ROLLBACK TO before_third;
+SELECT count(*) AS before_commit FROM event_log WHERE n > 1;
+COMMIT;
+SELECT n AS committed_value FROM event_log WHERE n > 1 ORDER BY n;
+DROP TABLE queued_values;
+DROP FUNCTION log_value();
 DROP TABLE event_log;

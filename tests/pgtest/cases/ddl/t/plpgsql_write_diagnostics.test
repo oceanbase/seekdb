@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE err_log(v text);
+--delimiter //
+CREATE FUNCTION attempt_write() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO err_log SELECT missing_handler('dog');
+EXCEPTION WHEN others THEN
+  RAISE;
+END $$//
+--error 42883
+DO $$ BEGIN INSERT INTO err_log VALUES ('茶' || missing_handler(1)); END $$//
+--error 42883
+DO $$ BEGIN EXECUTE 'INSERT INTO err_log SELECT missing_handler(1)'; END $$//
+--error 42883
+DO $$ DECLARE r record; BEGIN INSERT INTO err_log VALUES (missing_handler(1)) RETURNING * INTO r; END $$//
+--error 42883
+DO $$ BEGIN UPDATE err_log SET v=missing_handler(1); END $$//
+--error 42883
+DO $$ BEGIN DELETE FROM err_log WHERE v=missing_handler('cat'); END $$//
+--delimiter ;
+--error 42883
+SELECT attempt_write();
+SELECT count(*) FROM err_log;
+DROP FUNCTION attempt_write();
+DROP TABLE err_log;
+--enable_query_log

@@ -1,0 +1,55 @@
+--disable_query_log
+CREATE TABLE bill(q1 int, q2 int);
+INSERT INTO bill VALUES(2,5);
+SET plpgsql.variable_conflict = error;
+--delimiter //
+--error 42702
+DO $$
+DECLARE q1 int := 42; r record;
+BEGIN
+  FOR r IN SELECT q1, q2 FROM bill LOOP
+    RAISE NOTICE '% %', r.q1, r.q2;
+  END LOOP;
+END $$//
+--delimiter ;
+--delimiter //
+DO $$
+#variable_conflict use_variable
+DECLARE q1 int := 42; val int;
+BEGIN
+  SELECT q1 INTO val FROM bill;
+  RAISE NOTICE 'variable %', val;
+END $$//
+--delimiter ;
+--delimiter //
+DO $$
+#variable_conflict use_column
+DECLARE q1 int := 42; v int := 7; val int;
+BEGIN
+  SELECT q1 + v INTO val FROM bill;
+  RAISE NOTICE 'column %', val;
+END $$//
+--delimiter ;
+SET plpgsql.variable_conflict = use_column;
+--delimiter //
+DO $$
+DECLARE q1 int := 42; val int;
+BEGIN
+  SELECT q1 INTO val FROM bill;
+  RAISE NOTICE 'session %', val;
+END $$//
+--delimiter ;
+SET plpgsql.variable_conflict = use_variable;
+--delimiter //
+--error 42702
+DO $$
+#variable_conflict error
+DECLARE q1 int := 42; val int;
+BEGIN
+  SELECT bill.q1 INTO val FROM bill;
+  RAISE NOTICE 'qualified %', val;
+  SELECT q1 INTO val FROM bill;
+END $$//
+--delimiter ;
+RESET plpgsql.variable_conflict;
+DROP TABLE bill;

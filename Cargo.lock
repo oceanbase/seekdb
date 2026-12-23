@@ -1538,6 +1538,7 @@ dependencies = [
  "sql-function",
  "sql-session",
  "sql-types",
+ "stacker",
  "storage-row",
  "tempfile",
  "thiserror",
@@ -1558,11 +1559,14 @@ dependencies = [
 name = "sql-function"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "charset",
  "fastrand",
+ "hex",
  "json",
  "pg_interval",
  "regex",
+ "sha2",
  "sql-session",
  "sql-types",
  "values",
@@ -1578,6 +1582,19 @@ version = "0.1.0"
 dependencies = [
  "charset",
  "serde",
+]
+
+[[package]]
+name = "stacker"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "psm",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

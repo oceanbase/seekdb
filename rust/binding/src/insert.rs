@@ -536,7 +536,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                     AssignmentValue::Default
                 } else {
                     let operand = OperandInput::read(value, context)?;
-                    if !is_insert_scalar(&operand, false) {
+                    if !is_insert_scalar(&operand, context.catalog_types) {
                         return None;
                     }
                     match operand.bind(&scope, context, ColumnScope::FieldList, catalog) {
@@ -608,6 +608,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Constant(_)
         | OperandInput::Temporal(..) | OperandInput::StatementTimestamp { .. }
         | OperandInput::Parameter(_)
+        | OperandInput::PlVariable { .. }
         | OperandInput::Column(_)
         | OperandInput::InsertedColumn(_) => true,
         OperandInput::BinaryOperator { operands, .. } => operands

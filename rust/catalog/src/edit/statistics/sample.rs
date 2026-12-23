@@ -65,7 +65,7 @@ impl Dimension {
             let key = if let ScalarValueView::NamedEnum { member, .. } = view {
                 member.0.to_be_bytes().to_vec()
             } else {
-                row_store::equality_key(std::slice::from_ref(value))
+                row_store::equality_key(std::slice::from_ref(value), &[row_store::KeyFormat::new(ty)])
                     .map_err(|_| Error::UnsupportedConstraint)?
                     .ok_or(Error::InvalidCatalog)?
             };

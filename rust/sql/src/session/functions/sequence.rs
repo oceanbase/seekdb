@@ -74,6 +74,9 @@ impl Calls<'_> {
                     )
                     .into());
                 }
+                if self.session.in_parallel() {
+                    return Err(crate::diagnostic::parallel_write("setval()"));
+                }
                 let value = value
                     .as_i64()
                     .map_err(scalar::Error::from)?

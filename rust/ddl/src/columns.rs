@@ -26,6 +26,7 @@ pub enum ExpressionUse {
     Check,
     Policy,
     Index,
+    IndexPredicate,
     Statistics,
     Routine,
     Assignment(sql_types::SqlType),

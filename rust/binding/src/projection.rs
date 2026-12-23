@@ -74,6 +74,9 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
             break;
         }
     }
+    if input.unparenthesized().record_values().is_some() {
+        return b"row";
+    }
     if let Some((_, name)) = input.record_field() {
         return name.as_bytes();
     }

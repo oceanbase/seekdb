@@ -1,0 +1,11 @@
+Warnings:
+NOTICE	00000	descending 5, found f
+NOTICE	00000	descending 3, found f
+NOTICE	00000	descending 1, found f
+NOTICE	00000	outer 42, found t
+NOTICE	00000	empty f
+NOTICE	00000	upper 2147483646
+NOTICE	00000	lower -2147483647
+Warnings:
+NOTICE	00000	pair 3 hello
+NOTICE	00000	computed 26

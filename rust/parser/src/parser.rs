@@ -32,6 +32,22 @@ struct Parameters {
 }
 
 impl Parsed {
+    pub fn take_current_of(&mut self) -> Option<String> {
+        let write = if self.root.kind == Kind::Returning {
+            self.root.children.first_mut()?
+        } else {
+            &mut self.root
+        };
+        if !matches!(write.kind, Kind::Update | Kind::Delete) {
+            return None;
+        }
+        let index = write.children.iter().position(|node| {
+            node.kind == Kind::Where && matches!(node.children.as_slice(), [expr] if expr.kind == Kind::CurrentOf)
+        })?;
+        let condition = write.children.remove(index);
+        Some(String::from_utf8_lossy(condition.children[0].as_text()).into_owned())
+    }
+
     /// Restrict an inline SQL function to one projection. Positional
     /// parameters and named arguments then share the same binding scope.
     pub fn sql_function_body(&mut self, names: &[String]) -> Option<&Node> {
@@ -61,48 +77,86 @@ impl Parsed {
 
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
-    pub fn bind_locals(&mut self, names: &[String]) -> Vec<usize> {
-        fn bind(node: &mut Node, names: &[String], used: &mut Vec<usize>) {
-            let Some(slot) = local_slot(node, names) else {
-                for child in &mut node.children {
-                    bind(child, names, used);
+    pub fn bind_locals<T: PartialEq>(
+        &mut self,
+        mode: crate::VariableConflict,
+        lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+    ) -> Result<Vec<T>, (String, usize)> {
+        fn bind<T: PartialEq>(
+            node: &mut Node,
+            mode: crate::VariableConflict,
+            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+            used: &mut Vec<T>,
+            sort_key: bool,
+        ) -> Result<(), (String, usize)> {
+            let Some(slot) = local_slot(node, lookup) else {
+                if node.kind == Kind::Parameter {
+                    return Err((String::from_utf8_lossy(node.as_text()).into_owned(), node.start));
                 }
-                return;
+                for (index, child) in node.children.iter_mut().enumerate() {
+                    match (node.kind, index) {
+                        (Kind::InsertColumns, _) | (Kind::Assignment, 0)
+                            if child.kind != Kind::ArrayTarget => continue,
+                        (Kind::ArrayTarget, 0) => continue,
+                        _ => {}
+                    }
+                    bind(child, mode, lookup, used, node.kind == Kind::SortKey && index == 0)?;
+                }
+                return Ok(());
             };
-            let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
+            let index = used.iter().position(|i| *i == slot).unwrap_or_else(|| {
                 used.push(slot);
                 used.len() - 1
             });
-            node.kind = Kind::Parameter;
-            node.children.clear();
-            node.value = index as u64;
-            node.text = format!("${}", index + 1).into();
+            let mut parameter = Node::new(Kind::Parameter, Vec::new()).value(index as u64);
+            parameter.text = format!("${}", index + 1).into();
+            parameter.start = node.start;
+            parameter.end = node.end;
+            if node.column_path().is_some_and(|path| {
+                mode != crate::VariableConflict::UseVariable || (sort_key && path.len() == 1)
+            }) {
+                let original = std::mem::replace(node, Node::new(Kind::PlVariable, Vec::new()));
+                node.start = original.start;
+                node.end = original.end;
+                node.children = vec![original, parameter];
+                node.value = mode as u64;
+            } else {
+                *node = parameter;
+            }
+            Ok(())
         }
-        fn local_slot(node: &Node, names: &[String]) -> Option<usize> {
-            if let Some([name]) = node.column_path() {
-                return names.iter().position(|s| s.as_bytes() == name.as_text());
+
+        fn local_slot<T>(
+            node: &Node,
+            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+        ) -> Option<T> {
+            fn name(node: &Node) -> Option<&str> {
+                std::str::from_utf8(node.as_text()).ok()
             }
-            // A trigger argument is a zero-based PL/pgSQL array element.
-            // Resolve constant subscripts before descending into the array.
-            if node.kind != Kind::Function || !names.iter().any(|s| s.ends_with(']')) {
-                return None;
+            if node.kind == Kind::Parameter && node.as_text().starts_with(b"$") {
+                return lookup(None, name(node)?, None);
             }
-            let [call, args] = node.children.as_slice() else { return None };
-            let [function] = call.children.as_slice() else { return None };
-            let [value, index] = args.children.as_slice() else { return None };
-            let [name] = value.column_path()? else { return None };
-            let index = index.literal()?;
-            if function.as_text() != b"element_at" || index.kind != crate::ast::LiteralKind::Integer {
-                return None;
+            if let Some(path) = node.column_path() {
+                return match path {
+                    [value] => lookup(None, name(value)?, None),
+                    [label, value] => lookup(Some(name(label)?), name(value)?, None),
+                    [label, record, field] => lookup(Some(name(label)?), name(record)?, Some(name(field)?)),
+                    _ => None,
+                };
             }
-            let label = format!("{}[{}]", std::str::from_utf8(name.as_text()).ok()?, index.integer);
-            names.iter().position(|s| s == &label)
+            None
         }
+
         let mut used = Vec::new();
-        bind(&mut self.root, names, &mut used);
+        if matches!(
+            self.root.kind,
+            Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
+        ) {
+            bind(&mut self.root, mode, &lookup, &mut used, false)?;
+        }
         self.parameters.count = used.len();
         self.parameters.ordinal = !used.is_empty();
-        used
+        Ok(used)
     }
 
     pub fn root(&self) -> &Node { &self.root }
@@ -114,6 +168,19 @@ impl Parsed {
         }
     }
     pub fn parameters(&self) -> usize { self.parameters.count }
+    pub fn first_unbound_parameter(&self, supplied: usize) -> Option<(usize, usize)> {
+        let mut pending = vec![&self.root];
+        let mut first = None;
+        while let Some(node) = pending.pop() {
+            if node.kind == Kind::Parameter && node.value as usize >= supplied
+                && first.is_none_or(|(_, offset)| node.start < offset)
+            {
+                first = Some((node.value as usize + 1, node.start));
+            }
+            pending.extend(&node.children);
+        }
+        first
+    }
     pub fn has_ordinal_parameters(&self) -> bool { self.parameters.ordinal }
     pub fn named_parameters(&self) -> bool { self.parameters.named }
     pub fn is_pl(&self) -> bool { self.pl }
@@ -126,6 +193,28 @@ impl Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pl_parameters_share_slots_and_reject_unknown_ordinals() {
+        let statement = |sql: &[u8]| parse(
+            sql, SqlMode { postgres: true, ..Default::default() },
+            ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let lookup = |label: Option<&str>, name: &str, field: Option<&str>| match (label, name, field) {
+            (None, "$2" | "v", None) | (Some("f"), "v", None) => Some(7),
+            (Some("b"), "v", None) => Some(3),
+            (Some("b"), "r", Some("v")) => Some(8),
+            _ => None,
+        };
+        let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v, b.r.v FROM t");
+        assert_eq!(query.bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [7, 3, 8]);
+        assert_eq!(query.parameters(), 3);
+        for sql in [b"INSERT INTO t(v) VALUES (1)".as_slice(), b"UPDATE t SET v = 1"] {
+            assert!(statement(sql).bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap().is_empty());
+        }
+        assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [3, 7]);
+        assert_eq!(statement(b"SELECT v,$1").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap_err(), ("$1".into(), 9));
+    }
 
     #[test]
     fn expression_returns_operator_tree_or_diagnostic_span() {

@@ -1,0 +1,9 @@
+Warnings:
+WARNING	P0003	query returned more than one row
+NOTICE	00000	first 10 20
+NOTICE	00000	row 10 20
+WARNING	42804	number of source and target fields in assignment does not match
+NOTICE	00000	single 42 <NULL>
+Warnings:
+NOTICE	00000	many P0003
+NOTICE	00000	width 42804

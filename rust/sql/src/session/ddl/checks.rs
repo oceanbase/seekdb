@@ -153,7 +153,7 @@ impl Session {
             let location = match usage {
                 ddl::ExpressionUse::Check => "check constraints",
                 ddl::ExpressionUse::Policy => "policy expressions",
-                ddl::ExpressionUse::Index => "index expressions",
+                ddl::ExpressionUse::Index | ddl::ExpressionUse::IndexPredicate => "index expressions",
                 ddl::ExpressionUse::Statistics => "statistics expressions",
                 ddl::ExpressionUse::Routine => "procedure expressions",
                 ddl::ExpressionUse::Assignment(_) => "column expressions",
@@ -163,16 +163,28 @@ impl Session {
                 format!("set-returning functions are not allowed in {location}"),
             ).into());
         }
+        fn requires_session(expr: &query::Expr) -> bool {
+            matches!(expr, query::Expr::Call { sql: Some(def), .. }
+                if !matches!(def.body, query::FunctionBody::Expression(_)))
+                || expr.any_child(requires_session)
+        }
+        // Constant PL predicates are folded by CREATE INDEX under the
+        // owner's restricted session, before any row is processed.
+        let foldable = matches!(usage, ddl::ExpressionUse::IndexPredicate)
+            && !value.depends_on_row() && !value.uses_parameter();
+        if !foldable && requires_session(&value) {
+            return Err(sql_error::unsupported());
+        }
         if let ddl::ExpressionUse::Assignment(ty) = usage {
             return binding::assignment_expression(&lookup, value, ty);
         }
-        let value = if matches!(usage, ddl::ExpressionUse::Index) {
+        let index = matches!(usage, ddl::ExpressionUse::Index | ddl::ExpressionUse::IndexPredicate);
+        let value = if index {
             resolver.prepare_index_expression(value)?
         } else {
             value
         };
-        if matches!(usage, ddl::ExpressionUse::Index)
-            && value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
+        if index && value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
         {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_OBJECT_DEFINITION,

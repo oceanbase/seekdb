@@ -163,7 +163,7 @@ impl Session {
                     if_exists: false,
                     commands,
                 };
-                self.alter_table(&ddl, target, changes, &mut table_notices, &mut None)
+                self.alter_table(&ddl, target, changes, &mut table_notices, &Default::default())
             },
         )?;
         super::report_dropped(dropped, notices);

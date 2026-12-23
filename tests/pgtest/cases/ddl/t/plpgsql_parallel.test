@@ -1,0 +1,83 @@
+--disable_query_log
+SHOW debug_parallel_query;
+SET debug_parallel_query = true;
+SHOW debug_parallel_query;
+--error 22023
+SET debug_parallel_query = 'reg';
+RESET debug_parallel_query;
+CREATE TABLE gather_values (n int);
+INSERT INTO gather_values VALUES (10);
+CREATE SEQUENCE gather_sequence;
+--delimiter //
+CREATE FUNCTION gather_divisor(x int) RETURNS int LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN RETURN 42 / x; END $$//
+CREATE FUNCTION gather_exception() RETURNS text LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN
+  PERFORM gather_divisor(0);
+  RETURN 'missed';
+EXCEPTION WHEN division_by_zero THEN RETURN 'caught';
+END $$//
+CREATE FUNCTION gather_read() RETURNS int LANGUAGE plpgsql PARALLEL SAFE AS $$
+DECLARE result int;
+BEGIN SELECT max(n) INTO result FROM gather_values; RETURN result; END $$//
+CREATE FUNCTION gather_insert() RETURNS int LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN INSERT INTO gather_values VALUES (12); RETURN 12; END $$//
+CREATE FUNCTION gather_restricted() RETURNS int LANGUAGE plpgsql PARALLEL RESTRICTED AS $$
+BEGIN INSERT INTO gather_values VALUES (14); RETURN 14; END $$//
+CREATE FUNCTION gather_unsafe() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO gather_values VALUES (15); RETURN 15; END $$//
+CREATE FUNCTION gather_next() RETURNS bigint LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN RETURN nextval('gather_sequence'); END $$//
+CREATE FUNCTION gather_set() RETURNS text LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN RETURN set_config('debug_parallel_query', 'off', false); END $$//
+--delimiter ;
+SET debug_parallel_query = on;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_exception();
+SELECT gather_exception() AS trapped;
+EXPLAIN (COSTS OFF) SELECT gather_divisor(2);
+SELECT gather_divisor(2) AS answer;
+--error 22012
+SELECT gather_divisor(0);
+--error 25000
+SELECT gather_insert();
+--error 25000
+SELECT gather_next();
+--error 25000
+SELECT gather_set();
+EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_restricted();
+--error 25000
+SELECT gather_restricted();
+EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_unsafe();
+SELECT gather_unsafe() AS written;
+SELECT n FROM gather_values ORDER BY n;
+SELECT nextval('gather_sequence') AS first_value;
+BEGIN;
+INSERT INTO gather_values VALUES (40);
+SET LOCAL debug_parallel_query = regress;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_read();
+SELECT gather_read() AS inside_transaction;
+ROLLBACK;
+SHOW debug_parallel_query;
+SET debug_parallel_query = regress;
+--error 25000
+SELECT gather_insert();
+SELECT gather_read() AS after_rollback;
+SET debug_parallel_query = on;
+SET max_parallel_workers_per_gather = 0;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_insert();
+SELECT gather_insert() AS no_workers;
+RESET max_parallel_workers_per_gather;
+RESET debug_parallel_query;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_exception();
+SELECT gather_restricted() AS ordinary;
+SELECT n FROM gather_values ORDER BY n;
+DROP FUNCTION gather_set();
+DROP FUNCTION gather_next();
+DROP FUNCTION gather_unsafe();
+DROP FUNCTION gather_restricted();
+DROP FUNCTION gather_insert();
+DROP FUNCTION gather_read();
+DROP FUNCTION gather_exception();
+DROP FUNCTION gather_divisor(int);
+DROP SEQUENCE gather_sequence;
+DROP TABLE gather_values;

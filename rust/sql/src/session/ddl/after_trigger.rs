@@ -17,59 +17,28 @@
 //! the outer transaction to run with a different security context.
 
 use super::Session;
-use crate::rows::{Access, AfterTrigger, DeferredChecks};
+use crate::rows::{AfterTrigger, DeferredChecks, TriggerCall};
+use crate::session::AttemptSettings;
 
 impl Session {
-    pub(in crate::session) fn after_rows(
+    pub(crate) fn defer_insert(
         &self,
-        access: &Access<'_>,
-        table: &catalog::Relation,
-        event: catalog::TriggerEvent,
-        rows: u64,
+        call: &TriggerCall<'_>,
+        settings: &AttemptSettings,
         pending: &mut DeferredChecks,
-    ) -> error::Result<()> {
-        if rows == 0 {
-            return Ok(());
+    ) -> error::Result<bool> {
+        if self.deferred.immediate {
+            return Ok(false);
         }
-        for trigger in table.row_triggers(event).filter(|t| t.deferred) {
-            let catalog::TriggerProgram::Perform { line, query } = &trigger.program else {
-                return Err(catalog::Error::InvalidCatalog.into());
-            };
-            let action = AfterTrigger {
-                relation: table.oid(),
-                role: access.actor()?,
-                function: trigger.function.clone(),
-                query: query.clone(),
-                line: *line,
-                rows,
-            };
-            if self.deferred.immediate {
-                self.fire_after_trigger(access, &action)?;
-            } else {
-                self.check_restricted("fire deferred trigger")?;
-                pending.queue(action);
-            }
-        }
-        Ok(())
-    }
-
-    fn fire_after_trigger(&self, access: &Access<'_>, action: &AfterTrigger) -> error::Result<()> {
-        for _ in 0..action.rows {
-            if let Err(error) = self.perform(access, &action.query) {
-                let mut report = crate::diagnostic::into_diagnostic(error)?;
-                let query = std::str::from_utf8(&action.query)?.trim();
-                let frame = format!(
-                    "SQL statement \"{query}\"\nPL/pgSQL function {}() line {} at PERFORM",
-                    action.function, action.line
-                );
-                report.context = Some(match report.context {
-                    Some(inner) => format!("{inner}\n{frame}"),
-                    None => frame,
-                });
-                return Err(report.into());
-            }
-        }
-        Ok(())
+        self.check_restricted("fire deferred trigger")?;
+        let current = settings.snapshot();
+        pending.queue(AfterTrigger {
+            table: call.table.clone(),
+            trigger: call.action.name.clone(),
+            role: catalog::Oid(current.as_deref().unwrap_or(&self.settings).current_role()),
+            new: call.new.ok_or_else(sql_error::invalid_row)?.to_vec(),
+        });
+        Ok(true)
     }
 
     pub(in crate::session) fn validate_pending(
@@ -77,24 +46,38 @@ impl Session {
         tx: &engine::Transaction,
         pending: &DeferredChecks,
     ) -> error::Result<()> {
-        for action in pending.pending_triggers() {
-            let outer = Access {
-                owner: Some(tx),
-                instance: &self.instance,
-                path: self.search_path(),
-                snapshot: self.instance.engine().snapshot(Some(tx))?,
-                bindings: Default::default(),
-                reads: None,
-                settings: Some((self.config.as_ref(), &self.settings)),
-            };
-            let settings = self.routine_settings(&outer, action.role)?;
-            let access = Access {
-                path: catalog::SearchPath::new(settings.search_path(), settings.current_user()),
-                settings: Some((self.config.as_ref(), &settings)),
-                ..outer
-            };
-            self.fire_after_trigger(&access, action)?;
+        // A trigger can enqueue more events. Finish the current batch before
+        // firing those events, without recursing through the trigger chain.
+        let mut next = self.fire_pending(tx, pending)?;
+        while !next.pending_triggers().is_empty() {
+            next = self.fire_pending(tx, &next)?;
         }
-        pending.validate(&self.instance, tx, self.search_path())
+        next.validate(&self.instance, tx, self.search_path())
+    }
+
+    fn fire_pending(
+        &self,
+        tx: &engine::Transaction,
+        pending: &DeferredChecks,
+    ) -> error::Result<DeferredChecks> {
+        let mut nested = DeferredChecks::default();
+        for event in pending.pending_triggers() {
+            let table = &event.table;
+            let action = table.row_triggers(catalog::TriggerEvent::Insert)
+                .find(|t| t.name == event.trigger).ok_or(catalog::Error::InvalidCatalog)?;
+            let settings = AttemptSettings::default();
+            let state = self.routine_settings(&self.environment(tx, &settings).access()?, event.role)?;
+            settings.restore(Some(state.into()));
+            self.run_trigger(tx, TriggerCall {
+                transitions: None,
+                table,
+                event: catalog::TriggerEvent::Insert,
+                action,
+                old: None,
+                new: Some(&event.new),
+            }, &settings, &mut nested)?;
+        }
+        pending.validate(&self.instance, tx, self.search_path())?;
+        Ok(nested)
     }
 }

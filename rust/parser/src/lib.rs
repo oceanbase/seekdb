@@ -14,6 +14,9 @@
 
 mod access;
 mod batch;
+mod block;
+mod cursor;
+pub use cursor::{CursorCommand, CursorMotion};
 mod budget;
 mod literal_context;
 mod prefix;
@@ -94,9 +97,17 @@ pub use embedded_sql::{
     rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands,
     ParameterDefaultExpression, PlSqlExpression,
 };
+pub use block::{
+    block_query_command, Block, BlockAction, BlockAssignmentExpr, BlockDeclaration, BlockDeclarationKind,
+    BlockExpr, BlockForSource, BlockInto, BlockLoop, BlockLoopKind, BlockName, BlockStatement, BlockVariable,
+    BlockHandler, BlockCondition, CursorAction, CursorArgument, CursorDeclaration,
+    CursorDirection, CursorOpen, CursorParameter, CursorRef, CursorSource,
+    BlockTypeModifier, BlockVariableType, RaiseField, RaiseLevel, RaiseOption, RaiseSource, VariableConflict,
+};
 pub use grammar::{
-    anonymous_block, routine_commands, RoutineCommand, guarded_return, GuardedReturn, postgres_object_name, record_body, row_trigger_inserts, scalar_body, transition_loop,
-    after_trigger, trigger_program, BlockStatement, RecordBody, ScalarBody, TransitionLoop,
+    routine_commands, RoutineCommand,
+    anonymous_block, block_returning, postgres_object_name, record_body,
+    RecordBody,
 };
 pub use inspect::{
     expression_root_function, generated_column_metadata, inspect_expression, syntax_literals,

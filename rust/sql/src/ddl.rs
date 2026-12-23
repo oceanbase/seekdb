@@ -109,11 +109,12 @@ pub(crate) enum DdlStatement<'sql> {
         bound: &'sql Node,
     },
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
+    CommentFunction(parser::FunctionReference<'sql>, Option<&'sql str>),
     CommentDomainConstraint(TableReference<'sql>, &'sql str, Option<&'sql str>),
     Cast(parser::CastSyntax<'sql>, DropBehavior),
     BinaryOperator(parser::OperatorSyntax<'sql>, DropBehavior),
     OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
-    Block(&'sql [u8]),
+    Block(&'sql [u8], parser::Span),
     Trigger(parser::StatementTrigger<'sql>),
     Aggregate(parser::TableNameSyntax<'sql>, &'sql parser::Node, parser::TableNameSyntax<'sql>, &'sql parser::Node),
     Call(parser::TableNameSyntax<'sql>, &'sql [parser::Node]),
@@ -380,6 +381,11 @@ pub(crate) fn prepare_ddl<'a>(
                 bound,
             }
         }
+        NodeKind::CommentFunction => {
+            let (function, text) = node.function_comment().ok_or_else(sql_error::syntax)?;
+            let text = text.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?;
+            DdlStatement::CommentFunction(function, text)
+        }
         NodeKind::CommentRelation => {
             let (name, target, text) = node.relation_comment().ok_or_else(sql_error::syntax)?;
             let owner = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
@@ -436,7 +442,7 @@ pub(crate) fn prepare_ddl<'a>(
             let (name, args) = node.pg_call().ok_or_else(sql_error::syntax)?;
             DdlStatement::Call(name, args)
         }
-        NodeKind::PgDo => DdlStatement::Block(node.as_text()),
+        NodeKind::PgDo => DdlStatement::Block(node.as_text(), node.span()),
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>
             DdlStatement::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
         NodeKind::CreateSqlFunction | NodeKind::AlterSqlFunction | NodeKind::DropSqlFunction => {

@@ -110,6 +110,10 @@ pub enum TypeInfo {
     Composite {
         oid: Oid,
     },
+    Range {
+        oid: Oid,
+        subtype: Oid,
+    },
     RecordArray {
         oid: Oid,
         element: Oid,
@@ -149,6 +153,19 @@ impl SqlType {
 
     pub fn is_composite(&self) -> bool {
         matches!(self.type_info(), Some(TypeInfo::Composite { .. }))
+    }
+
+    pub fn range(oid: Oid, subtype: Oid) -> Option<Self> {
+        (user_defined(oid) && subtype != Oid::INVALID && oid != subtype)
+            .then(|| Self::shared(TypeInfo::Range { oid, subtype }))
+    }
+
+    pub fn range_subtype(&self) -> Option<Oid> {
+        match self.type_info() {
+            Some(TypeInfo::Range { subtype, .. }) => Some(*subtype),
+            _ if self.builtin() == Some(Oid::INT4_RANGE) => Some(Oid::INT4),
+            _ => None,
+        }
     }
 
     pub fn record_array(oid: Oid, element: Oid) -> Option<Self> {
