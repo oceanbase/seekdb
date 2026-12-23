@@ -1585,9 +1585,7 @@ impl Session {
         }
         let options = write.settings.explain_write.ok_or_else(sql_error::invalid_row)?;
         let display = named.map_or(&[][..], |n| n.display);
-        let mut run = super::explain::Analysis {
-            session: self, control, pending, values: parameters, buffers: options.buffers, reads: 0,
-        };
+        let mut run = super::explain::Analysis::new(self, control, pending, parameters, options);
         let (common, definitions) = super::explain::definitions(access, write.into(), types, options.verbose,
             display, Some(&mut run), Some(cte::Writes { writer, after }))?;
         let measured = (run.reads, definitions);
@@ -1680,6 +1678,9 @@ impl Session {
         &mut self, mut write: crate::WriteSource<'_>, metadata: &super::PreparedMetadata,
         values: &[ScalarValue], options: parser::query::PgExplainOptions,
     ) -> error::Result<super::QueryRows> {
+        if options.timing || options.summary {
+            return Err(sql_error::unsupported());
+        }
         write.settings.explain_write = Some(options);
         let types = binding::state::Parameters::Prepared(&metadata.parameters);
         let generic = values.is_empty() || self.force_generic_plan();

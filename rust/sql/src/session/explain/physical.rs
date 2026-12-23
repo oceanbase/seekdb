@@ -956,6 +956,8 @@ pub(super) enum Runtime<T = u64> {
         rows: T,
         loops: u64,
         removed: Option<T>,
+        // Accumulate nanoseconds, then expose per-loop milliseconds.
+        timing: Option<[T; 2]>,
     },
 }
 
@@ -976,6 +978,7 @@ impl Runtime {
             rows,
             loops,
             removed,
+            timing: None,
         }
     }
 
@@ -990,12 +993,14 @@ impl Runtime {
                 rows,
                 loops,
                 removed,
+                timing,
             } => {
                 let average = |n: u64| n as f64 / loops as f64;
                 Runtime::Measured {
                     rows: average(rows),
                     loops,
                     removed: removed.map(average),
+                    timing: timing.map(|pair| pair.map(|ns| average(ns) / 1_000_000.0)),
                 }
             }
         }
@@ -1639,11 +1644,14 @@ impl<'a> Description<'a> {
                                         removed.and_then(|n| n.checked_sub(s.recheck_removed?));
                                 }
                             }
-                            Runtime::measured(
-                                s.rows,
-                                s.loops,
-                                removed.filter(|_| !step.filter.is_empty()),
-                            )
+                            Runtime::Measured {
+                                rows: s.rows,
+                                loops: s.loops,
+                                removed: removed.filter(|_| !step.filter.is_empty()),
+                                timing: s.elapsed().and_then(|(startup, total)| {
+                                    Some([startup.as_nanos().try_into().ok()?, total.as_nanos().try_into().ok()?])
+                                }),
+                            }
                         }
                         Some(_) => Runtime::NeverExecuted,
                         None => Runtime::NeverExecuted,

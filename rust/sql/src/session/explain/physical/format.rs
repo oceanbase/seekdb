@@ -292,8 +292,13 @@ impl Plan {
                     rows,
                     loops,
                     removed,
+                    timing,
                 } => {
-                    line.push_str(&format!(" (actual rows={rows:.2} loops={loops})"));
+                    line.push_str(" (actual");
+                    if let Some([startup, total]) = timing {
+                        line.push_str(&format!(" time={startup:.3}..{total:.3}"));
+                    }
+                    line.push_str(&format!(" rows={rows:.2} loops={loops})"));
                     rejected = removed.filter(|n| *n > 0.0);
                 }
                 Runtime::NotRequested | Runtime::Unavailable => {}
@@ -921,7 +926,12 @@ impl Plan {
                     rows,
                     loops,
                     removed,
+                    timing,
                 } => {
+                    if let Some([startup, total]) = timing {
+                        plan["Actual Startup Time"] = json!(startup);
+                        plan["Actual Total Time"] = json!(total);
+                    }
                     plan["Actual Rows"] = json!(rows);
                     plan["Actual Loops"] = json!(loops);
                     if let Some(n) = removed {

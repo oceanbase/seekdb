@@ -13,75 +13,40 @@
 // limitations under the License.
 
 //! PostgreSQL JSON plans, derived from the same physical tree as execution.
-use super::{system_view, Access, Oid, QueryRows};
-use crate::{
-    rows::DeferredChecks,
-    session::{functions, parallel::Mode, ReadPlan, Session},
-};
-use executor::{ExecContext, PlanMetrics};
+use super::{system_view, Oid, QueryRows};
 use serde_json::{json, Value};
-use values::ScalarValue;
-
-pub(in crate::session) struct Analysis<'a> {
-    pub session: &'a Session,
-    pub control: ExecContext<'a>,
-    pub pending: &'a mut DeferredChecks,
-    pub values: &'a [ScalarValue],
-    pub buffers: bool,
-    pub reads: u64,
-}
-
-impl Analysis<'_> {
-    pub(super) fn run(
-        &mut self,
-        access: &Access<'_>,
-        plan: &ReadPlan,
-        metrics: &PlanMetrics,
-        materialize: bool,
-        mode: Mode,
-    ) -> error::Result<(Vec<Vec<ScalarValue>>, Option<(usize, u64)>)> {
-        let checks = Default::default();
-        let functions = functions::Calls::new(self.session, access).with_checks(&checks);
-        let mut rows = Vec::new();
-        let mut retained = 0;
-        let control = self.control.with_metrics(metrics);
-        let mut delivered = 0;
-        let start = engine::thread_block_reads();
-        let worker_reads = functions.run_read(plan, self.values, control, mode, |batch| {
-            delivered += batch.len() as u64;
-            if materialize {
-                control.account_rows(&mut retained, &batch)?;
-                rows.extend(batch);
-            }
-            Ok(())
-        })?;
-        self.reads += engine::thread_block_reads().wrapping_sub(start) + worker_reads.unwrap_or(0);
-        self.pending.append(checks.into_inner());
-        Ok((
-            rows,
-            matches!(mode, Mode::SingleCopy { .. }).then_some((usize::from(worker_reads.is_some()), delivered)),
-        ))
-    }
-}
 
 pub(in crate::session) fn json_columns() -> Vec<crate::SelectColumn> {
     vec![system_view::column(b"QUERY PLAN", Oid::JSON)]
 }
 
-pub(in crate::session) fn output(mut main: Value, reads: Option<u64>) -> error::Result<QueryRows> {
+pub(in crate::session) fn output(main: Value, reads: Option<u64>) -> error::Result<QueryRows> {
+    analyzed(main, reads, None)
+}
+
+pub(super) fn analyzed(
+    mut main: Value,
+    reads: Option<u64>,
+    summary: Option<[f64; 2]>,
+) -> error::Result<QueryRows> {
     if let Some(reads) = reads {
         main["Shared Read Blocks"] = json!(reads);
     }
-    documents(std::iter::once(main))
+    let mut result = document(main);
+    if let Some([planning, execution]) = summary {
+        result["Planning Time"] = json!(planning);
+        result["Execution Time"] = json!(execution);
+    }
+    rows(&Value::Array(vec![result]).to_string())
 }
 
-// json! converts interpolated Values through Serialize, which would
-// rebuild the entire subtree just to wrap it in a single "Plan" field.
+// Wrap the existing tree without serializing its children again.
+fn document(plan: Value) -> Value {
+    Value::Object(serde_json::Map::from_iter([("Plan".to_owned(), plan)]))
+}
+
 pub(super) fn documents(plans: impl Iterator<Item = Value>) -> error::Result<QueryRows> {
-    let documents = plans
-        .map(|plan| Value::Object(serde_json::Map::from_iter([("Plan".to_owned(), plan)])))
-        .collect();
-    rows(&Value::Array(documents).to_string())
+    rows(&Value::Array(plans.map(document).collect()).to_string())
 }
 
 pub(in crate::session) fn rows(text: &str) -> error::Result<QueryRows> {

@@ -285,13 +285,22 @@ impl Runtime {
                     rows: a,
                     loops: n,
                     removed: left,
+                    timing: first,
                 },
                 Measured {
                     rows: b,
                     loops: m,
                     removed: right,
+                    timing: second,
                 },
-            ) => Self::measured(a + b, n + m, left.zip(right).map(|(x, y)| x + y)),
+            ) => Measured {
+                rows: a + b,
+                loops: n + m,
+                removed: left.zip(right).map(|(x, y)| x + y),
+                timing: first.zip(second).and_then(|([a, b], [c, d])| {
+                    Some([a.checked_add(c)?, b.checked_add(d)?])
+                }),
+            },
             _ => Unavailable,
         }
     }

@@ -45,11 +45,15 @@ pub(in crate::session) fn observed_write(
     let (action, rows) = if let Some(run) = run {
         let writes = writes.ok_or_else(sql_error::unsupported)?;
         let writer = &mut writes.writer.nested();
+        let planning = explain::Summary::start(&run.summary);
         let mut plan = run.session.bind_mutation(access, writer, write, types, super::RuleScope::Definition, &[])?;
         let parameters = crate::relation_names::bind(access, types, run.values)?;
+        explain::Summary::planned(&mut run.summary, planning);
+        let execution = explain::Summary::start(&run.summary);
         let start = engine::thread_block_reads();
         let (result, action) = run.session.run_action(access, writer, run.control, run.pending, writes.after,
             write, &mut plan, &parameters, &[], 0)?;
+        explain::Summary::executed(&mut run.summary, execution);
         run.reads += engine::thread_block_reads().wrapping_sub(start);
         if result.settings.is_some() {
             return Err(sql_error::unsupported());
@@ -70,26 +74,22 @@ impl Session {
         params: (Parameters<'_>, &[ScalarValue]), options: PgExplainOptions,
     ) -> error::Result<QueryRows> {
         if query.node.requires_cte_materialization() && super::commands::has_commands(query) {
+            if options.timing || options.summary {
+                return Err(sql_error::unsupported());
+            }
             query.settings.explain_write = Some(options);
             return self.execute_writable_query(access, writer, control, pending, query, params);
         }
-        let mut run = explain::Analysis {
-            session: self, control, pending, values: params.1, buffers: options.buffers, reads: 0,
-        };
+        let mut run = explain::Analysis::new(self, control, pending, params.1, options);
         let mut after = (query.node.requires_cte_materialization()
             && query.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()))
             .then(AfterQueue::default);
         let writes = after.as_mut().map(|after| Writes { writer, after });
         let plan = explain::read(access, query, params.0, options.verbose, Some(&mut run), writes)?;
-        let reads = run.buffers.then_some(run.reads);
         if let Some(after) = after {
-            after.finish(access, writer, pending)?;
+            after.finish(access, writer, run.pending)?;
         }
-        if options.json {
-            explain::json_output(plan.json(), reads)
-        } else {
-            Ok(explain::text(plan))
-        }
+        run.output(plan)
     }
 
 

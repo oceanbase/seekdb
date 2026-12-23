@@ -17,9 +17,9 @@ mod json_plan;
 mod physical;
 mod measured;
 pub(crate) use measured::{ViewInput, WriteSourcePlan};
-pub(super) use measured::{definitions, plan_input, read, text};
+pub(super) use measured::{definitions, plan_input, read, text, Analysis, Summary};
 pub(super) mod mutation;
-pub(super) use json_plan::{output as json_output, rows as json_rows, Analysis, json_columns};
+pub(super) use json_plan::{output as json_output, rows as json_rows, json_columns};
 
 use super::{Access, Oid, Parameters, QueryRows};
 use crate::system_view;

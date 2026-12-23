@@ -12,11 +12,125 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! TEXT ANALYZE validates one complete description before executing the plan.
+//! Prepare the description before execution, then attach the observations from that run.
 use super::*;
 use crate::select;
-use crate::session::parallel::Mode;
-use executor::PlanMetrics;
+use crate::rows::DeferredChecks;
+use crate::session::{functions, parallel::Mode, ReadPlan, Session};
+use executor::{ExecContext, PlanMetrics};
+use parser::query::PgExplainOptions;
+use std::time::{Duration, Instant};
+use values::ScalarValue;
+
+pub(in crate::session) struct Analysis<'a> {
+    pub session: &'a Session,
+    pub control: ExecContext<'a>,
+    pub pending: &'a mut DeferredChecks,
+    pub values: &'a [ScalarValue],
+    options: PgExplainOptions,
+    pub summary: Option<Summary>,
+    pub reads: u64,
+}
+
+#[derive(Default)]
+pub(in crate::session) struct Summary {
+    planning: Duration,
+    execution: Duration,
+}
+
+impl Summary {
+    pub(in crate::session) fn start(summary: &Option<Self>) -> Option<Instant> {
+        summary.as_ref().map(|_| Instant::now())
+    }
+
+    pub(in crate::session) fn planned(summary: &mut Option<Self>, start: Option<Instant>) {
+        if let (Some(summary), Some(start)) = (summary, start) {
+            summary.planning += start.elapsed();
+        }
+    }
+
+    pub(in crate::session) fn executed(summary: &mut Option<Self>, start: Option<Instant>) {
+        if let (Some(summary), Some(start)) = (summary, start) {
+            summary.execution += start.elapsed();
+        }
+    }
+}
+
+impl Plan {
+    pub(in crate::session) fn analyzed(
+        self,
+        json: bool,
+        reads: Option<u64>,
+        summary: Option<&Summary>,
+    ) -> error::Result<QueryRows> {
+        let times = summary.map(|s| {
+            [s.planning, s.execution].map(|d| d.as_nanos() as f64 / 1_000_000.0)
+        });
+        if json {
+            json_plan::analyzed(self.json(), reads, times)
+        } else {
+            let (columns, mut lines) = text(self);
+            if let Some([planning, execution]) = times {
+                lines.push(vec![system_view::text(format!("Planning Time: {planning:.3} ms"))]);
+                lines.push(vec![system_view::text(format!("Execution Time: {execution:.3} ms"))]);
+            }
+            Ok((columns, lines))
+        }
+    }
+}
+
+impl<'a> Analysis<'a> {
+    pub(in crate::session) fn new(
+        session: &'a Session,
+        control: ExecContext<'a>,
+        pending: &'a mut DeferredChecks,
+        values: &'a [ScalarValue],
+        options: PgExplainOptions,
+    ) -> Self {
+        Self {
+            session, control, pending, values, options,
+            summary: options.summary.then(Summary::default),
+            reads: 0,
+        }
+    }
+
+    pub(in crate::session) fn output(&self, plan: Plan) -> error::Result<QueryRows> {
+        plan.analyzed(self.options.json, self.options.buffers.then_some(self.reads), self.summary.as_ref())
+    }
+
+    fn run(
+        &mut self,
+        access: &Access<'_>,
+        plan: &ReadPlan,
+        metrics: &PlanMetrics,
+        materialize: bool,
+        mode: Mode,
+    ) -> error::Result<(Vec<Vec<ScalarValue>>, Option<(usize, u64)>)> {
+        let checks = Default::default();
+        let functions = functions::Calls::new(self.session, access).with_checks(&checks);
+        let mut rows = Vec::new();
+        let mut retained = 0;
+        let control = self.control.with_metrics(metrics);
+        let mut delivered = 0;
+        let execution = Summary::start(&self.summary);
+        let start = engine::thread_block_reads();
+        let worker_reads = functions.run_read(plan, self.values, control, mode, |batch| {
+            delivered += batch.len() as u64;
+            if materialize {
+                control.account_rows(&mut retained, &batch)?;
+                rows.extend(batch);
+            }
+            Ok(())
+        })?;
+        Summary::executed(&mut self.summary, execution);
+        self.reads += engine::thread_block_reads().wrapping_sub(start) + worker_reads.unwrap_or(0);
+        self.pending.append(checks.into_inner());
+        Ok((
+            rows,
+            matches!(mode, Mode::SingleCopy { .. }).then_some((usize::from(worker_reads.is_some()), delivered)),
+        ))
+    }
+}
 
 // A utility statement may also consume a SELECT. Bind labels as it
 // plans, then keep that exact plan alive through the caller's execution.
@@ -336,15 +450,14 @@ impl physical::Origins {
         let mode = Mode::for_plan(access, plan);
         let mut gather = None;
         if let Some(run) = analysis.as_deref_mut() {
-            let metrics = PlanMetrics::default();
+            let metrics = PlanMetrics::with_timing(run.options.timing);
             gather = run.run(access, plan, &metrics, false, mode)?.1;
             description.attach(&metrics);
         }
         let plan = description.finish_read(mode, gather, false);
-        if options.json {
-            json_output(plan.json(), analysis.filter(|r| r.buffers).map(|r| r.reads))
-        } else {
-            Ok(text(plan))
+        match analysis {
+            Some(run) => run.output(plan),
+            None => plan.rows(options.json),
         }
     }
 }
@@ -389,7 +502,11 @@ impl Reader<'_, '_, '_, '_> {
             .analysis
             .as_ref()
             .map_or(self.display, |run| run.values);
+        let start = self.analysis.as_ref().and_then(|run| Summary::start(&run.summary));
         let (plan, origins) = plan_input(scope, query, self.types, values)?;
+        if let Some(run) = self.analysis.as_deref_mut() {
+            Summary::planned(&mut run.summary, start);
+        }
         let mut description = origins
             .bound(scope, &plan, self.verbose, self.display)
             .ok_or_else(sql_error::unsupported)?;
@@ -397,7 +514,7 @@ impl Reader<'_, '_, '_, '_> {
         let mut gather = None;
         let mut rows = Vec::new();
         if let Some(run) = self.analysis.as_deref_mut() {
-            let metrics = PlanMetrics::default();
+            let metrics = PlanMetrics::with_timing(run.options.timing);
             if !skip {
                 (rows, gather) = run.run(scope, &plan, &metrics, retain, mode)?;
             }

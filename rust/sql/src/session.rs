@@ -1074,11 +1074,11 @@ impl Session {
                                 self.mode_fixed = true;
                                 let implicit = self.autocommit() && self.active.is_none();
                                 self.with_statement(implicit, |session, access, _, control, pending| {
+                                    let start = options.summary.then(std::time::Instant::now);
                                     let (plan, origins, choice) = compile(access)?;
                                     let bound = crate::relation_names::bind(access, types, &values)?;
-                                    let mut run = explain::Analysis {
-                                        session, control, pending, values: &bound, buffers: options.buffers, reads: 0,
-                                    };
+                                    let mut run = explain::Analysis::new(session, control, pending, &bound, options);
+                                    explain::Summary::planned(&mut run.summary, start);
                                     origins.prepared(access, &plan, &choice, &values, options, Some(&mut run))
                                 })?
                             } else {

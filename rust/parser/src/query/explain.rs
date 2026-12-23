@@ -57,11 +57,21 @@ impl Setting {
 impl Node {
     pub(crate) fn pg_explain_options(&self) -> Option<super::PgExplainOptions> {
         use Setting::*;
-        (self.kind == Kind::ExplainPgOptions).then(|| super::PgExplainOptions {
+        if self.kind != Kind::ExplainPgOptions {
+            return None;
+        }
+        let analyze = Analyze.get(self).unwrap_or(false);
+        let json = Json.get(self).unwrap_or(false);
+        // Keep the existing JSON contract deterministic unless timing
+        // or summary fields were explicitly requested.
+        let timed = analyze && !json;
+        Some(super::PgExplainOptions {
             verbose: Verbose.get(self).unwrap_or(false),
-            analyze: Analyze.get(self).unwrap_or(false),
+            analyze,
             buffers: Buffers.get(self).unwrap_or(false),
-            json: Json.get(self).unwrap_or(false),
+            json,
+            timing: Timing.get(self).unwrap_or(timed),
+            summary: Summary.get(self).unwrap_or(timed),
         })
     }
 
@@ -72,10 +82,7 @@ impl Node {
             if Costs.get(self) != Some(false) || options.buffers {
                 return None;
             }
-            if options.analyze && (Timing.get(self) != Some(false)
-                || Summary.get(self) != Some(false)
-                || Buffers.get(self) != Some(false))
-            {
+            if options.analyze && Buffers.get(self) != Some(false) {
                 return None;
             }
         }
@@ -112,8 +119,8 @@ impl Node {
             (Kind::Select, _) => Some((query, mode)),
             (
                 Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge,
-                Postgres(_),
-            ) if Setting::Costs.get(format) != Some(true) => Some((query, mode)),
+                Postgres(options),
+            ) if !options.timing && !options.summary && Setting::Costs.get(format) != Some(true) => Some((query, mode)),
             _ => None,
         }
     }

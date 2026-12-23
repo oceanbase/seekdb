@@ -1,0 +1,37 @@
+--disable_query_log
+begin;
+-- PG19 explain.sql checks the same WindowAgg at different cardinalities.
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,buffers off,costs off) select sum(n) over() from generate_series(1,10) a(n);
+set local work_mem to 64;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,buffers off,costs off) select sum(n) over() from generate_series(1,2500) a(n);
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,buffers off,costs off) select sum(n) over(partition by m) from (SELECT n < 3 as m, n from generate_series(1,2500) a(n));
+create temp sequence seq_clock;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze, costs off, buffers off, timing off) select nextval('seq_clock');
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze, costs off, buffers off, summary off) select nextval('seq_clock');
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing on, summary on, format json) select nextval('seq_clock');
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing off, summary on, format json) select nextval('seq_clock');
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing on, summary off, format json) select nextval('seq_clock');
+select nextval('seq_clock') as calls;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing on, summary on, format json) select * from generate_series(1,3) i where i<0;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing on, summary on, format json) select * from generate_series(1,3) i limit 0;
+prepare clock_plan(int) as select $1 as x;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,costs off,buffers off) execute clock_plan(3);
+deallocate clock_plan;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,costs off,buffers off) create temp table timed as select 11 as x;
+select x from timed;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,format json,timing on,summary on) create temp table timed_empty as select 43 as x with no data;
+select count(*) as created_rows from timed_empty;
+rollback;

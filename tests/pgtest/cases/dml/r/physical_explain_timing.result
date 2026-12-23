@@ -1,0 +1,54 @@
+QUERY PLAN
+WindowAgg (actual time=START..END rows=10.00 loops=1)
+  Window: w1 AS ()
+  ->  Function Scan on generate_series a (actual time=START..END rows=10.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+WindowAgg (actual time=START..END rows=2500.00 loops=1)
+  Window: w1 AS ()
+  ->  Function Scan on generate_series a (actual time=START..END rows=2500.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+WindowAgg (actual time=START..END rows=2500.00 loops=1)
+  Window: w1 AS (PARTITION BY (n < 3))
+  ->  Sort (actual time=START..END rows=2500.00 loops=1)
+        Sort Key: (n < 3)
+        Sort Method: heapsort  Memory: 310kB
+        ->  Result (actual time=START..END rows=2500.00 loops=1)
+              ->  Function Scan on generate_series a (actual time=START..END rows=2500.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Result (actual time=START..END rows=1.00 loops=1)
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Result"},"Planning Time":TIME}]
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"},"Planning Time":TIME}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Result"}}]
+calls
+6
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"i","Filter":"(i < 0)","Function Name":"generate_series","Node Type":"Function Scan","Rows Removed by Filter":3.0},"Planning Time":TIME}]
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"i","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]},"Planning Time":TIME}]
+QUERY PLAN
+Result (actual time=START..END rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Result (actual time=START..END rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+x
+11
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result"},"Planning Time":TIME}]
+created_rows
+0

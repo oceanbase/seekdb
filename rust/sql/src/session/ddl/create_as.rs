@@ -88,6 +88,9 @@ impl Session {
             (Parameters::Simple, Vec::new())
         };
         let values = crate::relation_names::bind(&access, parameters, &values)?;
+        let display = explain.as_ref().map(|(options, _)| *options).unwrap_or_default();
+        let mut summary = (display.analyze && display.summary).then(explain::Summary::default);
+        let planning = explain::Summary::start(&summary);
         let (plan, origins) = match explain {
             Some(_) => {
                 let (plan, origins) = explain::plan_input(&access, query, parameters, &values)?;
@@ -98,6 +101,7 @@ impl Session {
                 (super::super::plan_read(&access, query, parameters, scans)?, None)
             }
         };
+        explain::Summary::planned(&mut summary, planning);
         let display_values = if let Some(saved) = &statement {
             saved.metadata.validate_result(plan.columns())?;
             let generic = saved.metadata.parameters.is_empty() || self.force_generic_plan();
@@ -147,25 +151,22 @@ impl Session {
         let schema = VersionedColumns::initial(columns);
         // Resolve the source against its original snapshot, before publishing
         // the target. WITH NO DATA keeps the plan and opens no read cursors.
-        let display = explain.as_ref().map(|(options, _)| *options).unwrap_or_default();
         let description = origins.as_ref().map(|origins| {
             origins.bound(&access, &plan, display.verbose, display_values).ok_or_else(sql_error::unsupported)
         }).transpose()?;
-        let render = |metrics: Option<&executor::PlanMetrics>, reads| {
+        let render = |metrics: Option<&executor::PlanMetrics>, reads, summary| {
             let mut description = description.ok_or_else(sql_error::invalid_row)?;
             if let Some(metrics) = metrics { description.attach(metrics); }
-            let plan = description.finish();
-            if display.json { return explain::json_output(plan.json(), reads); }
-            let rows = plan.text().into_iter().map(|line| vec![crate::system_view::text(line)]).collect();
-            Ok((explain::columns(), rows))
+            description.finish().analyzed(display.json, reads, summary)
         };
         if !display.analyze {
             if let Some((_, rows)) = explain {
-                *rows = render(None, None)?;
+                *rows = render(None, None, None)?;
                 return Ok(0);
             }
         }
-        let metrics = explain.as_ref().map(|_| executor::PlanMetrics::default());
+        let metrics = explain.as_ref().map(|_| executor::PlanMetrics::with_timing(display.timing));
+        let execution = explain::Summary::start(&summary);
         let result = engine.with_savepoint(tx, || -> error::Result<u64> {
             ddl.create_table(
                 name,
@@ -184,7 +185,8 @@ impl Session {
             } else { 0 };
             if let Some((_, rows)) = explain {
                 let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
-                *rows = render(metrics.as_ref(), reads)?;
+                explain::Summary::executed(&mut summary, execution);
+                *rows = render(metrics.as_ref(), reads, summary.as_ref())?;
             }
             Ok(count)
         });

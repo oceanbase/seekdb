@@ -27,6 +27,8 @@ pub struct PgExplainOptions {
     pub verbose: bool,
     pub analyze: bool,
     pub buffers: bool,
+    pub timing: bool,
+    pub summary: bool,
     pub json: bool,
 }
 
