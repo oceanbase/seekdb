@@ -1132,6 +1132,8 @@ pub(super) fn term(
             use SessionFunction::*;
             let name = match function {
                 GenerateSeries | NumericSeries | TimestampSeries { .. } => "generate_series",
+                ExpandArray(_) => "information_schema._pg_expandarray",
+                IndexPosition => "information_schema._pg_index_position",
                 Unnest(_) => "unnest",
                 GenerateSubscripts(_) => "generate_subscripts",
                 JsonEach => "json_each",

@@ -2000,7 +2000,12 @@ fn apply_signature(
             .filter(|ty| ty.record_fields().is_some()).ok_or_else(sql_error::unsupported)?
     } else if result == Oid::RECORD {
         let Implementation::Session(function) = proc.implementation else { return Err(sql_error::unsupported()) };
-        let fields = function.output_fields().iter().map(|(n, t)| (n.to_string(), t.sql_type())).collect();
+        let fields = function.output_fields().iter().map(|(n, t)| {
+            let oid = if *t == Oid::ANYELEMENT {
+                inputs.first().copied().flatten().and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?
+            } else { *t };
+            Ok((n.to_string(), oid.sql_type()))
+        }).collect::<error::Result<Vec<_>>>()?;
         SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?
     } else if result == Oid::ANYENUM {
         values.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)

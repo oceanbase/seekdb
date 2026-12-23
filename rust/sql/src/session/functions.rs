@@ -895,6 +895,11 @@ Ok(self.access.resolver()?.function_result(Oid(id as u32))?.map_or(ScalarValue::
                 Ok(visible.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
 
             }
+            (IndexPosition, [index, column]) => {
+                let column = column.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let position = self.access.resolver()?.index_position(oid_arg(index)?, column)?;
+                Ok(position.map_or(ScalarValue::NULL, ScalarValue::integer))
+            }
             (IndexDef, [oid, rest @ ..]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let column=rest.first().and_then(|v|v.as_i64().ok().flatten()).unwrap_or_default();
@@ -1471,7 +1476,7 @@ impl Calls<'_> {
                     vec![ScalarValue::integer(index)]
                 })))
             }
-            (SessionFunction::Unnest(ty), [raw]) => {
+            (SessionFunction::Unnest(ty) | SessionFunction::ExpandArray(ty), [raw]) => {
                 use sql_types::postgres::{Array, Oid};
                 let raw = raw.as_bytes()?.ok_or(scalar::Error::TypeMismatch)?;
                 let raw = std::str::from_utf8(raw).map_err(|_| scalar::Error::InvalidText)?;
@@ -1487,7 +1492,12 @@ impl Calls<'_> {
                             ScalarValue::bigint(v.parse().map_err(|_| scalar::Error::InvalidText)?),
                         (_, Some(v)) => system_view::text(v),
                     };
-                    rows.push(vec![value]);
+                    let mut row = vec![value];
+                    if matches!(function, SessionFunction::ExpandArray(_)) {
+                        let position = i32::try_from(rows.len() + 1).map_err(|_| scalar::Error::InvalidText)?;
+                        row.push(ScalarValue::integer(position));
+                    }
+                    rows.push(row);
                 }
                 Ok(Box::new(rows.into_iter()))
             }
