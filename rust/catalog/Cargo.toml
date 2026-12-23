@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+file-io = { workspace = true }
 charset = { workspace = true }
 catalog-storage = { workspace = true }
 serde = { workspace = true }

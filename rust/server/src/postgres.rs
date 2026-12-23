@@ -24,7 +24,6 @@ use pgwire::api::cancel::{CancelHandler, DefaultCancelHandler};
 use pgwire::api::{ConnectionGuard, ConnectionHandle, ConnectionManager};
 use std::io;
 use std::net::{IpAddr, TcpStream};
-use std::os::fd::AsRawFd;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 static CANCELLATIONS: LazyLock<Arc<ConnectionManager>> = LazyLock::new(Arc::default);
@@ -689,38 +688,14 @@ input: self.input.clone(),
 
 /// Peek without consuming the next command or changing socket configuration.
 fn closed(stream: &TcpStream) -> bool {
-    // Observe a FIN even if the receive queue still holds another command.
+    // On Linux observe a FIN even with another command in the receive queue.
     #[cfg(target_os = "linux")]
-    let event = libc::POLLRDHUP;
-    #[cfg(not(target_os = "linux"))]
-    let event = 0;
-    let mut fd = libc::pollfd {
-        fd: stream.as_raw_fd(),
-        events: event,
-        revents: 0,
-    };
-    // SAFETY: the socket and fd live through the nonblocking poll.
-    if unsafe { libc::poll(&mut fd, 1, 0) } > 0
-        && fd.revents & (event | libc::POLLHUP | libc::POLLERR) != 0
-    {
+    if crate::socket_wait::peer_hung_up(stream) {
         return true;
     }
-    let mut byte = 0u8;
-    // SAFETY: the socket and the one-byte destination live through the call.
-    let read = unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            (&mut byte as *mut u8).cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    if read >= 0 {
-        read == 0
-    } else {
-        !matches!(
-            io::Error::last_os_error().kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        )
+    // serve() sets nonblocking mode before cloning the socket.
+    match stream.peek(&mut [0; 1]) {
+        Ok(n) => n == 0,
+        Err(error) => !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted),
     }
 }

@@ -73,7 +73,7 @@ impl ClusterCatalog {
                 file.write_all(FORMAT)?;
                 file.sync_all()?;
                 fs::rename(next, marker)?;
-                File::open(path)?.sync_all()
+                file_io::Directory::open_with(path, file_io::BindingRequirement::ResolvedPathAllowed)?.sync()
             }
             Err(e) if e.kind() == ErrorKind::NotFound => Err(Error::new(
                 ErrorKind::InvalidData,

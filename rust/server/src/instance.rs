@@ -14,7 +14,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use kv_api::Store;
@@ -22,21 +21,41 @@ use kv::KVStore;
 use sql::{RowDirectory, RowStore};
 use variables::{Key, Settings};
 
+fn lock_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+        // Prevent replacement while locked and open a link itself, never its target.
+        options.share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("lock file is a reparse point"));
+        }
+    }
+    file.try_lock()?;
+    Ok(file)
+}
+
 /// Keep the same inode across restarts. Only the lock owner may change the PID.
 pub(crate) struct InstanceLock(File);
 
 impl InstanceLock {
     pub(crate) fn acquire() -> io::Result<Self> {
         fs::create_dir_all("run")?;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open("run/instance.lock")?;
-        file.try_lock()?;
+        let mut file = lock_file(Path::new("run/instance.lock"))?;
         file.set_len(0)?;
         writeln!(file, "{}", std::process::id())?;
         Ok(Self(file))
@@ -88,8 +107,15 @@ impl Instance {
         if create {
             fs::create_dir_all(data_directory)?;
         }
-        let owner = File::open(data_directory)?;
-        owner.try_lock().map_err(io::Error::from)?;
+        #[cfg(unix)]
+        let owner = {
+            let directory = File::open(data_directory)?;
+            directory.try_lock().map_err(io::Error::from)?;
+            directory
+        };
+        // LockFileEx operates on byte ranges of files, not directories.
+        #[cfg(windows)]
+        let owner = lock_file(&data_directory.join(".instance.lock"))?;
         let row_path = StoreId::DEFAULT_ROW.path(data_directory);
         let row = RowDirectory::open(&row_path, create)?;
         let kv_path = StoreId::KV.path(data_directory);

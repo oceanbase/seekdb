@@ -163,6 +163,7 @@ dependencies = [
  "charset",
  "engine",
  "error",
+ "file-io",
  "kv",
  "kv-api",
  "query",
@@ -1385,6 +1386,7 @@ dependencies = [
  "chrono-tz",
  "error",
  "fallible-iterator",
+ "file-io",
  "futures-channel",
  "futures-util",
  "kv",
@@ -1407,6 +1409,7 @@ dependencies = [
  "tracing",
  "values",
  "variables",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1949,6 +1952,7 @@ dependencies = [
 name = "variables"
 version = "0.1.0"
 dependencies = [
+ "file-io",
  "variable-types",
 ]
 

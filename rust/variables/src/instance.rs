@@ -18,6 +18,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+use file_io::{BindingRequirement, Directory};
+
 use crate::{Key, Settings, Value};
 pub use variable_types::{Change, Configuration, FileSetting, Input, Snapshot};
 
@@ -72,7 +74,7 @@ impl Config {
                 } else {
                     root
                 };
-                File::open(root)?.sync_all()?;
+                Directory::open_with(root, BindingRequirement::ResolvedPathAllowed)?.sync()?;
             }
         }
         let file = parse(&fs::read_to_string(path)?)?;
@@ -310,7 +312,7 @@ fn persist(path: &Path, values: &FileValues) -> io::Result<io::Result<()>> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("configuration path needs a parent"))?;
-    let directory = File::open(parent)?;
+    let directory = Directory::open_with(parent, BindingRequirement::ResolvedPathAllowed)?;
     let (mut file, temporary) = loop {
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let temporary = parent.join(format!(
@@ -347,7 +349,7 @@ fn persist(path: &Path, values: &FileValues) -> io::Result<io::Result<()>> {
         let _ = fs::remove_file(&temporary);
     }
     published?;
-    Ok(directory.sync_all())
+    Ok(directory.sync())
 }
 
 #[cfg(test)]
