@@ -189,7 +189,10 @@ impl Resolver<'_, '_> {
         if root.relispartition == 0 && !matches!(root.relkind.as_str(), "p" | "I") {
             return Ok(Vec::new());
         }
-        let mut queue = std::collections::VecDeque::from([(root, None, 0)]);
+        // Depth is relative to the requested subtree, parent identity is not.
+        let parent = (root.relispartition != 0)
+            .then(|| self.reader.partition_link(oid).map(|edge| edge.inhparent)).transpose()?;
+        let mut queue = std::collections::VecDeque::from([(root, parent, 0)]);
         let mut rows = Vec::new();
         let mut seen = std::collections::HashSet::new();
         while let Some((class, parent, depth)) = queue.pop_front() {
