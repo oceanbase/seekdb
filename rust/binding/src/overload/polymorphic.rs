@@ -120,6 +120,9 @@ impl Signature {
                     }
                     subtype
                 }
+                Oid::ANYENUM if !values[index].sql_type().is_some_and(|ty| ty.is_named_enum()) => {
+                    return Ok(false);
+                }
                 _ => actual,
             };
             if family == Family::Compatible {

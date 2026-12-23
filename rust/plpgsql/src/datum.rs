@@ -59,7 +59,7 @@ impl Datum {
         if let Some(ty) = ty.base_type().builtin() {
             return Ok(Self::Scalar(ty, value));
         }
-        if ty.record_element().is_some() || ty.range_subtype().is_some() {
+        if ty.is_named_enum() || ty.record_element().is_some() || ty.range_subtype().is_some() {
             return Ok(Self::Scalar(ty.oid(), value));
         }
         let text = resolver.output(&value, Oid::TEXT)?;

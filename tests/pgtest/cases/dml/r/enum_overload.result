@@ -1,3 +1,5 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}}]
 w	r	absent
 gale warning	drizzle warning	NULL
 w	r

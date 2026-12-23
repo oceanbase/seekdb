@@ -4,6 +4,9 @@ create type wind as enum ('breeze','gale');
 --delimiter //
 create function describe_weather(anyenum) returns text as $$ begin return $1::text || ' warning'; end $$ language plpgsql strict//
 --delimiter ;
+--error 42883
+select describe_weather(3);
+explain (analyze,format json) select describe_weather('gale'::wind),describe_weather('drizzle'::rain);
 select describe_weather('gale'::wind) as w, describe_weather('drizzle'::rain) as r, describe_weather(null::rain) as absent;
 --delimiter //
 create function describe_weather(wind) returns text as $$ begin return 'wind ' || $1::text; end $$ language plpgsql//
