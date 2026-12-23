@@ -198,7 +198,7 @@ pub(super) fn right_semi_join<R: StatementReader>(
     if !buckets.is_empty() {
         let storage = reader.prepare(table)?;
         let (mut scan, mut read) = open_probe(reader, &storage, node, control)?;
-        while let Some(row) = Invocation::row(&mut read, scan.advance())? {
+        while let Some(row) = Invocation::row(&mut read, || scan.advance())? {
             control.check()?;
             let key = row.value(inner.0, &sql_types::Oid::INT8.sql_type())
                 .and_then(|v| v.as_i64()).map_err(scalar::Error::from)?;
@@ -266,7 +266,7 @@ pub(super) fn exists<'a, R: StatementReader>(
     }
     let table = reader.prepare(table)?;
     let (mut rows, mut read) = open_probe(reader, &table, node, control)?;
-    while let Some(row) = Invocation::row(&mut read, rows.advance())? {
+    while let Some(row) = Invocation::row(&mut read, || rows.advance())? {
         control.check()?;
         match row.value(slot.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(scalar::Error::from)? {
             Some(n) if n == key => return Ok(ScalarValue::bigint(1)),
@@ -309,7 +309,7 @@ pub(super) fn integer_lookup<'a, R: StatementReader>(
     // Track the requested key independently of the optional cache. If
     // memory runs out mid-scan, the first matching row is still retained.
     let mut found = None;
-    while let Some(row) = Invocation::row(&mut read, rows.advance())? {
+    while let Some(row) = Invocation::row(&mut read, || rows.advance())? {
         control.check()?;
         if let Some(once) = evaluate.take() {
             needle = once()?;

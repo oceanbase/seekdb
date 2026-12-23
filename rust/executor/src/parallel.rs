@@ -230,10 +230,10 @@ pub(super) fn gather<R: StatementReader>(
                     active = Some((cursor, *layout, mapped));
                 }
                 let (cursor, layout, mapping) = active.as_mut().ok_or(Error::MissingInput)?;
-                let next = cursor.advance();
-                if let Some((_, Some(read))) = mapping {
-                    read.observe(&next, |_| 1);
-                }
+                let next = match mapping {
+                    Some((_, read)) => Invocation::row(read, || cursor.advance()),
+                    None => cursor.advance(),
+                };
                 let Some(row) = next? else {
                     active = None;
                     continue;

@@ -319,11 +319,7 @@ pub(super) fn measure<T, I, E>(
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let mut sample = Invocation::new(metrics, node);
-    run(&mut |max| {
-        let result = pull(max);
-        sample.observe(&result, Vec::len);
-        result
-    })
+    run(&mut |max| sample.pull(|| pull(max), Vec::len))
 }
 
 // Bare table scans have the Append output layout. Preserve the parent's
@@ -348,7 +344,7 @@ fn append_scans<R: StatementReader>(
     send_rows(Scan(|| loop {
         control.check()?;
         if let Some((cursor, layout, sample)) = &mut active {
-            if let Some(row) = Invocation::row(sample, cursor.advance())? {
+            if let Some(row) = Invocation::row(sample, || cursor.advance())? {
                 return Ok(Some(row.into_row_values(layout).map_err(Error::from)?));
             }
             active = None;

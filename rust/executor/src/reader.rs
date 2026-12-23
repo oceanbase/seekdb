@@ -18,7 +18,7 @@ use crate::plan::{AnnSearch, FulltextSearch};
 use sql_types::RowLayout;
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use values::{RowAccess, ScalarValue};
 
 use crate::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds};
@@ -41,6 +41,7 @@ pub struct ExecContext<'a> {
 /// execution through rendering. Node addresses are keys, never dereferenced.
 #[derive(Default)]
 pub struct PlanMetrics {
+    timing: bool,
     nodes: std::sync::Mutex<std::collections::HashMap<usize, NodeStats>>,
     // Ordinals follow the scan's selected storage cursors or bitmap
     // inputs. A cursor can be opened but never pulled.
@@ -70,6 +71,9 @@ pub struct MergeInputStats {
 
 #[derive(Clone, Copy, Default)]
 pub struct NodeStats {
+    timed_loops: u64,
+    startup: Duration,
+    total: Duration,
     /// One loop per invocation that was pulled at least once. A consumer
     /// may stop at the last row without ever requesting end-of-stream.
     pub loops: u64,
@@ -84,6 +88,13 @@ pub struct NodeStats {
     pub probes: Option<ProbeStats>,
     pub cache: Option<CacheStats>,
     pub workers_launched: Option<usize>,
+}
+
+impl NodeStats {
+    /// Omit timings if any execution bypassed the measured pull interface.
+    pub fn elapsed(&self) -> Option<(Duration, Duration)> {
+        (self.loops > 0 && self.timed_loops == self.loops).then_some((self.startup, self.total))
+    }
 }
 
 /// A direct inner table has no physical Scan node. Its build pass is
@@ -148,41 +159,67 @@ pub(crate) struct Invocation<'a, T, I> {
     node: &'a crate::plan::PhysicalNode<T, I>,
     rows: u64,
     end: Option<LoopEnd>,
+    startup: Option<Duration>,
+    total: Duration,
 }
 
 impl<'a, T, I> Invocation<'a, T, I> {
     pub fn new(metrics: &'a PlanMetrics, node: &'a crate::plan::PhysicalNode<T, I>) -> Self {
-        Self { metrics, node, rows: 0, end: None }
+        Self { metrics, node, rows: 0, end: None, startup: None, total: Duration::ZERO }
     }
 
-    pub fn observe<B, E>(&mut self, result: &Result<Option<B>, E>, count: impl FnOnce(&B) -> usize) {
-        self.end = Some(match result {
-            Ok(Some(batch)) => {
-                self.rows += count(batch) as u64;
+    // Only time the producer. Work performed by the consumer between
+    // batches, including client backpressure, does not belong to this node.
+    pub fn pull<B, E>(
+        &mut self,
+        next: impl FnOnce() -> Result<Option<B>, E>,
+        count: impl FnOnce(&B) -> usize,
+    ) -> Result<Option<B>, E> {
+        let start = self.metrics.timing.then(Instant::now);
+        let result = next();
+        let rows = result.as_ref().ok().and_then(Option::as_ref).map(count);
+        if let Some(start) = start {
+            self.total += start.elapsed();
+            if rows != Some(0) {
+                self.startup.get_or_insert(self.total);
+            }
+        }
+        self.end = Some(match rows {
+            Some(n) => {
+                self.rows += n as u64;
                 LoopEnd::Stopped
             }
-            Ok(None) => LoopEnd::Exhausted,
-            Err(_) => LoopEnd::Failed,
+            None if result.is_err() => LoopEnd::Failed,
+            None => LoopEnd::Exhausted,
         });
+        result
     }
 
-    pub fn row<B, E>(sample: &mut Option<Self>, result: Result<Option<B>, E>) -> Result<Option<B>, E> {
-        if let Some(read) = sample {
-            read.observe(&result, |_| 1);
+    pub fn row<B, E>(
+        sample: &mut Option<Self>,
+        next: impl FnOnce() -> Result<Option<B>, E>,
+    ) -> Result<Option<B>, E> {
+        match sample {
+            Some(read) => read.pull(next, |_| 1),
+            None => next(),
         }
-        result
     }
 }
 
 impl<T, I> Drop for Invocation<'_, T, I> {
     fn drop(&mut self) {
         if let Some(end) = self.end {
-            self.metrics.record(self.node, self.rows, end);
+            let timing = self.startup.map(|startup| (startup, self.total));
+            self.metrics.record_loop(self.node, self.rows, end, timing);
         }
     }
 }
 
 impl PlanMetrics {
+    pub fn with_timing(timing: bool) -> Self {
+        Self { timing, ..Self::default() }
+    }
+
     fn update<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, f: impl FnOnce(&mut NodeStats)) {
         let mut nodes = self.nodes.lock().unwrap();
         f(nodes.entry(std::ptr::from_ref(node).addr()).or_default());
@@ -239,7 +276,22 @@ impl PlanMetrics {
     }
 
     pub(crate) fn record<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, rows: u64, end: LoopEnd) {
+        self.record_loop(node, rows, end, None);
+    }
+
+    fn record_loop<T, I>(
+        &self,
+        node: &crate::plan::PhysicalNode<T, I>,
+        rows: u64,
+        end: LoopEnd,
+        timing: Option<(Duration, Duration)>,
+    ) {
         self.update(node, |stats| {
+            if let Some((startup, total)) = timing {
+                stats.timed_loops += 1;
+                stats.startup += startup;
+                stats.total += total;
+            }
             stats.loops += 1;
             stats.rows += rows;
             match end {
