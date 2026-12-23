@@ -1777,7 +1777,22 @@ pub(super) fn bind_function(
     }
     let allow_type_name = array_arg.is_none() && syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
     let has_candidates = !candidates.is_empty();
-    let resolved = match resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates) {
+    let resolution = resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates);
+    // An unqualified field(row) may select a composite attribute when
+    // routine lookup fails. Record-to-string I/O must not hide that field.
+    if syntax.schema.is_none() && syntax.scalar_arguments().is_some()
+        && matches!(&resolution, Err(ResolutionError::Undefined) | Ok(FunctionMatch::TypeCast(_)))
+    {
+        if let [value] = values.as_slice() {
+            if let Some(ty) = value.try_return_type().filter(|ty| ty.base_type().is_composite()) {
+                let fields = catalog.composite_fields(ty.base_type().oid())?;
+                if let Some((slot, (_, result))) = fields.into_iter().enumerate().find(|(_, (field, _))| field == name) {
+                    return call(Function::Field(slot), values, result).map(BoundCall::Scalar);
+                }
+            }
+        }
+    }
+    let resolved = match resolution {
         Ok(resolved) => resolved,
         Err(error) => {
             // The overload search is arity-filtered. Check all arities for the diagnostic.
