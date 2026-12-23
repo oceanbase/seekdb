@@ -111,5 +111,18 @@ panic = "abort"
 inherits = "release"
 incremental = false
 codegen-units = 1
-lto = "fat"
+lto = "off"
 debug = true
+
+# Favor a smaller compiler while keeping Wasmtime and the server at opt-level 3.
+[profile.dist.package.cranelift-codegen]
+opt-level = "s"
+
+[profile.dist.package.cranelift-frontend]
+opt-level = "s"
+
+[profile.dist.package.cranelift-native]
+opt-level = "s"
+
+[profile.dist.package.wasmtime-internal-cranelift]
+opt-level = "s"
