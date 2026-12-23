@@ -82,7 +82,7 @@ impl Session {
             let execution = explain::Summary::start(&group.summary);
             after.finish(access, writer, pending)?;
             explain::Summary::executed(&mut group.summary, execution);
-            return group.plan.analyzed(options.json, group.reads, group.summary.as_ref());
+            return group.plan.rows(options.json, group.reads, group.summary.as_ref());
         }
         let mut run = explain::Analysis::new(self, control, pending, params.1, options);
         let mut after = (query.node.requires_cte_materialization()

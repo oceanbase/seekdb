@@ -89,7 +89,7 @@ impl Session {
         };
         let values = crate::relation_names::bind(&access, parameters, &values)?;
         let display = explain.as_ref().map(|(options, _)| *options).unwrap_or_default();
-        let mut summary = (display.analyze && display.summary).then(explain::Summary::default);
+        let mut summary = display.summary.then(explain::Summary::default);
         let planning = explain::Summary::start(&summary);
         let (plan, origins) = match explain {
             Some(_) => {
@@ -157,11 +157,11 @@ impl Session {
         let render = |metrics: Option<&executor::PlanMetrics>, reads, summary| {
             let mut description = description.ok_or_else(sql_error::invalid_row)?;
             if let Some(metrics) = metrics { description.attach(metrics); }
-            description.finish().analyzed(display.json, reads, summary)
+            description.finish().rows(display.json, reads, summary)
         };
         if !display.analyze {
             if let Some((_, rows)) = explain {
-                *rows = render(None, None, None)?;
+                *rows = render(None, None, summary.as_ref())?;
                 return Ok(0);
             }
         }

@@ -1,0 +1,39 @@
+--disable_query_log
+begin;
+create temp table s10(i int);
+create temp sequence seq10;
+--replace_regex /Planning Time: [0-9]+[.][0-9]{3} ms/Planning Time: TIME ms/
+explain(costs off,summary on) select nextval('seq10');
+--replace_regex /("Planning Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(format json,summary on) select 1;
+--replace_regex /Planning Time: [0-9]+[.][0-9]{3} ms/Planning Time: TIME ms/
+explain(costs off,summary on) insert into s10 values(1);
+--replace_regex /("Planning Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(format json,summary on) update s10 set i=2;
+--replace_regex /Planning Time: [0-9]+[.][0-9]{3} ms/Planning Time: TIME ms/
+explain(costs off,summary on) delete from s10;
+--replace_regex /Planning Time: [0-9]+[.][0-9]{3} ms/Planning Time: TIME ms/
+explain(costs off,summary on) create temp table s10copy as select 1 as i;
+create temp table s10copy(i int);
+prepare sr(int) as select $1;
+prepare sw(int) as insert into s10 values($1);
+--replace_regex /Planning Time: [0-9]+[.][0-9]{3} ms/Planning Time: TIME ms/
+explain(costs off,summary on) execute sr(1);
+--replace_regex /("Planning Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(format json,summary on) execute sw(2);
+explain(costs off,summary on,summary off) select 1;
+--replace_regex /Planning Time: [0-9]+[.][0-9]{3} ms/Planning Time: TIME ms/
+explain(costs off,summary on) with w as (insert into s10 values(3) returning i) select * from w;
+select count(*) as writes from s10;
+select nextval('seq10') as calls;
+deallocate sr;
+deallocate sw;
+create temp table src(i int);
+create temp table dst(i int);
+create rule redir as on insert to src do instead insert into dst values(new.i);
+--replace_regex /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(costs off,summary on) insert into src values(1);
+--replace_regex /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,buffers off,timing off,costs off,summary on) insert into src values(2);
+select * from dst;
+rollback;

@@ -35,10 +35,21 @@ pub(in crate::session) struct Analysis<'a> {
 #[derive(Default)]
 pub(in crate::session) struct Summary {
     planning: Duration,
-    execution: Duration,
+    execution: Option<Duration>,
 }
 
 impl Summary {
+    pub(in crate::session) fn planning<T>(
+        enabled: bool,
+        prepare: impl FnOnce() -> error::Result<T>,
+    ) -> error::Result<(T, Option<Self>)> {
+        let mut summary = enabled.then(Self::default);
+        let start = Self::start(&summary);
+        let plan = prepare()?;
+        Self::planned(&mut summary, start);
+        Ok((plan, summary))
+    }
+
     pub(in crate::session) fn action(
         summary: Option<&mut Self>,
         start: Option<Instant>,
@@ -46,7 +57,7 @@ impl Summary {
     ) -> Option<[Duration; 2]> {
         let elapsed = start?.elapsed();
         if let Some(summary) = summary {
-            summary.execution += elapsed;
+            *summary.execution.get_or_insert_default() += elapsed;
         }
         timing.then_some([elapsed; 2])
     }
@@ -63,28 +74,29 @@ impl Summary {
 
     pub(in crate::session) fn executed(summary: &mut Option<Self>, start: Option<Instant>) {
         if let (Some(summary), Some(start)) = (summary, start) {
-            summary.execution += start.elapsed();
+            *summary.execution.get_or_insert_default() += start.elapsed();
         }
     }
 }
 
 impl Plan {
-    pub(in crate::session) fn analyzed(
+    pub(in crate::session) fn rows(
         self,
         json: bool,
         reads: Option<u64>,
         summary: Option<&Summary>,
     ) -> error::Result<QueryRows> {
-        let times = summary.map(|s| {
-            [s.planning, s.execution].map(|d| d.as_nanos() as f64 / 1_000_000.0)
-        });
+        let millis = |d: Duration| d.as_nanos() as f64 / 1_000_000.0;
+        let times = summary.map(|s| (millis(s.planning), s.execution.map(millis)));
         if json {
-            json_plan::analyzed(self.json(), reads, times)
+            json_plan::output(self.json(), reads, times)
         } else {
             let (columns, mut lines) = text(self);
-            if let Some([planning, execution]) = times {
+            if let Some((planning, execution)) = times {
                 lines.push(vec![system_view::text(format!("Planning Time: {planning:.3} ms"))]);
-                lines.push(vec![system_view::text(format!("Execution Time: {execution:.3} ms"))]);
+                if let Some(execution) = execution {
+                    lines.push(vec![system_view::text(format!("Execution Time: {execution:.3} ms"))]);
+                }
             }
             Ok((columns, lines))
         }
@@ -107,7 +119,7 @@ impl<'a> Analysis<'a> {
     }
 
     pub(in crate::session) fn output(&self, plan: Plan) -> error::Result<QueryRows> {
-        plan.analyzed(self.options.json, self.options.buffers.then_some(self.reads), self.summary.as_ref())
+        plan.rows(self.options.json, self.options.buffers.then_some(self.reads), self.summary.as_ref())
     }
 
     fn run(
@@ -452,8 +464,8 @@ impl physical::Origins {
         choice: &crate::session::prepared::PlanChoice,
         values: &[values::ScalarValue],
         options: parser::query::PgExplainOptions,
-        mut analysis: Option<&mut Analysis<'_>>,
-    ) -> error::Result<QueryRows> {
+        analysis: Option<&mut Analysis<'_>>,
+    ) -> error::Result<Plan> {
         let parameters = if choice.generic { &[][..] } else { values };
         let mut description = self
             .bound(access, plan, options.verbose, parameters)
@@ -461,16 +473,12 @@ impl physical::Origins {
         choice.record();
         let mode = Mode::for_plan(access, plan);
         let mut gather = None;
-        if let Some(run) = analysis.as_deref_mut() {
+        if let Some(run) = analysis {
             let metrics = PlanMetrics::with_timing(run.options.timing);
             gather = run.run(access, plan, &metrics, false, mode)?.1;
             description.attach(&metrics);
         }
-        let plan = description.finish_read(mode, gather, false);
-        match analysis {
-            Some(run) => run.output(plan),
-            None => plan.rows(options.json),
-        }
+        Ok(description.finish_read(mode, gather, false))
     }
 }
 

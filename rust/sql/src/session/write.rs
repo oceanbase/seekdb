@@ -1592,7 +1592,7 @@ impl Session {
             let execution = Summary::start(&group.summary);
             after.finish(access, writer, pending)?;
             Summary::executed(&mut group.summary, execution);
-            result.returned = Some(group.plan.analyzed(options.json, group.reads, group.summary.as_ref())?);
+            result.returned = Some(group.plan.rows(options.json, group.reads, group.summary.as_ref())?);
             return Ok((result, notices));
         }
         if !materialized {
@@ -1721,7 +1721,7 @@ impl Session {
         &mut self, mut write: crate::WriteSource<'_>, metadata: &super::PreparedMetadata,
         values: &[ScalarValue], options: parser::query::PgExplainOptions,
     ) -> error::Result<super::QueryRows> {
-        if !options.analyze && (options.timing || options.summary) {
+        if !options.analyze && options.timing {
             return Err(sql_error::unsupported());
         }
         write.settings.explain_write = Some(options);

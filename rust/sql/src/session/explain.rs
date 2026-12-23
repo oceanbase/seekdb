@@ -19,7 +19,7 @@ mod measured;
 pub(crate) use measured::{ViewInput, WriteSourcePlan};
 pub(super) use measured::{definitions, plan_input, read, text, Analysis, Summary};
 pub(super) mod mutation;
-pub(super) use json_plan::{output as json_output, rows as json_rows, json_columns};
+pub(super) use json_plan::{rows as json_rows, json_columns};
 
 use super::{Access, Oid, Parameters, QueryRows};
 use crate::system_view;
@@ -51,14 +51,10 @@ pub(super) fn describe(
     if query.node.as_query().is_none() {
         return mutation::describe(access, query.analyzed_write(options), types, options, None);
     }
-    let plan = measured::read(access, query, types, options.verbose, None, None)?;
-    plan.rows(options.json)
-}
-
-impl Plan {
-    pub(in crate::session) fn rows(self, json: bool) -> error::Result<QueryRows> {
-        if json { json_output(self.json(), None) } else { Ok(text(self)) }
-    }
+    let (plan, summary) = Summary::planning(options.summary, || {
+        measured::read(access, query, types, options.verbose, None, None)
+    })?;
+    plan.rows(options.json, None, summary.as_ref())
 }
 
 pub(in crate::session) enum WritePlans {
@@ -79,7 +75,10 @@ impl WritePlans {
                 if json && summary.is_none() && plan.inline_input() {
                     return json_plan::inline(plan.json());
                 }
-                return plan.analyzed(json, None, summary);
+                return plan.rows(json, None, summary);
+            }
+            Self::Rewritten(mut plans) if plans.len() == 1 && summary.is_some() => {
+                return plans.remove(0).rows(json, None, summary);
             }
             Self::Rewritten(plans) => plans,
         };

@@ -1079,13 +1079,15 @@ impl Session {
                                     let bound = crate::relation_names::bind(access, types, &values)?;
                                     let mut run = explain::Analysis::new(session, control, pending, &bound, options);
                                     explain::Summary::planned(&mut run.summary, start);
-                                    origins.prepared(access, &plan, &choice, &values, options, Some(&mut run))
+                                    let description = origins.prepared(access, &plan, &choice, &values, options, Some(&mut run))?;
+                                    run.output(description)
                                 })?
                             } else {
                                 self.with_read_access(
-                                    |access, _| compile(access),
-                                    |_, access, (plan, origins, choice)| {
-                                        origins.prepared(access, &plan, &choice, &values, options, None)
+                                    |access, _| explain::Summary::planning(options.summary, || compile(access)),
+                                    |_, access, ((plan, origins, choice), summary)| {
+                                        let description = origins.prepared(access, &plan, &choice, &values, options, None)?;
+                                        description.rows(options.json, None, summary.as_ref())
                                     },
                                 )?
                             };

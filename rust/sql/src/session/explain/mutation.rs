@@ -214,13 +214,22 @@ pub(in crate::session) fn describe(
     access: &Access<'_>, write: crate::WriteSource<'_>, types: Parameters<'_>,
     options: parser::query::PgExplainOptions, named: Option<&crate::session::write::NamedWrite<'_>>,
 ) -> Result<QueryRows> {
+    let (plans, summary) = super::Summary::planning(options.summary, || {
+        prepare(access, write, types, options.verbose, named)
+    })?;
+    plans.rows(options.json, summary.as_ref())
+}
+
+fn prepare(
+    access: &Access<'_>, write: crate::WriteSource<'_>, types: Parameters<'_>,
+    verbose: bool, named: Option<&crate::session::write::NamedWrite<'_>>,
+) -> Result<super::WritePlans> {
     use crate::session::write::commands;
-    let verbose = options.verbose;
     let display = named.map_or(&[][..], |n| n.display);
     let query = write.into();
     let materialized = write.node.requires_cte_materialization();
     if materialized && commands::has_commands(query) {
-        return commands::describe(access, query, types, verbose, named)?.rows(options.json);
+        return commands::describe(access, query, types, verbose, named).map(super::WritePlans::Single);
     }
     let validate = |columns: &[crate::SelectColumn]| {
         if let Some(named) = named { named.metadata.validate_result(columns)?; }
@@ -241,9 +250,9 @@ pub(in crate::session) fn describe(
     };
     if let Some(action) = merge_read(access, write.into(), types, verbose, display)? {
         validate(&[])?;
-        return action.plans(definitions).rows(options.json, None);
+        return Ok(action.plans(definitions));
     }
     let plan = WritePlan::describe_command(access, write, types)?;
     validate(plan.columns())?;
-    Modification::direct(access,&plan,verbose,display)?.plans(definitions).rows(options.json, None)
+    Ok(Modification::direct(access, &plan, verbose, display)?.plans(definitions))
 }

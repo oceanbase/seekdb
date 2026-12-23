@@ -20,22 +20,20 @@ pub(in crate::session) fn json_columns() -> Vec<crate::SelectColumn> {
     vec![system_view::column(b"QUERY PLAN", Oid::JSON)]
 }
 
-pub(in crate::session) fn output(main: Value, reads: Option<u64>) -> error::Result<QueryRows> {
-    analyzed(main, reads, None)
-}
-
-pub(super) fn analyzed(
+pub(super) fn output(
     mut main: Value,
     reads: Option<u64>,
-    summary: Option<[f64; 2]>,
+    summary: Option<(f64, Option<f64>)>,
 ) -> error::Result<QueryRows> {
     if let Some(reads) = reads {
         main["Shared Read Blocks"] = json!(reads);
     }
     let mut result = document(main);
-    if let Some([planning, execution]) = summary {
+    if let Some((planning, execution)) = summary {
         result["Planning Time"] = json!(planning);
-        result["Execution Time"] = json!(execution);
+        if let Some(execution) = execution {
+            result["Execution Time"] = json!(execution);
+        }
     }
     rows(&Value::Array(vec![result]).to_string())
 }

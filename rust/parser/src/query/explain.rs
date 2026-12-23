@@ -119,8 +119,8 @@ impl Node {
             (Kind::Select, _) => Some((query, mode)),
             (
                 Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge,
-                Postgres(options),
-            ) if (options.analyze || !options.summary) && Setting::Costs.get(format) != Some(true) => Some((query, mode)),
+                Postgres(_),
+            ) if Setting::Costs.get(format) != Some(true) => Some((query, mode)),
             _ => None,
         }
     }
