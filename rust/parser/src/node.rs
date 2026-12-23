@@ -1093,23 +1093,29 @@ impl Node {
     }
 
     /// Carry a physical identity through a non-grouped cursor projection.
-    pub fn with_cursor_column(&self, qualifier: Option<&Node>, key: &str) -> Option<Self> {
+    pub fn with_cursor_column(&self, key: &str) -> Option<Self> {
         let query = self.as_query()?;
-        if !query.options().is_empty() || query.grouping().is_some() || (qualifier.is_none() && query.sources().len() != 1) {
+        if !query.options().is_empty() || query.grouping().is_some() || query.sources().len() != 1 {
             return None;
         }
         let mut read = self.copy_subtree();
         let targets = read.children.iter_mut().find(|n| n.kind == Kind::ProjectList)?;
         let name = Self::new(Kind::Ident, vec![]).text(key.to_owned()).value(1);
-        let mut path = Vec::new();
-        if let Some(prefix) = qualifier { path.push(prefix.copy_subtree()); }
-        path.push(name);
-        targets.children.push(Self::projection(Self::new(Kind::Column, path), None));
+        targets.children.push(Self::projection(Self::new(Kind::Column, vec![name]), None));
         Some(read)
     }
 
     pub fn positioned_write(&self, key: &str, value: i64) -> Option<Self> {
         self.positioned_write_on(key, value, None)
+    }
+
+    /// Keep the mutation and its RETURNING metadata when the positioned row is gone.
+    pub fn missing_current_row(&self) -> Option<Self> {
+        self.current_of()?;
+        let mut write = self.copy_subtree();
+        let filter = write.children.iter_mut().find(|node| node.kind == Kind::Where)?;
+        filter.children[0] = Self::new(Kind::Bool, vec![]).value(0);
+        Some(write)
     }
 
     pub fn positioned_write_on(&self, key: &str, value: i64, source_oid: Option<u32>) -> Option<Self> {

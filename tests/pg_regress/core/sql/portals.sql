@@ -372,6 +372,27 @@ COMMIT;
 -- should still see deletion
 SELECT * FROM uctest ORDER BY f1;
 
+-- A locking cursor keeps the original row identity independently of its projection.
+CREATE TEMP TABLE cursor_keys (id int PRIMARY KEY, v int);
+INSERT INTO cursor_keys VALUES (1,10), (2,20), (3,30);
+BEGIN;
+DECLARE key_cursor CURSOR FOR SELECT v+1 AS projected FROM cursor_keys ORDER BY id FOR UPDATE;
+FETCH NEXT FROM key_cursor;
+SAVEPOINT before_replace;
+DELETE FROM cursor_keys WHERE id=1;
+INSERT INTO cursor_keys VALUES (1,999);
+UPDATE cursor_keys SET v=v+1 WHERE CURRENT OF key_cursor RETURNING *;
+SELECT * FROM cursor_keys ORDER BY id;
+ROLLBACK TO before_replace;
+UPDATE cursor_keys SET v=v+1 WHERE CURRENT OF key_cursor RETURNING *;
+DELETE FROM cursor_keys WHERE id=2;
+INSERT INTO cursor_keys VALUES (2,999);
+FETCH NEXT FROM key_cursor;
+UPDATE cursor_keys SET v=v+1 WHERE CURRENT OF key_cursor RETURNING *;
+SELECT * FROM cursor_keys ORDER BY id;
+ROLLBACK;
+DROP TABLE cursor_keys;
+
 -- Check UPDATE WHERE CURRENT; this time use FOR UPDATE
 BEGIN;
 DECLARE c1 CURSOR FOR SELECT * FROM uctest ORDER BY f1 FOR UPDATE;

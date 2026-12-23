@@ -136,6 +136,25 @@ impl PartitionLocks {
 }
 
 impl Binding {
+    /// Resolve the exact physical key used by both LockRows and cursor rechecks.
+    pub(crate) fn lock_key(&self, keys: &[values::ScalarValue]) -> error::Result<(engine::WriteTarget, row_store::RowKey)> {
+        let relation = &self.table;
+        Ok(if relation.is_partitioned() || relation.has_descendants() {
+            let locks = self.partition_locks.as_ref().ok_or_else(sql_error::invalid_row)?;
+            let oid = keys.first().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
+                .and_then(|id| u32::try_from(id).ok()).ok_or_else(sql_error::invalid_row)?;
+            let (index, positions) = locks.targets.get(&Oid(oid)).ok_or_else(sql_error::invalid_row)?;
+            let leaf = &relation.leaves()[*index];
+            let values = positions.iter().map(|&i| keys.get(i).cloned().ok_or_else(sql_error::invalid_row))
+                .collect::<error::Result<Vec<_>>>()?;
+            (leaf.leaf()?.base, leaf.codec().encode_primary(&values)?)
+        } else {
+            let codec = relation.codec();
+            if keys.len() != codec.primary_slots().len() { return Err(sql_error::invalid_row()); }
+            (relation.leaf()?.base, codec.encode_primary(keys)?)
+        })
+    }
+
     pub(crate) fn leaves(&self) -> impl Iterator<Item = (usize, &Relation)> {
         self.table.leaves().iter().enumerate().filter(|(i, _)| {
             self.selected.as_ref().is_none_or(|slots| slots.binary_search(i).is_ok())

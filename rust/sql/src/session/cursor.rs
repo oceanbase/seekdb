@@ -44,12 +44,6 @@ impl HeapOrigin {
     }
 }
 
-struct Position {
-    relation: catalog::Oid,
-    column: String,
-    slot: usize,
-}
-
 // Keep the plan, its binding slots and its MVCC view together. DECLARE
 // resolves names and takes relation locks without evaluating projections.
 struct PendingRead {
@@ -76,17 +70,67 @@ pub(super) struct Cursor {
     at: usize,
     scroll: bool,
     binary: bool,
-    position: Option<Position>,
-    // Keep repeated OIDs: each locked alias is a separate row reference.
-    lock_targets: Option<Vec<catalog::Oid>>,
     lock_scan: Option<LockScan>,
-    command_source: Option<(HeapOrigin, Vec<usize>)>,
-    current: Option<i64>,
+    command_source: Option<(catalog::Oid, HeapOrigin, Vec<usize>)>,
+}
+
+// Row marks are the executor's lock keys, including leaf identity when required.
+// Only the portal sees the slots after the user projection.
+struct LockedTarget {
+    binding: crate::rows::Binding,
+    slots: std::ops::Range<usize>,
+}
+
+impl LockedTarget {
+    fn keys<'a>(&self, row: &'a [ScalarValue]) -> error::Result<&'a [ScalarValue]> {
+        row.get(self.slots.clone()).ok_or_else(sql_error::invalid_row)
+    }
 }
 
 struct LockScan {
+    targets: Vec<LockedTarget>,
     start: engine::WritePosition,
     skipped: usize,
+}
+
+impl LockScan {
+    fn retain(plan: &mut super::ReadPlan, access: &super::Access<'_>) -> error::Result<Option<Self>> {
+        use executor::plan::{PhysicalNode, Projection};
+        // Only the top-level row marks belong to this cursor. OFFSET and LIMIT
+        // preserve the key slots. Never infer identity from a subquery's locks.
+        let mut node = plan.root_mut();
+        let mut prefix = None;
+        loop {
+            match node {
+                PhysicalNode::Limit { input, .. } | PhysicalNode::Page { input, .. } => node = input,
+                PhysicalNode::Projection { input, expressions: Projection::Prefix(width) } if prefix.is_none() => {
+                    prefix = Some(width);
+                    node = input;
+                }
+                PhysicalNode::LockRows { input, marks, .. } => {
+                    let mut targets = Vec::with_capacity(marks.len());
+                    for mark in marks.iter() {
+                        let id = input.locking_table(mark.source).ok_or_else(sql_error::invalid_row)?;
+                        let binding = access.binding(id)?.clone();
+                        targets.push(LockedTarget { binding, slots: mark.slots.clone() });
+                    }
+                    if let Some(width) = prefix {
+                        *width = marks.last().ok_or_else(sql_error::invalid_row)?.slots.end;
+                    }
+                    return Ok(Some(Self { targets, start: access.snapshot.current_write_position()?, skipped: 0 }));
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    fn changed(&self, row: &[ScalarValue], snapshot: &engine::Snapshot) -> error::Result<bool> {
+        for target in &self.targets {
+            let (base, key) = target.binding.lock_key(target.keys(row)?)?;
+            if snapshot.changed_since(base.tablet, &key, self.start)? { return Ok(true); }
+        }
+        Ok(false)
+    }
 }
 
 impl Cursor {
@@ -105,7 +149,7 @@ impl Cursor {
     }
 
     fn pinned_page(&self, commands: &crate::rows::commands::HeapCommands) -> Option<(engine::TabletId, u64)> {
-        let (tablet, _) = self.command_source.as_ref()?;
+        let (_, tablet, _) = self.command_source.as_ref()?;
         let row = self.rows.get(self.at.checked_sub(1)?)?;
         let id = u64::try_from(row.last()?.as_i64().ok()??).ok()?;
         let tablet = tablet.tablet(row)?;
@@ -117,7 +161,7 @@ impl Cursor {
     // an unread row may become visible again after ROLLBACK TO.
     fn recheck_locked(&mut self, motion: parser::CursorMotion, snapshot: &engine::Snapshot) -> error::Result<()> {
         use parser::CursorMotion::*;
-        let (Some(scan), Some((tablet, _))) = (&mut self.lock_scan, &self.command_source) else { return Ok(()) };
+        let Some(scan) = &mut self.lock_scan else { return Ok(()) };
         let end = match motion {
             Traverse(n) | Relative(n) if n > 0 => self.at.saturating_add(n as usize),
             Absolute(n) if n > 0 => n as usize,
@@ -128,13 +172,10 @@ impl Cursor {
             let index = next + scan.skipped;
             let Some(row) = self.rows.get(index) else {
                 self.rows.truncate(next);
-                self.lock_scan = None;
+                scan.skipped = 0;
                 break;
             };
-            let id = row.last().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
-                .ok_or_else(sql_error::invalid_row)?;
-            let source = tablet.tablet(row).ok_or_else(sql_error::invalid_row)?;
-            if snapshot.changed_since(source, &row_store::key(id), scan.start)? {
+            if scan.changed(row, snapshot)? {
                 scan.skipped += 1;
             } else {
                 if index != next { self.rows.swap(index, next); }
@@ -191,9 +232,6 @@ impl Cursor {
             self.at = self.at.saturating_add(count).min(end + 1);
             low..self.at.min(end)
         };
-        self.current = self.position.as_ref().and_then(|p| {
-            self.rows.get(self.at.checked_sub(1)?)?.get(p.slot)?.as_i64().ok().flatten()
-        });
         Ok(rows)
     }
 }
@@ -434,14 +472,6 @@ impl Session {
     }
 
 
-    fn cursor_table(&self, sources: &[Node]) -> error::Result<catalog::Relation> {
-        let [source] = sources else { return Err(sql_error::unsupported()) };
-        let table = source.as_named_query_table().ok_or_else(sql_error::unsupported)?;
-        self.read_access()?.table(crate::TableReference {
-            name: table.name.as_text(), schema: table.schema.map(Node::as_text),
-        })
-    }
-
     pub(in crate::session) fn close_cursor(&self, name: &str) -> error::Result<()> {
         if !name.is_empty() && self.portals.contains(name) {
             return self.portals.close(name, false);
@@ -499,11 +529,15 @@ impl Session {
                 return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
             }
             let cursor = self.activity.cursors.get_mut().entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
-            let mut rows = cursor.rows[span].to_vec();
+            let mut rows = if cursor.lock_scan.is_some() {
+                cursor.rows[span].iter().map(|row| row[..cursor.columns.len()].to_vec()).collect()
+            } else {
+                cursor.rows[span].to_vec()
+            };
             if command.fetch_backward() { rows.reverse(); }
             // The cursor keeps its visible row versions. The physical command
             // word of each version can still change after DECLARE.
-            if let Some((tablet, slots)) = &cursor.command_source {
+            if let Some((_, tablet, slots)) = &cursor.command_source {
                 let commands = self.commands.borrow();
                 Cursor::resolve_commands(&mut rows, tablet, slots, &commands)?;
             }
@@ -539,7 +573,7 @@ impl Session {
             let cursor = self.activity.cursors.get_mut().entries.get_mut(&name)
                 .and_then(Portal::cursor_mut).ok_or_else(|| missing(&name))?;
             cursor.relations.clear();
-            if let Some((tablet, slots)) = cursor.command_source.take() {
+            if let Some((_, tablet, slots)) = cursor.command_source.take() {
                 let commands = self.commands.borrow();
                 Cursor::resolve_commands(&mut cursor.rows, &tablet, &slots, &commands)?;
             }
@@ -548,7 +582,9 @@ impl Session {
     }
 
     fn declare_cursor(&mut self, node: &Node, source: &[u8], scroll: Option<bool>) -> error::Result<Cursor> {
-        let tracked = Self::track_heap(&self.read_access()?, node);
+        let locking = node.contains_query_lock();
+        let tracked = if locking { None } else { Self::track_heap(&self.read_access()?, node) };
+        let mut lock_scan = None;
         let query = crate::QuerySource {
             node: tracked.as_ref().map_or(node, |scan| &scan.query), source, settings: self.compile_settings(),
         };
@@ -556,13 +592,14 @@ impl Session {
         let mut columns = Vec::new();
         let mut rows = Vec::new();
         let mut locked_relations = Vec::new();
-        let pending = if node.contains_query_lock() {
+        let pending = if locking {
             self.locking_read(&mut |fields, batch, _| {
                 if columns.is_empty() { columns.extend_from_slice(fields); }
                 rows.extend(batch);
                 Ok(())
             }, |access, _| {
-                let plan = super::compile_read(access, query, super::Parameters::Simple)?;
+                let mut plan = super::compile_read(access, query, super::Parameters::Simple)?;
+                lock_scan = LockScan::retain(&mut plan, access)?;
                 // An eager locking read has no PendingRead to retain its
                 // bindings. Replace them on every statement retry.
                 locked_relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
@@ -581,80 +618,21 @@ impl Session {
         };
         let mut cursor = Self::ready_cursor(node, scroll, tracked, pending, columns, rows);
         cursor.relations.extend(locked_relations);
-        let columns = &cursor.columns;
-        if node.contains_query_lock() {
-            let Some(select) = node.as_query() else { return Ok(cursor) };
-            if select.lock().is_none() || select.with_clause().definitions().len() != 0 {
-                return Ok(cursor);
-            }
-            let access = self.read_access()?;
-            cursor.lock_targets = Self::locked_targets(&access, select);
-            if cursor.command_source.is_some() && select.sources().len() == 1 {
-                cursor.lock_scan = Some(LockScan { start: access.snapshot.current_write_position()?, skipped: 0 });
-            }
-            if cursor.position.is_some() || select.sources().len() != 1 { return Ok(cursor); }
-            let table = self.cursor_table(select.sources())?;
-            let codec = table.codec();
-            let key = if table.primary_name.is_some() {
-                match codec.primary_slots() { [slot] => Some(*slot), _ => None }
-            } else {
-                table.indexes().iter().find(|index| index.primary)
-                    .and_then(|index| table.index_target(index.oid).ok())
-                    .and_then(|target| table.unique_key(target.tablet)?.1)
-                    .and_then(|slots| match slots.as_slice() { [slot] => Some(*slot), _ => None })
-            };
-            if let Some(slot) = key.filter(|_| !table.has_descendants()) {
-                let key = &codec.columns()[slot];
-                if let Some(slot) = columns.iter().position(|c|
-                    !c.computed && (c.original_name == key.name || (c.original_name.is_empty() && c.name == key.name))) {
-                    cursor.position = Some(Position {
-                        relation: table.oid(), column: String::from_utf8(key.name.clone())?, slot,
-                    });
-                }
-            }
-        }
+        cursor.lock_scan = lock_scan;
         Ok(cursor)
-    }
-
-    fn locked_targets(access: &super::Access<'_>, select: parser::query::Query<'_>) -> Option<Vec<catalog::Oid>> {
-        let mut targets = Vec::new();
-        for source in select.sources() {
-            let table = source.as_named_query_table()?;
-            let name = table.alias.unwrap_or(table.name).as_text();
-            if !select.lock_targets().is_empty() && !select.lock_targets().iter().any(|t| t.as_text() == name) {
-                continue;
-            }
-            let relation = access.table(crate::TableReference {
-                name: table.name.as_text(), schema: table.schema.map(Node::as_text),
-            }).ok()?;
-            targets.push(relation.oid());
-        }
-        Some(targets)
     }
 
     fn track_heap(access: &super::Access<'_>, node: &Node) -> Option<HeapScan> {
         let q = node.as_query()?;
         // A CTE can shadow a catalog table. Never derive a write target
         // from a name unless the projection is over the base scan itself.
-        if q.with_clause().definitions().len() != 0
-            || q.order().any(|key| key.expression.column_path().is_none())
-            || (q.order().len() != 0 && !node.contains_query_lock())
-        {
-            return None;
-        }
+        if q.with_clause().definitions().len() != 0 || q.order().len() != 0 { return None; }
         if !q.projections().all(|p| {
             let expr = p.expression().as_node();
             expr.column_path().is_some() || expr.wildcard_path().is_some()
         }) { return None; }
-        let (name, qualifier) = match (q.sources(), q.lock_targets()) {
-            ([source], _) => (source.as_named_query_table()?, None),
-            (sources, [target]) => {
-                let table = sources.iter().filter_map(Node::as_named_query_table)
-                    .find(|t| t.alias.unwrap_or(t.name).as_text() == target.as_text())?;
-                (table, Some(target))
-            }
-            _ => return None,
-        };
+        let [source] = q.sources() else { return None };
+        let name = source.as_named_query_table()?;
         if !name.columns.is_empty() || name.snapshot.is_some() || name.sampling.is_some() { return None; }
         let table = access.positioned_table(crate::TableReference {
             name: name.name.as_text(), schema: name.schema.map(Node::as_text),
@@ -665,10 +643,10 @@ impl Session {
             for leaf in table.leaves() {
                 leaves.insert(leaf.oid().0, leaf.leaf().ok()?.base.tablet);
             }
-            let query = node.with_cursor_column(qualifier, catalog::TABLE_OID_NAME)?;
-            (HeapOrigin::Family(leaves), query.with_cursor_column(qualifier, catalog::ROWID_NAME)?)
+            let query = node.with_cursor_column(catalog::TABLE_OID_NAME)?;
+            (HeapOrigin::Family(leaves), query.with_cursor_column(catalog::ROWID_NAME)?)
         } else {
-            (HeapOrigin::Single(table.leaf().ok()?.base.tablet), node.with_cursor_column(qualifier, catalog::ROWID_NAME)?)
+            (HeapOrigin::Single(table.leaf().ok()?.base.tablet), node.with_cursor_column(catalog::ROWID_NAME)?)
         };
         Some(HeapScan { relation: table.oid(), origin, query })
     }
@@ -680,9 +658,6 @@ impl Session {
         let relations = pending.iter().flat_map(|r| r.bindings.iter().map(|b| b.table.oid())).collect();
         // The last slot stays in the snapshot for MOVE and repeated writes.
         // FETCH and hold promotion remove it from client-visible rows.
-        let position = tracked.as_ref().map(|scan| Position {
-            relation: scan.relation, column: catalog::ROWID_NAME.to_owned(), slot: columns.len() - 1,
-        });
         let command_source = tracked.map(|scan| {
             columns.pop();
             if matches!(scan.origin, HeapOrigin::Family(_)) { columns.pop(); }
@@ -691,11 +666,11 @@ impl Session {
                 (!column.computed && column.descriptor.sql_type.oid() == sql_types::Oid::CID
                     && matches!(name.as_slice(), b"cmin" | b"cmax")).then_some(slot)
             }).collect();
-            (scan.origin, slots)
+            (scan.relation, scan.origin, slots)
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, position, lock_targets: None, lock_scan: None, command_source, current: None }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, lock_scan: None, command_source }
     }
 
     fn buffer_limit(&self) -> error::Result<usize> {
@@ -820,27 +795,49 @@ impl Session {
         let table = self.read_access()?.positioned_table(crate::TableReference {
             name: target.name.as_text(), schema: target.schema.map(Node::as_text),
         })?;
-        if let Some(targets) = &cursor.lock_targets {
-            let count = targets.iter().filter(|oid| **oid == table.oid()).count();
-            if count != 1 {
-                let reason = if count == 0 { "does not have a FOR UPDATE/SHARE reference" }
+        let row = || cursor.at.checked_sub(1).and_then(|i| cursor.rows.get(i)).ok_or_else(|| Diagnostic::error(
+            SqlState::INVALID_CURSOR_STATE, format!(r#"cursor "{name}" is not positioned on a row"#)));
+        let unsupported = || Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+            format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name));
+        let (column, value, source) = if let Some(scan) = &cursor.lock_scan {
+            let mut targets = scan.targets.iter().filter(|t| t.binding.table.oid() == table.oid());
+            let target = targets.next();
+            if target.is_none() || targets.next().is_some() {
+                let reason = if target.is_none() { "does not have a FOR UPDATE/SHARE reference" }
                     else { "has multiple FOR UPDATE/SHARE references" };
                 return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
                     format!(r#"cursor "{name}" {reason} to table "{}""#, table.name)).into());
             }
-        }
-        let Some(key) = cursor.position.as_ref().filter(|p| p.relation == table.oid()) else {
-            return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
-                format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name)).into());
+            let target = target.ok_or_else(unsupported)?;
+            let keys = target.keys(row()?)?;
+            let (base, key) = target.binding.lock_key(keys)?;
+            if self.read_access()?.snapshot.deleted_since(base.tablet, &key, scan.start)? {
+                return node.missing_current_row().map(Some).ok_or_else(sql_error::unsupported);
+            }
+            let (source, keys) = if table.has_descendants() || table.is_partitioned() {
+                let (oid, rest) = keys.split_first().ok_or_else(unsupported)?;
+                let id = oid.as_i64().map_err(scalar::Error::from)?.ok_or_else(unsupported)?;
+                (Some(u32::try_from(id)?), rest)
+            } else { (None, keys) };
+            let [value] = keys else { return Err(unsupported().into()) };
+            let column = if table.has_rowid() {
+                catalog::ROWID_NAME
+            } else if source.is_none() && table.codec().compact_primary() {
+                std::str::from_utf8(&table.codec().columns()[table.codec().primary_slot()].name)?
+            } else { return Err(unsupported().into()) };
+            (column, value, source)
+        } else {
+            let (_, origin, _) = cursor.command_source.as_ref().filter(|(oid, _, _)| *oid == table.oid())
+                .ok_or_else(unsupported)?;
+            let row = row()?;
+            let source = match origin {
+                HeapOrigin::Single(_) => None,
+                HeapOrigin::Family(leaves) => Some(HeapOrigin::source(row)
+                    .filter(|oid| leaves.contains_key(oid)).ok_or_else(sql_error::invalid_row)?),
+            };
+            (catalog::ROWID_NAME, row.last().ok_or_else(sql_error::invalid_row)?, source)
         };
-        let value = cursor.current.ok_or_else(|| Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
-            format!(r#"cursor "{name}" is not positioned on a row"#)))?;
-        let source = if let Some((HeapOrigin::Family(leaves), _)) = &cursor.command_source {
-            let oid = cursor.at.checked_sub(1).and_then(|i| cursor.rows.get(i))
-                .and_then(|row| HeapOrigin::source(row)).filter(|oid| leaves.contains_key(oid))
-                .ok_or_else(sql_error::invalid_row)?;
-            Some(oid)
-        } else { None };
-        node.positioned_write_on(&key.column, value, source).map(Some).ok_or_else(sql_error::unsupported)
+        let id = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+        node.positioned_write_on(column, id, source).map(Some).ok_or_else(sql_error::unsupported)
     }
 }

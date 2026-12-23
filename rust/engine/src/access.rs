@@ -257,6 +257,12 @@ impl Snapshot {
         self.view.changed_since(tablet, key, position.0).map_err(TransactionError::classify)
     }
 
+    pub fn deleted_since(
+        &self, tablet: TabletId, key: &[u8], position: WritePosition,
+    ) -> Result<bool, TransactionError> {
+        self.view.deleted_since(tablet, key, position.0).map_err(TransactionError::classify)
+    }
+
     pub fn has_transaction_writes(&self) -> bool {
         self.view.has_transaction_writes()
     }

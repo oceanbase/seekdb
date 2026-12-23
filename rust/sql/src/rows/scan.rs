@@ -659,21 +659,7 @@ impl ScanReader for Access<'_> {
         let tx = self.owner.ok_or_else(sql_error::unsupported)?;
         let statement = self.statement.ok_or_else(sql_error::unsupported)?;
         let binding = self.binding(table)?;
-        let relation = &binding.table;
-        let (target, key) = if relation.is_partitioned() || relation.has_descendants() {
-            let locks = binding.partition_locks.as_ref().ok_or_else(sql_error::invalid_row)?;
-            let oid = keys.first().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
-                .and_then(|id| u32::try_from(id).ok()).ok_or_else(sql_error::invalid_row)?;
-            let (index, positions) = locks.targets.get(&Oid(oid)).ok_or_else(sql_error::invalid_row)?;
-            let leaf = &relation.leaves()[*index];
-            let values = positions.iter().map(|&i| keys.get(i).cloned().ok_or_else(sql_error::invalid_row))
-                .collect::<error::Result<Vec<_>>>()?;
-            (leaf.leaf()?.base, leaf.codec().encode_primary(&values)?)
-        } else {
-            let codec = relation.codec();
-            if keys.len() != codec.primary_slots().len() { return Err(sql_error::invalid_row()); }
-            (relation.leaf()?.base, codec.encode_primary(keys)?)
-        };
+        let (target, key) = binding.lock_key(keys)?;
         drop(binding);
         use engine::RowLockMode as Mode;
         use LockPolicy::*;

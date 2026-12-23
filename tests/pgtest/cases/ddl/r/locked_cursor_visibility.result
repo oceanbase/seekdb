@@ -30,3 +30,22 @@ i
 6
 i
 7
+projected
+11
+id
+id	amount
+1	999
+2	20
+3	30
+id	amount
+1	11
+id	amount
+1	12
+projected
+31
+id	amount
+3	31
+id	amount
+1	12
+2	999
+3	31

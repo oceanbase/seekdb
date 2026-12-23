@@ -721,6 +721,18 @@ impl Snapshot {
     }
 
     pub fn changed_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {
+        self.match_change(tablet, key, position, |_| true)
+    }
+
+    /// A delete breaks row identity even when a later insert reuses the key.
+    /// Updates that keep the same key do not break positioned writes.
+    pub fn deleted_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {
+        self.match_change(tablet, key, position, |present| !present)
+    }
+
+    fn match_change(
+        &self, tablet: TabletId, key: &[u8], position: WritePosition, matches: impl Fn(bool) -> bool,
+    ) -> Result<bool> {
         if self.view_for(tablet).transaction.is_none_or(|own| own.tx != position.owner) {
             return Err(Error::Finished);
         }
@@ -730,7 +742,7 @@ impl Snapshot {
             reader.validate_snapshot(&state, self)?;
             state.rows.tablets.clone()
         };
-        Ok(memory.changed_by_owner(tablet, key, position.owner, position.sequence))
+        Ok(memory.changed_by_owner(tablet, key, position.owner, position.sequence, matches))
     }
 
     pub fn has_transaction_writes(&self) -> bool {
