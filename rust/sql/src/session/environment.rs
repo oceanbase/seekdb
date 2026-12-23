@@ -74,8 +74,10 @@ impl Session {
         if !name.split('.').all(|part| !part.is_empty() && part.bytes().enumerate().all(|(i, c)|
             c.is_ascii_alphabetic() || c >= 128 || c == b'_' || (i > 0 && (c.is_ascii_digit() || c == b'$'))
         )) {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
-                format!("invalid configuration parameter name \"{name}\"")).into());
+            let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
+                format!(r#"invalid configuration parameter name "{name}""#));
+            error.detail = Some("Custom parameter names must be two or more simple identifiers separated by dots.".into());
+            return Err(error.into());
         }
         Ok(Some(name))
     }

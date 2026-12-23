@@ -2196,3 +2196,21 @@ func TestActivityQueryID(t *testing.T) {
 		t.Fatalf("activity with query IDs off: %q", row)
 	}
 }
+
+func TestParameterDiagnostics(t *testing.T) {
+	ctx, c := connect(t)
+	for _, query := range []string{"set search_path = null, null", "set local search_path to null, foo", "set work_mem to default, '4MB'"} {
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42601" || int(pg.Position) != strings.Index(query, ",")+1 {
+			t.Errorf("%s got %v, expected syntax error at comma", query, err)
+		}
+	}
+	for _, query := range []string{`set custom."not-valid" to 3`, "select set_config('multi.1', 'x', false)"} {
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42602" || pg.Detail != "Custom parameter names must be two or more simple identifiers separated by dots." {
+			t.Errorf("%s got %v, expected invalid name with detail", query, err)
+		}
+	}
+}

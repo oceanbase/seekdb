@@ -5050,7 +5050,9 @@ peg::parser! {
             / kw("show") name:parameter_name() { Node::new(Kind::ShowParameter, vec![]).text(name) }
             / kw("reset") name:parameter_name() { Node::new(Kind::ResetParameter, vec![]).text(name) }
             / kw("set") local:(kw("local") { true } / kw("session") { false })? action:parameter_assignment()
-                &(";" / ![_]) {
+                // NULL and DEFAULT are complete parameter values. Do not
+                // reinterpret a trailing comma as another assignment.
+                &(enabled(action.children.is_empty() || matches!(action.children.as_slice(), [n] if n.kind == Kind::Null)) / ";" / ![_]) {
                 if local == Some(true) { action.with_kind(Kind::SetLocalParameter) } else { action }
             }
         rule setting() -> Node
