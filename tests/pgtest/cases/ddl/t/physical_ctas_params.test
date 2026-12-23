@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create temp table ctp(k integer primary key, v integer);
+insert into ctp values(2,41),(3,97);
+prepare get_ct(integer) as select k,v+$1 as n from ctp where k=$1;
+set local plan_cache_mode=force_custom_plan;
+explain (verbose,costs off) create temp table ct_plain as execute get_ct(3);
+select to_regclass('ct_plain') is null;
+explain (analyze,verbose,costs off,timing off,buffers off,summary off,format json) create temp table ct_new as execute get_ct(2);
+table ct_new;
+set local plan_cache_mode=force_generic_plan;
+explain (verbose,costs off,format json) create temp table ct_plain as execute get_ct(2);
+explain (analyze,verbose,costs off,timing off,buffers off,summary off) create temp table ct_gen as execute get_ct(3);
+table ct_gen;
+select generic_plans,custom_plans from pg_prepared_statements where name='get_ct';
+rollback;
+deallocate get_ct;
+select to_regclass('ct_new') is null, to_regclass('ct_gen') is null;

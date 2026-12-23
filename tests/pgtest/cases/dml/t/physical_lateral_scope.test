@@ -1,0 +1,32 @@
+--disable_query_log
+begin;
+create temp table sides(k int, v int);
+insert into sides values(1,10),(1,20),(2,30),(3,40),(null,100);
+analyze sides;
+explain (costs off) select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,c.v as cv from sides b left join sides c on c.k=a.k and c.v>b.v where b.v<=a.v offset 0) s on true;
+explain (analyze, costs off, timing off, summary off, buffers off) select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,c.v as cv from sides b left join sides c on c.k=a.k and c.v>b.v where b.v<=a.v offset 0) s on true;
+explain (analyze,format json) select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,c.v as cv from sides b left join sides c on c.k=a.k and c.v>b.v where b.v<=a.v offset 0) s on true;
+select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,c.v as cv from sides b left join sides c on c.k=a.k and c.v>b.v where b.v<=a.v offset 0) s on true order by 1,2,3;
+rollback;
+CREATE TEMP TABLE limits (n int, k int);
+CREATE TEMP TABLE lookup_keys (k int PRIMARY KEY);
+INSERT INTO limits VALUES (0,5),(2,4),(3,1),(NULL,2),(2,4);
+INSERT INTO lookup_keys VALUES (2),(4);
+EXPLAIN (COSTS OFF) SELECT 1 FROM (SELECT x.n FROM limits x LEFT JOIN lookup_keys y ON x.k=y.k) s, LATERAL generate_series(1,s.n) g(i) WHERE s.n=g.i;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT 1 FROM (SELECT x.n FROM limits x LEFT JOIN lookup_keys y ON x.k=y.k) s, LATERAL generate_series(1,s.n) g(i) WHERE s.n=g.i;
+EXPLAIN (VERBOSE, FORMAT JSON) SELECT 1 FROM (SELECT x.n FROM limits x LEFT JOIN lookup_keys y ON x.k=y.k) s, LATERAL generate_series(1,s.n) g(i) WHERE s.n=g.i;
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1 FROM (SELECT x.n FROM limits x LEFT JOIN lookup_keys y ON x.k=y.k) s, LATERAL generate_series(1,s.n) g(i) WHERE s.n=g.i;
+create role limited;
+create table secrets(k int, private_payload int);
+insert into secrets values(1,17),(2,18);
+grant select(k) on secrets to limited;
+set role limited;
+explain (verbose,costs off) select a.k,s.k from secrets a left join lateral (select b.k from secrets b where b.k=a.k limit 1) s on true;
+explain (verbose,format json) select a.k,s.k from secrets a left join lateral (select b.k from secrets b where b.k=a.k limit 1) s on true;
+explain (verbose,costs off) select a.k,b.k,c.k from secrets a join secrets b on a.k=b.k join secrets c on b.k=c.k;
+select a.k,s.k from secrets a left join lateral (select b.k from secrets b where b.k=a.k limit 1) s on true order by 1;
+--error 42501
+explain (verbose,costs off) select private_payload from secrets;
+reset role;
+drop table secrets;
+drop role limited;

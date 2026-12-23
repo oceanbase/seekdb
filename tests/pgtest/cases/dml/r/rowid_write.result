@@ -1,0 +1,20 @@
+type_name	k	v
+bigint	1	a
+bigint	2	b
+matched	stable	v
+t	t	c
+stable	v	v
+t	b	d
+stable	v	v	prior	after_update
+t	c	e	1	1
+k	v	stable
+1	c	t
+2	d	t
+matched	gone
+t	t
+fresh	current_id
+t	t
+replaced
+t
+ctid
+owned

@@ -1,0 +1,11 @@
+k	labels	n
+1	{a,b,z,NULL}	6
+2	{c}	2
+labels
+{c,b,a,NULL}
+numbers
+{1,2}
+k	labels
+1	{a,b,NULL}
+2	{c}
+3	NULL

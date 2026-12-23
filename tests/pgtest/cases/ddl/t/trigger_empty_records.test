@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE sample(k int, v text);
+CREATE TABLE audit(seq serial, op text, image text, isempty bool, fullrow bool);
+--delimiter //
+CREATE FUNCTION images() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='INSERT' THEN
+    OLD.k=90;
+    INSERT INTO audit(op,image,isempty,fullrow) VALUES(TG_OP,OLD::text,OLD IS NULL,OLD IS NOT NULL);
+    RETURN OLD;
+  ELSIF TG_OP='DELETE' THEN
+    NEW.v=NEW.v || 'x';
+    INSERT INTO audit(op,image,isempty,fullrow) VALUES(TG_OP,NEW::text,NEW IS NULL,NEW IS NOT NULL);
+    RETURN NEW;
+  ELSE
+    NEW=NULL;
+    RETURN NEW;
+  END IF;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER tr BEFORE INSERT OR DELETE OR UPDATE ON sample FOR EACH ROW EXECUTE FUNCTION images();
+INSERT INTO sample VALUES(1,'a') RETURNING *;
+UPDATE sample SET v='b' RETURNING *;
+DELETE FROM sample RETURNING *;
+SELECT op,image,isempty,fullrow FROM audit ORDER BY seq;
+--delimiter //
+CREATE OR REPLACE FUNCTION images() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN NEW=NULL; NEW.k=5; RETURN NEW; END; $$//
+--delimiter ;
+--error 55000
+INSERT INTO sample VALUES(2,'c');
+SELECT count(*) FROM sample;
+DROP TABLE sample,audit;
+DROP FUNCTION images();

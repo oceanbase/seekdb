@@ -1,0 +1,117 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Nested Loop
+        ->  Seq Scan on l a
+        ->  Materialize
+              ->  Seq Scan on z c
+  ->  Materialize
+        ->  Seq Scan on r b
+              Filter: (b.v >= 2)
+QUERY PLAN
+[{"Plan":{"Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"z"}]}]},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"b","Filter":"(b.v >= 2)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=12.00 loops=1)
+  ->  Nested Loop (actual rows=6.00 loops=1)
+        ->  Seq Scan on l a (actual rows=3.00 loops=1)
+        ->  Materialize (actual rows=2.00 loops=3)
+              ->  Seq Scan on z c (actual rows=2.00 loops=1)
+  ->  Materialize (actual rows=2.00 loops=6)
+        ->  Seq Scan on r b (actual rows=2.00 loops=1)
+              Filter: (b.v >= 2)
+              Rows Removed by Filter: 2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":12.0,"Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":2.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"z"}]}]},{"Actual Loops":6,"Actual Rows":2.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"b","Filter":"(b.v >= 2)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r","Rows Removed by Filter":2.0}]}]}}]
+id	v	k
+1	2	7
+1	2	8
+1	3	7
+1	3	8
+2	2	7
+2	2	8
+2	3	7
+2	3	8
+NULL	2	7
+NULL	2	8
+NULL	3	7
+NULL	3	8
+QUERY PLAN
+Nested Loop Left Join
+  ->  Nested Loop
+        ->  Seq Scan on l a
+        ->  Materialize
+              ->  Seq Scan on z c
+  ->  Materialize
+        ->  Seq Scan on r b
+              Filter: (b.v >= 9)
+QUERY PLAN
+[{"Plan":{"Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"z"}]}]},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"b","Filter":"(b.v >= 9)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=6.00 loops=1)
+  ->  Nested Loop (actual rows=6.00 loops=1)
+        ->  Seq Scan on l a (actual rows=3.00 loops=1)
+        ->  Materialize (actual rows=2.00 loops=3)
+              ->  Seq Scan on z c (actual rows=2.00 loops=1)
+  ->  Materialize (actual rows=0.00 loops=6)
+        ->  Seq Scan on r b (actual rows=0.00 loops=1)
+              Filter: (b.v >= 9)
+              Rows Removed by Filter: 4
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":2.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"z"}]}]},{"Actual Loops":6,"Actual Rows":0.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"b","Filter":"(b.v >= 9)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r","Rows Removed by Filter":4.0}]}]}}]
+id	v	k
+1	NULL	7
+1	NULL	8
+2	NULL	7
+2	NULL	8
+NULL	NULL	7
+NULL	NULL	8
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (b.v >= 2)
+  ->  Seq Scan on l a
+  ->  Materialize
+        ->  Seq Scan on r b
+QUERY PLAN
+[{"Plan":{"Join Filter":"(b.v >= 2)","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=6.00 loops=1)
+  Join Filter: (b.v >= 2)
+  Rows Removed by Join Filter: 6
+  ->  Seq Scan on l a (actual rows=3.00 loops=1)
+  ->  Materialize (actual rows=4.00 loops=3)
+        ->  Seq Scan on r b (actual rows=4.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Join Filter":"(b.v >= 2)","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":4.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}],"Rows Removed by Join Filter":6.0}}]
+id	v
+1	2
+1	3
+2	2
+2	3
+NULL	2
+NULL	3
+QUERY PLAN
+Nested Loop Left Join
+  ->  Nested Loop
+        ->  Seq Scan on l a
+        ->  Materialize
+              ->  Seq Scan on z c
+  ->  Materialize
+        ->  Seq Scan on r b
+              Filter: (b.v >= 2)
+QUERY PLAN
+[{"Plan":{"Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"z"}]}]},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"b","Filter":"(b.v >= 2)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}}]
+QUERY PLAN
+Nested Loop Left Join (actual rows=13794.00 loops=1)
+  Join Filter: (b.v >= 2)
+  Rows Removed by Join Filter: 6
+  Materialize Fallbacks: 1 (rescan)
+  ->  Nested Loop (actual rows=6.00 loops=1)
+        ->  Seq Scan on l a (actual rows=3.00 loops=1)
+        ->  Materialize (actual rows=2.00 loops=3)
+              ->  Seq Scan on z c (actual rows=2.00 loops=1)
+  ->  Materialize
+        ->  Seq Scan on r b
+              Filter: (b.v >= 2)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":13794.0,"Fallback Strategy":"Rescan","Join Filter":"(b.v >= 2)","Join Type":"Left","Materialize Fallbacks":1,"Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":3,"Actual Rows":2.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"z"}]}]},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"b","Filter":"(b.v >= 2)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}],"Rows Removed by Join Filter":6.0}}]
+count	sum
+13794	15876894

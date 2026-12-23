@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+create temp table entries(n int, m int);
+insert into entries values(1,4),(1,4),(2,2);
+with u as (update entries set m=m+100 returning *) update entries set m=m+1 where n=1 returning *;
+select * from entries order by n;
+with u as (update entries set m=m+200 returning *) delete from entries where n=2 returning *;
+select * from entries order by n;
+create temp table keyed(n int primary key,m int);
+insert into keyed values(1,4),(2,3);
+with u as (delete from keyed returning *) update keyed set m=m-1 where n=1 returning *;
+select * from keyed order by n;
+rollback;

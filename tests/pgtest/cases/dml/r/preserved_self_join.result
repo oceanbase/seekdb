@@ -1,0 +1,29 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (b.k = n.k)
+  ->  Seq Scan on things b
+        Filter: (k IS NOT NULL)
+  ->  Materialize
+        ->  Seq Scan on notes n
+k	v	k	v	k	body
+1	10	1	10	1	a
+1	10	1	10	1	b
+2	30	2	30	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (b.k = n.k)
+  ->  Seq Scan on things b
+        Filter: (k IS NOT NULL)
+  ->  Materialize
+        ->  Seq Scan on notes n
+v	k	body
+10	1	a
+10	1	b
+30	2	NULL
+v	k	body
+30	2	NULL
+v	k	body
+10	1	a
+10	1	b
+20	NULL	NULL
+30	2	NULL

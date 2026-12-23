@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table counts(k int, sub int, n int);
+create temp table multiplicity(k int, t int, n int);
+insert into counts values (4,1,1),(3,2,2),(3,2,4),(3,1,3),(2,1,0),(1,null,8),(1,1,8),(null,2,0),(-1,3,4);
+insert into multiplicity values (5,1,1),(3,2,2),(3,1,3),(null,1,1),(1,2,1),(1,2,3),(1,2,4),(-1,0,0);
+create index mult_k_t on multiplicity(k,t);
+vacuum analyze multiplicity;
+vacuum analyze counts;
+set enable_hashjoin=off;
+set enable_nestloop=off;
+set enable_hashagg=off;
+select a.k,a.sub,count(*) from counts a join multiplicity b on a.k=b.k group by a.k,a.sub order by a.k desc,a.sub;
+select a.k,a.sub,count(b.t) from counts a join multiplicity b on a.k=b.k group by a.k,a.sub order by a.k desc,a.sub;
+select a.k,a.sub,count(*) from counts a join multiplicity b on a.k=b.k group by a.k,a.sub order by a.k desc,a.sub desc;
+delete from multiplicity;
+select a.k,a.sub,count(*) from counts a join multiplicity b on a.k=b.k group by a.k,a.sub order by a.k desc,a.sub;
+reset enable_hashagg;
+reset enable_nestloop;
+reset enable_hashjoin;

@@ -1,0 +1,26 @@
+--disable_query_log
+create type progress_label as enum ('opened','closed');
+create table history (id int, stage progress_label);
+insert into history values (1,'opened'),(2,'closed');
+alter type progress_label add value 'running' after 'opened';
+alter type progress_label add value 'queued' before 'opened';
+alter type progress_label add value 'archived';
+insert into history values (3,'running'),(4,'queued'),(5,'archived');
+begin;
+alter type progress_label rename value 'opened' to 'started';
+select id,stage from history order by stage;
+rollback;
+select id,stage from history order by stage;
+alter type progress_label rename value 'closed' to 'done';
+--kill
+--start
+select id,stage from history order by stage;
+select enumlabel,enumsortorder from pg_enum where enumtypid='progress_label'::regtype order by 2;
+--error 42710
+alter type progress_label add value 'queued';
+--error 22023
+alter type progress_label add value 'failed' after 'missing';
+--error 42710
+alter type progress_label rename value 'done' to 'opened';
+drop table history;
+drop type progress_label;

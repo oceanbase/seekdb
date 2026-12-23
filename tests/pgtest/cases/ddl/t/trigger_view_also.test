@@ -1,0 +1,31 @@
+--disable_query_log
+create view intake as select 1 as k, 'base'::text as note;
+alter view intake alter column note set default 'user';
+create table audit(n serial, who text, id int, note text);
+create table side(id int, note text);
+--delimiter //
+create function dispatch() returns trigger language plpgsql as $$
+begin
+ insert into audit(who,id,note) values(tg_table_name,new.k,new.note);
+ if new.k<0 then return null; end if;
+ new.k:=new.k+10;
+ return new;
+end; $$//
+create function sidelog() returns trigger language plpgsql as $$
+begin
+ insert into audit(who,id,note) values(tg_table_name,new.id,new.note);
+ return new;
+end; $$//
+--delimiter ;
+create trigger route instead of insert on intake for each row execute function dispatch();
+create trigger log_side before insert on side for each row execute function sidelog();
+create rule fanout as on insert to intake do also insert into side values(new.k,new.note);
+--kill
+--start
+insert into intake(k) values(1),(-2),(3) returning *;
+insert into intake select i, 'hi' from generate_series(5,6) as t(i) returning *;
+select * from side order by 1;
+select * from audit order by n;
+drop view intake;
+drop table side,audit;
+drop function dispatch(),sidelog();

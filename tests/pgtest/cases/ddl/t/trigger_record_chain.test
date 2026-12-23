@@ -1,0 +1,24 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE sensor(id int PRIMARY KEY, val int);
+CREATE TABLE hist(r sensor);
+CREATE TABLE hits(msg text);
+INSERT INTO sensor VALUES (1, 10),(2, 30);
+--delimiter //
+CREATE FUNCTION save_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO hist VALUES (NEW);
+  RETURN NEW;
+END $$//
+CREATE FUNCTION mark_history() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO hits VALUES(TG_NAME);
+  RETURN NULL;
+END $$//
+--delimiter ;
+CREATE TRIGGER child_insert AFTER INSERT ON hist FOR EACH ROW EXECUTE FUNCTION mark_history();
+CREATE TRIGGER parent_update AFTER UPDATE ON sensor FOR EACH ROW EXECUTE FUNCTION save_change();
+UPDATE sensor SET val=val+1;
+SELECT r FROM hist ORDER BY (r).id;
+SELECT * FROM hits;
+ROLLBACK;

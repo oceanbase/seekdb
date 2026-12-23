@@ -1,0 +1,25 @@
+--disable_query_log
+show geqo;
+show geqo_threshold;
+create temp table ge_large (k int, payload text);
+create temp table ge_medium (v int, k int, tag int);
+create temp table ge_small (id int);
+insert into ge_large select i, 'v' || i::text from generate_series(1,128) as i;
+insert into ge_medium select 10*i, i, 7 from generate_series(1,32) as i;
+insert into ge_small values (11);
+vacuum analyze ge_large;
+vacuum analyze ge_medium;
+vacuum analyze ge_small;
+begin;
+set geqo_threshold=2;
+explain (costs off) select c.id,b.v from ge_small c join ge_medium b on c.id=b.k;
+show geqo_threshold;
+select a.payload, b.tag, c.id, a.k, b.v from ge_large a join ge_medium b on a.k=b.k join ge_small c on c.id=b.k;
+select a.payload, b.tag, c.id, a.k, b.v from ge_large a, ge_medium b, ge_small c where c.id=b.k and a.k=b.k;
+select a.payload, b.tag, c.id, a.k, b.v from ge_large a join ge_medium b on a.k=b.k join ge_small c on c.id=b.k and a.k<c.id;
+set geqo=off;
+show geqo;
+select a.payload, b.tag, c.id, a.k, b.v from ge_large a join ge_medium b on a.k=b.k join ge_small c on c.id=b.k;
+rollback;
+show geqo;
+show geqo_threshold;

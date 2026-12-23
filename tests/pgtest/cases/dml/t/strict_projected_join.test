@@ -1,0 +1,25 @@
+--disable_query_log
+create temp table labels (label text);
+create temp table facts (k int, flag int, word name);
+create temp table pick (id int);
+create temp table hints (word text unique);
+insert into labels values ('red'),('blue');
+insert into facts select i, i % 2, (case when i=4 then 'RED' else 'unknown' end)::name from generate_series(1,10000) i;
+insert into pick values (1),(9002),(4),(8006),(11000);
+create index facts_k on facts(k);
+vacuum analyze facts;
+vacuum analyze pick;
+vacuum analyze labels;
+explain (costs off)
+select l.label from labels l left join
+ (select case f.flag when 0 then 'red'::text else null::text end as shade, f.word
+  from facts f join pick p on p.id=f.k left join hints h on h.word=f.word) s
+ on l.label=s.shade where s.word !~* s.shade;
+select l.label from labels l left join
+ (select case f.flag when 0 then 'red'::text else null::text end as shade, f.word
+  from facts f join pick p on p.id=f.k left join hints h on h.word=f.word) s
+ on l.label=s.shade where s.word !~* s.shade;
+select l.label from labels l left join
+ (select case f.flag when 0 then 'red'::text else null::text end as shade, f.word
+  from facts f join pick p on p.id=f.k left join hints h on h.word=f.word) s
+ on l.label=s.shade where s.word is null order by l.label;

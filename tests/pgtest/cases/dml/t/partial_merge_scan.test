@@ -1,0 +1,25 @@
+--disable_query_log
+begin;
+create temp table supply(k int, v int);
+create temp table demand(k int, v int);
+insert into supply values (1,1),(1,2),(2,2),(3,7),(3,7),(5,9),(null,4);
+insert into demand values (1,1),(1,2),(1,2),(2,2),(3,4),(3,7),(5,9),(null,4);
+create index supply_odd on supply(k) where k%2=1;
+create index demand_odd on demand(k) where k%2=1;
+analyze supply;
+analyze demand;
+set enable_nestloop=off;
+set enable_hashjoin=off;
+set enable_sort=off;
+explain (costs off) select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1 ;
+explain (costs off) select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1 and b.k = any(array[1]);
+explain (costs off) select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1 and b.k >= any(array[5,3]);
+explain (costs off) select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1 and b.k <= any(array[1,3]);
+select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1  order by 1,2,3,4;
+select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1 and b.k = any(array[1]) order by 1,2,3,4;
+select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1 and b.k >= any(array[5,3]) order by 1,2,3,4;
+select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1 and b.k <= any(array[1,3]) order by 1,2,3,4;
+select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=1 and b.k%2=1 and b.k = any(array[1,5]) order by 1,2,3,4;
+select * from supply a join demand b on a.k=b.k and a.v=b.v where a.k%2=0 and b.k%2=0 order by 1,2;
+select * from supply a join demand b on a.k=b.k and a.v=b.v where b.v=2 order by 1,2;
+rollback;

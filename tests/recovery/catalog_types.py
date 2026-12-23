@@ -1,8 +1,8 @@
 """Compare the seeded signatures and libpq descriptors with a PG 19 instance."""
 
+import argparse
 from pathlib import Path
 import struct
-import sys
 import tempfile
 
 import psycopg
@@ -49,6 +49,14 @@ def operand(name, value):
         return f"{value}::int4"
     if name in ("anyarray", "anycompatiblearray"):
         return f"'{{{value}}}'::_int4"
+    if name == "tid":
+        return f"'(0,{value})'::tid"
+    if name == "uuid":
+        return f"'00000000-0000-0000-0000-{value:012x}'::uuid"
+    if name in ("json", "jsonb"):
+        return f"""'{{"2":{value}}}'::{name}"""
+    if name == "_text":
+        return f"'{{{value}}}'::text[]"
     if name == "pg_lsn":
         return f"'0/{value:X}'::pg_lsn"
     if name == "bool":
@@ -179,6 +187,16 @@ def check_function_calls(native, reference):
     print("function resolution, modifiers and SQLSTATEs matched")
 
 
+def check_indexes(native, reference):
+    compare_catalog(native, reference, "pg_am", "amname,amtype")
+    compare_catalog(native, reference, "pg_opfamily", "opfmethod,opfname,opfnamespace,opfowner")
+    compare_catalog(native, reference, "pg_opclass",
+                    "opcmethod,opcname,opcnamespace,opcowner,opcfamily,opcintype,opcdefault")
+    compare_catalog(native, reference, "pg_amop",
+                    "amopfamily,amoplefttype,amoprighttype,amopstrategy,amoppurpose,"
+                    "amopopr,amopmethod,amopsortfamily")
+
+
 def check_seed(native, reference):
     types = compare_catalog(native, reference, "pg_type",
                             "typname,typlen,typtype,typcategory,typispreferred,typcollation")
@@ -203,13 +221,7 @@ def check_seed(native, reference):
                        "typtype='base', NULLIF(typtype,'base') IS NULL FROM pg_type WHERE oid=23")
     compare_expression(native, reference,
                        "aggfnoid::oid FROM pg_aggregate WHERE aggfnoid::oid=2107 AND aggkind='normal'")
-    compare_catalog(native, reference, "pg_am", "amname,amtype")
-    compare_catalog(native, reference, "pg_opfamily", "opfmethod,opfname,opfnamespace,opfowner")
-    compare_catalog(native, reference, "pg_opclass",
-                    "opcmethod,opcname,opcnamespace,opcowner,opcfamily,opcintype,opcdefault")
-    compare_catalog(native, reference, "pg_amop",
-                    "amopfamily,amoplefttype,amoprighttype,amopstrategy,amoppurpose,"
-                    "amopopr,amopmethod,amopsortfamily")
+    check_indexes(native, reference)
     operators = compare_catalog(native, reference, "pg_operator",
                                 "oprname,oprleft,oprright,oprresult,oprcode,oprcode::oid")
     # A missing overload can change the result even for a fully supported
@@ -237,13 +249,14 @@ def check_seed(native, reference):
             value = f"'pg_class'::{names[source]}"
         dest = '"char"' if names[target] == "char" else names[target]
         compare_expression(native, reference, f"{value}::{dest}")
-    assert executed == 263 and len(operators) - executed == 86
-    compare_expression(native, reference, "date(NULL)")
-    for sql in ("SELECT NULL - 'key'::text", "SELECT interval_um(NULL)",
-                "SELECT jsonb_delete(NULL, 'x'::text)", "SELECT NULL::jsonb"):
-        result = native.exec_(sql.encode())
-        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", (
-            sql, result.error_message)
+    assert executed == 298 and len(operators) - executed == 86
+    assert len(casts) == 127
+    # JSONB now has an input function and executable deletion operators.
+    # Compare their NULL results and descriptors to the reference as well.
+    for expression in ("date(NULL)", "NULL - 'key'::text", "jsonb_delete(NULL, 'x'::text)", "NULL::jsonb"):
+        compare_expression(native, reference, expression)
+    result = native.exec_(b"SELECT interval_um(NULL)")
+    assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", result.error_message
     print(executed, "operator and", len(casts), "cast results and descriptors matched")
 
 
@@ -333,12 +346,23 @@ def check_parameters(native, reference):
 
 
 if __name__ == "__main__":
-    binary, dsn = sys.argv[1:]
-    with tempfile.TemporaryDirectory() as tmp, psycopg.connect(dsn, autocommit=True) as pg:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("dsn")
+    parser.add_argument("--indexes-only", action="store_true",
+                        help="Compare access methods, operator families, classes and strategies.")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp, psycopg.connect(args.dsn, autocommit=True) as pg:
         assert pg.info.server_version // 10000 == 19, pg.info.server_version
-        with server(Path(binary).resolve(), Path(tmp) / "db", "", Path(tmp) / "log") as port:
+        with server(args.binary.resolve(), Path(tmp) / "db", "", Path(tmp) / "log") as port:
             with connect(port, "") as db:
-                check_array_parameters(db.pgconn, pg.pgconn)
-                check_seed(db.pgconn, pg.pgconn)
-                check_parameters(db.pgconn, pg.pgconn)
-                check_system_ids(db.pgconn, pg.pgconn)
+                if args.indexes_only:
+                    check_indexes(db.pgconn, pg.pgconn)
+                else:
+                    # Date-to-timestamptz casts depend on both sessions' time zones.
+                    pg.execute("SET TIME ZONE 'UTC'")
+                    db.execute("SET TIME ZONE 'UTC'")
+                    check_array_parameters(db.pgconn, pg.pgconn)
+                    check_seed(db.pgconn, pg.pgconn)
+                    check_parameters(db.pgconn, pg.pgconn)
+                    check_system_ids(db.pgconn, pg.pgconn)

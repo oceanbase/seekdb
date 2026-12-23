@@ -1,0 +1,9 @@
+--disable_query_log
+select avg(x), sum(x), stddev(x), variance(x), stddev_pop(x), var_pop(x) from (values(1.234),(null),(3.567),(-1.0)) v(x);
+select avg(x), sum(x), stddev_samp(x), var_samp(x), stddev_pop(x), var_pop(x) from (values(2.0),(null)) v(x);
+select avg(x), sum(x), stddev(x), variance(x) from (values('inf'::numeric),('-inf'::numeric)) v(x);
+select avg(x), sum(x), stddev(x), variance(x) from (values(null::numeric)) v(x);
+select avg(x), stddev(x), variance(x),var_pop(x) from (values(0.0),(0.0)) v(x);
+select trim_scale(variance(a)*1e1000) from (values(0),(3e-500),(-3e-500),(4e-500-1e-16383),(-4e-500+1e-16383)) v(a);
+select variance(9e131071 + x) from generate_series(1,5) x;
+select k, avg(x) filter(where x>1), variance(x) from (values(1,1.0),(1,3.0),(2,2.0),(2,4.0)) v(k,x) group by k order by k;

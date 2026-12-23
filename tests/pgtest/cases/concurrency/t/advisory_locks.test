@@ -1,0 +1,54 @@
+--disable_query_log
+--connect owner
+SELECT pg_try_advisory_lock(7) AS held;
+BEGIN;
+SELECT pg_try_advisory_lock(7) AS recursive;
+ROLLBACK;
+--switch default
+SELECT pg_try_advisory_lock_shared(7) AS excluded;
+SELECT pg_try_advisory_lock(0,7) AS independent;
+SELECT pg_advisory_unlock(0,7) AS released;
+SET lock_timeout='100ms';
+--error 55P03
+SELECT pg_advisory_lock(7);
+SET lock_timeout='5s';
+--switch owner
+SELECT pg_advisory_unlock(7) AS first_release;
+--switch default
+SELECT pg_try_advisory_xact_lock(7) AS still_excluded;
+--send
+SELECT pg_advisory_lock(7) AS acquired;
+--switch owner
+SELECT pg_advisory_unlock(7) AS final_release;
+--switch default
+--reap
+--switch owner
+SELECT pg_try_advisory_lock(7) AS now_excluded;
+--switch default
+SELECT pg_advisory_unlock_all() AS cleared;
+BEGIN;
+SELECT pg_try_advisory_xact_lock_shared(7) AS shared;
+SAVEPOINT s;
+SELECT pg_try_advisory_xact_lock(-1,2) AS after_savepoint;
+--switch owner
+SELECT pg_try_advisory_lock_shared(7) AS compatible;
+SELECT pg_try_advisory_lock(-1,2) AS conflict;
+--switch default
+ROLLBACK TO s;
+--switch owner
+SELECT pg_try_advisory_lock(-1,2) AS released_by_savepoint;
+SELECT pg_advisory_unlock_shared(7) AS drop_shared;
+SELECT pg_try_advisory_lock(7) AS before_savepoint;
+--switch default
+COMMIT;
+--switch owner
+SELECT pg_try_advisory_lock(7) AS after_commit;
+--disconnect owner
+--switch default
+BEGIN;
+SELECT pg_advisory_xact_lock(7) AS after_disconnect;
+ROLLBACK;
+--connect observer
+SELECT pg_try_advisory_lock(7) AS after_rollback;
+--switch default
+--disconnect observer

@@ -2,7 +2,7 @@ k	v
 1	2
 QUERY PLAN
 Seq Scan on first_point points
-  Filter: ((points.*)::points = '(1,2,)'::points)
+  Filter: (ROW(k, v, z)::points = ROW('1'::integer, '2'::integer, NULL::integer)::points)
 tableoid	k	v	z
 rest	1	2	0
 first_point	1	2	NULL

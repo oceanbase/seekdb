@@ -1,0 +1,11 @@
+conname	conexclop	pg_get_constraintdef
+slot_a_room_booking_excl	{3882,3888}	EXCLUDE USING gist (room WITH =, booking WITH &&)
+slot_b_room_booking_excl	{3882,3888}	EXCLUDE USING gist (room WITH =, booking WITH &&)
+slot_limit	{3882,3888}	EXCLUDE USING gist (room WITH =, booking WITH &&)
+part	room	booking
+slot_a	[0,1)	[2,5)
+slot_a	[0,1)	[5,7)
+slot_a	[0,1)	NULL
+slot_b	[1,2)	[3,5)
+bad_indexes
+0

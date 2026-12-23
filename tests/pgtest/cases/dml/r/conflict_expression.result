@@ -1,0 +1,17 @@
+id	tag	n
+1	Ab	12
+id
+id
+6
+id	tag	n
+1	Ab	12
+2	ab	20
+3	NULL	30
+6	NULL	14
+id	n
+2	12
+id	n
+1	5
+2	12
+label	n
+Ab	3

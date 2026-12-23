@@ -1,0 +1,29 @@
+--disable_query_log
+begin;
+--delimiter //
+do $$
+declare r refcursor := 'q'; a int; b text;
+begin
+  open r for select 3 as n,'cat'::text as word union all select 5,'dog';
+  fetch r into a,b;
+  raise notice 'first % %',a,b;
+  fetch next from r into a,b;
+  raise notice 'second % %',a,b;
+  fetch r into a,b;
+  raise notice 'last % %',a,b;
+  close r;
+end $$//
+--delimiter ;
+select count(*) as remain from pg_cursors;
+rollback;
+begin;
+--delimiter //
+do $$
+declare r refcursor;
+begin
+  open r for select 9 as val;
+end $$//
+--delimiter ;
+select count(*) from pg_cursors;
+close all;
+rollback;

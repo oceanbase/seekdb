@@ -1,0 +1,9 @@
+--disable_query_log
+SELECT array_to_json(ARRAY[[1,2],[3,NULL]]) AS matrix, array_to_json(ARRAY[1,NULL,3],NULL::bool) AS strict;
+SELECT array_to_json(array_agg(q ORDER BY q.b)) AS rows_doc FROM (SELECT x AS b, x*2 AS c FROM generate_series(1,3) x) q;
+SELECT to_json(ARRAY[ROW(1,'a'),ROW(2,'b')]) AS packed;
+SELECT row_to_json(ROW(1,ARRAY[2,3],ROW('a','b'))) AS nested;
+SELECT replace(row_to_json(ROW('a,b',ARRAY[2,3],ROW(1,2)),true)::text,chr(10),'|') AS row_breaks;
+SELECT replace(array_to_json(ARRAY['a,b','c,d',NULL],true)::text,chr(10),'|') AS item_breaks;
+SELECT row_to_json(ROW(1,2),NULL::bool) AS unknown_format;
+SELECT array_to_json(ARRAY['{"a": 1}'::json,'[1,2]'::json]) AS doc, array_to_json(ARRAY['{"b":1,"a":2}'::jsonb]) AS binary_array;

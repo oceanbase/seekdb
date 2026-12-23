@@ -1,0 +1,44 @@
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on needles n
+  ->  Append
+        ->  Index Scan using pairs_doubled on pairs a
+              Index Cond: (double_key(x) = n.needle)
+        ->  Index Scan using pairs_doubled on pairs b
+              Index Cond: (double_key(x) = n.needle)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":8.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["s.x","n.needle"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"n","Node Type":"Seq Scan","Output":["n.needle"],"Parent Relationship":"Outer","Relation Name":"needles","Schema":"pg_temp"},{"Actual Loops":4,"Actual Rows":2.0,"Node Type":"Append","Output":["s.x"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":1.0,"Alias":"a","Index Cond":"(double_key(x) = n.needle)","Index Name":"pairs_doubled","Node Type":"Index Scan","Output":["a.x"],"Parent Relationship":"Member","Relation Name":"pairs","Scan Direction":"Forward","Schema":"pg_temp"},{"Actual Loops":4,"Actual Rows":1.0,"Alias":"b","Index Cond":"(double_key(x) = n.needle)","Index Name":"pairs_doubled","Node Type":"Index Scan","Output":["b.x"],"Parent Relationship":"Member","Relation Name":"pairs","Scan Direction":"Forward","Schema":"pg_temp"}]}]}}]
+x	needle
+-7	-14
+-7	-14
+2	4
+2	4
+2	4
+2	4
+3	6
+3	6
+3	6
+3	6
+x	needle
+2	4
+2	4
+2	4
+2	4
+x	needle
+-7	-14
+2	4
+2	4
+2	4
+3	6
+3	6
+3	6
+3	6
+x	needle
+-7	-14
+2	4
+2	4
+2	4
+3	6
+3	6
+3	6
+3	6

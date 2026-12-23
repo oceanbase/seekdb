@@ -1,0 +1,41 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on starts o
+              Filter: (tag = 1)
+        ->  Memoize
+              Cache Key: o.k
+              Cache Mode: logical
+              ->  Recursive Union
+                    Distinct: true
+                    ->  Result
+                    ->  WorkTable Scan on x
+                          Filter: (x.a < 10)
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=900.00 loops=1)
+        ->  Seq Scan on starts o (actual rows=100.00 loops=1)
+              Filter: (tag = 1)
+              Rows Removed by Filter: 900
+        ->  Memoize (actual rows=9.00 loops=100)
+              Cache Key: o.k
+              Cache Mode: logical
+              Hits: 98  Misses: 2  Overflows: 0
+              ->  Recursive Union (actual rows=9.00 loops=2)
+                    Distinct: true
+                    ->  Result (actual rows=1.00 loops=2)
+                    ->  WorkTable Scan on x (actual rows=8.00 loops=2)
+                          Filter: (x.a < 10)
+                          Rows Removed by Filter: 1
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["sum(o.k)","sum(x.a)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":900.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["o.k","x.a"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":100.0,"Alias":"o","Filter":"(o.tag = 1)","Node Type":"Seq Scan","Output":["o.k","o.tag"],"Parent Relationship":"Outer","Relation Name":"starts","Rows Removed by Filter":900.0,"Schema":"pg_temp"},{"Actual Loops":100,"Actual Rows":9.0,"Cache Hits":98,"Cache Key":"o.k","Cache Misses":2,"Cache Mode":"logical","Cache Overflows":0,"Node Type":"Memoize","Output":["x.a"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":9.0,"Distinct":true,"Node Type":"Recursive Union","Output":["x.a"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Result","Output":["o.k"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":8.0,"Alias":"x","CTE Name":"x","Filter":"(x.a < 10)","Node Type":"WorkTable Scan","Output":["(x.a + 1)"],"Parent Relationship":"Inner","Rows Removed by Filter":1.0}]}]}]}],"Strategy":"Plain"}}]
+count
+2
+count
+100
+k	sum	count
+1	500	200
+3	350	100
+NULL	NULL	2
+sum
+15900

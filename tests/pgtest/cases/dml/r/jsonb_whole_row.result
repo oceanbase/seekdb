@@ -1,0 +1,14 @@
+doc
+{"id": 1, "flag": true}
+doc
+{"Label": "ok", "missing": null}
+jsonb_build_array	jsonb_build_object
+[{"a\"b": "a\"", "arr": [1, null]}]	{"q": {"a\"b": "a\"", "arr": [1, null]}}
+items
+[{"id": 2, "name": "a"}, {"id": 1, "name": "b"}, {"id": 3, "name": null}]
+ids
+[{"id": 3}, {"id": 2}, {"id": 1}]
+items
+{"1": {"id": 1, "label": "b"}, "2": {"id": 2, "label": "a"}, "3": {"id": 3, "label": null}}
+empty
+NULL

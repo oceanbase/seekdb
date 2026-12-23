@@ -1,0 +1,14 @@
+--disable_query_log
+create temp table scores(n int);
+create temp table gates(k int);
+insert into scores values (3),(8),(null);
+select (select sum(s.n) from gates) from scores s;
+insert into gates values (1);
+select (select sum(s.n) from gates) from scores s;
+select (select count(s.n) from gates) from scores s;
+select (select sum(s.n) from gates) from scores s where n>20;
+select (select count(s.n) from gates) from scores s where n>20;
+select (select max(g.k) from gates g) from scores s;
+insert into gates values (2);
+--error 21000
+select (select sum(s.n) from gates) from scores s;

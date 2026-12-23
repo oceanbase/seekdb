@@ -1,0 +1,15 @@
+--disable_query_log
+create table base_image (id int primary key, v text);
+insert into base_image values (1,'b'),(2,'c');
+create view edits as select v, id from base_image;
+create table log_image (prior edits, post edits, bigger boolean);
+create rule log_view as on update to edits do also insert into log_image values (old, new, row(old,old) < row(new,new));
+--kill
+--start
+update edits set v='z' where id=1;
+update edits set v='a' where id=2;
+select * from log_image order by bigger;
+drop rule log_view on edits;
+drop table log_image;
+drop view edits;
+drop table base_image;

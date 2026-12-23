@@ -1,0 +1,33 @@
+case
+2
+5
+QUERY PLAN
+Result
+  Replaces: Scan on choices
+  One-Time Filter: false
+i
+i
+2
+5
+a	b	n	m
+1	2.5	3	6
+2	NULL	3	6
+1	2.5	1	2
+2	NULL	1	2
+1	2.5	2	3
+2	NULL	2	3
+a	b	n	m
+1	2.5	3	6
+2	NULL	3	6
+1	2.5	1	2
+2	NULL	1	2
+1	2.5	2	3
+2	NULL	2	3
+a	a
+1	1
+1	2
+2	1
+2	2
+a	b	n	m
+1	2.5	1	2
+2	NULL	2	3

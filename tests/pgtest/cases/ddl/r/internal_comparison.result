@@ -1,0 +1,8 @@
+myeq	myeq	myeq
+f	t	NULL
+proname	prolang	prosrc
+myeq	12	int4eq
+ri_i4a_lt	ri_i4a_cmp
+t	1
+a
+{1,2}

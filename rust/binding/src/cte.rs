@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::scalar::ExpressionScope;
-use std::{cell::RefCell, collections::HashSet};
+use std::collections::HashSet;
 
 use parser::{
     JoinKind, Node, SetOperator,
@@ -61,6 +61,16 @@ impl<'scope, 'sql> CteScope<'scope, 'sql> {
 }
 
 impl CteScope<'_, '_> {
+    pub(crate) fn definition_depth(&self) -> usize {
+        let mut depth = 0;
+        let mut scope = Some(self);
+        while let Some(current) = scope {
+            depth += usize::from(matches!(current.entries, CteEntries::Definitions(_)));
+            scope = current.parent;
+        }
+        depth
+    }
+
     pub(crate) fn find(
         &self,
         name: &[u8],
@@ -102,9 +112,10 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     context: BindingContext<'_>,
     catalog: &C,
 ) -> error::Result<Option<Vec<CommonTableExpr<'sql>>>> {
-    let tables = clause.definitions();
+    let tables = ordered_ctes(clause)?;
     let mut definitions: Vec<CommonTableExpr<'sql>> = Vec::with_capacity(tables.len());
-    for table in tables {
+    for (index, table) in tables.into_iter().enumerate() {
+        let materialized = table.materialized;
         let name = table.name.as_text();
         if !crate::supported_identifier(name) {
             return Ok(None);
@@ -134,16 +145,14 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             None
         };
         let query = if clause.is_recursive() && self_references(syntax, name, context) > 0 {
-            let subqueries = RefCell::new(Vec::new());
-            let fulltext = std::cell::Cell::default();
+            let state = crate::ParseState::default();
             let frame = QueryScope {
                 depth: frame.depth + 1,
                 ctes,
-                subqueries: &subqueries,
-                fulltext: &fulltext,
+                state: &state,
                 ..frame
             };
-            bind_recursive_table(table, &column_aliases, frame, context, catalog, output)?
+            bind_recursive_table(&table, &column_aliases, frame, context, catalog, output)?
         } else {
             bind_query_with_output(
                 table.query,
@@ -158,7 +167,31 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 QueryUse::Select,
                 None,
                 output,
-            )?
+            ).map_err(|err| {
+                if !context.catalog_types || clause.is_recursive() { return err; }
+                // The inner scope still reports a provisional lookup error.
+                // Only a missing relation can acquire a forward-reference hint.
+                let err = if matches!(err.downcast_ref(), Some(crate::namespace::LookupError::MissingTable(..))) {
+                    crate::namespace::finish_lookup(err)
+                } else { err };
+                let mut report = match err.downcast::<sql_error::LocatedDiagnostic>() {
+                    Ok(report) => report,
+                    Err(err) => return err,
+                };
+                if report.diagnostic.state == sql_error::SqlState::UNDEFINED_TABLE {
+                    let missing = table.query.free_relations().into_iter()
+                        .find(|name| name.span().start == report.offset);
+                    if let Some(name) = missing.filter(|name| clause.definitions().skip(index)
+                        .any(|cte| cte.name.as_text() == name.as_text())) {
+                        report.diagnostic.detail = Some(format!(
+                            r#"There is a WITH item named "{}", but it cannot be referenced from this part of the query."#,
+                            String::from_utf8_lossy(name.as_text())));
+                        report.diagnostic.hint = Some(
+                            "Use WITH RECURSIVE, or re-order the WITH items to remove forward references.".into());
+                    }
+                }
+                report.into()
+            })?
         };
         let Some(query) = query else {
             return Ok(None);
@@ -176,10 +209,14 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         {
             return Ok(None);
         }
+        if context.catalog_types {
+            check_alias_count(&table, query.projection.len())?;
+        }
         let Some(columns) = table_columns(&query, &column_aliases, context)? else {
             return Ok(None);
         };
         definitions.push(CommonTableExpr {
+            materialized,
             name: name.into(),
             query,
             column_aliases: column_aliases.into_iter().map(Into::into).collect(),
@@ -191,7 +228,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
 
 fn projects_into_variables(query: &Query<'_>) -> bool {
     matches!(query.output_target, Some(OutputTarget::Variables(_)))
-        && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(_)))
+        && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(..)))
 }
 
 fn table_columns(
@@ -208,7 +245,12 @@ fn table_columns(
             return Err(crate::diagnostic::duplicate_column(alias));
         }
     }
-    if !aliases.is_empty() && aliases.len() != query.projection.len() {
+    let generated = match query.set.as_ref().map(|s| &s.input) {
+        Some(SetInput::Recursive(_, Some(t))) => t.width(),
+        _ => 0,
+    };
+    if !aliases.is_empty() && aliases.len() + generated != query.projection.len()
+        && (!context.catalog_types || aliases.len() + generated > query.projection.len()) {
         return Err(crate::diagnostic::query_width());
     }
     let rollup = query
@@ -236,13 +278,8 @@ fn table_columns(
 }
 
 fn self_references(query: ParsedQuery<'_>, name: &[u8], context: BindingContext<'_>) -> usize {
-    query
-        .relations()
-        .filter(|relation| {
-            relation.schema.is_none()
-                && table_name_matches(relation.name.as_text(), name, context)
-        })
-        .count()
+    query.free_relations().into_iter()
+        .filter(|relation| table_name_matches(relation.as_text(), name, context)).count()
 }
 
 fn working_table_sources(
@@ -277,8 +314,11 @@ fn working_table_sources(
     (count, illegal_join)
 }
 
+mod recursion;
+pub use recursion::{recursive_terms, ordered_ctes, check_alias_count};
+
 fn bind_recursive_table<'sql, C: BindingCatalog>(
-    table: CommonTable<'sql>,
+    table: &CommonTable<'sql>,
     aliases: &[&[u8]],
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
@@ -376,8 +416,8 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    if set.operator != SetOperator::UnionAll {
-        return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION ALL"));
+    if !matches!(set.operator, SetOperator::Union | SetOperator::UnionAll) {
+        return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION"));
     }
     if direct != 1 {
         return Err(crate::diagnostic::invalid_recursion("recursive reference must appear exactly once"));
@@ -407,7 +447,50 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    let projection = working_columns
+    let mut generated = Vec::new();
+    let traversal = if table.search.is_some() || table.cycle.is_some() {
+        use sql_types::Oid;
+        let names = working_columns.iter().map(|c| c.name.as_slice()).collect::<Vec<_>>();
+        let (search_keys, cycle_keys) = traversal_columns(table, &names)?;
+        let mut spec = query::TraversalSpec { search: None, cycle: None };
+        if let Some(s) = table.search {
+            let ty = if s.breadth {
+                let mut fields = vec![("*DEPTH*".into(), Oid::INT8.sql_type())];
+                for &i in &search_keys {
+                    fields.push((std::str::from_utf8(names[i])?.to_owned(), working_columns[i].column_type.sql_type.clone()));
+                }
+                sql_types::SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?
+            } else { Oid::RECORD_ARRAY.sql_type() };
+            generated.push((s.sequence.as_text(), ty));
+            spec.search = Some((search_keys, s.breadth));
+        }
+        if let Some(c) = table.cycle {
+            let mut flags = if let Some(values) = c.values {
+                let Some(bound) = bind_query_block(values, frame.original_sql, context, catalog,
+                    frame.depth + 1, frame.deferred_child_checks, frame.parent, frame.ctes, frame.view,
+                    QueryUse::Select)? else { return Ok(None) };
+                let [on, off] = bound.projection.as_slice() else { return Ok(None) };
+                if ![on, off].iter().all(|t| matches!(t.expression, Expr::Boolean(_) | Expr::Literal(_))) {
+                    return Ok(None);
+                }
+                [on.expression.clone(), off.expression.clone()]
+            } else { [Expr::Boolean(true), Expr::Boolean(false)] };
+            // As in a set operation, a pair of untyped string constants
+            // resolves to text regardless of their different literal widths.
+            if flags.iter().all(|e| matches!(e, Expr::Literal(l) if l.form == query::LiteralForm::Text)) {
+                for flag in &mut flags {
+                    if let Expr::Literal(l) = flag { l.return_type = Oid::TEXT.sql_type(); }
+                }
+            }
+            let Some(ty) = flags[0].try_return_type() else { return Ok(None) };
+            if Some(ty) != flags[1].try_return_type() { return Err(sql_error::unsupported()); }
+            generated.push((c.mark.as_text(), ty.clone()));
+            generated.push((c.path.as_text(), Oid::RECORD_ARRAY.sql_type()));
+            spec.cycle = Some((cycle_keys, flags));
+        }
+        Some(Box::new(spec))
+    } else { None };
+    let mut projection: Vec<_> = working_columns
         .into_iter()
         .zip(&anchor.projection)
         .enumerate()
@@ -427,10 +510,23 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
             parameter_template: None,
         })
         .collect();
+    for (name, ty) in generated {
+        projection.push(TargetEntry {
+            sql_type: Some(ty.clone()),
+            expression: Expr::OutputRef {
+                index: crate::OutputOrdinal(projection.len()),
+                nullable: true,
+                display_width: catalog_types::ColumnWidth::Default,
+                return_type: Some(ty),
+            },
+            source_name: name.into(), original_name: None, display_name: name.into(),
+            from_star: false, explicit_alias: false, parameter_template: None,
+        });
+    }
     finish_set(
         SetOperation {
             operator: set.operator,
-            input: SetInput::Recursive(Box::new([anchor, step])),
+            input: SetInput::Recursive(Box::new([anchor, step]), traversal),
         },
         projection,
         Vec::new(),
@@ -442,4 +538,60 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         bound.output_target = output;
         bound
     }))
+}
+
+/// Resolve traversal keys against the user columns only, before appending
+/// the sequence, mark or path to the visible CTE schema.
+pub fn traversal_columns(
+    table: &CommonTable<'_>, names: &[&[u8]],
+) -> error::Result<(Vec<usize>, Vec<usize>)> {
+    use sql_error::{Diagnostic, SqlState};
+    let check_name = |node: &Node, label: &str, offset| -> error::Result<()> {
+        if names.contains(&node.as_text()) {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, format!(
+                r#"{label} column name "{}" already used in WITH query column list"#,
+                String::from_utf8_lossy(node.as_text()))).at_offset(offset).into());
+        }
+        Ok(())
+    };
+    let keys = |nodes: &[Node], label: &str, offset| -> error::Result<Vec<usize>> {
+        let mut result = Vec::new();
+        for node in nodes {
+            let key = String::from_utf8_lossy(node.as_text());
+            let Some(slot) = names.iter().position(|&n| n == node.as_text()) else {
+                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, format!(
+                    r#"{label} column "{key}" not in WITH query column list"#)).at_offset(offset).into());
+            };
+            if result.contains(&slot) {
+                return Err(Diagnostic::error(SqlState::DUPLICATE_COLUMN, format!(
+                    r#"{label} column "{key}" specified more than once"#)).at_offset(offset).into());
+            }
+            result.push(slot);
+        }
+        Ok(result)
+    };
+    let mut search = Vec::new();
+    let mut cycle = Vec::new();
+    if let Some(s) = table.search {
+        search = keys(s.keys, "search", s.offset)?;
+        check_name(s.sequence, "search sequence", s.offset)?;
+    }
+    if let Some(c) = table.cycle {
+        cycle = keys(c.keys, "cycle", c.offset)?;
+        check_name(c.mark, "cycle mark", c.offset)?;
+        check_name(c.path, "cycle path", c.offset)?;
+        if c.mark.as_text() == c.path.as_text() {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "cycle mark column name and cycle path column name are the same").at_offset(c.offset).into());
+        }
+        if let Some(s) = table.search {
+            for (node, label) in [(c.mark, "mark"), (c.path, "path")] {
+                if s.sequence.as_text() == node.as_text() {
+                    return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, format!(
+                        "search sequence column name and cycle {label} column name are the same")).at_offset(s.offset).into());
+                }
+            }
+        }
+    }
+    Ok((search, cycle))
 }

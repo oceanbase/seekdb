@@ -1,0 +1,25 @@
+--disable_query_log
+SET statement_timeout=3000;
+WITH RECURSIVE alias1(i) AS (
+ WITH alias1(x) AS (SELECT 7) SELECT * FROM alias1
+) SELECT * FROM alias1;
+SELECT count(*) AS items FROM (
+ WITH cached(n) AS (SELECT random() FROM generate_series(1,4))
+ SELECT * FROM cached UNION SELECT * FROM cached
+) r;
+WITH RECURSIVE outer_loop(n) AS (
+ WITH RECURSIVE numbers(k) AS (
+  VALUES(2) UNION ALL SELECT k+1 FROM numbers WHERE k<4
+ )
+ SELECT k FROM numbers UNION ALL SELECT n+1 FROM outer_loop WHERE n<4
+) SELECT * FROM outer_loop;
+WITH RECURSIVE rows_out(id) AS (
+ VALUES(1),(2)
+ UNION ALL (
+  WITH RECURSIVE nested(k) AS (
+    VALUES(10),(20)
+    UNION ALL (SELECT id FROM rows_out UNION ALL SELECT k FROM nested)
+  ) SELECT * FROM nested
+ )
+) SELECT * FROM rows_out LIMIT 9 OFFSET 1;
+RESET statement_timeout;

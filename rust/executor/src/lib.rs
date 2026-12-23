@@ -24,16 +24,18 @@ mod operators;
 mod memory;
 mod spill;
 pub use memory::{MemoryBudget, MemoryLimit, Reservation};
-pub use execute::{execute, QueryBatches, portal::{Portal, PortalReader, PortalScan}};
+pub use execute::{execute, QueryBatches, QueryExecution, ResumableReader, OwnedScan};
 pub use access::ScanBounds;
 
 mod reader;
 pub use reader::{
+    BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanOwner, SortStats,
     AnnReader, Cursor, FulltextReader, IndexReader, PartitionReader, PartitionedReader,
     ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader,
 };
 
 mod gather;
+mod parallel;
 use gather::with_partitions;
 
 use std::num::NonZeroUsize;
@@ -76,6 +78,9 @@ where
     }
 }
 
+mod merge_join;
+mod full_hash;
+pub use full_hash::IntChains;
 mod nested_loop;
 
 #[cfg(test)]
@@ -107,4 +112,4 @@ mod tests {
 }
 
 mod write;
-pub use write::{execute_write, form_write_row, StatementWriter};
+pub use write::{read_images, execute_insert, execute_write, execute_write_batch, execute_write_checked, ImageStats, StatementWriter, WriteBatch};

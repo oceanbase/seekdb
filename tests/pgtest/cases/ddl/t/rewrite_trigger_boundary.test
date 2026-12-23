@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE audit_rows(k int, v int);
+CREATE TABLE products(k int PRIMARY KEY, v int DEFAULT 4, cost int GENERATED ALWAYS AS (v*2) STORED, revision int);
+--delimiter //
+CREATE FUNCTION log_value() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit_rows VALUES(NEW.k,NEW.cost);
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER log_change AFTER INSERT OR UPDATE ON products FOR EACH ROW EXECUTE FUNCTION log_value();
+INSERT INTO products(k,revision) VALUES(1,2);
+UPDATE products SET v=5 WHERE k=1;
+INSERT INTO products(k,v,revision) VALUES(1,8,3) ON CONFLICT(k) DO UPDATE SET v=excluded.v;
+ALTER TABLE products ALTER revision TYPE bigint USING revision+v;
+SELECT k,v,cost,revision FROM products;
+SELECT * FROM audit_rows ORDER BY k,v;
+BEGIN;
+SAVEPOINT s;
+--error 23505
+INSERT INTO products(k) VALUES(1);
+ROLLBACK TO s;
+INSERT INTO products(k,revision) VALUES(2,10);
+COMMIT;
+--kill
+--start
+SELECT * FROM audit_rows ORDER BY k,v;
+DROP TABLE products,audit_rows;
+DROP FUNCTION log_value();
+
+-- Both conflict inference and EXCLUDED must use the generated candidate.
+CREATE TABLE prices (id int PRIMARY KEY, v int, cost int GENERATED ALWAYS AS (v*2) STORED UNIQUE);
+INSERT INTO prices(id,v) VALUES(1,7);
+INSERT INTO prices(id,v) VALUES(2,7) ON CONFLICT (cost) DO UPDATE SET v=excluded.cost RETURNING id,v,cost;
+INSERT INTO prices(id,v) VALUES(1,9) ON CONFLICT(id) DO UPDATE SET v=excluded.cost WHERE excluded.cost<20 RETURNING id,v,cost;
+INSERT INTO prices(id,v) VALUES(2,18) ON CONFLICT(cost) DO NOTHING;
+SELECT id,v,cost FROM prices;
+--error 21000
+INSERT INTO prices(id,v) VALUES (3,2),(4,2) ON CONFLICT(cost) DO UPDATE SET v=excluded.cost;
+SELECT id,v,cost FROM prices;
+DROP TABLE prices;

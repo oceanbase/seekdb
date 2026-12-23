@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE dup_names(id uuid PRIMARY KEY, grp int NOT NULL, label text NOT NULL);
+INSERT INTO dup_names VALUES
+('11111111-0000-0000-0000-000000000001',1,'Tag'),
+('22222222-0000-0000-0000-000000000002',1,'TAG'),
+('33333333-0000-0000-0000-000000000003',1,'tag'),
+('44444444-0000-0000-0000-000000000004',2,'tag');
+UPDATE dup_names AS d SET label=d.label || '-' || substring(d.id::text,1,8)
+WHERE EXISTS (SELECT 1 FROM dup_names p WHERE p.grp=d.grp AND lower(p.label)=lower(d.label) AND p.id < d.id);
+SELECT grp,label FROM dup_names ORDER BY id;
+CREATE UNIQUE INDEX dup_names_lower ON dup_names(grp,lower(label));
+--error 23505
+INSERT INTO dup_names VALUES ('55555555-0000-0000-0000-000000000005',1,'tag');
+BEGIN;
+DELETE FROM dup_names t WHERE EXISTS (SELECT 1 FROM dup_names p WHERE p.grp=t.grp AND t.id<p.id);
+SELECT grp,label FROM dup_names ORDER BY id;
+ROLLBACK;
+SELECT count(*) AS remaining FROM dup_names;
+DROP TABLE dup_names;

@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table items(item int primary key, label text, hidden bool default false);
+insert into items values(7,'old',false),(8,'hidden',true);
+create rule restore as on insert to items where exists(select 1 from items i where i.item=new.item) do instead update items set hidden=false,label=new.label where item=new.item;
+create temp table src(k int, v text);
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) insert into items(item,label) select * from src;
+insert into src values(7,'seen'),(9,'add');
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) insert into items(item,label) select * from src;
+select * from items order by item;
+prepare deliver(int,text) as insert into items values($1,$2);
+set plan_cache_mode=force_generic_plan;
+explain(verbose,costs off,format json) execute deliver(8,'back');
+select * from items order by item;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) execute deliver(8,'back');
+select * from items order by item;

@@ -1,0 +1,17 @@
+domain_schema	domain_name	table_name	column_name
+public	code4	listed	k
+public	code4	listing	k
+public	price	listing	v
+constraint_name	domain_name	is_deferrable	initially_deferred
+code4_not_null	code4	NO	NO
+no_blank	code4	NO	NO
+price_check	price	NO	NO
+domain_name	data_type	character_maximum_length	character_octet_length	numeric_precision	numeric_precision_radix	numeric_scale	domain_default	udt_schema	udt_name	dtd_identifier
+code4	character varying	4	16	NULL	NULL	NULL	NULL	pg_catalog	varchar	1
+numberlist	integer[]	NULL	NULL	NULL	NULL	NULL	NULL	pg_catalog	_int4	1
+price	numeric	NULL	NULL	7	10	2	0	pg_catalog	numeric	1
+tag	USER-DEFINED	NULL	NULL	NULL	NULL	NULL	NULL	public	code4	1
+constraint_name	check_clause
+code4_not_null	VALUE IS NOT NULL
+no_blank	((VALUE)::text <> ''::text)
+price_check	(VALUE >= (0)::numeric)

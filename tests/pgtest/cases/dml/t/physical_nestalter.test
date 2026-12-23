@@ -1,0 +1,40 @@
+--disable_query_log
+create temp table nout(i int primary key);
+--delimiter //
+CREATE FUNCTION stable_nested(cmd text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  FOR line IN EXECUTE cmd LOOP
+    RETURN 1;
+  END LOOP;
+RETURN 0;
+END;
+$$//
+--delimiter ;
+ALTER FUNCTION stable_nested(text) STABLE;
+--error 0A000
+select * from stable_nested('explain(costs off) select * from nout');
+--error 0A000
+select * from stable_nested('explain(costs off) insert into nout values(4)');
+--error 0A000
+select * from stable_nested('explain(costs off,analyze,timing off,buffers off,summary off) insert into nout values(4)');
+--error 0A000
+select * from stable_nested('explain(costs off,analyze,timing off,buffers off,summary off) with a as (insert into nout values(5) returning i) select * from a');
+select count(*) from nout;
+drop function stable_nested(text);
+--delimiter //
+CREATE FUNCTION volatile_nested(cmd text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  FOR line IN EXECUTE cmd LOOP
+    RETURN NEXT line;
+  END LOOP;
+END;
+$$//
+--delimiter ;
+insert into nout values(1);
+--error 23505
+select * from volatile_nested('explain(costs off,format json,analyze,timing off,buffers off,summary off) insert into nout values(2),(1) returning i');
+select * from nout order by i;
+drop function volatile_nested(text);
+drop table nout;

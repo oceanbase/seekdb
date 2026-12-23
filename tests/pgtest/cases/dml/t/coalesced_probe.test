@@ -1,0 +1,30 @@
+--disable_query_log
+create temp table outer_rows(k int, selector int, val int);
+create temp table member_rows(k int, detail int, val int);
+create temp table targets(k int, data int);
+create index by_selector on outer_rows(selector);
+create index by_group on member_rows(k,detail);
+create index by_value on targets(k);
+insert into outer_rows values(1,1,20),(2,2,3),(3,3,3),(4,4,3),(5,5,3),(6,6,3);
+insert into member_rows values(1,9,3),(1,2,3),(1,8,4),(2,1,null),(3,1,4),(6,1,3);
+insert into targets values(3,5),(3,6),(4,8);
+select l.k,m.detail,t.data,coalesce(m.val,l.val)
+from outer_rows l left join member_rows m on m.k=l.k
+left join targets t on t.k=coalesce(m.val,l.val)
+where l.selector<5 and coalesce(m.val,l.val)=3 order by 1,2,3;
+select l.k,m.detail,t.data,coalesce(m.val,l.val)
+from outer_rows l left join member_rows m on m.k=l.k
+left join targets t on coalesce(m.val,l.val)=t.k
+where l.selector>1 and coalesce(m.val,l.val)=3 order by 1,2,3;
+set enable_bitmapscan=off;
+select l.k,m.detail,t.data,coalesce(m.val,l.val)
+from outer_rows l left join member_rows m on m.k=l.k
+left join targets t on t.k=coalesce(m.val,l.val)
+where l.selector<5 and coalesce(m.val,l.val)=3 order by 1,2,3;
+reset enable_bitmapscan;
+set enable_indexscan=off;
+select l.k,m.detail,t.data,coalesce(m.val,l.val)
+from outer_rows l left join member_rows m on m.k=l.k
+left join targets t on coalesce(m.val,l.val)=t.k
+where l.selector>1 and coalesce(m.val,l.val)=3 order by 1,2,3;
+reset enable_indexscan;

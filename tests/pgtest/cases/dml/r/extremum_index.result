@@ -1,0 +1,50 @@
+max
+NULL
+max
+NULL
+min
+-9223372036854775808
+max
+9223372036854775807
+max
+4
+min
+9223372036854775807
+min
+NULL
+min
+-9223372036854775808
+max
+9223372036854775807
+max
+6
+max
+NULL
+max
+NULL
+max
+5
+max
+5
+min
+-9223372036854775808
+max
+9223372036854775807
+max
+7
+max
+NULL
+QUERY PLAN
+Result
+  Output: (InitPlan minmax_1).col1
+  Replaces: MinMaxAggregate
+  InitPlan minmax_1
+    ->  Limit
+          Output: extremum_values.b
+          ->  Index Only Scan Backward using extrema_kb on public.extremum_values
+                Output: extremum_values.b
+                Index Cond: ((extremum_values.k = 1) AND (extremum_values.b IS NOT NULL))
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["(InitPlan minmax_1).col1"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Output":["extremum_values.b"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"extremum_values","Index Cond":"((extremum_values.k = 1) AND (extremum_values.b IS NOT NULL))","Index Name":"extrema_kb","Node Type":"Index Only Scan","Output":["extremum_values.b"],"Parent Relationship":"Outer","Relation Name":"extremum_values","Scan Direction":"Backward","Schema":"public"}],"Subplan Name":"InitPlan minmax_1"}],"Replaces":"MinMaxAggregate"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["(InitPlan minmax_1).col1"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Output":["7"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"extremum_values","Node Type":"Seq Scan","Output":["7"],"Parent Relationship":"Outer","Relation Name":"extremum_values","Schema":"public"}],"Subplan Name":"InitPlan minmax_1"}],"Replaces":"MinMaxAggregate"}}]

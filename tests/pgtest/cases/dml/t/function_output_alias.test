@@ -1,0 +1,9 @@
+--disable_query_log
+SELECT b, b.value, value, pg_typeof(b) AS kind FROM jsonb_array_elements('[{"a":2}]'::jsonb) b;
+SELECT b, item, b.item FROM jsonb_array_elements('[1]'::jsonb) AS b(item);
+SELECT b.value, b.ordinality FROM jsonb_array_elements('[1,2]'::jsonb) WITH ORDINALITY b;
+SELECT b.value->>'id' AS payload, probe FROM jsonb_array_elements('[{"id":1},{"id":2}]'::jsonb) b LEFT JOIN (VALUES (1)) AS d(probe) ON probe = (b.value->>'id')::int ORDER BY payload;
+--error 42703
+SELECT b.value FROM jsonb_array_elements('[1]'::jsonb) AS b(item);
+--error 42703
+SELECT b.b FROM jsonb_array_elements('[1]'::jsonb) b;

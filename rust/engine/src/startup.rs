@@ -163,6 +163,7 @@ fn replay(
         stream.clone(), directory, tablets.checkpoint_source(), tablets.memory.clone(), crate::METADATA_TABLET,
     )
         .map_err(Error::transaction)?;
+    tablets.restore_topology(&recovery).map_err(Error::Tablet)?;
     let coverage = tablets.recovery_coverage(recovery.required_wal_lsn()).map_err(Error::Tablet)?;
     let publications = coverage.iter().map(|&root| (root.replay_lsn, root.through, root));
     if let Some(root) = log.mismatched_publication(publications).map_err(Error::wal)? {

@@ -1,0 +1,25 @@
+geqo
+on
+geqo_threshold
+12
+QUERY PLAN
+Hash Join
+  Hash Cond: (b.k = c.id)
+  ->  Seq Scan on ge_medium b
+  ->  Hash
+        ->  Seq Scan on ge_small c
+geqo_threshold
+2
+payload	tag	id	k	v
+v11	7	11	11	110
+payload	tag	id	k	v
+v11	7	11	11	110
+payload	tag	id	k	v
+geqo
+off
+payload	tag	id	k	v
+v11	7	11	11	110
+geqo
+on
+geqo_threshold
+12

@@ -1,0 +1,27 @@
+QUERY PLAN
+Result
+  Output: gate_data.k, CURRENT_TIMESTAMP(6), gate_data_1.k, CURRENT_TIMESTAMP(6)
+  ->  Result
+        One-Time Filter: (CURRENT_TIMESTAMP(6) = CURRENT_TIMESTAMP(6))
+        ->  Nested Loop
+              Output: gate_data.k, gate_data.v, gate_data_1.k
+              ->  Seq Scan on pg_temp.gate_data
+                    Output: gate_data.k, gate_data.v
+              ->  Materialize
+                    Output: gate_data_1.k
+                    ->  Seq Scan on pg_temp.gate_data gate_data_1
+                          Output: gate_data_1.k
+k	k
+3	3
+3	6
+6	3
+6	6
+k	k
+v	k	v	k
+11	3	11	3
+11	6	12	6
+12	3	11	3
+12	6	12	6
+k	v	n
+is_called
+f

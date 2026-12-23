@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE hosts(id int PRIMARY KEY, label text);
+CREATE TABLE registrations(id int PRIMARY KEY, name text, extra uuid, n int DEFAULT 9);
+INSERT INTO hosts VALUES(1,'alpha'),(2,'beta');
+INSERT INTO registrations(id,name,extra) VALUES(11,(SELECT label FROM hosts WHERE id=1),COALESCE(NULL::uuid,gen_random_uuid())) RETURNING id,name,extra IS NOT NULL AS generated,n;
+INSERT INTO registrations(id,name) VALUES(12,(SELECT label FROM hosts WHERE id=3)) RETURNING id,name,n;
+INSERT INTO registrations(id,name) VALUES(13,upper((SELECT label FROM hosts WHERE id=2))) RETURNING id,name;
+--error 21000
+INSERT INTO registrations(id,name) VALUES(14,(SELECT label FROM hosts));
+BEGIN;
+UPDATE hosts SET label='changed' WHERE id=2;
+INSERT INTO registrations(id,name) VALUES(15,(SELECT label FROM hosts WHERE id=2)) RETURNING id,name;
+ROLLBACK;
+SELECT id,name,n FROM registrations ORDER BY id;
+DROP TABLE registrations,hosts;

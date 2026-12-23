@@ -64,7 +64,7 @@ pub fn plan_merge(db: &StorageEngine, id: TabletId, sweep: bool) -> Option<impl 
         .plan_history(&db.engine, id, sweep)
         .unwrap()?;
     Some(move || {
-        db.tablets.execute_history(db.engine.reader(), plan).unwrap();
+        db.tablets.execute_history(&db.engine, plan).unwrap();
     })
 }
 
@@ -223,4 +223,9 @@ pub fn read_during_retirement(
         reclaim_retired(db);
         reclaim_retired(db);
     })
+}
+
+/// Shard count and resident payload bytes, excluding allocator overhead.
+pub fn hidden_id_footprint(db: &crate::DatabaseStore) -> (usize, usize) {
+    db.hidden_id_footprint()
 }

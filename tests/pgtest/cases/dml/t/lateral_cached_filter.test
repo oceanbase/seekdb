@@ -1,0 +1,24 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE driving(id int, target int, required int);
+CREATE TEMP TABLE lookup(k int, tag int, note text);
+INSERT INTO driving VALUES (1,1,7),(2,1,8),(3,3,7),(4,NULL,7),(5,1,7),(6,4,7);
+INSERT INTO lookup VALUES (2,7,'first'),(2,7,'second'),(2,8,'third'),(4,7,'fourth'),(NULL,7,'null');
+ANALYZE driving;
+ANALYZE lookup;
+SET LOCAL enable_hashjoin=off;
+SELECT d.id,x.note FROM driving d LEFT JOIN LATERAL
+ (SELECT d.target+1 AS expected, k, tag, note FROM lookup) x ON d.required=x.tag
+ WHERE x.expected=x.k AND d.id<6 ORDER BY d.id,x.note;
+SET LOCAL enable_memoize=off;
+SELECT d.id,x.note FROM driving d LEFT JOIN LATERAL
+ (SELECT d.target+1 AS expected, k, tag, note FROM lookup) x ON d.required=x.tag
+ WHERE x.expected=x.k AND d.id<6 ORDER BY d.id,x.note;
+SET LOCAL enable_memoize=on;
+SELECT d.id,count(*) FROM driving d LEFT JOIN LATERAL
+ (SELECT d.target+1 AS expected, k FROM lookup) x ON true
+ WHERE x.k IS NOT DISTINCT FROM x.expected GROUP BY d.id ORDER BY d.id;
+SELECT d.id,x.note FROM driving d LEFT JOIN LATERAL
+ (SELECT d.target+1 AS expected, k, tag, note, d.required AS required FROM lookup) x
+ ON x.required=x.tag WHERE x.k=x.expected ORDER BY d.id,x.note;
+ROLLBACK;

@@ -1,0 +1,19 @@
+--disable_query_log
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+create temp table links (id int unique, ref int, n int);
+insert into links values (1,null,10),(null,2,20),(2,1,30);
+analyze links;
+explain (verbose,costs off)
+select a.id from links p join links a on a.id = p.ref
+where exists (select 1 from links w where w.id = a.id);
+select x.* from (
+ select p.n as p, a.n as a from links p join links a on a.id=p.ref
+ where exists (select 1 from links w where w.id=a.id)
+) x order by p;
+select a.id from links p join links a on a.id=p.ref
+where exists (select 1 from links w where w.id=a.id and w.n<20);
+select a.n from links p join links a on a.id=p.ref
+where exists (select 1 from links w where w.id=p.id);
+select p.id from links p join links a on p.id=a.id
+where exists (select 1 from links w where w.ref=p.ref);

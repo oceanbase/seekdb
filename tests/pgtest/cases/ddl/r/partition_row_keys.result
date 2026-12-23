@@ -12,10 +12,10 @@ x	y
 3	NULL
 QUERY PLAN
 Seq Scan on corner positions
-  Filter: ((positions.*)::positions = '(11,2)'::positions)
+  Filter: (ROW(x, y)::positions = ROW('11'::integer, '2'::integer)::positions)
 QUERY PLAN
 Seq Scan on other positions
-  Filter: ((positions.*)::positions = '(5,5)'::positions)
+  Filter: (ROW(x, y)::positions = ROW('5'::integer, '5'::integer)::positions)
 tableoid	x	y
 below	-1	2
 above	1	11
@@ -27,10 +27,10 @@ RANGE ((ROW(y, x)::coords))
 x	y
 QUERY PLAN
 Seq Scan on above coords
-  Filter: (ROW(y, x)::coords = '(3,10)'::coords)
+  Filter: (ROW(y, x)::coords = ROW('3'::integer, '10'::integer)::coords)
 QUERY PLAN
 Seq Scan on below coords
-  Filter: (ROW(y, x)::coords = '(-11,2)'::coords)
+  Filter: (ROW(y, x)::coords = ROW('-11'::integer, '2'::integer)::coords)
 y	x
 a,b	1
 	2

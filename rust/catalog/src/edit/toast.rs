@@ -146,6 +146,7 @@ impl Toast {
             indimmediate: 1,
             indnullsnotdistinct: 0,
             indpred: None,
+            indcollation: "0 0".into(),
             indclass: IndexEntry::btree_classes([Oid::OID, Oid::INT4]),
             indoption: "0 0".into(),
             indkey: "1 2".into(),

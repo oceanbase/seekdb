@@ -1,0 +1,14 @@
+--disable_query_log
+select 'n='||1+2*3, 'x'||24/3||'y', 2+3||'px', ('a'||2)::text;
+select reverse('中文🎁'),reverse(''::text),reverse(decode('00ff1234','hex'));
+--error 42883
+select length(42);
+--error 42883
+select nofrob(42);
+--error 42883
+select length('hi',42);
+--error 42883
+select 3 || 4.0;
+--error 42883
+select 1 || 2::float8;
+select 'four: ' || 2+2;

@@ -1,0 +1,12 @@
+--disable_query_log
+create table br (id int not null) partition by range(id);
+create table subbr (id int not null) partition by range(id);
+create table brleaf partition of subbr default;
+create unique index sub_uk on only subbr (id);
+alter table only subbr replica identity using index sub_uk;
+create unique index br_uk on br (id);
+alter table br attach partition subbr default;
+--kill
+--start
+select indexrelid::regclass,indisvalid,indisreplident,coalesce(inhparent::regclass::text,'-') as parent from pg_index left join pg_inherits on indexrelid=inhrelid where indrelid in ('br'::regclass,'subbr'::regclass,'brleaf'::regclass) order by indexrelid::regclass::text;
+drop table br;

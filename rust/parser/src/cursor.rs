@@ -14,12 +14,7 @@
 
 use crate::{Node, NodeKind};
 
-#[derive(Clone, Copy)]
-pub enum CursorMotion {
-    Traverse(i64),
-    Relative(i64),
-    Absolute(i64),
-}
+pub use sql_types::query::CursorMotion;
 
 pub enum CursorCommand<'a> {
     Fetch {
@@ -37,12 +32,15 @@ impl Node {
             NodeKind::PgCloseCursor => {
                 return Some(CursorCommand::Close((!name.is_empty()).then_some(name)))
             }
-            NodeKind::PgFetchCursor => false,
-            NodeKind::PgMoveCursor => true,
+            NodeKind::PgFetchCursor | NodeKind::PgFetchBackward => false,
+            NodeKind::PgMoveCursor | NodeKind::PgMoveBackward => true,
             _ => return None,
         };
         let motion = match self.children.first() {
-            None => CursorMotion::Traverse(1),
+            None => {
+                let count = i64::try_from(self.value).unwrap_or(i64::MAX);
+                CursorMotion::Traverse(if self.fetch_backward() { -count } else { count })
+            },
             Some(dir) => match dir.kind {
                 NodeKind::CursorAbsolute => CursorMotion::Absolute(dir.value as i64),
                 NodeKind::CursorRelative => CursorMotion::Relative(dir.value as i64),

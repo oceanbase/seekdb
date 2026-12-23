@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE footprint (id int, trace path);
+INSERT INTO footprint VALUES (1,'[(0,0),(1,1)]'),(2,'((1,1),(2,2),(3,3))'),(3,NULL);
+PREPARE compare_paths(unknown) AS SELECT id, trace = $1 AS eq, trace < $1 AS lt, trace <= $1 AS le, trace > $1 AS gt, trace >= $1 AS ge FROM footprint ORDER BY id;
+SELECT parameter_types FROM pg_prepared_statements WHERE name='compare_paths';
+EXECUTE compare_paths('((2,4),(3,5))');
+EXECUTE compare_paths('[(9,8),(7,6),(5,4)]');
+DEALLOCATE compare_paths;
+DROP TABLE footprint;

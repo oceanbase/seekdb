@@ -44,15 +44,39 @@ impl<T: ToSql + std::fmt::LowerExp + std::fmt::Display + Copy + Into<f64>> ToSql
         &self,
         _: &Type,
         out: &mut BytesMut,
-        _: &FormatOptions,
+        options: &FormatOptions,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        values::write_postgres_float(out, self.0)?;
+        let extra = options.extra_float_digits;
+        let number: f64 = self.0.into();
+        if extra > 0 || !number.is_finite() || number == 0.0 {
+            values::write_postgres_float(out, self.0)?;
+        } else {
+            // Round before choosing the notation: the carry may change
+            // the exponent (e.g. 9.99 with two significant digits).
+            use std::fmt::Write;
+            let base = if std::mem::size_of::<T>() == 4 { 6 } else { 15 };
+            let digits = (base + extra).max(1);
+            let rounded = format!("{:.*e}", digits as usize - 1, number);
+            let (mantissa, exponent) = rounded.split_once('e').ok_or(std::fmt::Error)?;
+            let exponent = exponent.parse::<i32>()?;
+            if exponent < -4 || exponent >= i32::from(digits) {
+                let mantissa = if mantissa.contains('.') {
+                    mantissa.trim_end_matches('0').trim_end_matches('.')
+                } else { mantissa };
+                write!(out, "{mantissa}e{exponent:+03}")?;
+            } else {
+                let places = (i32::from(digits) - 1 - exponent) as usize;
+                let fixed = format!("{number:.places$}");
+                out.write_str(if places == 0 { &fixed } else { fixed.trim_end_matches('0').trim_end_matches('.') })?;
+            }
+        }
         Ok(IsNull::No)
     }
 }
 
 const POSITIVE: u16 = 0;
 const NEGATIVE: u16 = 0x4000;
+const SPECIAL: [(u16, &str); 3] = [(0xc000, "NaN"), (0xd000, "Infinity"), (0xf000, "-Infinity")];
 const GROUP_DIGITS: usize = 4;
 const MAX_GROUPS: usize = 17;
 
@@ -70,6 +94,9 @@ impl Numeric {
         let weight = i32::from(input.get_i16());
         let sign = input.get_u16();
         let scale = usize::from(input.get_u16());
+        if let Some((_, text)) = SPECIAL.iter().find(|(code, _)| *code == sign) {
+            return (count == 0 && input.is_empty()).then(|| (*text).to_owned());
+        }
         if count > MAX_GROUPS
             || input.len() != count * 2
             || !matches!(sign, POSITIVE | NEGATIVE)
@@ -116,6 +143,13 @@ impl ToSql for Numeric {
         _: &Type,
         output: &mut BytesMut,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        if let Some((code, _)) = SPECIAL.iter().find(|(_, text)| *text == self.0) {
+            output.put_u32(0);
+            output.put_u16(*code);
+            // PG19 numeric_send exposes the short-header dscale bits for infinities.
+            output.put_u16(if *code == 0xc000 { 0 } else { 32 });
+            return Ok(IsNull::No);
+        }
         let (sign, digits) = self
             .0
             .strip_prefix('-')

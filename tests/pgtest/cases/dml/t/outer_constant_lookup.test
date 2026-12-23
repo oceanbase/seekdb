@@ -1,0 +1,14 @@
+--disable_query_log
+create temp table one_side(k int, v text);
+create temp table other_side(k int, w text);
+insert into one_side values (2,'x'),(2,'y'),(5,'z'),(null,'left');
+insert into other_side values (2,'a'),(2,'b'),(3,'c'),(null,'right');
+create index other_key on other_side(k);
+select * from one_side a left join other_side b on b.k = a.k where a.k = 2 order by v,w;
+select * from one_side a left join other_side b on b.k = a.k where a.k = 5;
+create index one_key on one_side(k);
+select * from one_side a full join other_side b using(k) where k = 2 order by v,w;
+select * from one_side a full join other_side b using(k) where k = 3;
+select * from one_side a full join other_side b using(k) where k = 5;
+select * from one_side a full join other_side b using(k) where k = 7;
+select * from one_side a full join other_side b using(k) where k is null order by v;

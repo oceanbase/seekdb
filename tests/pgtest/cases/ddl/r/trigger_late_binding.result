@@ -1,0 +1,9 @@
+k	who	version	trigger_name
+1	fn_owner	1	renamed
+2	fn_owner	1	renamed
+3	caller	2	renamed
+4	fn_owner	2	renamed
+prosecdef	granted
+f	f
+restored
+t

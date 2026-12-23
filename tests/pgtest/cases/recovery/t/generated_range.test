@@ -1,0 +1,19 @@
+--disable_query_log
+create domain edge as int check (value < 10);
+create type edges as range (subtype = edge);
+create table windows(a int primary key, b edges generated always as (edges(a,a+5)) stored);
+insert into windows(a) values (4);
+--error 23514
+insert into windows(a) values (6);
+--kill
+--start
+select a,b from windows;
+--error 23514
+update windows set a=5;
+--error 23514
+select edges(1,10);
+select edges(1,4,'(]') as span, edges(2,2) as zero_width;
+select a,b from windows;
+drop table windows;
+drop type edges;
+drop domain edge;

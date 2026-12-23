@@ -1,0 +1,11 @@
+id	grp	name
+2	1	a
+4	1	b
+remaining
+0
+id	grp	name
+2	1	a
+3	2	a
+4	1	b
+id	owner_id
+23	3

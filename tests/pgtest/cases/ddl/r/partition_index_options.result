@@ -1,0 +1,11 @@
+name	n
+a	4
+b	2
+c	1
+relname	indcollation	indclass	attcollation	parent	pg_get_indexdef
+byc	950 0	3126 1978	950	c_idx	CREATE INDEX byc ON public.sorts USING btree (name COLLATE "C", n DESC)
+bydefault	100 0	3126 1978	100	-	CREATE INDEX bydefault ON public.sorts USING btree (name, n DESC)
+byposix	951 0	3126 1978	951	-	CREATE INDEX byposix ON public.sorts USING btree (name COLLATE "POSIX", n DESC)
+c_idx	950 0	3126 1978	950	-	CREATE INDEX c_idx ON ONLY public.sorter USING btree (name COLLATE "C", n DESC)
+p_idx	100	4217	100	-	CREATE INDEX p_idx ON ONLY public.sorter USING btree (name text_pattern_ops)
+sorts_name_idx	100	4217	100	p_idx	CREATE INDEX sorts_name_idx ON public.sorts USING btree (name text_pattern_ops)

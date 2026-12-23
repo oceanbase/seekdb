@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE ps_candidate(a int,b int);
+CREATE TABLE ps_member(k int);
+INSERT INTO ps_candidate SELECT i%100,i FROM generate_series(1,10000) i;
+INSERT INTO ps_member SELECT 2*(i%50) FROM generate_series(1,10000) i;
+INSERT INTO ps_candidate VALUES (NULL,1),(0,1),(500,1);
+INSERT INTO ps_member VALUES (NULL),(500);
+ANALYZE ps_candidate;
+ANALYZE ps_member;
+SET LOCAL max_parallel_workers_per_gather = 2;
+SET LOCAL parallel_tuple_cost = 0;
+SET LOCAL parallel_setup_cost = 0;
+SET LOCAL min_parallel_table_scan_size = 0;
+SELECT * FROM ps_candidate c WHERE EXISTS (SELECT 1 FROM ps_member m WHERE c.a=m.k) AND c.b<8 ORDER BY 1,2;
+SELECT count(*) FROM ps_candidate c WHERE c.b < 10001 AND EXISTS (SELECT 1 FROM ps_member m WHERE m.k=c.a);
+SET LOCAL parallel_leader_participation = off;
+SELECT count(*) FROM ps_candidate c WHERE EXISTS (SELECT 1 FROM ps_member m WHERE m.k=c.a) AND c.b<200;
+DELETE FROM ps_member WHERE k=500;
+SELECT * FROM ps_candidate c WHERE EXISTS (SELECT 1 FROM ps_member m WHERE m.k=c.a) AND c.b<8 ORDER BY 1,2;
+ROLLBACK;

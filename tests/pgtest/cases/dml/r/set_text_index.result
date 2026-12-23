@@ -1,0 +1,34 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Append","Output":["t.ab"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Output":["(pieces.a || pieces.b)"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"pieces","Index Cond":"((pieces.a || pieces.b) = 'ab'::text)","Index Name":"pieces_ab","Node Type":"Index Scan","Output":["pieces.a","pieces.b"],"Parent Relationship":"Outer","Relation Name":"pieces","Scan Direction":"Forward","Schema":"pg_temp"}]},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["tags.ab"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"tags","Index Cond":"(tags.ab = 'ab'::text)","Index Name":"tags_pkey","Node Type":"Index Scan","Output":["tags.ab"],"Parent Relationship":"Outer","Relation Name":"tags","Scan Direction":"Forward","Schema":"pg_temp"}]}]}}]
+QUERY PLAN
+Append
+  ->  Result
+        ->  Index Scan using pieces_ab on pieces
+              Index Cond: ((a || b) = 'ab'::text)
+  ->  Result
+        ->  Index Scan using tags_pkey on tags
+              Index Cond: (ab = 'ab'::text)
+QUERY PLAN
+HashAggregate
+  Group Key: (pieces.a || pieces.b)
+  ->  Append
+        ->  Result
+              ->  Index Scan using pieces_ab on pieces
+                    Index Cond: ((a || b) = 'ab'::text)
+        ->  Result
+              ->  Index Scan using tags_pkey on tags
+                    Index Cond: (ab = 'ab'::text)
+ab
+ab
+ab
+ab
+ab
+日本
+count
+2
+ab
+a'b
+a'b
+ab
+ab
+ab

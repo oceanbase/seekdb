@@ -1,0 +1,10 @@
+TimeZone
+CST7CDT,M4.1.0,M10.5.0
+?column?	?column?
+Sun Apr 03 12:00:00 2005 CDT	Sun Apr 03 13:00:00 2005 CDT
+?column?	?column?
+Sat Apr 02 12:00:00 2005 CST	Sat Apr 02 11:00:00 2005 CST
+TimeZone
+UTC-2
+timestamptz
+Sat Jan 01 02:00:00 2000 UTC

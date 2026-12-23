@@ -1,0 +1,19 @@
+trace_nested
+Insert on nout
+  ->  Result
+count
+0
+trace_nested
+CTE Scan on a (actual rows=1.00 loops=1)
+  CTE a
+    ->  Insert on nout (actual rows=1.00 loops=1)
+          ->  Result (actual rows=1.00 loops=1)
+count
+1
+trace_nested
+[{"Plan":{"Alias":"nout","Node Type":"Seq Scan","Relation Name":"nout"}}]
+trace_nested
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"nout","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"nout"}}]
+i
+1
+2

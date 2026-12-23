@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TYPE typed_key AS (i int, amount numeric, s text);
+CREATE TABLE typed_pk (k typed_key PRIMARY KEY, payload int UNIQUE);
+INSERT INTO typed_pk VALUES (ROW(2,1.20,'a,b')::typed_key,3), (ROW(10,1.2,NULL)::typed_key,4);
+--error 23505
+INSERT INTO typed_pk VALUES (ROW(2,1.2,'a,b')::typed_key,5);
+CREATE TABLE typed_secondary (id int PRIMARY KEY, k typed_key);
+INSERT INTO typed_secondary SELECT payload,k FROM typed_pk;
+CREATE UNIQUE INDEX typed_backfill ON typed_secondary(k);
+--error 23505
+INSERT INTO typed_secondary VALUES (5,ROW(2,1.2,'a,b')::typed_key);
+REINDEX INDEX typed_backfill;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT payload FROM typed_pk WHERE k = ROW(2,1.2,'a,b')::typed_key;
+SELECT id FROM typed_secondary WHERE k = ROW(10,1.20,NULL)::typed_key;
+SELECT (k).amount AS amount FROM typed_pk WHERE payload = 3;
+DROP TABLE typed_pk, typed_secondary;
+DROP TYPE typed_key;

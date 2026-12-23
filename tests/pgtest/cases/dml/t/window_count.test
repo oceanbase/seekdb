@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE samples(id int PRIMARY KEY, bucket int, amount int, enabled bool);
+INSERT INTO samples VALUES(1,1,2,true),(2,2,0,false),(3,1,5,false),(4,1,NULL,true),(5,2,4,NULL),(6,NULL,7,true),(7,NULL,NULL,NULL);
+SELECT id, count(*) OVER () AS total, count(*) FILTER (WHERE enabled) OVER () AS chosen, count(amount) OVER () AS measured, count(amount) FILTER (WHERE enabled) OVER () AS both FROM samples WHERE id<>7 ORDER BY id DESC LIMIT 2;
+WITH ranked AS (SELECT id,bucket,count(*) OVER(PARTITION BY bucket) AS total,count(*) FILTER(WHERE enabled) OVER(PARTITION BY bucket) AS chosen,row_number() OVER(PARTITION BY bucket ORDER BY amount NULLS LAST,id) AS pos FROM samples)
+SELECT id,bucket,total,chosen,pos FROM ranked WHERE pos<=2 ORDER BY bucket NULLS LAST,pos;
+SELECT id,count(*) OVER(PARTITION BY bucket) AS per_bucket,count(*) OVER() AS total,count(*) OVER(PARTITION BY enabled) AS per_flag FROM samples ORDER BY id;
+SELECT id,count(10 / amount) FILTER(WHERE amount>0) OVER () AS guarded,count(*) FILTER(WHERE NULL) OVER() AS empty_count FROM samples ORDER BY id LIMIT 1;
+SELECT count(*) OVER () AS n FROM samples WHERE false;
+SELECT count(*) OVER () AS n,count(*) FILTER(WHERE false) OVER () AS zero;
+--error 42804
+SELECT count(*) FILTER(WHERE amount) OVER() FROM samples;
+--error 42P20
+SELECT count(*) FILTER (WHERE row_number() OVER ()=1) OVER ();
+SELECT count(NULL) OVER () AS missing,count(1) OVER () AS present,count(NULL) FILTER (WHERE true) OVER () AS filtered;
+SELECT count(*) FILTER(WHERE id%2=0) OVER () AS evens, count(*) OVER () AS total FROM samples ORDER BY id LIMIT 1 OFFSET 4;
+INSERT INTO samples SELECT n,5,n,n%2=0 FROM generate_series(8,1100) AS g(n);
+SELECT id,count(*) OVER(PARTITION BY bucket) AS total,count(*) FILTER(WHERE enabled) OVER(PARTITION BY bucket) AS chosen FROM samples ORDER BY id DESC LIMIT 2;
+SELECT id,measured FROM (SELECT id,count(amount) OVER(PARTITION BY bucket) AS measured FROM samples) x WHERE id IN (1,5,7,8,1100) ORDER BY id;
+DROP TABLE samples;

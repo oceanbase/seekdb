@@ -1,0 +1,41 @@
+--disable_query_log
+explain (costs off)
+select l.tag, r.id, l.id, r.tag
+from (values (0,7),(0,8),(2,9),(null,10)) l(id,tag)
+full join (values (0,10),(null,20),(null,21),(1,30)) r(id,tag)
+on coalesce(r.id,0)=l.id order by l.tag, r.tag;
+select l.tag, r.id, l.id, r.tag
+from (values (0,7),(0,8),(2,9),(null,10)) l(id,tag)
+full join (values (0,10),(null,20),(null,21),(1,30)) r(id,tag)
+on coalesce(r.id,0)=l.id order by l.tag, r.tag;
+select *
+from (values (0,1),(null,2),(null,3),(4,4)) t(i,j)
+full join (values (null,1),(1,2),(null,3)) u(i,j)
+on coalesce(t.i,0)=coalesce(u.i,0) order by t.j,u.j;
+select * from (values (0),(1)) l(k)
+ full join (values (null::int),(1)) r(k) on (case when l.k is null then 0 else l.k end)=r.k
+ where coalesce(case when l.k is null then 0 else l.k end,r.k)=0 order by l.k,r.k;
+-- non-strict operands must not cause unmatched rows to be filtered out
+explain (costs off)
+select * from (values (null::int), (1)) a(x)
+  full join (values (0), (1)) b(x) on a.x = coalesce(b.x, 0)
+  where coalesce(a.x, coalesce(b.x, 0)) = 0
+  order by a.x, b.x;
+
+select * from (values (null::int), (1)) a(x)
+  full join (values (0), (1)) b(x) on a.x = coalesce(b.x, 0)
+  where coalesce(a.x, coalesce(b.x, 0)) = 0
+  order by a.x, b.x;
+
+explain (costs off)
+select * from (values (0), (1)) a(x)
+  full join (values (null::int), (1)) b(x)
+    on (case when a.x is null then 0 else a.x end) = b.x
+  where coalesce(case when a.x is null then 0 else a.x end, b.x) = 0
+  order by a.x, b.x;
+
+select * from (values (0), (1)) a(x)
+  full join (values (null::int), (1)) b(x)
+    on (case when a.x is null then 0 else a.x end) = b.x
+  where coalesce(case when a.x is null then 0 else a.x end, b.x) = 0
+  order by a.x, b.x;

@@ -14,7 +14,7 @@
 
 //! ALTER TYPE uses the same ordered column passes as ALTER TABLE. All edits
 //! in one statement yield a single replacement descriptor for dependent rows.
-use super::column_changes::{append_column, change_type};
+use super::column_changes::bind_type;
 use super::{Ddl, Notices, Session};
 use crate::ddl::alter::AttributeAction;
 use crate::{ColumnChange, TableReference};
@@ -46,7 +46,7 @@ pub(super) fn type_source<'a>(
 impl Session {
     pub(super) fn alter_composite(
         &self,
-        ddl: Ddl<'_>,
+        ddl: &Ddl<'_>,
         target: TableReference<'_>,
         actions: Vec<AttributeAction<'_>>,
         notices: &mut Notices,
@@ -97,7 +97,7 @@ impl Session {
                                 return Err(duplicate(std::str::from_utf8(name)?).into());
                             }
                             let column = new_attribute(resolver, definition)?;
-                            append_column(schema, column, schema.generation)?;
+                            ddl::append_column(schema, column, schema.generation)?;
                             continue;
                         }
                         ColumnChange::Drop { name, .. }
@@ -140,12 +140,24 @@ impl Session {
                         }
                         ColumnChange::Type { data_type, collation, .. } => {
                             changes.retyped.insert(schema.columns[index].definition.storage.id);
-                            change_type(resolver, &mut schema.columns[index], data_type, collation)?;
+                            let next = bind_type(resolver, &schema.columns[index].definition, data_type, collation)?;
+                            ddl::retype_column(&mut schema.columns[index], next);
                         }
                         _ => return Err(sql_error::syntax()),
                     }
                 }
                 Ok(changes)
+            },
+            |ty, sql| {
+                let snapshot = self.instance.engine().catalog_snapshot(ddl.storage().transaction())?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let syntax = crate::statement::parse_stored_expression(sql, self.compile_settings())?;
+                self.bind_domain_predicate(name, resolver, ty, syntax.root()).map_err(|error| {
+                    match error.downcast::<sql_error::LocatedDiagnostic>() {
+                        Ok(located) => located.diagnostic.into(),
+                        Err(error) => error,
+                    }
+                })
             },
             |table| {
                 use crate::ddl::alter::{AlterTable, AlterTableCmd};
@@ -163,7 +175,7 @@ impl Session {
                     if_exists: false,
                     commands,
                 };
-                self.alter_table(&ddl, target, changes, &mut table_notices, &Default::default())
+                self.alter_table(ddl, target, changes, &mut table_notices, &mut None)
             },
         )?;
         super::report_dropped(dropped, notices);

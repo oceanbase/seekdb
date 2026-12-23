@@ -19,10 +19,11 @@ use super::{Error, LeafStorage};
 use values::ScalarValue;
 
 /// All base and index changes, including rewrites, share the caller's statement.
-#[derive(Clone, Copy)]
 pub struct RowWriter<'a, W> {
     actor: Option<&'a str>,
     writes: W,
+    // An unconsumed suffix belongs to this statement. Never clone a lease.
+    reserved: std::cell::Cell<(u64, u64, u64)>,
 }
 
 enum RowWrite<'a> {
@@ -42,16 +43,16 @@ enum RowWrite<'a> {
 }
 
 struct IndexKeys {
-    brin: bool,
+    encoding: crate::IndexEncoding,
     tablet: TabletId,
     unique: bool,
-    before: Option<storage_row::IndexRow>,
-    after: Option<storage_row::IndexRow>,
+    before: storage_row::IndexRows,
+    after: storage_row::IndexRows,
 }
 
 impl<'a, W: StatementWrite> RowWriter<'a, W> {
     pub fn new(writes: W) -> Self {
-        Self { writes, actor: None }
+        Self { writes, actor: None, reserved: std::cell::Cell::default() }
     }
 
     // Normal DML runs as the invoking role. DDL backfills use the table owner.
@@ -62,6 +63,22 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
 
     pub fn statement(&self) -> &W {
         &self.writes
+    }
+
+    pub fn reserve_hidden_ids(&mut self, tablet: TabletId, rows: usize) -> Result<(), Error> {
+        if rows > 1 {
+            let count = std::num::NonZeroU64::new(rows as u64).ok_or(Error::InvalidRow)?;
+            let ids = self.writes.reserve_row_ids(tablet, count).map_err(Error::Engine)?;
+            self.reserved.set((tablet.0, ids.start, ids.end));
+        }
+        Ok(())
+    }
+
+    fn next_hidden_id(&self, tablet: TabletId) -> error::Result<u64> {
+        let (target, next, end) = self.reserved.get();
+        if next == end || target != tablet.0 { return self.writes.reserve_row_id(tablet); }
+        self.reserved.set((target, next + 1, end));
+        Ok(next)
     }
 
     /// Stage the base row and its index changes in one statement.
@@ -82,38 +99,67 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
 
         for keys in indexes {
             let keys = keys?;
-            if keys.before == keys.after {
-                continue;
-            }
-            if keys.brin {
+            if keys.encoding == row_format::IndexEncoding::Brin {
                 // An absent summary forces a recheck of the entire range.
                 let key = row_format::brin::range_id(primary)?.to_be_bytes();
                 self.stage_row(keys.tablet.into(), Mutation::delete_storage_key(&key))?;
                 continue;
             }
-            if let (Some(old), Some(new)) = (&keys.before, &keys.after) {
-                if old.key == new.key {
-                    self.stage_row(keys.tablet.into(),
-                        Mutation::update(&new.key, new.value_or(primary), old.value_or(primary)))?;
-                    continue;
-                }
-            }
-            if let Some(old) = &keys.before {
-                self.stage_row(
-                    keys.tablet.into(),
-                    Mutation::delete_row(&old.key, Some(&old.key), old.value_or(primary)),
-                )?;
-            }
-            if let Some(new) = &keys.after {
-                let mutation = if keys.unique {
-                    Mutation::insert(&new.key, new.value_or(primary))
-                } else {
-                    Mutation::put(&new.key, new.value_or(primary))
+            self.check_exclusion(keys.tablet, keys.encoding, &keys.after, primary)?;
+            // Merge ordered keys so that common postings never get deleted
+            // and reinserted. Covering payloads can change at a stable key.
+            let (mut before, mut after) = (keys.before.as_slice(), keys.after.as_slice());
+            while !before.is_empty() || !after.is_empty() {
+                let mutation = match (before, after) {
+                    ([old, rest @ ..], [new, next @ ..]) if old.key == new.key => {
+                        (before, after) = (rest, next);
+                        if old.value == new.value {
+                            continue;
+                        }
+                        Mutation::update(&new.key, new.value_or(primary), old.value_or(primary))
+                    }
+                    ([old, rest @ ..], _) if after.first().is_none_or(|new| old.key < new.key) => {
+                        before = rest;
+                        Mutation::delete_row(&old.key, Some(&old.key), old.value_or(primary))
+                    }
+                    (_, [new, rest @ ..]) => {
+                        after = rest;
+                        if keys.unique {
+                            Mutation::insert(&new.key, new.value_or(primary))
+                        } else {
+                            Mutation::put(&new.key, new.value_or(primary))
+                        }
+                    }
+                    _ => unreachable!(),
                 };
                 self.stage_row(keys.tablet.into(), mutation)?;
             }
         }
         Ok(())
+    }
+
+    fn check_exclusion(
+        &self, tablet: TabletId, encoding: crate::IndexEncoding,
+        entries: &[storage_row::IndexRow], primary: &[u8],
+    ) -> Result<(), Error> {
+        let crate::IndexEncoding::ExclusionOps(ops) = encoding else { return Ok(()) };
+        let mut existing = None;
+        self.writes.check_index(tablet, &mut |key| {
+            if ops.split_key(key).ok_or(Error::InvalidRow)?.1 == primary {
+                return Ok(false);
+            }
+            let Some(row) = entries.first() else { return Ok(false) };
+            if !ops.conflicts(&row.key, key).ok_or(Error::InvalidRow)? {
+                return Ok(false);
+            }
+            existing = ops.decode(&row.key).zip(ops.decode(key));
+            Ok(true)
+        }).map_err(|error| match error {
+            WriteFailure::DuplicateKey => existing.map_or(Error::InvalidRow, |(attempted, existing)| {
+                Error::ExclusionConflict { tablet, attempted, existing }
+            }),
+            WriteFailure::Storage(error) => Error::Engine(error),
+        })
     }
 
     fn stage_row(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), Error> {
@@ -130,17 +176,41 @@ fn index_keys<'a>(
     primary: &'a [u8],
     before: Option<&'a [ScalarValue]>,
     after: Option<&'a [ScalarValue]>,
+    notice: Option<&'a dyn Fn(String)>,
+    arbiters: &'a [TabletId],
+    assigned: Option<&'a [u64]>,
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
-    table.indexes.iter().map(move |index| {
+    // ON CONFLICT must decide its nominated constraint before an unrelated
+    // duplicate can abort the statement. Keep catalog order within each
+    // group, and use the same transactional writes as an ordinary insert.
+    let preferred = table.indexes.iter().take(if arbiters.is_empty() { 0 } else { table.indexes.len() })
+        .filter(move |index| arbiters.contains(&index.tablet));
+    let others = table.indexes.iter().filter(move |index| !arbiters.contains(&index.tablet));
+    // Stable primary bytes mean that unassigned ordinary columns have
+    // identical postings, including any covering image. Expressions and
+    // partial indexes may depend on columns outside their visible key.
+    preferred.chain(others).filter(move |index| {
+        let Some(ids) = assigned else { return true };
+        if table.codec.has_virtual_columns() || index.predicate.is_some() { return true; }
+        if index.parts.is_empty() {
+            return index.column == 0 || ids.contains(&index.column);
+        }
+        index.parts.iter().any(|part| match part {
+            crate::KeyPart::Column(slot, _) | crate::KeyPart::RecordImage(slot, _) =>
+                ids.contains(&table.codec.columns()[*slot].id),
+            crate::KeyPart::Included(id) => ids.contains(id),
+            crate::KeyPart::Expression(..) | crate::KeyPart::Record(..) => true,
+        })
+    }).map(move |index| {
         let encode = |row| {
-            index.entry_as(&table.codec, primary, row, actor)
+            index.entries_as(&table.codec, primary, row, notice, actor)
         };
         Ok(IndexKeys {
-            brin: index.encoding == row_format::IndexEncoding::Brin,
+            encoding: index.encoding,
             tablet: index.tablet,
             unique: index.unique,
-            before: before.map(encode).transpose()?.flatten(),
-            after: after.map(encode).transpose()?.flatten(),
+            before: before.map(encode).transpose()?.unwrap_or_default(),
+            after: after.map(encode).transpose()?.unwrap_or_default(),
         })
     })
 }
@@ -156,7 +226,9 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
             if index.encoding == row_format::IndexEncoding::Brin { continue; }
-            if let Some(entry) = index.entry(&table.codec, &primary, row)? {
+            let entries = index.entries(&table.codec, &primary, row)?;
+            self.check_exclusion(index.tablet, index.encoding, &entries, &primary)?;
+            for entry in entries {
                 let value = entry.value_or(&primary);
                 let mutation = if index.unique {
                     Mutation::insert(&entry.key, value)
@@ -170,29 +242,78 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     }
 
     pub fn insert(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        let mut physical;
-        let row =
+        self.insert_row(table, row, false, None, None, &[]).map(drop)
+    }
+
+    pub fn insert_returning_key(
+        &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+    ) -> Result<storage_row::RowKey, Error> {
+        self.insert_row(table, row, false, None, place, &[])
+    }
+
+    pub fn insert_with_arbiters(
+        &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+        arbiters: &[TabletId],
+    ) -> Result<storage_row::RowKey, Error> {
+        self.insert_row(table, row, false, None, place, arbiters)
+    }
+
+    pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
+        self.insert_rewritten_with_notice(table, row, None)
+    }
+
+    pub fn insert_rewritten_with_notice(
+        &self, table: &LeafStorage, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
+    ) -> Result<(), Error> {
+        self.insert_row(table, row, true, notice, None, &[]).map(drop)
+    }
+
+    fn insert_row(
+        &self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>,
+        place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+        arbiters: &[TabletId],
+    ) -> Result<storage_row::RowKey, Error> {
+        let input = row;
+        let mut physical =
             if table.codec.columns().first().is_some_and(|c| {
                 c.id == 1 && c.visibility == catalog_types::ColumnVisibility::Hidden
             }) {
-                let id = self.writes.reserve_row_id(table.base.tablet).map_err(Error::Engine)?;
-                physical = row.to_vec();
-                *physical.first_mut().ok_or(Error::InvalidRow)? =
+                let id = if place.is_some() {
+                    self.writes.reserve_temporary_row_id(table.base.tablet)
+                } else {
+                    self.next_hidden_id(table.base.tablet)
+                }.map_err(Error::Engine)?;
+                let mut values = row.to_vec();
+                *values.first_mut().ok_or(Error::InvalidRow)? =
                     ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
-                &physical[..]
+                Some((id, values))
             } else {
-                row
+                None
             };
+        let row = physical.as_ref().map_or(row, |(_, values)| values.as_slice());
+        let writer = self.writes.writer_xid();
+        let value = if rewrite {
+            table.codec.encode_rewrite(row, writer)?
+        } else {
+            table.codec.encode(row, None, writer)?
+        };
+        // The primary key is separate from the encoded image. A page-aware
+        // allocator can therefore use the final tuple size before indexing it.
+        if let (Some((id, values)), Some(place)) = (&mut physical, place) {
+            let id = place(*id, table.codec.heap_tuple_bytes(&crate::key(*id as i64), &value)?).map_err(Error::Engine)?;
+            values[0] = ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
+        }
+        let row = physical.as_ref().map_or(input, |(_, values)| values.as_slice());
         let key = row_key(&table.codec, row)?;
-        let value = table.codec.encode(row, None)?;
         self.write_row(
             table.base,
             RowWrite::Insert {
                 key: &key,
                 value: &value,
             },
-            index_keys(self.actor, table, &key, None, Some(row)),
-        )
+            index_keys(self.actor, table, &key, None, Some(row), notice, arbiters, None),
+        )?;
+        Ok(key)
     }
 
     pub fn delete(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
@@ -204,20 +325,22 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(self.actor, table, &key, Some(row), None),
+            index_keys(self.actor, table, &key, Some(row), None, None, &[], None),
         )
     }
 
+    /// MVCC versions share the same physical key, including in temporary tables.
     pub fn update(
         &self,
         table: &LeafStorage,
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
-    ) -> Result<(), Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         let key = row_key(&table.codec, before)?;
         if before.len() != after.len()
-            || before.get(table.codec.primary_slot()) != after.get(table.codec.primary_slot())
+            || table.codec.primary_slots().iter().any(|&s| before.get(s) != after.get(s))
+                && row_key(&table.codec, after)? != key
             || before
                 .iter()
                 .zip(after)
@@ -227,7 +350,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
             return Err(Error::InvalidRow);
         }
         let old = table.codec.encode_before(before)?;
-        let new = table.codec.encode(after, Some(assigned))?;
+        let new = table.codec.encode(after, Some(assigned), self.writes.writer_xid())?;
         self.write_row(
             table.base,
             RowWrite::Update {
@@ -235,7 +358,8 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(self.actor, table, &key, Some(before), Some(after)),
-        )
+            index_keys(self.actor, table, &key, Some(before), Some(after), None, &[], Some(assigned)),
+        )?;
+        Ok(key)
     }
 }

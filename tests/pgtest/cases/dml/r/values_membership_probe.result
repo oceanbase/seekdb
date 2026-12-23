@@ -1,0 +1,36 @@
+column1
+9
+column1
+t
+NULL
+f
+x
+1
+2
+QUERY PLAN
+Values Scan on "*VALUES*"
+  Output: "*VALUES*".column1
+  ->  Result
+        Output: (InitPlan expr_1).col1
+        InitPlan expr_1
+          ->  Result
+                Output: 7
+  ->  Result
+        Output: 8
+QUERY PLAN
+Values Scan on "*VALUES*_1"
+  Output: "*VALUES*_1".column1
+  ->  Result
+        Output: (NOT (5 = ANY (ARRAY(InitPlan array_1))))
+        InitPlan array_1
+          ->  Values Scan on "*VALUES*"
+                Output: "*VALUES*".column1
+  ->  Result
+        Output: false
+column1
+t
+f
+n
+1
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["(InitPlan expr_1).col1"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["7"],"Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"}]},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["8"],"Parent Relationship":"Member"}]}}]

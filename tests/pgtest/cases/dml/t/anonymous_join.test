@@ -1,0 +1,16 @@
+--disable_query_log
+create temp table base(n int primary key);
+insert into base values (1),(2);
+select x,y from (select n x from base) join (select n+1 y from base) on x=y;
+select v,w from (select 3 v), lateral (select v+4 w limit 1);
+select k,kl from
+ (select k from
+   (select n,coalesce(n,m) k from (select n from base union all select 0)
+      join (select 1 m limit 1) on n=m)
+   right join (select 2 x) on true
+   join (select 3 y) on n is not null),
+ lateral (select k kl limit 1);
+--error 42712
+select * from (select 1 a) s join (select 2 b) s on true;
+--error 42702
+select x from (select 1 x) cross join (select 2 x);

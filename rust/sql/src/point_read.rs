@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Recognize candidate point queries and verify their literal with the SQL scanner.
+//! Recognize single-key queries. Verify literal tokens with the SQL scanner.
 
 const MAX_SQL_BYTES: usize = 256;
 
@@ -26,7 +26,7 @@ pub(crate) struct PointRead<'a> {
 }
 
 impl<'a> PointRead<'a> {
-    pub fn recognize(sql: &'a [u8]) -> Option<Self> {
+    fn operand(sql: &[u8]) -> Option<&[u8]> {
         if sql.len() > MAX_SQL_BYTES {
             return None;
         }
@@ -41,6 +41,16 @@ impl<'a> PointRead<'a> {
             .trim_ascii_start()
             .strip_prefix(b"=")?
             .trim_ascii_start();
+        Some(rest)
+    }
+
+    pub fn parameterized(sql: &[u8]) -> bool {
+        Self::operand(sql).and_then(|rest| rest.strip_prefix(b"$1"))
+            .is_some_and(|tail| matches!(tail.trim_ascii(), b"" | b";"))
+    }
+
+    pub fn recognize(sql: &'a [u8]) -> Option<Self> {
+        let rest = Self::operand(sql)?;
         let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
         let prefix = &sql[..sql.len() - rest.len()];
         let (number, suffix) = rest.split_at(digits);

@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE source_v (a int);
+INSERT INTO source_v VALUES (1),(2);
+CREATE FUNCTION create_v() RETURNS void AS $$ CREATE TEMP TABLE copied_v AS SELECT a + 1 AS a FROM source_v $$ LANGUAGE SQL;
+CREATE FUNCTION stable_v() RETURNS void AS $$ CREATE TEMP TABLE copied_s AS SELECT * FROM source_v $$ LANGUAGE SQL STABLE;
+--error 0A000
+SELECT stable_v();
+BEGIN;
+SELECT create_v();
+SELECT * FROM copied_v ORDER BY a;
+ROLLBACK;
+--error 42P01
+TABLE copied_v;
+SELECT create_v();
+SELECT count(*) FROM copied_v;
+SELECT 5 AS id INTO TEMP TABLE series_v UNION ALL SELECT 6;
+SELECT * FROM series_v ORDER BY id;
+--error 42601
+SELECT * FROM (SELECT 1 INTO private_v) v;
+--error 0A000
+CREATE VIEW bad_v AS SELECT 42 INTO invalid_v;
+DROP TABLE series_v, copied_v;
+DROP FUNCTION create_v(), stable_v();
+DROP TABLE source_v;

@@ -1,0 +1,110 @@
+ERROR 42804: UNION types text and integer cannot be matched
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+case	0	0	16	1	1	-1	0
+case
+t
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+?column?	0	0	23	4	1	-1	0
+?column?
+2
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+coalesce	0	0	23	4	1	-1	0
+coalesce
+1
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+int4	0	0	23	4	4	-1	0
+int4
+1
+NULL
+SELECT 2
+ERROR 42804: UNION types text and integer cannot be matched
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+column1	0	0	23	4	4	-1	0
+column1
+NULL
+NULL
+1
+SELECT 3
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+?column?	0	0	1700	-1	3	-1	0
+?column?
+1
+2
+3.5
+SELECT 3
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+numeric	0	0	1700	-1	4	524294	0
+numeric
+1.00
+2.00
+SELECT 2
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+coalesce	0	0	20	8	1	-1	0
+coalesce
+1
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+case	0	0	20	8	1	-1	0
+case
+2
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+items	0	0	1007	-1	10	-1	0
+items
+{NULL,1,2}
+SELECT 1
+ERROR 42804: argument of WHERE must be type boolean, not type integer[]
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+?column?	0	0	23	4	2	-1	0
+?column?
+13
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+array_append	0	0	1007	-1	9	-1	0
+array_append
+{1,65000}
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+array_append	0	0	1016	-1	9	-1	0
+array_append
+{1,65000}
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+array_cat	0	0	1016	-1	5	-1	0
+array_cat
+{1,2}
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+array_append	0	0	1007	-1	8	-1	0
+array_append
+{1,NULL}
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+array_prepend	0	0	1016	-1	5	-1	0
+array_prepend
+{3,1}
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+array_append	0	0	1007	-1	3	-1	0
+array_append
+{1}
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+?column?	0	0	1016	-1	7	-1	0
+?column?
+{1,2,3}
+SELECT 1
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+?column?	0	0	1016	-1	5	-1	0
+?column?
+{1,2}
+SELECT 1
+ERROR 22P02: invalid input syntax for type integer: "x"
+ERROR 22003: value "65537" is out of range for type smallint
+ERROR 22P02: invalid input syntax for type integer: "x"
+ERROR 22P02: invalid input syntax for type integer: "x"
+ERROR 42804: CASE types boolean and integer cannot be matched
+ERROR 42804: argument of WHERE must be type boolean, not type integer

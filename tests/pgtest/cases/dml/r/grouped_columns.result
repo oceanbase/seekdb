@@ -1,0 +1,24 @@
+region	item	description	total
+1	0	coffee	48
+1	1	tea	8
+2	0	milk	3
+region	item	description
+1	0	coffee
+1	1	tea
+2	0	milk
+groupsize
+1
+1
+answer
+42
+answer
+empty_count
+0
+region	item	updated_rate
+1	0	7
+1	1	3
+2	0	4
+region	item	rate
+1	0	6
+1	1	2
+2	0	3

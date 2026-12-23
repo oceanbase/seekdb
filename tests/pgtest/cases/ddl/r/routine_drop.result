@@ -1,0 +1,11 @@
+proname	prokind	pronargs
+mark	p	1
+mark	p	1
+Warnings:
+NOTICE	00000	aggregate no_total(pg_catalog.int4) does not exist, skipping
+Warnings:
+NOTICE	00000	function gone(pg_catalog.int4,text,pg_catalog.int4[]) does not exist, skipping
+Warnings:
+NOTICE	00000	schema "unknown_namespace" does not exist, skipping
+Warnings:
+NOTICE	00000	database "gone_db" does not exist, skipping

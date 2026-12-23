@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TEMP TABLE details(id int PRIMARY KEY, ref int, enabled bool);
+CREATE TEMP TABLE owners(id int PRIMARY KEY, detail int);
+INSERT INTO details VALUES (1,7,false),(2,8,false),(3,NULL,true),(4,7,NULL);
+INSERT INTO owners VALUES (10,1),(11,2),(12,3),(13,NULL),(14,99),(15,4);
+CREATE FUNCTION identity_value(i int) RETURNS int LANGUAGE sql IMMUTABLE AS 'select $1';
+EXPLAIN (COSTS OFF) SELECT o.id FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=10 AND j.keep;
+SELECT o.id FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=10 AND j.keep;
+SELECT o.id FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=11 AND j.keep;
+SELECT o.id FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=12 AND j.keep;
+SELECT o.id FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=13 AND j.keep;
+SELECT o.id FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=14 AND j.keep;
+SELECT o.id FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=15 AND j.keep;
+SELECT o.id FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=16 AND j.keep;
+SELECT o.id, j.id, j.keep FROM owners o LEFT JOIN
+ (SELECT d.*, (d.enabled OR val = 7) AS keep FROM details d LEFT JOIN identity_value(7) val ON val=d.ref) j
+ ON j.id=o.detail WHERE o.id=14;
+DROP FUNCTION identity_value(int);

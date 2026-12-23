@@ -177,7 +177,7 @@ impl Maintenance {
                 if pool.is_some() {
                     plans.push(plan);
                 } else {
-                    tablets.execute_history(instance.transaction_engine().reader(), plan).map_err(Error::Tablet)?;
+                    tablets.execute_history(instance.transaction_engine(), plan).map_err(Error::Tablet)?;
                 }
             }
             pass.after = Some(tablet);

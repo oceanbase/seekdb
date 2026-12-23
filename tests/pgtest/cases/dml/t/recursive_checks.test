@@ -1,0 +1,27 @@
+--disable_query_log
+SET statement_timeout=2000;
+WITH RECURSIVE walk(k) AS (
+ SELECT id FROM root UNION ALL SELECT k+1 FROM walk WHERE k<4
+), root(id) AS (VALUES (2))
+SELECT * FROM walk;
+WITH t(x) AS (SELECT 4,5 AS y) SELECT * FROM t;
+--error 42P10
+WITH t(x,y) AS (SELECT 1) SELECT * FROM t;
+--error 42P19
+WITH RECURSIVE looped(i) AS (SELECT 1 EXCEPT SELECT i+1 FROM looped) SELECT * FROM looped;
+--error 42P19
+WITH RECURSIVE looped(i) AS (SELECT i+1 FROM looped UNION ALL SELECT 1) SELECT * FROM looped;
+--error 42P19
+WITH RECURSIVE looped(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM looped WHERE i IN (SELECT i FROM looped)) SELECT * FROM looped;
+--error 42P19
+WITH RECURSIVE looped(i) AS (SELECT 1 UNION ALL SELECT a.i+b.i FROM looped a, looped b) SELECT * FROM looped;
+--error 0A000
+WITH RECURSIVE looped(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM looped FOR UPDATE) SELECT * FROM looped;
+--error 0A000
+WITH RECURSIVE looped(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM looped OFFSET 1) SELECT * FROM looped;
+--error 0A000
+WITH RECURSIVE l AS (SELECT * FROM r), r AS (SELECT * FROM l) SELECT * FROM r;
+--error 0A000
+WITH RECURSIVE bits(n) AS (VALUES ('01'::varbit) UNION SELECT n FROM bits) SELECT * FROM bits;
+SELECT 42 AS still_connected;
+RESET statement_timeout;

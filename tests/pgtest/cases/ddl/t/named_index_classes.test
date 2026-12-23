@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TYPE typed_key AS (i int, amount numeric, s text);
+CREATE DOMAIN domain_k AS int;
+CREATE TABLE typed_pk(k typed_key PRIMARY KEY, v domain_k, z typed_key[]);
+CREATE UNIQUE INDEX typed_k ON typed_pk(k);
+CREATE UNIQUE INDEX typed_v ON typed_pk(v);
+CREATE UNIQUE INDEX typed_z ON typed_pk(z);
+--kill
+--start
+SELECT i.indexrelid::regclass AS idx, c.opcname
+FROM pg_index i LEFT JOIN pg_opclass c ON c.oid=i.indclass[0]
+WHERE i.indrelid='typed_pk'::regclass ORDER BY i.indexrelid::regclass::text;
+DROP TABLE typed_pk;
+DROP DOMAIN domain_k;
+DROP TYPE typed_key;

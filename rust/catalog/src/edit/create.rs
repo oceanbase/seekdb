@@ -77,6 +77,7 @@ impl CatalogEdit<'_> {
             unlogged,
             schema,
             primary_name,
+            primary_include,
             indexes,
             not_null,
         } = definition;
@@ -117,16 +118,23 @@ impl CatalogEdit<'_> {
             class.relpersistence = "u".into();
         }
         if let Some((owner, bound, _)) = parent {
-            w.inherit_triggers(owner, &mut class, None)?;
             w.inherit(owner, &mut class, bound)?;
         }
         let primary = schema.primary_key().is_some();
         class.relhasindex = (primary || !indexes.is_empty()).into();
+        if indexes.iter().any(|i| i.timing != crate::ConstraintTiming::Immediate) {
+            class.relhastriggers = 1;
+        }
         w.reconcile_toast(&mut class, schema, false)?;
         w.insert_relation(&class)?;
         self.write_attributes(&class, schema, not_null, parent.map(|(_, _, names)| names))?;
         if primary {
-            w.add_primary(&class, schema, primary_name)?;
+            let inherited = if let Some((owner, _, _)) = parent {
+                w.read.index_entries(owner.oid)?.iter().any(|idx| idx.indisprimary != 0)
+            } else {
+                false
+            };
+            w.add_primary(&class, schema, primary_name, primary_include, inherited)?;
         }
         for (index, tablet) in indexes.iter().zip(roots) {
             let index = w.define_inline_index(&class, schema, index, *tablet)?;

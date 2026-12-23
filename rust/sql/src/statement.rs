@@ -22,17 +22,20 @@ pub(crate) struct StackBounds {
 }
 
 pub(crate) struct SyntaxError {
+    pub description: String,
     pub token: Option<String>,
-    pub detail: String,
     pub kind: parser::ParseErrorKind,
     pub position: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum TransactionCommand {
-    Begin { read_only: Option<bool> },
+    Begin(Option<parser::TransactionSetting>),
+    Start(Option<parser::TransactionSetting>),
+    PrepareTransaction,
     Commit,
     Rollback,
+    Chain { commit: bool },
 }
 
 enum ParsedSyntax {
@@ -57,14 +60,21 @@ pub(crate) struct QuerySource<'sql> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct WriteSource<'sql> {
-    pub(crate) returning: Option<&'sql Node>,
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
     pub(crate) settings: CompileSettings,
 }
 
+impl<'sql> QuerySource<'sql> {
+    pub(crate) fn analyzed_write(mut self, options: parser::query::PgExplainOptions) -> WriteSource<'sql> {
+        self.settings.explain_write = Some(options);
+        WriteSource { node: self.node, settings: self.settings, source: self.source }
+    }
+}
+
 pub(crate) enum Statement<'sql> {
     Copy(parser::CopySyntax<'sql>),
+    CopyQuery(parser::CopyQuerySyntax<'sql>, &'sql [u8], CompileSettings),
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
@@ -113,7 +123,16 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                 parser::StackBounds { low: bounds.low, high: bounds.high },
             ).map_err(|failure| {
                 let position = if failure.expanded_sql.is_empty() {
-                    character_position(source, leading, failure.diagnostic.span.start)
+                    let offset = failure.diagnostic.span.start;
+                    if mode.postgres && offset == source.len() {
+                        // Parsing strips trailing whitespace. At EOF the cursor
+                        // belongs after that whitespace in the original SQL.
+                        let tail = &sql[leading + source.len()..];
+                        let spaces = tail.iter().take_while(|c| c.is_ascii_whitespace()).count();
+                        character_position(sql, 0, leading + source.len() + spaces)
+                    } else {
+                        character_position(source, leading, offset)
+                    }
                 } else {
                     None
                 };
@@ -123,7 +142,27 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                 } else {
                     None
                 };
-                SyntaxError { kind: failure.kind, position, token, detail: failure.diagnostic.detail }
+                let description = match failure.diagnostic.detail.as_str() {
+                    "invalid Unicode escape in E string"
+                    | "invalid Unicode escape"
+                    | "invalid Unicode escape value"
+                    | "invalid Unicode surrogate pair"
+                    | "invalid Unicode escape character"
+                    | "UESCAPE must be followed by a simple string literal"
+                    | "invalid binary integer"
+                    | "invalid octal integer"
+                    | "invalid hexadecimal integer"
+                    | "trailing junk after numeric literal"
+                    | "trailing junk after parameter"
+                    | "parameter number too large"
+                    | "WITH clause containing a data-modifying statement must be at the top level"
+                    | "views must not contain SELECT INTO"
+                    | "SELECT ... INTO is not allowed here"
+                    | "duplicate trigger events specified" => failure.diagnostic.detail,
+                    _ if failure.kind == parser::ParseErrorKind::Syntax => "syntax error".into(),
+                    _ => failure.diagnostic.detail,
+                };
+                SyntaxError { kind: failure.kind, position, token, description }
             })?;
             match map_transaction(parsed.root().simple_transaction_command()) {
                 Some(transaction) => ParsedSyntax::Transaction(transaction),
@@ -141,14 +180,31 @@ fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
 
 fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCommand> {
     match command {
-        parser::TransactionCommand::Begin => Some(TransactionCommand::Begin { read_only: None }),
+        parser::TransactionCommand::Begin => Some(TransactionCommand::Begin(None)),
+        parser::TransactionCommand::PrepareTransaction => Some(TransactionCommand::PrepareTransaction),
         parser::TransactionCommand::Commit => Some(TransactionCommand::Commit),
         parser::TransactionCommand::Rollback => Some(TransactionCommand::Rollback),
+        parser::TransactionCommand::Chain { commit } => Some(TransactionCommand::Chain { commit }),
         parser::TransactionCommand::None => None,
     }
 }
 
 impl ParsedStatement<'_> {
+    pub(crate) fn precision_warnings(&self) -> &[String] {
+        match &self.syntax {
+            ParsedSyntax::Transaction(_) => &[],
+            ParsedSyntax::Sql(parsed) => parsed.precision_warnings(),
+        }
+    }
+
+    pub(crate) fn truncated_identifiers(&self) -> impl Iterator<Item = (&str, &str)> {
+        let parsed = match &self.syntax {
+            ParsedSyntax::Transaction(_) => None,
+            ParsedSyntax::Sql(parsed) => Some(parsed),
+        };
+        parsed.into_iter().flat_map(Parsed::truncated_identifiers)
+    }
+
     pub(crate) fn locate(&self, error: error::Error) -> error::Error {
         match error.downcast::<sql_error::LocatedDiagnostic>() {
             Ok(located) => {
@@ -175,18 +231,35 @@ impl ParsedStatement<'_> {
         }
     }
 
+    pub(crate) fn bind_locals(&mut self, names: &[parser::LocalName<'_>]) -> error::Result<Vec<usize>> {
+        let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
+        if (1..=parsed.parameters()).any(|i| {
+            let name = format!("${i}");
+            !names.contains(&parser::LocalName::Value(&name)) && !names.contains(&parser::LocalName::Record(&name))
+        }) {
+            return Err(sql_error::unsupported());
+        }
+        parsed.bind_locals(names).map_err(|err| sql_error::missing_record_field(&err.record, &err.field))
+    }
+
     pub(crate) fn take_current_of(&mut self) -> Option<String> {
         match &mut self.syntax {
-            ParsedSyntax::Sql(parsed) => parsed.take_current_of(),
+            ParsedSyntax::Sql(parsed) => parsed.root().current_of().map(|name| String::from_utf8_lossy(name).into_owned()),
             ParsedSyntax::Transaction(_) => None,
         }
     }
 
-    pub(crate) fn bind_locals<T: PartialEq>(
-        &mut self, mode: parser::VariableConflict, lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+    pub(crate) fn expand_record_stars(&mut self, fields: impl FnMut(&str) -> Option<Vec<String>>) {
+        if let ParsedSyntax::Sql(parsed) = &mut self.syntax {
+            parsed.expand_record_stars(fields);
+        }
+    }
+
+    pub(crate) fn bind_external_parameters<T: PartialEq>(
+        &mut self, mode: parser::NameConflict<'_>, lookup: impl FnMut(&[&str]) -> Option<T>,
     ) -> error::Result<Vec<T>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
-        parsed.bind_locals(mode, lookup).map_err(|(name, offset)| {
+        parsed.bind_external_parameters(mode, lookup).map_err(|(name, offset)| {
             let mut diagnostic = sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_PARAMETER,
                 format!("there is no parameter {name}"));
             diagnostic.position = character_position(self.source, self.leading, offset);
@@ -194,7 +267,7 @@ impl ParsedStatement<'_> {
         })
     }
 
-    pub(crate) fn check_block_parameters(&self, supplied: usize) -> error::Result<()> {
+    pub(crate) fn check_parameters(&self, supplied: usize) -> error::Result<()> {
         let count = self.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
         if count <= supplied {
             return Ok(());
@@ -223,18 +296,53 @@ impl ParsedStatement<'_> {
         u16::try_from(parsed.parameters()).map_err(|_| PrepareError::TooManyParameters)
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(&self.syntax, ParsedSyntax::Sql(parsed) if parsed.root().kind() == NodeKind::EmptyQuery)
+    }
+
     pub fn classify(&self) -> error::Result<Statement<'_>> {
         let node = match &self.syntax {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
             ParsedSyntax::Sql(parsed) => parsed.root(),
         };
-        if let Some(read_only) = node.begin_read_only() {
-            return Ok(Statement::Transaction(TransactionCommand::Begin { read_only: Some(read_only) }));
+        if node.is_start_transaction() {
+            return Ok(Statement::Transaction(TransactionCommand::Start(node.begin_settings())));
+        }
+        if let Some(settings) = node.begin_settings() {
+            return Ok(Statement::Transaction(TransactionCommand::Begin(Some(settings))));
+        }
+        if let Some(message) = node.explain_option_error() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE, message).into());
         }
         if let Some(command) = session_command(node, self.source) {
             return Ok(Statement::Session(command));
         }
         let explained = node.explained_select();
+        let command = explained.map_or(node, |(inner, _)| inner);
+        if command.kind() == NodeKind::Merge {
+            use sql_error::{Diagnostic, SqlState};
+            if command.with_clause().is_recursive() {
+                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                    "WITH RECURSIVE is not supported for MERGE statement").into());
+            }
+            if command.unreachable_merge_action() {
+                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                    "unreachable WHEN clause specified after unconditional WHEN clause").into());
+            }
+            if let [target, source] = command.merge_names() {
+                if target.as_text() == source.as_text() {
+                    let mut report = Diagnostic::error(SqlState::DUPLICATE_ALIAS,
+                        format!(r#"name "{}" specified more than once"#, std::str::from_utf8(target.as_text())?));
+                    report.detail = Some("The name is used both as MERGE target table and data source.".into());
+                    return Err(report.into());
+                }
+            }
+            if let Some((column, offset)) = command.merge_system_column() {
+                return Err(Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                    format!(r#"cannot use system column "{}" in MERGE WHEN condition"#, std::str::from_utf8(column)?))
+                    .at_offset(offset).into());
+            }
+        }
         if node.kind() == NodeKind::Select || explained.is_some() {
             let (node, explain) = explained.map_or((node, None), |(node, format)| (node, Some(format)));
             return Ok(Statement::Select {
@@ -242,14 +350,21 @@ impl ParsedStatement<'_> {
                 explain,
             });
         }
+        if let Some(copy) = node.pg_copy_query() {
+            return Ok(Statement::CopyQuery(copy, self.source, self.settings));
+        }
         if let Some(copy) = node.pg_copy() {
             return Ok(Statement::Copy(copy));
         }
         if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
             return Ok(Statement::Ddl(command));
         }
-        let (node, returning) = node.returning().map_or((node, None), |(write, targets)| (write, Some(targets)));
-        Ok(Statement::Write(WriteSource { node, returning, source: self.source, settings: self.settings }))
+        if node.conflict_select() && node.returning_projection().is_none() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "ON CONFLICT DO SELECT requires a RETURNING clause")
+                .at_offset(node.conflict_clause().ok_or_else(sql_error::syntax)?.span().start).into());
+        }
+        Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
     }
 }
 
@@ -285,7 +400,7 @@ pub(crate) enum SavepointCommand<'sql> {
 }
 
 pub(crate) enum SessionCommand<'sql> {
-    Cursor(parser::CursorCommand<'sql>),
+    Cursor(&'sql Node),
     LockRelation(parser::RelationLock<'sql>),
     ShowParameter(&'sql [u8]),
     DiscardSequences,
@@ -293,11 +408,13 @@ pub(crate) enum SessionCommand<'sql> {
     SetParameter(&'sql Node),
     AlterDefaults { database: Option<&'sql [u8]>, role: Option<&'sql [u8]>, action: &'sql Node },
     Prepare { name: &'sql [u8], query: &'sql [u8], offset: usize, types: &'sql [Node] },
-    Execute { name: &'sql [u8], args: &'sql [Node] },
+    Execute { name: &'sql [u8], args: &'sql [Node], explain: Option<parser::query::PgExplainOptions> },
     Deallocate(&'sql [u8]),
     DeallocateAll,
     UseDatabase(&'sql [u8]),
     SetTransaction(parser::TransactionSetting),
+    SetTransactionSnapshot(&'sql [u8]),
+    SetConstraints { names: Vec<TableReference<'sql>>, deferred: bool },
     Savepoint(SavepointCommand<'sql>),
     SetGlobalVariables(Vec<VariableAssignment<'sql>>),
     AlterSystem(Vec<VariableAssignment<'sql>>),
@@ -338,8 +455,9 @@ pub(crate) enum SessionValue<'sql> {
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
     match root.kind() {
-        NodeKind::PgCloseCursor | NodeKind::PgFetchCursor | NodeKind::PgMoveCursor =>
-            return root.cursor_command().map(SessionCommand::Cursor),
+        NodeKind::PgDeclareCursor | NodeKind::PgFetchCursor | NodeKind::PgFetchBackward
+        | NodeKind::PgMoveCursor | NodeKind::PgMoveBackward | NodeKind::PgCloseCursor =>
+            return Some(SessionCommand::Cursor(root)),
         NodeKind::PgSetRole | NodeKind::PgSetAuthorization => return Some(SessionCommand::Identity {
             local: root.local_identity(),
             authorization: root.kind() == NodeKind::PgSetAuthorization,
@@ -364,8 +482,9 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         let span = root.span();
         return Some(SessionCommand::Prepare { name: root.as_text(), query: sql.get(span.start..span.end)?, offset: span.start, types });
     }
-    if let Some(args) = root.execution_arguments() {
-        return Some(SessionCommand::Execute { name: root.as_text(), args });
+    let (execution, explain) = root.explained_execution().map_or((root, None), |(node, options)| (node, Some(options)));
+    if let Some(args) = execution.execution_arguments() {
+        return Some(SessionCommand::Execute { name: execution.as_text(), args, explain });
     }
     if root.kind() == NodeKind::Deallocate {
         return Some(if root.as_text().is_empty() {
@@ -376,6 +495,12 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     }
     if let Some(database) = root.use_database() {
         return Some(SessionCommand::UseDatabase(database));
+    }
+    if let Some((targets, deferred)) = root.constraint_settings() {
+        return Some(SessionCommand::SetConstraints { names: ddl::target_names(targets), deferred });
+    }
+    if root.kind() == NodeKind::SetTransactionSnapshot {
+        return Some(SessionCommand::SetTransactionSnapshot(root.as_text()));
     }
     if let Some(settings) = root.transaction_settings() {
         return Some(SessionCommand::SetTransaction(settings));

@@ -33,6 +33,8 @@ impl std::error::Error for ExecutionInterruption {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionError {
+    Function(Box<sql_error::Diagnostic>),
+    RandomSourceUnavailable,
     // The execution service retains the original diagnostic.
     Service,
     InvalidProgram,
@@ -41,21 +43,12 @@ pub enum FunctionError {
     InvalidRow,
     TypeMismatch,
     InvalidAclItem(&'static str),
-    UnknownEncoding(String),
     InvalidRegularExpression,
     InvalidIntegerLiteral(IntegerWidth, String),
-    InvalidNumericLiteral(String),
     InvalidRandomBounds,
     InvalidTemporal,
-    InvalidDate(String),
-    DateOutOfRange(String, bool),
     TemporalFieldOverflow,
     InvalidText,
-    InvalidArray(sql_types::postgres::ArrayInputError, String),
-    ArrayLowerBound(i32),
-    IncompatibleArrays { left: usize, right: usize },
-    ArrayRank,
-    MultidimensionalRemove,
     InvalidIntegerText,
     UnknownSetting,
     Overflow {
@@ -71,6 +64,7 @@ pub enum FunctionError {
     },
     DivisionByZero,
     NegativeSquareRoot,
+    InputOutOfRange,
     NegativeSubstringLength,
     StringTooLong,
     Interrupted(ExecutionInterruption),

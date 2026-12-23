@@ -1,0 +1,14 @@
+old	new
+NULL	(two,2,c,!two)
+data	k	label
+three	2	!three
+key	name	data
+2	!FOUR	four
+key	name	data	key	name	data
+2	!FOUR	four	2	!FIVE	five
+old	new
+(2,!FIVE,five)	(2,!SIX,six)
+prior	next_row
+(2,!SIX,six)	(2,!SEVEN,seven)
+old	new
+(2,!SEVEN,seven)	NULL

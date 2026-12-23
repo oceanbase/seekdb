@@ -46,14 +46,18 @@ pub trait Catalog {
     type Error;
     fn record_assignment(&self, from: &SqlType, to: &SqlType) -> Result<bool, Self::Error>;
     fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>, Self::Error>;
+    fn enum_type(&self, oid: Oid) -> Result<SqlType, Self::Error>;
     fn domain_type(&self, oid: Oid) -> Result<Option<SqlType>, Self::Error>;
     fn record_fields(&self, oid: Oid) -> Result<RecordFields, Self::Error>;
+    fn grouping_constraint(&self, table: Oid, keys: &[i16]) -> Result<Option<Oid>, Self::Error>;
     fn relation_exists(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
     fn check_cast(&self, cast: ::sql_types::postgres::routines::Cast) -> Result<(), Self::Error>;
     /// Return the validated signature on the same snapshot as the stored definition.
     fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine, Self::Error>;
     fn operator_procedure(&self, oid: Oid) -> Result<Oid, Self::Error>;
+    fn ordered_aggregate_kernel(&self, oid: Oid) -> Result<Option<Oid>, Self::Error>;
+    fn aggregate_candidate(&self, oid: Oid) -> Result<Candidate, Self::Error>;
     fn user_procedure(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<SqlFunction>, Self::Error>;
     fn check_collation(&self, source: &SqlType, target: &SqlType) -> Result<(), Self::Error>;
@@ -77,8 +81,9 @@ enum Direction {
 
 /// A format tag belongs to the stored tree, independent of the current
 /// transaction, schema revision and plan. One catalog row holds one tree.
-/// Q8 stores all ordinary functions as OID references with their actual arguments.
-const FORMAT: &[u8] = b"Q8\n";
+/// Q9 and the expression formats below store the conversion method and
+/// call-site context of each catalog cast.
+const FORMAT: &[u8] = b"Q9\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.
@@ -87,11 +92,13 @@ pub struct References {
     pub relations: BTreeMap<Oid, BTreeSet<i16>>,
     pub operators: BTreeSet<Oid>,
     pub procedures: BTreeSet<Oid>,
+    pub constraints: BTreeSet<Oid>,
     pub row_types: BTreeSet<Oid>,
 }
 
 impl References {
     pub fn merge(&mut self, extra: Self) {
+        self.constraints.extend(extra.constraints);
         self.row_types.extend(extra.row_types);
         self.operators.extend(extra.operators);
         self.procedures.extend(extra.procedures);
@@ -99,6 +106,31 @@ impl References {
             self.relations.entry(rel).or_default().extend(columns);
         }
     }
+}
+
+pub fn encode_atomic_select<C: Catalog>(
+    mut query: Query<'_>, slots: Vec<usize>, args: &[SqlType], catalog: &C,
+) -> Result<crate::AtomicSelect, Error<C::Error>> {
+    let mut context = Context::new(catalog, Direction::Store);
+    context.parameters = slots.iter().map(|&slot| args.get(slot).cloned()
+        .ok_or(Error::InvalidDefinition)).collect::<Result<_, _>>()?;
+    context.query(&mut query)?;
+    let mut bytes = FORMAT.to_vec();
+    format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
+    let query = String::from_utf8(bytes).map_err(|_| Error::InvalidDefinition)?;
+    Ok(crate::AtomicSelect { query, slots })
+}
+
+pub fn decode_atomic_select<C: Catalog>(
+    select: &crate::AtomicSelect, args: &[SqlType], catalog: &C,
+) -> Result<(Query<'static>, References), Error<C::Error>> {
+    let data = select.query.as_bytes().strip_prefix(FORMAT).ok_or(Error::UnknownFormat)?;
+    let mut query = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut context = Context::new(catalog, Direction::Load);
+    context.parameters = select.slots.iter().map(|&slot| args.get(slot).cloned()
+        .ok_or(Error::InvalidDefinition)).collect::<Result<_, _>>()?;
+    context.query(&mut query)?;
+    Ok((query, context.references))
 }
 
 pub fn encode<C: Catalog>(query: Query<'_>, catalog: &C) -> Result<Vec<u8>, Error<C::Error>> {
@@ -120,6 +152,10 @@ pub fn decode<C: Catalog>(data: &[u8], catalog: &C) -> Result<Query<'static>, Er
     decode_definition(data, catalog).map(|(query, _)| query)
 }
 
+pub fn is_query_definition(data: &[u8]) -> bool {
+    data.starts_with(FORMAT)
+}
+
 pub fn decode_definition<C: Catalog>(
     data: &[u8],
     catalog: &C,
@@ -135,21 +171,24 @@ enum Slot {
     Arguments(Vec<SqlType>),
     DomainValue(Vec<SqlType>),
     Base(Oid),
+    Function(RecordFields),
     Output(usize),
 }
 
 struct Scope {
     slots: Vec<Slot>,
     targets: usize,
-    subqueries: usize,
+    subqueries: Vec<Vec<Option<SqlType>>>,
     // Only a WITH clause adds a level to a CommonTableRef.
     cte_widths: Vec<usize>,
 }
 
 struct Context<'a, C> {
+    parameters: Vec<SqlType>,
     catalog: &'a C,
     direction: Direction,
     row_expression: bool,
+    trigger_type: Option<Oid>,
     column_map: Option<&'a BTreeMap<u64, u64>>,
     relations: BTreeMap<Oid, Relation>,
     references: References,
@@ -163,6 +202,8 @@ impl<'a, C: Catalog> Context<'a, C> {
             catalog,
             direction,
             row_expression: false,
+            parameters: Vec::new(),
+            trigger_type: None,
             column_map: None,
             relations: BTreeMap::new(),
             references: References::default(),
@@ -223,7 +264,13 @@ impl<'a, C: Catalog> Context<'a, C> {
                     (Direction::Load, ColumnIdentity::Output(OutputOrdinal(index))) => index,
                     _ => return Err(Error::InvalidDefinition),
                 };
-                if &var.column_type.sql_type != types.get(slot).ok_or(Error::InvalidDefinition)? {
+                let expected = types.get(slot).ok_or(Error::InvalidDefinition)?;
+                if self.direction == Direction::Load && expected.is_named_enum()
+                    && var.column_type.sql_type.is_named_enum()
+                    && var.column_type.sql_type.oid() == expected.oid()
+                {
+                    var.column_type.sql_type = expected.clone();
+                } else if &var.column_type.sql_type != expected {
                     return Err(Error::InvalidDefinition);
                 }
                 var.identity = match self.direction {
@@ -233,6 +280,32 @@ impl<'a, C: Catalog> Context<'a, C> {
                 return Ok(());
             }
             Slot::Base(oid) => oid,
+            Slot::Function(record) => {
+                let relation = record.relation;
+                let mut live = record.slots.iter().enumerate().filter_map(|(i, t)| t.as_ref().map(|t| (i, t)));
+                let number = match (self.direction, var.identity) {
+                    (Direction::Store, ColumnIdentity::Output(index)) => {
+                        let (i, ty) = live.nth(index.0).ok_or(Error::InvalidDefinition)?;
+                        if ty.oid() != var.column_type.sql_type.oid() { return Err(Error::StaleDefinition); }
+                        let number = i16::try_from(i + 1).map_err(|_| Error::InvalidDefinition)?;
+                        var.identity = ColumnIdentity::Attribute(number);
+                        number
+                    }
+                    (Direction::Load, ColumnIdentity::Attribute(number)) if number > 0 => {
+                        let i = number as usize - 1;
+                        let current = record.slots.get(i).ok_or(Error::InvalidDefinition)?.as_ref().map(SqlType::oid);
+                        var.identity = if current == Some(var.column_type.sql_type.oid()) {
+                            ColumnIdentity::Output(OutputOrdinal(live.take_while(|(n, _)| *n < i).count()))
+                        } else {
+                            ColumnIdentity::Stale { number, current }
+                        };
+                        number
+                    }
+                    _ => return Err(Error::InvalidDefinition),
+                };
+                self.references.relations.entry(relation).or_default().insert(number);
+                return Ok(());
+            }
             Slot::Output(width) => {
                 return match var.identity {
                     ColumnIdentity::Output(index) if index.0 < *width => Ok(()),
@@ -244,6 +317,9 @@ impl<'a, C: Catalog> Context<'a, C> {
         let num = match (self.direction, var.identity) {
             (Direction::Store, ColumnIdentity::Catalog(id)) => {
                 let id = match self.column_map {
+                    // System attributes keep their negative attribute numbers
+                    // when a row expression is projected onto another table.
+                    Some(_) if self.attribute_numbers.get(&(*oid, id.0)).is_some_and(|n| *n < 0) => id.0,
                     Some(map) => *map.get(&id.0).ok_or(Error::InvalidDefinition)?,
                     None => id.0,
                 };
@@ -258,9 +334,9 @@ impl<'a, C: Catalog> Context<'a, C> {
         }
         let oid = *oid;
         let columns = self.references.relations.entry(oid).or_default();
-        // A system attribute depends on the relation itself. It has no
-        // independently droppable column or storage identifier.
-        if num > 0 {
+        // Adding a clustered key drops the physical locator. Persist that
+        // dependency so a stored view cannot outlive its input attribute.
+        if num > 0 || num == catalog_types::ROWID_ATTRIBUTE {
             columns.insert(num);
         }
         var.identity = match self.direction {
@@ -273,7 +349,7 @@ impl<'a, C: Catalog> Context<'a, C> {
 
 /// A list of scalar expressions evaluated on one row of the owning relation.
 /// The owner already lives in the enclosing catalog tuple.
-const EXPRESSIONS: &[u8] = b"E1\n";
+const EXPRESSIONS: &[u8] = b"E2\n";
 
 /// Retarget the variables of an analyzed row expression without resolving
 /// its functions or operators again. The target must have matching types.
@@ -336,17 +412,46 @@ pub fn decode_default_definition<C: Catalog>(
 }
 
 // A domain predicate has a single typed VALUE slot and no owning relation.
-const DOMAIN_CHECK: &[u8] = b"D1\n";
+const DOMAIN_CHECK: &[u8] = b"D2\n";
 
 pub fn encode_domain_check<C: Catalog>(
     mut value: Expr,
     base: SqlType,
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
-    let refs = Context::new(catalog, Direction::Store).domain_check(&mut value, base)?;
+    let refs = Context::new(catalog, Direction::Store).domain_predicate(&mut value, base)?;
+    Ok((domain_bytes(&value).map_err(Error::InvalidEncoding)?, refs))
+}
+
+fn domain_bytes(value: &Expr) -> serde_json::Result<Vec<u8>> {
     let mut bytes = DOMAIN_CHECK.to_vec();
-    format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
-    Ok((bytes, refs))
+    format::write(&mut bytes, value)?;
+    Ok(bytes)
+}
+
+/// During bootstrap the catalog snapshot predates pg_operator. Resolve the
+/// integer comparison from the same built-in signatures used to seed it.
+/// The only input is the domain VALUE slot. Startup decodes and validates
+/// the stored expression against the installed catalog like any other CHECK.
+pub fn builtin_int4_check(comparison: Comparison, bound: i32) -> Option<Vec<u8>> {
+    let op = ::sql_types::postgres::builtins::OPERATORS.iter().find(|op| {
+        op.procedure.comparison == Some(comparison) && op.procedure.args == [Oid::INT4, Oid::INT4]
+    })?;
+    let function = ProcedureRef::try_from((op.procedure.oid, Some(op.oid), false, false)).ok()?;
+    let value = Var {
+        relation: RelationIndex(0),
+        identity: ColumnIdentity::Output(OutputOrdinal(0)),
+        column_type: ::sql_types::ColumnDesc::new(Oid::INT4.sql_type(), true),
+        width: catalog_types::ColumnWidth::Default,
+        generated: false,
+    };
+    let length = bound.to_string().len() as i16;
+    domain_bytes(&Expr::Predicate(Box::new(Predicate::Compare {
+        operator: ComparisonOperator::Catalog(function),
+        comparison_type: ComparisonType::Value,
+        left: Expr::Column(ColumnRef::Column(value)),
+        right: Expr::SignedInteger { value: bound.into(), length, precision: length - i16::from(bound < 0) },
+    }))).ok()
 }
 
 pub fn decode_domain_check<C: Catalog>(
@@ -356,11 +461,11 @@ pub fn decode_domain_check<C: Catalog>(
 ) -> Result<(Expr, References), Error<C::Error>> {
     let data = data.strip_prefix(DOMAIN_CHECK).ok_or(Error::UnknownFormat)?;
     let mut value: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
-    let refs = Context::new(catalog, Direction::Load).domain_check(&mut value, base)?;
+    let refs = Context::new(catalog, Direction::Load).domain_predicate(&mut value, base)?;
     Ok((value, refs))
 }
 
-const ARGUMENT_DEFAULTS: &[u8] = b"A1\n";
+const ARGUMENT_DEFAULTS: &[u8] = b"A2\n";
 
 fn argument_defaults<C: Catalog>(
     values: &mut [Expr], catalog: &C, direction: Direction,
@@ -372,6 +477,24 @@ fn argument_defaults<C: Catalog>(
         refs.merge(Context::new(catalog, direction).body(value, &[])?);
     }
     Ok(refs)
+}
+
+/// Bootstrap has no resolver yet. Built-in defaults contain only literals.
+pub fn builtin_default(value: ::sql_types::postgres::routines::ArgumentDefault) -> Expr {
+    use ::sql_types::postgres::routines::ArgumentDefault;
+    match value {
+        ArgumentDefault::Boolean(v) => Expr::Boolean(v),
+        ArgumentDefault::Text(v) => Expr::Literal(Box::new(Literal {
+            bytes: v.as_bytes().into(), return_type: Oid::TEXT.sql_type(), form: LiteralForm::Text,
+        })),
+    }
+}
+
+pub fn encode_builtin_defaults(defaults: &[::sql_types::postgres::routines::ArgumentDefault]) -> String {
+    let values = defaults.iter().copied().map(builtin_default).collect::<Vec<_>>();
+    let mut bytes = ARGUMENT_DEFAULTS.to_vec();
+    format::write(&mut bytes, &values).expect("literal defaults have bounded depth");
+    String::from_utf8(bytes).expect("JSON and the argument-defaults header are UTF-8")
 }
 
 pub fn encode_argument_defaults<C: Catalog>(
@@ -392,10 +515,12 @@ pub fn decode_argument_defaults<C: Catalog>(
     Ok((values, references))
 }
 
-const BODY: &[u8] = b"F2\n";
+const BODY: &[u8] = b"F3\n";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RoutineBody {
+    #[serde(default)]
+    pub cost: Option<f32>,
     pub atomic: bool,
     pub result: FunctionBody,
     pub notices: Vec<FunctionNotice>,
@@ -407,14 +532,11 @@ impl RoutineBody {
     fn references<C: Catalog>(
         &mut self, args: &[SqlType], catalog: &C, direction: Direction,
     ) -> Result<References, Error<C::Error>> {
-        let mut refs = References::default();
+        let mut refs = Context::new(catalog, direction).routine_body(self, args)?;
         let mut bind = |expr: &mut Expr| {
             refs.merge(Context::new(catalog, direction).body(expr, args)?);
             Ok(())
         };
-        if let FunctionBody::Expression(expr) = &mut self.result {
-            bind(expr)?;
-        }
         for assertion in &mut self.assertions {
             bind(&mut assertion.condition)?;
             if let Some(message) = &mut assertion.message {
@@ -444,12 +566,43 @@ pub fn decode_body<C: Catalog>(
     let data = data.strip_prefix(BODY).ok_or(Error::UnknownFormat)?;
     let mut value: RoutineBody = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
     for notice in &value.notices {
-        if notice.parts.len() != notice.arguments.len() + 1 || notice.arguments.iter().any(|&i| i >= args.len()) {
+        if notice.parts.len() != notice.arguments.len() + 1 || notice.arguments.iter().any(|arg| {
+            use sql_types::postgres::NoticeArgument;
+            match arg {
+                NoticeArgument::Input(i) => *i >= args.len(),
+                NoticeArgument::RowJson { input, .. } => !args.get(*input).is_some_and(SqlType::is_composite),
+                NoticeArgument::Setting(_) => false,
+            }
+        }) {
             return Err(Error::InvalidDefinition);
         }
     }
     let refs = value.references(args, catalog, Direction::Load)?;
     Ok((value, refs))
+}
+
+/// A trigger qualification has two tuple variables backed by the same
+/// relation. Persist attribute numbers while retaining each image's range
+/// index. Whole-row references expand against the current descriptor.
+pub fn encode_trigger<C: Catalog>(
+    owner: Oid, mut condition: Expr, catalog: &C,
+) -> Result<(Vec<u8>, References), Error<C::Error>> {
+    let references = Context::new(catalog, Direction::Store).trigger(owner, &mut condition)?;
+    let mut bytes = TRIGGER.to_vec();
+    format::write(&mut bytes, &condition).map_err(Error::InvalidEncoding)?;
+    Ok((bytes, references))
+}
+
+const TRIGGER: &[u8] = b"T1
+";
+
+pub fn decode_trigger<C: Catalog>(
+    owner: Oid, data: &[u8], catalog: &C,
+) -> Result<(Expr, References), Error<C::Error>> {
+    let data = data.strip_prefix(TRIGGER).ok_or(Error::UnknownFormat)?;
+    let mut condition: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let references = Context::new(catalog, Direction::Load).trigger(owner, &mut condition)?;
+    Ok((condition, references))
 }
 
 pub fn encode_expressions<C: Catalog>(
@@ -491,26 +644,87 @@ impl<C: Catalog> Context<'_, C> {
         Ok(())
     }
 
-    fn domain_check(self, value: &mut Expr, base: SqlType) -> Result<References, Error<C::Error>> {
-        self.scalar_expression(value, Slot::DomainValue(vec![base]))
+    fn routine_body(self, value: &mut RoutineBody, args: &[SqlType]) -> Result<References, Error<C::Error>> {
+        match &mut value.result {
+            FunctionBody::Expression(expr) => self.body(expr, args),
+            FunctionBody::SqlQuery { select: Some(select), updates, outputs, .. } => {
+                if !value.atomic || !updates.is_empty() { return Err(Error::InvalidDefinition); }
+                let (tree, refs) = decode_atomic_select(select, args, self.catalog)?;
+                if !outputs.is_empty() && tree.projection.len() != outputs.len() {
+                    return Err(Error::InvalidDefinition);
+                }
+                Ok(refs)
+            }
+            FunctionBody::SqlQuery { result, updates, .. } if !updates.is_empty() => {
+                if !value.atomic || *result != sql_types::Oid::VOID || !args.is_empty() {
+                    return Err(Error::InvalidDefinition);
+                }
+                let mut refs = self.references;
+                for (i, update) in updates.iter().enumerate() {
+                    let (tree, read) = decode_definition(update.query.as_bytes(), self.catalog)?;
+                    let Some(RangeTableEntry::Table(target)) = tree.relations.first() else {
+                        return Err(Error::InvalidDefinition);
+                    };
+                    if update.cte.is_some() != (i+1 < updates.len()) || update.columns.is_empty()
+                        || update.columns.len() > tree.projection.len() {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    let relation = self.catalog.relation_by_oid(target.id).map_err(Error::Catalog)?;
+                    if update.columns.iter().any(|n| *n <= 0 || !relation.attributes.contains_key(n)) {
+                        return Err(Error::StaleDefinition);
+                    }
+                    refs.merge(read);
+                    refs.relations.entry(target.id).or_default().extend(&update.columns);
+                }
+                Ok(refs)
+            }
+            _ => Ok(self.references),
+        }
     }
 
     fn body(self, value: &mut Expr, args: &[SqlType]) -> Result<References, Error<C::Error>> {
-        self.scalar_expression(value, Slot::Arguments(args.to_vec()))
+        let refs = self.scalar_program(value, Slot::Arguments(args.to_vec()))?;
+        if !refs.procedures.is_empty() { return Err(Error::Unsupported); }
+        Ok(refs)
     }
 
-    fn scalar_expression(mut self, value: &mut Expr, input: Slot) -> Result<References, Error<C::Error>> {
-        let domain = matches!(input, Slot::DomainValue(_));
+    fn domain_predicate(self, value: &mut Expr, base: SqlType) -> Result<References, Error<C::Error>> {
+        let refs = self.scalar_program(value, Slot::DomainValue(vec![base]))?;
+        if value.sql_type().and_then(|ty| ty.builtin()) != Some(sql_types::Oid::BOOL) {
+            return Err(Error::InvalidDefinition);
+        }
+        Ok(refs)
+    }
+
+    fn scalar_program(mut self, value: &mut Expr, slot: Slot) -> Result<References, Error<C::Error>> {
         self.row_expression = true;
         self.levels.push(Scope {
-            slots: vec![input],
+            slots: vec![slot],
             targets: 0,
-            subqueries: 0,
+            subqueries: Vec::new(),
             cte_widths: Vec::new(),
         });
         self.expr(value)?;
-        if (!domain && !self.references.procedures.is_empty()) || value.contains_set_returning_call() {
+        if value.contains_set_returning_call() {
             return Err(Error::Unsupported);
+        }
+        Ok(self.references)
+    }
+
+    fn trigger(mut self, oid: Oid, value: &mut Expr) -> Result<References, Error<C::Error>> {
+        self.register(oid)?;
+        self.row_expression = true;
+        self.trigger_type = Some(self.relations[&oid].row_type);
+        self.levels.push(Scope {
+            slots: vec![Slot::Base(oid), Slot::Base(oid)],
+            targets: 0,
+            subqueries: Vec::new(),
+            cte_widths: Vec::new(),
+        });
+        self.expr(value)?;
+        if value.sql_type().and_then(|ty| ty.builtin()) != Some(sql_types::Oid::BOOL)
+            || value.contains_set_returning_call() {
+            return Err(Error::InvalidDefinition);
         }
         Ok(self.references)
     }
@@ -524,7 +738,7 @@ impl<C: Catalog> Context<'_, C> {
         self.levels.push(Scope {
             slots: vec![Slot::Base(oid)],
             targets: 0,
-            subqueries: 0,
+            subqueries: Vec::new(),
             cte_widths: Vec::new(),
         });
         for value in values {

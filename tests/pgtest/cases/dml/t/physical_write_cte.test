@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table ledger(id int primary key,n int);
+insert into ledger values(1,3),(2,5);
+explain(costs off,verbose) with w as (insert into ledger values(3,9) returning id,n) select id,n from w;
+explain(costs off,verbose,format json) with w as (insert into ledger values(3,9) returning id,n) select id,n from w;
+select count(*) from ledger;
+explain(costs off,verbose,analyze,buffers off,timing off,summary off,format json) with w as (insert into ledger values(3,9) returning id,n) select id,n from w;
+select * from ledger order by id;
+begin;
+explain(costs off,verbose,analyze,buffers off,timing off,summary off) with w as (update ledger set n=n+1 where id<3 returning id,n) select count(*) from w;
+select * from ledger order by id;
+rollback;
+select * from ledger order by id;
+explain(costs off,analyze,buffers off,timing off,summary off,format json) with w as (delete from ledger where id=2 returning id) select 42;
+select * from ledger order by id;
+--error 23505
+explain(costs off,analyze,buffers off,timing off,summary off) with a as (insert into ledger values(2,101) returning id), b as (insert into ledger values(1,0) returning id) select * from a;
+select * from ledger order by id;
+drop table ledger;

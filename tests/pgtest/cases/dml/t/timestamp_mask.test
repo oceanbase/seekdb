@@ -1,0 +1,23 @@
+--disable_query_log
+begin;
+set local timezone='America/Los_Angeles';
+set local datestyle='ISO, MDY';
+select to_timestamp('20470125125439','YYYYMMDDHH24MISS');
+select to_timestamp('1999-12-09 05:21 PM','YYYY-MM-DD HH12:MI AM');
+select to_timestamp('2020-11-01 01:30','YYYY-MM-DD HH24:MI');
+select to_timestamp('2020-11-01 01:30 -07:00','YYYY-MM-DD HH24:MI OF');
+select to_timestamp('2004-02-29 00:00:00.999995','YYYY-MM-DD HH24:MI:SS.FF5');
+select to_timestamp('2004-02-29 08:56 EST','YYYY-MM-DD HH24:MI TZ');
+select to_timestamp('2004-02-29 08:56 MSK','YYYY-MM-DD HH24:MI TZ');
+select to_timestamp('2021 27 4','IYYY IW ID');
+select to_timestamp('1,974th IX 13','Y,YYYth RM DD');
+select to_timestamp('1997 8640','YYYY SSSS');
+select to_timestamp('0054-12-31 11:57:19 BC','YYYY-MM-DD HH24:MI:SS BC');
+select to_timestamp('2000-04-16 11:22:00 +02:30','YYYY-MM-DD HH24:MI:SS TZH:TZM');
+rollback;
+--error 22008
+select to_timestamp('20050229','YYYYMMDD');
+--error 22007
+select to_timestamp('2010-04-27 13','YYYY-MM-DD HH12');
+--error 22007
+select to_timestamp('2013-04-27 23:00 NONESUCH','YYYY-MM-DD HH24:MI TZ');

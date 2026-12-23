@@ -1,0 +1,50 @@
+--disable_query_log
+create temp table px (f1 int);
+create temp table py (q1 bigint, q2 bigint);
+create temp table pz (f1 text);
+insert into px values (0),(2),(3),(5),(NULL);
+insert into py values (0,17),(11,18),(12,19),(13,20),(14,21);
+insert into pz values ('x'),('y');
+vacuum px;
+vacuum py;
+vacuum pz;
+explain (verbose, costs off)
+select ss2.* from
+  px i41
+  left join py i8
+    join (select i42.f1 as c1, i43.f1 as c2, 19 as c3
+          from px i42, px i43) ss1
+    on i8.q1 = ss1.c2
+  on i41.f1 = ss1.c1,
+  lateral (select i41.*, i8.*, ss1.* from pz limit 1) ss2
+where ss1.c2 = 0;
+
+select ss2.* from
+  px i41
+  left join py i8
+    join (select i42.f1 as c1, i43.f1 as c2, 19 as c3
+          from px i42, px i43) ss1
+    on i8.q1 = ss1.c2
+  on i41.f1 = ss1.c1,
+  lateral (select i41.*, i8.*, ss1.* from pz limit 1) ss2
+where ss1.c2 = 0;
+insert into py values (2,23),(2,29);
+select ss2.* from
+  px i41
+  left join py i8
+    join (select 37 as c3, i43.f1 as c2, i42.f1 as c1
+          from px i42, px i43) ss1
+    on i8.q1 = ss1.c2
+  on i41.f1 = ss1.c1,
+  lateral (select i41.*, i8.*, ss1.* from pz limit 1) ss2
+where 2 = ss1.c2 order by 1,3;
+truncate pz;
+select ss2.* from
+  px i41
+  left join py i8
+    join (select i42.f1 as c1, i43.f1 as c2, 19 as c3
+          from px i42, px i43) ss1
+    on i8.q1 = ss1.c2
+  on i41.f1 = ss1.c1,
+  lateral (select i41.*, i8.*, ss1.* from pz limit 1) ss2
+where ss1.c2 = 0;

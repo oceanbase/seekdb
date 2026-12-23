@@ -1,0 +1,6 @@
+found	absent
+t	t
+unknown	negated
+NULL	NULL
+promoted	missing
+t	NULL

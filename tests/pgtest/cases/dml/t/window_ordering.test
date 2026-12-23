@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TEMP TABLE w_order (g int, a int, b int);
+INSERT INTO w_order SELECT x/5, x%5, 103-x FROM generate_series(0,103) AS t(x);
+SELECT count(*),sum(a*r),sum(b*s),sum(s*r) FROM
+ (SELECT a,b,row_number() OVER (PARTITION BY g ORDER BY a) r,
+             row_number() OVER (PARTITION BY g ORDER BY b) s FROM w_order) t;
+SELECT DISTINCT g,a,b,sum(a) OVER (PARTITION BY g ORDER BY b) u,
+ min(b) OVER (PARTITION BY g ORDER BY a) v FROM w_order ORDER BY g,a LIMIT 7;
+SELECT g,a,b,sum(a) OVER (PARTITION BY g ORDER BY b) u,
+ min(b) OVER (PARTITION BY g ORDER BY a) v FROM w_order ORDER BY g,b LIMIT 7;
+SELECT g,a,b,row_number() OVER (PARTITION BY g ORDER BY a) r
+ FROM w_order ORDER BY g,a DESC LIMIT 8;

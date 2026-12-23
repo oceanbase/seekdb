@@ -1,0 +1,23 @@
+?column?	?column?	?column?
+t	f	f
+?column?	?column?
+NULL	NULL
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on span_points
+        Filter: ((n < '2018-10-30'::date) OR (n > '2019-10-30'::date))
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on span_points
+        Filter: (((n >= '2019-10-30'::date) AND (n <= '2018-10-30'::date)) OR ((n >= '2018-10-30'::date) AND (n <= '2019-10-30'::date)))
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on span_points
+        Filter: (((n < '2019-10-30'::date) OR (n > '2018-10-30'::date)) AND ((n < '2018-10-30'::date) OR (n > '2019-10-30'::date)))
+n	?column?	?column?
+2018-10-30	t	f
+2019-10-30	t	f
+2020-10-30	f	t
+NULL	NULL	NULL
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"span_points","Filter":"((span_points.n < '2018-10-30'::date) OR (span_points.n > '2019-10-30'::date))","Node Type":"Seq Scan","Output":["n"],"Parent Relationship":"Outer","Relation Name":"span_points","Rows Removed by Filter":3.0,"Schema":"public"}],"Strategy":"Plain"}}]

@@ -1,0 +1,12 @@
+max	min	array_agg
+{1,10}	{1,2}	{{1,10},{1,2}}
+array_agg
+{{10},{2}}
+array_agg
+[1:2][0:1]={{1,2},{3,NULL}}
+array_agg
+{{1,1},{2,2},{3,NULL},{4,4}}
+array
+{{1,2},{2,3},{3,4}}
+array_agg
+NULL

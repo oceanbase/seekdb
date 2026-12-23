@@ -1,0 +1,12 @@
+QUERY PLAN
+[{"Plan":{"Alias":"items","Filter":"(k = 2)","Node Type":"Seq Scan","Relation Name":"items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"matched","CTE Name":"matched","Node Type":"CTE Scan","Output":["matched.k","matched.found"],"Plans":[{"Group Key":["r.k"],"Node Type":"Aggregate","Output":["r.k","bool_or(r.ok)"],"Parent Relationship":"InitPlan","Partial Mode":"Simple","Plans":[{"Node Type":"Sort","Output":["r.k","r.ok"],"Parent Relationship":"Outer","Plans":[{"Alias":"r","Filter":"r.ok","Node Type":"Subquery Scan","Output":["r.k","r.ok"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Result","Output":["items.k","(lower(items.msg) ~~ '%a%'::text)"],"Parent Relationship":"Outer","Plans":[{"Alias":"items","Node Type":"Seq Scan","Output":["items.k","items.msg"],"Parent Relationship":"Outer","Relation Name":"items","Schema":"public"}]}]}],"Sort Key":["r.k"]}],"Strategy":"Sorted","Subplan Name":"CTE matched"}]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Limit","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}]}}]
+n
+1
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+application_name
+before_plan

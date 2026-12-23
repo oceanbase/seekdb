@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE components (n numeric, d interval, c char(4), v double precision, k int);
+INSERT INTO components VALUES (-1.20, '1 month', 'ab', '-0', 3),
+  (-1.2, '30 days', 'ab', 0, 4), (0.00, '1 day', 'xy', 1, 7), (NULL, NULL, NULL, NULL, 8);
+CREATE UNIQUE INDEX components_key ON components(n,d,c,v,k);
+--error 23505
+INSERT INTO components VALUES (-1.2, '30 days', 'ab  ', 0, 3);
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT n,d,c,v,k FROM components ORDER BY n,d,c,v,k;
+SELECT n,d,octet_length(c) AS width,v,k FROM components ORDER BY n,d,c,v,k;
+UPDATE components SET n=-1.2000,d='30 days' WHERE k=3;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT n,d,octet_length(c) AS width,v,k FROM components ORDER BY n,d,c,v,k;
+--error 23505
+INSERT INTO components VALUES (-1.20, '1 month', 'ab', '-0', 3);
+DROP TABLE components;

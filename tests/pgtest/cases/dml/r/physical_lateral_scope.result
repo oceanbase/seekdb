@@ -1,0 +1,81 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on sides a
+  ->  Nested Loop Left Join
+        Join Filter: ((c.k = a.k) AND (c.v > b.v))
+        Filter: (b.v <= a.v)
+        ->  Seq Scan on sides b
+        ->  Materialize
+              ->  Seq Scan on sides c
+QUERY PLAN
+Nested Loop Left Join (actual rows=15.00 loops=1)
+  ->  Seq Scan on sides a (actual rows=5.00 loops=1)
+  ->  Nested Loop Left Join (actual rows=3.00 loops=5)
+        Join Filter: ((c.k = a.k) AND (c.v > b.v))
+        Rows Removed by Join Filter: 24
+        Filter: (b.v <= a.v)
+        Rows Removed by Filter: 2
+        ->  Seq Scan on sides b (actual rows=5.00 loops=5)
+        ->  Materialize (actual rows=5.00 loops=25)
+              ->  Seq Scan on sides c (actual rows=5.00 loops=5)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":15.0,"Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sides"},{"Actual Loops":5,"Actual Rows":3.0,"Filter":"(b.v <= a.v)","Join Filter":"((c.k = a.k) AND (c.v > b.v))","Join Type":"Left","Node Type":"Nested Loop","Parent Relationship":"Inner","Plans":[{"Actual Loops":5,"Actual Rows":5.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sides"},{"Actual Loops":25,"Actual Rows":5.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":5,"Actual Rows":5.0,"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sides"}]}],"Rows Removed by Filter":2.0,"Rows Removed by Join Filter":23.6}]}}]
+v	bv	cv
+10	10	20
+20	10	20
+20	20	NULL
+30	10	30
+30	20	30
+30	30	NULL
+40	10	40
+40	20	40
+40	30	40
+40	40	NULL
+100	10	NULL
+100	20	NULL
+100	30	NULL
+100	40	NULL
+100	100	NULL
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on limits x
+  ->  Function Scan on generate_series g
+        Filter: (x.n = i)
+QUERY PLAN
+Nested Loop
+  Output: 1
+  ->  Seq Scan on pg_temp.limits x
+        Output: x.n
+  ->  Function Scan on pg_catalog.generate_series g
+        Output: g.i
+        Function Call: generate_series(1, x.n)
+        Filter: (x.n = g.i)
+QUERY PLAN
+[{"Plan":{"Join Type":"Inner","Node Type":"Nested Loop","Output":["1"],"Plans":[{"Alias":"x","Node Type":"Seq Scan","Output":["x.n"],"Parent Relationship":"Outer","Relation Name":"limits","Schema":"pg_temp"},{"Alias":"g","Filter":"(x.n = g.i)","Function Call":"generate_series(1, x.n)","Function Name":"generate_series","Node Type":"Function Scan","Output":["g.i"],"Parent Relationship":"Inner","Schema":"pg_catalog"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Alias":"x","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"limits"},{"Actual Loops":5,"Actual Rows":0.6,"Alias":"g","Filter":"(x.n = i)","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Inner","Rows Removed by Filter":0.8}]}}]
+QUERY PLAN
+Nested Loop Left Join
+  Output: a.k, b.k
+  ->  Seq Scan on public.secrets a
+  ->  Limit
+        Output: b.k
+        ->  Seq Scan on public.secrets b
+              Output: b.k
+              Filter: (b.k = a.k)
+QUERY PLAN
+[{"Plan":{"Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","b.k"],"Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"secrets","Schema":"public"},{"Node Type":"Limit","Output":["b.k"],"Parent Relationship":"Inner","Plans":[{"Alias":"b","Filter":"(b.k = a.k)","Node Type":"Seq Scan","Output":["b.k"],"Parent Relationship":"Outer","Relation Name":"secrets","Schema":"public"}]}]}}]
+QUERY PLAN
+Hash Join
+  Output: a.k, b.k, c.k
+  Hash Cond: (b.k = c.k)
+  ->  Hash Join
+        Hash Cond: (a.k = b.k)
+        ->  Seq Scan on public.secrets a
+        ->  Hash
+              ->  Seq Scan on public.secrets b
+  ->  Hash
+        ->  Seq Scan on public.secrets c
+k	k
+1	1
+2	2

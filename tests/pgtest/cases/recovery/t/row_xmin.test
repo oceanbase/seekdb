@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE versions(id int PRIMARY KEY, label text, a int, b int, expected xid);
+CREATE INDEX versions_ab ON versions(a,b) INCLUDE(label);
+CREATE VIEW version_check AS SELECT id, xmin AS writer, expected FROM versions;
+BEGIN;
+INSERT INTO versions VALUES (1,'a',5,6,pg_current_xact_id()::xid),(2,'b',7,8,pg_current_xact_id()::xid)
+RETURNING xmin::text=pg_current_xact_id()::text AS inserted;
+COMMIT;
+SELECT id,xmin::text=expected::text AS same FROM versions ORDER BY id;
+BEGIN;
+UPDATE versions SET label=label WHERE id=1 RETURNING xmin::text=pg_current_xact_id()::text AS updated;
+SELECT id,xmin::text=expected::text AS same,xmin::text=pg_current_xact_id()::text AS mine FROM versions ORDER BY id;
+ROLLBACK;
+SELECT id,xmin::text=expected::text AS same FROM versions ORDER BY id;
+BEGIN;
+UPDATE versions SET expected=pg_current_xact_id()::xid WHERE id=1;
+COMMIT;
+SELECT xmin::text=expected::text AS matched FROM versions WHERE a=5 AND b=6;
+SELECT count(DISTINCT xmin::text) AS writers FROM versions;
+--kill
+--start
+SELECT id, writer::text=expected::text AS restored FROM version_check ORDER BY id;
+SELECT count(DISTINCT xmin::text) AS writers FROM versions;
+DELETE FROM versions WHERE id=1 RETURNING xmin::text=expected::text AS old_version;
+DROP VIEW version_check;
+DROP TABLE versions;
+CREATE TABLE tree(k int, expected xid) PARTITION BY LIST(k);
+CREATE TABLE branch PARTITION OF tree DEFAULT;
+INSERT INTO tree VALUES (1,pg_current_xact_id()::xid);
+SELECT xmin::text=expected::text AS leaf_version FROM tree;
+DROP TABLE tree;
+CREATE TABLE bag(k int, expected xid);
+INSERT INTO bag VALUES (1,pg_current_xact_id()::xid);
+SELECT _rowid > 0 AS locator, xmin::text=expected::text AS heap_version FROM bag;
+DROP TABLE bag;
+BEGIN;
+CREATE TABLE writer_probe(k int);
+SELECT xmin::text=pg_current_xact_id()::text AS class_writer FROM pg_class WHERE oid='writer_probe'::regclass;
+SELECT xmin::text=pg_current_xact_id()::text AS attribute_writer FROM pg_attribute WHERE attrelid='writer_probe'::regclass AND attname='k';
+ROLLBACK;

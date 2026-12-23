@@ -1,0 +1,21 @@
+synchronous_commit
+on
+timeout	mode
+500ms	off
+pending
+0
+synchronous_commit
+on
+id	n
+1	5
+synchronous_commit
+on
+synchronous_commit
+off
+id	n
+1	5
+2	9
+id
+1
+synchronous_commit
+on

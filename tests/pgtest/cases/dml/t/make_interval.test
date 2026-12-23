@@ -1,0 +1,13 @@
+--disable_query_log
+SELECT make_interval() AS zero, make_interval(secs => 2.25) AS fractional, make_interval(secs := -91.001) AS negative;
+SELECT make_interval(1, 2, 3, 4, 5, 6, 7.23) AS ordered, make_interval(1, mins => 6, months => 2) AS mixed;
+SELECT make_interval(days=>NULL) AS absent;
+SELECT '2026-01-01 03:00:00'::timestamp + make_interval(secs => 90::double precision) AS expires;
+--error 42601
+SELECT make_interval(secs=>1,secs=>2);
+--error 42601
+SELECT make_interval(days=>1,2);
+--error 42883
+SELECT make_interval(sec=>1);
+--error 22008
+SELECT make_interval(years=>2147483647);

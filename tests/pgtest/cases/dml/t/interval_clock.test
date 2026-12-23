@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT interval '01:30' AS short_clock, interval '-02:30' AS negative, interval '1:2.3' AS fractional;
+SELECT interval '1 day 01:30' AS mixed, interval '1 day 01:30:00' AS full_clock;
+--error 22015
+SELECT interval '1:61';
+--error 22015
+SELECT interval '100:01.1';

@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TEMP TABLE bp(a char(4),v int);
+INSERT INTO bp VALUES('ab',1),('xy',2),(NULL,3);
+SELECT v FROM bp WHERE a::bpchar='ab';
+CREATE UNIQUE INDEX bp_d ON bp(a DESC);
+SELECT v FROM bp WHERE a::bpchar='ab';
+DROP INDEX bp_d;
+CREATE UNIQUE INDEX bp_nulls ON bp(a NULLS FIRST);
+SELECT v FROM bp WHERE a::bpchar='ab';
+DROP INDEX bp_nulls;
+CREATE UNIQUE INDEX bp_asc ON bp(a);
+SELECT v FROM bp WHERE a::bpchar='ab';

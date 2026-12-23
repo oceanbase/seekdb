@@ -1,0 +1,17 @@
+QUERY PLAN
+Merge on pg_temp.queue t
+  ->  Nested Loop
+        Output: 1, 0
+        Filter: (t.k > s.id)
+        ->  Seq Scan on pg_temp.queue t
+              Output: t.k, t.v
+        ->  Seq Scan on pg_temp.shifts s
+              Output: s.id, s.d
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Filter":"(t.k > s.id)","Join Type":"Inner","Node Type":"Nested Loop","Output":["1","0"],"Parent Relationship":"Outer","Plans":[{"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v"],"Parent Relationship":"Outer","Relation Name":"queue","Schema":"pg_temp"},{"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Inner","Relation Name":"shifts","Schema":"pg_temp"}]}],"Relation Name":"queue","Schema":"pg_temp"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Filter":"(t.k > s.id)","Join Type":"Inner","Node Type":"Nested Loop","Output":["1","0"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v"],"Parent Relationship":"Outer","Relation Name":"queue","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":4.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Inner","Relation Name":"shifts","Schema":"pg_temp"}],"Rows Removed by Filter":9.0}],"Relation Name":"queue","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":3,"Tuples Updated":0}}]
+k	v
+1	10
+2	3
+3	6

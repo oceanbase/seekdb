@@ -1,0 +1,15 @@
+QUERY PLAN
+Index Scan using sku_idx on inventory
+  Index Cond: (sku = 4)
+  Filter: (qty > 2)
+part	qty
+4	4
+part
+3
+QUERY PLAN
+Subquery Scan on safe_stock
+  Filter: ((100 / safe_stock.qty) > 10)
+  ->  Seq Scan on inventory
+        Filter: (qty > 2)
+count
+3182

@@ -1,0 +1,10 @@
+effects	pg_typeof
+NULL	void
+currval
+4
+ignore_result	pg_typeof	?column?
+NULL	void	t
+void_step
+NULL
+currval
+5

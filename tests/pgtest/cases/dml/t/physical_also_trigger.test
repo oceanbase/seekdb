@@ -1,0 +1,32 @@
+--disable_query_log
+begin;
+create table things(id int primary key, qty int);
+insert into things values(1,10),(2,20);
+create view edits as select qty,id from things;
+create table history(before_item edits, after_item edits);
+create table events(who text,i int);
+--delimiter //
+create function adjust() returns trigger language plpgsql as $$
+begin
+ insert into events values(tg_table_name,old.id);
+ if new.id=1 then return null; end if;
+ new.qty:=new.qty+1;
+ return new;
+end; $$//
+--delimiter ;
+--delimiter //
+create function trace() returns trigger language plpgsql as $$
+begin
+ insert into events values(tg_table_name,0);
+ return new;
+end; $$//
+--delimiter ;
+create trigger rewrite instead of update on edits for each row execute function adjust();
+create trigger observe before insert on history for each row execute function trace();
+create rule keep as on update to edits do also insert into history values(old,new);
+explain(verbose,costs off,format json) update edits set qty=qty+1;
+select * from events;
+explain(analyze,buffers off,timing off,summary off,verbose,costs off,format json) update edits set qty=qty+1;
+select * from history order by (before_item).id;
+select * from events;
+rollback;

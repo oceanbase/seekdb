@@ -1,0 +1,9 @@
+--disable_query_log
+create temp table requests (id int, ok boolean);
+create temp table replies (id bigint, ok boolean);
+insert into requests values (1,true),(1,false),(2,false),(3,null),(null,true),(4,true);
+insert into replies values (1,true),(2,true),(2,false),(3,null);
+select * from requests r where (r.id,r.ok)=any(select s.id, s.ok from replies s) order by id,ok;
+select * from requests r where (r.id,r.ok)<>all(select s.id, s.ok from replies s) order by id,ok;
+select * from requests r where (r.id,r.ok)=any(select s.id, s.ok from replies s where s.id>=r.id) order by id,ok;
+select * from requests r where (r.id,r.ok)<>all(select s.id, s.ok from replies s where s.id<0) order by id,ok;

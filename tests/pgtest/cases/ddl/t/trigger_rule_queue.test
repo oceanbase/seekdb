@@ -1,0 +1,46 @@
+--disable_query_log
+CREATE TABLE invoice(id int primary key);
+CREATE TABLE posted(id int);
+CREATE TABLE events(n serial, kind text, total bigint);
+--delimiter //
+CREATE FUNCTION log_batch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO events(kind,total) SELECT 'batch',count(*) FROM inserted;
+  RETURN NULL;
+END;
+$$//
+CREATE FUNCTION verify_post() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id < 0 THEN
+    RAISE EXCEPTION 'negative post';
+  END IF;
+  INSERT INTO events(kind,total) VALUES('checked', NEW.id);
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER batch AFTER INSERT ON posted REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION log_batch();
+CREATE CONSTRAINT TRIGGER verify AFTER INSERT ON posted DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION verify_post();
+CREATE RULE post AS ON INSERT TO invoice DO ALSO INSERT INTO posted VALUES(NEW.id);
+--kill
+--start
+BEGIN;
+INSERT INTO invoice SELECT i FROM generate_series(1,3) AS t(i);
+SELECT kind,total FROM events ORDER BY n;
+SAVEPOINT trial;
+INSERT INTO invoice VALUES(-1);
+--error P0001
+SET CONSTRAINTS ALL IMMEDIATE;
+ROLLBACK TO trial;
+SET CONSTRAINTS ALL IMMEDIATE;
+INSERT INTO invoice SELECT 10 WHERE false;
+COMMIT;
+SELECT kind,total FROM events ORDER BY n;
+SELECT * FROM posted ORDER BY id;
+--error P0001
+INSERT INTO invoice VALUES(4),(-5);
+SELECT * FROM invoice ORDER BY id;
+SELECT * FROM posted ORDER BY id;
+SELECT count(*) FROM events;
+DROP TABLE invoice, posted, events;
+DROP FUNCTION log_batch(), verify_post();

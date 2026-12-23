@@ -1,0 +1,5 @@
+--disable_query_log
+SELECT json_strip_nulls('{"z":1,"a":null,"z":2,"b":[null,{"x":null,"n":1.0e+2},null,[]]}') AS raw;
+SELECT json_strip_nulls('[null,{"a":null}, [null,1],null]',true) AS cleaned, jsonb_strip_nulls('[null,{"a":null}, [null,1],null]',true) AS binary_output;
+SELECT json_strip_nulls('{"\u0061": "\u0062", "q": "null", "n":null}') AS escaped;
+SELECT json_strip_nulls('null') AS scalar_null, json_strip_nulls(NULL) IS NULL AS sql_null;

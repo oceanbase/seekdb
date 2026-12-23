@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE scan_flags(k int, n int, label text);
+INSERT INTO scan_flags VALUES (1,3,'a'), (2,4,'b');
+CREATE INDEX scan_flags_kn ON scan_flags(k,n) INCLUDE (label);
+SHOW enable_indexscan;
+SHOW enable_indexonlyscan;
+SHOW enable_bitmapscan;
+SHOW max_parallel_workers_per_gather;
+BEGIN;
+SET LOCAL enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT label FROM scan_flags WHERE k=1 AND n=3;
+SET LOCAL enable_indexonlyscan=off;
+EXPLAIN (COSTS OFF) SELECT label FROM scan_flags WHERE k=1 AND n=3;
+SET LOCAL enable_bitmapscan=off;
+SET LOCAL enable_indexscan=off;
+SET LOCAL max_parallel_workers_per_gather=0;
+EXPLAIN (COSTS OFF) SELECT label FROM scan_flags WHERE k=1 AND n=3;
+SELECT label FROM scan_flags WHERE k=1 AND n=3;
+SHOW max_parallel_workers_per_gather;
+ROLLBACK;
+SHOW enable_indexscan;
+SHOW enable_indexonlyscan;
+SHOW enable_bitmapscan;
+SHOW max_parallel_workers_per_gather;
+--error 22023
+SET max_parallel_workers_per_gather=1025;
+DROP TABLE scan_flags;

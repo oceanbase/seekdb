@@ -1,0 +1,10 @@
+id	payload	id_type	lock_id	lock_type	inserted
+1	5	integer	0	xid	t
+id	payload	inserted	updated	owned
+1	6	f	t	t
+2	7	t	f	f
+id	inserted
+3	t
+id	inserted
+entries
+0

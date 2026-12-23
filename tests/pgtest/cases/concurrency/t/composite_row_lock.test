@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE lock_parts(part int, payload int, account text, PRIMARY KEY(account, part));
+CREATE TABLE lock_owners(id int PRIMARY KEY, account text);
+INSERT INTO lock_parts VALUES(1,20,'a'),(2,10,'a'),(2,30,'b');
+INSERT INTO lock_owners VALUES(1,'a'),(2,'b');
+--connect peer
+SET lock_timeout='500ms';
+--switch default
+BEGIN;
+SELECT payload FROM lock_parts ORDER BY payload LIMIT 1 FOR UPDATE;
+--switch peer
+--error 55P03
+SELECT payload FROM lock_parts WHERE account='a' AND part=2 FOR UPDATE NOWAIT;
+--error 55P03
+UPDATE lock_parts SET payload=0 WHERE account='a' AND part=2;
+SELECT payload FROM lock_parts ORDER BY payload FOR UPDATE SKIP LOCKED;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT o.id FROM lock_owners o JOIN lock_parts p ON p.account=o.account WHERE p.payload=30 FOR UPDATE OF p;
+--switch peer
+SELECT id FROM lock_owners WHERE id=2 FOR UPDATE NOWAIT;
+--error 55P03
+SELECT payload FROM lock_parts WHERE account='b' AND part=2 FOR SHARE NOWAIT;
+SELECT payload FROM lock_parts WHERE account='a' AND part=2 FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+--disconnect peer
+SELECT payload FROM lock_parts ORDER BY payload FOR UPDATE NOWAIT;
+DROP TABLE lock_parts,lock_owners;

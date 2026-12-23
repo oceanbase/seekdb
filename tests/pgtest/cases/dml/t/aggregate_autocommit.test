@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE FUNCTION ac_step(text,anyelement) RETURNS text LANGUAGE SQL IMMUTABLE AS 'SELECT coalesce($1,'''') || quote_nullable($2)';
+CREATE AGGREGATE ac_list(anyelement) (stype=text, sfunc=ac_step);
+SELECT ac_list(x) FROM (VALUES ('a'::text),(NULL),('b')) t(x);
+SELECT n, ac_list(x) OVER (ORDER BY n ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+ FROM (VALUES (1,'a'::text),(2,NULL),(3,'b')) t(n,x) ORDER BY n;
+DROP AGGREGATE ac_list(anyelement);
+DROP FUNCTION ac_step(text,anyelement);

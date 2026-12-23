@@ -1,0 +1,70 @@
+--disable_query_log
+CREATE TABLE events(id int, name text);
+CREATE TABLE target(id int);
+CREATE VIEW v AS SELECT * FROM target;
+--delimiter //
+CREATE FUNCTION observe() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO events VALUES (NEW.id,TG_NAME);
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER a AFTER INSERT ON target FOR EACH ROW EXECUTE FUNCTION observe();
+CREATE TRIGGER b AFTER INSERT ON target FOR EACH ROW EXECUTE FUNCTION observe();
+CREATE TRIGGER v INSTEAD OF INSERT ON v FOR EACH ROW EXECUTE FUNCTION observe();
+--error 42710
+ALTER TRIGGER a ON target RENAME TO b;
+--error 42704
+ALTER TRIGGER absent ON target RENAME TO b;
+--error 42809
+ALTER TABLE v DISABLE TRIGGER USER;
+--error 42704
+ALTER TABLE target DISABLE TRIGGER b, ENABLE TRIGGER absent;
+ALTER TABLE target DISABLE TRIGGER a;
+ALTER TRIGGER b ON target RENAME TO c;
+ALTER TABLE target ENABLE REPLICA TRIGGER c;
+BEGIN;
+ALTER TABLE target ENABLE TRIGGER USER;
+ALTER TRIGGER c ON target RENAME TO x;
+SELECT tgname,tgenabled FROM pg_trigger WHERE tgrelid='target'::regclass ORDER BY tgname;
+ROLLBACK;
+--kill
+--start
+INSERT INTO target VALUES (1);
+SET session_replication_role=replica;
+INSERT INTO target VALUES (2);
+INSERT INTO v VALUES (3) RETURNING *;
+ALTER TABLE target ENABLE ALWAYS TRIGGER a;
+INSERT INTO target VALUES (4);
+SET session_replication_role=local;
+INSERT INTO target VALUES (5);
+ALTER TRIGGER v ON v RENAME TO vr;
+INSERT INTO v VALUES (6) RETURNING *;
+SELECT * FROM target ORDER BY id;
+SELECT tgname,tgenabled,pg_get_triggerdef(oid,true) AS def FROM pg_trigger WHERE tgrelid IN ('target'::regclass,'v'::regclass) ORDER BY 1;
+SHOW session_replication_role;
+RESET session_replication_role;
+ALTER TABLE target ENABLE TRIGGER USER;
+INSERT INTO target VALUES (7);
+ALTER TABLE target DISABLE TRIGGER ALL;
+INSERT INTO target VALUES (8);
+SELECT * FROM events ORDER BY 1,2;
+CREATE ROLE ordinary;
+SET ROLE ordinary;
+--error 42501
+SET session_replication_role=replica;
+--error 42501
+SELECT set_config('session_replication_role','replica',false);
+--error 42501
+ALTER TABLE target ENABLE TRIGGER ALL;
+--error 42501
+ALTER TRIGGER a ON target RENAME TO z;
+RESET ROLE;
+--error 22023
+SET session_replication_role=off;
+SHOW session_replication_role;
+DROP ROLE ordinary;
+DROP VIEW v;
+DROP TABLE target,events;
+DROP FUNCTION observe();

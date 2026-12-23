@@ -1,0 +1,27 @@
+--disable_query_log
+SELECT 30 * interval '1 second' AS delay,interval '5 hours' * 0.25 AS part,interval '1 day' * 1.5::float8 AS day_part;
+SELECT interval '1 month 3 days 00:00:01' * -1.5 AS negative,0.5 * interval '1 month' AS half_month;
+SELECT 0 * interval '2 months' AS zero, NULL::float8 * interval '1 day' AS missing, interval '1 day' * NULL::float8 AS absent;
+SELECT 0.5 * interval '1 microsecond' AS tie_down,1.5 * interval '1 microsecond' AS tie_up;
+SELECT interval '1 day' / 4 AS quarter,interval '2 months' / 3 AS partial_month;
+CREATE TABLE retry_steps(id int PRIMARY KEY,n int,due timestamp);
+INSERT INTO retry_steps VALUES(1,0,NULL),(2,1,NULL),(3,6,NULL),(4,7,NULL),(5,10,NULL);
+UPDATE retry_steps SET due=timestamp '2026-01-01 00:00:00' + least(3600,30 * power(2,least(n,7))) * interval '1 second',n=n+1;
+SELECT id,n,due FROM retry_steps ORDER BY id;
+DROP TABLE retry_steps;
+--error 22012
+SELECT interval '1 day' / 0;
+--error 22008
+SELECT interval '2 days' * 2147483647;
+--error 22008
+SELECT interval '1 second' * 'NaN'::float8;
+SELECT interval '1 day' * 'Infinity'::float8 AS pos,interval '1 day' * '-Infinity'::float8 AS neg,interval '1 day' / 'Infinity'::float8 AS zero;
+SELECT interval 'infinity' * -1 AS negative,interval '-infinity' / -2 AS positive;
+SELECT timestamp '2026-01-31' + 1.5 * interval '1 month' AS shifted,timestamp '2026-01-01' - interval 'infinity' AS unbounded;
+SELECT 500::numeric * interval '1 millisecond' AS subsecond,interval_mul(interval '2 hours',1.5) AS direct;
+--error 22008
+SELECT interval '0' * 'Infinity'::float8;
+--error 22008
+SELECT interval 'infinity' * 0;
+--error 22008
+SELECT interval '-infinity' / 'Infinity'::float8;

@@ -1,0 +1,14 @@
+url	padded	plain
+abc-_w	\x69b73eff	\x69b73eff
+spaced	standard	nowrap
+\x4104	\x69b73e	134
+on_bit	off_bit	changed
+1	0	\x00fe
+wrapped	bits
+\x00ff	5
+clipped	tail	past_end
+\x0102	\xff02	\x
+replaced	appended
+\x01ff03	\x010200
+ieee	castagnoli	empty
+3421780262	3808858755	0

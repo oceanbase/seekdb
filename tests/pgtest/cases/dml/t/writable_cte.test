@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE steps (id int PRIMARY KEY,n int);
+CREATE TABLE moved (id int PRIMARY KEY,n int);
+INSERT INTO steps VALUES (1,10),(2,20);
+WITH added(k) AS (INSERT INTO steps VALUES (3,30) RETURNING id)
+SELECT (SELECT count(*) FROM steps) AS original_count,(SELECT count(*) FROM added) AS added_count;
+WITH changed AS (UPDATE steps SET n=n+5 WHERE id=2 RETURNING id,n)
+SELECT s.n AS original,c.n AS changed FROM steps s JOIN changed c ON s.id=c.id;
+WITH gone AS (DELETE FROM steps WHERE id>1 RETURNING id,n),
+saved AS (INSERT INTO moved SELECT * FROM gone RETURNING id)
+SELECT (SELECT count(*) FROM saved)+(SELECT count(*) FROM gone) AS affected;
+WITH done AS (INSERT INTO steps VALUES (4,40)) SELECT count(*) AS old_size FROM steps;
+SELECT * FROM steps ORDER BY id;
+SELECT * FROM moved ORDER BY id;
+--error 23505
+WITH first_step AS (INSERT INTO steps VALUES (5,50) RETURNING id),
+second_step AS (INSERT INTO moved VALUES (2,44) RETURNING id)
+SELECT * FROM first_step;
+--error 0A000
+WITH done AS (DELETE FROM steps) SELECT * FROM done;
+SELECT * FROM steps ORDER BY id;
+DROP TABLE steps;
+DROP TABLE moved;

@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TYPE ordered_values AS (x int, y int);
+CREATE DOMAIN ordered_row AS ordered_values CHECK ((value).x <= (value).y);
+SELECT json_populate_recordset(NULL::ordered_row, '[{"x":0,"y":2}]');
+SELECT jsonb_populate_recordset(row(1,2)::ordered_row, '[{"x":0},{"y":4}]');
+--error 23514
+SELECT json_populate_recordset(NULL::ordered_row, '[{"x":3,"y":1}]');
+DROP DOMAIN ordered_row;
+DROP TYPE ordered_values;

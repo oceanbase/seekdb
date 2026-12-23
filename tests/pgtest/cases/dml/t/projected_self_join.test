@@ -1,0 +1,20 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table refs(n int unique, tag int);
+insert into refs values (1,1),(2,null),(null,3);
+analyze refs;
+explain (costs off)
+select * from refs p left join lateral (select p.tag as outer_tag, r.* from refs r) d on true where p.n=d.n;
+select * from refs p left join lateral (select p.tag as outer_tag, r.* from refs r) d on true where p.n=d.n;
+select p.n,d.n,d.outer_tag from refs p left join lateral (select p.tag as outer_tag, r.* from refs r) d on true where p.n=d.outer_tag;
+explain (costs off)
+select * from (select n from refs where false) a, (select n from refs where false) b where a.n=b.n;
+select * from (select n from refs where false) a, (select n from refs where false) b where a.n=b.n;
+create temp table compound(a int, b int, v int, unique(a,b));
+insert into compound values(1,1,42),(1,2,null),(1,null,7);
+explain (costs off)
+select p.a from (select * from compound where v is not null) p, compound q where p.a=q.a and p.b=q.b;
+select p.a,q.b,p.v from (select * from compound where v is not null) p, compound q where p.a=q.a and p.b=q.b;
+reset enable_hashjoin;
+reset enable_mergejoin;

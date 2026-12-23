@@ -1,0 +1,59 @@
+QUERY PLAN
+[{"Plan":{"Alias":"b","Async Capable":false,"Conflict Arbiter Indexes":["box_pkey"],"Conflict Filter":"EXISTS(SubPlan guard_1)","Conflict Resolution":"UPDATE","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["b.k","b.v"],"Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Filter":"(b.k = (SubPlan expr_1).col1)","Node Type":"Result","Output":["1"],"Parent Relationship":"SubPlan","Plans":[{"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Node Type":"Scalar Lookup","Output":["weights.k"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"weights","Node Type":"Seq Scan","Output":["weights.k","weights.d"],"Parent Relationship":"Outer","Relation Name":"weights","Schema":"pg_temp"}],"Probe Cond":"(weights.k = b.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan guard_1"},{"Node Type":"Result","Output":["(excluded.v + (SubPlan expr_1).col1)"],"Parent Relationship":"SubPlan","Plans":[{"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Node Type":"Scalar Lookup","Output":["weights.d"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"weights","Node Type":"Seq Scan","Output":["weights.k","weights.d"],"Parent Relationship":"Outer","Relation Name":"weights","Schema":"pg_temp"}],"Probe Cond":"(weights.k = b.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan set_1"}],"Relation Name":"box","Schema":"pg_temp"}}]
+?column?	k	v
+plain	1	10
+plain	2	20
+plain	3	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3,"Alias":"b","Async Capable":false,"Conflict Arbiter Indexes":["box_pkey"],"Conflict Filter":"EXISTS(SubPlan guard_1)","Conflict Resolution":"UPDATE","Conflicting Tuples":3,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["b.k","b.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Filter":"(b.k = (SubPlan expr_1).col1)","Node Type":"Result","Output":["1"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Cache Hits":0,"Cache Misses":3,"Cache Overflows":0,"Node Type":"Scalar Lookup","Output":["weights.k"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":3,"Actual Rows":2.0,"Alias":"weights","Node Type":"Seq Scan","Output":["weights.k","weights.d"],"Parent Relationship":"Outer","Relation Name":"weights","Schema":"pg_temp"}],"Probe Cond":"(weights.k = b.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Rows Removed by Filter":0.3333333333333333,"Subplan Name":"SubPlan guard_1"},{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Result","Output":["(excluded.v + (SubPlan expr_1).col1)"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":1.0,"Cache Hits":0,"Cache Misses":2,"Cache Overflows":0,"Node Type":"Scalar Lookup","Output":["weights.d"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":2.0,"Alias":"weights","Node Type":"Seq Scan","Output":["weights.k","weights.d"],"Parent Relationship":"Outer","Relation Name":"weights","Schema":"pg_temp"}],"Probe Cond":"(weights.k = b.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan set_1"}],"Relation Name":"box","Rows Removed by Conflict Filter":1,"Schema":"pg_temp","Tuples Inserted":1}}]
+?column?	k	v
+applied	1	105
+applied	2	20
+applied	3	307
+applied	4	400
+QUERY PLAN
+Insert on pg_temp.box b (actual rows=0.00 loops=1)
+  Output: b.k, b.v
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: box_pkey
+  Conflict Filter: EXISTS(SubPlan guard_1)
+  Rows Removed by Conflict Filter: 1
+  Tuples Inserted: 0
+  Conflicting Tuples: 1
+  ->  Result (actual rows=1.00 loops=1)
+        Output: 2, 0
+  SubPlan guard_1
+    ->  Result (actual rows=0.00 loops=1)
+          Output: 1
+          Filter: (b.k = (SubPlan expr_1).col1)
+          Rows Removed by Filter: 1
+          ->  Result (actual rows=1.00 loops=1)
+                Output: b.k, b.v
+          SubPlan expr_1
+            ->  Scalar Lookup (actual rows=0.00 loops=1)
+                  Output: weights.k
+                  Strategy: Single Row
+                  Probe Cond: (weights.k = b.k)
+                  Hits: 0  Misses: 1  Overflows: 0
+                  ->  Seq Scan on pg_temp.weights (actual rows=2.00 loops=1)
+                        Output: weights.k, weights.d
+  SubPlan set_1
+    ->  Result (never executed)
+          Output: (excluded.v + (SubPlan expr_1).col1)
+          ->  Result (never executed)
+                Output: b.k, b.v
+          SubPlan expr_1
+            ->  Scalar Lookup (never executed)
+                  Output: weights.d
+                  Strategy: Single Row
+                  Probe Cond: (weights.k = b.k)
+                  ->  Seq Scan on pg_temp.weights (never executed)
+                        Output: weights.k, weights.d
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"b","Async Capable":false,"Conflict Arbiter Indexes":["box_pkey"],"Conflict Filter":"EXISTS(SubPlan guard_1)","Conflict Resolution":"UPDATE","Conflicting Tuples":0,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["b.k","b.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["5","0"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":0,"Actual Rows":0,"Filter":"(b.k = (SubPlan expr_1).col1)","Node Type":"Result","Output":["1"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Scalar Lookup","Output":["weights.k"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"weights","Node Type":"Seq Scan","Output":["weights.k","weights.d"],"Parent Relationship":"Outer","Relation Name":"weights","Schema":"pg_temp"}],"Probe Cond":"(weights.k = b.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan guard_1"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Output":["(excluded.v + (SubPlan expr_1).col1)"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Scalar Lookup","Output":["weights.d"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"weights","Node Type":"Seq Scan","Output":["weights.k","weights.d"],"Parent Relationship":"Outer","Relation Name":"weights","Schema":"pg_temp"}],"Probe Cond":"(weights.k = b.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan set_1"}],"Relation Name":"box","Rows Removed by Conflict Filter":0,"Schema":"pg_temp","Tuples Inserted":1}}]
+?column?	k	v
+final	1	105
+final	2	20
+final	3	307
+final	4	400
+final	5	0

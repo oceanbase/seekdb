@@ -1,0 +1,69 @@
+--disable_query_log
+create temp table tags(t text);
+insert into tags values ('A'), ('B');
+analyze tags;
+explain (verbose, costs off)
+select 9 from tags a
+inner join tags b on a.t='A'
+left join tags c on c.t='A'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+select count(*) from tags a
+inner join tags b on a.t='A'
+left join tags c on c.t='A'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+select 9 from tags a
+inner join tags b on a.t='B'
+left join tags c on c.t='A'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+select 9 from tags a
+inner join tags b on a.t='A'
+left join tags c on c.t='Z'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+insert into tags values ('A');
+select count(*) from tags a
+inner join tags b on a.t='A'
+left join tags c on c.t='A'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+select 9 from tags a
+inner join tags b on a.t='B'
+left join tags c on c.t='A'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+select 9 from tags a
+inner join tags b on a.t='A'
+left join tags c on c.t='Z'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+set enable_memoize = off;
+select count(*) from tags a
+inner join tags b on a.t='A'
+left join tags c on c.t='A'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+reset enable_memoize;
+select l.tag from tags a
+inner join tags b on a.t='A'
+left join tags c on c.t='A'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;
+insert into tags values (NULL);
+select l.tag from tags a
+inner join tags b on a.t='A'
+left join tags c on c.t='Z'
+left join tags d on c.t=d.t,
+lateral (select d.t as tag from tags e limit 1) l
+where a.t=l.tag;

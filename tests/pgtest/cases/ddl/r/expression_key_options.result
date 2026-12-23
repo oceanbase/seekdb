@@ -1,0 +1,10 @@
+relname	indcollation	indclass
+by_both	0 950	1978 4217
+by_locale	0 950	1978 3126
+by_lower	0 950	1978 4217
+by_mixed	950 100	3126 4217
+by_pattern	0 100	1978 4217
+pg_get_indexdef
+lower(label)
+id	label
+1	Orange

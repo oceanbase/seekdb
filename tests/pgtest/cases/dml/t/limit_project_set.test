@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create table page_feed (k int, n int);
+insert into page_feed values (3,0),(2,3),(1,2);
+create temp sequence page_seq;
+select k,nextval('page_seq') from page_feed order by k offset 1 limit 1;
+select currval('page_seq');
+select generate_series(1,n) as i,nextval('page_seq') as seq from page_feed order by k limit 4;
+select currval('page_seq');
+select k, generate_series(1,6/n) as i from page_feed order by k limit 4;
+select k, generate_series(1,n) as i from page_feed order by i desc,k limit 4;
+select k, generate_series(1,n) as i from page_feed order by k fetch first row with ties;
+select generate_series(1,n) as i from page_feed order by k fetch first row with ties;
+rollback;

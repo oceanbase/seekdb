@@ -71,6 +71,13 @@ pub fn procedure_input(catalog: &dyn Builtins, raw: &str) -> error::Result<Oid> 
         ).into())
 }
 
+pub fn regtype_input(catalog: &dyn Builtins, raw: &str) -> error::Result<Oid> {
+    match raw.trim() {
+        "-" => Ok(Oid::INVALID),
+        value => value.parse::<u32>().map(Oid).or_else(|_| type_input(catalog, value)),
+    }
+}
+
 pub fn type_input(catalog: &dyn Builtins, raw: &str) -> error::Result<Oid> {
     // All dimensions of an array share the element's one pg_type row.
     let mut base = raw.trim();

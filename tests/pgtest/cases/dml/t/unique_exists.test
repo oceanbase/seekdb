@@ -1,0 +1,16 @@
+--disable_query_log
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+create temp table requests (n int primary key, ref int);
+create temp table offers (k int primary key, cost int);
+insert into requests values (1,4),(2,null),(3,7),(4,4),(5,9),(6,6),(7,5);
+insert into offers values (4,5),(5,0),(6,null),(7,20);
+explain (costs off)
+select * from requests a where exists (select 1 from offers b where b.k = a.ref and b.cost > 0);
+select * from requests a where exists (select 1 from offers b where b.k = a.ref and b.cost > 0) order by n;
+select * from requests a where exists (select 1 from offers b where b.cost > 0 and a.ref = b.k and b.cost < 10) order by n;
+select * from requests a where not exists (select 1 from offers b where b.k = a.ref and b.cost > 0) order by n;
+create temp table prices (k int, cost int);
+create index prices_k on prices(k);
+insert into prices values (4,1),(4,2),(7,0),(9,4);
+select * from requests a where exists (select 1 from prices b where b.k = a.ref and b.cost > 0) order by n;

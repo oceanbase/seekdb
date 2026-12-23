@@ -1,0 +1,6 @@
+--disable_query_log
+SELECT '(1.25,-4)'::point AS location;
+--error 22P02
+SELECT 'bad'::point;
+--error 22003
+SELECT '(1e400,1)'::point;

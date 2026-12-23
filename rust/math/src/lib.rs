@@ -15,8 +15,8 @@
 //! Platform-independent binary64 math backed by the pinned portable libm.
 
 pub use libm::{
-    acos, acosh, asin, asinh, atan, atan2, atanh, cbrt, cos, cosh, exp, exp2, expm1, hypot,
-    log, log10, log1p, log2, pow, sin, sinh, tan, tanh,
+    acos, acosh, asin, asinh, atan, atan2, atanh, cbrt, cos, cosh, erf, erfc, exp, exp2, expm1, hypot, lgamma,
+    log, log10, log1p, log2, pow, sin, sinh, tan, tanh, tgamma,
 };
 
 #[cfg(test)]

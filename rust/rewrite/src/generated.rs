@@ -20,11 +20,37 @@ use query::{
 };
 use std::collections::BTreeMap;
 
+type Definition<'a> = (&'a VirtualColumns, Option<query::Var>);
+
+pub fn nullable_inputs(q: &Query<'_>) -> std::collections::BTreeSet<usize> {
+    use query::JoinKind::{Left, Right, Full};
+    // RETURNING images are null-extended by the writer, outside the join
+    // tree. Non-strict virtual expressions still need a presence guard.
+    let mut inputs = q.relations.iter().enumerate().filter_map(|(slot, r)|
+        matches!(r, RangeTableEntry::Table(table) if table.returning_image).then_some(slot)
+    ).collect::<std::collections::BTreeSet<_>>();
+    let mut pending = Vec::new();
+    for (_, source) in &q.sources.nodes {
+        if let Source::Join { left, right, kind, .. } = source {
+            if matches!(kind, Right | Full) { pending.push(*left); }
+            if matches!(kind, Left | Full) { pending.push(*right); }
+        }
+    }
+    while let Some(id) = pending.pop() {
+        match q.sources.get(id) {
+            Some(Source::Table(table)) => { inputs.insert(table.0); }
+            Some(Source::Join { left, right, .. }) => pending.extend([*left, *right]),
+            None => {}
+        }
+    }
+    inputs
+}
+
 pub fn expand_virtuals<'a>(
     query: &mut Query<'_>,
-    tables: impl Iterator<Item = (Oid, &'a VirtualColumns)>,
+    tables: impl Iterator<Item = (Oid, Definition<'a>)>,
 ) {
-    let definitions: BTreeMap<_, _> = tables.filter(|(_, cols)| !cols.is_empty()).collect();
+    let definitions: BTreeMap<_, _> = tables.collect();
     if !definitions.is_empty() {
         expand(query, &definitions, &mut Vec::new());
     }
@@ -32,21 +58,54 @@ pub fn expand_virtuals<'a>(
 
 fn expand<'a>(
     q: &mut Query<'_>,
-    definitions: &BTreeMap<Oid, &'a VirtualColumns>,
-    scopes: &mut Vec<Vec<Option<&'a VirtualColumns>>>,
+    definitions: &BTreeMap<Oid, Definition<'a>>,
+    scopes: &mut Vec<Vec<Option<Definition<'a>>>>,
 ) {
+    let nullable = nullable_inputs(q);
+    // Only the preserved side can rely on the base table's NOT NULL proof.
+    // A virtual column can have a different expression in a partition.
+    for predicate in &mut q.filter {
+        use query::{ColumnRef, Expr, LogicalOperator, Predicate};
+        let Predicate::Logical { operator: LogicalOperator::Or, operands } = predicate else { continue };
+        let impossible = |e: &Expr| matches!(e, Expr::Predicate(test) if matches!(test.as_ref(),
+            Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: false, row_width: None }
+            if !v.generated && !v.column_type.nullable && !nullable.contains(&v.relation.0)
+                && matches!(q.relations.get(v.relation.0), Some(RangeTableEntry::Table(_)))));
+        operands.retain(|e| !impossible(e));
+        if operands.len() <= 1 {
+            *predicate = match operands.pop() {
+                Some(Expr::Predicate(p)) => *p,
+                other => Predicate::Truth(other.unwrap_or(Expr::Boolean(false))),
+            };
+        }
+    }
     scopes.push(
         q.relations
             .iter()
-            .map(|entry| match entry {
-                RangeTableEntry::Table(table) => definitions.get(&table.id).copied(),
+            .enumerate()
+            .map(|(slot, entry)| match entry {
+                RangeTableEntry::Table(table) => definitions.get(&table.id).map(|(columns, presence)| {
+                    (*columns, presence.clone().filter(|_| nullable.contains(&slot)))
+                }),
                 _ => None,
             })
             .collect(),
     );
     let mut replace = |var: query::Var, levels: usize| {
         let scope = scopes.iter().rev().nth(levels)?;
-        scope.get(var.relation.0)?.as_ref()?.expand(var, levels)
+        let (columns, presence) = scope.get(var.relation.0)?.as_ref()?;
+        let relation = var.relation;
+        let expression = columns.expand(var, levels)?;
+        let Some(mut key) = presence.clone() else { return Some(expression) };
+        key.relation = relation;
+        key.column_type.nullable = true;
+        let value = query::ColumnRef::Column(key);
+        let guard = if levels == 0 { query::Expr::Column(value) }
+            else { query::Expr::OuterColumn { levels, value } };
+        Some(query::Expr::Call {
+            function: query::Function::NullExtend, return_type: expression.sql_type()?,
+            nullable: true, sql: None, operands: vec![guard, expression].into(),
+        })
     };
     for target in &mut q.projection {
         target.expression.substitute_columns(&mut replace);
@@ -89,7 +148,7 @@ fn expand<'a>(
                     expand(&mut branch.query, definitions, scopes);
                 }
             }
-            SetInput::Recursive(branches) => {
+            SetInput::Recursive(branches, _) => {
                 for branch in branches.iter_mut() {
                     expand(branch, definitions, scopes);
                 }
@@ -117,7 +176,7 @@ pub fn expand_write(write: &mut BoundWrite, columns: &VirtualColumns) {
             filter
         }
         BoundWrite::Delete { filter } => filter,
-        BoundWrite::Insert(_) => return,
+        BoundWrite::Insert { .. } => return,
     };
     for predicate in filter {
         predicate.substitute_columns(&mut |v, levels| columns.expand(v, levels));

@@ -1,0 +1,8 @@
+attname	atttypid
+x	timestamp with time zone
+y	integer
+z	integer
+local_midnight	y	z
+t	0	1
+transaction_time
+t

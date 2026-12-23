@@ -1,0 +1,54 @@
+--disable_query_log
+-- ClaimAgentTask, restricted to issue tasks. IDs are small so every
+-- higher-priority candidate and the tie breaker are visible in the result.
+CREATE TABLE agent_runtime (id int PRIMARY KEY, status text);
+CREATE TABLE agent (id int PRIMARY KEY, runtime_id int REFERENCES agent_runtime);
+CREATE TABLE agent_task_queue (
+    id int PRIMARY KEY, agent_id int REFERENCES agent, runtime_id int REFERENCES agent_runtime,
+    issue_id int NOT NULL, status text NOT NULL, priority int NOT NULL, created_at int NOT NULL
+);
+INSERT INTO agent_runtime VALUES (1, 'online'), (2, 'offline');
+INSERT INTO agent VALUES (1, 1), (2, 1);
+INSERT INTO agent_task_queue VALUES
+    (1, 1, 1, 11, 'running', 0, 1),
+    (2, 1, 1, 11, 'queued', 100, 2),
+    (3, 1, 2, 12, 'queued', 99, 3),
+    (4, 1, 1, 13, 'queued', 90, 4),
+    (5, 1, 1, 14, 'queued', 80, 6),
+    (6, 1, 1, 15, 'queued', 80, 5),
+    (7, 1, 1, 16, 'queued', 80, 5),
+    (8, 2, 1, 15, 'running', 0, 1);
+-- The other worker holds the best eligible task. Task 8 belongs to
+-- another agent and must not prevent task 6 from being dispatched.
+BEGIN;
+SELECT id FROM agent_task_queue WHERE id = 4 FOR UPDATE;
+--connect worker
+SET lock_timeout = '2s';
+BEGIN;
+UPDATE agent_task_queue SET status = 'dispatched'
+WHERE id = (
+    SELECT q.id FROM agent_task_queue q
+    WHERE q.agent_id = 1 AND q.runtime_id = 1 AND q.status = 'queued'
+      AND EXISTS (
+          SELECT 1 FROM agent a JOIN agent_runtime r ON r.id = q.runtime_id
+          WHERE a.id = q.agent_id AND a.runtime_id = q.runtime_id AND r.status = 'online'
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM agent_task_queue active
+          WHERE active.agent_id = q.agent_id AND active.issue_id = q.issue_id
+            AND active.status IN ('dispatched', 'running', 'waiting_local_directory')
+      )
+    ORDER BY q.priority DESC, q.created_at, q.id LIMIT 1 FOR UPDATE SKIP LOCKED
+)
+RETURNING id, issue_id, status;
+--switch default
+SELECT id, status FROM agent_task_queue WHERE id = 6;
+--switch worker
+COMMIT;
+--switch default
+ROLLBACK;
+--disconnect worker
+SELECT id, status FROM agent_task_queue ORDER BY id;
+DROP TABLE agent_task_queue;
+DROP TABLE agent;
+DROP TABLE agent_runtime;

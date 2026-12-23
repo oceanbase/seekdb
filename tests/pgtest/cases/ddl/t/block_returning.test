@@ -28,3 +28,24 @@ $$//
 --delimiter ;
 SELECT * FROM pl_r ORDER BY k;
 DROP TABLE pl_r;
+CREATE TABLE ret_counts(id int PRIMARY KEY, n int);
+INSERT INTO ret_counts VALUES(1,4),(2,9);
+--delimiter //
+DO $$
+DECLARE
+  value_n int;
+  output_id int;
+  total bigint;
+BEGIN
+  UPDATE ret_counts SET n=n+1 WHERE id=1 RETURNING id,n INTO output_id,value_n;
+  GET DIAGNOSTICS total = ROW_COUNT;
+  RAISE NOTICE 'id % now %, rows %', output_id, value_n, total;
+  DELETE FROM ret_counts WHERE id=8 RETURNING n INTO value_n;
+  GET DIAGNOSTICS total = ROW_COUNT;
+  RAISE NOTICE 'missing % rows %', value_n,total;
+END $$//
+--error P0003
+DO $$ DECLARE v int; BEGIN UPDATE ret_counts SET n=0 RETURNING n INTO v; END $$//
+--delimiter ;
+SELECT * FROM ret_counts ORDER BY id;
+DROP TABLE ret_counts;

@@ -1,0 +1,10 @@
+--disable_query_log
+create temp table samples (v int);
+insert into samples values (1),(2),(2),(4),(null);
+vacuum samples;
+explain (verbose,costs off) select * from samples x where (v,v) in (select v,generate_series(1,9)/3 z from samples y group by v);
+explain (verbose,costs off) select * from samples x where (v,v) in (select v,generate_series(1,50)/10 z from samples y group by v);
+select * from samples x where (v,v) in (select v,generate_series(1,9)/3 z from samples y group by v) order by v;
+select v,(v,v) in (select v,generate_series(1,9)/3 z from samples y group by v) as member from samples x order by v;
+select v from samples x where (v,v) not in (select v,generate_series(1,9)/3 z from samples y group by v) order by v;
+select v,generate_series(1,3)+v as v1,generate_series(2,3)*v as v2 from samples where v=1 order by v1;

@@ -1,0 +1,17 @@
+a	b	pg_snapshot_xmin	txid_snapshot_xmax
+5:11:6,8,10	5:11:6,8,10	5	11
+12:14:	12:14:	12	14
+lo	xid
+5	6
+5	8
+5	10
+lo	xid
+5	6
+5	8
+5	10
+hidden	visible
+f	t
+upper_zero	lower_zero	interior
+f	f	t
+large_bound	signed_bound
+18446744073709551615	-1

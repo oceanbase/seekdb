@@ -1,0 +1,12 @@
+id	first_match	second_match
+1	t	f
+2	NULL	t
+3	NULL	NULL
+id	first_match	second_match
+1	f	t
+2	t	NULL
+3	NULL	NULL
+id	first_match	second_match
+1	f	NULL
+2	f	NULL
+3	f	NULL

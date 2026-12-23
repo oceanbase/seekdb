@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE SCHEMA collect_stats;
+CREATE TABLE collect_stats.measured_all (i int);
+CREATE TEMP TABLE measured_local (i int);
+INSERT INTO collect_stats.measured_all VALUES (1),(2);
+INSERT INTO measured_local VALUES (3);
+VACUUM;
+SELECT relname, reltuples FROM pg_class WHERE relname IN ('measured_all','measured_local') ORDER BY relname;
+DELETE FROM collect_stats.measured_all WHERE i=1;
+INSERT INTO measured_local VALUES (4);
+ANALYZE;
+SELECT relname, reltuples FROM pg_class WHERE relname IN ('measured_all','measured_local') ORDER BY relname;
+BEGIN;
+--error 25001
+VACUUM;
+ROLLBACK;
+DROP TABLE measured_local;
+DROP TABLE collect_stats.measured_all;
+DROP SCHEMA collect_stats;

@@ -1,0 +1,16 @@
+grouped	negated	literal
+t	t	t
+slash	unknown_result
+t	NULL
+middle	tail
+bccd	bc
+shortest	whole
+abc	abc
+bracketed	split
+^(?:[_[:alpha:]%]\..*)$	^(?:a){1,1}?(.*){1,1}(?:b)$
+ok
+t
+f
+NULL
+no_match	initial
+t	a

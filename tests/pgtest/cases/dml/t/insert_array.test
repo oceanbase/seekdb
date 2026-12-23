@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE signals(id int primary key, events text[], owners uuid[], codes bigint[]);
+INSERT INTO signals VALUES (1,ARRAY['created','changed',NULL],ARRAY['00000000-0000-0000-0000-000000000001'::uuid],ARRAY[4::bigint,7::bigint]);
+SELECT events,owners,codes FROM signals;
+INSERT INTO signals(id,events) VALUES(1,ARRAY['stage.'||'changed']) ON CONFLICT(id) DO UPDATE SET events=EXCLUDED.events;
+SELECT events,owners,codes FROM signals;
+DROP TABLE signals;

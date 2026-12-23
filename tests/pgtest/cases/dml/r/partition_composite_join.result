@@ -1,0 +1,56 @@
+a	b	x	y
+5	1	-1	6
+10	-1	1	9
+10	0	0	10
+10	2	-2	12
+10	2	-2	12
+10	2	-2	12
+10	2	-2	12
+14	2	NULL	NULL
+NULL	NULL	-2	26
+NULL	NULL	2	8
+QUERY PLAN
+Sort (actual rows=11.00 loops=1)
+  Sort Key: pair_l.a, pair_l.b, pair_r.x, pair_r.y
+  Sort Method: heapsort  Memory: 2kB
+  ->  Nested Loop Full Join (actual rows=11.00 loops=1)
+        Join Filter: ((pair_l.a = (pair_r.y + pair_r.x)) AND (pair_r.y = (pair_l.a - pair_l.b)))
+        Rows Removed by Join Filter: 39
+        ->  Result (actual rows=6.00 loops=1)
+              Filter: (pair_l.c = 0)
+              Rows Removed by Filter: 1
+              ->  Append (actual rows=7.00 loops=1)
+                    ->  Seq Scan on pair_ll pair_l_1 (actual rows=2.00 loops=1)
+                    ->  Seq Scan on pair_lh pair_l_2 (actual rows=5.00 loops=1)
+        ->  Materialize (actual rows=7.00 loops=6)
+              ->  Result (actual rows=7.00 loops=1)
+                    Filter: (pair_r.z = 0)
+                    Rows Removed by Filter: 1
+                    ->  Append (actual rows=8.00 loops=1)
+                          ->  Seq Scan on pair_rl pair_r_1 (actual rows=3.00 loops=1)
+                          ->  Seq Scan on pair_rh pair_r_2 (actual rows=5.00 loops=1)
+a	b	x	y
+5	1	NULL	NULL
+10	-1	NULL	NULL
+10	0	0	10
+10	2	2	8
+10	2	2	8
+14	2	NULL	NULL
+NULL	NULL	-2	12
+NULL	NULL	-2	12
+NULL	NULL	-2	26
+NULL	NULL	-1	6
+NULL	NULL	1	9
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":10.0,"Node Type":"Sort","Plans":[{"Actual Loops":1,"Actual Rows":10.0,"Join Filter":"((pair_l.a = (pair_r.y + pair_r.x)) AND (pair_r.y = (pair_l.a + pair_l.b)))","Join Type":"Full","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Filter":"(pair_l.c = 0)","Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":7.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"pair_l_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"pair_ll"},{"Actual Loops":1,"Actual Rows":5.0,"Alias":"pair_l_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"pair_lh"}]}],"Rows Removed by Filter":1.0},{"Actual Loops":6,"Actual Rows":7.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":7.0,"Filter":"(pair_r.z = 0)","Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":8.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"pair_r_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"pair_rl"},{"Actual Loops":1,"Actual Rows":5.0,"Alias":"pair_r_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"pair_rh"}]}],"Rows Removed by Filter":1.0}]}],"Rows Removed by Join Filter":35.0}],"Sort Key":["pair_l.a","pair_l.b","pair_r.x","pair_r.y"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":2}}]
+a	b	x	y
+5	1	-1	6
+10	-1	1	9
+10	0	0	10
+10	2	-2	12
+10	2	-2	12
+10	2	-2	12
+10	2	-2	12
+14	2	NULL	NULL
+NULL	NULL	-2	26
+NULL	NULL	2	8

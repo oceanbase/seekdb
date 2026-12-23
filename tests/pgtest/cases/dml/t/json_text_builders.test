@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT json_build_array() AS a, json_build_object() AS o;
+SELECT json_build_object('b',1,'a',2,'b',3,'n',NULL) AS raw, jsonb_build_object('b',1,'a',2,'b',3,'n',NULL) AS normalized;
+SELECT json_build_array(ARRAY[[1,2],[3,NULL]], '{"z":4,"a":3,"z":2}'::json, true, 'x"y') AS nested;
+SELECT json_build_object(VARIADIC ARRAY[[1,4],[2,5]]) AS pairs, json_build_array(VARIADIC NULL::int[]) AS missing;
+SELECT json_build_object(1,row_to_json(q),'r',q) AS doc FROM (SELECT relkind, oid::regclass AS name FROM pg_class WHERE relname='pg_class') q;
+SELECT row_to_json(q) AS obj, json_build_array(q) AS arr FROM (SELECT 1 AS z, NULL::text AS "a""b", 2 AS z) q;
+SELECT json_build_array(ROW(true,42,NULL)) AS composite;
+--error 22004
+SELECT json_build_object(NULL,2);
+--error 22023
+SELECT json_build_object(1,2,3);
+--error 22023
+SELECT json_build_object(ARRAY[1],2);

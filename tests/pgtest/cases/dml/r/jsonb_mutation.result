@@ -1,0 +1,18 @@
+replaced
+{"a": [1, {"x": null}], "big": 123456789012345678901234567890.00}
+appended	prepended
+{"a": [1, 2, "last"]}	[0, 1, 2]
+missing_parent	scalar_parent	no_insert	empty_path
+{}	{"a": 5}	{}	[]
+existing	escaped
+{"k": 1}	{"a,b": [1.20]}
+removed	remaining
+{"b": {"a": 1}}	[1, "1", null]
+untouched	absent	null_key
+{"k": 1}	NULL	NULL
+doc
+{"state": "pending", "active": true}
+doc
+{"active": true}
+doc
+{"state": "pending"}

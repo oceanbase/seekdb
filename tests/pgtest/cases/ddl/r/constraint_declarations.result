@@ -1,0 +1,6 @@
+b
+t
+duplicate [A not-null constraint named "n" already exists for this column.]
+first [a_first]
+conname	convalidated
+named	t

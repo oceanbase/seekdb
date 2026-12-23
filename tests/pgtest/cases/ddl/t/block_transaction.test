@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE loop_parent(id int PRIMARY KEY);
+CREATE TABLE loop_child(id int PRIMARY KEY, p int REFERENCES loop_parent(id) DEFERRABLE INITIALLY DEFERRED);
+BEGIN;
+--delimiter //
+DO $$ BEGIN INSERT INTO loop_child VALUES (1, 10); END $$//
+--delimiter ;
+INSERT INTO loop_parent VALUES(10);
+COMMIT;
+BEGIN;
+--delimiter //
+DO $$ BEGIN INSERT INTO loop_child VALUES (2, 99); END $$//
+--delimiter ;
+--error 23503
+COMMIT;
+SELECT * FROM loop_child;
+SET statement_timeout='100ms';
+--delimiter //
+--error 57014
+DO $$ BEGIN
+  INSERT INTO loop_parent VALUES(20);
+  WHILE TRUE LOOP END LOOP;
+END $$//
+--delimiter ;
+RESET statement_timeout;
+SELECT * FROM loop_parent;
+DROP TABLE loop_child;
+DROP TABLE loop_parent;

@@ -1,0 +1,10 @@
+isopen	isclosed	popen	pclose
+t	t	[(1,2),(1,2)]	((1,1))
+isclosed	isopen
+t	NULL
+center	radius	diameter	rounded
+(3,4)	2	4	12.566
+gap	overlap_gap
+2	0
+by_area	close_enough	unordered	larger
+t	t	f	t

@@ -1,0 +1,17 @@
+--disable_query_log
+create temp table box(k int primary key,v int);
+create temp table weights(k int,d int);
+insert into box values (1,10),(2,20),(3,30);
+insert into weights values (1,5),(3,7);
+prepare change(int,int) as insert into box as b values(1,100),(2,200),(3,300) on conflict(k) do update set v=excluded.v+(select d+$1 from weights where k=b.k) where b.k=(select k from weights where k=b.k and d>$2) returning *;
+prepare seen(int) as insert into box as b values(1,5) on conflict(k) do update set v=excluded.v where exists(select 1 from weights where k=$1);
+set plan_cache_mode=force_custom_plan;
+explain(costs off,verbose) execute change(3,6);
+explain(analyze,costs off,verbose,buffers off,timing off,summary off,format json) execute change(3,6);
+select 'custom',* from box order by k;
+explain(costs off,verbose) execute seen(1);
+set plan_cache_mode=force_generic_plan;
+explain(costs off,verbose) execute change(4,2);
+explain(analyze,costs off,verbose,buffers off,timing off,summary off,format json) execute change(4,2);
+select 'generic',* from box order by k;
+explain(costs off,verbose) execute seen(1);

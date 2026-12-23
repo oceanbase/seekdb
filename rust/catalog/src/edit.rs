@@ -36,6 +36,8 @@ pub use attributes::RevisionDependencies;
 pub use attribute_edit::{AttributeEdit, AttributeOperation};
 mod checks;
 mod generation;
+mod foreign;
+pub use foreign::ForeignObject;
 mod foreign_key;
 mod acl;
 pub use acl::{PrivilegeChange, GrantWarning, SequenceAccess, AclKind, ColumnAccess};
@@ -44,7 +46,6 @@ mod sequence;
 mod large_object;
 mod truncate;
 pub use truncate::TruncateTargets;
-pub use sequence::SequenceReplacement;
 mod inherited_checks;
 pub use inherited_checks::{CheckInheritance, InheritedCheck};
 mod expressions;
@@ -60,14 +61,20 @@ pub use range::RangeSpec;
 mod attribute_settings;
 pub use attribute_settings::{AttributeSetting, AttributeChange, AttributeColumn};
 mod type_name;
+mod extension;
+pub use extension::{NativeExtension, NATIVE_EXTENSIONS};
 mod routine;
+mod aggregate;
+pub use aggregate::{AggregateSpec, TransitionSpec};
 mod trigger;
 mod cast;
 mod opclass;
+mod policy;
+mod base_type;
 mod operator;
-pub use opclass::OperatorClassDefinition;
-pub use routine::FunctionDefinition;
-pub use trigger::TriggerDefinition;
+pub use operator::OperatorOptions;
+pub use opclass::{FamilyChange, OperatorClassDefinition};
+pub use routine::{FunctionChange, FunctionDefinition};
 pub use composite::{RecordChange, RecordIndexes};
 mod create;
 mod options;
@@ -83,14 +90,13 @@ mod membership;
 pub use membership::{MemberOptions, MembershipChange, MembershipNotice, MembershipRequest};
 mod index_tree;
 mod statistics;
-mod policy;
 pub use statistics::{StatisticsDefinition, StatisticsSample};
 mod like;
 mod ordinary;
 mod ordinary_membership;
 pub use ordinary::Parents;
 pub use like::{CopiedCheck, LikeOptions, TableCopy};
-pub use index_tree::{IndexBuild, PartitionKeyRebuild};
+pub use index_tree::{unique_index_name, IndexBuild, PartitionKeyRebuild};
 mod inheritance;
 mod publication;
 mod partition;
@@ -116,7 +122,7 @@ pub(crate) mod toast;
 pub use transfer::SchemaObject;
 pub use database::DatabaseDrop;
 pub use dependencies::{DependencyClosure, DropBehavior};
-pub use indexes::ConstraintTarget;
+pub use indexes::{take_clustered_primary, ConstraintTarget};
 
 pub enum ValidationTarget {
     NotNull(Oid),
@@ -124,7 +130,7 @@ pub enum ValidationTarget {
     ForeignKey { id: Oid, parent: Oid },
 }
 pub use publication::{PersistenceChange, TableChange};
-pub use table::TableEdit;
+pub use table::{MaintenanceTarget, TableEdit};
 
 impl<'storage> DatabaseCatalog<'storage> {
     /// Stage catalog mutations in the caller's DDL transaction.
@@ -180,7 +186,7 @@ enum NameScope {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndexRole {
-    Primary,
+    Primary { inherited: bool },
     Constraint,
     Unique,
     Ordinary,
@@ -234,6 +240,15 @@ impl CatalogEdit<'_> {
             tx: self.tx,
         }
     }
+    /// Direct catalog DELETE uses the same secondary index keys and
+    /// cache invalidations as DROP. Internal ownership edges stay protected.
+    pub fn delete_dependency(&self, key: i64) -> Result<(), Error> {
+        let writer = self.writer();
+        let row = writer.read.require::<Dependency>(key)?;
+        if row.deptype != "n" { return Err(Error::UnsupportedConstraint); }
+        writer.remove(&row)
+    }
+
     pub fn new_relations(&self, count: usize) -> Result<Vec<NewRelation>, Error> {
         self.writer().ids(count)?.map(|id| {
             let oid = Oid(id.try_into()?);

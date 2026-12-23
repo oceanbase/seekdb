@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create temp table e1(x int);
+create temp table e2(x int);
+insert into e1 values (3);
+insert into e2 values (4);
+explain (analyze,verbose,format json) select a.x+1 as v,a.x,b.x from e1 a join e2 b on false;
+explain (analyze,verbose,buffers off,timing off,summary off,costs off) select a.x,z.x from e1 a left join (select r.x from e2 r join e1 s on false) z on true;
+select a.x,z.x from e1 a left join (select r.x from e2 r join e1 s on false) z on true;
+explain (analyze,verbose,format json) select a.x,b.x from (select x from e1 where false) a,(select x from e1 where false) b where a.x=b.x;
+create temp table roots(k int);
+create temp table leaf(a int,b int);
+insert into roots values(1),(2),(null);
+insert into leaf values(1,9),(2,8);
+explain (verbose,costs off) select * from roots r left join lateral (select l.b,l.a,r.k from leaf l where false) s on true;
+explain (analyze,verbose,buffers off,timing off,summary off,costs off) select * from roots r left join lateral (select l.b,l.a,r.k from leaf l where false) s on true;
+explain (analyze,verbose,format json) select * from roots r left join lateral (select l.b,l.a,r.k from leaf l where false) s on true;
+select * from roots r left join lateral (select l.b,l.a,r.k from leaf l where false) s on true order by 1;
+rollback;

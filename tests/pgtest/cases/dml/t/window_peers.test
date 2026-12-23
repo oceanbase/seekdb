@@ -1,0 +1,5 @@
+--disable_query_log
+select n, lag(n) over w, lead(n) over w, last_value(n) over w, rank() over w from generate_series(1,11)n window w as (order by (n*5)%4);
+select n, lag(n) over w, rank() over w from generate_series(1,7)n window w as (order by n%3);
+select n, lag(n) over w, dense_rank() over w from generate_series(1,61)n window w as (partition by n%3 order by n%7) limit 6;
+select n,rank() over w, lag(n) over w from generate_series(1,97)n window w as (order by case when n%5=0 then null else n%4-2 end, n%3) limit 5 offset 75;

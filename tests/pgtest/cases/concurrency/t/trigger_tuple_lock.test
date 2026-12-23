@@ -1,0 +1,35 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE held(id int PRIMARY KEY, v int);
+INSERT INTO held VALUES (1,3);
+--delimiter //
+CREATE FUNCTION suppress() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$//
+--delimiter ;
+CREATE TRIGGER suppress BEFORE UPDATE OR DELETE ON held FOR EACH ROW EXECUTE FUNCTION suppress();
+BEGIN;
+UPDATE held SET v=10;
+--switch waiter
+--error 55P03
+SELECT * FROM held FOR UPDATE NOWAIT;
+SELECT * FROM held FOR KEY SHARE NOWAIT;
+--switch default
+COMMIT;
+BEGIN;
+UPDATE held SET id=2;
+--switch waiter
+--error 55P03
+SELECT * FROM held FOR KEY SHARE NOWAIT;
+--switch default
+COMMIT;
+BEGIN;
+DELETE FROM held;
+--switch waiter
+--error 55P03
+SELECT * FROM held FOR KEY SHARE NOWAIT;
+--switch default
+COMMIT;
+--disconnect waiter
+--disconnect observer
+SELECT * FROM held FOR UPDATE NOWAIT;
+DROP TABLE held;
+DROP FUNCTION suppress();

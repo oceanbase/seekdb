@@ -1,0 +1,42 @@
+--disable_query_log
+BEGIN;
+CREATE TYPE totals AS (s bigint, n bigint);
+--delimiter //
+CREATE FUNCTION running_step(st totals, v int) RETURNS totals LANGUAGE plpgsql AS $$
+DECLARE next_st totals;
+BEGIN
+  IF v IS NULL THEN RETURN st; END IF;
+  IF st IS NULL THEN
+    next_st.s := v;
+    next_st.n := 1;
+    RETURN next_st;
+  END IF;
+  st.s := st.s + v;
+  st.n := st.n + 1;
+  RETURN st;
+END;
+$$//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION running_mean(st totals) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  IF st IS NULL THEN RETURN NULL; ELSE RETURN st.s / st.n; END IF;
+END;
+$$//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION running_sum(st totals) RETURNS bigint LANGUAGE plpgsql AS $$
+BEGIN
+  IF st IS NULL THEN RETURN NULL; ELSE RETURN st.s; END IF;
+END;
+$$//
+--delimiter ;
+CREATE AGGREGATE m(int) (stype=totals,sfunc=running_step,finalfunc=running_mean);
+CREATE AGGREGATE s(int) (stype=totals,sfunc=running_step,finalfunc=running_sum);
+CREATE AGGREGATE shifted_s(int) (stype=totals,sfunc=running_step,finalfunc=running_sum,initcond='(10,0)');
+SELECT running_step(NULL,7),running_step(ROW(2,1)::totals,3),running_step(NULL,NULL);
+SELECT m(x),s(x),shifted_s(x),s(x) FILTER(WHERE x>2) FROM (VALUES (1),(1),(4),(NULL)) t(x);
+SELECT m(DISTINCT x),s(DISTINCT x),m(x),s(x) FROM (VALUES(1),(1),(7)) t(x);
+SELECT m(x),s(x),shifted_s(x) FROM generate_series(1,0) x;
+SELECT k,m(x),s(x) FROM (VALUES (1,1),(2,2),(1,5)) t(k,x) GROUP BY k ORDER BY k;
+ROLLBACK;

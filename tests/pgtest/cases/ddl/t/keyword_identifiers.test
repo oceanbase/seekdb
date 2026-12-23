@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE keyword_sample (key INT PRIMARY KEY, read BOOLEAN, write BOOLEAN, trigger TEXT, position INT);
+CREATE INDEX keyword_lookup ON keyword_sample (read, write);
+INSERT INTO keyword_sample VALUES (1, TRUE, FALSE, 'sample', 4);
+UPDATE keyword_sample SET position = 5 WHERE key = 1;
+SELECT key, read, write, trigger, position FROM keyword_sample WHERE read;
+DROP TABLE keyword_sample;

@@ -1,0 +1,38 @@
+--disable_query_log
+begin;
+create view endpoint as select 1 as k,10 as n;
+create table journal(seq serial,kind text,k int,n int);
+--delimiter //
+create function report_action() returns trigger language plpgsql as $$
+begin
+ if tg_op='DELETE' then
+  insert into journal(kind,k,n) values(tg_op,old.k,old.n);
+  return old;
+ end if;
+ insert into journal(kind,k,n) values(tg_op,new.k,new.n);
+ new.n:=new.n+100;
+ return new;
+end; $$//
+--delimiter ;
+create trigger report instead of update or delete or insert on endpoint for each row execute function report_action();
+explain (verbose,costs off) merge into endpoint t using (values(1,7),(1,-1),(1,8),(2,9)) s(id,d) on s.id=t.k when not matched then insert values(99,s.d) ;
+explain (verbose,costs off) merge into endpoint t using (values(1,7),(1,-1),(1,8),(2,9)) s(id,d) on s.id=t.k when not matched then insert values(s.d,s.id) ;
+explain (costs off,verbose) merge into endpoint t using (values(1,7),(1,-1),(1,8),(2,9)) s(id,d) on s.id=t.k
+ when matched and s.d<0 then delete
+ when matched then update set n=t.n+s.d
+ when not matched then insert values(s.id,s.d)
+ returning merge_action(),s.d,old.n,new.n;
+select kind,k,n from journal order by seq;
+explain (verbose,costs off,format json) merge into endpoint t using (values(1,7),(1,-1),(1,8),(2,9)) s(id,d) on s.id=t.k
+ when matched and s.d<0 then delete
+ when matched then update set n=t.n+s.d
+ when not matched then insert values(s.id,s.d)
+ returning merge_action(),s.d,old.n,new.n;
+select kind,k,n from journal order by seq;
+explain (verbose,costs off,format json,analyze,timing off,summary off,buffers off) merge into endpoint t using (values(1,7),(1,-1),(1,8),(2,9)) s(id,d) on s.id=t.k
+ when matched and s.d<0 then delete
+ when matched then update set n=t.n+s.d
+ when not matched then insert values(s.id,s.d)
+ returning merge_action(),s.d,old.n,new.n;
+select kind,k,n from journal order by seq;
+rollback;

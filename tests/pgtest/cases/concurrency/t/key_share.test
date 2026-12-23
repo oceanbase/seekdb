@@ -1,0 +1,58 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE protected_keys(id int PRIMARY KEY, u int UNIQUE, v int);
+INSERT INTO protected_keys VALUES (1,100,0),(2,200,0);
+BEGIN;
+SELECT u FROM protected_keys WHERE id=1 FOR KEY SHARE;
+--switch waiter
+SET lock_timeout='200ms';
+BEGIN;
+SELECT u FROM protected_keys WHERE id=1 FOR KEY SHARE NOWAIT;
+UPDATE protected_keys SET v=1 WHERE id=1;
+--switch observer
+SET lock_timeout='200ms';
+SELECT u FROM protected_keys WHERE id=1 FOR KEY SHARE NOWAIT;
+--switch waiter
+COMMIT;
+--error 55P03
+UPDATE protected_keys SET u=101 WHERE id=1;
+--error 55P03
+UPDATE protected_keys SET id=3 WHERE id=1;
+--error 55P03
+DELETE FROM protected_keys WHERE id=1;
+SELECT u FROM protected_keys ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED;
+--switch default
+SAVEPOINT upgrade;
+SELECT v FROM protected_keys WHERE id=1 FOR UPDATE;
+--switch waiter
+--error 55P03
+SELECT u FROM protected_keys WHERE id=1 FOR KEY SHARE NOWAIT;
+SELECT u FROM protected_keys ORDER BY id LIMIT 1 FOR KEY SHARE SKIP LOCKED;
+--switch default
+ROLLBACK TO upgrade;
+--switch waiter
+SELECT u FROM protected_keys WHERE id=1 FOR KEY SHARE NOWAIT;
+--error 55P03
+SELECT u FROM protected_keys WHERE id=1 FOR UPDATE NOWAIT;
+SET lock_timeout='5s';
+--send
+DELETE FROM protected_keys WHERE id=1 RETURNING u;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+BEGIN;
+DELETE FROM protected_keys WHERE id=2;
+--switch waiter
+--send
+SELECT u FROM protected_keys WHERE id=2 FOR KEY SHARE;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+--disconnect waiter
+--disconnect observer
+SELECT count(*) AS remaining FROM protected_keys;
+DROP TABLE protected_keys;

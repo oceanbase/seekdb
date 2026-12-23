@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create temp table left_items (id int primary key, label text);
+create temp table right_items (id int primary key, label text);
+create temp table flags (n int);
+create temp table one_a (n int);
+create temp table one_b (n int);
+insert into left_items values (5,'z'),(6,'a');
+insert into right_items values (9,'b'),(10,'u');
+insert into flags values (22),(23),(null);
+insert into one_a values (1),(2);
+insert into one_b values (3),(4);
+select a.id,a.label,d.id,d.label from left_items a inner join flags f left join (select u.code,v.keyval,5 as ref from (select 8,22 from one_a) u(k,code) left join (select 9,8 from one_b) v(keyval,k) on u.k=v.k) s on f.n=s.code on a.id=s.ref left join right_items d on s.keyval=d.id where a.id<10 and a.label>d.label;
+select a.id,a.label,d.id,d.label from left_items a inner join flags f left join (select u.code,v.keyval,5 as ref from (select 8,22 from one_a) u(k,code) left join (select 9,7 from one_b) v(keyval,k) on u.k=v.k) s on f.n=s.code on a.id=s.ref left join right_items d on s.keyval=d.id where a.id<10 and a.label>d.label;
+delete from one_b;
+select a.id,a.label,d.id,d.label from left_items a inner join flags f left join (select u.code,v.keyval,5 as ref from (select 8,22 from one_a) u(k,code) left join (select 9,8 from one_b) v(keyval,k) on u.k=v.k) s on f.n=s.code on a.id=s.ref left join right_items d on s.keyval=d.id where a.id<10 and a.label>d.label;
+select a.id,a.label,d.id,d.label from left_items a inner join flags f left join (select u.code,v.keyval,5 as ref from (select 8,22 from one_a) u(k,code) left join (select 9,8 from one_b) v(keyval,k) on u.k=v.k) s on f.n=s.code on a.id=s.ref left join right_items d on s.keyval=d.id where a.id<10 and d.id is null;
+select a.id,a.label,d.id,d.label from left_items a inner join flags f left join (select u.code,v.keyval,5 as ref from (values (8,22)) u(k,code) left join (values (9,8)) v(keyval,k) on u.k=v.k) s on f.n=s.code on a.id=s.ref left join right_items d on s.keyval=d.id where a.id<10 and a.label>d.label;
+rollback;

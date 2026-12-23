@@ -1,0 +1,66 @@
+--disable_query_log
+begin;
+create temp table base(k int,n int);
+insert into base values(1,10),(2,20),(3,-1);
+create temp view endpoint as select k,n from base where n>0;
+create table journal(seq serial,kind text,k int,n int);
+--delimiter //
+create function report_action() returns trigger language plpgsql as $$
+begin
+ if tg_op='DELETE' then
+  insert into journal(kind,k,n) values(tg_op,old.k,old.n);
+  return old;
+ end if;
+ insert into journal(kind,k,n) values(tg_op,new.k,new.n);
+ new.n:=new.n+100;
+ return new;
+end; $$//
+--delimiter ;
+create trigger report instead of update or delete or insert on endpoint for each row execute function report_action();
+
+explain(costs off,verbose) insert into endpoint values (4,40),(5,50) returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(format json,costs off,verbose) insert into endpoint values (4,40),(5,50) returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(analyze,timing off,buffers off,summary off,format json,costs off,verbose) insert into endpoint values (4,40),(5,50) returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(analyze,timing off,buffers off,summary off,costs off,verbose) insert into endpoint values (4,40),(5,50) returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+insert into endpoint values (4,40),(5,50) returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(costs off,verbose) update endpoint e set n=n+1 where k=2 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(format json,costs off,verbose) update endpoint e set n=n+1 where k=2 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(analyze,timing off,buffers off,summary off,format json,costs off,verbose) update endpoint e set n=n+1 where k=2 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(analyze,timing off,buffers off,summary off,costs off,verbose) update endpoint e set n=n+1 where k=2 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+update endpoint e set n=n+1 where k=2 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(costs off,verbose) delete from endpoint where k<3 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(format json,costs off,verbose) delete from endpoint where k<3 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(analyze,timing off,buffers off,summary off,format json,costs off,verbose) delete from endpoint where k<3 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+explain(analyze,timing off,buffers off,summary off,costs off,verbose) delete from endpoint where k<3 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+delete from endpoint where k<3 returning k,n;
+select kind,k,n from journal order by seq;
+delete from journal;
+rollback;

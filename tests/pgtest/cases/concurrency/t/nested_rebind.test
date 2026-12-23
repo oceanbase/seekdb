@@ -1,0 +1,54 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+create sequence calls;
+create table feed(i int primary key);
+insert into feed values(1);
+create table inbox(k int primary key,v int);
+--delimiter //
+create function receive_message() returns trigger language plpgsql as $$
+begin
+  perform nextval('calls');
+  select published_value(i) into new.v from feed where i=new.k;
+  return new;
+end; $$//
+--delimiter ;
+create trigger receive before insert on inbox for each row execute function receive_message();
+begin;
+lock table feed in access exclusive mode;
+create function published_value(int) returns int language sql immutable as 'select $1+10';
+--switch waiter
+--send
+insert into inbox(k) values(1) returning *;
+--source include/wait_for_ddl_lock.inc
+commit;
+--switch waiter
+--reap
+select currval('calls');
+--switch default
+begin;
+lock table feed in access exclusive mode;
+create function next_input(int) returns int language sql immutable as 'select $1+1';
+--switch waiter
+--send
+insert into feed values(next_input(1)) returning i;
+--source include/wait_for_ddl_lock.inc
+commit;
+--switch waiter
+--reap
+--switch default
+begin;
+lock table feed in access exclusive mode;
+create function format_value(int) returns int language sql immutable as 'select $1*2';
+--switch waiter
+--send
+select format_value(i) as formatted from feed order by i;
+--source include/wait_for_ddl_lock.inc
+commit;
+--switch waiter
+--reap
+--disconnect waiter
+--disconnect observer
+--switch default
+drop table feed,inbox;
+drop sequence calls;
+drop function receive_message(),published_value(int),next_input(int),format_value(int);

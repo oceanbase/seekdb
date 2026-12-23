@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
 
+mod language;
 mod parallel;
 mod plpgsql;
 mod simple_case;
@@ -44,6 +45,15 @@ impl Instance {
     }
 
     fn open_directory(path: &Path, create: bool) -> Result<Self, Error> {
+        let languages = crate::LanguageRegistry::new(Some(&::plpgsql::Handler), &[]).unwrap();
+        Self::with_languages(path, create, languages)
+    }
+
+    fn with_languages(
+        path: &Path,
+        create: bool,
+        languages: crate::LanguageRegistry,
+    ) -> Result<Self, Error> {
         let directory = StorageDirectory::open(path, create)?;
         let kv = if directory.can_create_metadata() {
             KVStore::open(path.join("kv"))
@@ -51,25 +61,25 @@ impl Instance {
             KVStore::open_existing(path.join("kv"))
         }
         .map_err(kv_api::Error::from)?;
-        let main = RowStore::from_directory(directory, Store::new(kv.clone()))?;
+        let main = RowStore::from_directory(directory, Store::new(kv.clone()), languages)?;
         catalog::ClusterCatalog.initialize(main.engine().as_ref()).map_err(|e| Error::Io(std::io::Error::other(format!("{e:?}"))))?;
         Ok(Self { main, kv })
     }
 }
 
 pub(super) fn run_ddl<T>(
-    engine: &engine::StorageEngine,
+    engine: &engine::DatabaseStore,
     statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
     run_in(engine, database(engine), statement)
 }
 
-pub(super) fn database(engine: &engine::StorageEngine) -> catalog::DatabaseCatalog<'_> {
+pub(super) fn database(engine: &engine::DatabaseStore) -> catalog::DatabaseCatalog<'_> {
     catalog::ClusterCatalog.database(&engine.snapshot(None).unwrap(), catalog::DEFAULT_DATABASE).unwrap()
 }
 
 pub(super) fn run_in<T>(
-    engine: &engine::StorageEngine,
+    engine: &engine::DatabaseStore,
     catalog: catalog::DatabaseCatalog<'_>,
     statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
@@ -343,27 +353,31 @@ fn createdb_pins_the_owner_until_the_dependency_commits() {
     let owner = database(&engine).resolver(&engine.snapshot(None).unwrap()).role_id("builder").unwrap();
     // SQL disallows CREATE DATABASE in a transaction block. Hold its DDL
     // transaction open here to test the interval before the commit.
-    let waiter = run_ddl(&engine, |ddl| {
-        ddl.as_role(owner).create_database("building")?;
-        query(&mut admin, "DROP ROLE unrelated").unwrap();
-        let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
-        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
+    // blocking_clients omits internal transactions (client 0).
+    const CREATOR: u32 = 3;
+    let tx = engine.begin_client_transaction(
+        engine::Isolation::ReadCommitted, false, Some(Instant::now() + Duration::from_secs(10)), CREATOR, false,
+    ).unwrap();
+    let ddl = ::ddl::Ddl::in_transaction(database(&engine), engine.catalog_transaction(&tx));
+    ddl.as_role(owner).create_database("building").unwrap();
+    query(&mut admin, "DROP ROLE unrelated").unwrap();
+    let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
 
-        // The waiting statement must see the dependency committed after its
-        // initial lookup. The internal run_ddl transaction has client ID 0.
-        let waiter = std::thread::spawn(move || {
-            let mut dropper = Session::new(instance.main, config, || false, 2);
-            query(&mut dropper, "SET lock_timeout='10s'").unwrap();
-            let err = query(&mut dropper, "DROP ROLE builder").unwrap_err();
-            crate::into_diagnostic(err).unwrap().state
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !engine.client_is_blocked_by(2, &[0]) {
-            assert!(Instant::now() < deadline, "DROP ROLE did not wait for CREATE DATABASE");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        Ok(waiter)
-    }).unwrap();
+    // The waiting statement must see the dependency committed after its
+    // initial lookup.
+    let waiter = std::thread::spawn(move || {
+        let mut dropper = Session::new(instance.main, config, || false, 2);
+        query(&mut dropper, "SET lock_timeout='10s'").unwrap();
+        let err = query(&mut dropper, "DROP ROLE builder").unwrap_err();
+        crate::into_diagnostic(err).unwrap().state
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine.blocking_clients(2).contains(&CREATOR) {
+        assert!(Instant::now() < deadline, "DROP ROLE did not wait for CREATE DATABASE");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.commit(&tx).unwrap();
     assert_eq!(waiter.join().unwrap(), sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
 }
 
@@ -400,7 +414,7 @@ fn with_role_waiter(
         state
     });
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !engine.client_is_blocked_by(2, &[1]) {
+    while !engine.blocking_clients(2).contains(&1) {
         assert!(Instant::now() < deadline, "{waiting:?} did not block");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -963,7 +977,7 @@ fn index_snapshot_survives_main_wal_recycling() {
 
         // Only progress on the main WAL proves the reader outlived its redo.
         let insert = b"INSERT INTO payloads VALUES (?, ?)";
-        let prepared = writer.describe_prepared(insert, &[]).unwrap();
+        let prepared = writer.describe_prepared(insert, &[]).unwrap().unwrap();
         for id in 1..=20 {
             let values = [ScalarValue::bigint(id), payload.clone()];
             writer
@@ -1030,6 +1044,30 @@ fn implicit_reads_pin_all_relations_without_consuming_transaction_ids() {
 }
 
 #[test]
+fn hidden_rowid_keeps_all_signed_bits_across_updates_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let expected = [vec![ScalarValue::bigint(i64::MAX)]];
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        instance.main.engine().bind(database(instance.main.engine()).database_oid().0).advance_hidden_row_ids(i64::MAX as u64 - 1, None).unwrap();
+        let mut session = Session::new(instance.main, config.clone(), || false, 1);
+        let mut run = |sql: &str| query(&mut session, sql).unwrap();
+        run("CREATE TABLE events(v bigint UNIQUE)");
+        assert_eq!(run("INSERT INTO events VALUES (1) RETURNING _rowid"), expected);
+        // The allocator is exhausted. A new MVCC version needs no new key.
+        assert_eq!(run("UPDATE events SET v=2 WHERE _rowid=9223372036854775807 RETURNING _rowid"), expected);
+        assert_eq!(run("SELECT _rowid FROM events WHERE v=2"), expected);
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql).unwrap();
+    assert_eq!(run("SELECT _rowid FROM events WHERE _rowid>9223372036854775806"), expected);
+    assert!(run("SELECT _rowid FROM events WHERE _rowid>9223372036854775807").is_empty());
+    assert_eq!(run("DELETE FROM events WHERE v=2 RETURNING _rowid"), expected);
+}
+
+#[test]
 fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
@@ -1072,7 +1110,7 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let crate::Statement::Select { query: source, .. } =
             parsed.classify().ok().unwrap() else { panic!("expected select") };
         let access = session.read_access().unwrap();
-        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple)
+        let plan = super::compile_read(&access, source, binding::state::Parameters::Simple)
             .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
         assert_eq!(plan.columns()[0].descriptor.sql_type, ty.sql_type());
@@ -1088,7 +1126,7 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     query(&mut session, r#"CREATE TABLE labels (id int, label varchar(20), c varchar(20) COLLATE "C")"#).unwrap();
-    let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap();
+    let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap().unwrap();
     query(&mut session, "ALTER TABLE labels ALTER COLUMN id TYPE bigint").unwrap();
     assert_eq!(original.columns[0].descriptor.sql_type, Oid::INT4.sql_type());
     let mut empty_types = |sql: &[u8]| {
@@ -1128,6 +1166,13 @@ fn only_the_selected_index_must_be_readable() {
     run("CREATE INDEX items_b ON items(b)").unwrap();
     run("INSERT INTO items VALUES(1,2,3)").unwrap();
 
+    run("UPDATE items SET a=4 WHERE id=1").unwrap();
+    assert_eq!(
+        run("SELECT b FROM items WHERE a=4").unwrap(),
+        [vec![ScalarValue::integer(3)]]
+    );
+    run("UPDATE items SET a=2 WHERE id=1").unwrap();
+
     // SQL cannot make one physical index unavailable while retaining its catalog entry.
     let engine = instance.main.engine();
     let table = database(engine)
@@ -1166,11 +1211,24 @@ fn only_the_selected_index_must_be_readable() {
         run("SELECT b FROM items WHERE a=2").unwrap(),
         [vec![ScalarValue::integer(3)]]
     );
+    // A stable locator keeps the unmodified b posting valid. Changing b
+    // must still fail atomically, including the staged change to items_a.
     run("UPDATE items SET a=4 WHERE id=1").unwrap();
     assert_eq!(
-        run("SELECT b FROM items WHERE a=4").unwrap(),
-        [vec![ScalarValue::integer(3)]]
+        run("SELECT a,b FROM items WHERE a=4").unwrap(),
+        [vec![ScalarValue::integer(4), ScalarValue::integer(3)]]
     );
+    run("UPDATE items SET a=2 WHERE id=1").unwrap();
+    let error = run("UPDATE items SET a=4,b=5 WHERE id=1").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(error).unwrap().state,
+        sql_error::SqlState::SERIALIZATION_FAILURE
+    );
+    assert_eq!(
+        run("SELECT a,b FROM items WHERE a=2").unwrap(),
+        [vec![ScalarValue::integer(2), ScalarValue::integer(3)]]
+    );
+    assert!(run("SELECT b FROM items WHERE a=4").unwrap().is_empty());
     let error = run("SELECT a FROM items WHERE b=3").unwrap_err();
     assert!(
         matches!(error.find::<engine::TabletError>(), Some(engine::TabletError::UnregisteredTablet(id)) if *id == unavailable)
@@ -1191,7 +1249,7 @@ fn point_access_requires_the_original_operator_and_procedure_pair() {
         let crate::Statement::Select { query: source, .. } = parsed.classify().ok().unwrap()
             else { panic!("expected SELECT") };
         let access = session.read_access().unwrap();
-        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple)
+        let plan = super::compile_read(&access, source, binding::state::Parameters::Simple)
             .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
         assert_eq!(plan.primary_point_table().is_some(), point);
         drop(access);
@@ -1459,18 +1517,23 @@ fn temporal_inputs_preserve_registered_types_and_reject_invalid_values() {
         ("SELECT TIMESTAMP '2026-12-09 13:45:51.123'", Oid::TIMESTAMP),
         ("SELECT NULL::timestamp", Oid::TIMESTAMP),
     ] {
-        let metadata = session.describe_prepared(sql.as_bytes(), &[]).unwrap();
+        let metadata = session.describe_prepared(sql.as_bytes(), &[]).unwrap().unwrap();
         assert_eq!(metadata.columns[0].descriptor.sql_type.oid(), expected);
         let rows = query(&mut session, sql).unwrap();
         assert_eq!(rows[0][0].is_null(), sql.contains("NULL"));
     }
     let invalid = query(&mut session, "SELECT CAST('2026-02-30' AS DATE)").unwrap_err();
     assert_eq!(crate::into_diagnostic(invalid).unwrap().state, sql_error::SqlState::DATETIME_FIELD_OVERFLOW);
+    let clock = "SELECT TIME '12:34:56'";
+    let metadata = session.describe_prepared(clock.as_bytes(), &[]).unwrap().unwrap();
+    assert_eq!(metadata.columns[0].descriptor.sql_type.oid(), Oid::TIME);
+    assert_eq!(query(&mut session, clock).unwrap()[0][0].as_bytes().unwrap(), Some(&b"12:34:56"[..]));
+    assert!(query(&mut session, "SELECT CAST('00:00:00' AS TIME) LIMIT 0").unwrap().is_empty());
+    let invalid = query(&mut session, "SELECT TIME '25:00:00'").unwrap_err();
+    assert_eq!(crate::into_diagnostic(invalid).unwrap().state, sql_error::SqlState::DATETIME_FIELD_OVERFLOW);
     for sql in [
-        "SELECT TIME '12:34:56'",
         "SELECT CAST(NULL AS DATETIME(3))",
         "SELECT CAST('oops' AS DATETIME)",
-        "SELECT CAST('00:00:00' AS TIME) LIMIT 0",
     ] {
         let error = query(&mut session, sql).unwrap_err();
         assert_eq!(
@@ -1479,7 +1542,7 @@ fn temporal_inputs_preserve_registered_types_and_reject_invalid_values() {
             "{sql}"
         );
     }
-    let metadata = session.describe_prepared(b"SELECT $1::timestamp", &[]).unwrap();
+    let metadata = session.describe_prepared(b"SELECT $1::timestamp", &[]).unwrap().unwrap();
     assert_eq!(metadata.parameters, [Some(Oid::TIMESTAMP.sql_type())]);
 }
 
@@ -1570,7 +1633,7 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     let sql = b"SELECT $1::numeric(9,2), $1::numeric(10,3)";
-    let metadata = session.describe_prepared(sql, &[]).unwrap();
+    let metadata = session.describe_prepared(sql, &[]).unwrap().unwrap();
     let numeric = Oid::NUMERIC.sql_type();
     assert_eq!(metadata.parameters, [Some(numeric.clone())]);
     let expected = [SqlType::numeric(9, 2).unwrap(), SqlType::numeric(10, 3).unwrap()];
@@ -1641,7 +1704,7 @@ fn regproc_text_and_wire_labels_follow_the_execution_snapshot() {
     let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
     let sql = format!("SELECT oid::regproc, oid::regproc::text, concat(oid::regproc) FROM pg_proc WHERE oid={}", procedure::INT4EQ);
     let sql = sql.as_bytes();
-    let prepared = session.describe_prepared(sql, &[]).unwrap();
+    let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
     let check = |session: &mut Session, name: &str| {
         let mut count = 0;
         session.query(sql, Some((&prepared, &[])), false, |columns, rows, _| {
@@ -1688,7 +1751,7 @@ fn session_calls_use_catalog_expressions_and_publish_only_after_success() {
     let current = "SELECT current_setting('application_name')";
     let expected = [vec![crate::system_view::text("ok")]];
     let sql = b"SELECT set_config('application_name',lower($1) || $2,$3)";
-    let prepared = session.describe_prepared(sql, &[]).unwrap();
+    let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
     assert_eq!(prepared.parameters, [Oid::TEXT, Oid::TEXT, Oid::BOOL].map(|oid| Some(oid.sql_type())));
     assert_eq!(query(&mut session, current).unwrap(), [vec![crate::system_view::text("")]]);
     let values = [crate::system_view::text("O"), crate::system_view::text("k"), ScalarValue::boolean(false)];
@@ -1728,7 +1791,7 @@ fn connection_settings_survive_only_successful_delivery_and_writes() {
     second.register_backend(34);
     second.startup_parameter("application_name", "second").unwrap();
     let sql = b"SELECT pg_backend_pid(), current_setting('application_name')";
-    let prepared = first.describe_prepared(sql, &[]).unwrap();
+    let prepared = first.describe_prepared(sql, &[]).unwrap().unwrap();
     for (session, client, name) in [(&mut first, 21, "first"), (&mut second, 34, "second")] {
         let mut rows = Vec::new();
         session.query(sql, Some((&prepared, &[])), false, |_, batch, _| {
@@ -1750,7 +1813,7 @@ fn connection_settings_survive_only_successful_delivery_and_writes() {
     assert_eq!(query(&mut first, system_view).unwrap(), [vec![text("system"), text("system")]]);
     query(&mut first, "CREATE TABLE apps(id int PRIMARY KEY, application text)").unwrap();
     let insert = b"INSERT INTO apps VALUES (1, set_config('application_name', $1 || concat(65::regproc), false))";
-    let description = first.describe_prepared(insert, &[]).unwrap();
+    let description = first.describe_prepared(insert, &[]).unwrap().unwrap();
     assert_eq!(query(&mut first, current).unwrap(), [vec![text("system")]]);
     let insert = |session: &mut Session, value: &str| {
         session.query(insert, Some((&description, &[text(value)])), false, |_, _, _| Ok(()))
@@ -1762,7 +1825,7 @@ fn connection_settings_survive_only_successful_delivery_and_writes() {
     assert_eq!(query(&mut second, current).unwrap(), [vec![text("second")]]);
 
     let write = b"INSERT INTO apps SELECT $1::int4, lower($2::text)";
-    let prepared = first.describe_prepared(write, &[]).unwrap();
+    let prepared = first.describe_prepared(write, &[]).unwrap().unwrap();
     let values = [ScalarValue::integer(2), text("NEXT")];
     first.query(write, Some((&prepared, &values)), false, |_, _, _| Ok(())).unwrap();
     assert_eq!(query(&mut first, "SELECT application FROM apps WHERE id=2").unwrap(), [vec![text("next")]]);
@@ -1802,7 +1865,7 @@ fn write_conflict_retries_without_observing_unpublished_settings() {
         let insert = b"INSERT INTO apps VALUES
             (1, set_config('application_name', current_setting('application_name') || $1, false)),
             (2, current_setting('application_name'))";
-        let metadata = waiter.describe_prepared(insert, &[]).unwrap();
+        let metadata = waiter.describe_prepared(insert, &[]).unwrap().unwrap();
         waiter.query(insert, Some((&metadata, &[text("x")])), false, |_, _, _| Ok(())).unwrap();
         query(&mut waiter, "SELECT current_setting('application_name')").unwrap()
     });
@@ -1881,7 +1944,7 @@ fn wait_for_conflict<T>(instance: &Instance, task: &std::thread::JoinHandle<T>) 
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(10);
     while !task.is_finished() && Instant::now() < deadline {
-        if instance.main.engine().client_is_blocked_by(2, &[1]) {
+        if instance.main.engine().blocking_clients(2).contains(&1) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(5));

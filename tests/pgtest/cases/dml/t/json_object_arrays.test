@@ -1,0 +1,15 @@
+--disable_query_log
+SELECT json_object('{}') AS empty_doc, jsonb_object('{}','{}') AS empty_binary;
+SELECT json_object(ARRAY['a','1','q"b',NULL,'a','3']) AS raw, jsonb_object(ARRAY['a','1','q"b',NULL,'a','3']) AS normalized;
+SELECT json_object(ARRAY[['b','1'],['a',NULL]]) AS nested, jsonb_object(ARRAY['b','a'],ARRAY['1',NULL]) AS split;
+SELECT json_object(ARRAY['','a'],ARRAY['x','t']) AS empty_key, jsonb_object(NULL::text[]) AS null_input;
+--error 2202E
+SELECT json_object('{a,b,c}');
+--error 2202E
+SELECT json_object('{{a,b,c},{b,c,d}}');
+--error 2202E
+SELECT jsonb_object('{{a,1},{b,2}}','{{a,1},{b,2}}');
+--error 2202E
+SELECT jsonb_object('{a,b}','{x}');
+--error 22004
+SELECT jsonb_object('{a,NULL}','{1,2}');

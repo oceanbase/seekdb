@@ -1,0 +1,31 @@
+x	y
+NULL	4
+NULL	4
+NULL	NULL
+QUERY PLAN
+Merge Full Join
+  Join Filter: false
+  ->  Seq Scan on left_side
+  ->  Materialize
+        ->  Seq Scan on right_side
+x	y
+NULL	4
+NULL	4
+NULL	NULL
+7	NULL
+8	NULL
+QUERY PLAN
+Merge Full Join
+  ->  Seq Scan on left_side
+  ->  Materialize
+        ->  Seq Scan on right_side
+x	y
+7	4
+7	4
+7	NULL
+8	4
+8	4
+8	NULL
+x	y
+7	NULL
+8	NULL

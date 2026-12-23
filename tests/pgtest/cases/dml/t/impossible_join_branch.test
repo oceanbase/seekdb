@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE TEMP TABLE vals (x bigint, y bigint);
+INSERT INTO vals VALUES (1,2),(2,1),(NULL,2);
+EXPLAIN (COSTS OFF) SELECT * FROM vals a LEFT JOIN (vals b JOIN vals c ON false LEFT JOIN vals d ON b.y=d.y) ON a.x=b.x;
+EXPLAIN (COSTS OFF) SELECT * FROM vals a LEFT JOIN (vals b JOIN vals c ON b.x-c.y=0 AND b.x-c.y=1 LEFT JOIN vals d ON b.y=d.y) ON a.x=b.x;
+SELECT * FROM vals a LEFT JOIN (vals b JOIN vals c ON b.x-c.y=0 AND b.x-c.y=1 LEFT JOIN vals d ON b.y=d.y) ON a.x=b.x ORDER BY 1;
+SELECT a.x,b.x,c.y FROM vals a LEFT JOIN (vals b LEFT JOIN vals c ON false) ON a.x=b.x ORDER BY 1;
+SELECT a.x,b.x,c.y FROM vals a LEFT JOIN (vals b JOIN vals c ON b.x-c.y=0 AND c.x-b.y=0) ON a.x=b.x ORDER BY 1,2,3;

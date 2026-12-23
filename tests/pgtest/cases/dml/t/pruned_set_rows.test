@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE sample_data (k int, v int);
+INSERT INTO sample_data VALUES (1,3),(2,4),(1,3),(1,NULL);
+SELECT k AS lhs FROM sample_data WHERE 1=2 UNION SELECT v FROM sample_data ORDER BY 1;
+SELECT k FROM sample_data EXCEPT SELECT v FROM sample_data WHERE 1=2 ORDER BY 1;
+SELECT k FROM sample_data EXCEPT ALL SELECT v FROM sample_data WHERE 1=2 ORDER BY 1;
+SELECT k FROM sample_data INTERSECT ALL SELECT v FROM sample_data WHERE 1=2;
+SELECT count(*) AS n FROM sample_data WHERE 1=2 UNION SELECT v FROM sample_data WHERE false;
+SELECT v,k FROM sample_data UNION SELECT k,v FROM sample_data WHERE 1=2 ORDER BY 2,1;
+SELECT k::numeric FROM sample_data EXCEPT (SELECT k FROM sample_data WHERE 1=2 EXCEPT ALL SELECT v FROM sample_data) ORDER BY 1;
+SELECT count(*) AS n FROM (SELECT 1.20::numeric UNION SELECT 1.200000::numeric UNION SELECT -0.000::numeric UNION SELECT 0::numeric) d;
+SELECT count(*) AS n FROM (SELECT 1.20::numeric INTERSECT SELECT 1.200000::numeric) d;
+SELECT count(*) AS n FROM (SELECT NULL::numeric UNION SELECT 0::numeric UNION SELECT NULL::numeric) d;
+SELECT count(*) AS n FROM (SELECT k FROM sample_data WHERE 1=1 UNION ALL SELECT v FROM sample_data WHERE 2=3) d;

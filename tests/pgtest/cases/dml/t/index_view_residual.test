@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE inventory(sku int, qty int);
+INSERT INTO inventory SELECT i, i%11 FROM generate_series(1,5000)i;
+CREATE INDEX sku_idx ON inventory(sku);
+ANALYZE inventory;
+CREATE VIEW stocked AS SELECT sku AS part,qty FROM inventory WHERE qty>2;
+EXPLAIN (COSTS OFF) SELECT * FROM stocked WHERE part=4;
+SELECT * FROM stocked WHERE part=4;
+SELECT x.part FROM (SELECT part,qty FROM stocked WHERE part<4) x WHERE x.qty>2 ORDER BY 1;
+CREATE VIEW safe_stock WITH (security_barrier=true) AS SELECT sku,qty FROM inventory WHERE qty>2;
+EXPLAIN (COSTS OFF) SELECT * FROM safe_stock WHERE 100/qty>10;
+SELECT count(*) FROM safe_stock WHERE 100/qty>10;
+ROLLBACK;

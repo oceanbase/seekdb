@@ -1,0 +1,12 @@
+--disable_query_log
+create table disks(c circle, a text);
+insert into disks values ('<(1,2), 3>','0,0,5'), ('0,0,1','<(1,1),5>');
+--error 22P02
+insert into disks values ('0,0,-1',null);
+--error 42704
+create index on disks ((a::circle));
+--kill
+--start
+select c, circle_center(c) as ctr, a::circle as disk, circle_overlap(c,a::circle) as ov, circle_center(c) <> '(0,0)' as away from disks order by a;
+select c from disks where circle_center(c) <> '(0,0)';
+drop table disks;

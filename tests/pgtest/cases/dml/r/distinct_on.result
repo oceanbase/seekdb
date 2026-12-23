@@ -1,0 +1,22 @@
+grp	id
+NULL	7
+1	2
+2	5
+g	id
+NULL	6
+2	4
+grp	id
+NULL	6
+2	4
+NULL	7
+2	5
+1	2
+1	1
+grp
+1
+2
+NULL
+id	label
+1	b
+2	e
+3	NULL

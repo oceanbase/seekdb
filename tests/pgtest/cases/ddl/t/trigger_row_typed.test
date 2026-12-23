@@ -1,0 +1,26 @@
+--disable_query_log
+select pg_typeof(row(1,NULL::int4)),(row(1,NULL::int4)).f1,(row(1,NULL::int4)).f2 is null;
+select row(1,null::int) = row(1,null::int),row(1,null::int) IS DISTINCT FROM row(1,null::int);
+create table r(i int, j int);
+create table l(s text, x int, v bool);
+--delimiter //
+create function logrow() returns trigger language plpgsql as $$
+begin
+ insert into l values(pg_typeof(ROW(NEW.*))::text,(row(NEW.i, NEW.j)).f2,ROW(OLD.*)=ROW(NEW.*));
+ return null;
+end; $$//
+--delimiter ;
+create trigger t after update on r for each row when (row(old.i,old.j) is distinct from row(new.i,new.j)) execute function logrow();
+--kill
+--start
+insert into r values(1,null),(2,4);
+update r set j=j+1;
+select * from l;
+select (row((row(3, 4)).f2,5)).f1;
+select row(1,2)::record;
+--error 42703
+select (row(1,2)).f3;
+--error 42703
+select ((row(row(3,4),5)).f1).f2;
+drop table r,l;
+drop function logrow();

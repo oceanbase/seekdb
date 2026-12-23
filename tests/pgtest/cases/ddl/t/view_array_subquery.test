@@ -1,0 +1,6 @@
+--disable_query_log
+--error 42883
+SELECT 'abc'::text = ANY ((SELECT ARRAY['abc','def']::text[]));
+CREATE VIEW member_v AS SELECT 'abc'::text = ANY ((SELECT ARRAY['abc','def']::text[])::text[]) AS found;
+SELECT pg_get_viewdef('member_v',true) LIKE '%AS "array"))::text[]) AS found;%' AS array_cast;
+DROP VIEW member_v;

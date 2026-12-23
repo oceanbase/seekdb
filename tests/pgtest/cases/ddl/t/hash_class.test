@@ -1,0 +1,18 @@
+--disable_query_log
+create domain number_key as int;
+create function code_hash(number_key) returns int strict immutable language sql as 'select hashint4($1::int)';
+create function code_eq(number_key,number_key) returns bool strict immutable language sql as 'select $1::int = $2::int';
+create operator = (leftarg=number_key,rightarg=number_key,procedure=code_eq,commutator= =);
+create operator class numbers default for type number_key using hash as operator 1 = (number_key,number_key), function 1 code_hash(number_key);
+--kill
+--start
+select c.opcname, p.amprocnum, p.amproc from pg_opclass c join pg_amproc p on c.opcfamily=p.amprocfamily where c.opcname='numbers';
+select code_hash(42::number_key) as hashed;
+--error 2BP01
+drop function code_hash(number_key);
+drop operator class numbers using hash;
+drop operator family numbers using hash;
+drop operator = (number_key,number_key);
+drop function code_eq(number_key,number_key);
+drop function code_hash(number_key);
+drop domain number_key;

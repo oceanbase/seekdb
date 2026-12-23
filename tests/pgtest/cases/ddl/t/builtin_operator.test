@@ -1,0 +1,11 @@
+--disable_query_log
+create operator @@ (leftarg=int8, rightarg=int8, procedure=int8xor);
+select 11::bigint @@ 7::bigint as value;
+--kill
+--start
+select 11::bigint operator(public.@@) 7::bigint as value, int8xor(12,13) as bits;
+drop operator @@ (int8,int8);
+--error 42883
+select 11::bigint @@ 7::bigint;
+--error 42704
+drop operator class if exists gone using no_such_am;

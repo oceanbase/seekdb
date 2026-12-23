@@ -1,0 +1,22 @@
+--disable_query_log
+create temp sequence lateral_evals;
+create temp table tbl (n int);
+insert into tbl values (1),(2),(3);
+select v.x, s.n,s.y from (values (1),(2)) v(x),
+  lateral (select n,(select nextval('lateral_evals')+v.x*10) as y from tbl offset 0) s
+  where s.y>0 order by 1,2;
+select v.x, s.n,s.y from (values (1),(2)) v(x),
+  lateral (select n,(select nextval('lateral_evals')+v.x*10+n) as y from tbl offset 0) s
+  where s.y>0 order by 1,2;
+select last_value from lateral_evals;
+select v.x, s.y from (values (1),(2)) v(x),
+  lateral (select (select v.x) as y from tbl offset 0) s where s.y > 1;
+select v.x, s.y from (values (1),(2)) v(x),
+  lateral (select n as y from tbl where n>=v.x order by n limit 1) s
+  where s.y>1 order by 1,2;
+select v.x, s.y from (values (1),(2)) v(x),
+  lateral (select n as y from tbl where n>=v.x offset 0) s
+  where v.x < s.y order by 1,2;
+select v.x, s.y from (values (1),(2)) v(x)
+  left join lateral (select n as y from tbl where n=v.x and n=1 offset 0) s on true
+  where s.y>0 order by 1,2;

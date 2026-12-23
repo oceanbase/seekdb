@@ -1,0 +1,14 @@
+--disable_query_log
+create table part_stat(k integer, v integer) partition by list(k);
+create table part_sub partition of part_stat for values in (1) partition by range(v);
+create table part_lo partition of part_sub for values from (minvalue) to (5);
+create table part_hi(v integer, k integer);
+alter table part_sub attach partition part_hi for values from (5) to (maxvalue);
+create table part_other partition of part_stat default;
+insert into part_stat values(1,1),(1,5),(1,7),(2,4);
+analyze part_stat;
+select relname, reltuples from pg_class where relname in ('part_stat','part_sub','part_lo','part_hi','part_other') order by relname;
+select tablename,attname,inherited,n_distinct from pg_stats where tablename in ('part_stat','part_sub','part_lo','part_hi','part_other') order by tablename,attname;
+select staattnum,stainherit,stadistinct from pg_statistic where starelid='part_stat'::regclass order by staattnum;
+select attname,histogram_bounds::text from pg_stats where tablename='part_stat' order by attname;
+drop table part_stat;

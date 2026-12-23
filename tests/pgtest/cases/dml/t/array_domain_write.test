@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE DOMAIN pair_domain AS int[] CHECK (value[1] IS NOT NULL AND value[2]>0 AND value[2] IS NOT NULL);
+CREATE TABLE pair_store(id int PRIMARY KEY, pair pair_domain);
+--error 23514
+INSERT INTO pair_store(id,pair[1]) VALUES (1,42);
+INSERT INTO pair_store(id,pair[1],pair[2]) VALUES(1,-1,2),(2,3,4) RETURNING *;
+--error 23514
+UPDATE pair_store SET pair[1]=100,pair[2]=0 WHERE id=1;
+SELECT * FROM pair_store WHERE id=1;
+UPDATE pair_store SET pair[1]=9,pair[2]=8 WHERE id=1 RETURNING *;
+INSERT INTO pair_store(id,pair[1],pair[2]) SELECT 3,40,41 RETURNING *;
+SELECT * FROM pair_store ORDER BY id;
+DROP TABLE pair_store;
+DROP DOMAIN pair_domain;

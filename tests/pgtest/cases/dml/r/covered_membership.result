@@ -1,0 +1,26 @@
+id
+1
+2
+count
+0
+id
+1
+2
+id
+3
+4
+id	k	v	k
+3	6	NULL	NULL
+4	NULL	NULL	NULL
+id	k	v	k
+1	5	NULL	5
+2	5	NULL	5
+3	6	NULL	NULL
+4	NULL	NULL	NULL
+id
+3
+id
+1
+2
+3
+4

@@ -1,0 +1,11 @@
+attname	null_frac	avg_width	n_distinct	most_common_vals	most_common_freqs	histogram_bounds
+k	0	4	-1	NULL	NULL	{1,2,3,4}
+v	0.25	4	-0.25	{2}	{0.75}	NULL
+staattnum	stakind1	stavalues1
+1	2	{1,2,3,4}
+2	1	{2}
+3	2	{aa,bb,cc,dd}
+attname	histogram_bounds
+label	{aa,bb,cc,dd}
+remaining
+0

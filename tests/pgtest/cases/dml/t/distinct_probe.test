@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE samples(g int, v int);
+INSERT INTO samples VALUES (1,1),(1,1),(1,2),(1,NULL),(1,NULL),(2,7),(2,7);
+SELECT g, ARRAY(SELECT DISTINCT v FROM samples s WHERE s.g=t.g ORDER BY v) AS all_values, ARRAY(SELECT DISTINCT v FROM samples s WHERE s.g=t.g ORDER BY v LIMIT 2) AS first_two FROM (VALUES(1),(2),(3)) t(g) ORDER BY g;
+SELECT ARRAY(SELECT DISTINCT v FROM samples ORDER BY v DESC NULLS LAST) AS vals;
+WITH members AS MATERIALIZED (SELECT v FROM samples WHERE g=2)
+SELECT CASE WHEN EXISTS(SELECT 1 FROM members WHERE v IS NULL) THEN '{}'::int[] ELSE ARRAY(SELECT DISTINCT v FROM members) END AS vals;
+SELECT g, (SELECT DISTINCT v FROM samples s WHERE s.g=t.g) AS only_value FROM (VALUES(2),(3)) t(g) ORDER BY g;
+--error 21000
+SELECT g, (SELECT DISTINCT v FROM samples s WHERE s.g=t.g) FROM (VALUES(1)) t(g);
+DROP TABLE samples;

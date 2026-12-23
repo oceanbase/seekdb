@@ -1,0 +1,12 @@
+--disable_query_log
+BEGIN;
+CREATE TYPE day_item AS (d date, label text);
+CREATE DOMAIN present_day AS day_item CHECK ((VALUE).d IS NOT NULL);
+CREATE TEMP TABLE calendar_entries (items present_day[]);
+SET DateStyle TO 'SQL, DMY';
+INSERT INTO calendar_entries VALUES ('{"(2026-12-07,work)"}') RETURNING items;
+SET DateStyle TO 'German, DMY';
+SELECT items FROM calendar_entries;
+SET DateStyle TO 'ISO, MDY';
+UPDATE calendar_entries SET items = '{"(2026-12-08,next)"}' RETURNING items;
+ROLLBACK;

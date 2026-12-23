@@ -1,0 +1,10 @@
+--disable_query_log
+create temp table queue(k int primary key,v int);
+create temp table shifts(id int,d int);
+insert into queue values(1,10),(2,3),(3,6);
+insert into shifts values(1,5),(2,4),(3,8),(5,8);
+explain (costs off,verbose) merge into queue t using shifts s on t.k>s.id when matched then do nothing;
+explain (costs off,verbose,format json) merge into queue t using shifts s on t.k>s.id when matched then do nothing;
+explain (costs off,verbose,analyze,buffers off,timing off,summary off,format json) merge into queue t using shifts s on t.k>s.id when matched then do nothing;
+select * from queue order by k;
+drop table shifts,queue;

@@ -428,7 +428,7 @@ impl<'a> Collector<'a> {
             Kind::Binary => {
                 let op = binary_operator(node);
                 self.collect(binary_left(node), scope)?;
-                if op == BinaryOperator::Like && like_has_escape(node) {
+                if matches!(op, BinaryOperator::Like | BinaryOperator::NotLike | BinaryOperator::ILike | BinaryOperator::NotILike) && like_has_escape(node) {
                     scope.excluded = true;
                 }
                 if op == BinaryOperator::Subtract {

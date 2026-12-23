@@ -14,7 +14,7 @@
 
 //! SQL sessions, planning and execution over the storage engine.
 
-mod catalog;
+pub mod copy_files;
 mod ddl;
 mod diagnostic;
 mod point_read;
@@ -26,15 +26,26 @@ fn compile_row_expression(
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
     let program = codegen::row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
-    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, owner| {
-        scalar::with_standalone_context(|context| {
-            let services = session::StoredCalls(owner);
+    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation, calls, owner| {
+        let failure = std::cell::RefCell::new(None);
+        let dispatch = |function, args: &[values::ScalarValue]| {
+            let call = calls.ok_or(sql_function::FunctionError::MissingInput)?;
+            call(function, args).map_err(|err| {
+                failure.replace(Some(err));
+                sql_function::FunctionError::Service
+            })
+        };
+        let result = sql_function::with_relation_context(relation, Some(&dispatch), |functions| {
+            let stored = session::StoredCalls(owner);
             let functions = sql_function::FunctionContext {
-                services: if owner.is_some() { &services } else { context.functions.services },
-                ..context.functions
+                services: if owner.is_some() { &stored } else { functions.services },
+                ..functions
             };
-            Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, functions, ..context })?)
-        })
+            let state = scalar::ExpressionState::default();
+            let context = scalar::EvalContext::new(functions, &state, Default::default());
+            Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, ..context })?)
+        });
+        failure.into_inner().map_or(result, Err)
     }))
 }
 
@@ -51,17 +62,21 @@ mod settings;
 mod statement;
 mod system_view;
 mod temporal;
+pub use temporal::StatementClock;
 mod write;
 
 #[derive(Clone)]
 pub struct RowStore {
-    engine: std::sync::Arc<engine::StorageEngine>,
+    languages: LanguageRegistry,
+    engine: std::sync::Arc<engine::DatabaseStore>,
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,
     backends: std::sync::Arc<system_view::Backends>,
     connection: Option<std::sync::Arc<::catalog::Connection>>,
 }
 mod instance;
+mod languages;
+pub use languages::LanguageRegistry;
 pub use instance::RowDirectory;
 pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 
@@ -82,13 +97,45 @@ impl RowStore {
         Err(::catalog::Error::DatabaseNotFound.into())
     }
 
-    fn engine(&self) -> &std::sync::Arc<engine::StorageEngine> {
+    fn engine(&self) -> &std::sync::Arc<engine::DatabaseStore> {
         &self.engine
     }
 }
+
+/// Encode a PostgreSQL bytea protocol value with the SQL output rules.
+pub fn bytea_output(bytes: &[u8], escape: bool) -> String {
+    sql_function::bytea_output(bytes, escape)
+}
+
+/// Parse a PostgreSQL protocol value using the same input conversion as SQL literals.
+pub fn postgres_input(raw: String, ty: sql_types::Oid, modifier: i32) -> error::Result<values::ScalarValue> {
+    Ok(scalar::postgres_input(raw, ty, modifier)?)
+}
+
+pub mod interval {
+    use pg_interval::Interval;
+
+    pub fn parse(text: &str) -> error::Result<Interval> {
+        Ok(scalar::interval::parse(text)?)
+    }
+
+    pub fn render(span: Interval) -> String {
+        scalar::interval::render(span)
+    }
+
+    pub fn format(span: Interval, style: &str) -> String {
+        scalar::interval::format(span, style)
+    }
+
+    pub fn infinity(span: &Interval) -> Option<&'static str> {
+        scalar::interval::infinity(span)
+    }
+}
+
 pub use select::SelectColumn;
 pub use diagnostic::{into_diagnostic, OutputError};
-pub use session::{CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, Reply, Session};
+pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, Reply, Session};
+pub use session::trigger::native::INativeTriggerHost;
 
 
 use ddl::{ColumnChange, DdlStatement};

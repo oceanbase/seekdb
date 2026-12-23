@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE anchors (a int, b int);
+CREATE TEMP TABLE members (i int PRIMARY KEY, j int);
+INSERT INTO anchors VALUES (1,7),(2,7),(2,8),(NULL,9);
+INSERT INTO members VALUES (1,12),(2,12),(3,13);
+EXPLAIN (COSTS OFF) SELECT anchors.* FROM anchors LEFT JOIN (SELECT * FROM members GROUP BY i,j) g ON a=g.i;
+SELECT anchors.*,g.j FROM anchors LEFT JOIN (SELECT * FROM members GROUP BY i,j) g ON a=g.i ORDER BY 1,2,3;
+EXPLAIN (COSTS OFF) SELECT anchors.* FROM anchors LEFT JOIN (SELECT DISTINCT * FROM members) g ON a=g.i;
+SELECT anchors.*,g.i FROM anchors LEFT JOIN (SELECT DISTINCT j,i FROM members) g ON a+11=g.j ORDER BY 1,2,3;
+EXPLAIN (COSTS OFF) SELECT anchors.* FROM anchors LEFT JOIN (SELECT 2 AS k FROM members GROUP BY ROLLUP(k)) g ON a=g.k;
+SELECT anchors.*,g.k FROM anchors LEFT JOIN (SELECT 2 AS k FROM members GROUP BY ROLLUP(k)) g ON a=g.k ORDER BY 1,2,3;
+DELETE FROM members;
+EXPLAIN (COSTS OFF) SELECT anchors.* FROM anchors LEFT JOIN (SELECT 1 AS k FROM members GROUP BY GROUPING SETS((),())) g ON a=g.k;
+SELECT anchors.*,g.k FROM anchors LEFT JOIN (SELECT 1 AS k FROM members GROUP BY GROUPING SETS((),())) g ON a=g.k ORDER BY 1,2,3;

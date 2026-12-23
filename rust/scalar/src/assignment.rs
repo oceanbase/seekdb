@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    assign_character, cast_integer, CharacterAssignment, Error, EvalContext, ScalarValue,
+    assign_character, cast_integer, Error, EvalContext, ScalarValue,
     ScalarValueView, Warning,
 };
 use sql_types::{Oid, SqlType};
@@ -56,7 +56,7 @@ pub(super) fn apply(
     target_type: &SqlType,
     context: EvalContext<'_>,
 ) -> Result<ScalarValue, Error> {
-    if target_type.is_composite() || target_type.record_element().is_some() || target_type.is_named_enum() || target_type.is_blob() {
+    if target_type.range_subtype().is_some() || target_type.is_composite() || target_type.record_fields().is_some() || target_type.record_element().is_some() || target_type.is_named_enum() || target_type.is_blob() {
         value.validate_type(target_type)?;
         return Ok(value);
     }
@@ -64,6 +64,12 @@ pub(super) fn apply(
     let result = match source {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
         _ if target_type.oid() == sql_types::Oid::BOOL => Ok(value),
+        _ if matches!(target_type.oid(), Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NUMERIC_ARRAY)
+            && target_type.typmod() > 4 =>
+        {
+            let text = crate::postgres::render(&value, source_type.base_type().oid())?;
+            crate::postgres::input(text, target_type.oid(), target_type.typmod())
+        }
         _ if let Some(target) = target_type.integer_width() => apply_policy(
             context,
             AssignmentIssue::OutOfRange(target),
@@ -84,27 +90,26 @@ pub(super) fn apply(
         {
             Err(Error::TypeMismatch)
         }
-        ScalarValueView::Text { bytes, .. } if target_type.is_text_lob() => apply_policy(
+        ScalarValueView::Text { .. } if target_type.is_text_lob() => apply_policy(
             context,
             AssignmentIssue::TooLong,
             |error| *error == Error::ValueTooLong,
-            |overflow| crate::assign_text(bytes, target_type, overflow),
+            |overflow| crate::assign_text(source, target_type, overflow),
         ),
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
-            let assignment = if target_type.is_char() {
-                CharacterAssignment::Fixed { pad: true }
-            } else {
-                CharacterAssignment::Varying
-            };
             apply_policy(
                 context,
                 AssignmentIssue::TooLong,
                 |error| *error == Error::ValueTooLong,
-                |overflow| assign_character(bytes.clone(), target_type, overflow, assignment),
+                |overflow| assign_character(bytes.clone(), target_type, overflow),
             )
         }
         ScalarValueView::Text { .. } if target_type.builtin().is_some() => Ok(value),
+        ScalarValueView::Binary { bytes, .. } if matches!(target_type.oid(), Oid::BIT | Oid::VARBIT) => {
+            sql_function::conversion::check_bit_length(bytes.len(), target_type)?;
+            Ok(value)
+        }
         ScalarValueView::Binary { .. } if target_type == &Oid::BYTEA.sql_type() => Ok(value),
         ScalarValueView::Binary { bytes, .. } if target_type.is_varbinary() => {
             let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;

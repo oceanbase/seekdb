@@ -1,0 +1,34 @@
+QUERY PLAN
+Insert on stocks
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: stock_key
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  ->  Result
+  SubPlan exists_1
+    ->  Seq Scan on stocks s
+          Filter: (id = excluded.id)
+id	label	price
+1	a	3
+id	label	price
+id	label	price
+id	label	price
+2	b	9
+id	label	price
+1	a	3
+2	b	9
+QUERY PLAN
+Insert on pairs
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: pairs_key
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  ->  Result
+  SubPlan exists_1
+    ->  Index Only Scan using pairs_folded on pairs p
+          Index Cond: (id = excluded.id)
+id	label
+1	z
+id	label
+1	x
+id	label
+1	x
+2	NULL

@@ -1,0 +1,17 @@
+tgrelid	name	tgtype	tgfoid	tgenabled	root	local_key	tgconstrindid	tgdeferrable	tginitdeferred
+ct	PK_ConstraintTrigger_	21	unique_key_recheck	O	t	t	ct_pkey	t	f
+ct	Unique_ConstraintTrigger_	21	unique_key_recheck	O	t	t	ct_j_key	t	t
+part	Unique_ConstraintTrigger_	21	unique_key_recheck	O	t	t	uq	t	f
+k	Unique_ConstraintTrigger_	21	unique_key_recheck	O	t	t	k_n_key	t	f
+k2	Unique_ConstraintTrigger_	21	unique_key_recheck	O	t	t	k2_n_key	t	f
+relname	relhastriggers
+ct	t
+k	t
+k2	t
+part	t
+tgrelid	tgenabled
+part	D
+k	O
+k2	O
+count
+0

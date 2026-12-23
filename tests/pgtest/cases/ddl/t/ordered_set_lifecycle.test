@@ -1,0 +1,41 @@
+--disable_query_log
+create aggregate my_percentile_disc(float8 ORDER BY anyelement) (
+  stype = internal,
+  sfunc = ordered_set_transition,
+  finalfunc = percentile_disc_final,
+  finalfunc_extra = true,
+  finalfunc_modify = read_write
+);
+
+create aggregate my_rank(VARIADIC "any" ORDER BY VARIADIC "any") (
+  stype = internal,
+  sfunc = ordered_set_transition_multi,
+  finalfunc = rank_final,
+  finalfunc_extra = true,
+  hypothetical
+);
+
+alter aggregate my_percentile_disc(float8 ORDER BY anyelement)
+  rename to test_percentile_disc;
+alter aggregate my_rank(VARIADIC "any" ORDER BY VARIADIC "any")
+  rename to test_rank;
+
+select test_rank(3) within group (order by x) from (values(1),(2),(3),(2)) a(x);
+select test_percentile_disc(0.5) within group (order by x) from generate_series(1,10) x;
+select test_rank(3,'b') within group (order by x,y desc) from (values(1,'a'),(3,'c'),(3,'b')) a(x,y);
+select p.proname,a.aggkind,a.aggnumdirectargs,a.aggfinalextra,a.aggfinalmodify,pg_get_function_arguments(p.oid),pg_get_function_identity_arguments(p.oid) from pg_proc p join pg_aggregate a on p.oid=a.aggfnoid where p.proname in ('test_rank','test_percentile_disc') order by 1;
+create table sample(x int);
+insert into sample values(2),(1),(4),(4),(5);
+create view v as select test_rank(4) within group (order by x) as pos,test_percentile_disc(0.5) within group(order by x) as med from sample;
+select * from v;
+alter aggregate test_rank(variadic "any" order by variadic "any") rename to rank_new;
+select replace(pg_get_viewdef('v'::regclass),chr(10),' ');
+select * from v;
+--error 2BP01
+drop aggregate rank_new(variadic "any" order by variadic "any");
+select * from v;
+drop view v;
+drop aggregate rank_new(variadic "any" order by variadic "any");
+drop aggregate test_percentile_disc(float8 order by anyelement);
+select count(*) from pg_proc where proname in ('rank_new','test_percentile_disc');
+drop table sample;

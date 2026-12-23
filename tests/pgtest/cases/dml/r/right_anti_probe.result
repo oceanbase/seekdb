@@ -1,0 +1,35 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on outer_side a
+  ->  Materialize
+        ->  Hash Anti Join
+              Hash Cond: (b.id = excluded.k)
+              ->  Seq Scan on items b
+              ->  Hash
+                    ->  Seq Scan on excluded
+a	id	v
+3	1	8
+3	1	9
+NULL	1	8
+NULL	1	9
+a	id	v
+3	NULL	NULL
+NULL	NULL	NULL
+a	id	v
+3	NULL	NULL
+NULL	NULL	NULL
+a	id	v
+3	2	7
+3	1	8
+3	1	9
+NULL	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on outer_side a
+  ->  Materialize
+        ->  Result
+              Filter: (ALL (b.id <> uncertain.k))
+              ->  Seq Scan on items b
+              SubPlan all_1
+                ->  Hash
+                      ->  Seq Scan on uncertain

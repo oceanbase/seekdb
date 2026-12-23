@@ -1,0 +1,687 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Adapt caller parameters and consumption limits to a native read or write.
+//! Prepared reads own their snapshot and bindings, including across re-entrant
+//! loop bodies. Only OPEN transfers ownership to the session's portal table.
+use super::*;
+use crate::session::{environment::Environment, output_batch_size, ReadPlan};
+use sql_spi::{
+    Arguments, Bind, Column, CommandKind, Demand, Executed, Output, Plan, Purpose, Row, Statements,
+};
+use std::num::NonZeroUsize;
+
+pub(super) fn columns(columns: &[crate::SelectColumn]) -> error::Result<Vec<Column>> {
+    columns
+        .iter()
+        .map(|c| {
+            Ok((
+                std::str::from_utf8(&c.name)?.to_owned(),
+                c.descriptor.sql_type.clone(),
+            ))
+        })
+        .collect()
+}
+
+fn mode(args: &Arguments) -> Parameters<'_> {
+    if args.types.is_empty() {
+        Parameters::Simple
+    } else {
+        Parameters::Prepared(&args.types)
+    }
+}
+
+fn sql_context(error: error::Error, source: &[u8]) -> error::Error {
+    spi::annotate(error, |report| {
+        let sql = String::from_utf8_lossy(source);
+        if let Some(position) = report.position.take() {
+            report.internal_query = Some(Box::new(sql_error::InternalQuery {
+                sql: sql.into_owned(),
+                position,
+            }));
+        } else {
+            spi::add_context(report, format!(r#"SQL statement "{}""#, sql.trim_end()));
+        }
+    })
+}
+
+// Cursor commands may follow empty SQL statements. Report positions in the
+// complete original source, including errors deferred until the first pull.
+fn shift_position(error: error::Error, prefix: usize) -> error::Error {
+    if prefix == 0 {
+        return error;
+    }
+    spi::annotate(error, |report| {
+        if let Some(pos) = &mut report.position {
+            *pos += prefix;
+        }
+    })
+}
+
+struct Prepared<'a, 'call, 'tx> {
+    host: &'a Invocation<'call, 'tx>,
+    env: Environment<'a>,
+    snapshot: engine::Snapshot,
+    bindings: RefCell<Vec<crate::rows::Binding>>,
+    locator: Option<catalog::RelationVersion>,
+    plan: ReadPlan,
+    columns: Vec<Column>,
+    args: Arguments,
+    constant: bool,
+    prefix: usize,
+}
+
+impl Prepared<'_, '_, '_> {
+    // Bindings belong to the prepared plan between executions. Lend them to
+    // Access for a pull, including while its receiver runs nested statements.
+    fn with_access<T>(
+        &self,
+        execute: impl FnOnce(&Access<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let mut bindings = self
+            .bindings
+            .try_borrow_mut()
+            .map_err(|_| sql_error::invalid_row())?;
+        let mut access = self.env.access_at(self.snapshot.clone());
+        access.bindings = RefCell::new(std::mem::take(&mut *bindings));
+        let result = execute(&access);
+        *bindings = access.bindings.into_inner();
+        result
+    }
+}
+
+impl Plan for Prepared<'_, '_, '_> {
+    fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+    fn parameterized(&self) -> bool {
+        !self.args.values.is_empty()
+    }
+    fn constant(&self) -> bool {
+        self.constant
+    }
+
+    fn read(&self, demand: Demand) -> error::Result<Output> {
+        self.with_access(|access| {
+            spi::read(
+                self.host.session,
+                access,
+                &self.plan,
+                &self.args.values,
+                demand,
+                self.host.pending.borrow_mut().as_deref_mut(),
+                self.host.run,
+            )
+        })
+    }
+
+    fn stream(
+        &self,
+        mode: sql_spi::StreamMode,
+        receive: &mut dyn FnMut(Row) -> error::Result<bool>,
+    ) -> error::Result<()> {
+        self.with_access(|access| {
+            let reentrant = matches!(mode, sql_spi::StreamMode::Reentrant);
+            let host = self.host;
+            let spi = spi::Spi::new(
+                host.session,
+                access,
+                host.run,
+                host.pending.borrow().is_some(),
+            );
+            let limit = output_batch_size(&self.plan, access)?;
+            spi.query(&self.plan, &self.args.values, |mut batches| {
+                let mut request = if reentrant {
+                    limit.min(NonZeroUsize::new(10).unwrap())
+                } else {
+                    limit
+                };
+                while let Some(batch) = batches.next_batch(request)? {
+                    host.run.control.check()?;
+                    if reentrant {
+                        spi.publish(host.pending.borrow_mut().as_deref_mut())
+                    }
+                    for row in batch {
+                        if !receive(row)? {
+                            return Ok(());
+                        }
+                    }
+                    if reentrant {
+                        request = limit.min(NonZeroUsize::new(50).unwrap())
+                    }
+                }
+                Ok(())
+            })?;
+            spi.publish(host.pending.borrow_mut().as_deref_mut());
+            Ok(())
+        })
+        .map_err(|error| shift_position(error, self.prefix))
+    }
+
+    fn open(self: Box<Self>, name: &str, source: &[u8], scroll: Option<bool>, pinned: bool) -> error::Result<u64> {
+        let Self {
+            host,
+            env,
+            snapshot,
+            bindings,
+            plan,
+            args,
+            locator,
+            ..
+        } = *self;
+        let mut access = env.access_at(snapshot);
+        access.bindings = bindings;
+        host.session.portals.open_query(
+            name,
+            source,
+            plan,
+            args.values,
+            access,
+            locator,
+            scroll,
+            pinned,
+            host.run.control,
+        )
+    }
+}
+
+impl Invocation<'_, '_> {
+    // Catalog lookups may see newer DDL, but query rows obey the caller's
+    // isolation level. Stable functions keep the invoking statement's view.
+    fn query_access<'a>(&self, env: &'a Environment<'_>) -> error::Result<Access<'a>> {
+        let snapshot = match (self.caller_snapshot, &self.session.worker) {
+            (Some(snapshot), _) => snapshot.clone(),
+            (None, Some(worker)) => worker.snapshot.clone(),
+            (None, None) => self.session.instance.engine().snapshot(Some(self.ddl.storage().transaction()))?,
+        };
+        Ok(env.access_at(snapshot))
+    }
+
+    fn nested(&self) -> crate::session::nested::NestedSql<'_> {
+        crate::session::nested::NestedSql::new(
+            self.session,
+            self.ddl.storage().transaction(),
+            self.run.control,
+        )
+        .with_settings(self.run.settings)
+        .with_relations(&self.transitions)
+        .with_snapshot(self.caller_snapshot)
+    }
+
+    fn prepare_read(
+        &self,
+        access: &Access<'_>,
+        parsed: &crate::ParsedStatement<'_>,
+        command: crate::Statement<'_>,
+        args: &Arguments,
+        purpose: spi::Purpose<'_>,
+    ) -> error::Result<Option<ReadPlan>> {
+        if let crate::Statement::Select {
+            query,
+            explain: Some(format),
+        } = command
+        {
+            let (columns, rows) = self.nested()
+                .explain(
+                    query,
+                    format,
+                    (mode(args), &args.values),
+                    self.pending.borrow_mut().as_deref_mut(),
+                )
+                .map_err(|err| parsed.locate(err))?;
+            return ReadPlan::materialized(columns, rows).map(Some);
+        }
+        if let crate::Statement::Select { query, explain: None } = command {
+            if query.node.requires_cte_materialization() {
+                if query.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()) {
+                    self.writable(&command)?;
+                }
+                let checks = RefCell::default();
+                let (columns, rows) = self.nested().query(
+                    query, (mode(args), &args.values), None, Some(&checks),
+                ).map_err(|err| parsed.locate(err))?;
+                if let Some(pending) = self.pending.borrow_mut().as_deref_mut() {
+                    pending.append(checks.into_inner());
+                }
+                return ReadPlan::materialized(columns, rows).map(Some);
+            }
+        }
+        spi::prepare(access, parsed, command, mode(args), purpose)
+    }
+
+    fn bind<'a>(
+        &self,
+        access: &Access<'_>,
+        source: &'a [u8],
+        bind: Bind<'_>,
+        names: bool,
+        positioned: bool,
+    ) -> error::Result<(crate::ParsedStatement<'a>, Arguments, Option<String>)> {
+        let settings = access
+            .settings
+            .map(|(_, s)| s)
+            .unwrap_or(&self.session.settings);
+        let mut parsed = parse(source, Session::compile_settings_for(settings))?;
+        let mut args = Arguments::default();
+        let mut cursor = None;
+        match bind {
+            Bind::Named(locals) => {
+                let policy = locals.conflict();
+                parsed.expand_record_stars(|name| locals.record_fields(name));
+                let ids = parsed.bind_external_parameters(policy, |path| locals.resolve(path))?;
+                for id in ids {
+                    let (ty, value) = locals.value(id)?;
+                    if names {
+                        args.names.push(locals.name(id)?);
+                    }
+                    args.types.push(Some(ty));
+                    args.values.push(value);
+                }
+                if positioned {
+                    if let Some(name) = parsed.take_current_of() {
+                        cursor = Some(locals.current_of(&name)?.unwrap_or(name));
+                    }
+                }
+            }
+            Bind::Positional(values) => {
+                for (ty, value) in values {
+                    if names {
+                        let pos = args.values.len() + 1;
+                        args.names.push((pos, format!("${pos}")));
+                    }
+                    args.types.push(Some(ty.clone()));
+                    args.values.push(value.clone());
+                }
+                parsed.check_parameters(args.types.len())?;
+                if positioned {
+                    cursor = parsed.take_current_of();
+                }
+            }
+        }
+        Ok((parsed, args, cursor))
+    }
+    fn check_worker_read(&self, access: &Access<'_>, plan: &ReadPlan) -> error::Result<()> {
+        if self.session.worker.is_some() {
+            if plan.locks_rows {
+                return Err(Diagnostic::error(
+                    SqlState::INVALID_TRANSACTION_STATE,
+                    "cannot modify data in a parallel worker",
+                )
+                .into());
+            }
+            if access
+                .bindings
+                .borrow()
+                .iter()
+                .any(|b| b.table.is_temporary())
+            {
+                return Err(Diagnostic::error(
+                    SqlState::INVALID_TRANSACTION_STATE,
+                    "cannot access temporary tables during a parallel operation",
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    fn writable(&self, command: &crate::Statement<'_>) -> error::Result<()> {
+        if self.caller_snapshot.is_some() || self.session.in_parallel() {
+            let tag = match command {
+                crate::Statement::Write(write) => match write.node.kind() {
+                    parser::NodeKind::Insert => "INSERT",
+                    parser::NodeKind::Update => "UPDATE",
+                    parser::NodeKind::Delete => "DELETE",
+                    parser::NodeKind::Merge => "MERGE",
+                    _ => "a write",
+                },
+                crate::Statement::Ddl(crate::DdlStatement::AlterTable { .. }) => "ALTER TABLE",
+                crate::Statement::Ddl(crate::DdlStatement::CommentFunction(..) | crate::DdlStatement::CommentDomain(..)) => "COMMENT",
+                _ => "a utility command",
+            };
+            if self.caller_snapshot.is_some() {
+                return Err(Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    format!("{tag} is not allowed in a non-volatile function"),
+                )
+                .into());
+            }
+            if self.ddl.storage().transaction().is_read_only() {
+                return Err(Diagnostic::error(
+                    SqlState::READ_ONLY_SQL_TRANSACTION,
+                    format!("cannot execute {tag} in a read-only transaction"),
+                )
+                .into());
+            }
+            return Err(crate::diagnostic::parallel_write(tag));
+        }
+        if self.ddl.storage().transaction().is_read_only() {
+            return Err(error::transaction::Failure::ReadOnly.into());
+        }
+        Ok(())
+    }
+}
+
+impl Statements for Invocation<'_, '_> {
+    fn prepare(
+        &self,
+        source: &[u8],
+        bind: Bind<'_>,
+        purpose: Purpose,
+    ) -> error::Result<Box<dyn Plan + '_>> {
+        let env = self.environment();
+        let access = self.query_access(&env)?;
+        let cursor = matches!(purpose, Purpose::Cursor { .. });
+        let dynamic_for = matches!(purpose, Purpose::Cursor { positioned: false })
+            && matches!(bind, Bind::Positional(_));
+        let command = if cursor && matches!(bind, Bind::Positional(_)) {
+            let mode = crate::statement::postgres_mode(self.session.compile_settings());
+            match parser::single_command(source, mode, stack_bounds()) {
+                Ok(Some(command)) => Some(command),
+                Ok(None) => {
+                    return Err(Diagnostic::error(
+                        SqlState::INVALID_CURSOR_DEFINITION,
+                        "cannot open multi-query plan as cursor",
+                    )
+                    .into())
+                }
+                Err(parser::ParseErrorKind::StackLimit) => {
+                    return Err(Diagnostic::error(
+                        SqlState::STATEMENT_TOO_COMPLEX,
+                        "stack depth limit exceeded",
+                    )
+                    .into())
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let (input, prefix) = command.map_or((source, 0), |(span, _)| {
+            (
+                &source[span.start..span.end],
+                String::from_utf8_lossy(&source[..span.start])
+                    .chars()
+                    .count(),
+            )
+        });
+        let context = |err| {
+            if cursor {
+                sql_context(shift_position(err, prefix), source)
+            } else {
+                err
+            }
+        };
+        let (parsed, args, _) = self
+            .bind(&access, input, bind, false, false)
+            .map_err(context)?;
+        let mut constant = false;
+        let mut locator = None;
+        let purpose = match purpose {
+            Purpose::Query => spi::Purpose::Query,
+            Purpose::Cursor { positioned } => {
+                spi::Purpose::Cursor(positioned.then_some(&mut locator))
+            }
+            Purpose::Expression => spi::Purpose::Expression(&mut constant),
+            Purpose::ReturnQuery => spi::Purpose::ReturnQuery,
+        };
+        let command_kind = parsed.classify().map_err(context)?;
+        let plan = match command_kind {
+            // A FOR loop can consume RETURNING rows, but OPEN still needs
+            // a read plan. Finish the write before the first pull.
+            crate::Statement::Write(write) if dynamic_for && write.node.returning_projection().is_some() => {
+                self.writable(&command_kind)?;
+                let mut checks = self.pending.borrow_mut();
+                let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
+                let (_, output) = self.nested()
+                    .write(pending, write, (mode(&args), &args.values))
+                    .map_err(context)?;
+                let (columns, values) = output.ok_or_else(sql_error::invalid_row)?;
+                Some(ReadPlan::materialized(columns, values)?)
+            }
+            _ => self.prepare_read(&access, &parsed, command_kind, &args, purpose).map_err(context)?,
+        };
+        let Some(plan) = plan else {
+            let (_, command) = command.ok_or_else(sql_error::unsupported)?;
+            let tag = String::from_utf8_lossy(command).to_ascii_uppercase();
+            return Err(Diagnostic::error(
+                SqlState::INVALID_CURSOR_DEFINITION,
+                format!("cannot open {tag} query as cursor"),
+            )
+            .into());
+        };
+        self.check_worker_read(&access, &plan)?;
+        let columns = columns(plan.columns()).map_err(context)?;
+        let Access {
+            bindings, snapshot, ..
+        } = access;
+        Ok(Box::new(Prepared {
+            prefix,
+            host: self,
+            env,
+            snapshot,
+            bindings,
+            locator,
+            plan,
+            columns,
+            args,
+            constant,
+        }))
+    }
+
+    fn execute(
+        &self,
+        source: &[u8],
+        bind: Bind<'_>,
+        demand: Demand,
+        names: bool,
+    ) -> error::Result<Executed> {
+        let env = self.environment();
+        let access = self.query_access(&env)?;
+        let dynamic = matches!(bind, Bind::Positional(_));
+        let capture = !matches!(demand, Demand::Discard);
+        let (parsed, args, cursor) =
+            self.bind(&access, source, bind, names, true)
+                .map_err(|error| {
+                    if capture {
+                        sql_context(error, source)
+                    } else {
+                        error
+                    }
+                })?;
+        let mode = mode(&args);
+        let command = parsed.classify()?;
+        if let crate::Statement::Select { query, explain } = command {
+            let nested = self.nested();
+            let writable = self.pending.borrow().is_some();
+            // EXPLAIN and materialized WITH already run as nested statements.
+            // A worker executes against its assigned snapshot.
+            let ordinary = explain.is_none() && !query.node.requires_cte_materialization();
+            let execute = |access: &Access<'_>, checks: &mut DeferredChecks| {
+                let plan = if ordinary && dynamic && !capture {
+                    spi::prepare_select(access, query, mode).map_err(|error| parsed.locate(error))
+                } else {
+                    self.prepare_read(
+                        access, &parsed, crate::Statement::Select { query, explain }, &args, spi::Purpose::Query,
+                    )
+                    .and_then(|plan| plan.ok_or_else(sql_error::unsupported))
+                    .map_err(|error| if capture { sql_context(error, source) } else { error })
+                };
+                // A DDL lock wait can invalidate even a negative lookup. Retry
+                // before pulling any rows, never after a side effect.
+                if ordinary && self.session.worker.is_none() && nested.can_rebind() && access.needs_rebind(&plan)? {
+                    return Err(error::transaction::Failure::StaleWrite.into());
+                }
+                let plan = plan?;
+                self.check_worker_read(access, &plan)?;
+                // Publish set_config changes only when this statement attempt succeeds.
+                let run = spi::Run {
+                    settings: access.statement_settings.unwrap_or(self.run.settings),
+                    ..self.run
+                };
+                let rows = spi::read(
+                    self.session, access, &plan, &args.values, demand,
+                    writable.then_some(checks), run,
+                )
+                .map_err(|error| if capture { sql_context(error, source) } else { error })?;
+                Ok((rows, if capture { columns(plan.columns())? } else { Vec::new() }))
+            };
+            let ((rows, columns), checks) = if ordinary && self.session.worker.is_none() {
+                nested.statement(execute)?
+            } else {
+                let mut checks = DeferredChecks::default();
+                (execute(&access, &mut checks)?, checks)
+            };
+            if let Some(pending) = self.pending.borrow_mut().as_deref_mut() {
+                pending.append(checks);
+            }
+            return Ok(Executed {
+                kind: CommandKind::Query,
+                columns,
+                row: rows.first,
+                arguments: args,
+                processed: rows.processed,
+            });
+        }
+        if capture
+            && !matches!(&command, crate::Statement::Write(write) if write.node.returning_projection().is_some())
+        {
+            return Err(sql_error::unsupported());
+        }
+        self.writable(&command).map_err(|error| {
+            if capture {
+                sql_context(error, source)
+            } else {
+                error
+            }
+        })?;
+        let mut checks = self.pending.borrow_mut();
+        let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
+        if let crate::Statement::Write(write) = command {
+            if !capture && !dynamic && write.node.returning_projection().is_some() {
+                return Err(Diagnostic::error(
+                    SqlState::SYNTAX_ERROR,
+                    "query has no destination for result data",
+                )
+                .into());
+            }
+            let positioned;
+            let write = if let Some(name) = cursor {
+                let returning = write.node.returning_projection();
+                let mutation = returning.as_ref().map_or(write.node, |(node, _)| node);
+                let target = binding::write_target(mutation)
+                    .ok_or_else(sql_error::unsupported)?
+                    .source;
+                let table = access.table(crate::TableReference {
+                    name: target.name.as_text(),
+                    schema: target.schema.map(parser::Node::as_text),
+                })?;
+                let value = self.session.portals.positioned_row(&name, &table)?;
+                let key = &table.codec().columns()[table.codec().primary_slot()];
+                positioned = write
+                    .node
+                    .positioned_write(
+                        std::str::from_utf8(&key.name)?,
+                        value
+                            .as_i64()
+                            .map_err(scalar::Error::from)?
+                            .ok_or_else(sql_error::invalid_row)?,
+                    )
+                    .ok_or_else(sql_error::unsupported)?;
+                crate::WriteSource {
+                    node: &positioned,
+                    ..write
+                }
+            } else {
+                write
+            };
+            let (count, output) =
+                self.nested()
+                    .write(pending, write, (mode, &args.values))
+                    .map_err(|error| {
+                        if dynamic || capture {
+                            spi::locate_body(error, source, parser::Span::default())
+                        } else {
+                            parsed.locate(error)
+                        }
+                    })?;
+            let output = output.unwrap_or_default();
+            return Ok(Executed {
+                kind: CommandKind::Write,
+                columns: columns(&output.0)?,
+                row: output.1.into_iter().next(),
+                arguments: args,
+                processed: count,
+            });
+        }
+        let mut notices = self.notices.borrow_mut();
+        let notices = &mut **notices;
+        let processed = match command {
+            crate::Statement::Session(crate::SessionCommand::Cursor(node)) => {
+                let queue = RefCell::new(std::mem::take(pending));
+                let mut settings = self.run.settings.take();
+                let result = self.session.nested_cursor(
+                    node, source, &access, self.run.control, Some(&queue), &mut settings,
+                );
+                *pending = queue.into_inner();
+                self.run.settings.replace(settings);
+                result
+            }
+            crate::Statement::Session(crate::SessionCommand::SetConstraints {
+                names,
+                deferred,
+            }) => {
+                crate::session::nested::NestedSql::new(
+                    self.session,
+                    self.ddl.storage().transaction(),
+                    self.run.control,
+                )
+                .with_settings(self.run.settings)
+                .set_constraints(pending, &names, deferred)?;
+                Ok(0)
+            }
+            crate::Statement::Ddl(crate::DdlStatement::Block(language, body, span)) => {
+                self.session
+                    .with_block_depth(|| {
+                        self.session.run_inline(
+                            self.ddl,
+                            language,
+                            body,
+                            notices,
+                            self.run.settings,
+                            pending,
+                        )
+                    })
+                    .map_err(|error| spi::locate_body(error, body, span))?;
+                Ok(0)
+            }
+            crate::Statement::Ddl(command) => {
+                let nested = self.nested();
+                let mut settings = self.run.settings.take();
+                let result = nested.utility(self.ddl, command, notices, &mut settings, pending);
+                self.run.settings.replace(settings);
+                result.map_err(|error| parsed.locate(error))?;
+                Ok(0)
+            }
+            _ => Err(sql_error::unsupported()),
+        }?;
+        Ok(Executed {
+            kind: CommandKind::Utility,
+            columns: Vec::new(),
+            row: None,
+            arguments: args,
+            processed,
+        })
+    }
+}

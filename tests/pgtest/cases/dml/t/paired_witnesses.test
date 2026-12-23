@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table l(id int, x int);
+create temp table r(id int, y int);
+create temp table w(id int, u int, v int);
+insert into l values(1,1),(2,1),(3,2),(4,null),(5,-1),(6,3);
+insert into r values(1,7),(2,8),(3,7),(4,9),(5,null);
+insert into w values(1,1,7),(2,1,7),(3,1,8),(4,2,9),(5,null,8),(6,1,null),(7,-1,8),(8,3,8);
+create index l_x on l(x);
+create index r_y on r(y);
+create index w_uv on w(u,v);
+select x,y from l,r where exists(select 1 from w where w.u=l.x and w.v=r.y) and l.x<3 order by x,y;
+select x,y from (select x,y from l,r where exists(select 1 from w where w.u=l.x and w.v=r.y) and l.x<3 offset 0) q order by x,y;
+select x,y from (select x,y from l,r where l.x<2 and exists(select 1 from w where r.y=w.v and l.x=w.u) offset 0) q order by x,y;
+delete from w where id=2;
+drop index w_uv;
+create unique index w_uv on w(u,v);
+select x,y from (select x,y from l,r where exists(select 1 from w where w.u=l.x and w.v=r.y) and l.x<3 offset 0) q order by x,y;
+select x,y from (select x,y from l,r where exists(select 1 from w where w.u=l.x and w.v=r.y) and l.x<0 offset 0) q order by x,y;
+select x,y from l,r where exists(select 1 from w where w.u=l.x and w.v=r.y and w.id=4) and l.x<3;

@@ -1,0 +1,11 @@
+leaf	allocated	id
+east	t	1
+west	t	11
+leaf	allocated	id
+east	t	1
+west	t	11
+allocated	id
+t	11
+leaf	allocated	id
+east	t	1
+west	t	11

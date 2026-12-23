@@ -1,0 +1,53 @@
+--disable_query_log
+CREATE TABLE versions(k int UNIQUE, v int);
+CREATE INDEX versions_v ON versions(v);
+INSERT INTO versions VALUES (1,2),(2,3);
+CREATE TEMP TABLE captured AS SELECT k,_rowid AS old_id FROM versions;
+--connect peer
+SET lock_timeout='250ms';
+--switch default
+BEGIN;
+SAVEPOINT before_lock;
+SELECT k FROM versions WHERE k=1 FOR KEY SHARE;
+--switch peer
+BEGIN;
+UPDATE versions SET v=v+1 WHERE k=1;
+SAVEPOINT discard;
+UPDATE versions SET v=9 WHERE k=1;
+ROLLBACK TO discard;
+UPDATE versions SET v=v+1 WHERE k=1;
+COMMIT;
+--error 55P03
+DELETE FROM versions WHERE k=1;
+--error 55P03
+UPDATE versions SET k=10 WHERE k=1;
+--switch default
+SELECT v.k, v._rowid=c.old_id AS stable FROM versions v JOIN captured c ON v.k=c.k ORDER BY v.k;
+SELECT k,v FROM versions WHERE k=1;
+DELETE FROM versions WHERE _rowid=(SELECT old_id FROM captured WHERE k=1);
+SELECT k,v FROM versions ORDER BY k;
+ROLLBACK TO before_lock;
+--switch peer
+BEGIN;
+UPDATE versions SET v=5 WHERE k=1;
+--switch default
+SELECT k FROM versions WHERE k=1 FOR KEY SHARE NOWAIT;
+--switch peer
+COMMIT;
+--error 55P03
+DELETE FROM versions WHERE k=1;
+--switch default
+COMMIT;
+--switch peer
+--error 23505
+UPDATE versions SET k=2 WHERE k=1;
+UPDATE versions SET k=10 WHERE k=1;
+--disconnect peer
+--switch default
+--kill
+--start
+SELECT k,v FROM versions WHERE v=5;
+SELECT k,v FROM versions WHERE k=10;
+DELETE FROM versions WHERE k=10;
+SELECT k,v FROM versions ORDER BY k;
+DROP TABLE versions;

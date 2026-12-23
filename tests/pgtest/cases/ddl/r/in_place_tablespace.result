@@ -1,0 +1,10 @@
+allow_in_place_tablespaces
+off
+allow_in_place_tablespaces
+off
+spcname	located	owned
+in_place_space	t	t
+Warnings:
+NOTICE	00000	tablespace "in_place_space" does not exist, skipping
+remaining
+0

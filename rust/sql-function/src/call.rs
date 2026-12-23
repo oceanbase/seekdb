@@ -22,6 +22,7 @@ use values::{ScalarValue, ScalarValueView};
 /// them before invoke applies pg_proc's NULL policy.
 pub(crate) struct FunctionCall<'call> {
     pub(crate) info: &'call FunctionInfo,
+    element: Option<&'call SqlType>,
     arguments: &'call [ScalarValue],
     context: &'call FunctionContext<'call>,
 }
@@ -42,11 +43,33 @@ impl FunctionInfo {
         }
         #[cfg(any(test, feature = "test-support"))]
         crate::test_support::record(|counts| counts.invoke += 1);
-        (self.entry)(&FunctionCall {
-            info: self,
-            arguments,
-            context,
-        })
+        if !self.description.variadic_array {
+            return (self.entry)(&FunctionCall { info: self, element: None, arguments, context });
+        }
+        let (array, fixed) = arguments.split_last().ok_or(FunctionError::InvalidProgram)?;
+        let ty = self.description.argument_types[fixed.len()].base_type().oid();
+        let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?.sql_type();
+        let mut expanded = fixed.to_vec();
+        if array.is_null() {
+            // format() treats a NULL array as zero supplied parameters.
+            use sql_types::postgres::routines::{Implementation, SessionFunction};
+            if self.implementation != Implementation::Session(SessionFunction::Format) {
+                return Ok(ScalarValue::NULL);
+            }
+        } else {
+            let bytes = array.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+            let literal = std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            let items = sql_types::postgres::Array::parse(literal, ty).ok_or(FunctionError::InvalidText)?;
+            expanded.reserve(items.elements.len());
+            for (index, item) in items.elements.into_iter().enumerate() {
+                if index.is_multiple_of(64) { context.control.check()?; }
+                expanded.push(match item {
+                    Some(value) => crate::builtins::cast::input_value(Some(context), value, &element)?,
+                    None => ScalarValue::NULL,
+                });
+            }
+        }
+        (self.entry)(&FunctionCall { info: self, element: Some(&element), arguments: &expanded, context })
     }
 }
 
@@ -66,6 +89,11 @@ impl<'call> FunctionCall<'call> {
     }
 
     pub fn argument_type(&self, index: usize) -> Result<&'call SqlType, FunctionError> {
+        if let Some(element) = self.element {
+            if index >= self.info.description.argument_types.len() - 1 && index < self.arguments.len() {
+                return Ok(element);
+            }
+        }
         self.info
             .description
             .argument_types

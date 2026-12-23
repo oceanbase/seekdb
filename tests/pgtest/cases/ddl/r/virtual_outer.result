@@ -1,0 +1,16 @@
+n	d	c
+1	9	11
+2	NULL	NULL
+n	d	c
+1	NULL	NULL
+2	9	11
+QUERY PLAN
+Result
+  Replaces: Scan on big_values
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Scan on big_values
+  One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Replaces":"Scan on big_values"}}]

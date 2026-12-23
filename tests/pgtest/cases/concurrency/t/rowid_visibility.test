@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE tv(n int, val text);
+CREATE INDEX tv_idx ON tv(n);
+INSERT INTO tv VALUES (1,'one');
+CREATE TABLE captured AS SELECT _rowid AS first_id, xmin AS writer FROM tv;
+--connect observer
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SELECT _rowid=(SELECT first_id FROM captured) AS current_id,n FROM tv;
+--switch default
+UPDATE tv SET n=2 WHERE n=1;
+SELECT _rowid=(SELECT first_id FROM captured) AS stable, xmin<>(SELECT writer FROM captured) AS new_version FROM tv;
+--switch observer
+SELECT _rowid=(SELECT first_id FROM captured) AS current_id,n FROM tv;
+COMMIT;
+--switch default
+BEGIN;
+SAVEPOINT s;
+UPDATE tv SET val='other';
+SELECT _rowid=(SELECT first_id FROM captured) AS stable FROM tv;
+ROLLBACK TO s;
+UPDATE tv SET n=3;
+COMMIT;
+--kill
+--start
+SELECT _rowid=(SELECT first_id FROM captured) AS restored,n,val FROM tv;
+DELETE FROM tv;
+SELECT count(*) AS stale FROM tv WHERE _rowid=(SELECT first_id FROM captured);
+INSERT INTO tv VALUES (3,'one');
+SELECT _rowid<>(SELECT first_id FROM captured) AS new_identity FROM tv;
+DROP TABLE tv,captured;

@@ -1,0 +1,21 @@
+--disable_query_log
+create type log_entry as (n int, labels text[]);
+create table log_dst(a log_entry, b log_entry[]);
+create table log_src(k bigint, v text);
+create rule log_one as on insert to log_src do also
+ insert into log_dst(a.labels[1],a.labels[2]) values (new.k,new.v);
+create rule log_many as on insert to log_src do also
+ insert into log_dst(b[1].n,b[1].labels[2]) values (1,'abc'),(new.k,new.v);
+create rule log_select as on insert to log_src do also
+ insert into log_dst(b[2].n,b[2].labels[1]) select new.k,new.v;
+--kill
+--start
+select pg_get_ruledef(oid,true) from pg_rewrite where ev_class='log_src'::regclass order by rulename;
+insert into log_src values (42,'hello');
+select a,b from log_dst order by a::text,b::text;
+alter table log_dst rename column a to note;
+insert into log_src values(9,'bye');
+select count(*) from log_dst;
+drop table log_src;
+drop table log_dst;
+drop type log_entry;

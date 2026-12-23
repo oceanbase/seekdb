@@ -1,0 +1,20 @@
+k	v	eq
+1	2	t
+1	NULL	NULL
+2	3	f
+k	v	ne
+1	2	f
+1	NULL	f
+2	3	f
+empty_result
+NULL
+unequal
+f
+before
+t
+first_pair
+t
+only_pair
+t
+k
+1

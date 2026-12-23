@@ -1,0 +1,10 @@
+leaf	_rowid	k	n
+left_leaf	1	1	7
+right_leaf	1	2	7
+leaf	_rowid	n
+right_leaf	1	8
+leaf	_rowid	n
+k	n
+1	7
+leaf	_rowid	k	n
+right_leaf	1	2	8

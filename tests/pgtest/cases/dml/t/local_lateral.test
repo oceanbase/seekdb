@@ -1,0 +1,25 @@
+--disable_query_log
+create temp table anchors(id int);
+create temp table drivers(k int);
+create temp table facts (x int);
+insert into anchors values(0),(1);
+insert into drivers values(1),(2),(null);
+insert into facts values(0),(1),(1);
+select a.id,b.k,c.x from anchors a left join drivers b on true left join lateral
+(select * from facts d where d.x=b.k offset 0) c on b.k=1 order by 1,2,3;
+select a.id,b.k,c.x from anchors a left join drivers b on true left join lateral
+(select b.k as x from facts d) c on b.k=1 order by 1,2,3;
+select a.id,b.k,c.x from anchors a left join drivers b on true left join lateral
+(select generate_series as x from generate_series(b.k,2)) c on b.k=1 order by 1,2,3;
+select a.id,b.k,c.x from anchors a left join drivers b on true left join lateral
+(select * from facts d where d.x=a.id offset 0) c on b.k=1 order by 1,2,3;
+create temp sequence call_counter;
+select count(distinct c.x) from anchors a left join drivers b on true left join lateral
+(select nextval('call_counter') as x from facts d where d.x=b.k offset 0) c on b.k=1;
+select count(distinct c.x) from anchors a left join drivers b on true left join lateral
+(select nextval('call_counter') as x from facts d where d.x=b.k and a.id>=0 offset 0) c on b.k=1;
+delete from drivers;
+select a.id,b.k,c.x from anchors a left join drivers b on true left join lateral
+(select * from facts d where d.x=b.k offset 0) c on b.k=1 order by 1;
+select a.id,b.k,c.x from anchors a left join drivers b on true left join lateral
+(select coalesce(b.k,7) as x from facts d) c on b.k is null order by 1;

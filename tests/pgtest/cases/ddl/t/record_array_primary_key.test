@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TYPE price AS (n numeric, label text);
+CREATE TABLE packages (k price[] PRIMARY KEY, id int UNIQUE);
+INSERT INTO packages VALUES (ARRAY[ROW(2.00,'USD')::price,NULL],1);
+--error 23505
+INSERT INTO packages VALUES (ARRAY[ROW(2,'USD')::price,NULL],2);
+CREATE TABLE package_copy (id int PRIMARY KEY, k price[]);
+INSERT INTO package_copy SELECT id,k FROM packages;
+CREATE UNIQUE INDEX package_copy_key ON package_copy (k);
+REINDEX INDEX package_copy_key;
+--error 23505
+INSERT INTO package_copy VALUES (2,ARRAY[ROW(2.0,'USD')::price,NULL]);
+--kill
+--start
+SET enable_seqscan=off;
+SELECT * FROM packages;
+SELECT k FROM package_copy;
+DROP TABLE packages,package_copy;
+DROP TYPE price;

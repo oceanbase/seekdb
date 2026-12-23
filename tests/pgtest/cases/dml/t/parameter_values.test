@@ -1,0 +1,13 @@
+--disable_query_log
+SELECT encode('a\000\377\\中'::bytea,'hex') AS escaped, encode('\x41 42'::bytea,'hex') AS spaced;
+SELECT encode('a\123'::text::bytea,'hex') AS via_text;
+--error 22023
+SELECT '\x0'::bytea;
+--error 22023
+SELECT '\x0Z'::bytea;
+--error 22P02
+SELECT '\400'::bytea;
+SELECT '192.0.2.13/24'::inet AS host, '2001:db8::1/64'::inet AS host6, '192.0.2.0/24'::cidr AS net;
+--error 22P02
+SELECT '192.0.2.13/24'::cidr;
+SELECT '[0:2]={1.25,NULL,-2}'::float8[] AS scores, '{1.5,NULL,NaN,Infinity}'::float4[] AS weights;

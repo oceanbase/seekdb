@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE SCHEMA native_pkg;
+CREATE EXTENSION pgcrypto WITH SCHEMA native_pkg;
+CREATE TABLE tokens(id uuid PRIMARY KEY DEFAULT native_pkg.gen_random_uuid());
+INSERT INTO tokens DEFAULT VALUES;
+--kill
+--start
+SELECT name,installed_version IS NOT NULL AS installed FROM pg_available_extensions WHERE name='pgcrypto';
+INSERT INTO tokens DEFAULT VALUES;
+SELECT count(DISTINCT id) AS unique_ids FROM tokens;
+--error 2BP01
+DROP EXTENSION pgcrypto;
+DROP TABLE tokens;
+DROP EXTENSION pgcrypto;
+--shutdown
+--start
+SELECT count(*) AS remaining FROM pg_extension WHERE extname='pgcrypto';
+--error 42883
+SELECT native_pkg.gen_random_uuid();
+DROP SCHEMA native_pkg;

@@ -1,0 +1,14 @@
+--disable_query_log
+create temp table moved(k int primary key, v int);
+create temp table incoming(k int primary key, v int);
+insert into incoming values(1,10),(2,20),(3,30);
+explain (costs off,verbose) with rows as (delete from incoming where k<3 returning *) insert into moved select * from rows returning *;
+explain (costs off,verbose,format json) with rows as (delete from incoming where k<3 returning *) insert into moved select * from rows returning *;
+select (select count(*) from moved),(select count(*) from incoming);
+explain (analyze,verbose,buffers off,costs off,timing off,summary off,format json) with rows as (delete from incoming where k<3 returning *) insert into moved select * from rows returning *;
+select * from moved order by k;
+select * from incoming order by k;
+--error 23505
+explain (analyze,buffers off,costs off,timing off,summary off) with rows as (delete from incoming returning *) insert into moved select 1,v from rows;
+select * from incoming order by k;
+drop table incoming,moved;

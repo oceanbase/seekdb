@@ -1,0 +1,40 @@
+QUERY PLAN
+Merge on pg_temp.queue o
+  ->  Result
+        Output: o._rowid, (SubPlan expr_1).col1
+        Filter: ((o.a = i.a) AND (o.b <= (SubPlan expr_2).col1) AND (o.c >= (SubPlan expr_3).col1))
+        ->  Hash Join
+              Output: o.a, o.b, o.c, o.d, i.a, i.b, i.c, i.d
+              Hash Cond: (o.a = i.a)
+              ->  Seq Scan on pg_temp.queue o
+                    Output: o.a, o.b, o.c, o.d
+              ->  Hash
+                    Output: i.a, i.b, i.c, i.d
+                    ->  Seq Scan on pg_temp.requests i
+                          Output: i.a, i.b, i.c, i.d
+        SubPlan expr_1
+          ->  Result
+                Output: ROW(i.b, (SubPlan expr_4).col1)
+                ->  Result
+                SubPlan expr_4
+                  ->  Aggregate
+                        Output: count(*)
+                        ->  Seq Scan on pg_temp.worklog w
+                              Output: w.ab, w.cd
+                              Filter: ((w.ab = (i.a + i.b)) AND (w.cd = (i.c - i.d)))
+        SubPlan expr_2
+          ->  Aggregate
+                Output: count(*)
+                ->  Seq Scan on pg_temp.worklog w_1
+                      Output: w_1.ab, w_1.cd
+                      Filter: ((w_1.ab = (i.a + i.b)) AND (w_1.cd = (i.c - i.d)))
+        SubPlan expr_3
+          ->  Aggregate
+                Output: count(*)
+                ->  Seq Scan on pg_temp.worklog w_2
+                      Output: w_2.ab, w_2.cd
+                      Filter: ((w_2.ab = (i.a + i.b)) AND (w_2.cd = (i.c - i.d)))
+a	b	c	d
+1	7	2	2
+2	6	1	1
+3	4	1	0

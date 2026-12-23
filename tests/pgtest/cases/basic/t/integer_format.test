@@ -1,0 +1,22 @@
+--disable_query_log
+SELECT to_char(125::int4, '9.9EEEE') AS even, to_char(125::int8, '9.9eeee') AS away,
+       to_char(999::int8, '9.9EEEE') AS carry, to_char(-12345, '9.99EEEE') AS negative;
+SELECT to_char(12, 'FM099V99') AS scaled, to_char(-3::bigint, '99V999') AS signed_scale,
+       to_char(123, 'FM99.') AS overflow, to_char(1, 'FM99.') AS fits;
+SELECT to_char(4521::bigint, 'FM9G999D00') AS grouped, to_char(0, 'FM99.00') AS zero,
+       to_char(4, 'FM99.909') AS optional, to_char(-13, 'FM999THPR') AS bracketed;
+SELECT to_char(11, 'FM99TH') AS teen, to_char(22, 'FM99th') AS second,
+       to_char(3999, 'FMRN') AS roman, to_char(49, 'FMrn') AS lower_case, to_char(4000, 'FMRN') AS bounds;
+SELECT to_char(12, 'FM"税:"999"元"') AS quoted, to_char(-3, '99SG9') AS sign,
+       to_char(34, 'S099') AS leading, to_char(-45, '999S') AS trailing;
+SELECT to_char('-9223372036854775808'::bigint, 'FM9999999999999999999') AS minimum;
+--error 22003
+SELECT to_char(0, '9V9999999999');
+--error 22003
+SELECT to_char(922337203685477581::bigint, '9999999999999999999V9');
+--error 42601
+SELECT to_char(1, '9V9.9');
+--error 42601
+SELECT to_char(1, '9.9D9');
+--error 42601
+SELECT to_char(1, 'FM9EEEE');

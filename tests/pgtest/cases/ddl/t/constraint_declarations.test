@@ -1,0 +1,32 @@
+--disable_query_log
+--error 42601
+CREATE TABLE sample (b bool DEFAULT 1 IN (1, 2));
+CREATE TABLE sample (b bool DEFAULT (1 IN (1, 2)));
+INSERT INTO sample DEFAULT VALUES;
+SELECT b FROM sample;
+DROP TABLE sample;
+--error 42601
+CREATE TABLE sample (a int CONSTRAINT n NOT NULL CONSTRAINT m NOT NULL);
+--error 42601
+CREATE TABLE sample (a int NOT NULL NO INHERIT PRIMARY KEY);
+--error 42601
+CREATE TABLE sample (a serial, NOT NULL a NO INHERIT);
+--error 42601
+CREATE TABLE sample (a int GENERATED ALWAYS AS IDENTITY NOT NULL NO INHERIT);
+CREATE TABLE sample (a int CONSTRAINT n NOT NULL, CONSTRAINT n NOT NULL a);
+--error 42601
+CREATE TABLE copied (LIKE sample, CONSTRAINT m NOT NULL a);
+ALTER TABLE sample ADD CONSTRAINT n NOT NULL a;
+--error 55000
+ALTER TABLE sample ADD CONSTRAINT m NOT NULL a;
+--echo duplicate [$pg_error_detail]
+ALTER TABLE sample ADD CONSTRAINT z_last CHECK (a > 0);
+ALTER TABLE sample ADD CONSTRAINT a_first CHECK (a > 5);
+--error 23514
+INSERT INTO sample VALUES (-1);
+--echo first [$pg_error_constraint]
+DROP TABLE sample;
+CREATE TABLE replacement (a int NOT NULL);
+ALTER TABLE replacement ALTER a DROP NOT NULL, ADD PRIMARY KEY (a), ADD CONSTRAINT named NOT NULL a;
+SELECT conname, convalidated FROM pg_constraint WHERE conrelid='replacement'::regclass AND contype='n';
+DROP TABLE replacement;

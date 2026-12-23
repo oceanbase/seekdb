@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TABLE edge(a int, b int);
+CREATE TABLE vertex(id int PRIMARY KEY, parent int, rank_no int);
+INSERT INTO edge VALUES(1,2),(2,3),(3,1),(1,4);
+INSERT INTO vertex VALUES(1,5,2),(2,5,1),(3,6,0);
+SELECT e.a,e.b FROM edge e WHERE EXISTS (SELECT 1 FROM vertex x JOIN vertex y ON y.parent=x.parent AND y.rank_no<x.rank_no WHERE x.id=e.a AND y.id=e.b) ORDER BY e.a,e.b;
+CREATE VIEW uncovered AS SELECT e.a,e.b FROM edge e WHERE NOT EXISTS (SELECT 1 FROM vertex x JOIN vertex y ON x.parent=y.parent AND y.rank_no<x.rank_no WHERE x.id=e.a AND y.id=e.b);
+SELECT a,b FROM uncovered ORDER BY a,b;
+SELECT a,b FROM uncovered UNION ALL SELECT 1,2 ORDER BY a,b;
+DROP VIEW uncovered;
+DROP TABLE vertex;
+DROP TABLE edge;

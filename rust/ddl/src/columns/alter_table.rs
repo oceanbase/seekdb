@@ -27,6 +27,11 @@ struct PreparedAlter<'a> {
     rebuilds: Vec<catalog::PartitionKeyRebuild>,
 }
 
+struct RequiredValidation {
+    id: catalog::Oid,
+    set_local: bool,
+}
+
 enum ForeignChange {
     Alter { id: catalog::Oid, timing: Option<catalog::ConstraintTiming>, enforced: Option<bool> },
     Validate(catalog::Oid),
@@ -42,7 +47,7 @@ pub(super) struct RelationChanges<'a> {
     retained_columns: Vec<Vec<u8>>,
     pub(super) retained_checks: Vec<Vec<u8>>,
     pub(super) retained_requirements: Vec<Vec<u8>>,
-    required_validations: Vec<catalog::Oid>,
+    required_validations: Vec<RequiredValidation>,
     options: Vec<catalog::RelationOption<'a>>,
     persistence: Option<(bool, i64)>,
 }
@@ -126,11 +131,23 @@ impl<'a> Alteration<'a> {
         Ok(())
     }
 
-    pub fn check_set_not_null(&mut self, table: &LockedTable<'_>, name: &[u8]) -> error::Result<()> {
-        if let Some(id) = table.catalog.pending_not_null(table.target, name)? {
-            self.relation.required_validations.push(id);
+    pub(super) fn existing_not_null(
+        &mut self, table: &LockedTable<'_>, name: &[u8], only: bool,
+    ) -> error::Result<bool> {
+        if self.column(name).is_some_and(|c| self.dropped_requirements.contains(&c.storage.id)) {
+            return Ok(false);
         }
-        Ok(())
+        let Some(id) = table.catalog.existing_not_null(table.root, table.target, name, only)? else {
+            return Ok(false);
+        };
+        if table.root.oid() == table.target.oid() {
+            self.relation.required_validations.push(RequiredValidation { id, set_local: true });
+        } else if !table.target.ordinary() {
+            // A partition with a local constraint still needs to acquire
+            // membership when the parent first becomes NOT NULL.
+            self.layout_changed = true;
+        }
+        Ok(true)
     }
 
     pub fn validate_constraint(&mut self, table: &LockedTable<'_>, name: &'a [u8]) -> error::Result<()> {
@@ -149,7 +166,7 @@ impl<'a> Alteration<'a> {
         match table.catalog.validation_target(table.root.oid(), name)? {
             catalog::ValidationTarget::NotNull(id) => {
                 if table.target.oid() == table.root.oid() {
-                    self.relation.required_validations.push(id);
+                    self.relation.required_validations.push(RequiredValidation { id, set_local: false });
                 }
             }
             catalog::ValidationTarget::ForeignKey { id, .. } => {
@@ -190,12 +207,18 @@ impl<'a> Alteration<'a> {
 }
 
 #[derive(Default)]
+pub struct AlterNotices {
+    pub merged: Vec<String>,
+    pub cascaded: Vec<String>,
+}
+
+#[derive(Default)]
 struct RowPhase<'a> {
     foreign_keys: Vec<catalog::ForeignKey>,
     rows: Vec<RowWork<'a>>,
     indexes: Vec<catalog::IndexBuild>,
     record_indexes: catalog::RecordIndexes,
-    merged: Vec<String>,
+    notices: AlterNotices,
 }
 
 impl<'bind> PreparedAlter<'bind> {
@@ -203,7 +226,7 @@ impl<'bind> PreparedAlter<'bind> {
         catalog: &CatalogEdit<'_>,
         tree: catalog::LockedTree,
         mode: AlterMode,
-        mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<bool>,
+        mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
     ) -> error::Result<Option<Self>> {
         let catalog::LockedTree {
             parents,
@@ -270,7 +293,21 @@ impl<'bind> PreparedAlter<'bind> {
                     }
                 }
             }
-            let mut plan = locked.plan(mode, inherit_checks, owner, &required_by_primary, &mut prepare)?;
+            let mut plan = locked.plan(mode, inherit_checks, owner, &required_by_primary, &mut |locked, plan| {
+                prepare(locked, plan)?;
+                // The index tree will attach this local primary index after all
+                // leaf rewrites are staged. Reuse any existing compatible key.
+                if target.has_storage() && target.is_partition() && plan.schema.primary_key().is_none() {
+                    if let Some(key) = partition_keys.iter().find(|key| key.primary && !key.only
+                        && key.timing == catalog::ConstraintTiming::Immediate)
+                    {
+                        let mut local = key.clone();
+                        local.generated = true;
+                        plan.unique.push(local);
+                    }
+                }
+                Ok(())
+            })?;
             if let Some(plan) = &mut plan {
                 // A new primary key implies NOT NULL throughout the tree.
                 // Only declarative partitions also inherit its backing index.
@@ -279,9 +316,8 @@ impl<'bind> PreparedAlter<'bind> {
                         only_primary = key.only;
                         required_by_primary.clone_from(&key.columns);
                     } else if root.schema().primary_key().is_none() {
-                        if let Some((_, key)) = plan.schema.primary_key() {
-                            required_by_primary.push(key.definition.name.clone());
-                        }
+                        required_by_primary.extend(plan.schema.primary_columns().into_iter()
+                            .map(|(_, key)| key.definition.name.clone()));
                     }
                     catalog.check_primary_requirements(target, &required_by_primary)?;
                 }
@@ -297,8 +333,7 @@ impl<'bind> PreparedAlter<'bind> {
                     }
                 }
                 if index < parents.len()
-                    && (!plan.expressions.generated.is_empty()
-                        || !plan.serials.is_empty()
+                    && (!plan.serials.is_empty()
                         || !plan.unique.is_empty()
                         || plan.schema.primary_key().is_some())
                 {
@@ -348,14 +383,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         expected: RelationVersion,
         mode: AlterMode,
-        mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<bool>,
-    ) -> error::Result<Vec<String>> {
+        mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
+    ) -> error::Result<AlterNotices> {
         self.execute(|catalog| {
             let tree = catalog.lock_alteration(name, expected, mode.lock())?;
             let mut changes = RelationChanges::default();
             let layout = PreparedAlter::prepare(&catalog, tree, mode, |locked, plan| {
-                self.check_pending_triggers(locked.target.oid(), locked.target.name(), "ALTER TABLE")?;
-                let changed = prepare(locked, plan)?;
+                self.check_relation_use(locked.target.oid(), locked.target.name(), "ALTER TABLE")?;
+                prepare(locked, plan)?;
                 if locked.target.oid() == expected.oid {
                     changes = std::mem::take(&mut plan.relation);
                 } else if !plan.relation.retained_columns.is_empty()
@@ -370,13 +405,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 {
                     return Err(catalog::Error::InvalidCatalog.into());
                 }
-                Ok(changed)
+                Ok(())
             })?;
             // Foreign key changes also affect action triggers on the referenced table.
             for &parent in &changes.foreign_parents {
                 let name = catalog.lock_referenced_for_change(parent)?;
-                self.check_inactive(parent, &name, "ALTER TABLE")?;
-                self.check_pending_triggers(parent, &name, "ALTER TABLE")?;
+                self.check_relation_use(parent, &name, "ALTER TABLE")?;
             }
             let mut work = match layout {
                 Some(plan) => self.stage_tables(&catalog, name, plan, &changes.retained_columns)?,
@@ -403,9 +437,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             if !changes.options.is_empty() {
                 self.with_catalog(|edit| Ok(edit.alter_options(name, &changes.options)?))?;
             }
-            let merged = self.finish_alter(work)?;
-            for id in changes.required_validations {
-                self.validate_required(id)?;
+            let notices = self.finish_alter(work)?;
+            for requirement in changes.required_validations {
+                self.validate_required(requirement)?;
             }
             // ADD COLUMN acquires sequence ownership after the persistence
             // change. ADD IDENTITY on an existing column acquires it before.
@@ -414,22 +448,19 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     self.apply_persistence(edit.stage_persistence(name, unlogged, Some(original_columns))?)
                 })?;
             }
-            Ok(merged)
+            Ok(notices)
         })
     }
 
-    fn validate_required(&self, id: catalog::Oid) -> error::Result<()> {
-        let scans = self.with_catalog(|edit| Ok(edit.stage_required_validation(id)?))?;
+    fn validate_required(&self, requirement: RequiredValidation) -> error::Result<()> {
+        let scans = self.with_catalog(|edit| Ok(edit.stage_required_validation(requirement.id, requirement.set_local)?))?;
         if scans.is_empty() { return Ok(()); }
         for (table, slot) in scans {
             let source = self.storage.read(table.leaf()?.base.tablet)?;
             let mut rows = row_store::scan(table.codec(), &source, None, None)?;
             while let Some(row) = rows.advance()? {
                 if row.values()[slot].is_null() {
-                    let name = &table.codec().columns()[slot].name;
-                    return Err(catalog::Error::ExistingNull(
-                        String::from_utf8_lossy(name).into_owned(), table.name.clone(),
-                    ).into());
+                    return Err(table.existing_null(slot).into());
                 }
             }
         }
@@ -457,7 +488,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             mut tables,
             owners,
         } = tree;
-        let mut merged = Vec::new();
+        let mut notices = AlterNotices::default();
         // Stage every target's catalog changes before reading any of
         // their rows. A conflict on a later partition must win over an
         // earlier partition's data error.
@@ -467,8 +498,31 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         catalog.lock_foreign_relations(&recheck)?;
         let refresh = !deletions.is_empty() || !parents.is_empty();
         if !deletions.is_empty() {
-            let closure = catalog.plan_deletions(deletions.into_iter())?;
+            let closure = catalog.plan_deletions(deletions.iter().copied())?;
+            if deletions.iter().any(|(_, mode)| *mode == DropBehavior::Cascade) {
+                let roots: Vec<_> = deletions.iter().map(|(root, _)| *root).collect();
+                notices.cascaded = closure.cascade_notices(&roots, self.path)?;
+            }
             for (edit, plan) in tables.iter().zip(&mut plans[parents.len()..]) {
+                // A parent constraint drop or DROP COLUMN of an INCLUDE
+                // attribute can remove the primary index through dependencies.
+                if closure.drops_clustered_primary(edit) {
+                    if plan.is_none() {
+                        *plan = Some(Alteration::new(edit.columns())?);
+                    }
+                    let plan = plan.as_mut().ok_or(catalog::Error::InvalidCatalog)?;
+                    if plan.schema.primary_key().is_some() && !plan.replacing_primary {
+                        if let Some(key) = rebuilds.iter().find(|rebuild| rebuild.key.primary) {
+                            plan.primary_include.clone_from(&key.key.include);
+                        } else {
+                            plan.schema.use_row_id().map_err(|_| catalog::Error::InvalidCatalog)?;
+                        }
+                        if plan.schema.generation == edit.table().schema().generation {
+                            plan.schema.generation = plan.schema.generation.checked_add(1)
+                                .ok_or(catalog::Error::IdExhausted)?;
+                        }
+                    }
+                }
                 if let Some(plan) = plan {
                     closure.apply_column_drops(edit.table().oid, &mut plan.schema)?;
                 }
@@ -489,7 +543,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     mode,
                     &mut plans[i + 1..],
                     inherited,
-                    &mut merged,
+                    &mut notices.merged,
                     &mut record_indexes,
                 )?
             } else {
@@ -498,6 +552,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             requirements.push(required);
         }
         let mut check_names = Vec::new();
+        let mut ordinary_names = Vec::<NotNullName>::new();
         for (edit, plan) in tables
             .into_iter()
             .zip(plans.into_iter().skip(parents.len()))
@@ -506,18 +561,31 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 .get(&edit.table().oid)
                 .and_then(|&id| requirements[id].as_deref());
             let Some(mut plan) = plan else { continue };
+            // Ordinary parents and leaves share the same staging loop.
+            // Use the actual root name, including any collision suffix.
+            let table_id = edit.table().oid;
+            let collect_names = !descendants.is_empty() && !edit.columns().inherited()
+                && mode == AlterMode::Definition;
+            for name in plan.not_null.iter_mut().filter(|n| n.constraint.is_empty()) {
+                if let Some(parent) = ordinary_names.iter().find(|n| n.column == name.column && !n.no_inherit) {
+                    name.constraint.clone_from(&parent.constraint);
+                }
+            }
             let serials = std::mem::take(&mut plan.serials);
             let next = if mode != AlterMode::Definition {
                 self.stage_validation(edit, plan)?
             } else if !refresh && serials.is_empty() {
-                self.stage_alteration(catalog, edit, plan, None, &mut merged, &mut check_names, &mut record_indexes)?
+                self.stage_alteration(catalog, edit, plan, None, &mut notices.merged, &mut check_names, &mut record_indexes)?
             } else {
                 // See our own deletes and prior targets before reconciling
                 // constraint and index names.
                 self.with_catalog(|catalog| {
-                    self.stage_alteration(&catalog, edit, plan, inherited, &mut merged, &mut check_names, &mut record_indexes)
+                    self.stage_alteration(&catalog, edit, plan, inherited, &mut notices.merged, &mut check_names, &mut record_indexes)
                 })?
             };
+            if collect_names {
+                ordinary_names = self.with_catalog(|edit| Ok(edit.requirement_names(table_id)?))?;
+            }
             work.extend(next);
             self.own_sequences(name, &serials)?;
         }
@@ -552,11 +620,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             rows: work,
             indexes,
             record_indexes,
-            merged,
+            notices,
         })
     }
 
-    fn finish_alter(&self, work: RowPhase<'_>) -> error::Result<Vec<String>> {
+    fn finish_alter(&self, work: RowPhase<'_>) -> error::Result<AlterNotices> {
         for task in work.rows {
             self.apply_rows(task)?;
         }
@@ -565,6 +633,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         for fk in work.foreign_keys {
             self.validate_foreign_key(fk)?;
         }
-        Ok(work.merged)
+        Ok(work.notices)
     }
 }

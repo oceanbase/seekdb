@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE prices(k int PRIMARY KEY, v int);
+CREATE TABLE changes(id serial, name text, qty int, amount bigint);
+--delimiter //
+CREATE FUNCTION created() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO changes(name, qty, amount) SELECT TG_NAME,count(*), sum(v) FROM inserted;
+  RETURN NULL;
+END;
+$$//
+CREATE FUNCTION compare_prices() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO changes(name, qty, amount)
+    SELECT TG_NAME,count(*),sum(n.v-o.v) FROM before_rows o JOIN after_rows n ON n.k=o.k;
+  RETURN NULL;
+END;
+$$//
+CREATE FUNCTION audit_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO changes(name, qty, amount)
+    SELECT TG_NAME, NEW.k, sum(v) FROM written;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER ins AFTER INSERT ON prices REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION created();
+CREATE TRIGGER delta AFTER UPDATE ON prices REFERENCING NEW TABLE AS after_rows OLD TABLE AS before_rows FOR EACH STATEMENT EXECUTE FUNCTION compare_prices();
+CREATE TRIGGER each_price AFTER UPDATE ON prices REFERENCING NEW TABLE AS written FOR EACH ROW EXECUTE FUNCTION audit_update();
+--kill
+--start
+SELECT tgoldtable,tgnewtable,pg_get_triggerdef(oid) AS def FROM pg_trigger WHERE tgname='delta';
+INSERT INTO prices VALUES(1,20),(2,40);
+UPDATE prices SET v=v+1;
+UPDATE prices SET v=0 WHERE false;
+INSERT INTO prices VALUES(3,15),(1,25) ON CONFLICT (k) DO UPDATE SET v=excluded.v;
+SELECT name,qty,amount FROM changes ORDER BY id;
+DROP TABLE prices,changes;
+DROP FUNCTION created(),compare_prices(),audit_update();

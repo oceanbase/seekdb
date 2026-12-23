@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE headline (item int, label text);
+CREATE TEMP TABLE ledger (item int, cost int);
+INSERT INTO headline VALUES(8,'new'),(1,'old');
+INSERT INTO ledger VALUES(8,90),(1,30),(8,80);
+SELECT * FROM headline h CROSS JOIN ledger l ORDER BY 1,2,3,4;
+SELECT label, cost FROM headline h JOIN ledger l ON h.item<=l.item ORDER BY 1,2;
+SELECT label, l.cost, r.cost FROM headline h CROSS JOIN ledger l CROSS JOIN ledger r ORDER BY 1,2,3;
+SELECT * FROM headline JOIN ledger USING(item) ORDER BY 1,2,3;

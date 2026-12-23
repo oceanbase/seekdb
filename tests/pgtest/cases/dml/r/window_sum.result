@@ -1,0 +1,21 @@
+id	subtotal	filled	exact_total
+1	4	1	9223372036854775809
+2	4	1	9223372036854775809
+3	NULL	0	NULL
+4	-3	1	-20
+id	total	paid
+1	1	1.50
+2	1	1.50
+3	1	NULL
+4	1	9.50
+id	positive	skipped
+1	4	NULL
+adjusted	n
+2	4
+g	n	total
+1	2	4
+2	1	4
+NULL	1	4
+total
+605550
+empty_result

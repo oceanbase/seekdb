@@ -1,0 +1,6 @@
+same_value	different	null_pair	one_null
+t	t	t	t
+same_value	different	null_pair	one_null
+t	t	t	t
+new_type
+bigint

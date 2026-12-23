@@ -1,0 +1,38 @@
+--disable_query_log
+SET enable_partitionwise_join=on;
+CREATE TABLE trips(route_id int, wanted int) PARTITION BY RANGE(route_id);
+CREATE TABLE east_trips PARTITION OF trips FOR VALUES FROM (10) TO (20);
+CREATE TABLE west_trips PARTITION OF trips FOR VALUES FROM (0) TO (10);
+CREATE TABLE offers(tariff int, route_id int) PARTITION BY RANGE(route_id);
+CREATE TABLE west_offers PARTITION OF offers FOR VALUES FROM (0) TO (10);
+CREATE TABLE east_offers PARTITION OF offers FOR VALUES FROM (10) TO (20);
+CREATE INDEX west_routes ON west_offers(route_id);
+CREATE INDEX east_routes ON east_offers(route_id);
+INSERT INTO trips SELECT i%20, i%4 FROM generate_series(1,140) AS i;
+INSERT INTO trips VALUES(1,NULL),(2,2),(11,3),(12,NULL);
+INSERT INTO offers VALUES(1,1),(1,1),(2,1),(2,2),(2,3),(NULL,7),(3,11),(3,11),(1,17),(2,18);
+ANALYZE trips;
+ANALYZE offers;
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM trips d LEFT JOIN LATERAL
+  (SELECT o.route_id, d.wanted AS price, o.tariff FROM offers o) s
+  ON s.route_id=d.route_id WHERE s.tariff=s.price;
+SELECT count(*) FROM trips d LEFT JOIN LATERAL
+  (SELECT o.route_id, d.wanted AS price, o.tariff FROM offers o) s
+  ON s.route_id=d.route_id WHERE s.tariff=s.price;
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM trips d LEFT JOIN LATERAL
+  (SELECT o.route_id, d.wanted AS price, o.tariff FROM offers o) s
+  ON d.route_id=s.route_id WHERE s.price=s.route_id;
+SELECT count(*) FROM trips d LEFT JOIN LATERAL
+  (SELECT o.route_id, d.wanted AS price, o.tariff FROM offers o) s
+  ON d.route_id=s.route_id WHERE s.price=s.route_id;
+SELECT count(*) FROM trips d LEFT JOIN LATERAL
+  (SELECT o.route_id, d.wanted AS price, o.tariff FROM offers o) s
+  ON d.route_id=s.route_id AND s.tariff>1 WHERE s.price=s.tariff;
+SET enable_partitionwise_join=off;
+SELECT count(*) FROM trips d LEFT JOIN LATERAL
+  (SELECT o.route_id, d.wanted AS price, o.tariff FROM offers o) s
+  ON s.route_id=d.route_id WHERE s.tariff=s.price;
+RESET enable_partitionwise_join;
+DROP TABLE offers,trips;

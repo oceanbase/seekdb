@@ -1,0 +1,46 @@
+--disable_query_log
+CREATE ROLE fkchild;
+CREATE ROLE fkcaller;
+CREATE TABLE parent(k int PRIMARY KEY);
+CREATE TABLE child(i int, fk int REFERENCES parent ON UPDATE CASCADE ON DELETE SET NULL);
+CREATE TABLE audit(n serial, kind text, actor text, depth int, total bigint);
+GRANT INSERT ON audit TO fkchild;
+GRANT USAGE ON SEQUENCE audit_n_seq TO fkchild;
+--delimiter //
+CREATE FUNCTION trace_action() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit(kind,actor,depth,total) VALUES(TG_NAME,current_user,pg_trigger_depth(),NEW.fk);
+  RETURN NEW;
+END;
+$$//
+CREATE FUNCTION trace_batch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit(kind,actor,depth,total) SELECT TG_NAME,current_user,pg_trigger_depth(),sum(fk) FROM updated;
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER bs BEFORE UPDATE OF fk ON child FOR EACH STATEMENT EXECUTE FUNCTION trace_action();
+CREATE TRIGGER br BEFORE UPDATE OF fk ON child FOR EACH ROW EXECUTE FUNCTION trace_action();
+CREATE TRIGGER ar AFTER UPDATE ON child FOR EACH ROW EXECUTE FUNCTION trace_action();
+CREATE TRIGGER final AFTER UPDATE ON child REFERENCING NEW TABLE AS updated FOR EACH STATEMENT EXECUTE FUNCTION trace_batch();
+INSERT INTO parent VALUES(1),(2);
+INSERT INTO child VALUES(10,1),(20,2);
+ALTER TABLE child OWNER TO fkchild;
+GRANT SELECT,UPDATE,DELETE ON parent TO fkcaller;
+BEGIN;
+SET LOCAL ROLE fkcaller;
+UPDATE parent SET k=k+10;
+SELECT current_user,pg_trigger_depth();
+RESET ROLE;
+SELECT kind,actor,depth,total FROM audit ORDER BY n;
+ROLLBACK;
+SELECT i,fk FROM child ORDER BY i;
+SET ROLE fkcaller;
+DELETE FROM parent;
+RESET ROLE;
+SELECT kind,actor,depth,total FROM audit ORDER BY n;
+SELECT i,fk FROM child ORDER BY i;
+DROP TABLE audit,child,parent;
+DROP FUNCTION trace_action(),trace_batch();
+DROP ROLE fkchild,fkcaller;

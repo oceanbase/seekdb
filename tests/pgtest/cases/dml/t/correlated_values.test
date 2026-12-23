@@ -1,0 +1,20 @@
+--disable_query_log
+create temp table pairs(a int,b int);
+insert into pairs values (0,8),(1,1),(2,7),(3,null),(null,1),(5,5);
+select * from pairs t where a in (values(0),(t.b)) order by a;
+select * from pairs t where a not in (values(0),(t.b)) order by a;
+select * from pairs t where a in (values(0),(t.b) offset 1) order by a;
+select * from pairs t where (a,b) in (values(0,8),(t.b,t.a)) order by a;
+select * from pairs t where a in (values(0),((2 in (select c.a from pairs c where c.a = t.a))::int)) order by a;
+select * from pairs t where a in (values(0),((1 in (select c.a from pairs c where c.a = t.a))::int)) order by a;
+select t.a, s.a from pairs t, lateral (select * from pairs c where c.a in (values (t.b),(1))) s order by t.a, s.a;
+select a, a in (values (0),(b)) from pairs order by a;
+create temp table terms(i int);
+insert into terms values (1),(2),(null);
+explain (costs off) select * from terms t where 1.0::integer in (values(1),(3));
+explain (costs off) select * from terms t where 2 in (values (1),(3));
+explain (costs off) select * from terms where 2 in (values (1),(NULL));
+select * from terms where 1.0::integer in (values (1),(NULL)) order by i;
+select * from terms where 1::int not in (values (3),(NULL)) order by i;
+select * from terms where 2 in (values (1),(3)) order by i;
+explain (analyze, format json) select count(*) from terms where 2 in (values (1),(3));

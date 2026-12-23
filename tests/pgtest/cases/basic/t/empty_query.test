@@ -1,0 +1,10 @@
+--disable_query_log
+--eval -- ping
+--eval /* empty */
+--eval /* outer /* inner */ end */
+--eval --no-space
+BEGIN;
+--eval /* a comment */ ; -- still empty
+SELECT 42 AS n;
+COMMIT;
+SELECT /* value */ 7 AS n;

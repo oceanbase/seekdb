@@ -1,0 +1,18 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE waiting_type(id int PRIMARY KEY, v int);
+INSERT INTO waiting_type VALUES (1,5);
+BEGIN;
+ALTER TABLE waiting_type ADD delta int DEFAULT 9;
+--switch waiter
+--send
+ALTER TABLE waiting_type ALTER v TYPE bigint USING v + delta;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT v,pg_typeof(v),delta FROM waiting_type;
+--disconnect waiter
+--disconnect observer
+--switch default
+DROP TABLE waiting_type;

@@ -1,0 +1,17 @@
+--disable_query_log
+begin;
+create temp table dr(k int,b int);
+create temp table lk(k int,v int);
+insert into dr values(1,9),(1,7),(2,8),(3,4),(4,9),(null,0);
+insert into lk values(1,11),(2,NULL),(4,44),(null,55);
+select d.k,(select i.v from lk i where i.k=d.k) as v from dr d order by 1;
+explain (costs off,verbose) select d.k,(select i.v from lk i where i.k=d.k) from dr d;
+explain (analyze,format json) select d.k,(select i.v from lk i where i.k=d.k) from dr d;
+explain (analyze,buffers off,costs off,timing off,summary off) select d.k,(select i.v from lk i where i.k=d.k) from dr d where d.k=2;
+explain (analyze,buffers off,costs off,timing off,summary off) select d.k,(select i.v from lk i where i.k=d.k) from dr d where d.k=3;
+explain (analyze,buffers off,costs off,timing off,summary off) select case when d.b<0 then (select i.v from lk i where i.k=d.k) end from dr d;
+explain (analyze,buffers off,costs off,timing off,summary off) select d.k,(select i.v from lk i where i.k=d.k+1 limit 1) from dr d limit 1;
+select d.k,exists(select 1 from lk i where i.k=d.k) as matched from dr d order by 1;
+explain (analyze,format json) select d.k,exists(select 1 from lk i where i.k=d.k) from dr d;
+explain (analyze,buffers off,costs off,timing off,summary off) select d.k,exists(select 1 from lk i where i.k=d.k) from dr d where d.k is null;
+rollback;

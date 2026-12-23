@@ -1,0 +1,17 @@
+tenant	code	payload
+1	01	10
+1	1	11
+2	01	12
+relname	relfilenode
+pk_rekey	0
+rekey_copy_pkey	0
+indkey	indnkeyatts
+3 1 2	2
+tenant	code	payload
+2	1	12
+tenant	code	payload
+1	1	10
+tenant	code
+1	1
+1	1
+2	1

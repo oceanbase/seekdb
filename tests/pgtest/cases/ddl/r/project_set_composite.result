@@ -1,0 +1,16 @@
+prices
+(3.142,3.1)
+cost	unit
+3.142	3.1
+Warnings:
+NOTICE	00000	function "items" will be effectively temporary
+items
+("a,b",3)
+(c,)
+item	qty
+a,b	3
+c	NULL
+items	generate_series
+("a,b",3)	1
+(c,)	2
+NULL	3

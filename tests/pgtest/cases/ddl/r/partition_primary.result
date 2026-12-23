@@ -1,0 +1,9 @@
+conrelid	conname	conislocal	coninhcount	connoinherit
+kid0	kid0_k_not_null	t	1	f
+kid0	kid0_pkey	f	1	t
+kid1	kid1_pkey	f	1	f
+kid	kid_k_not_null	t	0	f
+kid1	kid_k_not_null	f	1	f
+kid	kid_pkey	t	0	t
+indexes
+0

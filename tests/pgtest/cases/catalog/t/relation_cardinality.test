@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TEMP TABLE stock(code integer);
+INSERT INTO stock VALUES (7),(9);
+ANALYZE stock;
+SELECT reltuples FROM pg_class WHERE oid = 'stock'::regclass;
+BEGIN;
+MERGE INTO pg_class c USING (SELECT 'stock'::regclass AS tab) s ON s.tab=c.oid
+WHEN MATCHED THEN UPDATE SET reltuples=c.reltuples*2 RETURNING old.reltuples, new.reltuples,s.tab;
+CREATE TEMP VIEW counts AS SELECT oid,reltuples AS n FROM pg_class;
+MERGE INTO counts c USING pg_namespace ns ON ns.oid = c.oid
+WHEN MATCHED AND false THEN UPDATE SET n=20;
+MERGE INTO counts c USING (SELECT 'stock'::regclass AS tab) s ON s.tab=c.oid
+WHEN MATCHED THEN UPDATE SET n=n-0.5 RETURNING c.n;
+SELECT reltuples FROM pg_class WHERE oid = 'stock'::regclass;
+ROLLBACK;
+SELECT reltuples FROM pg_class WHERE oid = 'stock'::regclass;
+--error 0A000
+UPDATE pg_class SET relname='new_stock' WHERE false;
+CREATE TEMP VIEW visible_names AS SELECT oid, relname FROM pg_class;
+--error 0A000
+UPDATE visible_names SET relname='new_stock' WHERE oid='stock'::regclass;
+CREATE ROLE card_reader;
+SET ROLE card_reader;
+--error 42501
+UPDATE pg_class SET reltuples=5 WHERE false;
+RESET ROLE;
+DROP ROLE card_reader;

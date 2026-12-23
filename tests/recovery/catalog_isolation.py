@@ -52,6 +52,49 @@ def compare_rebinding(a, b, outcomes):
     a.execute("DROP TABLE ddl_binding, ddl_archived")
 
 
+def compare_column_dependencies(db, outcomes):
+    db.execute("CREATE TABLE drop_source(x int DEFAULT 9, y int)")
+    db.execute("CREATE VIEW drop_first AS SELECT x FROM drop_source")
+    db.execute("CREATE VIEW drop_second AS SELECT x FROM drop_first")
+    command = "ALTER TABLE drop_source DROP COLUMN x"
+    try:
+        db.execute(command)
+    except psycopg.errors.DependentObjectsStillExist as exc:
+        d = exc.diag
+        outcomes["restrict"] = (exc.sqlstate, d.message_primary, d.message_detail, d.message_hint)
+        assert d.message_detail and d.message_hint
+    else:
+        raise AssertionError("DROP COLUMN ignored dependent views")
+    notices = []
+
+    def record(d):
+        notices.append((d.sqlstate, d.message_primary, d.message_detail))
+
+    db.add_notice_handler(record)
+    try:
+        db.execute(command + " CASCADE")
+    finally:
+        db.remove_notice_handler(record)
+    assert len(notices) == 1 and notices[0][2]
+    outcomes["cascade"] = notices
+    assert execute(db, "SELECT * FROM drop_second") == "42P01"
+    db.execute("DROP TABLE drop_source")
+
+    db.execute("CREATE TABLE tickets(k int GENERATED ALWAYS AS IDENTITY, v int)")
+    db.execute("CREATE TABLE client(n int DEFAULT nextval('tickets_k_seq'))")
+    for sql in ("ALTER TABLE tickets DROP COLUMN k", "DROP TABLE tickets"):
+        try:
+            db.execute(sql)
+        except psycopg.errors.DependentObjectsStillExist as exc:
+            d = exc.diag
+            outcomes[sql] = (exc.sqlstate, d.message_primary, d.message_detail, d.message_hint)
+            assert d.message_detail and "tickets_k_seq" in d.message_detail
+        else:
+            raise AssertionError("DROP ignored a reference to an owned sequence")
+    db.execute("DROP TABLE client")
+    db.execute("DROP TABLE tickets")
+
+
 def protocol_outcomes(open_connection, reference):
     # The SQL schedules live in pgtest/concurrency and ddl.statement_errors.
     outcomes = {}
@@ -61,6 +104,7 @@ def protocol_outcomes(open_connection, reference):
             assert a.info.server_version // 10000 == 19
         assert observer.execute("SELECT pg_backend_pid()").fetchone() == (observer.info.backend_pid,)
         compare_rebinding(a, b, outcomes)
+        compare_column_dependencies(a, outcomes)
         a.execute("CREATE TABLE ddl_race(id INT PRIMARY KEY, v INT)")
         a.execute("INSERT INTO ddl_race VALUES(1,42)")
         a.execute("BEGIN")

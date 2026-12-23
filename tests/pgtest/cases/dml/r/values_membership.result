@@ -1,0 +1,43 @@
+v	label
+1	NULL
+1	apple
+2	foo
+v	label
+v	label
+-1	comma,val
+3	bar
+v	label
+3	bar
+v	label
+-1	comma,val
+1	NULL
+2	foo
+v	label
+1	NULL
+1	apple
+v	label
+1	NULL
+1	apple
+3	bar
+v	label
+2	foo
+v	label
+1	NULL
+1	apple
+v	label
+1	NULL
+1	apple
+2	foo
+v	label
+1	NULL
+1	apple
+v
+v
+v
+2
+v
+1
+1
+3
+currval
+1

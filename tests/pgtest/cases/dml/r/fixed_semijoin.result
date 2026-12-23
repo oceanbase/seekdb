@@ -1,0 +1,43 @@
+QUERY PLAN
+Nested Loop Semi Join
+  ->  Nested Loop
+        ->  Seq Scan on candidates a
+              Filter: (x = 1)
+        ->  Materialize
+              ->  Seq Scan on candidates b
+                    Filter: (y = 2)
+  ->  Materialize
+        ->  Seq Scan on candidates w
+              Filter: ((x = 1) AND (y = 2))
+x	y
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+x	y
+x	y
+1	2
+1	2
+1	9
+QUERY PLAN
+Nested Loop Semi Join
+  ->  Seq Scan on span_b a
+        Filter: (k = 12)
+  ->  Materialize
+        ->  Seq Scan on span_b b
+              Filter: (k = 12)
+k
+12
+12

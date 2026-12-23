@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE target(tid int, balance int);
+INSERT INTO target VALUES(1,10);
+CREATE TABLE events(step serial, line text, changed boolean);
+--delimiter //
+CREATE FUNCTION record_action() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  line text;
+  changed boolean;
+BEGIN
+  SELECT INTO line, changed
+         format('%s %s %s%s', TG_WHEN, TG_OP, TG_LEVEL,
+                CASE WHEN TG_LEVEL='ROW' THEN format(' %s -> %s', OLD, NEW) END),
+         TG_LEVEL='ROW';
+  INSERT INTO events(line, changed) VALUES(line, changed);
+  RETURN NULL;
+END;
+$$//
+CREATE FUNCTION add_delta() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  SELECT INTO NEW.balance OLD.balance + NEW.balance;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER apply BEFORE UPDATE ON target FOR EACH ROW EXECUTE FUNCTION add_delta();
+CREATE TRIGGER log_update AFTER UPDATE ON target FOR EACH ROW EXECUTE FUNCTION record_action();
+CREATE TRIGGER log_updated AFTER UPDATE ON target FOR EACH STATEMENT EXECUTE FUNCTION record_action();
+CREATE TRIGGER log_inserted AFTER INSERT ON target FOR EACH STATEMENT EXECUTE FUNCTION record_action();
+MERGE INTO target t USING (VALUES(1,5)) AS s(id,delta) ON t.tid=s.id
+  WHEN MATCHED THEN UPDATE SET balance=s.delta
+  WHEN NOT MATCHED THEN INSERT VALUES(s.id,s.delta)
+  RETURNING merge_action(),old.balance,new.balance;
+SELECT line,changed FROM events ORDER BY step;
+DROP TABLE events,target;
+DROP FUNCTION record_action(),add_delta();

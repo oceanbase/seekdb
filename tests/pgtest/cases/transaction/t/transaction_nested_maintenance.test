@@ -1,0 +1,16 @@
+--disable_query_log
+create table measured_calc (v int unique);
+insert into measured_calc values (1);
+ANALYZE measured_calc;
+create function try_divisor(int) returns int language plpgsql as 'begin analyze measured_calc; return 12/$1; exception when division_by_zero then return -1; end';
+insert into measured_calc values (try_divisor(0));
+select v from measured_calc order by v;
+select reltuples from pg_class where oid='measured_calc'::regclass;
+select try_divisor(3);
+select reltuples from pg_class where oid='measured_calc'::regclass;
+create function try_vacuum() returns void language plpgsql as 'begin vacuum measured_calc; end';
+--error 25001
+select try_vacuum();
+drop function try_vacuum();
+drop function try_divisor(int);
+drop table measured_calc;

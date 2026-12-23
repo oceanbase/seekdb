@@ -1,0 +1,31 @@
+QUERY PLAN
+Merge Left Join
+  Output: a.id, b.id
+  Merge Cond: (a.id = COALESCE(b.id, '1'::bigint))
+  Filter: (COALESCE(b.id, '1'::bigint) > 0)
+  ->  Sort
+        Output: a.tag, a.id
+        Sort Mode: If Needed
+        Sort Key: a.id
+        ->  Seq Scan on pg_temp.wanted a
+              Output: a.tag, a.id
+  ->  Sort
+        Output: b.id, b.tag, COALESCE(b.id, '1'::bigint)
+        Sort Mode: If Needed
+        Sort Key: COALESCE(b.id, '1'::bigint)
+        ->  Result
+              Output: b.id, b.tag, COALESCE(b.id, '1'::bigint)
+              ->  Seq Scan on pg_temp.supplied b
+                    Output: b.id, b.tag
+id	id
+1	NULL
+3	3
+3	3
+9	NULL
+NULL	NULL
+tag	tag	after_join
+dup	b	3
+dup	c	3
+fallback	a	1
+miss	NULL	1
+null	NULL	1

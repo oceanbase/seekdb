@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table goods(k int,v int);
+create temp table orders(id int,delta int);
+insert into goods values (1,4),(2,5),(3,6);
+insert into orders values(1,-4),(2,7),(4,9),(5,-3);
+explain (verbose,costs off) merge into goods t using orders s on t.k=s.id when matched and t.v+s.delta=0 then delete when matched then update set v=t.v+s.delta when not matched and s.delta>0 then insert values(s.id,s.delta);
+explain (verbose,costs off,format json) merge into goods t using orders s on t.k=s.id when matched and t.v+s.delta=0 then delete when matched then update set v=t.v+s.delta when not matched and s.delta>0 then insert values(s.id,s.delta);
+select * from goods order by k;
+begin;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off,format json) merge into goods t using orders s on t.k=s.id when matched and t.v+s.delta=0 then delete when matched then update set v=t.v+s.delta when not matched and s.delta>0 then insert values(s.id,s.delta);
+select * from goods order by k;
+rollback;
+explain (verbose,costs off,format json) merge into goods t using orders s on t.k=s.id and t.v < -10 when matched then do nothing;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off,format json) merge into goods t using orders s on t.k=s.id and t.v < -10 when matched then do nothing;
+alter table goods add primary key(k);
+analyze goods;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off,format json) merge into goods t using orders s on t.k=s.id when matched then update set v=s.delta returning t.*, 'UPDATE'::text,merge_action(),old,new;
+select * from goods order by k;
+drop table goods,orders;

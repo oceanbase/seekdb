@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE jobs(id int PRIMARY KEY, priority int, state int);
+CREATE TABLE ready(job_id int PRIMARY KEY);
+INSERT INTO jobs VALUES(1,9,0),(2,8,0),(3,7,0),(4,10,0);
+INSERT INTO ready VALUES(1),(2),(3);
+--connect peer
+--switch default
+BEGIN;
+UPDATE jobs SET state=1 WHERE id=(SELECT j.id FROM jobs j WHERE j.state=0 AND EXISTS (SELECT 1 FROM ready r WHERE r.job_id=j.id) ORDER BY j.priority DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id;
+--switch peer
+--error 55P03
+SELECT id FROM jobs WHERE id=1 FOR UPDATE NOWAIT;
+--error 55P03
+UPDATE jobs SET state=7 WHERE id=(SELECT j.id FROM jobs j WHERE j.id=1 LIMIT 1 FOR UPDATE NOWAIT);
+BEGIN;
+UPDATE jobs SET state=2 WHERE id=(SELECT j.id FROM jobs j WHERE j.state=0 AND EXISTS (SELECT 1 FROM ready r WHERE r.job_id=j.id) ORDER BY j.priority DESC LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id;
+--switch default
+SELECT id FROM jobs WHERE state=0 ORDER BY id FOR UPDATE SKIP LOCKED;
+ROLLBACK;
+--switch peer
+UPDATE jobs SET state=2 WHERE id=(SELECT j.id FROM jobs j WHERE j.state=0 AND j.id=1 LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id;
+COMMIT;
+--disconnect peer
+--switch default
+SELECT id,state FROM jobs ORDER BY id;
+UPDATE jobs SET state=9 WHERE id=(SELECT j.id FROM jobs j WHERE j.state=3 LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id;
+SELECT r.job_id, (SELECT j.priority FROM jobs j WHERE j.id=r.job_id LIMIT 1 FOR UPDATE SKIP LOCKED) AS priority FROM ready r ORDER BY r.job_id;
+SELECT r.job_id, (SELECT j.priority FROM jobs j WHERE j.id=r.job_id AND EXISTS (SELECT 1 FROM ready q WHERE q.job_id=j.id) LIMIT 1 FOR UPDATE SKIP LOCKED) AS priority FROM ready r ORDER BY r.job_id;
+CREATE SEQUENCE executions;
+SELECT r.job_id, (SELECT nextval('executions') FROM jobs j WHERE EXISTS (SELECT 1 FROM ready q WHERE q.job_id=j.id) LIMIT 1 FOR UPDATE SKIP LOCKED) AS chosen FROM ready r ORDER BY r.job_id;
+DROP SEQUENCE executions;
+DROP TABLE ready;
+DROP TABLE jobs;

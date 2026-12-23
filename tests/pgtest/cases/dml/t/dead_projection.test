@@ -1,0 +1,36 @@
+--disable_query_log
+create temp table src(n int);
+create temp table keys(id int primary key);
+create temp table driver(d int);
+create temp table copies(k int);
+insert into src values (3),(8);
+insert into keys values (3);
+insert into driver values (21),(22);
+insert into copies values (1);
+explain (verbose,costs off)
+select c1,c2 from (select case when false then keys.id end as c1 from src left join keys on src.n=keys.id) s
+right join driver on false, lateral (select s.c1 as c2 from copies offset 0) t;
+select d,c1,c2 from (select case when false then keys.id else (select src.n) end as c1
+ from src left join keys on src.n=keys.id) s right join driver on true,
+ lateral (select s.c1 as c2 from copies offset 0) t order by 1,2;
+select c1,c2 from (select case when false then keys.id end as c1
+ from src left join keys on src.n=keys.id) s right join driver on false,
+ lateral (select s.c1 as c2 from copies offset 0) t;
+select d,(select s.c1 from copies offset 0) as c2
+ from (select case when false then keys.id else (select src.n) end as c1
+ from src left join keys on src.n=keys.id) s right join driver on true;
+select (select sum(s.c1) from copies)
+ from (select (select src.n) as c1 from src) s right join driver on true;
+select c1,c2 from (select case when false then keys.id else (select src.n) end as c1
+ from src left join keys on src.n=keys.id) s right join driver on true,
+ lateral ((select s.c1 as c2 from copies offset 0) union all (select s.c1 from copies offset 0)) t;
+select t.c2 from (select case when false then keys.id else (select src.n) end as c1
+ from src left join keys on src.n=keys.id) s right join driver on true,
+ lateral ((select (select s.c1) as c2) union all (select (select s.c1))) t;
+select c1,c2 from (select case when false then keys.id else (select src.n) end as c1
+ from src left join keys on src.n=keys.id) s right join driver on false,
+ lateral (select s.c1 as c2 from copies a join copies b on true offset 0) t;
+delete from src;
+select d,(select s.c1 from copies offset 0) as c2
+ from (select case when false then keys.id else (select src.n) end as c1
+ from src left join keys on src.n=keys.id) s right join driver on true;

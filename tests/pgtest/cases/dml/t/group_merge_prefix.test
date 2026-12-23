@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE measures (id int, day int, val int);
+INSERT INTO measures VALUES (2,2,21),(1,1,12),(1,2,14),(2,2,22),(1,1,11),(NULL,1,8);
+SET enable_hashagg=off;
+SET enable_hashjoin=off;
+SET enable_nestloop=off;
+SELECT l.day,l.id,r.id,count(*) FROM measures l JOIN measures r ON l.id=r.id GROUP BY l.day,r.id,l.id;
+SELECT l.day,r.id,l.id,count(*) FROM measures l JOIN measures r ON l.id=r.id GROUP BY l.day,l.id,r.id;
+SELECT l.day,array_agg(l.val ORDER BY l.id,l.val DESC) FROM measures l JOIN measures r ON l.id=r.id GROUP BY l.day;
+RESET enable_nestloop;
+RESET enable_hashjoin;
+CREATE TABLE readings(id int PRIMARY KEY, value int);
+CREATE UNIQUE INDEX readings_value ON readings(value);
+INSERT INTO readings VALUES(1,30),(2,10),(3,20),(4,NULL);
+SET enable_seqscan=off;
+SELECT array_agg(id ORDER BY value),value FROM readings WHERE value < 30 GROUP BY id ORDER BY 2;
+RESET enable_seqscan;
+RESET enable_hashagg;
+DROP TABLE measures,readings;

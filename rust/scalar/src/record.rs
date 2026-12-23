@@ -14,23 +14,22 @@
 
 //! PostgreSQL record text I/O. An empty field is NULL. A quoted empty
 //! string is a non-NULL field. Types come from the snapshot's descriptor.
-use super::{postgres, Error, ScalarValue, ScalarValueView};
+use super::{postgres, Error, ScalarValue};
 use sql_types::{Oid, SqlType};
 
 fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
     values::record::parse(bytes).map_err(|_| Error::InvalidText)
 }
 
-/// A mixed composite satisfies neither IS NULL nor IS NOT NULL.
-pub(super) fn null_test(value: ScalarValueView<'_>, width: usize, expect_null: bool) -> Result<bool, Error> {
-    if value.is_null() {
-        return Ok(expect_null);
-    }
-    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-    if width == 0 && bytes == b"()" {
+/// SQL row null tests look only at the immediate fields. A mixture
+/// of null and nonnull fields satisfies neither predicate.
+pub(super) fn null_test(bytes: Option<&[u8]>, negated: bool, row_width: Option<usize>) -> Result<bool, Error> {
+    let Some(bytes) = bytes else { return Ok(!negated) };
+    // Both an empty record and a single NULL field are encoded as "()".
+    if row_width == Some(0) && bytes == b"()" {
         return Ok(true);
     }
-    Ok(parse(bytes)?.iter().all(|field| field.is_none() == expect_null))
+    Ok(parse(bytes)?.iter().all(|field| field.is_some() == negated))
 }
 
 fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
@@ -38,7 +37,12 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
         return Ok(ScalarValue::NULL);
     };
     let s = String::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-    // A nested composite is already represented by its record text.
+    let ty = ty.base_type();
+    // A composite array uses array quoting around each record. Decoding
+    // the entire array as a single composite loses that outer layer.
+    if ty.record_element().is_some() {
+        return Ok(postgres::text(s));
+    }
     let Some(target) = ty.builtin() else {
         parse(s.as_bytes())?;
         return Ok(postgres::text(s));
@@ -52,7 +56,60 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     postgres::input(s, target, ty.typmod())
 }
 
-pub(super) fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<ScalarValue, Error> {
+pub(super) fn anonymous_order(
+    left: &[u8],
+    right: &[u8],
+    fields: &[(String, SqlType)],
+) -> Result<std::cmp::Ordering, Error> {
+    field_order(left, right, fields.iter().map(|(_, ty)| ty))
+}
+
+/// Record equality and ordering use each field's SQL semantics. Within
+/// a non-null record, NULLs sort after non-NULL fields and tie each other.
+pub(super) fn field_order<'a>(
+    left: &[u8],
+    right: &[u8],
+    types: impl ExactSizeIterator<Item = &'a SqlType>,
+) -> Result<std::cmp::Ordering, Error> {
+    let left = parse(left)?;
+    let right = parse(right)?;
+    if left.len() != types.len() || right.len() != types.len() {
+        return Err(Error::InvalidText);
+    }
+    for ((a, b), ty) in left.into_iter().zip(right).zip(types) {
+        // Nested anonymous records carry their field types in the
+        // expression descriptor. Comparing their rendered text would
+        // lose the type's equality rules and null semantics.
+        if let (Some(fields), Some(a), Some(b)) = (ty.record_fields(), &a, &b) {
+            let order = anonymous_order(a, b, fields)?;
+            if !order.is_eq() {
+                return Ok(order);
+            }
+            continue;
+        }
+        let lhs = decode(a, ty.clone())?;
+        let rhs = decode(b, ty.clone())?;
+        let order = super::compare_for_ordering(lhs.view(ty)?, rhs.view(ty)?, super::NullOrder::Last)?;
+        if !order.is_eq() {
+            return Ok(order);
+        }
+    }
+    Ok(std::cmp::Ordering::Equal)
+}
+
+pub fn expand(value: &ScalarValue, types: Vec<SqlType>) -> Result<Vec<ScalarValue>, Error> {
+    if value.is_null() {
+        return Ok(vec![ScalarValue::NULL; types.len()]);
+    }
+    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let fields = parse(bytes)?;
+    if fields.len() != types.len() {
+        return Err(Error::InvalidText);
+    }
+    fields.into_iter().zip(types).map(|(raw, ty)| decode(raw, ty)).collect()
+}
+
+pub fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<ScalarValue, Error> {
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }
@@ -66,24 +123,132 @@ pub(super) fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<Scal
     )
 }
 
-pub fn normalize(value: &ScalarValue, types: &[SqlType]) -> Result<ScalarValue, Error> {
+/// Evaluate all expressions against the original tuple, but apply edits
+/// in source order. A later path may traverse a record created by an
+/// earlier one. Unwind iteratively even for deeply nested SQL targets.
+pub fn assign<E>(
+    base: &ScalarValue,
+    changes: &[sql_types::postgres::PartialAssignment<E>],
+    max_bytes: usize,
+    evaluate: impl Fn(&E) -> Result<ScalarValue, Error>,
+) -> Result<ScalarValue, Error> {
+    use sql_types::postgres::AssignmentStep::{Element, Field, Jsonb, Subscripts};
+    if let Some([Element { array, .. }]) = changes.first().map(|c| c.path.as_slice()) {
+        if changes.iter().all(|c| matches!(c.path.as_slice(), [Element { array: ty, .. }] if ty == array)) {
+            let edits = changes.iter().map(|change| {
+                let Element { index, .. } = &change.path[0] else { return Err(Error::InvalidProgram) };
+                Ok((evaluate(index)?, evaluate(&change.value)?))
+            });
+            return postgres::assign_array_1d(base, *array, max_bytes, edits);
+        }
+    }
+
+    enum Parent<'a> {
+        Record(Vec<ScalarValue>, &'a [SqlType], usize),
+        Array(ScalarValue, Oid, ScalarValue),
+        Jsonb(ScalarValue, Vec<ScalarValue>),
+        Subscripts(ScalarValue, Oid, sql_types::postgres::ArraySubscripts, Vec<i64>),
+    }
+    let mut current = base.clone();
+    let mut parents = Vec::new();
+    for change in changes {
+        for (level, step) in change.path.iter().enumerate() {
+            match step {
+                Field { slot, fields } => {
+                    let mut values = if let Some(bytes) = current.as_bytes()? {
+                        let fields_text = parse(bytes)?;
+                        if fields_text.len() != fields.len() { return Err(Error::InvalidText); }
+                        fields_text.into_iter().zip(fields).map(|(raw, ty)| {
+                            decode(raw, ty.base_type().clone())
+                        }).collect::<Result<Vec<_>, _>>()?
+                    } else {
+                        vec![ScalarValue::NULL; fields.len()]
+                    };
+                    let field = values.get_mut(*slot).ok_or(Error::InvalidProgram)?;
+                    current = std::mem::replace(field, ScalarValue::NULL);
+                    parents.push(Parent::Record(values, fields, *slot));
+                }
+                Jsonb { bounds } => {
+                    let keys = bounds.iter().map(&evaluate).collect::<Result<Vec<_>, _>>()?;
+                    parents.push(Parent::Jsonb(current, keys));
+                    current = ScalarValue::NULL;
+                }
+                Subscripts { array, spec, bounds } => {
+                    let mut keys = Vec::with_capacity(bounds.len());
+                    for bound in bounds {
+                        let key = evaluate(bound)?.as_i64()?.ok_or_else(|| {
+                            Error::Function(Box::new(sql_error::Diagnostic::error(
+                                sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+                                "array subscript in assignment must not be null",
+                            )))
+                        })?;
+                        keys.push(key);
+                    }
+                    let child = if level + 1 == change.path.len() {
+                        ScalarValue::NULL
+                    } else {
+                        crate::subscript::read(&current,*array,spec,&keys)?
+                    };
+                    parents.push(Parent::Subscripts(current,*array,*spec,keys));
+                    current=child;
+                }
+                Element { array, index } => {
+                    let key = evaluate(index)?;
+                    let child = if level + 1 == change.path.len() {
+                        ScalarValue::NULL
+                    } else {
+                        postgres::array_access(*array, &current, &key, false)?
+                    };
+                    parents.push(Parent::Array(current, *array, key));
+                    current = child;
+                }
+            }
+        }
+        current = evaluate(&change.value)?;
+        while let Some(parent) = parents.pop() {
+            current = match parent {
+                Parent::Record(mut values, fields, slot) => {
+                    values[slot] = current;
+                    construct(values, fields)?
+                }
+                Parent::Jsonb(base, keys) =>
+                    crate::json_subscript::assign(&base, &keys, &current, max_bytes)?,
+                Parent::Subscripts(base, array, spec, keys) =>
+                    crate::subscript::assign(&base, array, &spec, &keys, current, max_bytes)?,
+                Parent::Array(value, array, key) => postgres::assign_array_1d(
+                    &value, array, max_bytes, std::iter::once(Ok((key, current))),
+                )?,
+            };
+        }
+    }
+    Ok(current)
+}
+
+pub fn normalize<E: From<Error>>(
+    value: &ScalarValue,
+    types: &[SqlType],
+    mut check: impl FnMut(Oid, &ScalarValue) -> Result<(), E>,
+) -> Result<ScalarValue, E> {
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }
-    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::TypeMismatch)?;
     if types.is_empty() && bytes == b"()" {
         return Ok(value.clone());
     }
     let fields = parse(bytes)?;
     if fields.len() != types.len() {
-        return Err(Error::InvalidText);
+        return Err(Error::InvalidText.into());
     }
-    let values = fields
-        .into_iter()
-        .zip(types.iter().cloned())
-        .map(|(field, ty)| decode(field, ty))
-        .collect::<Result<Vec<_>, _>>()?;
-    construct(values, types)
+    let mut values = Vec::with_capacity(types.len());
+    for (field, ty) in fields.into_iter().zip(types) {
+        let value = decode(field, ty.clone())?;
+        if ty.is_domain() {
+            check(ty.oid(), &value)?;
+        }
+        values.push(value);
+    }
+    Ok(construct(values, types)?)
 }
 
 pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarValue, Error> {
@@ -95,7 +260,7 @@ pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarVa
         if v.is_null() {
             continue;
         }
-        let ty = ty.builtin().unwrap_or(Oid::TEXT);
+        let ty = ty.base_type().builtin().unwrap_or(Oid::TEXT);
         let s=if ty==Oid::BOOL {if v.as_i64()?==Some(0) {"f".to_owned()} else {"t".to_owned()}} else {postgres::render(v,ty)?};
         values::record::append(&mut result, s.as_bytes());
     }
@@ -139,4 +304,138 @@ pub(super) fn compare<'a, T>(
         }
     }
     Ok(if unknown { Truth::Unknown } else { Truth::from(operator.test(Ordering::Equal)) }.into())
+}
+
+/// A stored row check can render an input record without opening a nested
+/// session. Its descriptor belongs to the same catalog snapshot as the call.
+pub fn json(bytes: &[u8], fields: &[(String, Oid)]) -> Result<String, Error> {
+    let mut values = parse(bytes)?;
+    if fields.is_empty() && bytes == b"()" { values.clear(); }
+    if fields.len() != values.len() { return Err(Error::InvalidText); }
+    let mut output = vec![b'{'];
+    for (i, ((name, ty), value)) in fields.iter().zip(values).enumerate() {
+        if i != 0 { output.push(b','); }
+        json::format::append_string(name.as_bytes(), true, &mut output);
+        output.push(b':');
+        if let Some(value) = value {
+            append_json(&mut output, *ty, &value)?;
+        } else {
+            output.extend_from_slice(b"null");
+        }
+    }
+    output.push(b'}');
+    String::from_utf8(output).map_err(|_| Error::InvalidText)
+}
+
+fn append_json(out: &mut Vec<u8>, ty: Oid, value: &[u8]) -> Result<(), Error> {
+    match ty {
+        Oid::BOOL => out.extend_from_slice(match value {
+            b"t" | b"true" => b"true", b"f" | b"false" => b"false", _ => return Err(Error::InvalidText),
+        }),
+        Oid::JSON | Oid::JSONB => out.extend_from_slice(value),
+        Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::FLOAT4 | Oid::FLOAT8 | Oid::NUMERIC
+            if !matches!(value, b"NaN" | b"Infinity" | b"-Infinity") => out.extend_from_slice(value),
+        _ if ty.array_element().is_some() => {
+            let items = sql_types::postgres::Array::parse(std::str::from_utf8(value).map_err(|_| Error::InvalidText)?, ty)
+                .ok_or(Error::InvalidText)?;
+            out.push(b'[');
+            for (i, item) in items.elements.iter().enumerate() {
+                if i != 0 { out.push(b','); }
+                if let Some(item) = item {
+                    append_json(out, ty.array_element().ok_or(Error::InvalidText)?, item.as_bytes())?;
+                } else {
+                    out.extend_from_slice(b"null");
+                }
+            }
+            out.push(b']');
+        }
+        _ => json::format::append_string(value, true, out),
+    }
+    Ok(())
+}
+
+/// Compare field representations in PostgreSQL's record_image_ops family.
+/// Pass-by-value Datums sort as unsigned words, preserving signed zero.
+pub fn image_order(
+    left: &[u8], right: &[u8], fields: &[(String, SqlType)],
+) -> Result<std::cmp::Ordering, Error> {
+    use std::cmp::Ordering;
+    let left = parse(left)?;
+    let right = parse(right)?;
+    if left.len() != fields.len() || right.len() != fields.len() {
+        return Err(Error::InvalidText);
+    }
+    for ((a, b), (_, ty)) in left.into_iter().zip(right).zip(fields) {
+        let word = |field: Vec<u8>| -> Result<u64, Error> {
+            let value = decode(Some(field), ty.clone())?;
+            Ok(match ty.oid() {
+                Oid::FLOAT8 => value.as_float()?.ok_or(Error::InvalidText)?.to_bits(),
+                Oid::FLOAT4 => u64::from((value.as_float()?.ok_or(Error::InvalidText)? as f32).to_bits()),
+                _ => value.as_i64()?.ok_or(Error::InvalidText)? as u64,
+            })
+        };
+        let cmp = match (a, b) {
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(a), Some(b)) if matches!(ty.oid(), Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) => a.cmp(&b),
+            (Some(a), Some(b)) => word(a)?.cmp(&word(b)?),
+        };
+        if !cmp.is_eq() { return Ok(cmp); }
+    }
+    Ok(Ordering::Equal)
+}
+
+/// Anonymous composite input requires a descriptor, but empty arrays
+/// and arrays containing only NULLs require no record input calls.
+pub fn anonymous_array_input(text: &str) -> Result<ScalarValue, Error> {
+    let array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidText)?;
+    if array.elements.iter().any(Option::is_some) {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "input of anonymous composite types is not implemented",
+        ))));
+    }
+    if array.dimensions.len() > 1 || array.lower() != 1 {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "anonymous record arrays require one dimension starting at 1",
+        ))));
+    }
+    let layouts = vec![Oid::RECORD.sql_type(); array.elements.len()];
+    Ok(ScalarValue::record_array(array.to_string().into_bytes().into(), layouts))
+}
+
+/// Compare one-dimensional arrays of anonymous records with element
+/// descriptors. A path sorts before all of its proper extensions.
+pub fn array_order(
+    left: (&ScalarValue, &[SqlType]), right: (&ScalarValue, &[SqlType]),
+) -> Result<std::cmp::Ordering, Error> {
+    use std::cmp::Ordering;
+    let elements = |(value, types): (&ScalarValue, &[SqlType])| {
+        let text = std::str::from_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)
+            .map_err(|_| Error::InvalidText)?;
+        sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
+            .filter(|a| a.elements.len() == types.len() && a.dimensions.len() <= 1)
+            .map(|a| a.elements).ok_or(Error::InvalidText)
+    };
+    let a = elements(left)?;
+    let b = elements(right)?;
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        let order = match (x, y) {
+            (Some(x), Some(y)) => {
+                let fields = left.1[i].record_fields().ok_or(Error::TypeMismatch)?;
+                let others = right.1[i].record_fields().ok_or(Error::TypeMismatch)?;
+                if !fields.iter().map(|f| f.1.oid()).eq(others.iter().map(|f| f.1.oid())) {
+                    return Err(Error::TypeMismatch);
+                }
+                field_order(x.as_bytes(), y.as_bytes(), fields.iter().map(|f| &f.1))?
+            }
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+        };
+        if !order.is_eq() { return Ok(order); }
+    }
+    Ok(a.len().cmp(&b.len()))
 }

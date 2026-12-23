@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TABLE usage_source (a int, b int, c int GENERATED ALWAYS AS (a + b + a) STORED, d int GENERATED ALWAYS AS (b + 1) VIRTUAL, e int GENERATED ALWAYS AS (55) STORED);
+SELECT table_name, column_name, dependent_column FROM information_schema.column_column_usage WHERE table_schema = 'public' AND table_name = 'usage_source' ORDER BY 2,3;
+CREATE ROLE usage_reader;
+GRANT SELECT ON usage_source TO usage_reader;
+SET ROLE usage_reader;
+SELECT count(*) AS visible FROM information_schema.column_column_usage WHERE table_name = 'usage_source';
+RESET ROLE;
+ALTER TABLE usage_source RENAME COLUMN a TO amount;
+--kill
+--start
+SELECT column_name, dependent_column FROM information_schema.column_column_usage WHERE table_name = 'usage_source' ORDER BY 1,2;
+DROP TABLE usage_source;
+DROP ROLE usage_reader;

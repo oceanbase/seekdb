@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE parent(k int, leaf_req int, root_req int NOT NULL) PARTITION BY LIST(k);
+CREATE TABLE child PARTITION OF parent FOR VALUES IN (1,2);
+ALTER TABLE child ALTER COLUMN leaf_req SET NOT NULL;
+--delimiter //
+CREATE FUNCTION return_as_parent() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN ROW(NEW.k,NEW.leaf_req,NEW.root_req)::parent;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER before_child BEFORE INSERT ON parent FOR EACH ROW EXECUTE FUNCTION return_as_parent();
+INSERT INTO parent VALUES (1,11,111) RETURNING *;
+INSERT INTO child VALUES (2,22,222) RETURNING *;
+--error 23502
+INSERT INTO parent VALUES (1,NULL,333);
+--error 23502
+INSERT INTO child VALUES (2,NULL,444);
+--error 23502
+INSERT INTO parent VALUES (1,33,NULL);
+--error 23502
+INSERT INTO child VALUES (2,44,NULL);
+SELECT * FROM parent ORDER BY k;
+DROP TABLE parent;
+DROP FUNCTION return_as_parent();

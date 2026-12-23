@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table thresholds (n int);
+insert into thresholds values (1),(0),(null),(3);
+create temp table pairs (a int,b int);
+insert into pairs values (0,0),(1,1),(1,0),(1,1),(null,1),(null,null),(0,null);
+explain (costs off) select o.n,(select count(*) from pairs where a=b and a=(1 in (select o.n))::int) from thresholds o order by o.n;
+select o.n,(select count(*) from pairs where a=b and a=(1 in (select o.n))::int) from thresholds o order by o.n;
+select o.n,s.a,s.member from thresholds o cross join lateral (select p.a, p.b in (select n from thresholds where n<=o.n) as member, random() from pairs p) s order by 1,2,3;
+select o.n,s.a,s.member from thresholds o cross join lateral (select p.a, p.b in (select n from thresholds where n<=o.n and n=p.a) as member, random() from pairs p) s order by 1,2,3;
+create temp table numbered(k int, v int);
+insert into numbered select n,n%3 from generate_series(0,1799) n;
+create index numbered_k on numbered(k);
+vacuum analyze numbered;
+explain (verbose, costs off) select sum(s.member::int) from thresholds o cross join lateral (select i.v in (select n from thresholds t where t.n<=o.n) as member, random() as v from numbered i where i.k=o.n) s where o.n>=0;
+select sum(s.member::int) from thresholds o cross join lateral (select i.v in (select n from thresholds t where t.n<=o.n) as member, random() as v from numbered i where i.k=o.n) s where o.n>=0;

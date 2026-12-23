@@ -1,0 +1,19 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE probes (k bigint);
+INSERT INTO probes VALUES (-9223372036854775808), (3), (4), (NULL),(9),(9223372036854775807);
+CREATE TABLE matches (v bigint);
+CREATE INDEX match_idx ON matches(v);
+INSERT INTO matches SELECT i::bigint FROM generate_series(-5000,4999)i;
+INSERT INTO matches VALUES (NULL),(3),(4);
+ANALYZE matches;
+EXPLAIN (COSTS OFF) SELECT k, (SELECT min(v) FROM matches WHERE v > k) FROM probes;
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT k, (SELECT min(v) FROM matches WHERE v > k) FROM probes;
+EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT k, (SELECT min(v) FROM matches WHERE v > k) FROM probes;
+SELECT k, (SELECT min(v) FROM matches WHERE v > k) FROM probes;
+SELECT k, (SELECT max(v) FROM matches WHERE v < k) FROM probes;
+SELECT k, (SELECT max(v) FROM matches WHERE v <= k) FROM probes;
+SET LOCAL enable_sort=off;
+EXPLAIN (COSTS OFF) SELECT k, (SELECT DISTINCT min(p.k) FROM probes p WHERE p.k = t.k) FROM probes t;
+SELECT k, (SELECT DISTINCT min(p.k) FROM probes p WHERE p.k = t.k) FROM probes t;
+ROLLBACK;

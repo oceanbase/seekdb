@@ -1,0 +1,32 @@
+QUERY PLAN
+Update on rule_inventory rule_inventory_1
+  ->  Nested Loop
+        Join Filter: (rule_inventory.serial_no = rule_inventory_1.serial_no)
+        ->  Seq Scan on rule_inventory rule_inventory_1
+        ->  Materialize
+              ->  Seq Scan on rule_inventory
+n	serial_no
+2	3009
+2	NULL
+4	3002
+5	2999
+5	NULL
+7	3000
+n	serial_no
+2	3009
+2	NULL
+4	3002
+5	2999
+5	NULL
+7	3000
+n	serial_no
+2	3009
+2	NULL
+5	2999
+5	6002
+5	NULL
+7	3000
+count	count	count	min	max	sum
+2048	1756	1756	952	2999	2099932
+count
+0

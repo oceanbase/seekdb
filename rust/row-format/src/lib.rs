@@ -15,16 +15,33 @@
 //! Physical row and index layouts shared by relation descriptors and row operations.
 
 use storage_row::TabletId;
+pub use storage_row::RowKey;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexEncoding {
     Signed,
     Tuple,
     Brin,
+    JsonbPath,
+    JsonbOps,
+    Trigram,
+    IntArray,
+    TextPrefix,
+    TextRange,
+    ExclusionOps(sql_types::postgres::ExclusionOps),
+    ScalarHash,
+    RecordHash,
+    RecordArray,
     BigEndianPrefix,
     NamePrefix,
     PackedColumn,
     PackedOid,
+}
+
+impl IndexEncoding {
+    pub fn inverted(self) -> bool {
+        matches!(self, Self::JsonbOps | Self::JsonbPath | Self::Trigram | Self::IntArray | Self::RecordArray)
+    }
 }
 
 /// The base write and every maintained index for a single physical leaf.
@@ -45,13 +62,16 @@ pub struct IndexTarget {
 }
 
 pub mod brin;
+mod trigram;
+pub use trigram::like_trigram;
 mod keys;
-pub use keys::{append as append_key, CoveringKey, equality_key, KeyFormat, KeyPart, RecordKey, UniqueProbe};
+pub use keys::{decode_signed, key, scalar_hash, append as append_key, CoveringKey, equality_key, integer_array, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
 mod expression;
-pub use expression::{RowExpression, RowTransform};
+pub use expression::{RowCall, RowExpression, RowTransform};
 mod codec;
+mod toast;
 
-pub use codec::{decode_default, set_missing_value, key, row_key, RowCodec};
+pub use codec::{decode_default, set_missing_value, row_key, RowCodec};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -69,6 +89,8 @@ pub enum Error {
     NotNull { slot: usize },
     #[error("duplicate key")]
     DuplicateKey { tablet: TabletId },
+    #[error("conflicting exclusion key")]
+    ExclusionConflict { tablet: TabletId, attempted: Vec<String>, existing: Vec<String> },
     #[error("row storage failed: {0}")]
     Engine(error::Error),
 }

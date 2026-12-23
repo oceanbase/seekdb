@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE shelves(id int PRIMARY KEY, shelf int, tag text, n int, live boolean);
+CREATE UNIQUE INDEX shelf_slot ON shelves(shelf, lower(tag)) INCLUDE(n);
+INSERT INTO shelves VALUES(1,2,'Ab',10,true),(2,3,'ab',20,true),(3,2,NULL,30,false);
+INSERT INTO shelves VALUES(4,2,'aB',12,false) ON CONFLICT(lower(tag), shelf) DO UPDATE SET n=EXCLUDED.n RETURNING id, tag, n;
+INSERT INTO shelves VALUES(5,2,'AB',13,true) ON CONFLICT(shelf, (lower(tag))) DO UPDATE SET n=EXCLUDED.n WHERE EXCLUDED.n < shelves.n RETURNING id;
+INSERT INTO shelves VALUES(6,2,NULL,14,true),(7,2,'AB',15,true) ON CONFLICT(shelf,lower(tag)) DO NOTHING RETURNING id;
+--error 42P10
+INSERT INTO shelves VALUES(8,2,'AB',20,true) ON CONFLICT(shelf) DO NOTHING;
+--error 42P10
+INSERT INTO shelves VALUES(8,2,'AB',20,true) ON CONFLICT(shelf,upper(tag)) DO NOTHING;
+--error 23505
+INSERT INTO shelves VALUES(1,5,'other',20,true) ON CONFLICT(shelf,lower(tag)) DO NOTHING;
+--error 21000
+INSERT INTO shelves VALUES(8,3,'Cd',11,true),(9,3,'cd',12,true) ON CONFLICT(shelf,lower(tag)) DO UPDATE SET n=EXCLUDED.n;
+SELECT id,tag,n FROM shelves ORDER BY id;
+DROP TABLE shelves;
+CREATE TABLE entries(id int PRIMARY KEY, bucket int, owner_id uuid, active boolean, n int);
+CREATE UNIQUE INDEX entry_scope ON entries(bucket,COALESCE(owner_id,'00000000-0000-0000-0000-000000000000'::uuid)) WHERE active;
+INSERT INTO entries VALUES(1,2,NULL,false,5),(2,2,NULL,true,8);
+INSERT INTO entries SELECT 3,2,NULL::uuid,true,9 ON CONFLICT (bucket,(COALESCE(owner_id,'00000000-0000-0000-0000-000000000000'::uuid))) WHERE active DO NOTHING;
+INSERT INTO entries VALUES(4,2,'00000000-0000-0000-0000-000000000000',true,12) ON CONFLICT (bucket, COALESCE(owner_id,'00000000-0000-0000-0000-000000000000'::uuid)) WHERE active DO UPDATE SET n=EXCLUDED.n RETURNING id,n;
+--error 42P10
+INSERT INTO entries VALUES(5,2,NULL,true,11) ON CONFLICT (bucket,COALESCE(owner_id,'00000000-0000-0000-0000-000000000001'::uuid)) WHERE active DO NOTHING;
+--error 42P10
+INSERT INTO entries VALUES(5,2,NULL,true,11) ON CONFLICT (bucket,COALESCE(owner_id,'00000000-0000-0000-0000-000000000000'::uuid)) DO NOTHING;
+SELECT id,n FROM entries ORDER BY id;
+DROP TABLE entries;
+CREATE TABLE tags(label text,n int);
+CREATE UNIQUE INDEX folded_tag ON tags(lower(label));
+INSERT INTO tags VALUES('Ab',1) ON CONFLICT(lower(label),lower(label)) DO NOTHING;
+--error 42601
+INSERT INTO tags VALUES('aB',2) ON CONFLICT(lower(label)||'') DO NOTHING;
+INSERT INTO tags VALUES('aB',3) ON CONFLICT((lower(label))) DO UPDATE SET n=EXCLUDED.n RETURNING label,n;
+DROP TABLE tags;

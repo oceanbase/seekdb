@@ -1,0 +1,97 @@
+QUERY PLAN
+Sort
+  Sort Key: o.n
+  ->  Result
+        ->  Seq Scan on thresholds o
+        SubPlan expr_1
+          ->  Aggregate
+                ->  Result
+                      Filter: ((pairs.a = ((1 = ANY (ARRAY(InitPlan array_2))))::integer) AND (pairs.b = ((1 = ANY (ARRAY(InitPlan array_2))))::integer))
+                      InitPlan array_2
+                        ->  Result
+                      ->  Seq Scan on pairs
+n	count
+0	1
+1	2
+3	1
+NULL	0
+n	a	member
+0	0	t
+0	0	NULL
+0	1	f
+0	1	f
+0	1	t
+0	NULL	f
+0	NULL	NULL
+1	0	t
+1	0	NULL
+1	1	t
+1	1	t
+1	1	t
+1	NULL	t
+1	NULL	NULL
+3	0	t
+3	0	NULL
+3	1	t
+3	1	t
+3	1	t
+3	NULL	t
+3	NULL	NULL
+NULL	0	f
+NULL	0	f
+NULL	1	f
+NULL	1	f
+NULL	1	f
+NULL	NULL	f
+NULL	NULL	f
+n	a	member
+0	0	t
+0	0	NULL
+0	1	f
+0	1	f
+0	1	f
+0	NULL	f
+0	NULL	f
+1	0	t
+1	0	NULL
+1	1	f
+1	1	t
+1	1	t
+1	NULL	f
+1	NULL	f
+3	0	t
+3	0	NULL
+3	1	f
+3	1	t
+3	1	t
+3	NULL	f
+3	NULL	f
+NULL	0	f
+NULL	0	f
+NULL	1	f
+NULL	1	f
+NULL	1	f
+NULL	NULL	f
+NULL	NULL	f
+QUERY PLAN
+Aggregate
+  Output: sum(((i.v = ANY (ARRAY(InitPlan array_1))))::integer)
+  ->  Result
+        Output: ((i.v = ANY (ARRAY(InitPlan array_1))))::integer
+        ->  Nested Loop
+              Output: o.n, (i.v = ANY (ARRAY(InitPlan array_1))), random()
+              ->  Seq Scan on pg_temp.thresholds o
+                    Output: o.n
+                    Filter: (o.n >= 0)
+              ->  Result
+                    Output: (i.v = ANY (ARRAY(InitPlan array_1))), random()
+                    Filter: (i.k = o.n)
+                    InitPlan array_1
+                      ->  Seq Scan on pg_temp.thresholds t
+                            Output: t.n
+                            Filter: (t.n <= o.n)
+                    ->  Index Scan using numbered_k on pg_temp.numbered i
+                          Output: i.k, i.v
+                          Index Cond: (i.k = o.n)
+sum
+3

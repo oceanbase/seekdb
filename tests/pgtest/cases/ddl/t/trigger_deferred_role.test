@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE ROLE dispatcher;
+CREATE TABLE packets(k int);
+CREATE TABLE actor(k int,u text);
+--delimiter //
+CREATE FUNCTION remember() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER AS $$
+BEGIN
+  INSERT INTO actor VALUES(NEW.k,current_user);
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE CONSTRAINT TRIGGER remember AFTER INSERT ON packets DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION remember();
+GRANT INSERT ON packets,actor TO dispatcher;
+BEGIN;
+SET ROLE dispatcher;
+INSERT INTO packets VALUES(1);
+RESET ROLE;
+INSERT INTO packets VALUES(2);
+SET ROLE dispatcher;
+COMMIT;
+RESET ROLE;
+SELECT k, u='dispatcher' AS sender, u=session_user AS login FROM actor ORDER BY 1;
+DROP TABLE actor,packets;
+DROP FUNCTION remember();
+DROP ROLE dispatcher;

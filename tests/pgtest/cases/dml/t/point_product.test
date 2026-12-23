@@ -1,0 +1,14 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table pp (id int unique, x int);
+insert into pp values (1,11),(2,22),(null,33),(3,22);
+analyze pp;
+create temp table tags (tag int);
+analyze tags;
+explain (costs off) select * from (select b.id from pp a, pp b where a.id<>b.id) pair, tags where pair.id=1;
+select * from (select b.id from pp a, pp b where a.id<>b.id) pair, tags where pair.id=1;
+insert into tags values (8),(9);
+select * from (select b.id,a.x from pp a, pp b where a.id<>b.id) pair, tags where pair.id=1;
+select pair.x,pair.id from (select a.id,b.x from pp a, pp b where b.id>a.id) pair, tags where pair.id=1;
+select * from (select b.id from pp a, pp b where a.id<>b.id limit 1) pair, tags where pair.id=9;

@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT hashtextextended('',0) AS empty_input,hashtextextended('abc',0) AS simple,hashtextextended('中文',42) AS utf8;
+SELECT hashtextextended('12345678901',-1) AS tail,hashtextextended('123456789012',0) AS full_block,hashtextextended('1234567890123456789012345',2147483648) AS blocks;
+SELECT hashtextextended(NULL,1) AS null_text,hashtextextended('abc',NULL) AS null_seed;
+BEGIN;
+SELECT pg_try_advisory_xact_lock(hashtextextended('key.' || 42::text,0)) AS acquired;
+ROLLBACK;

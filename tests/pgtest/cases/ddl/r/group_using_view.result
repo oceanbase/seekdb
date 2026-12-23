@@ -1,0 +1,26 @@
+pg_get_viewdef
+ SELECT (a)::integer AS a
+   FROM (gu
+     LEFT JOIN gv USING (a))
+  GROUP BY a;
+pg_get_viewdef
+ SELECT a::integer AS a
+   FROM gu
+     LEFT JOIN gv USING (a)
+  GROUP BY a;
+a
+1
+2
+pg_get_viewdef
+ SELECT a,
+    count(*) AS n
+   FROM (gu
+     FULL JOIN gv USING (a))
+  GROUP BY a;
+a	n
+1	2
+2	2
+3	1
+a	a
+1	NULL
+2	NULL

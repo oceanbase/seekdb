@@ -1,0 +1,8 @@
+id	eq	reversed	lt	text_eq
+1	t	t	f	f
+2	f	f	t	f
+3	t	t	f	f
+4	NULL	NULL	NULL	NULL
+id
+1
+3

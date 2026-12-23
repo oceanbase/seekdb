@@ -1,0 +1,4 @@
+i	rel	coltype
+1	object_ids	integer
+i	rel	coltype
+2	new_object	integer

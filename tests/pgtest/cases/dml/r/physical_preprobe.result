@@ -1,0 +1,92 @@
+QUERY PLAN
+Insert on pg_temp.box b
+  Output: b.k, b.v
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: box_pkey
+  Conflict Filter: EXISTS(SubPlan guard_1)
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1, "*VALUES*".column2
+  SubPlan guard_1
+    ->  Result
+          Output: 1
+          Filter: (b.k = (SubPlan expr_1).col1)
+          ->  Result
+                Output: b.k, b.v
+          SubPlan expr_1
+            ->  Seq Scan on pg_temp.weights
+                  Output: weights.k
+                  Filter: ((weights.k = b.k) AND (weights.d > 6))
+  SubPlan set_1
+    ->  Result
+          Output: (excluded.v + (SubPlan expr_1).col1)
+          ->  Result
+                Output: b.k, b.v
+          SubPlan expr_1
+            ->  Result
+                  Output: (weights.d + 3)
+                  ->  Seq Scan on pg_temp.weights
+                        Output: weights.k, weights.d
+                        Filter: (weights.k = b.k)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"b","Async Capable":false,"Conflict Arbiter Indexes":["box_pkey"],"Conflict Filter":"EXISTS(SubPlan guard_1)","Conflict Resolution":"UPDATE","Conflicting Tuples":3,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["b.k","b.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.3333333333333333,"Filter":"(b.k = (SubPlan expr_1).col1)","Node Type":"Result","Output":["1"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.3333333333333333,"Alias":"weights","Filter":"((weights.k = b.k) AND (weights.d > 6))","Node Type":"Seq Scan","Output":["weights.k"],"Parent Relationship":"SubPlan","Relation Name":"weights","Rows Removed by Filter":1.6666666666666667,"Schema":"pg_temp","Subplan Name":"SubPlan expr_1"}],"Rows Removed by Filter":0.6666666666666666,"Subplan Name":"SubPlan guard_1"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["(excluded.v + (SubPlan expr_1).col1)"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["(weights.d + 3)"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"weights","Filter":"(weights.k = b.k)","Node Type":"Seq Scan","Output":["weights.k","weights.d"],"Parent Relationship":"Outer","Relation Name":"weights","Rows Removed by Filter":1.0,"Schema":"pg_temp"}],"Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan set_1"}],"Relation Name":"box","Rows Removed by Conflict Filter":2,"Schema":"pg_temp","Tuples Inserted":0}}]
+?column?	k	v
+custom	1	10
+custom	2	20
+custom	3	310
+QUERY PLAN
+Insert on pg_temp.box b
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: box_pkey
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  ->  Result
+        Output: 1, 5
+  SubPlan exists_1
+    ->  Seq Scan on pg_temp.weights
+          Output: 1
+          Filter: (weights.k = 1)
+QUERY PLAN
+Insert on pg_temp.box b
+  Output: b.k, b.v
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: box_pkey
+  Conflict Filter: EXISTS(SubPlan guard_1)
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1, "*VALUES*".column2
+  SubPlan guard_1
+    ->  Result
+          Output: 1
+          Filter: (b.k = (SubPlan expr_1).col1)
+          ->  Result
+                Output: b.k, b.v
+          SubPlan expr_1
+            ->  Seq Scan on pg_temp.weights
+                  Output: weights.k
+                  Filter: ((weights.k = b.k) AND (weights.d > $2))
+  SubPlan set_1
+    ->  Result
+          Output: (excluded.v + (SubPlan expr_1).col1)
+          ->  Result
+                Output: b.k, b.v
+          SubPlan expr_1
+            ->  Result
+                  Output: (weights.d + $1)
+                  ->  Seq Scan on pg_temp.weights
+                        Output: weights.k, weights.d
+                        Filter: (weights.k = b.k)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"b","Async Capable":false,"Conflict Arbiter Indexes":["box_pkey"],"Conflict Filter":"EXISTS(SubPlan guard_1)","Conflict Resolution":"UPDATE","Conflicting Tuples":3,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["b.k","b.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Filter":"(b.k = (SubPlan expr_1).col1)","Node Type":"Result","Output":["1"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Alias":"weights","Filter":"((weights.k = b.k) AND (weights.d > $2))","Node Type":"Seq Scan","Output":["weights.k"],"Parent Relationship":"SubPlan","Relation Name":"weights","Rows Removed by Filter":1.3333333333333333,"Schema":"pg_temp","Subplan Name":"SubPlan expr_1"}],"Rows Removed by Filter":0.3333333333333333,"Subplan Name":"SubPlan guard_1"},{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Result","Output":["(excluded.v + (SubPlan expr_1).col1)"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Result","Output":["b.k","b.v"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Result","Output":["(weights.d + $1)"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Alias":"weights","Filter":"(weights.k = b.k)","Node Type":"Seq Scan","Output":["weights.k","weights.d"],"Parent Relationship":"Outer","Relation Name":"weights","Rows Removed by Filter":1.0,"Schema":"pg_temp"}],"Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan set_1"}],"Relation Name":"box","Rows Removed by Conflict Filter":1,"Schema":"pg_temp","Tuples Inserted":0}}]
+?column?	k	v
+generic	1	109
+generic	2	20
+generic	3	311
+QUERY PLAN
+Insert on pg_temp.box b
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: box_pkey
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  ->  Result
+        Output: 1, 5
+  SubPlan exists_1
+    ->  Seq Scan on pg_temp.weights
+          Output: 1
+          Filter: (weights.k = $1)

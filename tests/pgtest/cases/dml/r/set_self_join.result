@@ -1,0 +1,15 @@
+QUERY PLAN
+HashSetOp Except All
+  ->  Append
+        ->  Seq Scan on tags c
+        ->  Seq Scan on tags b
+label
+7
+label
+7
+7
+value	id
+2	1
+value	id
+2	NULL
+3	NULL

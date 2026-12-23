@@ -1,0 +1,30 @@
+id	people
+1	[{"id": 1}, {"id": 2, "name": "B"}, {"id": 10, "name": "A"}]
+2	[{"id": 1}, {"id": 2, "name": "B"}]
+id	people
+1	[{"id": 10, "name": "A"}, {"id": 2, "name": "B"}]
+2	[]
+sorted
+[[], null, "10", "2", -10, -2.5, -2, 1.01, 1.1, 2, 10, false, true, [2], [3], [2, 1], {}, {"x": 2}, {"x": 10}]
+precise
+[{"c": 11, "aa": 0}, {"c": 10, "aa": 1}, 12345678901234567890.012, 12345678901234567890.011, 0, []]
+g	count_values
+1	3
+2	NULL
+g	values_json
+1	[10, 2, null]
+2	NULL
+filtered
+[3, 1, 1]
+empty
+NULL
+x	occurrences
+[]	1
+null	1
+1	2
+2	2
+10	2
+kinds
+4
+guarded
+[6, 12]

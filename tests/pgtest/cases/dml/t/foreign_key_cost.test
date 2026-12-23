@@ -1,0 +1,29 @@
+--disable_query_log
+begin;
+create table chain_data(id int,parent_group int,child_group int,region int);
+insert into chain_data select i,i/10,i/10,i/100 from generate_series(1,1000) g(i);
+create unique index chain_key on chain_data(id,parent_group,region);
+analyze chain_data;
+explain (costs off)
+select a.id,b.region,c.child_group from chain_data a
+join chain_data b on a.id=b.id and b.child_group=a.parent_group and b.region=a.region
+join chain_data c on a.id=c.id where a.region=4;
+select count(*),sum(id) from (
+select a.id,b.region,c.child_group from chain_data a
+join chain_data b on a.id=b.id and b.child_group=a.parent_group and b.region=a.region
+join chain_data c on a.id=c.id where a.region=4 offset 0) pairs;
+alter table chain_data add foreign key(id,child_group,region) references chain_data(id,parent_group,region);
+explain (costs off)
+select a.id,b.region,c.child_group from chain_data a
+join chain_data b on a.id=b.id and b.child_group=a.parent_group and b.region=a.region
+join chain_data c on a.id=c.id where a.region=4;
+select count(*),sum(id) from (
+select a.id,b.region,c.child_group from chain_data a
+join chain_data b on a.id=b.id and b.child_group=a.parent_group and b.region=a.region
+join chain_data c on a.id=c.id where a.region=4 offset 0) pairs;
+update chain_data set child_group=null where id=441;
+select count(*),sum(id) from (
+select a.id,b.region,c.child_group from chain_data a
+join chain_data b on a.id=b.id and b.child_group=a.parent_group and b.region=a.region
+join chain_data c on a.id=c.id where a.region=4 offset 0) pairs;
+rollback;

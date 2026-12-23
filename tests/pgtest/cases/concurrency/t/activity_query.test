@@ -1,0 +1,28 @@
+--disable_query_log
+--connect sleeper
+--let $sleeper_pid = `SELECT pg_backend_pid()`
+--send
+SELECT pg_sleep(1) IS NOT NULL AS woke;
+--switch default
+--let $polls = 300
+--let $sleeping = f
+while ($sleeping != t) {
+  --let $sleeping = `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid=$sleeper_pid AND state='active' AND wait_event_type='Timeout' AND wait_event='PgSleep' AND query LIKE '%pg_sleep(1)%')`
+  if ($sleeping != t) {
+    --dec $polls
+    if ($polls == 0) {
+      --die missing active PgSleep
+    }
+    --sleep 0.005
+  }
+}
+--switch sleeper
+--reap
+--switch default
+--eval SELECT state, query LIKE '%pg_sleep(1)%' AS retained, wait_event IS DISTINCT FROM 'PgSleep' AS cleared FROM pg_stat_activity WHERE pid=$sleeper_pid
+CREATE ROLE activity_reader;
+SET ROLE activity_reader;
+--eval SELECT state IS NULL AS hidden, query FROM pg_stat_activity WHERE pid=$sleeper_pid
+RESET ROLE;
+DROP ROLE activity_reader;
+--disconnect sleeper

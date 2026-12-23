@@ -1,0 +1,20 @@
+count
+1
+count
+1
+count
+0
+count
+3
+count
+2
+QUERY PLAN
+SetOp Intersect
+  ->  Merge Append
+        ->  Function Scan on generate_series
+        ->  Function Scan on generate_series generate_series_1
+QUERY PLAN
+Unique
+  ->  Append
+        ->  Function Scan on generate_series
+        ->  Function Scan on generate_series generate_series_1

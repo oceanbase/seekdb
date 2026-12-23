@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE item(id int, label text);
+CREATE TABLE vote(item_id int, score int);
+INSERT INTO item VALUES (1,'low'), (2,'high'), (3,'mid'), (4,'zero');
+INSERT INTO vote VALUES (2,7),(2,3),(3,5);
+SELECT label FROM item i ORDER BY CASE WHEN EXISTS(SELECT 1 FROM vote v WHERE v.item_id=i.id) THEN 0 ELSE 1 END, i.id;
+SELECT id FROM item i ORDER BY 1.0 + CASE WHEN EXISTS(SELECT 1 FROM vote v WHERE v.item_id=i.id AND score > 5) THEN 2.0 ELSE 0.0 END DESC, id LIMIT 2;
+SELECT id FROM item i ORDER BY (SELECT v.score FROM vote v WHERE v.item_id=i.id ORDER BY score DESC LIMIT 1) DESC NULLS LAST, id;
+SELECT id FROM item i WHERE EXISTS(SELECT 1 FROM vote v WHERE v.item_id=i.id) ORDER BY CASE WHEN EXISTS(SELECT 1 FROM vote v WHERE v.item_id=i.id AND score=5) THEN 0 ELSE 1 END, id;
+DROP TABLE vote,item;

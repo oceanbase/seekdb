@@ -22,18 +22,22 @@ pub enum CommentTarget<'a> {
     Sequence,
     Column(&'a str),
     Index,
+    Trigger(&'a str),
     Constraint(&'a str),
 }
 
 impl CatalogEdit<'_> {
-    pub fn stage_domain_constraint_comment(
-        &self, oid: Oid, constraint: &str, text: Option<&str>,
+    pub fn stage_domain_comment(
+        &self, oid: Oid, constraint: Option<&str>, text: Option<&str>,
     ) -> Result<(), Error> {
         let domain = self.owned_scalar_type(oid, true).map_err(|e| match e {
             Error::NotOwner(_, name) => Error::NotOwner("type", name),
             other => other,
         })?;
         let w = self.writer();
+        let Some(constraint) = constraint else {
+            return w.set_comment(ObjectAddress::row_type(domain.oid), text);
+        };
         let row = match self.domain_constraint(&domain, constraint) {
             Err(Error::DomainConstraintNotFound(name, _)) => {
                 let label = w.read.resolver().with_search_path(self.path).format_type(oid, None)?;
@@ -55,8 +59,8 @@ impl CatalogEdit<'_> {
             CommentTarget::Sequence => &["S"],
             CommentTarget::View => &["v"],
             CommentTarget::Index => &["i", "I"],
-            CommentTarget::Column(_) => &["r", "p", "v"],
-            CommentTarget::Table | CommentTarget::Constraint(_) => &["r", "p"],
+            CommentTarget::Trigger(_) | CommentTarget::Column(_) => &["r", "p", "f", "v"],
+            CommentTarget::Table | CommentTarget::Constraint(_) => &["r", "p", "f"],
         };
         let class = self.lock_definition(name, kinds, catalog_storage::ObjectLockMode::ShareUpdateExclusive)
             .map_err(|error| match error {
@@ -76,6 +80,11 @@ impl CatalogEdit<'_> {
                     .filter(|a| a.attisdropped == 0 && a.attnum > 0)
                     .ok_or_else(|| Error::UnknownAttribute(column.into(), class.relname.clone()))?;
                 ObjectAddress::column(class.oid, attr.attnum)?
+            }
+            CommentTarget::Trigger(name) => {
+                let trigger = self.find_trigger(&class, name)?
+                    .ok_or_else(|| Error::MissingTrigger(name.into(), class.relname.clone()))?;
+                ObjectAddress::whole(Trigger::DEF.oid, trigger.oid)
             }
             CommentTarget::Constraint(name) => {
                 let row = w

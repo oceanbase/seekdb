@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE TEMP TABLE jc (k bigint, v bigint);
+INSERT INTO jc VALUES (3,10),(4,10),(3,11),(5,12),(8,NULL);
+VACUUM jc;
+EXPLAIN (COSTS OFF) SELECT * FROM jc a LEFT JOIN (jc b JOIN (SELECT 3 AS n) s ON b.k=n) ON a.v=b.v ORDER BY 1,2;
+SELECT * FROM jc a LEFT JOIN (jc b JOIN (SELECT 3 AS n) s ON b.k=n) ON a.v=b.v ORDER BY 1,2;
+SELECT a.k,b.k,n,m FROM jc a LEFT JOIN (jc b JOIN (SELECT 4 AS n, 5 AS m) s ON b.k>=n) ON a.v=b.v ORDER BY 1,2;
+SELECT a.k,b.k,n FROM jc a LEFT JOIN (jc b JOIN (SELECT 3 AS n WHERE false) s ON b.k=n) ON a.v=b.v ORDER BY 1,2;

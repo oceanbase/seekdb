@@ -1,0 +1,12 @@
+--disable_query_log
+begin;
+create temp table origin_keys (k bigint);
+create temp table eligible_keys (k bigint);
+insert into origin_keys values (3),(5),(7),(null);
+insert into eligible_keys values (3),(3),(5);
+analyze origin_keys;
+analyze eligible_keys;
+explain (costs off) select a.k, r.k as matched, r.tag from origin_keys a left join (select k, 17 as tag from eligible_keys b) r on a.k=r.k where 9=(select 9 from origin_keys c where r.tag is not null limit 1) order by 3,1;
+select a.k, r.tag from origin_keys a left join (select k, 17 as tag from eligible_keys b) r on a.k=r.k where 9=(select 9 from origin_keys c where r.tag is not null limit 1) order by 1;
+select a.k, r.tag from origin_keys a left join (select k, 17 as tag from eligible_keys b) r on a.k=r.k where 9=(select 9 from origin_keys c where r.tag is null limit 1) order by 1;
+rollback;

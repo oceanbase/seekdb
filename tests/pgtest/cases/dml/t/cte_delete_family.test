@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE inventory(item int);
+CREATE TEMP TABLE remote_stock(extra text) INHERITS (inventory);
+CREATE TEMP TABLE orders(ref bigint);
+INSERT INTO inventory VALUES(2),(3),(NULL);
+INSERT INTO remote_stock VALUES(3,'sent'),(4,'available');
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH sold AS (INSERT INTO orders VALUES(3) RETURNING ref)
+DELETE FROM inventory USING sold WHERE item=ref;
+WITH sold AS (INSERT INTO orders VALUES(3),(3),(4294967298),(NULL) RETURNING ref)
+DELETE FROM inventory USING sold WHERE item=ref;
+SELECT item FROM inventory ORDER BY item;
+SELECT count(*) FROM orders;
+SELECT count(*) FROM inventory i JOIN orders o ON i.item=o.ref;

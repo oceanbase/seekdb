@@ -1,0 +1,249 @@
+g	count	count	sum	avg	min	max
+1	3	3	18	6.0000000000000000	4	7
+2	3	2	6	3.0000000000000000	1	5
+QUERY PLAN
+GroupAggregate
+  Output: measures.g, count(*), count(measures.v), sum(measures.v), avg(measures.v), min(measures.v), max(measures.v)
+  Group Key: measures.g
+  ->  Sort
+        Output: measures.g, measures.v, measures.v, measures.v, measures.v, measures.v
+        Sort Key: measures.g
+        ->  Seq Scan on pg_temp.measures
+              Output: measures.g, measures.v, measures.v, measures.v, measures.v, measures.v
+QUERY PLAN
+GroupAggregate (actual rows=2.00 loops=1)
+  Group Key: g
+  ->  Sort (actual rows=6.00 loops=1)
+        Sort Key: g
+        Sort Method: heapsort  Memory: 1kB
+        ->  Seq Scan on measures (actual rows=6.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Group Key":["measures.g"],"Node Type":"Aggregate","Output":["measures.g","count(*)","count(measures.v)","sum(measures.v)","avg(measures.v)","min(measures.v)","max(measures.v)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Sort","Output":["measures.g","measures.v","measures.v","measures.v","measures.v","measures.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"measures","Node Type":"Seq Scan","Output":["measures.g","measures.v","measures.v","measures.v","measures.v","measures.v"],"Parent Relationship":"Outer","Relation Name":"measures","Schema":"pg_temp"}],"Sort Key":["measures.g"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}],"Strategy":"Sorted"}}]
+count	sum	avg	count
+4	6	4.2500000000000000	2
+QUERY PLAN
+Aggregate
+  Output: count(DISTINCT measures.v), sum(DISTINCT measures.k), avg(DISTINCT measures.v), count(DISTINCT measures.g)
+  ->  Sort
+        Output: measures.v, measures.k, measures.v, measures.g
+        Sort Key: measures.v
+        ->  Seq Scan on pg_temp.measures
+              Output: measures.v, measures.k, measures.v, measures.g
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Sort (actual rows=6.00 loops=1)
+        Sort Key: v
+        Sort Method: heapsort  Memory: 1kB
+        ->  Seq Scan on measures (actual rows=6.00 loops=1)
+count	sum	max
+4	5	7
+QUERY PLAN
+Aggregate
+  Output: count(*) FILTER (WHERE (measures.v > 3)), sum(measures.k) FILTER (WHERE (measures.v < 7)), max(measures.v) FILTER (WHERE (measures.k = 2))
+  ->  Result
+        Output: (measures.v > 3), CASE WHEN (measures.v > 3) THEN true END, (measures.v < 7), CASE WHEN (measures.v < 7) THEN measures.k END, (measures.k = 2), CASE WHEN (measures.k = 2) THEN measures.v END
+        ->  Seq Scan on pg_temp.measures
+              Output: g, k, v, s
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Result (actual rows=6.00 loops=1)
+        ->  Seq Scan on measures (actual rows=6.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*) FILTER (WHERE (measures.v > 3))","sum(measures.k) FILTER (WHERE (measures.v < 7))","max(measures.v) FILTER (WHERE (measures.k = 2))"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Result","Output":["(measures.v > 3)","CASE WHEN (measures.v > 3) THEN true END","(measures.v < 7)","CASE WHEN (measures.v < 7) THEN measures.k END","(measures.k = 2)","CASE WHEN (measures.k = 2) THEN measures.v END"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"measures","Node Type":"Seq Scan","Output":["g","k","v","s"],"Parent Relationship":"Outer","Relation Name":"measures","Schema":"pg_temp"}]}],"Strategy":"Plain"}}]
+bool_and	every	bool_or
+t	f	t
+QUERY PLAN
+Aggregate
+  Output: bool_and((measures.v > 0)), every((measures.k < 3)), bool_or((measures.v IS NULL))
+  ->  Result
+        Output: (measures.v > 0), (measures.k < 3), (measures.v IS NULL)
+        ->  Seq Scan on pg_temp.measures
+              Output: g, k, v, s
+array_agg	string_agg
+{7,1,7,NULL,4,5}	x,y,z,a,b,c
+QUERY PLAN
+Aggregate
+  Output: array_agg(measures.v ORDER BY measures.k DESC, measures.g), string_agg(measures.s, ','::character varying ORDER BY measures.g, measures.k)
+  ->  Sort
+        Output: measures.v, measures.s, ','::character varying, measures.g, measures.k
+        Sort Key: measures.k DESC, measures.g
+        ->  Seq Scan on pg_temp.measures
+              Output: measures.v, measures.s, ','::character varying, measures.g, measures.k
+sum	min	max
+24	1	3
+QUERY PLAN
+Aggregate
+  Output: sum(measures.v ORDER BY measures.k), min(measures.v ORDER BY measures.g), max(measures.k ORDER BY measures.g)
+  ->  Sort
+        Output: measures.v, measures.k, measures.v, measures.k, measures.g
+        Sort Key: measures.g
+        ->  Seq Scan on pg_temp.measures
+              Output: measures.v, measures.k, measures.v, measures.k, measures.g
+json_agg	json_object_agg
+["a", "b", "c", "x", "y", "z"]	{ "a" : 5, "b" : null, "c" : 1, "x" : 4, "y" : 7, "z" : 7 }
+QUERY PLAN
+Aggregate
+  Output: json_agg(measures.s ORDER BY measures.s), json_object_agg(measures.s, measures.v ORDER BY measures.s)
+  ->  Sort
+        Output: measures.s, measures.s, measures.v
+        Sort Key: measures.s
+        ->  Seq Scan on pg_temp.measures
+              Output: measures.s, measures.s, measures.v
+mode	percentile_disc
+7	5
+QUERY PLAN
+Aggregate
+  Output: mode() WITHIN GROUP (ORDER BY measures.v), percentile_disc(float8('0.5'::numeric)) WITHIN GROUP (ORDER BY measures.v DESC)
+  ->  Seq Scan on pg_temp.measures
+        Output: measures.v, measures.v
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Seq Scan on measures (actual rows=6.00 loops=1)
+g	max
+1	3
+QUERY PLAN
+Sort
+  Output: measures.g, max(measures.k)
+  Sort Key: measures.g
+  ->  GroupAggregate
+        Output: measures.g, max(measures.k)
+        Group Key: measures.g
+        Filter: (sum(measures.v) > 8)
+        ->  Sort
+              Output: measures.g, measures.k, measures.v
+              Sort Key: measures.g
+              ->  Seq Scan on pg_temp.measures
+                    Output: measures.g, measures.k, measures.v
+QUERY PLAN
+Sort (actual rows=1.00 loops=1)
+  Sort Key: g
+  Sort Method: heapsort  Memory: 1kB
+  ->  GroupAggregate (actual rows=1.00 loops=1)
+        Group Key: g
+        Filter: (sum(v) > 8)
+        Rows Removed by Filter: 1
+        ->  Sort (actual rows=6.00 loops=1)
+              Sort Key: g
+              Sort Method: heapsort  Memory: 1kB
+              ->  Seq Scan on measures (actual rows=6.00 loops=1)
+g	count	sum
+1	0	14
+2	1	1
+QUERY PLAN
+GroupAggregate
+  Output: measures.g, count(*) FILTER (WHERE (measures.v IS NULL)), sum(measures.v) FILTER (WHERE (measures.k > 1))
+  Group Key: measures.g
+  ->  Sort
+        Output: measures.g, (measures.v IS NULL), CASE WHEN (measures.v IS NULL) THEN true END, (measures.k > 1), CASE WHEN (measures.k > 1) THEN measures.v END
+        Sort Key: measures.g
+        ->  Result
+              Output: measures.g, (measures.v IS NULL), CASE WHEN (measures.v IS NULL) THEN true END, (measures.k > 1), CASE WHEN (measures.k > 1) THEN measures.v END
+              ->  Seq Scan on pg_temp.measures
+                    Output: g, k, v, s
+sum	avg	g	k
+18	2.0000000000000000	1	1
+18	2.0000000000000000	1	2
+18	2.0000000000000000	1	3
+6	2.0000000000000000	2	1
+6	2.0000000000000000	2	2
+6	2.0000000000000000	2	3
+QUERY PLAN
+Incremental Sort
+  Output: sum(measures.v) OVER w1, avg(measures.k) OVER w1, measures.g, measures.k
+  Sort Key: measures.g, measures.k
+  Presorted Key: measures.g
+  ->  WindowAgg
+        Output: sum(measures.v) OVER w1, avg(measures.k) OVER w1, measures.g, measures.k, measures.v, measures.k
+        Window: w1 AS (PARTITION BY measures.g)
+        ->  Sort
+              Output: measures.g, measures.k, measures.v, measures.k
+              Sort Key: measures.g
+              ->  Seq Scan on pg_temp.measures
+                    Output: measures.g, measures.k, measures.v, measures.k
+count	sum	avg	bool_and	min
+6	18	5.0000000000000000	t	x
+QUERY PLAN
+Aggregate
+  Output: count(*), sum(3), avg(5), bool_and(true), min('x'::text)
+  ->  Result
+        Output: 3, 5, true, 'x'::text
+        ->  Seq Scan on pg_temp.measures
+              Output: g, k, v, s
+corr	covar_pop	regr_count
+-0.10040241611281236	-0.2	5
+QUERY PLAN
+Aggregate
+  Output: corr((measures.v)::double precision, (measures.k)::double precision), covar_pop((measures.k)::double precision, (measures.v)::double precision), regr_count((measures.v)::double precision, (measures.k)::double precision)
+  ->  Result
+        Output: (measures.v)::double precision, (measures.k)::double precision, (measures.k)::double precision, (measures.v)::double precision, (measures.v)::double precision, (measures.k)::double precision
+        ->  Seq Scan on pg_temp.measures
+              Output: g, k, v, s
+array_agg	string_agg
+{7,1,7,NULL}	x|y|z|a|c
+QUERY PLAN
+Aggregate
+  Output: array_agg(measures.v ORDER BY measures.k DESC, measures.g) FILTER (WHERE (measures.k > 1)), string_agg(measures.s, '|'::text ORDER BY measures.g, measures.k) FILTER (WHERE (measures.v IS NOT NULL))
+  ->  Sort
+        Output: (measures.k > 1), CASE WHEN (measures.k > 1) THEN measures.v END, (measures.v IS NOT NULL), CASE WHEN (measures.v IS NOT NULL) THEN measures.s END, CASE WHEN (measures.v IS NOT NULL) THEN '|'::text END, CASE WHEN (measures.v IS NOT NULL) THEN measures.g END, CASE WHEN (measures.v IS NOT NULL) THEN measures.k END, measures.k, measures.g
+        Sort Key: measures.k DESC, measures.g
+        ->  Result
+              Output: (measures.k > 1), CASE WHEN (measures.k > 1) THEN measures.v END, (measures.v IS NOT NULL), CASE WHEN (measures.v IS NOT NULL) THEN measures.s END, CASE WHEN (measures.v IS NOT NULL) THEN '|'::text END, CASE WHEN (measures.v IS NOT NULL) THEN measures.g END, CASE WHEN (measures.v IS NOT NULL) THEN measures.k END, measures.k, measures.g
+              ->  Seq Scan on pg_temp.measures
+                    Output: g, k, v, s
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Sort (actual rows=6.00 loops=1)
+        Sort Key: k DESC, g
+        Sort Method: heapsort  Memory: 2kB
+        ->  Result (actual rows=6.00 loops=1)
+              ->  Seq Scan on measures (actual rows=6.00 loops=1)
+string_agg
+a,b,c,x,y,z
+QUERY PLAN
+Aggregate
+  Output: string_agg(DISTINCT measures.s, ','::text ORDER BY measures.s) FILTER (WHERE (length(measures.s) > 0))
+  ->  Sort
+        Output: (length(measures.s) > 0), CASE WHEN (length(measures.s) > 0) THEN measures.s END, CASE WHEN (length(measures.s) > 0) THEN ','::text END, measures.s
+        Sort Key: measures.s
+        ->  Result
+              Output: (length(measures.s) > 0), CASE WHEN (length(measures.s) > 0) THEN measures.s END, CASE WHEN (length(measures.s) > 0) THEN ','::text END, measures.s
+              ->  Seq Scan on pg_temp.measures
+                    Output: g, k, v, s
+count	sum
+3	6
+QUERY PLAN
+Aggregate
+  Output: count(DISTINCT measures.v) FILTER (WHERE (measures.k < 3)), sum(DISTINCT measures.k) FILTER (WHERE (measures.v > 0))
+  ->  Sort
+        Output: (measures.k < 3), CASE WHEN (measures.k < 3) THEN measures.v END, (measures.v > 0), CASE WHEN (measures.v > 0) THEN measures.k END
+        Sort Key: CASE WHEN (measures.k < 3) THEN measures.v END
+        ->  Result
+              Output: (measures.k < 3), CASE WHEN (measures.k < 3) THEN measures.v END, (measures.v > 0), CASE WHEN (measures.v > 0) THEN measures.k END
+              ->  Seq Scan on pg_temp.measures
+                    Output: g, k, v, s
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(DISTINCT measures.v) FILTER (WHERE (measures.k < 3))","sum(DISTINCT measures.k) FILTER (WHERE (measures.v > 0))"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Sort","Output":["(measures.k < 3)","CASE WHEN (measures.k < 3) THEN measures.v END","(measures.v > 0)","CASE WHEN (measures.v > 0) THEN measures.k END"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Result","Output":["(measures.k < 3)","CASE WHEN (measures.k < 3) THEN measures.v END","(measures.v > 0)","CASE WHEN (measures.v > 0) THEN measures.k END"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"measures","Node Type":"Seq Scan","Output":["g","k","v","s"],"Parent Relationship":"Outer","Relation Name":"measures","Schema":"pg_temp"}]}],"Sort Key":["CASE WHEN (measures.k < 3) THEN measures.v END"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}],"Strategy":"Plain"}}]
+array_agg	count
+{1,4,5,7,NULL}	4
+QUERY PLAN
+Aggregate
+  Output: array_agg(DISTINCT measures.v), count(DISTINCT measures.v)
+  ->  Sort
+        Output: measures.v, measures.v
+        Sort Key: measures.v
+        ->  Seq Scan on pg_temp.measures
+              Output: measures.v, measures.v
+sum
+NULL
+QUERY PLAN
+Aggregate
+  Output: sum(measures.v)
+  ->  Result
+        Output: measures.v
+        Replaces: Scan on measures
+        One-Time Filter: false
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Result (actual rows=0.00 loops=1)
+        Replaces: Scan on measures
+        One-Time Filter: false

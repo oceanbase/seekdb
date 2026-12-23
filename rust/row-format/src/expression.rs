@@ -14,18 +14,22 @@
 
 use values::ScalarValue;
 
+/// Borrowed for one evaluation. A cached expression never owns session state.
+pub type RowCall<'a> = dyn Fn(sql_types::postgres::routines::SessionFunction, &[ScalarValue])
+    -> error::Result<ScalarValue> + 'a;
+
 /// An executable scalar bound to the column slots of one physical layout.
 pub struct RowExpression {
     owner: Option<std::sync::Arc<str>>,
     evaluate:
-        Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<&str>) -> error::Result<ScalarValue> + Send + Sync>,
+        Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&RowCall<'_>>, Option<&str>) -> error::Result<ScalarValue> + Send + Sync>,
     heap_bytes: usize,
 }
 
 impl RowExpression {
     pub fn new(
         heap_bytes: usize,
-        evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<&str>) -> error::Result<ScalarValue>
+        evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&RowCall<'_>>, Option<&str>) -> error::Result<ScalarValue>
             + Send
             + Sync
             + 'static,
@@ -46,8 +50,8 @@ impl RowExpression {
         self.evaluate_with_notice(values, None)
     }
 
-    pub fn evaluate_as(&self, values: &[ScalarValue], actor: Option<&str>) -> error::Result<ScalarValue> {
-        (self.evaluate)(values, None, actor.or(self.owner.as_deref()))
+    pub fn evaluate_as(&self, values: &[ScalarValue], notice: Option<&dyn Fn(String)>, actor: Option<&str>) -> error::Result<ScalarValue> {
+        (self.evaluate)(values, notice, None, None, actor.or(self.owner.as_deref()))
     }
 
     pub fn evaluate_with_notice(
@@ -55,7 +59,26 @@ impl RowExpression {
         values: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<ScalarValue> {
-        (self.evaluate)(values, notice, self.owner.as_deref())
+        self.evaluate_for_relation(values, notice, None)
+    }
+
+    pub fn evaluate_for_relation(
+        &self,
+        values: &[ScalarValue],
+        notice: Option<&dyn Fn(String)>,
+        relation: Option<(sql_types::Oid, &str)>,
+    ) -> error::Result<ScalarValue> {
+        self.evaluate_with_calls(values, notice, relation, None)
+    }
+
+    pub fn evaluate_with_calls(
+        &self,
+        values: &[ScalarValue],
+        notice: Option<&dyn Fn(String)>,
+        relation: Option<(sql_types::Oid, &str)>,
+        calls: Option<&RowCall<'_>>,
+    ) -> error::Result<ScalarValue> {
+        (self.evaluate)(values, notice, relation, calls, self.owner.as_deref())
     }
 
     pub fn heap_bytes(&self) -> usize {

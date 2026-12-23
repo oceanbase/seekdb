@@ -1,0 +1,26 @@
+id	readers
+1	{4,5}
+2	{1,7}
+3	{}
+4	{}
+id	repeated
+1	{4,4}
+2	{7,7}
+3	{NULL,NULL}
+4	{3,3}
+id	present
+1	t
+2	t
+3	f
+4	t
+unique_values
+{1}
+id	single_owner
+1	4
+2	7
+3	NULL
+4	3
+unevaluated
+t
+pair
+t

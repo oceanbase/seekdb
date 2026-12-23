@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE journal(id int PRIMARY KEY, mode text);
+BEGIN;
+WITH config AS (SELECT set_config('synchronous_commit','off',true)),
+added AS (INSERT INTO journal SELECT 1,'first' FROM config RETURNING *)
+SELECT id,mode FROM added;
+SELECT current_setting('synchronous_commit') AS inside;
+ROLLBACK;
+SELECT current_setting('synchronous_commit') AS outside;
+WITH config AS (SELECT set_config('synchronous_commit','off',true)),
+added AS (INSERT INTO journal SELECT 2,current_setting('synchronous_commit') FROM config RETURNING *)
+SELECT id,mode FROM added;
+SELECT current_setting('synchronous_commit') AS after_implicit;
+BEGIN;
+WITH config AS MATERIALIZED (SELECT set_config('application_name','phase_a',true) AS label)
+SELECT label,current_setting('application_name') AS phase FROM config;
+WITH added AS (INSERT INTO journal VALUES (3, set_config('application_name','phase_b',true)) RETURNING *)
+SELECT id,mode,current_setting('application_name') AS phase FROM added;
+SELECT current_setting('application_name') AS last_phase;
+ROLLBACK;
+SELECT id,mode FROM journal ORDER BY id;
+DROP TABLE journal;
+CREATE TABLE archive(i int PRIMARY KEY);
+BEGIN;
+WITH unused AS MATERIALIZED (SELECT set_config('synchronous_commit','off',true) AS v), shadow AS (SELECT v FROM unused) SELECT 7 AS n;
+SELECT current_setting('synchronous_commit') AS after_unused;
+WITH config AS (SELECT set_config('synchronous_commit','off',true)), added AS (INSERT INTO archive SELECT 4 FROM config RETURNING i) SELECT 9 AS n;
+SELECT current_setting('synchronous_commit') AS after_used;
+ROLLBACK;
+SELECT count(*) AS remaining FROM archive;
+--error 42703
+WITH unused AS MATERIALIZED (SELECT bad_column FROM archive) SELECT 7;
+DROP TABLE archive;
+SET application_name='base';
+CREATE TABLE attempts(id int PRIMARY KEY);
+INSERT INTO attempts VALUES (1);
+--error 23505
+WITH opts AS (SELECT set_config('application_name','discard',false)),
+added AS (INSERT INTO attempts SELECT 1 FROM opts RETURNING *)
+SELECT * FROM added;
+SELECT current_setting('application_name') AS after_error;
+DROP TABLE attempts;

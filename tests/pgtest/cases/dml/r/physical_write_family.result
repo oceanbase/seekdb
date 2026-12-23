@@ -1,0 +1,68 @@
+QUERY PLAN
+Update on pg_temp.accounts t
+  Output: t.k, t.v
+  Update on pg_temp.accounts t_1
+  Update on pg_temp.older t_2
+  ->  Result
+        Output: t._rowid, (t.v + s.d), t.tableoid
+        ->  Merge Join
+              Output: t.k, t.v, s.id, s.d
+              Merge Cond: (t.k = s.id)
+              Filter: (t.k = s.id)
+              ->  Sort
+                    Output: t.k, t.v
+                    Sort Mode: If Needed
+                    Sort Key: t.k
+                    ->  Append
+                          Output: t.k, t.v
+                          ->  Seq Scan on pg_temp.accounts t_1
+                                Output: k, v
+                          ->  Seq Scan on pg_temp.older t_2
+                                Output: k, v
+              ->  Sort
+                    Output: s.id, s.d
+                    Sort Mode: If Needed
+                    Sort Key: s.id
+                    ->  Seq Scan on pg_temp.changes s
+                          Output: s.id, s.d
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["t.k","t.v"],"Parallel Aware":false,"Plans":[{"Node Type":"Result","Output":["t._rowid","(t.v + s.d)","t.tableoid"],"Parent Relationship":"Outer","Plans":[{"Filter":"(t.k = s.id)","Join Type":"Inner","Merge Cond":"(t.k = s.id)","Node Type":"Merge Join","Output":["t.k","t.v","s.id","s.d"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Output":["t.k","t.v"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Append","Output":["t.k","t.v"],"Parent Relationship":"Outer","Plans":[{"Alias":"t_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"older","Schema":"pg_temp"}]}],"Sort Key":["t.k"],"Sort Mode":"If Needed"},{"Node Type":"Sort","Output":["s.id","s.d"],"Parent Relationship":"Inner","Plans":[{"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Outer","Relation Name":"changes","Schema":"pg_temp"}],"Sort Key":["s.id"],"Sort Mode":"If Needed"}]}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"older","Schema":"pg_temp"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["t.k","t.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Output":["t._rowid","(t.v + s.d)","t.tableoid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Filter":"(t.k = s.id)","Join Type":"Inner","Merge Cond":"(t.k = s.id)","Node Type":"Merge Join","Output":["t.k","t.v","s.id","s.d"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["t.k","t.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Append","Output":["t.k","t.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"accounts","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_2","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"older","Schema":"pg_temp"}]}],"Presorted Runs":1,"Sort Key":["t.k"],"Sort Mode":"If Needed","Sort Runs":0},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["s.id","s.d"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Outer","Relation Name":"changes","Schema":"pg_temp"}],"Presorted Runs":1,"Sort Key":["s.id"],"Sort Mode":"If Needed","Sort Runs":0}],"Rows Removed by Filter":0.0}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"older","Schema":"pg_temp"}]}}]
+tableoid	k	v
+accounts	1	15
+accounts	2	3
+older	3	10
+older	4	7
+QUERY PLAN
+Delete on pg_temp.accounts t
+  Output: t.k, t.v
+  Delete on pg_temp.accounts t_1
+  Delete on pg_temp.older t_2
+  ->  Merge Join
+        Output: t._rowid, t.tableoid
+        Merge Cond: (t.k = s.id)
+        Filter: (t.k = s.id)
+        ->  Sort
+              Output: t.k, t.v
+              Sort Mode: If Needed
+              Sort Key: t.k
+              ->  Append
+                    Output: t.k, t.v
+                    ->  Seq Scan on pg_temp.accounts t_1
+                          Output: k, v
+                    ->  Seq Scan on pg_temp.older t_2
+                          Output: k, v
+        ->  Sort
+              Output: s.id, s.d
+              Sort Mode: If Needed
+              Sort Key: s.id
+              ->  Seq Scan on pg_temp.changes s
+                    Output: s.id, s.d
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["t.k","t.v"],"Parallel Aware":false,"Plans":[{"Filter":"(t.k = s.id)","Join Type":"Inner","Merge Cond":"(t.k = s.id)","Node Type":"Merge Join","Output":["t._rowid","t.tableoid"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Output":["t.k","t.v"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Append","Output":["t.k","t.v"],"Parent Relationship":"Outer","Plans":[{"Alias":"t_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"older","Schema":"pg_temp"}]}],"Sort Key":["t.k"],"Sort Mode":"If Needed"},{"Node Type":"Sort","Output":["s.id","s.d"],"Parent Relationship":"Inner","Plans":[{"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Outer","Relation Name":"changes","Schema":"pg_temp"}],"Sort Key":["s.id"],"Sort Mode":"If Needed"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"older","Schema":"pg_temp"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["t.k","t.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Filter":"(t.k = s.id)","Join Type":"Inner","Merge Cond":"(t.k = s.id)","Node Type":"Merge Join","Output":["t._rowid","t.tableoid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["t.k","t.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Append","Output":["t.k","t.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"accounts","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_2","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"older","Schema":"pg_temp"}]}],"Presorted Runs":1,"Sort Key":["t.k"],"Sort Mode":"If Needed","Sort Runs":0},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["s.id","s.d"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Outer","Relation Name":"changes","Schema":"pg_temp"}],"Presorted Runs":1,"Sort Key":["s.id"],"Sort Mode":"If Needed","Sort Runs":0}],"Rows Removed by Filter":0.0}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"accounts","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"older","Schema":"pg_temp"}]}}]
+tableoid	k	v
+accounts	2	3
+older	4	7

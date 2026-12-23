@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE char_pairs (id int PRIMARY KEY, fixed char(4), varying_value varchar(8));
+INSERT INTO char_pairs VALUES (1, 'a', 'a '), (2, 'a', E'a\t'), (3, '猫', '猫  '), (4, 'a', NULL);
+SELECT id, fixed = varying_value AS eq, varying_value = fixed AS reversed,
+       fixed < varying_value AS lt, fixed = varying_value::text AS text_eq
+FROM char_pairs ORDER BY id;
+CREATE VIEW matching_pairs AS SELECT id FROM char_pairs WHERE fixed = varying_value;
+SELECT id FROM matching_pairs ORDER BY id;
+DROP VIEW matching_pairs;
+DROP TABLE char_pairs;

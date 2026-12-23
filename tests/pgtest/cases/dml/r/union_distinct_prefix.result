@@ -1,0 +1,69 @@
+QUERY PLAN
+Unique
+  ->  Merge Append
+        Sort Key: unnamed_subquery.k
+        ->  Subquery Scan on unnamed_subquery
+              ->  Unique
+                    ->  Sort
+                          Sort Key: a.k, a.v
+                          ->  Seq Scan on pairs a
+                                Filter: (v IS NOT NULL)
+        ->  Subquery Scan on unnamed_subquery_1
+              ->  Unique
+                    ->  Sort
+                          Sort Key: b.k, b.v
+                          ->  Seq Scan on pairs b
+                                Filter: (v IS NOT NULL)
+k
+1
+2
+NULL
+QUERY PLAN
+Unique
+  ->  Merge Append
+        Sort Key: unnamed_subquery.k
+        ->  Subquery Scan on unnamed_subquery
+              ->  Unique
+                    ->  Sort
+                          Sort Key: a.k, a.v
+                          ->  Seq Scan on pairs a
+                                Filter: ((- k) = v)
+        ->  Subquery Scan on unnamed_subquery_1
+              ->  Unique
+                    ->  Sort
+                          Sort Key: b.k, b.v
+                          ->  Seq Scan on pairs b
+                                Filter: ((- k) = v)
+k
+2
+QUERY PLAN
+Append
+  ->  Seq Scan on pairs a
+  ->  Seq Scan on pairs b
+        Filter: ((k >= v) AND (k <= v))
+k	v	x
+1	2	0
+2	-2	0
+2	2	0
+2	2	0
+NULL	1	0
+2	2	1
+2	2	1
+k
+1
+2
+3
+NULL
+v
+-2
+2
+3
+4
+10
+NULL
+x	k
+1	2
+1	2
+1	2
+1	NULL
+1	NULL

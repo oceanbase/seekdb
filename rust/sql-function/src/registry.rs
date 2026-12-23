@@ -35,6 +35,7 @@ pub(crate) struct ScalarEntry {
 enum Entry {
     Scalar(ScalarEntry),
     Transition(Transition),
+    Dual(ScalarEntry, Transition),
     Finalize(Finalize),
     Window(Window),
 }
@@ -46,6 +47,13 @@ macro_rules! emit_registry {
             implementation: const { procedure::implementation(procedure::$id) },
             function: builtins::$handler,
         }))
+    };
+    (@entry $id:ident integer_transition($handler:ident)) => {
+        Some(Entry::Dual(ScalarEntry {
+            signature: const { procedure::signature(procedure::$id).unwrap() },
+            implementation: const { procedure::implementation(procedure::$id) },
+            function: builtins::integer_step,
+        }, aggregate::$handler))
     };
     (@entry $id:ident transition($handler:ident)) => {
         Some(Entry::Transition(aggregate::$handler))
@@ -86,14 +94,14 @@ pub(crate) struct FunctionRegistry;
 impl FunctionRegistry {
     pub(crate) fn scalar(oid: Oid) -> Result<ScalarEntry, PrepareError> {
         match lookup(oid) {
-            Some(Entry::Scalar(entry)) => Ok(entry),
+            Some(Entry::Scalar(entry) | Entry::Dual(entry, _)) => Ok(entry),
             _ => Err(PrepareError::NoScalarEntry(oid)),
         }
     }
 
     pub(crate) fn transition(oid: Oid) -> Option<Transition> {
         match lookup(oid) {
-            Some(Entry::Transition(entry)) => Some(entry),
+            Some(Entry::Transition(entry) | Entry::Dual(_, entry)) => Some(entry),
             _ => None,
         }
     }

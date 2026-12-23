@@ -1,0 +1,10 @@
+midnight	next_day
+2024-02-29 00:00:00	2024-03-01 01:30:00
+last_day	early
+2024-02-29 00:00:00	1969-12-31 02:00:00
+kind	tomorrow
+timestamp without time zone	2024-01-02
+spring	summer
+2026-03-08 05:00:00	2026-07-01 04:00:00
+same_day	missing
+t	t

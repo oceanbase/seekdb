@@ -1,0 +1,24 @@
+nextval
+1
+nextval
+100
+currval
+100
+nextval
+200
+nextval
+201
+last_value	log_cnt	is_called
+203	0	t
+nextval
+500
+nextval
+202
+id	month
+1	1
+2	2
+101	1
+102	2
+relname	relfilenode	logical
+cached	0	t
+invoices_id_seq	0	t

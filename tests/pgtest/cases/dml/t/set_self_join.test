@@ -1,0 +1,14 @@
+--disable_query_log
+create temp table tags(id int primary key, label int);
+insert into tags values(1,7),(2,7),(3,5);
+explain (costs off)
+select a.label from tags a left join tags b on a.id=b.id where b.id is not null
+except all select c.label from tags c;
+select a.label from tags a left join tags b on a.id=b.id where b.id is not null
+except all select c.label from tags c where c.id>1;
+select a.label from tags a left join tags b on a.id=b.id where b.id is not null
+intersect all select c.label from tags c where c.label=7;
+create temp table codes(id int unique, value int);
+insert into codes values(null,2),(null,3),(1,2),(2,null);
+select a.value,b.id from codes a left join codes b on a.id=b.id where b.value is not null;
+select a.value,b.id from codes a left join codes b on a.id=b.id where b.id is null;

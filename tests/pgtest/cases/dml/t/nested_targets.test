@@ -1,0 +1,21 @@
+--disable_query_log
+create type entry_row as (n int, labels text[]);
+create table entries (id int, item entry_row, items entry_row[]);
+insert into entries (id,item.n,item.labels) values(1,1,array['a']), (2,2,'{c}') returning *;
+insert into entries (id,item.n,item.labels) select 3,3,'{p,q}' returning *;
+insert into entries (id,items[1].labels[1],items[1].labels[2]) values(4,'x','y'),(5,'one','two') returning *;
+insert into entries (id,items[1].labels[1],items[1].labels[2]) select 6,'3','4' returning *;
+insert into entries (id,items[(select 1)].n,items[1].labels[(select 2)]) values (7,5,'bar') returning *;
+update entries set item.n=id+1,item.labels[2]='b' where id=1 returning *;
+update entries set items[1].n=id,items[1].labels[1]='z',items[2].n=-1 where id=4 returning *;
+--error 0A000
+insert into entries (item.n,item.labels) values(2,default);
+create domain valid_entry as entry_row check ((value).labels[1] is not null);
+create table checked_entries(id int,item valid_entry,items valid_entry[]);
+insert into checked_entries(id,item.n,item.labels[1],items[1].labels[1],items[1].labels[2]) values(1,7,'a','b','c') returning *;
+--error 23514
+insert into checked_entries(id,item.n,item.labels[1]) values(2,1,'abc'),(3,2,null);
+select * from checked_entries;
+drop table checked_entries, entries;
+drop domain valid_entry;
+drop type entry_row;

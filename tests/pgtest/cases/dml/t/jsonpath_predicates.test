@@ -1,0 +1,13 @@
+--disable_query_log
+select '$.x == 1'::jsonpath, '$.x ? (@ == 1)'::jsonpath, 'strict $.x[*] ? (@.k != null)'::jsonpath;
+select 'exists($.z) && !($.x == false)'::jsonpath,'!(!($.bad == false) && $.coauthors == 98)'::jsonpath, '$.age == "25".double()'::jsonpath;
+select '$ ? (@.wait == "CC" && true == @.public)'::jsonpath, 'exists($ ? (@.array[*] == "bar"))'::jsonpath;
+select '{}'::jsonb @@ '$.x == null', '{}'::jsonb @@ 'strict $.x == null','{}'::jsonb @@ 'strict exists($.x)', '{}'::jsonb @? 'strict $.x';
+select '{}'::jsonb @@ '$ == 1', '1'::jsonb @@ '$ == "1"', '1'::jsonb @@ '$ == null', 'null'::jsonb @@ '$ == null', '[]'::jsonb @@ '$ == null';
+select '{"b":true}'::jsonb @@ '$.b', 'false'::jsonb @? '$ == true','[1,2]'::jsonb @@ '$ == 2','[1,2]'::jsonb @@ 'strict $ == 2';
+select '{"a":[1,2]}'::jsonb @@ '$.a[*] == 2','[1,"x"]'::jsonb @@ 'strict $[*] == 1', '[1,"x"]'::jsonb @@ '$[*] == 1';
+select '[1,"x"]'::jsonb @@ '$[*] == 0','[1,2]'::jsonb @? '$ ? (@ == 2)', '[1,2]'::jsonb @? 'strict $ ? (@ == 2)';
+select '["x",1,2]'::jsonb @? '$[last - 1] ? (@ == 1)', '{"v":[{"v":2}]}'::jsonb @@ '$.**.v == 2','{"x":5}'::jsonb @@ '$.x == "5".double()';
+select '($.x == 1 || $.y == true) && $.z == null'::jsonpath, '$.a[last - 1,0 to last]'::jsonpath, 'exists($.foo) || exists($.bar)'::jsonpath;
+select '$[*]?(@ == "a" || @ == "b")'::jsonpath, 'strict $ ? (@.x == 1)'::jsonpath;
+select 'null'::jsonb @@ '$ != 1', 'null'::jsonb @@ '$ < 1','null'::jsonb @@ '$ <= null','{}'::jsonb @@ '$ != null';

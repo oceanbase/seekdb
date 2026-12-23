@@ -1,0 +1,11 @@
+QUERY PLAN
+Delete on pg_temp.empt
+  ->  Result
+        Replaces: Scan on empt
+        One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"empt","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Outer","Replaces":"Scan on empt"}],"Relation Name":"empt","Schema":"pg_temp"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"empt","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"empt_1","Filter":"(empt_1.k > 10)","Node Type":"Seq Scan","Output":["empt_1.tableoid","empt_1._rowid"],"Parent Relationship":"Outer","Relation Name":"only_leaf","Rows Removed by Filter":1.0,"Schema":"pg_temp"}],"Relation Name":"empt","Schema":"pg_temp","Target Tables":[{"Alias":"empt_1","Relation Name":"only_leaf","Schema":"pg_temp"}]}}]
+k
+3

@@ -1,0 +1,35 @@
+--disable_query_log
+create temp table chain_test(k int);
+set default_transaction_read_only = on;
+start transaction isolation level repeatable read, read write;
+insert into chain_test values (1);
+declare before_commit cursor for select * from chain_test;
+commit and chain;
+show transaction_read_only;
+show transaction_isolation;
+select count(*) from pg_cursors;
+insert into chain_test values (2);
+rollback work and chain;
+show transaction_isolation;
+select * from chain_test;
+--error 22012
+select 1/0;
+commit and chain;
+show transaction_isolation;
+show transaction_read_only;
+insert into chain_test values (3);
+savepoint a;
+--error 22012
+select 1/0;
+rollback and chain;
+show transaction_read_only;
+insert into chain_test values (4);
+commit and no chain;
+show transaction_read_only;
+--error 25P01
+commit and chain;
+--error 25P01
+rollback and chain;
+reset default_transaction_read_only;
+select * from chain_test order by k;
+drop table chain_test;

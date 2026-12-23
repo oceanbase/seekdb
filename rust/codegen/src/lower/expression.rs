@@ -45,25 +45,22 @@ impl From<scalar::Error> for LoweringError {
     }
 }
 
-pub(super) struct GroupOutput {
-    pub inputs: Vec<Expr>,
-    pub expressions: Vec<Arc<PhysicalExpr>>,
-    pub predicates: Vec<Arc<PhysicalExpr>>,
-}
 
 #[derive(Default)]
 struct GroupProjection {
     keys: Vec<Expr>,
     inputs: Vec<Expr>,
+    probes: BTreeMap<usize, scalar::InputSlot>,
 }
 
 pub(crate) struct Lowering<'a> {
     standalone: bool,
+    set_width: usize,
     next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
-    outer_count: usize,
-    scalar_count: usize,
+    outer_ends: Vec<usize>,
+    scalar_ids: Vec<usize>,
     parameter_types: BTreeMap<usize, sql_types::SqlType>,
 }
 
@@ -76,18 +73,31 @@ impl<'a> Lowering<'a> {
         Self { standalone: true, ..Self::new(columns) }
     }
 
-    pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, standalone: false, next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
+    pub(super) fn set_output(width: usize) -> Self {
+        Self { set_width: width, ..Self::new(&[]) }
     }
 
-    pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
-        let mut lower = Self::join(inputs);
-        lower.outer_count = outer_count;
+    pub fn join(inputs: Vec<&'a [u64]>) -> Self {
+        Self { inputs, standalone: false, set_width: 0, next_site: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
+    }
+
+    pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
+        let mut lower = Self::join(Vec::new());
+        for scope in parents {
+            lower.inputs.extend(scope.iter().map(Vec::as_slice));
+            lower.outer_ends.push(lower.inputs.len());
+        }
+        lower.inputs.extend(local.iter().map(Vec::as_slice));
         lower
     }
 
     pub(crate) fn with_scalars(mut self, count: usize) -> Self {
-        self.scalar_count = count;
+        self.scalar_ids = (0..count).collect();
+        self
+    }
+
+    pub(crate) fn with_scalar_ids(mut self, ids: Vec<usize>) -> Self {
+        self.scalar_ids = ids;
         self
     }
 
@@ -99,16 +109,81 @@ impl<'a> Lowering<'a> {
     ) -> Result<(Vec<Arc<PhysicalExpr>>, executor::plan::SubqueryTest), LoweringError> {
         use executor::plan::SubqueryTest;
         let left = match test {
-            optimizer::SubqueryTest::Quantified { left, .. } => Some(self.expression(left)?),
-            _ => None,
+            optimizer::SubqueryTest::Quantified { left: Expr::Row(fields), .. } =>
+                fields.iter().map(|field| self.expression(field)).collect::<Result<Vec<_>, _>>()?,
+            optimizer::SubqueryTest::Quantified { left, .. } => vec![self.expression(left)?],
+            _ => Vec::new(),
         };
+        let outer_width = self.inputs.iter().map(|input| input.len()).sum();
+        self.outer_ends.push(self.inputs.len());
         self.inputs.push(columns);
-        self.outer_count = 1;
-        let membership = self.integer_correlation(predicates, self.inputs[0].len());
+        let membership = self.integer_correlation(predicates, outer_width);
+        let local = predicates.iter().enumerate().filter_map(|(i, p)|
+            (p.is_immutable() && !p.any_child(Expr::references_outer)).then_some(i)
+        ).collect();
         let predicates = predicates.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         let test = match test {
             optimizer::SubqueryTest::Exists { negated } => {
-                SubqueryTest::Exists { negated: *negated, membership }
+                SubqueryTest::Exists { negated: *negated, membership, local, outer_width }
+            }
+            optimizer::SubqueryTest::Quantified { operator, right: Expr::Row(fields), any, .. } => {
+                // The binder verifies a common routine or native field comparisons.
+                // Combine nullable booleans before ANY/ALL examines each inner row.
+                if fields.len() != left.len() { return Err(LoweringError::Unsupported); }
+                use query::Comparison::{Eq, Ne, Lt, Le, Gt, Ge};
+                let mut pair = None;
+                let comparison = match operator.operation() {
+                    Some(op @ (Eq | Ne)) => {
+                        let mut pairs = Vec::with_capacity(fields.len());
+                        let mut slots = Vec::new();
+                        let hashable = fields.len() == 2 && predicates.is_empty()
+                            && crate::access::key_comparison(*operator) == Some(if *any { Eq } else { Ne });
+                        for (lhs, field) in left.into_iter().zip(fields) {
+                            let rhs = self.expression(field)?;
+                            if hashable && lhs.result_type().is_signed_integer() && rhs.result_type().is_signed_integer() {
+                                if let Some((l,r)) = lhs.input_slot().zip(rhs.input_slot()) {
+                                    if l.0 < outer_width && r.0 >= outer_width {
+                                        slots.push((l, scalar::InputSlot(r.0 - outer_width)));
+                                    }
+                                }
+                            }
+                            let cmp = self.compare(*operator, ComparisonType::Value, lhs, rhs)?;
+                            pairs.push(Self::build(cmp, Oid::BOOL.sql_type())?);
+                        }
+                        pair = slots.try_into().ok();
+                        let kind = if op == Eq { PhysicalExprKind::And(pairs) } else { PhysicalExprKind::Or(pairs) };
+                        Self::build(kind, Oid::BOOL.sql_type())?
+                    }
+                    Some(op @ (Lt | Le | Gt | Ge)) if crate::access::key_comparison(*operator) == Some(op) => {
+                        // Only equal, non-null leading fields pass control
+                        // to the next field. In particular, NULL in a later
+                        // column cannot change an already decided ordering.
+                        let mut tail = None;
+                        for (lhs, field) in left.into_iter().zip(fields).rev() {
+                            let rhs = self.expression(field)?;
+                            for term in [&lhs, &rhs] {
+                                if term.input_slot().is_none() || !term.result_type().is_signed_integer() {
+                                    return Err(LoweringError::Unsupported);
+                                }
+                            }
+                            let compare = |test| Self::build(
+                                PhysicalExprKind::NativeCompare(test, None, lhs.clone(), rhs.clone()),
+                                Oid::BOOL.sql_type(),
+                            );
+                            let current = compare(op)?;
+                            tail = Some(match tail {
+                                None => current,
+                                Some(next) => Self::build(PhysicalExprKind::Case {
+                                    selector: None, arms: vec![(compare(Eq)?, next)],
+                                    otherwise: Some(current), text_type: None,
+                                }, Oid::BOOL.sql_type())?,
+                            });
+                        }
+                        tail.ok_or(LoweringError::Unsupported)?
+                    }
+                    _ => return Err(LoweringError::Unsupported),
+                };
+                SubqueryTest::Quantified { comparison, any: *any, text: None, floating: None, pair, membership: None }
             }
             optimizer::SubqueryTest::Quantified { operator, right, left: lhs, any } => {
                 let integer = |expr: &Expr| {
@@ -118,20 +193,20 @@ impl<'a> Lowering<'a> {
                     )
                 };
                 let independent = predicates.is_empty()
-                    && *any
-                    && crate::access::key_comparison(*operator) == Some(scalar::Comparison::Eq)
+                    && crate::access::key_comparison(*operator)
+                        == Some(if *any { scalar::Comparison::Eq } else { scalar::Comparison::Ne })
                     && integer(lhs)
                     && integer(right);
                 let right = match right {
                     Expr::OutputRef { index, .. } if index.0 < columns.len() => Self::build(
-                        PhysicalExprKind::Input(scalar::InputSlot(self.inputs[0].len() + index.0)),
+                        PhysicalExprKind::Input(scalar::InputSlot(outer_width + index.0)),
                         resolved_type(right)?,
                     )?,
                     _ => self.expression(right)?,
                 };
-                let left = left.ok_or(LoweringError::Unsupported)?;
+                let [left] = left.try_into().map_err(|_| LoweringError::Unsupported)?;
                 let membership = if independent {
-                    let width = self.inputs[0].len();
+                    let width = outer_width;
                     left.input_slot().zip(right.input_slot()).and_then(|(l, r)| {
                         (l.0 < width && r.0 >= width).then(|| (l, scalar::InputSlot(r.0 - width)))
                     })
@@ -142,11 +217,11 @@ impl<'a> Lowering<'a> {
                     self.compare(*operator, ComparisonType::Value, left, right)?,
                     Oid::BOOL.sql_type(),
                 )?;
-                SubqueryTest::Quantified { comparison, any: *any, membership }
+                SubqueryTest::Quantified { comparison, any: *any, text: None, floating: None, pair: None, membership }
             }
         };
         self.inputs.pop();
-        self.outer_count = 0;
+        self.outer_ends.pop();
         Ok((predicates, test))
     }
 
@@ -182,6 +257,16 @@ impl<'a> Lowering<'a> {
                 let query::ComparisonOperator::Catalog(procedure) = operator else { unreachable!() };
                 self.call(function, procedure.volatility, Box::new([left, right]))
             }
+            PreparedComparison::UserComparison(oid) => PhysicalExprKind::SessionCall { fields: Box::default(),
+                function: sql_types::postgres::routines::SessionFunction::UserComparison {
+                    procedure: oid,
+                    operator: match operator {
+                        query::ComparisonOperator::NamedComparison { operator, .. } => Some(operator),
+                        _ => None,
+                    },
+                },
+                arguments: vec![left, right],
+            },
             PreparedComparison::Native(operation, collation) =>
                 PhysicalExprKind::NativeCompare(operation, collation, left, right),
         })
@@ -192,18 +277,31 @@ impl<'a> Lowering<'a> {
     ) -> Result<PhysicalExprKind, LoweringError> {
         use query::Function::*;
         let (procedure, arguments, types) = match (function, operands) {
+            (ViewPredicate(oid), _) => {
+                let arguments = operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?;
+                return Ok(PhysicalExprKind::SessionCall { fields: Box::default(),
+                    function: sql_types::postgres::routines::SessionFunction::ViewPredicate(oid),
+                    arguments,
+                });
+            }
+            (NullExtend, [presence, value]) => {
+                let guard = Self::build(PhysicalExprKind::IsNotNull(self.expression(presence)?), Oid::BOOL.sql_type())?;
+                return Ok(PhysicalExprKind::Case {
+                    selector: None, arms: vec![(guard, self.expression(value)?)],
+                    otherwise: Some(scalar::PhysicalExpr::constant(ScalarValue::NULL, result.clone())),
+                    text_type: None,
+                });
+            }
             (Procedure(procedure), _) => {
                 let arguments = operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?;
                 (procedure, arguments, procedure.argument_types(operands))
             }
-            (RangeConstructor(oid), _) => {
-                return Ok(PhysicalExprKind::SessionCall {
-                    function: sql_types::postgres::routines::SessionFunction::RangeConstructor(oid),
-                    arguments: operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
-                    fields: Box::default(),
-                });
-            }
-            (EnumCast(_) | DomainCast(_) | RecordInput(_), [value]) => {
+            (RangeConstructor(oid), _) => return Ok(PhysicalExprKind::SessionCall {
+                function: sql_types::postgres::routines::SessionFunction::RangeConstructor(oid),
+                arguments: operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
+                fields: Box::default(),
+            }),
+            (EnumCast(_) | DomainCast(..) | RecordInput(_), [value]) => {
                 let Some(sql_types::postgres::routines::Implementation::Session(function)) = function.implementation() else {
                     return Err(LoweringError::Unsupported);
                 };
@@ -215,7 +313,12 @@ impl<'a> Lowering<'a> {
                 let comparison = prepare_comparison(operator, ComparisonType::Value, &left, &right)?;
                 return Ok(PhysicalExprKind::NullIf(comparison, left, right));
             }
-            (CatalogCast { cast, assignment }, [value]) if cast.function != Oid::INVALID => {
+            (CatalogCast { cast, .. }, [value])
+                if cast.method == sql_types::postgres::routines::CastMethod::Binary && cast.oid >= Oid::FIRST_USER =>
+            {
+                return Ok(PhysicalExprKind::BinaryCast { input: self.expression(value)? });
+            }
+            (CatalogCast { cast, context }, [value]) if cast.method == sql_types::postgres::routines::CastMethod::Function => {
                 let signature = routine(cast.function).ok_or(LoweringError::Unsupported)?;
                 let mut arguments = vec![self.expression(value)?];
                 // pg_cast support functions may take a destination typmod
@@ -225,7 +328,7 @@ impl<'a> Lowering<'a> {
                     [_, Oid::INT4] | [_, Oid::INT4, Oid::BOOL] => {
                         arguments.push(PhysicalExpr::constant(ScalarValue::integer(result.typmod()), Oid::INT4.sql_type()));
                         if signature.args.len() == 3 {
-                            arguments.push(PhysicalExpr::constant(ScalarValue::boolean(!assignment), Oid::BOOL.sql_type()));
+                            arguments.push(PhysicalExpr::constant(ScalarValue::boolean(context == sql_types::postgres::routines::Coercion::Explicit), Oid::BOOL.sql_type()));
                         }
                     }
                     _ => return Err(LoweringError::Unsupported),
@@ -236,26 +339,47 @@ impl<'a> Lowering<'a> {
             (Cast | AssignmentCast | RegclassLiteral | RegprocLiteral | CatalogCast { .. }, [value]) => return Ok(PhysicalExprKind::Convert { input: self.expression(value)? }),
             _ => return Err(LoweringError::Unsupported),
         };
-        let function = prepare(procedure, types, result.clone(), query::input_collation(operands))?;
+        let mut function = prepare(procedure, types, result.clone(), query::input_collation(operands))?;
+        if matches!(operands, [Expr::Column(_) | Expr::OuterColumn { .. }]) {
+            Arc::make_mut(&mut function).set_stored_input();
+        }
         Ok(self.call(function, procedure.volatility, arguments))
     }
 
     /// Lower scalar operations above the aggregate, replacing each group
     /// key or aggregate call by a reference to the corresponding output.
-    pub(super) fn group_projection(
+    pub(super) fn group_projection<'e>(
         &mut self,
         keys: Vec<Expr>,
-        targets: &[&Expr],
+        targets: impl Iterator<Item = &'e Expr> + Clone,
         having: &[Predicate],
-    ) -> Result<GroupOutput, LoweringError> {
-        self.grouped = Some(GroupProjection { keys, inputs: Vec::new() });
-        let expressions = targets.iter().map(|t| self.expression(t)).collect::<Result<_, _>>()?;
-        let filters: Vec<_> = having.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
-        let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;
-        if group.inputs.is_empty() && !filters.is_empty() {
-            return Err(LoweringError::Unsupported);
+        probe_ids: &[usize],
+    ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>, Vec<Arc<PhysicalExpr>>), LoweringError> {
+        // ScalarApply appends independent results to the aggregate row. The
+        // width includes aggregates referenced only in HAVING or ORDER BY.
+        let mut probes = BTreeMap::new();
+        if !probe_ids.is_empty() {
+            let mut width = 0;
+            super::visit_group_inputs(&keys, targets.clone(), having, |expr| {
+                if matches!(expr, Expr::Aggregate(_)) || keys.contains(expr) {
+                    width += 1;
+                }
+            });
+            for (i, &id) in probe_ids.iter().enumerate() {
+                probes.insert(id, scalar::InputSlot(width + i));
+            }
         }
-        Ok(GroupOutput { inputs: group.inputs, expressions, predicates: filters })
+        self.grouped = Some(GroupProjection { keys, inputs: Vec::new(), probes });
+        let expressions = targets.map(|t| self.expression(t)).collect::<Result<_, _>>()?;
+        // HAVING can consume aggregates that are absent from SELECT.
+        let predicates = having.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
+        let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;
+        if let Some(first) = group.probes.values().map(|slot| slot.0).min() {
+            if first != group.inputs.len() {
+                return Err(LoweringError::Unsupported);
+            }
+        }
+        Ok((group.inputs, expressions, predicates))
     }
 
     pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
@@ -263,6 +387,24 @@ impl<'a> Lowering<'a> {
     }
 
     pub(crate) fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        // Inline expression-only SQL functions before folding a literal
+        // record constructor. Keep the named result type on the scan.
+        if let Expr::Call { sql: Some(def), operands, return_type, .. } = expression {
+            if !def.result_fields.is_empty() && !def.language.is_procedural() && operands.iter().all(|arg|
+                !arg.depends_on_row() && !arg.uses_parameter() && arg.is_immutable()
+                    && Lowering::new(&[]).expression(arg).is_ok_and(|expr| expr.evaluate(&[]).is_ok()))
+            {
+                if let Some(body) = def.inline(operands).filter(|body|
+                    !body.depends_on_row() && !body.uses_parameter() && body.is_immutable())
+                {
+                    if let Some(value) = Lowering::new(&[]).expression(&body).ok()
+                        .and_then(|expr| expr.evaluate(&[]).ok())
+                    {
+                        return Ok(PhysicalExpr::constant(value, return_type.clone()));
+                    }
+                }
+            }
+        }
         // OUT columns describe the row layout even for a single RECORD.
         let fields = !expression.output_fields().is_empty();
         self.lower_expression(expression, fields)
@@ -276,7 +418,7 @@ impl<'a> Lowering<'a> {
         let result_type = match expression.try_return_type() {
             Some(declaration) if declaration.oid() == Oid::RECORD && (has_output_fields
                 || matches!(expression, Expr::Call { sql: Some(def), .. }
-                    if def.plpgsql && def.returns_set && !expression.output_fields().is_empty())) =>
+                    if def.routine_call().is_some() && def.returns_set && !expression.output_fields().is_empty())) =>
                 declaration.clone(),
             Some(declaration) => {
                 super::check_result_type(declaration, expression)?;
@@ -294,13 +436,31 @@ impl<'a> Lowering<'a> {
                 group.inputs.push(expression.clone());
                 return Self::build(PhysicalExprKind::Input(slot), result_type);
             }
+            if let Expr::Subquery { index, width: 1, .. } = expression {
+                let slot = group.probes.get(index).ok_or(LoweringError::Unsupported)?;
+                return Self::build(PhysicalExprKind::Input(*slot), result_type);
+            }
             if matches!(expression, Expr::Column(_)) {
                 return Err(LoweringError::Unsupported);
             }
         }
+        if let Expr::Call { function, operands, .. } = expression {
+            use sql_types::postgres::routines::{Implementation, SessionFunction};
+            if let Some(Implementation::Session(SessionFunction::JsonPopulate { mode, .. })) = function.implementation() {
+                let target = operands.first().and_then(Expr::sql_type).ok_or(LoweringError::Unsupported)?.oid();
+                let arguments = operands.iter().map(|v| self.expression(v)).collect::<Result<Vec<_>, _>>()?;
+                return Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
+                    function: SessionFunction::JsonPopulate { mode, target, scan: has_output_fields },
+                    arguments,
+                }, result_type);
+            }
+        }
         let node = match expression {
-            Expr::StatementTimestamp { utc, precision, .. } => {
-                PhysicalExprKind::StatementTimestamp { utc: *utc, precision: *precision }
+            Expr::OutputRef { index, .. } if index.0 < self.set_width =>
+                PhysicalExprKind::Input(scalar::InputSlot(index.0)),
+            Expr::StatementTimestamp { utc, with_zone, precision, .. } => {
+                // A timestamptz holds an instant. Only a local timestamp includes the session offset.
+                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }
             }
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
             Expr::Parameter(BoundParameter::Prepare { index, sql_type }) => {
@@ -327,11 +487,16 @@ impl<'a> Lowering<'a> {
                     .map_err(scalar::Error::from)?,
             ),
             Expr::Literal(literal)
-                if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
+                if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex | LiteralForm::Bit | LiteralForm::EnumArray) =>
             {
                 let value = ScalarValue::from_bytes(&literal.return_type, literal.bytes.as_ref())
                     .map_err(scalar::Error::from)?;
                 PhysicalExprKind::Constant(value)
+            }
+            Expr::Literal(literal) if matches!(literal.form, LiteralForm::EnumMember(_)) => {
+                let LiteralForm::EnumMember(member) = literal.form else { unreachable!() };
+                PhysicalExprKind::Constant(ScalarValue::named_enum(&literal.return_type, member)
+                    .map_err(scalar::Error::from)?)
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal => {
                 PhysicalExprKind::Constant(ScalarValue::bigint(i64::from_le_bytes(
@@ -345,35 +510,60 @@ impl<'a> Lowering<'a> {
                     ScalarValue::decimal_with_type(ty, value).map_err(scalar::Error::from)?,
                 )
             }
-            Expr::Subquery { index, width: 1, .. } if *index < self.scalar_count => PhysicalExprKind::Input(
-                scalar::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + index),
-            ),
+            Expr::Subquery { index, width: 1, .. } => {
+                let slot = self.scalar_ids.binary_search(index).map_err(|_| LoweringError::Unsupported)?;
+                PhysicalExprKind::Input(scalar::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + slot))
+            }
             Expr::Call { function: query::Function::Sql { .. }, sql: Some(def), operands, .. } => {
                 if let Some(inlined) = def.inline(operands) {
                     return self.expression(&inlined);
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
-                if matches!(def.body, query::FunctionBody::SqlSource(_)) && !self.standalone {
+                use sql_types::postgres::routines::SessionFunction;
+                let call = if matches!(def.body, query::FunctionBody::Native { .. }) {
+                    let element = def.args.iter().zip(operands.iter())
+                        .find(|(ty, _)| ty.oid() == Oid::ANYELEMENT)
+                        .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.oid());
+                    Some(SessionFunction::Native { oid: def.oid, strict: def.strict, element })
+                } else {
+                    // CHECK expressions can call SQL bodies through RowCall.
+                    // Procedural expression bodies still need their standalone form.
+                    def.routine_call()
+                        .filter(|call| !self.standalone || !call.language.is_procedural())
+                        .map(|mut call| {
+                            // Stored expressions and aggregate support functions load
+                            // the catalog declaration. Their operands already carry
+                            // the concrete types selected by the caller.
+                            for (ty, operand) in def.args.iter().zip(operands.iter()) {
+                                use sql_types::postgres::polymorphic::Family;
+                                let family = match ty.oid().family() {
+                                    Some(Family::Exact) => &mut call.types.exact,
+                                    Some(Family::Compatible) => &mut call.types.compatible,
+                                    None => continue,
+                                };
+                                let Some(actual) = operand.sql_type() else { continue };
+                                let oid = actual.base_type().oid();
+                                if oid == Oid::UNKNOWN || oid.family().is_some() {
+                                    continue;
+                                }
+                                match ty.oid() {
+                                    Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY => {
+                                        family.array = oid;
+                                        if let Some(element) = oid.array_element() {
+                                            family.element = element;
+                                        }
+                                    }
+                                    Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE => family.range = oid,
+                                    _ => family.element = oid,
+                                }
+                            }
+                            SessionFunction::Stored(call)
+                        })
+                };
+                if let Some(function) = call {
                     return Self::build(
                         PhysicalExprKind::SessionCall {
-                            function: sql_types::postgres::routines::SessionFunction::SqlSource {
-                                oid: def.oid, strict: def.strict,
-                            },
-                            fields: Box::default(),
-                            arguments,
-                        },
-                        result_type,
-                    );
-                }
-                if def.uses_block() && (!self.standalone || matches!(def.body, query::FunctionBody::Block { .. })) {
-                    return Self::build(
-                        PhysicalExprKind::SessionCall {
-                            function: sql_types::postgres::routines::SessionFunction::Block {
-                                oid: def.oid,
-                                strict: def.strict,
-                                returns_set: def.returns_set,
-                                types: def.polymorphic,
-                            },
+                            function,
                             fields: if has_output_fields {
                                 expression.output_fields().into_iter().map(|(name, oid)| (name.to_owned(), oid)).collect()
                             } else {
@@ -388,9 +578,19 @@ impl<'a> Lowering<'a> {
                     return Err(LoweringError::Unsupported);
                 };
                 let ids: Vec<_> = (1..=def.args.len() as u64).collect();
+                let mut body = std::borrow::Cow::Borrowed(expr.as_ref());
+                if def.args.iter().any(|ty| ty.oid() == Oid::ANYENUM) {
+                    body.to_mut().substitute_columns(&mut |mut var, _| {
+                        let i = usize::try_from(var.catalog_id()?.0.checked_sub(1)?).ok()?;
+                        if def.args.get(i)?.oid() != Oid::ANYENUM { return None; }
+                        var.column_type.sql_type = operands.get(i)?.sql_type()?;
+                        Some(Expr::Column(query::ColumnRef::Column(var)))
+                    });
+                }
                 PhysicalExprKind::SqlCall {
+                    function: def.oid, plpgsql: def.language.is_procedural(),
                     arguments,
-                    body: Lowering::new(&ids).expression(expr)?,
+                    body: Lowering::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {
                         let mut lower = Lowering::new(&ids);
                         Ok(scalar::FunctionAssertion {
@@ -409,8 +609,19 @@ impl<'a> Lowering<'a> {
                                 arguments: n
                                     .arguments
                                     .iter()
-                                    .map(|&i| {
-                                        Ok((i, def.args[i].builtin().ok_or(LoweringError::Unsupported)?))
+                                    .map(|arg| {
+                                        use sql_types::postgres::NoticeArgument;
+                                        Ok(match arg {
+                                            NoticeArgument::Input(i) => NoticeArgument::Input((
+                                                *i, if def.args[*i].oid() == sql_types::Oid::ANYELEMENT {
+                                                    operands[*i].sql_type().and_then(|ty| ty.builtin())
+                                                } else { def.args[*i].builtin() }.ok_or(LoweringError::Unsupported)?,
+                                            )),
+                                            NoticeArgument::Setting(key) => NoticeArgument::Setting(key.clone()),
+                                            NoticeArgument::RowJson { input, fields } => NoticeArgument::RowJson {
+                                                input: (*input, def.args[*input].oid()), fields: fields.clone(),
+                                            },
+                                        })
                                     })
                                     .collect::<Result<_, LoweringError>>()?,
                             })
@@ -419,15 +630,24 @@ impl<'a> Lowering<'a> {
                 }
             }
             Expr::Column(ColumnRef::Column(column))
-            | Expr::OuterColumn { levels: 1, value: ColumnRef::Column(column) } => {
-                let outer = matches!(expression, Expr::OuterColumn { .. });
-                if outer && self.outer_count == 0 {
+            | Expr::OuterColumn { value: ColumnRef::Column(column), .. } => {
+                let levels = match expression {
+                    Expr::OuterColumn { levels, .. } => *levels,
+                    _ => 0,
+                };
+                let scope = self.outer_ends.len().checked_sub(levels).ok_or(LoweringError::Unsupported)?;
+                let start = if scope == 0 { 0 } else { self.outer_ends[scope - 1] };
+                let end = self.outer_ends.get(scope).copied().unwrap_or(self.inputs.len());
+                if column.relation.0 >= end - start {
                     return Err(LoweringError::Unsupported);
                 }
-                let relation = column.relation.0 + if outer { 0 } else { self.outer_count };
+                let relation = start + column.relation.0;
                 let ids = self.inputs.get(relation).ok_or(LoweringError::Unsupported)?;
                 let offset: usize = self.inputs[..relation].iter().map(|c| c.len()).sum();
                 let index = match column.identity {
+                    query::ColumnIdentity::Stale { number, current } => {
+                        return Self::build(PhysicalExprKind::InvalidAttribute { number, current }, result_type);
+                    }
                     query::ColumnIdentity::Catalog(id) => ids.iter().position(|&slot| slot == id.0),
                     query::ColumnIdentity::Output(query::OutputOrdinal(slot)) if slot < ids.len() => {
                         Some(slot)
@@ -435,7 +655,12 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 }
                 .ok_or(LoweringError::Unsupported)?;
-                PhysicalExprKind::Input(scalar::InputSlot(offset + index))
+                let slot = scalar::InputSlot(offset + index);
+                if levels > 0 && self.grouped.is_some() {
+                    PhysicalExprKind::OuterInput(slot)
+                } else {
+                    PhysicalExprKind::Input(slot)
+                }
             }
             Expr::Call { function: query::Function::MinMax { greatest }, operands, return_type, .. } =>
                 PhysicalExprKind::MinMax {
@@ -443,27 +668,76 @@ impl<'a> Lowering<'a> {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                     collation: return_type.base_type().text_collation(),
                 },
+            Expr::Call { function: query::Function::JsonArray { absent, returning }, operands, .. } => {
+                use sql_types::postgres::routines::SessionFunction;
+                let mut arguments = Vec::with_capacity(operands.len());
+                for field in operands {
+                    let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                    // Strict conversion preserves SQL NULL separately from a JSON null.
+                    arguments.push(Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
+                        function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
+                    }, Oid::JSON.sql_type())?);
+                }
+                PhysicalExprKind::SessionCall { fields: Box::default(),
+                    function: SessionFunction::JsonArray { absent: *absent, binary: *returning == Oid::JSONB },
+                    arguments,
+                }
+            }
+            Expr::Call { function: query::Function::JsonRecord { pretty }, operands, .. } => {
+                use sql_types::postgres::routines::SessionFunction;
+                let Some((Expr::Call {
+                    function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(..),
+                    operands: fields, ..
+                }, names)) = operands.split_first() else {
+                    return Err(LoweringError::Unsupported);
+                };
+                let (pretty, names) = if *pretty {
+                    let (flag, names) = names.split_first().ok_or(LoweringError::Unsupported)?;
+                    (Some(self.expression(flag)?), names)
+                } else { (None, names) };
+                if names.len() != fields.len() { return Err(LoweringError::Unsupported); }
+                let mut arguments = Vec::with_capacity(2 * fields.len());
+                for (name, field) in names.iter().zip(fields) {
+                    arguments.push(self.expression(name)?);
+                    let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                    arguments.push(Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
+                        function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
+                    }, Oid::JSON.sql_type())?);
+                }
+                let record = PhysicalExprKind::SessionCall { fields: Box::default(), function: SessionFunction::JsonRecord, arguments };
+                if let Some(flag) = pretty {
+                    PhysicalExprKind::SessionCall { fields: Box::default(),
+                        function: SessionFunction::ToJson(Some(Oid::JSON)),
+                        arguments: vec![Self::build(record, Oid::JSON.sql_type())?, flag],
+                    }
+                } else { record }
+            }
             Expr::Call { function: query::Function::ArrayConstructor, operands, return_type, .. } =>
                 PhysicalExprKind::Array {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
-                    // An array operand contributes a complete subarray. Records
-                    // already carry their text representation in both cases.
-                    element: if operands.first().and_then(Expr::sql_type).as_ref() == Some(return_type) {
+                    // A constructed record already carries its PostgreSQL text.
+                    element: if operands.first().and_then(Expr::try_return_type).is_some_and(|ty| ty.oid() == return_type.oid()) {
                         return_type.builtin().unwrap_or(Oid::TEXT_ARRAY)
                     } else if return_type.record_element().is_some() {
-                        Oid::TEXT
+                        operands.first().and_then(Expr::sql_type).and_then(|ty| ty.base_type().builtin())
+                            .filter(|oid| !oid.is_true_array()).unwrap_or(Oid::TEXT)
                     } else {
                         return_type.oid().array_element().ok_or(LoweringError::Unsupported)?
                     },
                 },
             Expr::Call { function: query::Function::ArrayComparison { procedure, all }, operands, .. } => {
                 let [input, array] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                if array.sql_type().and_then(|ty| ty.builtin()) != Some(Oid::TEXT_ARRAY) {
-                    return Err(LoweringError::Unsupported);
-                }
-                // The selected operator consumes one element, not the whole array.
+                let declaration = array.sql_type().ok_or(LoweringError::Unsupported)?;
                 let mut types = procedure.argument_types(operands);
-                types[1] = Oid::TEXT.sql_type();
+                types[1] = if let Some(element) = declaration.record_element() {
+                    sql_types::SqlType::composite(element).ok_or(LoweringError::Unsupported)?
+                } else if let Some(element) = declaration.enum_element() {
+                    element.clone()
+                } else if let Some(element) = declaration.base_type().oid().array_element() {
+                    element.sql_type()
+                } else {
+                    return Err(LoweringError::Unsupported);
+                };
                 PhysicalExprKind::ArrayComparison {
                     input: self.expression(input)?,
                     array: self.expression(array)?,
@@ -471,16 +745,29 @@ impl<'a> Lowering<'a> {
                     all: *all,
                 }
             }
+            Expr::Call { function: query::Function::ArraySubscript(spec), operands, .. } => {
+                let (array, bounds) = operands.split_first().ok_or(LoweringError::Unsupported)?;
+                PhysicalExprKind::Subscript {
+                    array: self.expression(array)?,
+                    bounds: bounds.iter().map(|value| self.expression(value)).collect::<Result<_,_>>()?,
+                    spec: *spec,
+                }
+            }
             Expr::Call {
                 function: function @ (query::Function::ArrayElement | query::Function::ArrayMember),
                 operands,
                 ..
             } => {
-                let [array, keys @ ..] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let ty = array.sql_type().and_then(|ty| ty.base_type().builtin()).ok_or(LoweringError::Unsupported)?;
+                let [array, key] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let declaration = array.sql_type().ok_or(LoweringError::Unsupported)?;
+                let ty = if declaration.enum_element().is_some() {
+                    declaration.oid()
+                } else {
+                    declaration.builtin().ok_or(LoweringError::Unsupported)?
+                };
                 PhysicalExprKind::ArrayAccess {
                     array: self.expression(array)?,
-                    keys: keys.iter().map(|key| self.expression(key)).collect::<Result<_, _>>()?, ty,
+                    key: self.expression(key)?, ty,
                     membership: matches!(function, query::Function::ArrayMember),
                 }
             }
@@ -488,8 +775,11 @@ impl<'a> Lowering<'a> {
                 let [input] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 PhysicalExprKind::Field { input: self.expression(input)?, slot: *slot, ty: result.clone() }
             }
+            Expr::Call { function: query::Function::Range, operands, .. } => PhysicalExprKind::Range {
+                inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
+            },
             Expr::Call {
-                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(_), operands, ..
+                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(..), operands, ..
             } => PhysicalExprKind::Record {
                 inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                 types: operands
@@ -563,11 +853,12 @@ impl<'a> Lowering<'a> {
         Self::build(node, result_type)
     }
 
-    pub(crate) fn first_integer(
+    pub(crate) fn integer_lookup(
         &mut self,
         predicates: &[Predicate],
         target: &Expr,
         width: usize,
+        first_only: bool,
     ) -> Option<executor::plan::ProbeKind> {
         use sql_types::postgres::routines::Volatility;
         let [Predicate::Compare { operator, left, right, .. }] = predicates else {
@@ -589,7 +880,7 @@ impl<'a> Lowering<'a> {
         let key = self.expression(key).ok()?;
         let mut outside = true;
         key.visit_inputs(&mut |slot| outside &= slot.0 < width);
-        outside.then_some(executor::plan::ProbeKind::FirstInteger { key, inner, output })
+        outside.then_some(executor::plan::ProbeKind::IntegerLookup { key, inner, output, first_only })
     }
 
     pub(crate) fn integer_correlation(
@@ -606,7 +897,8 @@ impl<'a> Lowering<'a> {
         }) {
             return None;
         }
-        let mut check = Self::correlated(self.inputs.clone(), self.outer_count);
+        let mut check = Self::join(self.inputs.clone());
+        check.outer_ends.clone_from(&self.outer_ends);
         let l = check.expression(left).ok()?.input_slot()?;
         let r = check.expression(right).ok()?.input_slot()?;
         let (outer, inner) = if l.0 < width { (l, r) } else { (r, l) };
@@ -642,15 +934,35 @@ impl<'a> Lowering<'a> {
                 let members = values.iter().map(|value| self.expression(value)).collect::<Result<Vec<_>, _>>()?;
                 let member = members.iter().find(|value| value.result_type() != &SqlType::NULL)
                     .or_else(|| members.first()).ok_or(LoweringError::Unsupported)?;
+                let index = match operator {
+                    query::ComparisonOperator::HashedMembership { equality, .. } =>
+                        scalar::IntegerMembership::prepare(*equality, &members),
+                    _ => None,
+                };
                 PhysicalExprKind::In {
+                    index,
                     operator: prepare_comparison(*operator, *comparison_type, &input, member)?,
                     input, members, all: *negated,
                 }
             }
+            // Row IS NULL and IS NOT NULL test each field. A row with
+            // both null and non-null fields satisfies neither predicate.
+            Predicate::NullTest {
+                row_width: _,
+                operand: Expr::Call { function: query::Function::WholeRow(..) | query::Function::Record, operands, .. },
+                negated,
+            } if !operands.is_empty() => {
+                let fields = operands.iter().map(|field| {
+                    let input = self.expression(field)?;
+                    Self::build(if *negated { PhysicalExprKind::IsNotNull(input) }
+                        else { PhysicalExprKind::IsNull(input) }, Oid::BOOL.sql_type())
+                }).collect::<Result<_, _>>()?;
+                PhysicalExprKind::And(fields)
+            }
             Predicate::NullTest { operand, negated, row_width } => {
                 let input = self.expression(operand)?;
-                if let Some(width) = row_width {
-                    PhysicalExprKind::RowNullTest { input, width: *width, negated: *negated }
+                if input.result_type().base_type().is_composite() || input.result_type().record_fields().is_some() {
+                    PhysicalExprKind::RecordNull { input, negated: *negated, row_width: *row_width }
                 } else if *negated {
                     PhysicalExprKind::IsNotNull(input)
                 } else {
@@ -676,7 +988,8 @@ impl<'a> Lowering<'a> {
                     return Ok(result);
                 }
             }
-            Predicate::Like([value, pattern, escape]) => PhysicalExprKind::Like {
+            Predicate::Like { operands: [value, pattern, escape], insensitive } => PhysicalExprKind::Like {
+                insensitive: *insensitive,
                 input: self.expression(value)?,
                 pattern: self.expression(pattern)?,
                 escape: self.expression(escape)?,
@@ -710,7 +1023,7 @@ impl<'a> Lowering<'a> {
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
         super::check_declaration(&target)?;
         let target = target.base_type().clone();
-        if target.is_composite() || target.record_element().is_some() || target.is_named_enum() || target.is_blob() {
+        if target.range_subtype().is_some() || target.is_composite() || target.record_element().is_some() || target.is_named_enum() || target.is_blob() {
             return Self::build(PhysicalExprKind::AssignSqlValue { input, target: target.clone() }, target);
         }
         if target.is_varbinary() {
@@ -734,6 +1047,7 @@ fn prepare(
     let description = CallDescription {
         function_oid: procedure.oid,
         operator_oid: procedure.operator,
+        variadic_array: procedure.variadic_array,
         argument_types,
         return_type,
         input_collation,
@@ -783,6 +1097,10 @@ fn prepare_comparison_types(
     operator: query::ComparisonOperator, comparison: ComparisonType, left: &SqlType, right: &SqlType,
 ) -> Result<PreparedComparison, LoweringError> {
     match operator {
+        query::ComparisonOperator::UserComparison(oid)
+        | query::ComparisonOperator::NamedComparison { procedure: oid, .. }
+        | query::ComparisonOperator::HashedMembership { comparison: oid, .. } =>
+            Ok(PreparedComparison::UserComparison(oid)),
         query::ComparisonOperator::Catalog(procedure) => {
             let mut types = [left.clone(), right.clone()];
             for (index, argument) in types.iter_mut().enumerate() {
@@ -904,10 +1222,11 @@ fn character_typmod_distinguishes_assignment_from_explicit_cast() {
     scalar::with_test_context(|context| {
         for oid in [Oid::VARCHAR, Oid::BPCHAR] {
             let cast = *CASTS.iter().find(|cast| cast.source == oid && cast.target == oid).unwrap();
-            let coerce = |value: &str, assignment| {
+            use sql_types::postgres::routines::Coercion::*;
+            let coerce = |value: &str, usage| {
                 let expr = Expr::Call {
                     sql: None,
-                    function: query::Function::CatalogCast { cast, assignment },
+                    function: query::Function::CatalogCast { cast, context: usage },
                     operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
                         index: 0, sql_type: Some(oid.sql_type()),
                     })]),
@@ -918,9 +1237,10 @@ fn character_typmod_distinguishes_assignment_from_explicit_cast() {
                 Lowering::new(&[]).expression(&expr).unwrap().evaluate_without_row(&[value], context)
             };
             let expected = ScalarValue::from_bytes(&oid.sql_type(), "海".as_bytes()).unwrap();
-            assert_eq!(coerce("海星", true), Err(scalar::Error::StringTooLong));
-            assert_eq!(coerce("海 ", true), Ok(expected.clone()));
-            assert_eq!(coerce("海星", false), Ok(expected));
+            assert_eq!(coerce("海星", Assignment), Err(scalar::Error::StringTooLong));
+            assert_eq!(coerce("海 ", Assignment), Ok(expected.clone()));
+            assert_eq!(coerce("海星", Implicit), Err(scalar::Error::StringTooLong));
+            assert_eq!(coerce("海星", Explicit), Ok(expected));
         }
     });
 }

@@ -1,0 +1,11 @@
+--disable_query_log
+begin;
+create temp table inp(k int);
+create temp table keys8(x bigint);
+insert into keys8 values(2),(4),(null);
+insert into inp values (1),(2),(null) returning k,k+1 in(select x from keys8) as matched, k+1 not in(select x from keys8) as missing, exists(select * from keys8) as any_key;
+select k,coalesce(k in(select x from keys8),false) as present from inp order by k;
+delete from keys8;
+update inp set k=k+1 returning k, k in(select x from keys8) as empty_input;
+delete from inp returning k,k not in(select x from keys8) as absent;
+rollback;

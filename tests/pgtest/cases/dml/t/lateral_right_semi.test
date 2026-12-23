@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TEMP TABLE ls_base(a int);
+CREATE TEMP TABLE ls_build(b int, tag int);
+CREATE TEMP TABLE ls_probe(c int);
+INSERT INTO ls_base VALUES(1),(2),(NULL);
+INSERT INTO ls_build VALUES(3,1),(3,2),(4,3),(5,4),(NULL,5);
+INSERT INTO ls_probe VALUES(1),(1),(2),(2),(NULL);
+SELECT a,b,tag FROM ls_base t JOIN LATERAL (SELECT * FROM ls_build m WHERE m.b IN (SELECT t.a+p.c FROM ls_probe p) AND m.b < 5) s ON true ORDER BY 1,2,3;
+SELECT a,b,tag FROM ls_base t LEFT JOIN LATERAL (SELECT * FROM ls_build m WHERE m.b IN (SELECT t.a+p.c FROM ls_probe p) AND m.b < 4) s ON true ORDER BY 1,2,3;
+INSERT INTO ls_build SELECT 3,n FROM generate_series(10,1410) n;
+SELECT a,count(*) FROM ls_base t JOIN LATERAL (SELECT * FROM ls_build m WHERE m.b IN (SELECT t.a+p.c FROM ls_probe p) AND m.b < 5) s ON true GROUP BY a ORDER BY a;

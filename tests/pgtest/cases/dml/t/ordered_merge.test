@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE oa(k int,n int);
+CREATE TEMP TABLE ob(k int,n int);
+INSERT INTO oa VALUES (2,3),(1,2),(1,3),(NULL,1),(3,NULL);
+INSERT INTO ob VALUES (1,2),(1,2),(2,4),(2,3),(3,5),(NULL,1);
+CREATE INDEX ob_k ON ob(k);
+SELECT * FROM (SELECT * FROM oa ORDER BY k,n) a LEFT JOIN (SELECT * FROM ob ORDER BY k) b ON a.k=b.k AND a.n=b.n ORDER BY 1,2,3,4;
+SELECT count(*),count(b.n) FROM (SELECT * FROM oa ORDER BY k,n) a LEFT JOIN (SELECT * FROM ob ORDER BY k) b ON a.k=b.k AND a.n=b.n AND a.n=b.k;
+SELECT count(*),count(b.n) FROM (SELECT * FROM oa ORDER BY k,n) a LEFT JOIN (SELECT * FROM ob ORDER BY k,n) b ON a.k=b.k AND a.n=b.n;

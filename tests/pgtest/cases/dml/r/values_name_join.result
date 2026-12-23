@@ -1,0 +1,18 @@
+QUERY PLAN
+Nested Loop
+  Filter: (keyed.label = "*VALUES*".column1)
+  ->  Values Scan on "*VALUES*"
+  ->  Index Scan using keyed_label on keyed
+        Index Cond: (label = ("*VALUES*".column1)::text)
+id	k
+1302	n18
+1302	n18
+2317	n1023
+2966	n18
+2966	n18
+id	k
+1302	n18
+1302	n18
+2317	n1023
+2966	n18
+2966	n18

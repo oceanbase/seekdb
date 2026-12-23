@@ -1,0 +1,11 @@
+--disable_query_log
+begin;
+create temp table facts(n int);
+insert into facts values (1),(1),(2),(null);
+explain (costs off) select s.y from (values (4)) v(x), lateral (select v.x+n as y from facts) s group by grouping sets (1,());
+select * from (select s.y from (values (4)) v(x), lateral (select v.x+n as y from facts) s group by grouping sets (1,())) a order by y nulls last;
+explain (costs off) select s.x from (values (8)) v(x), lateral (select v.x-2, 5) s(x,y) cross join generate_series(s.y,s.y) g group by grouping sets (1,1);
+select s.x from (values (8)) v(x), lateral (select v.x-2, 5) s(x,y) cross join generate_series(s.y,s.y) g group by grouping sets (1,1);
+delete from facts;
+select s.y from (values (4)) v(x), lateral (select v.x+n as y from facts) s group by grouping sets (1,());
+rollback;

@@ -1,0 +1,19 @@
+a	items	b	raw	missing
+1	{{1,2},{3,4}}	foo	{"x":1}	NULL
+k	v
+y	1
+NULL	2
+k
+t
+f
+pair
+(1,4)
+i	r
+1	(42,50)
+1	(1,43)
+2	(42,50)
+2	(2,43)
+x	y
+77	NULL
+x	y
+77	NULL

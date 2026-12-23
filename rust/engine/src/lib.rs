@@ -18,12 +18,19 @@ pub mod test_support;
 use storage_row::catalog_step;
 
 mod access;
+mod database;
+pub use database::DatabaseStore;
 mod catalog;
 pub use catalog::CatalogTransaction;
 pub use access::{
+    AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode, SnapshotImport, TransactionIds, TransactionStatus,
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
-    Statement, StatementLocks, StatementWrites, Transaction, WriteError,
+    Statement, StatementLocks, StatementWrites, Transaction, WriteError, WritePosition,
 };
+/// Number of physical block reads completed by the calling thread.
+pub fn thread_block_reads() -> u64 {
+    storage::io::thread_block_reads()
+}
 pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
 
 use kv_api as kv;

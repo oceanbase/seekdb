@@ -1,0 +1,17 @@
+--disable_query_log
+SET statement_timeout=3000;
+CREATE TABLE traversed(s int, d int);
+INSERT INTO traversed VALUES (2,3),(1,2),(1,5),(3,1);
+CREATE VIEW walks AS
+WITH RECURSIVE route(s,d) AS (
+ SELECT * FROM traversed e
+ UNION ALL
+ SELECT e.* FROM traversed e, route r WHERE e.s=r.d
+) SEARCH DEPTH FIRST BY d SET seq CYCLE s SET hit TO 'yes' DEFAULT 'no' USING trail
+SELECT s,d,hit FROM route;
+SELECT s,d,hit FROM walks ORDER BY s,d,hit;
+DELETE FROM traversed WHERE d=1;
+SELECT * FROM walks ORDER BY s,d,hit;
+DROP VIEW walks;
+DROP TABLE traversed;
+RESET statement_timeout;

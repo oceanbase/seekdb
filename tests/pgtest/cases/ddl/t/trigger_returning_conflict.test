@@ -1,0 +1,32 @@
+--disable_query_log
+begin;
+create temp table cargo(id int, weight bigint);
+insert into cargo values(3, 8);
+create temp view manifest as select * from cargo;
+--delimiter //
+create function adjust_weight() returns trigger language plpgsql as $$
+begin
+  update cargo set weight = new.weight * 2 where id = old.id
+    returning new.id, new.weight into new.id, new.weight;
+  return new;
+end;
+$$//
+--delimiter ;
+create trigger adjust instead of update on manifest for each row execute function adjust_weight();
+savepoint s;
+--error 42702
+update manifest set weight = 7 returning *;
+rollback to s;
+select * from cargo;
+--delimiter //
+create or replace function adjust_weight() returns trigger language plpgsql as $$
+begin
+  update cargo set weight = new.weight * 2 where id = old.id
+    returning with (new as stored) new.id, stored.weight into new.id, new.weight;
+  return new;
+end;
+$$//
+--delimiter ;
+update manifest set weight = 7 returning old.*, new.*;
+select * from cargo;
+rollback;

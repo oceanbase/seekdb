@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE change_log(k int PRIMARY KEY, writer xid8);
+CREATE TABLE checkpoints(k int PRIMARY KEY, snap pg_snapshot);
+--connect slow
+BEGIN;
+INSERT INTO change_log VALUES(1,pg_current_xact_id());
+--switch default
+INSERT INTO change_log VALUES(2,pg_current_xact_id());
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+INSERT INTO checkpoints VALUES(1,pg_current_snapshot());
+SELECT count(*) FROM change_log;
+--switch slow
+COMMIT;
+--switch default
+SELECT count(*) FROM change_log;
+SELECT pg_current_snapshot()::text=snap::text AS same_frontier FROM checkpoints;
+COMMIT;
+SELECT k, pg_visible_in_snapshot(writer, (SELECT snap FROM checkpoints)) AS earlier, pg_visible_in_snapshot(writer,pg_current_snapshot()) AS visible_now FROM change_log ORDER BY k;
+SELECT k FROM change_log WHERE writer >= pg_snapshot_xmin((SELECT snap FROM checkpoints)) AND writer < pg_snapshot_xmax(pg_current_snapshot()) AND NOT pg_visible_in_snapshot(writer,(SELECT snap FROM checkpoints)) AND pg_visible_in_snapshot(writer,pg_current_snapshot()) ORDER BY k;
+--switch slow
+BEGIN;
+INSERT INTO change_log VALUES(3,pg_current_xact_id());
+--switch default
+INSERT INTO change_log VALUES(4,pg_current_xact_id());
+INSERT INTO checkpoints VALUES(2,pg_current_snapshot());
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+SELECT count(*) FROM change_log;
+--switch slow
+COMMIT;
+--switch default
+SELECT pg_snapshot_xmin(pg_current_snapshot())=pg_snapshot_xmin(snap) AS pinned_before_first_call FROM checkpoints WHERE k=2;
+COMMIT;
+SELECT pg_visible_in_snapshot(writer,pg_current_snapshot()) AS visible_after_commit FROM change_log WHERE k=3;
+--disconnect slow
+DROP TABLE checkpoints;
+DROP TABLE change_log;

@@ -1,0 +1,18 @@
+--disable_query_log
+explain (verbose, costs off)
+  select calc, calc from
+    (select (select now()) as calc from (values(10),(20),(30)) v(y)) v_result;
+explain (verbose, costs off)
+  select calc, calc from
+    (select (select random()) as calc from (values(10),(20),(30)) v(y)) v_result;
+explain (verbose, costs off)
+  select calc, calc from
+    (select (select now() where y=y) as calc from (values(10),(20),(30)) v(y)) v_result;
+explain (verbose, costs off)
+  select calc, calc from
+    (select (select random() where y=y) as calc from (values(10),(20),(30)) v(y)) v_result;
+create temp sequence evals;
+select a, a from (select (select nextval('evals')) as a from (values (1),(2),(3)) v(n)) s;
+select a, a from (select (select nextval('evals') where n=n) as a from (values (1),(null),(2)) v(n)) s;
+select a, a from (select (select n+2 where n>0) as a from (values (1),(null),(-2),(2)) v(n)) s;
+select nextval('evals');

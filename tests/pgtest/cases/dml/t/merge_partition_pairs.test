@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TEMP TABLE bin(id int, tag text) PARTITION BY LIST(id);
+CREATE TEMP TABLE low_bin PARTITION OF bin FOR VALUES IN (1,2);
+CREATE TEMP TABLE high_bin PARTITION OF bin DEFAULT;
+CREATE TEMP TABLE load(id int, note text);
+INSERT INTO bin VALUES(1,'first'),(3,'third');
+INSERT INTO load VALUES (3,'c'),(1,'a'),(2,'b'),(5,'e');
+BEGIN;
+MERGE INTO bin b USING (SELECT id, note, 'new' AS marker FROM load WHERE id<=3) l ON b.id=l.id
+WHEN MATCHED THEN UPDATE SET tag=b.tag||l.note
+WHEN NOT MATCHED THEN INSERT VALUES(l.id,l.marker)
+RETURNING merge_action(),old,new,l.note;
+SELECT tableoid::regclass,* FROM bin ORDER BY id;
+ROLLBACK;
+INSERT INTO load VALUES(1,'dup');
+BEGIN;
+--error 21000
+MERGE INTO bin b USING load l ON b.id=l.id
+WHEN MATCHED THEN UPDATE SET tag=l.note;
+ROLLBACK;
+SELECT * FROM bin ORDER BY id;
+CREATE TEMP TABLE inventory(id int PRIMARY KEY) PARTITION BY RANGE(id);
+CREATE TEMP TABLE shelf PARTITION OF inventory DEFAULT;
+EXPLAIN (COSTS OFF, VERBOSE) MERGE INTO inventory t USING load s ON t.id=s.id
+WHEN NOT MATCHED THEN INSERT VALUES (s.id);
+DROP TABLE shelf;
+EXPLAIN (COSTS OFF, VERBOSE) MERGE INTO inventory t USING load s ON t.id=s.id
+WHEN NOT MATCHED THEN INSERT VALUES (s.id);

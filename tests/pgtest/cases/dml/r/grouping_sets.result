@@ -1,0 +1,55 @@
+k	val	bits	n	total
+1	10	0	1	3
+1	20	0	1	4
+2	10	0	1	1
+NULL	10	0	1	5
+1	NULL	1	2	7
+2	NULL	1	1	1
+NULL	NULL	1	1	5
+NULL	10	2	3	9
+NULL	20	2	1	4
+NULL	NULL	3	4	13
+label	value	n
+all		4
+k	1	2
+k	2	1
+k	NULL	1
+v	10	3
+v	20	1
+k	absent	n
+NULL	1	0
+NULL	1	0
+k	absent	n
+1	0	2
+1	0	2
+2	0	1
+2	0	1
+NULL	0	1
+NULL	0	1
+k	absent	n
+1	0	2
+2	0	1
+NULL	0	1
+area	omitted	nd	s
+1	0	1	NULL
+2	0	1	20
+NULL	0	1	30
+NULL	1	3	50
+fixed
+42
+42
+area	omitted	summed
+1	0	2
+2	0	2
+NULL	0	NULL
+NULL	1	4
+area	n
+NULL	4
+label	value	n
+key	a	1
+key	b	1
+key	other	1
+path	a/1	1
+path	b/1	1
+path	empty	1
+total	-	3

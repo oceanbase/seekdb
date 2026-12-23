@@ -22,22 +22,13 @@ use query::{
 };
 use sql_types::postgres::{Comparison, routines::Volatility};
 
-pub(crate) struct Input {
-    pub relation: Oid,
-    pub name: String,
-    pub alias: String,
-    pub view: Option<String>,
-    pub key: Expr,
-    pub filters: Vec<Predicate>,
-    pub above: Vec<Predicate>,
-    pub barrier: bool,
+struct Input {
+    relation: Oid,
+    view: bool,
+    key: Expr,
+    filters: Vec<Predicate>,
+    barrier: bool,
     rows: f64,
-}
-
-pub(crate) struct Join {
-    pub outer: Input,
-    pub inner: Input,
-    pub swapped: bool,
 }
 
 fn simple(q: &Query<'_>) -> bool {
@@ -133,17 +124,12 @@ fn estimate(
         .map(|oid| resolver.security_barrier(oid))
         .transpose()?
         .unwrap_or(false);
-    let name = String::from_utf8(base.name.clone())?;
-    let alias = base
-        .alias
-        .as_ref()
-        .map_or_else(|| name.clone(), |s| String::from_utf8_lossy(s).into_owned());
     let mut rows = resolver.analyzed_rows(base.id)?;
     if rows < 1.0 {
         return Ok(None);
     }
     let mut local = scope.map_or_else(Vec::new, |q| q.filter.clone());
-    let mut above = Vec::new();
+    let mut above = 0;
     for filter in filters {
         if matches!(filter, Predicate::Compare { .. }) {
             continue;
@@ -164,7 +150,7 @@ fn estimate(
             return Ok(None);
         }
         if barrier {
-            above.push(term);
+            above += 1;
         } else {
             local.push(term);
         }
@@ -177,7 +163,7 @@ fn estimate(
             .scalar_selectivity(base, via, op, expr, bound)?
             .unwrap_or(1.0 / 3.0);
     }
-    for _ in &above {
+    for _ in 0..above {
         rows *= 1.0 / 3.0;
     }
     let Some(key) = column(key, scope, 0) else {
@@ -185,13 +171,10 @@ fn estimate(
     };
     Ok(Some(Input {
         relation: base.id,
-        name,
-        alias,
         key,
         filters: local,
-        above,
         barrier,
-        view: via.map(|_| String::from_utf8_lossy(entry.visible_name()).into_owned()),
+        view: via.is_some(),
         rows: rows.max(1.0),
     }))
 }
@@ -199,12 +182,12 @@ fn estimate(
 pub(super) fn reorder(
     resolver: Resolver<'_, '_>,
     q: &mut Query<'_>,
-) -> error::Result<Option<Join>> {
+) -> error::Result<()> {
     let [left, right] = q.relations.as_slice() else {
-        return Ok(None);
+        return Ok(());
     };
     if q.sources.roots.len() != 2 || !simple(q) {
-        return Ok(None);
+        return Ok(());
     }
     let mut equality = None;
     for term in &q.filter {
@@ -222,26 +205,26 @@ pub(super) fn reorder(
                 equality = Some(if a.relation.0 == 0 { (a, b) } else { (b, a) });
             }
             _ if restriction(term).is_some() => {}
-            _ => return Ok(None),
+            _ => return Ok(()),
         }
     }
     let Some((a, b)) = equality else {
-        return Ok(None);
+        return Ok(());
     };
     if q.filter.len() == 1 && !matches!(left, Entry::View { .. }) {
-        return Ok(None);
+        return Ok(());
     }
     let Some(mut outer) = estimate(resolver, left, a.clone(), &q.filter)? else {
-        return Ok(None);
+        return Ok(());
     };
     let Some(mut inner) = estimate(resolver, right, b.clone(), &q.filter)? else {
-        return Ok(None);
+        return Ok(());
     };
     if outer.barrier != inner.barrier
-        || outer.view.is_some() != inner.view.is_some()
+        || outer.view != inner.view
         || outer.filters.is_empty() && inner.filters.is_empty()
     {
-        return Ok(None);
+        return Ok(());
     }
     let indexed = |input: &Input| -> error::Result<bool> {
         let Expr::Column(ColumnRef::Column(var)) = &input.key else {
@@ -271,7 +254,7 @@ pub(super) fn reorder(
             p.substitute_columns(&mut flip);
         }
     }
-    if inner.view.is_some() && !inner.barrier {
+    if inner.view && !inner.barrier {
         let Entry::View { query, .. } = &mut q.relations[0] else {
             unreachable!()
         };
@@ -297,9 +280,5 @@ pub(super) fn reorder(
         }));
         q.relations[1] = query.relations.remove(0);
     }
-    Ok(Some(Join {
-        outer,
-        inner,
-        swapped,
-    }))
+    Ok(())
 }

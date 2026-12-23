@@ -1,0 +1,45 @@
+QUERY PLAN
+CTE Scan on w
+  Output: w.id, w.n
+  CTE w
+    ->  Insert on pg_temp.ledger
+          Output: ledger.id, ledger.n
+          ->  Result
+                Output: 3, 9
+QUERY PLAN
+[{"Plan":{"Alias":"w","CTE Name":"w","Node Type":"CTE Scan","Output":["w.id","w.n"],"Plans":[{"Alias":"ledger","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["ledger.id","ledger.n"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["3","9"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"ledger","Schema":"pg_temp","Subplan Name":"CTE w"}]}}]
+count
+2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Alias":"w","CTE Name":"w","Node Type":"CTE Scan","Output":["w.id","w.n"],"Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"ledger","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["ledger.id","ledger.n"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["3","9"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"ledger","Schema":"pg_temp","Subplan Name":"CTE w"}]}}]
+id	n
+1	3
+2	5
+3	9
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: count(*)
+  CTE w
+    ->  Update on pg_temp.ledger (actual rows=2.00 loops=1)
+          Output: id, n
+          ->  Primary Key Range Scan on pg_temp.ledger (actual rows=2.00 loops=1)
+                Output: (ledger.n + 1), ledger.id
+                Filter: (ledger.id < 3)
+  ->  CTE Scan on w (actual rows=2.00 loops=1)
+        Output: w.id, w.n
+id	n
+1	4
+2	6
+3	9
+id	n
+1	3
+2	5
+3	9
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"ledger","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"ledger","Index Cond":"(id = 2)","Index Name":"ledger_pkey","Node Type":"Index Scan","Parent Relationship":"Outer","Relation Name":"ledger","Scan Direction":"Forward"}],"Relation Name":"ledger","Subplan Name":"CTE w"}]}}]
+id	n
+1	3
+3	9
+id	n
+1	3
+3	9

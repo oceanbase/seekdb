@@ -1,0 +1,26 @@
+--disable_query_log
+set enable_partitionwise_join=on;
+set enable_seqscan=off;
+create table ord_a(k int, v int) partition by range(k);
+create table ord_a2 partition of ord_a for values from (10) to (20);
+create table ord_a1 partition of ord_a for values from (0) to (10);
+create table ord_b(v int, k int) partition by range(k);
+create table ord_b1 partition of ord_b for values from (0) to (10);
+create table ord_b2 partition of ord_b for values from (10) to (20);
+create index oa1 on ord_a1(k);
+create index oa2 on ord_a2(k);
+create index ob1 on ord_b1(k);
+create index ob2 on ord_b2(k);
+insert into ord_a values(1,8),(1,9),(2,1),(5,4),(7,3),(10,9),(15,12),(19,18);
+insert into ord_b values(null,2),(4,5),(4,5),(2,7),(9,10),(14,15),(null,19);
+analyze ord_a;
+analyze ord_b;
+select s.x+1 from ord_a o left join (select a.k,coalesce(b.v,a.v) as x from ord_a a join ord_b b on a.k=b.k) s on true where s.k=s.x+1 and o.k=1 order by 1;
+select s.x+1 from ord_a o left join (select a.k,coalesce(b.v,a.v) as x from ord_a a join ord_b b on a.k=b.k) s on true where s.k=s.x+1 and o.k=4 order by 1;
+select s.x+2 from ord_a o left join (select a.k,coalesce(b.v,a.v) as x from ord_a a join ord_b b on a.k=b.k) s on true where s.k=s.x+1 and o.k=1 order by 1;
+select s.x+1 from ord_a o left join (select a.k,coalesce(b.v,a.v) as x from ord_a a join ord_b b on a.k=b.k) s on false where s.k=s.x+1 and o.k=1 order by 1;
+select s.x+1 from ord_a o left join (select a.k,coalesce(b.v,a.v) as x from ord_a a join ord_b b on a.k=b.k) s on null where s.k=s.x+1 and o.k=1 order by 1;
+reset enable_seqscan;
+select s.x+1 from ord_a o left join (select a.k,coalesce(b.v,a.v) as x from ord_a a join ord_b b on a.k=b.k) s on true where s.k=s.x+1 and o.k=1 order by 1;
+drop table ord_a,ord_b;
+reset enable_partitionwise_join;

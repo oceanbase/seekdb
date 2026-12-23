@@ -1,0 +1,12 @@
+--disable_query_log
+select hashint4(0), hashint4(1), hashint4(-1), hashint4(-2147483648), hashint4(2147483647), hashint4(null);
+create type ticket;
+create function ticketin(cstring) returns ticket strict immutable language internal as 'int4in';
+create function ticketout(ticket) returns cstring strict immutable language internal as 'int4out';
+create function tickethash(ticket) returns integer strict immutable language internal as 'hashint4';
+create type ticket (input = ticketin, output = ticketout, like = int4);
+create cast (int4 as ticket) without function;
+create cast (ticket as int4) without function;
+--kill
+--start
+select tickethash(42::ticket), hashint4(42), tickethash(null::ticket);

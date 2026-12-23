@@ -1,0 +1,27 @@
+--disable_query_log
+create table xid_history (id int primary key);
+begin;
+select pg_current_xact_id_if_assigned() is null as unassigned, txid_current_if_assigned() is null as unassigned_legacy;
+--let $writer = `select pg_current_xact_id()`
+--eval select pg_current_xact_id_if_assigned() = '$writer'::xid8 as assigned, txid_current_if_assigned() = $writer as assigned_legacy
+--connect observer
+--eval select pg_xact_status('$writer') as active,txid_status($writer) as active_legacy
+--switch default
+commit;
+--switch observer
+--eval select pg_xact_status('$writer') as finished,txid_status($writer) as finished_legacy
+--switch default
+begin;
+insert into xid_history values (1);
+select pg_current_xact_id_if_assigned() is not null as writer_assigned;
+--let $rolled = `select txid_current()`
+rollback;
+--switch observer
+--eval select pg_xact_status('$rolled') as canceled, txid_status($rolled) as canceled_legacy
+select pg_xact_status('0') is null as invalid_id, txid_status(1) as bootstrap, pg_xact_status('4294967298') as frozen;
+--error 22023
+select pg_xact_status('18446744073709551615');
+--error 22023
+select txid_status(-1);
+--switch default
+drop table xid_history;

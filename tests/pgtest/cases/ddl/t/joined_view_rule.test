@@ -1,0 +1,16 @@
+--disable_query_log
+begin;
+create temp table stocks(code int, qty int, label text);
+insert into stocks values (5,3,'a'),(5,4,'b'),(null,20,'c'),(2,1,'d');
+create temp table tags(ref int, tag text);
+insert into tags values(5,'high'),(2,'low'),(5,'high'),(null,'missing');
+create temp view tagged as select stocks.*, tag from stocks join tags on code=ref;
+create rule revise as on update to tagged do instead update stocks set qty=new.qty from tags where code=ref and code=old.code returning stocks.*, tag;
+alter table tags rename column tag to category;
+select pg_get_ruledef(oid) from pg_rewrite where ev_class='tagged'::regclass and ev_type='2';
+update tagged set qty=30 where tag='high' returning old.*, new.*;
+select * from stocks order by label;
+update tagged set qty=55 where code is null returning *;
+drop rule revise on tagged;
+select count(*) as remaining from pg_rewrite where ev_class='tagged'::regclass and ev_type='2';
+rollback;

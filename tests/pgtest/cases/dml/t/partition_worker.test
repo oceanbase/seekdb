@@ -1,0 +1,26 @@
+--disable_query_log
+SET enable_partitionwise_join = on;
+SET enable_mergejoin = off;
+CREATE TABLE pw_keys (id bigint primary key) PARTITION BY RANGE (id);
+CREATE TABLE pw_low PARTITION OF pw_keys FOR VALUES FROM (0) TO (1000);
+CREATE TABLE pw_high PARTITION OF pw_keys FOR VALUES FROM (1000) TO (2000);
+INSERT INTO pw_keys SELECT i FROM generate_series(0,1998) i;
+ANALYZE pw_keys;
+SET max_parallel_workers_per_gather = 1;
+SET debug_parallel_query = on;
+EXPLAIN (COSTS OFF) SELECT id FROM pw_high;
+EXPLAIN (COSTS OFF) SELECT l.id,r.id FROM pw_keys l LEFT JOIN pw_keys r USING(id) ORDER BY l.id DESC LIMIT 4;
+SELECT l.id,r.id FROM pw_keys l LEFT JOIN pw_keys r USING(id) ORDER BY l.id DESC LIMIT 4;
+BEGIN;
+INSERT INTO pw_keys VALUES (1999);
+SELECT l.id,r.id FROM pw_keys l LEFT JOIN pw_keys r USING(id) ORDER BY l.id DESC LIMIT 3;
+ROLLBACK;
+SELECT l.id,r.id FROM pw_keys l LEFT JOIN pw_keys r USING(id) ORDER BY l.id DESC LIMIT 2;
+SET max_parallel_workers_per_gather = 0;
+EXPLAIN (COSTS OFF) SELECT l.id,r.id FROM pw_keys l LEFT JOIN pw_keys r USING(id) ORDER BY l.id LIMIT 3;
+SELECT l.id,r.id FROM pw_keys l LEFT JOIN pw_keys r USING(id) ORDER BY l.id LIMIT 3;
+RESET debug_parallel_query;
+RESET max_parallel_workers_per_gather;
+DROP TABLE pw_keys;
+RESET enable_mergejoin;
+RESET enable_partitionwise_join;

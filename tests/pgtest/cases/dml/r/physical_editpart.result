@@ -1,0 +1,144 @@
+QUERY PLAN
+Update on pg_temp.accounts t
+  Output: k, v
+  Update on pg_temp.lo t_1
+  Update on pg_temp.hi t_2
+  Update on pg_temp.vacant t_3
+  ->  Append
+        ->  Seq Scan on pg_temp.lo t_1
+              Output: (t_1.v + 1), t_1.tableoid, t_1._rowid
+              Filter: (t_1.v >= 8)
+        ->  Seq Scan on pg_temp.hi t_2
+              Output: (t_2.v + 1), t_2.tableoid, t_2._rowid
+              Filter: (t_2.v >= 8)
+        ->  Seq Scan on pg_temp.vacant t_3
+              Output: (t_3.v + 1), t_3.tableoid, t_3._rowid
+              Filter: (t_3.v >= 8)
+k	v
+1	10
+2	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["k","v"],"Parallel Aware":false,"Plans":[{"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Alias":"t_1","Filter":"(t_1.v >= 8)","Node Type":"Seq Scan","Output":["(t_1.v + 1)","t_1.tableoid","t_1._rowid"],"Parent Relationship":"Member","Relation Name":"lo","Schema":"pg_temp"},{"Alias":"t_2","Filter":"(t_2.v >= 8)","Node Type":"Seq Scan","Output":["(t_2.v + 1)","t_2.tableoid","t_2._rowid"],"Parent Relationship":"Member","Relation Name":"hi","Schema":"pg_temp"},{"Alias":"t_3","Filter":"(t_3.v >= 8)","Node Type":"Seq Scan","Output":["(t_3.v + 1)","t_3.tableoid","t_3._rowid"],"Parent Relationship":"Member","Relation Name":"vacant","Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"lo","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"hi","Schema":"pg_temp"},{"Alias":"t_3","Relation Name":"vacant","Schema":"pg_temp"}]}}]
+k	v
+1	10
+2	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["k","v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"t_1","Filter":"(t_1.v >= 8)","Node Type":"Seq Scan","Output":["(t_1.v + 1)","t_1.tableoid","t_1._rowid"],"Parent Relationship":"Member","Relation Name":"lo","Rows Removed by Filter":1.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_2","Filter":"(t_2.v >= 8)","Node Type":"Seq Scan","Output":["(t_2.v + 1)","t_2.tableoid","t_2._rowid"],"Parent Relationship":"Member","Relation Name":"hi","Rows Removed by Filter":1.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"t_3","Filter":"(t_3.v >= 8)","Node Type":"Seq Scan","Output":["(t_3.v + 1)","t_3.tableoid","t_3._rowid"],"Parent Relationship":"Member","Relation Name":"vacant","Rows Removed by Filter":0.0,"Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"lo","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"hi","Schema":"pg_temp"},{"Alias":"t_3","Relation Name":"vacant","Schema":"pg_temp"}]}}]
+k	v
+1	11
+2	3
+12	7
+13	9
+15	31
+QUERY PLAN
+Update on pg_temp.accounts t (actual rows=3.00 loops=1)
+  Output: k, v
+  Update on pg_temp.lo t_1
+  Update on pg_temp.hi t_2
+  Update on pg_temp.vacant t_3
+  ->  Append (actual rows=3.00 loops=1)
+        ->  Seq Scan on pg_temp.lo t_1 (actual rows=1.00 loops=1)
+              Output: (t_1.v + 1), t_1.tableoid, t_1._rowid
+              Filter: (t_1.v >= 8)
+              Rows Removed by Filter: 1
+        ->  Seq Scan on pg_temp.hi t_2 (actual rows=2.00 loops=1)
+              Output: (t_2.v + 1), t_2.tableoid, t_2._rowid
+              Filter: (t_2.v >= 8)
+              Rows Removed by Filter: 1
+        ->  Seq Scan on pg_temp.vacant t_3 (actual rows=0.00 loops=1)
+              Output: (t_3.v + 1), t_3.tableoid, t_3._rowid
+              Filter: (t_3.v >= 8)
+k	v
+1	11
+2	3
+12	7
+13	9
+15	31
+k	v
+1	11
+13	9
+15	31
+k	v
+1	11
+2	3
+12	7
+13	9
+15	31
+QUERY PLAN
+Delete on pg_temp.accounts t
+  Output: v
+  Delete on pg_temp.lo t_1
+  Delete on pg_temp.hi t_2
+  Delete on pg_temp.vacant t_3
+  ->  Append
+        ->  Seq Scan on pg_temp.lo t_1
+              Output: t_1.tableoid, t_1._rowid
+              Filter: (t_1.k < 10)
+        ->  Seq Scan on pg_temp.hi t_2
+              Output: t_2.tableoid, t_2._rowid
+              Filter: (t_2.k < 10)
+        ->  Seq Scan on pg_temp.vacant t_3
+              Output: t_3.tableoid, t_3._rowid
+              Filter: (t_3.k < 10)
+k	v
+1	10
+2	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["v"],"Parallel Aware":false,"Plans":[{"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Alias":"t_1","Filter":"(t_1.k < 10)","Node Type":"Seq Scan","Output":["t_1.tableoid","t_1._rowid"],"Parent Relationship":"Member","Relation Name":"lo","Schema":"pg_temp"},{"Alias":"t_2","Filter":"(t_2.k < 10)","Node Type":"Seq Scan","Output":["t_2.tableoid","t_2._rowid"],"Parent Relationship":"Member","Relation Name":"hi","Schema":"pg_temp"},{"Alias":"t_3","Filter":"(t_3.k < 10)","Node Type":"Seq Scan","Output":["t_3.tableoid","t_3._rowid"],"Parent Relationship":"Member","Relation Name":"vacant","Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"lo","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"hi","Schema":"pg_temp"},{"Alias":"t_3","Relation Name":"vacant","Schema":"pg_temp"}]}}]
+k	v
+1	10
+2	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_1","Filter":"(t_1.k < 10)","Node Type":"Seq Scan","Output":["t_1.tableoid","t_1._rowid"],"Parent Relationship":"Member","Relation Name":"lo","Rows Removed by Filter":0.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"t_2","Filter":"(t_2.k < 10)","Node Type":"Seq Scan","Output":["t_2.tableoid","t_2._rowid"],"Parent Relationship":"Member","Relation Name":"hi","Rows Removed by Filter":3.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"t_3","Filter":"(t_3.k < 10)","Node Type":"Seq Scan","Output":["t_3.tableoid","t_3._rowid"],"Parent Relationship":"Member","Relation Name":"vacant","Rows Removed by Filter":0.0,"Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"t_1","Relation Name":"lo","Schema":"pg_temp"},{"Alias":"t_2","Relation Name":"hi","Schema":"pg_temp"},{"Alias":"t_3","Relation Name":"vacant","Schema":"pg_temp"}]}}]
+k	v
+12	7
+13	8
+15	30
+QUERY PLAN
+Delete on pg_temp.accounts t (actual rows=2.00 loops=1)
+  Output: v
+  Delete on pg_temp.lo t_1
+  Delete on pg_temp.hi t_2
+  Delete on pg_temp.vacant t_3
+  ->  Append (actual rows=2.00 loops=1)
+        ->  Seq Scan on pg_temp.lo t_1 (actual rows=2.00 loops=1)
+              Output: t_1.tableoid, t_1._rowid
+              Filter: (t_1.k < 10)
+        ->  Seq Scan on pg_temp.hi t_2 (actual rows=0.00 loops=1)
+              Output: t_2.tableoid, t_2._rowid
+              Filter: (t_2.k < 10)
+              Rows Removed by Filter: 3
+        ->  Seq Scan on pg_temp.vacant t_3 (actual rows=0.00 loops=1)
+              Output: t_3.tableoid, t_3._rowid
+              Filter: (t_3.k < 10)
+k	v
+12	7
+13	8
+15	30
+v
+10
+3
+k	v
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"accounts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"accounts_1","Filter":"(accounts_1.k = 2)","Node Type":"Seq Scan","Output":["(accounts_1.k + 10)","accounts_1.tableoid","accounts_1._rowid"],"Parent Relationship":"Member","Relation Name":"lo","Rows Removed by Filter":1.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"accounts_2","Filter":"(accounts_2.k = 2)","Node Type":"Seq Scan","Output":["(accounts_2.k + 10)","accounts_2.tableoid","accounts_2._rowid"],"Parent Relationship":"Member","Relation Name":"hi","Rows Removed by Filter":3.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"accounts_3","Filter":"(accounts_3.k = 2)","Node Type":"Seq Scan","Output":["(accounts_3.k + 10)","accounts_3.tableoid","accounts_3._rowid"],"Parent Relationship":"Member","Relation Name":"vacant","Rows Removed by Filter":0.0,"Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"accounts_1","Relation Name":"lo","Schema":"pg_temp"},{"Alias":"accounts_2","Relation Name":"hi","Schema":"pg_temp"},{"Alias":"accounts_3","Relation Name":"vacant","Schema":"pg_temp"}]}}]
+k	v
+1	10
+12	7
+12	3
+13	8
+15	30

@@ -1,0 +1,10 @@
+--disable_query_log
+select abs(unnest(array[1,2,null,-3]));
+select pg_typeof(unnest(array['11 22 33'::int2vector]));
+select pg_typeof(unnest('11 22 33'::int2vector));
+select pg_typeof(unnest(array['11 22 33'::oidvector]));
+select pg_typeof(unnest('11 22 33'::oidvector));
+select i,abs(unnest(array[-i, i+1])) + i as n,unnest(array[8,9,10]) as v from generate_series(1,2) t(i);
+select abs(unnest(array[-3,1,-2])) as n order by n;
+select generate_series(1,3),generate_series(1,generate_series(1,2));
+select abs(generate_series(1,2)) + abs(generate_series(-3,-1));

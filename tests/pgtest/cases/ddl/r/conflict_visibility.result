@@ -1,0 +1,5 @@
+old	new
+(2,visible,t)	(2,new,t)
+id	v	vis
+1	hidden	f
+2	new	t

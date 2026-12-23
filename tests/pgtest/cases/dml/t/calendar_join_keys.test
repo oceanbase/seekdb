@@ -1,0 +1,26 @@
+--disable_query_log
+SET TIME ZONE 'Asia/Shanghai';
+CREATE TABLE audit_d(k date, item int);
+CREATE TABLE audit_z(k timestamptz, tag int);
+CREATE TABLE audit_t(k timestamp, tag int);
+INSERT INTO audit_d VALUES ('2025-05-28', 1), ('2025-05-29', 2), (NULL, 3);
+INSERT INTO audit_z VALUES ('2025-05-28 00:00:00+08', 11), ('2025-05-28 00:00:00+08', 12), ('2025-05-28 00:00:00+00', 13), (NULL, 14);
+INSERT INTO audit_t VALUES ('2025-05-28 00:00:00', 21), ('2025-05-28 01:00:00', 22);
+CREATE VIEW audit_v AS SELECT * FROM audit_d LEFT JOIN audit_z USING(k);
+SELECT item, tag FROM audit_v ORDER BY item, tag;
+SELECT t.tag, z.tag FROM audit_z z JOIN audit_t t ON z.k=t.k ORDER BY t.tag, z.tag;
+SELECT d.item, t.tag FROM audit_t t FULL JOIN audit_d d ON t.k=d.k ORDER BY d.item, t.tag;
+SELECT d.item, z.tag FROM audit_d d FULL JOIN audit_z z ON d.k=z.k ORDER BY d.item, z.tag;
+--error 0A000
+SELECT d.item, z.tag FROM audit_d d FULL JOIN audit_z z ON d.k<z.k;
+SET TIME ZONE 'UTC';
+SELECT d.item, z.tag FROM audit_z z FULL JOIN audit_d d ON z.k=d.k ORDER BY d.item, z.tag;
+SELECT item, tag FROM audit_v ORDER BY item, tag;
+SET enable_hashjoin=off;
+SET enable_nestloop=off;
+SELECT item, tag FROM audit_d LEFT JOIN audit_t USING (k) ORDER BY item, tag;
+RESET enable_hashjoin;
+RESET enable_nestloop;
+RESET TIME ZONE;
+DROP VIEW audit_v;
+DROP TABLE audit_d, audit_t, audit_z;

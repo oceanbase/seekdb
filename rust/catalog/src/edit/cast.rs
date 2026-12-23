@@ -23,7 +23,8 @@ impl Cast {
     }
 
     pub(crate) fn references(&self) -> BTreeSet<ObjectAddress> {
-        let mut refs = BTreeSet::from([ObjectAddress::procedure(self.castfunc)]);
+        let mut refs = BTreeSet::new();
+        if self.castfunc != Oid::INVALID { refs.insert(ObjectAddress::procedure(self.castfunc)); }
         refs.extend(
             [self.castsource, self.casttarget]
                 .into_iter()
@@ -31,6 +32,33 @@ impl Cast {
                 .map(ObjectAddress::row_type),
         );
         refs
+    }
+
+    pub(crate) fn compatible_io(&self, reader: Reader<'_>) -> Result<bool, Error> {
+        if self.castmethod != CastMethod::InputOutput || self.castfunc != Oid::INVALID { return Ok(false); }
+        let source = reader.require::<TypeDefinition>(self.castsource)?;
+        Ok(source.is_base_definition() && source.typisdefined == 1 && reader.base_storage(&source)? == self.casttarget)
+    }
+
+    pub(crate) fn compatible_binary(&self, reader: Reader<'_>) -> Result<bool, Error> {
+        if self.castmethod != CastMethod::Binary || self.castfunc != Oid::INVALID
+            || self.castsource == self.casttarget {
+            return Ok(false);
+        }
+        let layout = |id| -> Result<Option<Oid>, Error> {
+            if id < Oid(FIRST) {
+                return Ok(Some(id));
+            }
+            let ty = reader.require::<TypeDefinition>(id)?;
+            if ty.is_base_definition() && ty.typisdefined == 1 {
+                return reader.base_storage(&ty).map(Some);
+            }
+            Ok(None)
+        };
+        match (layout(self.castsource)?, layout(self.casttarget)?) {
+            (Some(a), Some(b)) => Ok(super::base_type::compatible_layout(a, b)),
+            _ => Ok(false),
+        }
     }
 
     pub(crate) fn validate_function(&self, reader: Reader<'_>, p: &Proc) -> Result<(), Error> {
@@ -99,7 +127,11 @@ impl CatalogEdit<'_> {
         target: Oid,
         function: Oid,
         context: Coercion,
+        method: sql_types::postgres::routines::CastMethod,
     ) -> Result<(), Error> {
+        if method == sql_types::postgres::routines::CastMethod::Binary && !self.superuser()? {
+            return Err(Error::PermissionDenied("create a cast WITHOUT FUNCTION"));
+        }
         let w = self.writer();
         self.require_cast_owner(source, target)?;
         self.lock_column_types(None, [source, target].into_iter().collect())?;
@@ -119,9 +151,17 @@ impl CatalogEdit<'_> {
             casttarget: target,
             castfunc: function,
             castcontext: context,
-            castmethod: CastMethod::Function,
+            castmethod: method.into(),
         };
-        cast.validate_function(w.read, &w.read.require::<Proc>(function)?)?;
+        if cast.castmethod == CastMethod::Binary {
+            if !cast.compatible_binary(w.read)? {
+                return Err(Error::InvalidCast("source and target data types are not physically compatible"));
+            }
+        } else if function == Oid::INVALID {
+            if !cast.compatible_io(w.read)? { return Err(Error::UnsupportedConstraint); }
+        } else {
+            cast.validate_function(w.read, &w.read.require::<Proc>(function)?)?;
+        }
         w.insert(&cast)?;
         for target in cast.references() {
             w.record_dependency(cast.address(), target, DependencyKind::Normal)?;

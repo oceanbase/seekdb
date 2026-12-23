@@ -16,6 +16,8 @@ Gather
   Workers Planned: 1
   Single Copy: true
   ->  Result
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Gather","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"Outer"}],"Single Copy":true,"Workers Launched":1,"Workers Planned":1}}]
 answer
 21
 QUERY PLAN
@@ -34,6 +36,8 @@ first_value
 QUERY PLAN
 Result
   Output: gather_read()
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}}]
 inside_transaction
 40
 debug_parallel_query
@@ -43,6 +47,8 @@ after_rollback
 QUERY PLAN
 Result
   Output: gather_insert()
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}}]
 no_workers
 12
 QUERY PLAN

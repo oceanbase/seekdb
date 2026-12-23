@@ -1,0 +1,16 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table flags (a int,b int,c int,live bool);
+create unique index on flags(a,b);
+analyze flags;
+explain (costs off) select 1 from flags f
+left join (flags x natural join flags y) on x.live left join flags z on x.live;
+insert into flags values (1,1,3,true),(2,1,4,false),(3,1,5,null),(4,1,null,true),(null,1,7,true);
+select count(*),count(x.a),count(z.b) from flags f
+left join (flags x natural join flags y) on x.live left join flags z on x.live;
+select f.a,x.a,y.b,z.c from flags f
+left join (flags x natural join flags y) on x.live left join flags z on x.live;
+update flags set live=false where a=1;
+select x.a,y.b,z.c from flags f
+left join (flags x natural join flags y) on x.live left join flags z on x.live;

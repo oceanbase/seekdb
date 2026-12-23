@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TABLE ci_messages(id int PRIMARY KEY, body text, seen boolean DEFAULT false);
+INSERT INTO ci_messages(id,body) VALUES (1,'AbC-100%'),(2,'aBC_x'),(3,'abc-x'),(4,'Äpfel'),(5,NULL),(6,E'Ab\nC');
+SELECT id FROM ci_messages WHERE body ILIKE '%ABC%' ORDER BY id;
+SELECT id FROM ci_messages WHERE body NOT ILIKE 'aBc%' ORDER BY id;
+SELECT id FROM ci_messages WHERE body ILIKE 'abc!_%' ESCAPE '!' ORDER BY id;
+SELECT id FROM ci_messages WHERE body ILIKE 'ABC-%!%' ESCAPE '!' ORDER BY id;
+SELECT id FROM ci_messages WHERE body ILIKE 'äP_EL' ORDER BY id;
+SELECT id FROM ci_messages WHERE body ILIKE 'AB_C' ORDER BY id;
+SELECT 'A' ILIKE 'a' AS folded,'A' LIKE 'a' AS exact,NULL::text ILIKE '%' AS missing;
+SELECT 'A_b' ILIKE 'a\_B' AS escaped,'A_b' ILIKE 'a\_B' ESCAPE '' AS unescaped;
+UPDATE ci_messages SET seen=true WHERE body ILIKE '%ABC%' AND body ILIKE '%_x%';
+SELECT id,seen FROM ci_messages ORDER BY id;
+DROP TABLE ci_messages;

@@ -54,15 +54,7 @@ impl Change {
                 }
                 (
                     None,
-                    Some(TabletView {
-                        tablet: id,
-                        tables: Vec::new(),
-                        coverage: None,
-                        history_floor: 0,
-                        backfill,
-                        attempt: None,
-                        major_baseline: None,
-                    }),
+                    Some(TabletView::initial(id, backfill)),
                 )
             }
             Self::Create(view) => {
@@ -105,7 +97,13 @@ impl Change {
             write_manifest(txn, &store.data, id, after_tables)?;
             delta.replace(before_tables, after_tables);
         }
-        write_metadata(txn, id, prior, after)?;
+        // A virtual base has no durable Root, even when only a local
+        // attribute changes in the first publication.
+        let durable = if store.logical_only(id)? { None } else { prior };
+        write_metadata(txn, id, durable, after)?;
+        if prior.is_some() && durable.is_none() && after.is_none() {
+            txn.put(&Key::Retired.for_tablet(id), &[])?;
+        }
         changes.push((id, next.map(Arc::new)));
         Ok(())
     }

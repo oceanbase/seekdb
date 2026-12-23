@@ -38,7 +38,7 @@ impl Job {
             Self::Flush(ids) => tablets.flush_checkpoint_tablets(tx, &ids, Some(FLUSH_TIMEOUT)),
             Self::Merge(plans) => plans
                 .into_iter()
-                .try_for_each(|plan| tablets.execute_history(tx.reader(), plan).map(|_| ())),
+                .try_for_each(|plan| tablets.execute_history(tx, plan).map(|_| ())),
         }
         .map_err(Error::Tablet)
     }

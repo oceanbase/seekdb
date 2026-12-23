@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT ~ 1 + 2 AS complement, 1::int8 << 34 >> 32 AS bits, ~ 1 & 2 AS masked;
+SELECT 2::int2 # 3::int2 AS first, 654::int4 # 42::int4 AS second, (-17::bigint) >> 1 AS signed_shift,
+       10::int8 OPERATOR(pg_catalog.>>) 2 AS shifted;
+SELECT pg_typeof(s), s FROM generate_series(3, -1, -2) AS t(s);
+SELECT pg_typeof(s), s FROM generate_series(1::bigint, 2) AS t(s);
+SELECT * FROM generate_series(9223372036854775805::bigint,9223372036854775807::bigint,2);
+SELECT * FROM generate_series('-9223372036854775806'::bigint,'-9223372036854775808'::bigint,-2);
+SELECT count(*) FROM generate_series(3, 1, NULL::int);
+SELECT count(*) FROM generate_series(1, 3, -1);
+--error 22023
+SELECT * FROM generate_series(1::int8, 1::int8, 0);
+--error 22023
+SELECT * FROM generate_series(1, 3, 0);

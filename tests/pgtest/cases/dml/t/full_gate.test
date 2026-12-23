@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table a_src(k int);
+create temp table b_src(k int);
+create temp table c_src(k int);
+insert into a_src values(8),(8),(7);
+insert into b_src values(8),(8),(7);
+insert into c_src values(8),(8),(9);
+explain (costs off) select * from (a_src l join b_src m on l.k=m.k and l.k=(select 7))
+full join c_src r on l.k=r.k where coalesce(l.k,r.k)=8;
+select * from (a_src l join b_src m on l.k=m.k and l.k=(select 8))
+full join c_src r on l.k=r.k where coalesce(l.k,r.k)=8;
+select * from (a_src l join b_src m on l.k=m.k and l.k=(select 7))
+full join c_src r on l.k=r.k where coalesce(l.k,r.k)=8;
+select * from (a_src l join b_src m on l.k=m.k and l.k=(select null::int))
+full join c_src r on l.k=r.k where coalesce(l.k,r.k)=8;

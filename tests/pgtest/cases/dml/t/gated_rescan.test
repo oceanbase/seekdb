@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TEMP TABLE drivers(x int);
+INSERT INTO drivers VALUES(0),(1),(1),(3),(NULL);
+CREATE TEMP TABLE colors(id int);
+INSERT INTO colors VALUES(1),(2);
+CREATE TEMP TABLE palette(k int, pad text);
+INSERT INTO palette SELECT g, repeat('v', 170) FROM generate_series(1,7000) g;
+ANALYZE drivers;
+ANALYZE colors;
+ANALYZE palette;
+SET work_mem='64kB';
+SELECT count(*),count(p.k),sum(p.k),sum(length(p.pad)) FROM drivers d LEFT JOIN palette p ON d.x > 0 LEFT JOIN colors ON true;
+SET work_mem='4MB';
+EXPLAIN (COSTS OFF) SELECT * FROM drivers d LEFT JOIN palette p ON d.x > 0 LEFT JOIN colors ON true;
+SELECT count(*),count(p.k),sum(p.k),sum(length(p.pad)) FROM drivers d LEFT JOIN palette p ON d.x > 0 LEFT JOIN colors ON true;

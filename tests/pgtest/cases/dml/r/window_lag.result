@@ -1,0 +1,26 @@
+id	v	prev	prev_id
+1	one	NULL	NULL
+2	NULL	one	1
+3	three	NULL	2
+4	four	NULL	NULL
+5	five	four	4
+id	prev	rn
+1	4	5
+2	5	4
+3	6	3
+4	7	2
+5	NULL	1
+id	p	n
+1	NULL	2
+2	1	3
+3	2	4
+4	3	5
+5	4	NULL
+adjacent
+9997
+id	prior
+1	NULL
+2	one
+3	NULL
+4	NULL
+5	four

@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table queue(k int primary key,v int);
+create temp table shifts(id int,d int);
+insert into queue values(1,10),(2,3),(3,6);
+insert into shifts values(1,5),(2,4),(5,8);
+explain (verbose,costs off) merge into queue t using shifts s on t.k=s.id and t.v>s.d when matched then update set v=t.v+s.d returning merge_action(),old.v,new.v;
+explain (verbose,costs off,format json) merge into queue t using shifts s on t.k=s.id and t.v>s.d when matched then update set v=t.v+s.d returning merge_action(),old.v,new.v;
+select * from queue order by k;
+explain (analyze,verbose,costs off,timing off,buffers off,summary off,format json) merge into queue t using shifts s on t.k=s.id and t.v>s.d when matched then update set v=t.v+s.d returning merge_action(),old.v,new.v;
+select * from queue order by k;
+explain (analyze,verbose,costs off,timing off,buffers off,summary off) merge into queue t using (values (4,1)) s(k,v) on t.k=s.k when not matched then insert values(s.k,s.v);
+select * from queue order by k;
+explain (analyze,verbose,costs off,timing off,buffers off,summary off) merge into queue t using (values (4,1)) s(k,v) on t.k=s.k when not matched then insert values(s.k,s.v);
+select * from queue order by k;
+drop table shifts,queue;

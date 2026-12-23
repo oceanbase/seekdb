@@ -1,0 +1,73 @@
+QUERY PLAN
+Aggregate
+  ->  Index Only Scan using skew_by_k on skew_keys
+        Index Cond: (k = 27)
+count
+1
+count
+0
+count
+1500
+count
+0
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on skew_keys
+        Filter: (k = $1)
+count
+1500
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on skew_keys
+        Filter: (k = 19)
+count
+0
+count
+2
+generic_plans	custom_plans
+2	8
+k	has_writer
+27	t
+27	t
+count
+1500
+count
+1500
+count
+1500
+count
+1500
+count
+1500
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on skew_keys
+        Filter: (k = $1)
+generic_plans	custom_plans
+1	5
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: count(*)
+  ->  Index Only Scan using skew_by_k on public.skew_keys (actual rows=2.00 loops=1)
+        Output: skew_keys.k
+        Index Cond: (skew_keys.k = 27)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"skew_keys","Index Cond":"(skew_keys.k = 27)","Index Name":"skew_by_k","Node Type":"Index Only Scan","Output":["skew_keys.k"],"Parent Relationship":"Outer","Relation Name":"skew_keys","Scan Direction":"Forward","Schema":"public"}],"Strategy":"Plain"}}]
+QUERY PLAN
+Aggregate
+  Output: count(*)
+  ->  Seq Scan on public.skew_keys
+        Output: k
+        Filter: (skew_keys.k = $1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"skew_keys","Filter":"(skew_keys.k = $1)","Node Type":"Seq Scan","Output":["k"],"Parent Relationship":"Outer","Relation Name":"skew_keys","Rows Removed by Filter":1500.0,"Schema":"public"}],"Strategy":"Plain"}}]
+generic_plans	custom_plans
+2	2
+QUERY PLAN
+Result
+  Output: ($1 + 10), $2
+QUERY PLAN
+Result
+  Output: (23 + 10), 'a $1 test'::text
+n	s
+33	a $1 test

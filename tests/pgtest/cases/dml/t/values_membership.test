@@ -1,0 +1,22 @@
+--disable_query_log
+begin;
+create temp table sample (v int, label name);
+insert into sample values(-1,'comma,val'),(1,'NULL'),(2,'foo'),(3,'bar'),(1,'apple'),(null,null);
+select * from sample where v in (values (1),(1),(2),(NULL)) order by v,label;
+select * from sample where v not in (values (1),(2),(NULL)) order by v,label;
+select * from sample where v not in (values (1),(2)) order by v,label;
+select * from sample where v in (values (2147483648::bigint),(3)) order by v;
+select * from sample where label in (values('comma,val'),('NULL'),('foo'),(null)) order by v;
+select * from sample where label::text in (values('apple'),('NULL')) order by label;
+select * from sample where sin(v) in (values(sin(1)),(sin(3)),(null)) order by v,label;
+select * from sample where v in (values (1),(2) offset 1);
+select * from sample where v in (values (1),(2) limit 1) order by label;
+select * from sample where v = any (values (1),(1),(2)) order by v,label;
+select v,label from sample where v in (values (2),(1),(2) order by 1 limit 1) order by label;
+select v from sample where v in (values (1),(3) offset 2);
+select v from sample where v in (values (3),(2) limit 0);
+select v from sample where v in (select 2 union all select 1 order by 1 desc limit 1);
+create temp sequence values_counter;
+select v from sample where v in (values(nextval('values_counter')),(3)) order by v;
+select currval('values_counter');
+rollback;

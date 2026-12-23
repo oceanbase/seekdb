@@ -1,0 +1,20 @@
+items
+[{"n": 2, "key": "z"}, {"n": 2, "key": "a"}, null, null]
+strings
+["b", null, "a", "z"]
+numbers
+[4, 3, 2, 1]
+empty_result
+NULL
+ordered
+[{"n": 1, "key": "b"}, {"n": 2, "key": "a"}, {"n": 2, "key": "z"}]
+empty_list
+[]
+entry	missing
+null	f
+12345678901234567890.456	f
+"text"	f
+true	f
+{"item": 1}	f
+no_rows
+0

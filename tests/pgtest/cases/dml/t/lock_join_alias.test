@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE jlocka (k int, v int);
+CREATE TEMP TABLE jlockb (k int, w int);
+INSERT INTO jlocka VALUES (1,2);
+INSERT INTO jlockb VALUES (1,3);
+--error 42703
+SELECT a.w FROM jlocka a JOIN jlockb b USING (k);
+--error 0A000
+SELECT * FROM jlocka JOIN jlockb USING (k) AS common FOR SHARE OF common;
+--error 0A000
+SELECT * FROM (jlocka JOIN jlockb USING (k) AS common) j FOR UPDATE OF j;
+--error 42P01
+SELECT * FROM (jlocka JOIN jlockb USING (k) AS common) j FOR UPDATE OF common;
+SELECT common.k, a.v FROM jlocka a JOIN jlockb b USING (k) AS common FOR UPDATE OF a;

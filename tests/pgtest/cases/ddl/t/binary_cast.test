@@ -1,0 +1,20 @@
+--disable_query_log
+create type intbits;
+create function intbits_in(cstring) returns intbits language internal immutable strict as 'int4in';
+create function intbits_out(intbits) returns cstring language internal immutable strict as 'int4out';
+create type intbits (input=intbits_in,output=intbits_out,like=real);
+--error 42P17
+create cast (intbits as float8) without function;
+create cast (intbits as int4) without function;
+create cast (int4 as intbits) without function;
+create cast (intbits as float4) without function;
+create cast (float4 as intbits) without function;
+select (-1.5::real)::intbits::int as negative, (1065353216::intbits)::real as one;
+select float4send((-2147483648)::int::intbits::real) as negative_zero;
+select @(-2)::int as positive, |/ 81::float8 as root, ||/ (-8)::float8 as cube;
+create view decoded_values as select 1065353216::intbits::real as v, '0.25'::real::intbits::int as bits;
+--kill
+--start
+select * from decoded_values;
+drop view decoded_values;
+drop type intbits cascade;

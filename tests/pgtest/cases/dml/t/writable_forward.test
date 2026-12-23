@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TEMP TABLE parcel(k int);
+INSERT INTO parcel VALUES(20),(30),(40);
+WITH RECURSIVE received AS (
+  INSERT INTO parcel SELECT k+100 FROM sent WHERE k>=3 RETURNING k
+), sent AS (
+  UPDATE parcel SET k=k/10 RETURNING k
+)
+SELECT k FROM received UNION ALL SELECT k FROM sent;
+SELECT k FROM parcel ORDER BY k;
+--error 42P19
+WITH RECURSIVE self_write AS (
+  INSERT INTO parcel SELECT k FROM self_write RETURNING k
+) SELECT * FROM self_write;
+--error 42P19
+WITH RECURSIVE self_read AS (
+  DELETE FROM parcel RETURNING (SELECT k FROM self_read)
+) SELECT * FROM self_read;
+--error 0A000
+SELECT * FROM (WITH bumped AS (UPDATE parcel SET k=k+1 RETURNING *) SELECT * FROM bumped) x;
+SELECT k FROM parcel ORDER BY k;
+CREATE TEMP TABLE sample AS (WITH src AS (SELECT 9 AS k) SELECT * FROM src);
+SELECT * FROM sample;
+--error 42601
+CREATE TABLE broken (with ordinality);
+DROP TABLE parcel, sample;

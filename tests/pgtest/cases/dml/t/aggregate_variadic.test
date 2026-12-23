@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+CREATE FUNCTION pick_small(anyelement, VARIADIC anyarray) RETURNS anyelement LANGUAGE sql AS 'select least($1,min($2[i])) from generate_subscripts($2,1) g(i)';
+CREATE AGGREGATE minimum_of(VARIADIC items anyarray) (stype=anyelement,sfunc=pick_small);
+CREATE FUNCTION pick_common(anycompatible, VARIADIC anycompatiblearray) RETURNS anycompatible LANGUAGE sql AS 'select least($1,min($2[i])) from generate_subscripts($2,1) g(i)';
+CREATE AGGREGATE common_min(VARIADIC items anycompatiblearray) (stype=anycompatible,sfunc=pick_common);
+CREATE TABLE pairs(a bigint,b bigint);
+INSERT INTO pairs VALUES (10,6),(3,8),(NULL,7),(4,NULL);
+SELECT minimum_of(a,b),minimum_of(VARIADIC array[a,b]),common_min(a,b) FROM pairs;
+SELECT common_min(a,2.5),common_min(VARIADIC array[a,2.5]),pg_typeof(common_min(a,2.5)) FROM pairs;
+SELECT minimum_of(VARIADIC '[0:2]={9,4,6}'::int[]);
+SELECT minimum_of('d'::text,'a'::text,NULL::text);
+CREATE VIEW minima AS SELECT minimum_of(a,b) AS first_min,common_min(a,1.25) AS second_min FROM pairs;
+SELECT * FROM minima;
+INSERT INTO pairs VALUES(-4,-1);
+SELECT * FROM minima;
+SELECT proname, provariadic::regtype, proargmodes, proargnames FROM pg_proc WHERE proname IN ('pick_small','minimum_of','pick_common','common_min') ORDER BY proname;
+ROLLBACK;

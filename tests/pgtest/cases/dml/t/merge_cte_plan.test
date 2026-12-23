@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE stock(id int UNIQUE, label text);
+SET enable_nestloop = off;
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH items AS MATERIALIZED (SELECT 7 n, 'apple' descr)
+MERGE INTO stock USING (SELECT * FROM items) s ON stock.id=s.n
+WHEN MATCHED THEN UPDATE SET label=(SELECT descr FROM items WHERE n=stock.id LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(s.n, s.descr || (SELECT items.*::text FROM items));
+RESET enable_nestloop;

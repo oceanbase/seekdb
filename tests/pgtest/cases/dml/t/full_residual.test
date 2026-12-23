@@ -1,0 +1,13 @@
+--disable_query_log
+create temp table valueset(k int);
+insert into valueset values(1),(2),(2),(null);
+explain (costs off)
+select * from (valueset l cross join valueset m) full join valueset r
+ on r.k = l.k and m.k=l.k where coalesce(m.k,l.k)=2 order by l.k,m.k;
+select * from (valueset l cross join valueset m) full join valueset r
+ on r.k = l.k and m.k=l.k where coalesce(m.k,l.k)=2 order by l.k,m.k;
+select * from (valueset l cross join valueset m) full join valueset r
+ on l.k-r.k=m.k and l.k=r.k order by l.k,m.k,r.k;
+--error 0A000
+select * from (valueset l cross join valueset m) full join valueset r
+ on l.k=m.k;

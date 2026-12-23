@@ -1,0 +1,12 @@
+bit_and	bit_or	bit_xor	bit_or
+1	7	7	1
+bit_and	bit_or	bit_xor
+0000	1111	1110
+bit_xor	bit_and	bit_or
+NULL	NULL	NULL
+booland_statefunc	boolor_statefunc	booland_statefunc	boolor_statefunc
+f	t	NULL	NULL
+min	max	max
+(2,1)	(10,)	(,10)
+max	min
+(1,10)	(1,2)

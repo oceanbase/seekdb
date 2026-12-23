@@ -1,0 +1,13 @@
+--disable_query_log
+create table buckets(a int,b int) partition by list(a);
+create table b1 partition of buckets for values in(1);
+create table b2 partition of buckets for values in(2,3);
+insert into buckets values (1,11),(3,33);
+update buckets t set b=b+1 from (values(1),(1)) v(k) where t.a=v.k returning t.*,v.k;
+update buckets t set a=2 from (values(1),(1)) v(k) where t.a=v.k returning tableoid::regclass,t.*,v.k;
+select tableoid::regclass,* from buckets order by b;
+truncate buckets;
+insert into buckets values (1,11),(3,33);
+delete from buckets t using (values(1),(1)) v(k) where t.a=v.k returning t.*,v.k;
+select tableoid::regclass,* from buckets order by b;
+drop table buckets;

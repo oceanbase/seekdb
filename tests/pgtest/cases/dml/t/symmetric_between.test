@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+set local datestyle='ISO, MDY';
+select 5 between symmetric 10 and 1, 5 not between symmetric 10 and 1,5 between asymmetric 10 and 1;
+select 5 between symmetric null and 1, 5 not between symmetric 5 and null;
+create table span_points (n date);
+insert into span_points values ('2020-10-30'),('2019-10-30'),('2018-10-30'),(null);
+explain (costs off) select count(*) from span_points where n not between '2018-10-30' and '2019-10-30';
+explain (costs off) select count(*) from span_points where n between symmetric '2019-10-30' and '2018-10-30';
+explain (costs off) select count(*) from span_points where n not between symmetric '2019-10-30' and '2018-10-30';
+select n,n between symmetric '2019-10-30' and '2018-10-30', n not between symmetric '2019-10-30' and '2018-10-30' from span_points order by n;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) select count(*) from span_points where n not between '2018-10-30' and '2019-10-30';
+rollback;

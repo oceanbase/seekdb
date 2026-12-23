@@ -1,0 +1,19 @@
+typname	typtype	typbasetype	typcollation
+character_data	d	character varying	950
+sql_identifier	d	name	950
+sql_identifier	pg_typeof
+prefix	information_schema.sql_identifier
+character_data	pg_typeof
+txt	information_schema.character_data
+id	body
+alpha	a
+beta	b
+NULL	NULL
+pg_typeof	pg_typeof
+information_schema.sql_identifier	information_schema.character_data
+id
+alpha
+text
+foo
+array
+{alpha,beta}

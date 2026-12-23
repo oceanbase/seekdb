@@ -1,0 +1,29 @@
+QUERY PLAN
+Index Scan using ordered_pk_pkey on ordered_pk
+  Index Cond: ((tenant = -1) AND (code = 'a'::text))
+amount
+1.00
+tenant	code	amount
+-1	a	1.00
+3	b	3.10
+tenant	code
+-1	aa
+tenant	code	v	amount
+-1	a	2	1.00
+3		5	4.5
+3	b	2	3.10
+4	new	9	2.25
+code	amount
+new	2.25
+code	amount
+new	2.25
+code
+new
+remaining
+0
+k	v
+-1.20	b
+1.000	a
+NaN	c
+k
+ffffffff-ffff-ffff-ffff-ffffffffffff

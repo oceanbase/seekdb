@@ -1,0 +1,54 @@
+idx
+1
+2
+3
+elem	idx
+5	-2
+NULL	-1
+6	0
+idx
+3
+2
+1
+a	b
+0	4
+1	5
+NULL	6
+s
+1
+2
+empty_array
+null_array
+null_dimension
+null_reverse
+invalid_dimension
+missing_dimension
+elem
+1
+2
+3
+4
+upper_bound
+6
+matrix
+{{1,2},{3,4}}
+idx
+1
+2
+idx
+1
+2
+bool_value	idx
+t	1
+NULL	2
+f	3
+numeric_value	idx
+1	1
+2.50	2
+flag
+t
+NULL
+f
+n
+1.50
+2.00

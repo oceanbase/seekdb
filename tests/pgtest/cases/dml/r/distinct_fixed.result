@@ -1,0 +1,32 @@
+k	value
+3	NULL
+2	3
+1	5
+k	value
+1	7
+1	5
+2	3
+2	NULL
+3	NULL
+QUERY PLAN
+Limit
+  ->  Seq Scan on sort_pairs
+        Filter: (k = 1)
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: value
+        ->  Seq Scan on sort_pairs
+              Filter: (k = 1)
+k	value
+1	5
+k	value
+1	7
+k	value
+2	NULL
+k	value
+k	value
+k	value
+1	5
+2	3
+3	NULL

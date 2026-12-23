@@ -1,0 +1,54 @@
+k	flag	k	flag
+1	2	NULL	NULL
+3	2	3	2
+3	2	3	2
+10	1	10	1
+10	2	10	1
+18	1	NULL	NULL
+NULL	NULL	17	2
+k	flag
+3	2
+5	4
+10	1
+10	2
+k	flag
+1	2
+5	4
+10	2
+18	1
+k	k
+3	3
+3	3
+5	5
+10	10
+10	10
+17	NULL
+25	NULL
+k	flag
+17	2
+25	4
+k	flag
+1	7
+3	2
+3	2
+5	3
+10	1
+10	1
+18	9
+k	v
+c	2
+d	2
+k	v
+a	1
+c	1
+NULL	2
+k	v	k	v
+a	1	NULL	NULL
+c	1	NULL	NULL
+c	2	c	2
+c	2	c	2
+d	2	d	2
+NULL	2	NULL	NULL
+NULL	NULL	d	1
+NULL	NULL	x	3
+NULL	NULL	NULL	2

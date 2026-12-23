@@ -1,0 +1,32 @@
+QUERY PLAN
+Unique
+  ->  Index Only Scan using plain_pairs_xy on plain_pairs
+QUERY PLAN
+Sort
+  Sort Key: y
+  ->  Unique
+        ->  Index Only Scan using plain_pairs_xy on plain_pairs
+QUERY PLAN
+Unique
+  ->  Incremental Sort
+        Sort Key: s.x, s.y
+        Presorted Key: s.x
+        ->  Subquery Scan on s
+              ->  Index Only Scan using plain_pairs_xy on plain_pairs
+y	x
+0	0
+0	1
+0	2
+0	3
+QUERY PLAN
+Unique
+  ->  Incremental Sort
+        Sort Key: z, x
+        Presorted Key: z
+        ->  Index Scan using plain_pairs_z on plain_pairs
+z	x
+10	4
+10	5
+10	6
+NULL	8
+NULL	NULL

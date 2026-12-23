@@ -1,0 +1,12 @@
+--disable_query_log
+SET application_name='initial';
+CREATE TABLE filtered(id int);
+INSERT INTO filtered VALUES(1),(2),(3);
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM filtered WHERE id>1;
+EXPLAIN (ANALYZE, FORMAT JSON) WITH active AS MATERIALIZED (SELECT id FROM filtered WHERE id>1) SELECT * FROM active WHERE id=2;
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT set_config('application_name','executed',false);
+SHOW application_name;
+EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT 1;
+--error 22012
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1/0;
+DROP TABLE filtered;

@@ -1,0 +1,23 @@
+--disable_query_log
+create table base_items(k int primary key,n int);
+create view subset as select n as qty,k as id from base_items where k>0;
+create view open_items as select id,qty from subset where qty>0 with cascaded check option;
+insert into base_items values(-1,2),(1,1),(2,2),(3,0);
+begin;
+explain (costs off) update subset set qty=qty+10 where id=1 returning *;
+explain (verbose,costs off,format json) update open_items set qty=qty+1 where id<3 returning *;
+select * from base_items order by k;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) update open_items set qty=qty+1 where id<3 returning *;
+select * from base_items order by k;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off,format json) delete from open_items where id=2 returning *;
+select * from base_items order by k;
+rollback;
+select * from base_items order by k;
+--error 44000
+explain (analyze,costs off,timing off,summary off,buffers off) update open_items set qty=-2 where id=2 returning *;
+select * from base_items order by k;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) insert into open_items values(4,6) returning *;
+select * from open_items order by id;
+drop view open_items;
+drop view subset;
+drop table base_items;

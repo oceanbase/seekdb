@@ -1,0 +1,20 @@
+id	quantity	note	before_qty
+1	13	first	10
+id	quantity	id	delta	note	reason
+2	-2	2	-2	NULL	NULL
+quantity	previous
+18	13
+id	quantity	old_qty
+1	25	18
+id	quantity	note
+1	25	first
+id	quantity
+1	18
+2	-2
+3	42
+id	quantity	delta	note
+1	4	3	first
+id	quantity
+1	4
+2	-2
+3	42

@@ -1,0 +1,23 @@
+--disable_query_log
+create temp table docs(id text, owner_id text);
+create temp table stars(doc text, who text, unique(who,doc));
+insert into docs values ('a','bob'),('b','alice'),('c','bob'),('d',null);
+insert into stars values ('a','bob'),('a','alice'),('b','bob'),('a',null),('a',null);
+explain (costs off)
+with viewer as (select 'bob' as name)
+select count(*) from docs d left join stars s on d.id=s.doc and 'bob'=s.who
+  left join viewer on true where d.owner_id=viewer.name;
+with viewer as (select 'bob' as name)
+select count(*) from docs d left join stars s on d.id=s.doc and 'bob'=s.who
+  left join viewer on true where d.owner_id=viewer.name;
+with viewer as (select 'bob' as name)
+select count(*) from docs d left join stars s on d.id=s.doc
+  left join viewer on true where d.owner_id=viewer.name;
+with viewer as (select 'bob' as name where false)
+select count(*) from docs d left join viewer on true where d.owner_id=viewer.name;
+with viewer as (select 'bob' as name)
+select count(*) from docs d left join viewer on false where d.owner_id=viewer.name;
+with viewer as (select 'bob' as name)
+select viewer.name, d.id from docs d left join viewer on d.owner_id=viewer.name order by d.id;
+explain (costs off)
+select d.id from docs d left join stars s on d.id=s.doc and d.owner_id=s.who;

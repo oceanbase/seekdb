@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create type amounts as (cost numeric(20,3), unit numeric(12,1));
+create function prices() returns setof amounts as $$ select 3.14159, 3.14159 $$ language sql immutable;
+select prices();
+select * from prices();
+create temp table stock(item text, removed text, qty int);
+insert into stock values ('a,b', 'ignored', 3), ('c', 'ignored', null);
+alter table stock drop column removed;
+create function items() returns setof stock language sql stable as $$ select * from stock order by item $$;
+select items();
+select * from items();
+select items(), generate_series(1,3);
+rollback;

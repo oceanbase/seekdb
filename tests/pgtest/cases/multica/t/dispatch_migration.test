@@ -1,0 +1,37 @@
+--disable_query_log
+-- Migrations 769 and 789. A legacy dispatch has no first delivery time.
+CREATE TABLE agent_task_queue (
+    id int PRIMARY KEY, agent_id int NOT NULL, status text NOT NULL,
+    dispatched_at timestamptz, started_at timestamptz, prepare_lease_expires_at timestamptz
+);
+INSERT INTO agent_task_queue VALUES (1, 10, 'dispatched', '2025-12-01 00:00:00+00', NULL, NULL);
+ALTER TABLE agent_task_queue ADD COLUMN IF NOT EXISTS first_dispatched_at timestamptz;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agent_task_queue_agent_active
+    ON agent_task_queue (agent_id) INCLUDE (status)
+    WHERE status IN ('dispatched', 'running', 'waiting_local_directory');
+SELECT indisvalid, indisready FROM pg_index
+WHERE indexrelid = 'idx_agent_task_queue_agent_active'::regclass;
+INSERT INTO agent_task_queue VALUES
+    (2, 10, 'dispatched', '2025-11-01 00:00:00+00', NULL, NULL, '2025-11-01 00:00:00+00'),
+    (3, 10, 'dispatched', '2025-11-02 00:00:00+00', NULL, '2026-01-02 00:00:00+00', NULL),
+    (4, 10, 'queued', NULL, NULL, NULL, NULL);
+-- Reclaim the oldest eligible delivery. Row 2 is past its window, row 3
+-- still has a lease. Re-delivery must not reset the first dispatch time.
+BEGIN;
+UPDATE agent_task_queue SET dispatched_at = '2026-01-01 00:00:00+00'
+WHERE id = (
+    SELECT q.id FROM agent_task_queue q
+    WHERE q.agent_id = 10 AND q.status = 'dispatched' AND q.started_at IS NULL
+      AND q.dispatched_at < '2025-12-31 00:00:00+00'
+      AND (q.prepare_lease_expires_at IS NULL OR q.prepare_lease_expires_at < '2026-01-01 00:00:00+00')
+      AND (q.first_dispatched_at IS NULL OR q.first_dispatched_at >= '2025-12-01 00:00:00+00')
+    ORDER BY q.dispatched_at, q.id LIMIT 1 FOR UPDATE SKIP LOCKED
+)
+RETURNING id, first_dispatched_at;
+ROLLBACK;
+SELECT id, dispatched_at = '2025-12-01 00:00:00+00' AS restored FROM agent_task_queue WHERE id = 1;
+UPDATE agent_task_queue SET status = 'done' WHERE id = 1;
+UPDATE agent_task_queue SET status = 'dispatched', dispatched_at = now(), first_dispatched_at = now() WHERE id = 4;
+SELECT id, first_dispatched_at IS NULL AS legacy FROM agent_task_queue
+WHERE agent_id = 10 AND status IN ('dispatched', 'running', 'waiting_local_directory') ORDER BY id;
+DROP TABLE agent_task_queue;

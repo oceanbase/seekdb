@@ -1,0 +1,6 @@
+fraction	exact	unknown_result	overflowed
+f	t	NULL	f
+matched	distinct_value	label
+t	NULL	equal
+f	Abc	Abc
+NULL	NULL	NULL

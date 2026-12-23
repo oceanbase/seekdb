@@ -1,0 +1,32 @@
+QUERY PLAN
+Seq Scan on base
+  Filter: (((sin((k)::double precision) * (u)::double precision) / '-1.5'::real) = ANY ('{0.0015926529164868282,2,42}'::double precision[]))
+k
+0
+k
+QUERY PLAN
+Result
+  Replaces: Scan on base
+  One-Time Filter: false
+k
+QUERY PLAN
+Seq Scan on base
+  Filter: (((sin((k)::double precision) * (u)::double precision) / '-1.5'::real) = ANY ('{0.0015926529164868282,2,NULL}'::double precision[]))
+k
+0
+k
+1
+2
+k
+1
+2
+3
+k
+1
+k
+0
+1
+2
+k
+1
+3

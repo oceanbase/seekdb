@@ -1,0 +1,21 @@
+nextval
+1
+nextval
+4
+nextval
+11
+nextval
+21
+id
+21
+last_value	is_called
+4	t
+last_value	is_called
+21	t
+nextval
+7
+dropped
+0
+note	id
+1	21
+2	22

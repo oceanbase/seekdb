@@ -1,0 +1,10 @@
+nested	top_level	depth	deep	repeated
+f	t	f	f	t
+empty_list	wrong_kind	json_null	sql_null	scalar_lhs
+t	f	t	NULL	f
+same	precise	distinct_kinds
+t	f	f
+separate	together	nested_subset
+f	t	t
+mismatch	member
+f	t

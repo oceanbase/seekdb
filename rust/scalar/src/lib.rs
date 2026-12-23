@@ -17,7 +17,7 @@
 use charset::{CharacterSet, EncodingError};
 use std::cmp::Ordering;
 use std::sync::Arc;
-use sql_types::{postgres::routines::Arithmetic, Oid};
+use sql_types::{postgres::{routines::Arithmetic, NoticeArgument}, Oid};
 use sql_function::{conversion, FunctionContext, FunctionError, FunctionInfo};
 pub use sql_function::ExecutionInterruption;
 pub use diagnostic::interruption_diagnostic;
@@ -25,8 +25,11 @@ pub use sql_types::postgres::Comparison;
 
 use sql_types::postgres::routines::SessionFunction;
 mod postgres;
+mod subscript;
+mod json_subscript;
 pub mod record;
-pub use postgres::{assign_array, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
+pub mod traversal;
+pub use postgres::{collect_array, assign_array, type_output, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
 mod state;
 pub use state::ExpressionState;
 mod diagnostic;
@@ -35,6 +38,30 @@ mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use diagnostics::overflow_details;
 
+mod filter_constants;
+pub use filter_constants::{bind_filter_constants, startup_test};
+pub use sql_function::{interval, regexp_replace, make_interval};
+
+/// Use the same key comparison when sorting and when eliminating adjacent
+/// duplicates. The serialized bytes of jsonb do not have its SQL ordering.
+pub fn compare_for_ordering(
+    left: ScalarValueView<'_>,
+    right: ScalarValueView<'_>,
+    nulls: NullOrder,
+) -> Result<Ordering, Error> {
+    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
+        return json::postgres::compare(
+            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
+            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
+        ).map_err(|_| Error::InvalidText);
+    }
+    if let (ScalarValueView::Text { declaration, bytes: a, .. }, ScalarValueView::Text { bytes: b, .. }) = (left, right) {
+        if let Some(fields) = declaration.record_fields() {
+            return record::field_order(a, b, fields.iter().map(|(_, ty)| ty));
+        }
+    }
+    Ok(left.compare_for_ordering(right, nulls)?)
+}
 mod control;
 pub use charset::TextCollation;
 pub use control::ExecControl;
@@ -50,6 +77,7 @@ pub fn test_call<T, const N: usize>(oid: Oid, arguments: [T; N]) -> PhysicalExpr
     let function = FunctionManager::prepare(CallDescription {
         function_oid: oid,
         operator_oid: None,
+        variadic_array: false,
         argument_types: signature.args.iter().map(|argument| argument.sql_type()).collect(),
         return_type: signature.result.sql_type(),
         input_collation: None,
@@ -61,6 +89,7 @@ pub fn test_call<T, const N: usize>(oid: Oid, arguments: [T; N]) -> PhysicalExpr
 /// State and services belong to the current execution, never to a cached plan.
 #[derive(Clone, Copy)]
 pub struct EvalContext<'a> {
+    pub generic_plan: bool,
     pub outer: Option<&'a [ScalarValue]>,
     pub statement_timestamp: Option<i64>,
     pub notice: Option<&'a dyn Fn(String)>,
@@ -92,7 +121,7 @@ pub fn with_test_context<R>(run: impl FnOnce(EvalContext<'_>) -> R) -> R {
 
 impl<'a> EvalContext<'a> {
     pub fn new(functions: FunctionContext<'a>, state: &'a ExpressionState, control: ExecControl<'a>) -> Self {
-        Self { functions, state, control, outer: None, notice: None, statement_timestamp: None, warning: None, assignment_mode: AssignmentMode::default(), assignment_site: None }
+        Self { functions, state, control, generic_plan: false, outer: None, notice: None, statement_timestamp: None, warning: None, assignment_mode: AssignmentMode::default(), assignment_site: None }
     }
 
     pub fn with_control<'execution>(self, control: &'execution ExecControl<'execution>) -> EvalContext<'execution>
@@ -113,6 +142,12 @@ fn compare_with_collation(
     right: ScalarValueView<'_>,
     collation: Option<TextCollation>,
 ) -> Result<Ordering, Error> {
+    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
+        return json::postgres::compare(
+            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
+            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
+        ).map_err(|_| Error::InvalidText);
+    }
     Ok(match collation {
         Some(rule) => left.compare_text(right, rule)?,
         None => left.compare(right)?,
@@ -171,6 +206,7 @@ pub enum Error {
     },
     DivisionByZero,
     NegativeSquareRoot,
+    InputOutOfRange,
     NegativeSubstringLength,
     StringTooLong,
     ValueTooLong,
@@ -205,72 +241,29 @@ impl From<FunctionError> for Error {
     fn from(error: FunctionError) -> Self {
         match error {
             // The SQL execution service retains its detailed diagnostic.
+            FunctionError::Function(diagnostic) => Self::Function(diagnostic),
+            FunctionError::RandomSourceUnavailable => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::INTERNAL_ERROR, "could not generate random UUID"))),
             FunctionError::Service | FunctionError::InvalidProgram => Self::InvalidProgram,
             FunctionError::ProgramLimit => Self::ProgramLimit,
             FunctionError::MissingInput => Self::MissingInput,
             FunctionError::InvalidRow => Self::InvalidRow,
             FunctionError::TypeMismatch => Self::TypeMismatch,
             FunctionError::InvalidText => Self::InvalidText,
-            FunctionError::InvalidNumericLiteral(input) => Self::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
-                format!(r#"invalid input syntax for type numeric: "{input}""#),
-            ))),
             FunctionError::InvalidIntegerText => Self::InvalidIntegerText,
             FunctionError::InvalidRegularExpression => Self::Function(Box::new(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_REGULAR_EXPRESSION, "invalid regular expression",
-            ))),
-            FunctionError::ArrayRank => Self::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::DATA_EXCEPTION, "argument must be empty or one-dimensional array",
-            ))),
-            FunctionError::InvalidArray(error, input) => postgres::array_input_error(error, input),
-            FunctionError::ArrayLowerBound(lower) => Self::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, format!("array lower bound is too large: {lower}"),
-            ))),
-            FunctionError::IncompatibleArrays { left, right } => {
-                let mut report = sql_error::Diagnostic::error(
-                    sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR, "cannot concatenate incompatible arrays",
-                );
-                report.detail = Some(match left.abs_diff(right) {
-                    0 => "Arrays with differing element dimensions are not compatible for concatenation.".into(),
-                    1 => "Arrays with differing dimensions are not compatible for concatenation.".into(),
-                    _ => format!("Arrays of {left} and {right} dimensions are not compatible for concatenation."),
-                });
-                Self::Function(Box::new(report))
-            }
-            FunctionError::MultidimensionalRemove => Self::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::FEATURE_NOT_SUPPORTED, "removing elements from multidimensional arrays is not supported",
             ))),
             FunctionError::InvalidAclItem(message) => Self::Function(Box::new(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_TEXT_REPRESENTATION, message,
             ))),
             FunctionError::InvalidIntegerLiteral(width, input) => Self::InvalidIntegerLiteral(width, input),
             FunctionError::InvalidRandomBounds => Self::InvalidRandomBounds,
-            FunctionError::UnknownEncoding(name) => {
-                let mut report = sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                    format!(r#"unrecognized encoding: "{name}""#),
-                );
-                report.hint = Some(r#"Valid encodings are "base32hex", "base64", "base64url", "escape", and "hex"."#.into());
-                Self::Function(Box::new(report))
-            }
             FunctionError::InvalidTemporal => Self::InvalidTemporal,
-            FunctionError::InvalidDate(input) => Self::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::INVALID_DATETIME_FORMAT,
-                format!(r#"invalid input syntax for type date: "{input}""#),
-            ))),
-            FunctionError::DateOutOfRange(input, hint) => {
-                let mut report = sql_error::Diagnostic::error(
-                    sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
-                    format!(r#"date/time field value out of range: "{input}""#),
-                );
-                if hint {
-                    report.hint = Some(r#"Perhaps you need a different "DateStyle" setting."#.into());
-                }
-                Self::Function(Box::new(report))
-            }
             FunctionError::TemporalFieldOverflow => Self::TemporalFieldOverflow,
             FunctionError::UnknownSetting => Self::UnknownSetting,
             FunctionError::DivisionByZero => Self::DivisionByZero,
+            FunctionError::InputOutOfRange => Self::InputOutOfRange,
             FunctionError::NegativeSquareRoot => Self::NegativeSquareRoot,
             FunctionError::NegativeSubstringLength => Self::NegativeSubstringLength,
             FunctionError::StringTooLong => Self::StringTooLong,
@@ -307,9 +300,35 @@ fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, De
     }
 }
 
+/// Original member offsets allow collision checks with the selected SQL
+/// equality and retain the original expression for plan display.
+#[derive(Debug)]
+pub struct IntegerMembership {
+    equality: Oid,
+    buckets: std::collections::HashMap<i32, Vec<usize>>,
+    null: Option<usize>,
+}
+
+impl IntegerMembership {
+    pub fn prepare(equality: Oid, members: &[Arc<PhysicalExpr>]) -> Option<Arc<Self>> {
+        let mut index = Self { equality, buckets: Default::default(), null: None };
+        for (i, member) in members.iter().enumerate() {
+            match member.evaluate(&[]).ok()?.as_i64().ok()? {
+                None => index.null = Some(i),
+                Some(word) => {
+                    let hash = sql_types::postgres::hash_int4(i32::try_from(word).ok()?);
+                    index.buckets.entry(hash).or_default().push(i);
+                }
+            }
+        }
+        Some(Arc::new(index))
+    }
+}
+
 /// Control forms reuse the selected comparison without reevaluating the subject.
 #[derive(Clone, Debug)]
 pub enum PreparedComparison {
+    UserComparison(Oid),
     Catalog(Arc<FunctionInfo>),
     Native(Comparison, Option<TextCollation>),
 }
@@ -317,6 +336,8 @@ pub enum PreparedComparison {
 impl PreparedComparison {
     fn test(&self, left: &ScalarValue, right: ScalarValue, left_type: &SqlType, right_type: &SqlType, context: EvalContext<'_>) -> Result<Truth, Error> {
         match self {
+            Self::UserComparison(oid) => Ok(context.functions.services
+                .call(SessionFunction::UserComparison { procedure: *oid, operator: None }, &[left.clone(), right])?.truth()?),
             Self::Catalog(function) => Ok(function.invoke(&[left.clone(), right], &context.functions)?.truth()?),
             Self::Native(operation, collation) => {
                 if left.is_null() || right.is_null() {
@@ -326,7 +347,16 @@ impl PreparedComparison {
                         Truth::Unknown
                     });
                 }
-                let ordering = compare_choice(left.view(left_type)?, right.view(right_type)?, *collation)?;
+                let ordering = if let Some(fields) = left_type.record_fields() {
+                    record::anonymous_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        right.as_bytes()?.ok_or(Error::TypeMismatch)?, fields)?
+                } else if left_type.is_composite() && right_type.is_composite() {
+                    let types = context.functions.services.composite_types(left_type.oid())?;
+                    record::field_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        right.as_bytes()?.ok_or(Error::TypeMismatch)?, types.iter())?
+                } else {
+                    compare_choice(left.view(left_type)?, right.view(right_type)?, *collation)?
+                };
                 Ok(Truth::from(operation.test(ordering)))
             }
         }
@@ -404,7 +434,17 @@ fn assign_floating(
     } else {
         f64::MAX
     };
-    let number = checked_floating_range(number, -max, max, overflow)?;
+    // An infinite source already has a valid IEEE representation. Only a
+    // finite input that exceeds the destination range is an overflow.
+    let nonfinite = match value {
+        ScalarValueView::Float32 { value, .. } => !value.is_finite(),
+        ScalarValueView::Float64 { value, .. } => !value.is_finite(),
+        ScalarValueView::Decimal { value, .. } => !value.is_finite(),
+        _ => false,
+    };
+    let number = if nonfinite { number } else {
+        checked_floating_range(number, -max, max, overflow)?
+    };
     let result = if single {
         ScalarValue::float(number as f32)
     } else {
@@ -418,26 +458,18 @@ fn assign_character(
     bytes: Arc<[u8]>,
     target: &SqlType,
     overflow: OverflowPolicy,
-    assignment: CharacterAssignment,
 ) -> Result<ScalarValue, Error> {
     let width = target.max_chars().ok_or(Error::TypeMismatch)? as usize;
     let cs = target.text_collation().ok_or(Error::TypeMismatch)?.charset();
-    let pad = matches!(assignment, CharacterAssignment::Fixed { pad: true });
+    let pad = target.is_char();
     if !pad && bytes.len() <= width {
         return Ok(ScalarValue::bytes(target, bytes)?);
     }
-    let (mut end, mut chars) = cs.prefix_by_chars(&bytes, width).map_err(|_| Error::TypeMismatch)?;
-    if end < bytes.len() {
-        if overflow == OverflowPolicy::Error && (width == 0 || !cs.trim_end_spaces(&bytes[end..]).is_empty()) {
-            return Err(Error::ValueTooLong);
-        }
-        if matches!(assignment, CharacterAssignment::Fixed { .. }) {
-            let trimmed = cs.trim_end_spaces(&bytes[..end]);
-            if trimmed.len() < end {
-                end = trimmed.len();
-                chars = cs.char_count(trimmed).map_err(|_| Error::TypeMismatch)?;
-            }
-        }
+    let (end, chars) = cs.prefix_by_chars(&bytes, width).map_err(|_| Error::TypeMismatch)?;
+    if end < bytes.len() && overflow == OverflowPolicy::Error
+        && (width == 0 || !cs.trim_end_spaces(&bytes[end..]).is_empty())
+    {
+        return Err(Error::ValueTooLong);
     }
     let bytes = if pad && chars < width {
         let mut padded = bytes[..end].to_vec();
@@ -452,14 +484,15 @@ fn assign_character(
 }
 
 fn assign_text(
-    bytes: &[u8],
+    value: ScalarValueView<'_>,
     target: &SqlType,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
     let cs = target.text_collation().ok_or(Error::TypeMismatch)?.charset();
     let limit = target.max_bytes().ok_or(Error::TypeMismatch)? as usize;
+    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
     if bytes.len() <= limit {
-        return Ok(ScalarValue::from_bytes(target, bytes)?);
+        return Ok(value.into_owned().with_type(target)?);
     }
     let prefix = cs.prefix_by_bytes(bytes, limit).map_err(|_| Error::TypeMismatch)?;
     if overflow == OverflowPolicy::Error && !cs.trim_end_spaces(&bytes[prefix.len()..]).is_empty() {
@@ -526,12 +559,6 @@ pub struct CaseSelector<T> {
     pub comparisons: Box<[PreparedSubjectComparison]>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum CharacterAssignment {
-    Varying,
-    Fixed { pad: bool },
-}
-
 #[derive(Clone, Debug)]
 pub struct FunctionAssertion {
     pub condition: Arc<PhysicalExpr>,
@@ -558,18 +585,37 @@ impl FunctionAssertion {
 #[derive(Clone, Debug)]
 pub struct FunctionNotice {
     pub parts: Vec<String>,
-    pub arguments: Vec<(usize, sql_types::Oid)>,
+    pub arguments: Vec<NoticeArgument<(usize, sql_types::Oid)>>,
 }
 
 impl FunctionNotice {
-    pub fn render(&self, inputs: &[ScalarValue]) -> Result<String, Error> {
+    pub fn render(&self, inputs: &[ScalarValue], functions: Option<FunctionContext<'_>>) -> Result<String, Error> {
         let mut text = self.parts[0].clone();
-        for ((i, ty), suffix) in self.arguments.iter().zip(&self.parts[1..]) {
-            let value = inputs.get(*i).ok_or(Error::MissingInput)?;
+        for (arg, suffix) in self.arguments.iter().zip(&self.parts[1..]) {
+            let setting;
+            let (value, ty) = match arg {
+                NoticeArgument::Input((i, ty)) => (inputs.get(*i).ok_or(Error::MissingInput)?, *ty),
+                NoticeArgument::RowJson { input: (i, _), fields } => {
+                    let input = inputs.get(*i).ok_or(Error::MissingInput)?;
+                    if let Some(bytes) = input.as_bytes()? {
+                        text.push_str(&record::json(bytes, fields)?);
+                    } else {
+                        text.push_str("<NULL>");
+                    }
+                    text.push_str(suffix);
+                    continue;
+                }
+                NoticeArgument::Setting(key) => {
+                    let name = ScalarValue::binary(key.as_bytes().to_vec().into());
+                    setting = functions.ok_or(Error::MissingInput)?.services
+                        .call(SessionFunction::CurrentSetting, &[name])?;
+                    (&setting, Oid::TEXT)
+                }
+            };
             if value.is_null() {
                 text.push_str("<NULL>");
             } else {
-                text.push_str(&diagnostic_value(value, *ty)?);
+                text.push_str(&diagnostic_value(value, ty)?);
             }
             text.push_str(suffix);
         }
@@ -584,6 +630,9 @@ pub struct InputSlot(pub usize);
 #[derive(Clone, Debug)]
 pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(InputSlot),
+    /// A correlated value needed after grouping has replaced the input row.
+    OuterInput(InputSlot),
+    InvalidAttribute { number: i16, current: Option<Oid> },
     Parameter {
         slot: usize,
     },
@@ -591,6 +640,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         pattern: T,
         escape: T,
+        insensitive: bool,
         cache: std::sync::OnceLock<regex::Regex>,
     },
     ArrayComparison {
@@ -602,10 +652,11 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     /// The body has its own input slots and projection scope. Only the
     /// arguments are children in the caller's expression tree.
     SqlCall {
+        function: Oid, plpgsql: bool,
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, assertions: Vec<FunctionAssertion>, notices: Vec<FunctionNotice>,
     },
-    SessionCall { function: SessionFunction, arguments: Vec<T>, fields: Box<[(String, Oid)]> },
+    SessionCall { function: SessionFunction, arguments: Vec<T>, fields: Box<[(String, sql_types::Oid)]> },
     StatementTimestamp { utc: bool, precision: sql_types::FractionalSecondsPrecision },
     MinMax {
         inputs: Vec<T>,
@@ -621,11 +672,13 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         inputs: Vec<T>,
         element: Oid,
     },
+    Range { inputs: Vec<T> },
     Record {
         inputs: Vec<T>,
         types: Vec<SqlType>,
     },
-    ArrayAccess { array: T, keys: Vec<T>, ty: Oid, membership: bool },
+    ArrayAccess { array: T, key: T, ty: Oid, membership: bool },
+    Subscript { array: T, bounds: Box<[T]>, spec: sql_types::postgres::ArraySubscripts },
     Constant(ScalarValue),
     Call {
         function: Arc<FunctionInfo>,
@@ -643,7 +696,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Truth(T),
     IsNull(T),
     IsNotNull(T),
-    RowNullTest { input: T, width: usize, negated: bool },
+    RecordNull { input: T, negated: bool, row_width: Option<usize> },
     IsTruth {
         input: T,
         expected: Truth,
@@ -657,6 +710,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         negated: bool,
     },
     In {
+        index: Option<Arc<IntegerMembership>>,
         operator: PreparedComparison,
         input: T,
         members: Vec<T>,
@@ -669,6 +723,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     /// Literal input, I/O conversion, or an approved binary layout adaptation.
     Convert { input: T },
+    BinaryCast { input: T },
     /// COLLATE preserves the source type and typmod, changing only its collation.
     Collate { input: T, target: SqlType },
     AssignFloating {
@@ -680,7 +735,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         target: SqlType,
         overflow: OverflowPolicy,
-        assignment: CharacterAssignment,
     },
     AssignText {
         input: T,
@@ -725,19 +779,23 @@ impl<T> PhysicalExprKind<T> {
     ) -> Result<PhysicalExprKind<U>, E> {
         Ok(match self {
             Self::Input(value) => PhysicalExprKind::Input(value),
+            Self::OuterInput(value) => PhysicalExprKind::OuterInput(value),
+            Self::InvalidAttribute { number, current } => PhysicalExprKind::InvalidAttribute { number, current },
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
-            Self::Like { input, pattern, escape, cache } => PhysicalExprKind::Like {
-                input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, cache,
+            Self::Like { input, pattern, escape, cache, insensitive } => PhysicalExprKind::Like {
+                input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, cache, insensitive,
             },
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,
             },
-            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices } => PhysicalExprKind::SqlCall {
+            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices, function, plpgsql } => PhysicalExprKind::SqlCall {
+                function, plpgsql,
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 body, returns_set, strict, assertions, notices,
             },
             Self::SessionCall { function, arguments, fields } => PhysicalExprKind::SessionCall {
-                function, fields, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+                fields,
+                function, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             },
             Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
             Self::MinMax { inputs, greatest, collation } => PhysicalExprKind::MinMax {
@@ -754,12 +812,18 @@ impl<T> PhysicalExprKind<T> {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 element,
             },
+            Self::Range { inputs } => PhysicalExprKind::Range {
+                inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+            },
             Self::Record { inputs, types } => PhysicalExprKind::Record {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 types,
             },
-            Self::ArrayAccess { array, keys, ty, membership } => PhysicalExprKind::ArrayAccess {
-                array: map(array)?, keys: keys.into_iter().map(&mut map).collect::<Result<_, _>>()?, ty, membership,
+            Self::Subscript { array, bounds, spec } => PhysicalExprKind::Subscript {
+                array: map(array)?, bounds: bounds.into_vec().into_iter().map(&mut map).collect::<Result<_,_>>()?, spec,
+            },
+            Self::ArrayAccess { array, key, ty, membership } => PhysicalExprKind::ArrayAccess {
+                array: map(array)?, key: map(key)?, ty, membership,
             },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
             Self::Call { function, arguments, site, volatility } => PhysicalExprKind::Call {
@@ -775,9 +839,7 @@ impl<T> PhysicalExprKind<T> {
             Self::Truth(value) => PhysicalExprKind::Truth(map(value)?),
             Self::IsNull(value) => PhysicalExprKind::IsNull(map(value)?),
             Self::IsNotNull(value) => PhysicalExprKind::IsNotNull(map(value)?),
-            Self::RowNullTest { input, width, negated } => PhysicalExprKind::RowNullTest {
-                input: map(input)?, width, negated,
-            },
+            Self::RecordNull { input, negated, row_width } => PhysicalExprKind::RecordNull { input: map(input)?, negated, row_width },
             Self::IsTruth { input, expected, negated } => PhysicalExprKind::IsTruth {
                 input: map(input)?,
                 expected,
@@ -797,11 +859,13 @@ impl<T> PhysicalExprKind<T> {
                 negated,
             },
             Self::In {
+                index,
                 operator,
                 input,
                 members,
                 all,
             } => PhysicalExprKind::In {
+                index,
                 operator,
                 input: map(input)?,
                 members: members.into_iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -811,6 +875,7 @@ impl<T> PhysicalExprKind<T> {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 text_type,
             },
+            Self::BinaryCast { input } => PhysicalExprKind::BinaryCast { input: map(input)? },
             Self::Convert { input } => PhysicalExprKind::Convert { input: map(input)? },
             Self::Collate { input, target } => PhysicalExprKind::Collate { input: map(input)?, target },
             Self::AssignFloating { input, target, overflow } => PhysicalExprKind::AssignFloating {
@@ -818,11 +883,10 @@ impl<T> PhysicalExprKind<T> {
                 target,
                 overflow,
             },
-            Self::AssignCharacter { input, target, overflow, assignment } => PhysicalExprKind::AssignCharacter {
+            Self::AssignCharacter { input, target, overflow } => PhysicalExprKind::AssignCharacter {
                 input: map(input)?,
                 target,
                 overflow,
-                assignment,
             },
             Self::AssignText { input, target, overflow } => PhysicalExprKind::AssignText {
                 input: map(input)?,
@@ -860,7 +924,8 @@ impl<T> PhysicalExprKind<T> {
 
     fn visit_children(&self, mut visit: impl FnMut(&T)) {
         match self {
-            Self::Input(_)
+            Self::Input(_) | Self::OuterInput(_)
+            | Self::InvalidAttribute { .. }
             | Self::Parameter { .. }
             | Self::StatementTimestamp { .. }
             | Self::Constant(_) => {}
@@ -870,11 +935,12 @@ impl<T> PhysicalExprKind<T> {
                 visit(pattern);
                 visit(escape);
             }
-            Self::ArrayAccess { array, keys, .. } => {
+            Self::Subscript { array, bounds, .. } => {
                 visit(array);
-                keys.iter().for_each(&mut visit);
+                for value in bounds { visit(value); }
             }
             Self::ArrayComparison { input: left, array: right, .. }
+            | Self::ArrayAccess { array: left, key: right, .. }
             | Self::NativeCompare(_, _, left, right) | Self::NullIf(_, left, right) => {
                 visit(left);
                 visit(right);
@@ -894,8 +960,9 @@ impl<T> PhysicalExprKind<T> {
                 visit(value);
             }
             Self::IsTruth { input, .. }
-            | Self::RowNullTest { input, .. }
+            | Self::RecordNull { input, .. }
             | Self::Field { input, .. }
+            | Self::BinaryCast { input }
             | Self::Convert { input }
             | Self::Collate { input, .. }
             | Self::AssignFloating { input, .. }
@@ -919,6 +986,7 @@ impl<T> PhysicalExprKind<T> {
             }
             Self::MinMax { inputs, .. }
             | Self::Array { inputs, .. }
+            | Self::Range { inputs }
             | Self::Record { inputs, .. }
             | Self::FirstNonNull { inputs, .. }
             => inputs.iter().for_each(&mut visit),
@@ -942,7 +1010,7 @@ impl<T> PhysicalExprKind<T> {
                 target: target.integer_width()?,
                 overflow,
             },
-            Oid::NUMERIC if target.decimal_parts().is_some() || target.is_dynamic_numeric() => {
+            Oid::NUMERIC => {
                 Self::AssignDecimal {
                     input,
                     target: target.clone(),
@@ -958,11 +1026,6 @@ impl<T> PhysicalExprKind<T> {
                 input,
                 target: target.clone(),
                 overflow,
-                assignment: if target.is_char() {
-                    CharacterAssignment::Fixed { pad: false }
-                } else {
-                    CharacterAssignment::Varying
-                },
             },
             Oid::TEXT if target.is_text_lob() => Self::AssignText {
                 input,
@@ -1016,6 +1079,20 @@ impl EvalValue<'_> {
             Self::Borrowed(value) => *value,
             Self::Shared(value, declaration) => value.view(declaration)?,
             Self::Owned(value, declaration) => value.view(declaration)?,
+        })
+    }
+
+    fn record_array_key(&self) -> Result<(&ScalarValue, &[SqlType]), Error> {
+        let value = match self {
+            Self::Owned(value, _) => Some(value),
+            Self::Shared(value, _) => Some(*value),
+            Self::Borrowed(_) => None,
+        };
+        value.and_then(|v| Some((v, v.record_array_types()?))).ok_or_else(|| {
+            Error::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "record array comparison requires element descriptors",
+            )))
         })
     }
 
@@ -1082,16 +1159,48 @@ impl PhysicalExpr {
             bytes += body.retained_bytes() + notices.capacity() * size_of::<FunctionNotice>();
             for n in notices {
                 bytes += n.parts.capacity() * size_of::<String>() + n.parts.iter().map(String::capacity).sum::<usize>();
-                bytes += n.arguments.capacity() * size_of::<(usize, sql_types::Oid)>();
+                bytes += n.arguments.capacity() * size_of::<NoticeArgument<(usize, sql_types::Oid)>>();
+                for argument in &n.arguments {
+                    match argument {
+                        NoticeArgument::Setting(key) => bytes += key.capacity(),
+                        NoticeArgument::RowJson { fields, .. } => {
+                            bytes += fields.capacity() * size_of::<(String, Oid)>()
+                                + fields.iter().map(|(name, _)| name.capacity()).sum::<usize>();
+                        }
+                        NoticeArgument::Input(_) => {}
+                    }
+                }
             }
         }
         self.kind.visit_children(|child| bytes += size_of::<Arc<Self>>() + child.retained_bytes());
         bytes
     }
 
+    /// Report the bound scalar routines, without exposing runtime function
+    /// pointers, parameter values or the contents of evaluation caches.
+    pub fn visit_functions(&self, visit: &mut impl FnMut(Oid)) {
+        if let PhysicalExprKind::Call { function, .. }
+        | PhysicalExprKind::ArrayComparison { function, .. } = &self.kind {
+            visit(function.oid());
+        }
+        self.kind.visit_children(|child| child.visit_functions(visit));
+    }
+
     pub fn visit_inputs(&self, visit: &mut impl FnMut(InputSlot)) {
         if let Some(slot) = self.input_slot() { visit(slot); }
         self.kind.visit_children(|child| child.visit_inputs(visit));
+    }
+
+    /// Input domains survive even when a producer has folded a literal
+    /// into an untyped projection payload.
+    pub fn visit_input_types(&self, visit: &mut impl FnMut(InputSlot, &SqlType)) {
+        if let Some(slot) = self.input_slot() { visit(slot, self.result_type()); }
+        self.kind.visit_children(|child| child.visit_input_types(visit));
+    }
+
+    /// Position in the per-row projection memo, if shared by several expressions.
+    pub fn projection_slot(&self) -> Option<usize> {
+        self.projection_slot
     }
 
     pub fn input_slot(&self) -> Option<InputSlot> {
@@ -1113,8 +1222,9 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
     ) -> Result<Vec<ScalarValue>, Error> {
         let mut values = Vec::with_capacity(expressions.len());
-        Self::evaluate_projection_into(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
-            slots, input, parameters, context, |_, value| { values.push(value); Ok(()) })?;
+        Self::project(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
+            slots, |slot, ty| input(slot, ty).map(EvalValue::Borrowed),
+            parameters, context, |_, value| { values.push(value); Ok(()) })?;
         Ok(values)
     }
 
@@ -1122,13 +1232,26 @@ impl PhysicalExpr {
     pub fn evaluate_projection_into<'a>(
         expressions: impl Iterator<Item = (usize, &'a Self)>,
         slots: usize,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
+        input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
+        parameters: &'a [ScalarValue],
+        context: EvalContext<'_>,
+        write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        // Owned rows can contain a per-value descriptor that cannot be
+        // reconstructed from a byte view and the column type alone.
+        Self::project(expressions, slots, |slot, ty| Ok(EvalValue::Shared(input(slot)?, ty)),
+            parameters, context, write)
+    }
+
+    fn project<'a>(
+        expressions: impl Iterator<Item = (usize, &'a Self)>,
+        slots: usize,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
-        let input = |slot, declaration| input(slot, declaration).map(EvalValue::Borrowed);
         for (index, expression) in expressions {
             context.check_iteration(index)?;
             write(index, expression.eval(&input, parameters, context, memo.as_ref())?)?;
@@ -1195,36 +1318,97 @@ impl PhysicalExpr {
         self.eval(&|slot, declaration| input(slot, declaration).map(EvalValue::Borrowed), parameters, context, None)
     }
 
+    pub fn contains_set(&self) -> bool {
+        self.returns_set() || self.has_set_argument()
+    }
+
+    pub fn has_set_argument(&self) -> bool {
+        let mut found = false;
+        self.kind.visit_children(|child| found = found || child.contains_set());
+        found
+    }
+
+    pub fn returns_set(&self) -> bool {
+        match self.kind() {
+            PhysicalExprKind::SessionCall { function, .. } => function.returns_set(),
+            PhysicalExprKind::Call { function, .. } => function.row_function().is_some_and(|f| f.returns_set()),
+            _ => false,
+        }
+    }
+
     pub fn evaluate_set(
         &self,
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
+    ) -> Result<SetRows, Error> {
+        self.evaluate_set_reserved(parameters, context, &mut |_| true)
+    }
+
+    pub fn evaluate_set_reserved(
+        &self,
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, Error> {
+    ) -> Result<SetRows, Error> {
+        self.set_rows(context.outer.unwrap_or_default(), parameters, context, reserve)
+    }
+
+    pub fn evaluate_set_with_values(
+        &self,
+        inputs: &[ScalarValue],
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+    ) -> Result<SetRows, Error> {
+        self.set_rows(inputs, parameters, context, &mut |_| true)
+    }
+
+    fn set_rows(
+        &self,
+        inputs: &[ScalarValue],
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<SetRows, Error> {
+        let fields: &[(String, sql_types::Oid)] = match self.kind() {
+            PhysicalExprKind::SessionCall { fields, .. } => fields,
+            _ => &[],
+        };
+        let result = self.result_type();
+        if result.base_type().is_composite() && !self.returns_set() && fields.is_empty()
+            && !matches!(self.kind(), PhysicalExprKind::SqlCall { returns_set: true, .. })
+        {
+            let types = context.functions.services.composite_types(result.base_type().oid())?;
+            let value = self.evaluate_with_values(inputs, parameters, context)?;
+            let row = record::expand(&value, types)?;
+            return Ok(Box::new(std::iter::once(Ok(row))));
+        }
         let set = match self.kind() {
             PhysicalExprKind::Call { function, arguments, .. } =>
-                function.row_function().map(|function| (function, arguments.as_ref(), &[][..])),
-            PhysicalExprKind::SessionCall { function, arguments, fields }
-                if function.returns_set() || !fields.is_empty() || !function.output_fields().is_empty() =>
-                Some((*function, arguments.as_slice(), fields.as_ref())),
+                function.row_function().map(|function| (function, arguments.as_ref())),
+            PhysicalExprKind::SessionCall { function, arguments, .. }
+                if function.returns_set() || !fields.is_empty() || !function.output_fields().is_empty()
+                    || matches!(function, SessionFunction::JsonPopulate { scan: true, .. }) =>
+                Some((*function, arguments.as_slice())),
             _ => None,
         };
-        let Some((function, arguments, fields)) = set else {
-            let value = self.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context)?;
-            return Ok(Box::new(std::iter::once(vec![value])));
+        let Some((function, arguments)) = set else {
+            let value = self.evaluate_with_values(inputs, parameters, context)?;
+            return Ok(Box::new(std::iter::once(Ok(vec![value]))));
         };
         let args = arguments
             .iter()
-            .map(|a| a.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context))
+            .map(|a| a.evaluate_with_values(inputs, parameters, context))
             .collect::<Result<Vec<_>, _>>()?;
         if function.strict() && args.iter().any(ScalarValue::is_null) {
             if function.returns_set() {
                 return Ok(Box::new(std::iter::empty()));
             }
-            let row = vec![ScalarValue::NULL; fields.len().max(function.output_fields().len())];
-            return Ok(Box::new(std::iter::once(row)));
+            let width = fields.len().max(function.output_fields().len());
+            let row = vec![ScalarValue::NULL; width];
+            return Ok(Box::new(std::iter::once(Ok(row))));
         }
-        Ok(context.functions.services.call_set(function, &args, sql_function::SetContext { fields, reserve })?)
+        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve })?;
+        Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
@@ -1278,19 +1462,35 @@ impl PhysicalExpr {
         let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, memo);
         let kind = &self.kind;
         match kind {
+            PhysicalExprKind::OuterInput(slot) => context.outer.and_then(|row| row.get(slot.0))
+                .cloned().ok_or(Error::MissingInput),
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
                 Ok(self.operand(input, parameters, context, memo)?.into_owned()),
-            PhysicalExprKind::Like { input, pattern, escape, cache } => {
+            PhysicalExprKind::InvalidAttribute { number, current } => {
+                use sql_error::{Diagnostic, SqlState};
+                let diagnostic = if let Some(actual) = current {
+                    let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        format!("attribute {number} of type record has wrong type"));
+                    report.detail = Some(format!("Table has type {}, but query expects {}.",
+                        actual.display_name(), self.result_type.oid().display_name()));
+                    report
+                } else {
+                    Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+                        format!("attribute {number} of type record has been dropped"))
+                };
+                Err(Error::Function(Box::new(diagnostic)))
+            }
+            PhysicalExprKind::Like { input, pattern, escape, cache, insensitive } => {
                 let (input, pattern, escape) = (child(input)?, child(pattern)?, child(escape)?);
                 if pattern.is_null() || escape.is_null() { return Ok(ScalarValue::NULL); }
-                let pattern = postgres::like_pattern(&pattern, &escape)?;
+                let pattern = sql_function::like_pattern(&pattern, &escape)?;
                 let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let input = std::str::from_utf8(input).map_err(|_| Error::InvalidText)?;
                 let compiled;
                 let regex = if let Some(re) = cache.get().filter(|re| re.as_str() == pattern) {
                     re
                 } else {
-                    compiled = regex::RegexBuilder::new(&pattern).dot_matches_new_line(true)
+                    compiled = regex::RegexBuilder::new(&pattern).case_insensitive(*insensitive).dot_matches_new_line(true)
                         .build().map_err(|_| FunctionError::InvalidRegularExpression)?;
                     cache.get_or_init(|| compiled.clone());
                     &compiled
@@ -1299,6 +1499,9 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
+                let enum_type = array.result_type().enum_element();
+                let record = array.result_type().record_element().is_some();
+                let element_type = array.result_type().base_type().oid().array_element();
                 let array = child(array)?;
                 let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
@@ -1306,7 +1509,16 @@ impl PhysicalExpr {
                 let mut result = Truth::from(*all);
                 for (index, element) in array.elements.into_iter().enumerate() {
                     context.check_iteration(index)?;
-                    arguments[1] = element.map_or(ScalarValue::NULL, postgres::text);
+                    arguments[1] = match (enum_type, element) {
+                        (_, None) => ScalarValue::NULL,
+                        (None, Some(text)) if record => postgres::text(text),
+                        (None, Some(text)) => match element_type.ok_or(Error::InvalidProgram)? {
+                            Oid::TEXT => postgres::text(text),
+                            ty => postgres::input(text, ty, -1)?,
+                        },
+                        (Some(ty), Some(id)) => ScalarValue::named_enum(ty,
+                            Oid(id.parse().map_err(|_| Error::InvalidText)?))?,
+                    };
                     let matched = function.invoke(&arguments, &context.functions)?.truth()?;
                     if matched == Truth::Unknown {
                         result = Truth::Unknown;
@@ -1316,7 +1528,7 @@ impl PhysicalExpr {
                 }
                 Ok(result.into())
             }
-            PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, .. } => {
+            PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, function, plpgsql, .. } => {
                 let inputs = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if *strict && inputs.iter().any(|v| v.is_null()) {
                     return Ok(ScalarValue::NULL);
@@ -1326,29 +1538,81 @@ impl PhysicalExpr {
                 }
                 if let Some(emit) = context.notice {
                     for notice in notices {
-                        emit(notice.render(&inputs)?);
+                        emit(notice.render(&inputs, Some(context.functions))?);
                     }
                 }
-                body.evaluate_with_context(&inputs, context)
+                body.evaluate_with_context(&inputs, context).map_err(|error| {
+                    if !*plpgsql || matches!(error, Error::Interrupted(_)) { return error; }
+                    let Some(site) = context.functions.services.pl_return_context(*function)
+                        else { return error };
+                    let mut report = diagnostic::diagnostic(error);
+                    report.context = Some(match report.context {
+                        Some(inner) => format!("{inner}\n{site}"),
+                        None => site,
+                    });
+                    Error::Function(Box::new(report))
+                })
             }
             PhysicalExprKind::SessionCall { function, arguments, .. } => {
                 let values = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if function.strict() && values.iter().any(ScalarValue::is_null) {
                     return Ok(ScalarValue::NULL);
                 }
-                Ok(context.functions.services.call(*function, &values)?)
+                Ok(context.functions.services.call_typed(*function, &values, self.result_type())?)
             }
-            PhysicalExprKind::ArrayAccess { array, keys, ty, membership } => {
-                let array = child(array)?;
-                let keys = keys.iter().map(child).collect::<Result<Vec<_>, _>>()?;
-                postgres::array_access(*ty, &array, &keys, *membership)
+            PhysicalExprKind::Subscript { array, bounds, spec } => {
+                let value = child(array)?;
+                if value.is_null() { return Ok(ScalarValue::NULL); }
+                if array.result_type().base_type().oid() == Oid::JSONB {
+                    let [key] = bounds.as_ref() else { return Err(Error::InvalidProgram) };
+                    return json_subscript::read(&value, &child(key)?);
+                }
+                let mut keys = Vec::with_capacity(bounds.len());
+                for bound in bounds {
+                    let Some(index) = child(bound)?.as_i64()? else { return Ok(ScalarValue::NULL); };
+                    keys.push(index);
+                }
+                let ty = array.result_type().base_type().clone();
+                let storage = if ty.record_element().is_some() {
+                    self.result_type().base_type().builtin().and_then(Oid::array_type).unwrap_or(Oid::TEXT_ARRAY)
+                } else { ty.oid() };
+                subscript::read(&value, storage, spec, &keys)
+            }
+            PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
+                let value = child(array)?;
+                let item = child(key)?;
+                if let Some(element) = array.result_type().enum_element() {
+                    let (Some(raw), Some(n)) = (value.as_bytes()?, item.as_i64()?) else {
+                        return Ok(ScalarValue::NULL);
+                    };
+                    let literal = std::str::from_utf8(raw).map_err(|_| Error::InvalidText)?;
+                    let parsed = sql_types::postgres::Array::parse(literal, Oid::TEXT_ARRAY)
+                        .ok_or(Error::InvalidText)?;
+                    if parsed.dimensions.len() != 1 { return Ok(ScalarValue::NULL); }
+                    let Some(id) = n.checked_sub(i64::from(parsed.lower()))
+                        .and_then(|offset| usize::try_from(offset).ok())
+                        .and_then(|i| parsed.elements.get(i)).and_then(Option::as_ref)
+                    else { return Ok(ScalarValue::NULL) };
+                    return Ok(ScalarValue::named_enum(element, Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
+                }
+                match (*membership, array.kind()) {
+                    (true, PhysicalExprKind::Parameter { slot }) =>
+                        context.state.array_membership.lookup(*slot, *ty, &value, &item),
+                    // ScalarApply supplies array subplans as additional input
+                    // slots. The cache rechecks the type and source bytes on
+                    // each invocation, including correlated rescans.
+                    (true, PhysicalExprKind::Input(slot)) =>
+                        context.state.array_membership.lookup(!slot.0, *ty, &value, &item),
+                    _ => postgres::array_access(*ty, &value, &item, *membership),
+                }
             }
             PhysicalExprKind::StatementTimestamp { utc, precision } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let offset=if *utc {0} else {context.functions.services.time_zone().map(|zone|zone.offset_at_utc(timestamp.div_euclid(1_000_000))).transpose()?.unwrap_or(0)};
                 let micros=timestamp.checked_add(i64::from(offset)*1_000_000).ok_or(Error::TemporalFieldOverflow)?;
-                let unit=10_i64.pow(6-u32::from(precision.digits()));
-                Ok(ScalarValue::bigint(micros.div_euclid(unit)*unit))
+                sql_types::postgres::timestamp::from_unix(micros)
+                    .and_then(|n| sql_types::postgres::timestamp::round(n, i32::from(precision.digits())))
+                    .map(ScalarValue::bigint).ok_or(Error::TemporalFieldOverflow)
             }
             PhysicalExprKind::MinMax { inputs, greatest, collation } => {
                 let prefer = if *greatest { Ordering::Greater } else { Ordering::Less };
@@ -1361,7 +1625,19 @@ impl PhysicalExpr {
                         continue;
                     }
                     if let Some(prior) = &best {
-                        if compare_choice(value, prior.view()?, *collation)? != prefer {
+                        let order = if self.result_type().oid() == Oid::RECORD_ARRAY {
+                            record::array_order(current.record_array_key()?, prior.record_array_key()?)
+                                .map_err(|e| match e {
+                                    Error::TypeMismatch => Error::Function(Box::new(sql_error::Diagnostic::error(
+                                        sql_error::SqlState::DATATYPE_MISMATCH,
+                                        "cannot compare record arrays with incompatible element types",
+                                    ))),
+                                    other => other,
+                                })?
+                        } else {
+                            compare_choice(value, prior.view()?, *collation)?
+                        };
+                        if order != prefer {
                             continue;
                         }
                     }
@@ -1371,11 +1647,88 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::Field { input, slot, ty } => record::field(child(input)?, *slot, ty.clone()),
             PhysicalExprKind::Array { inputs, element } => {
+                if element.is_true_array() {
+                    use sql_types::postgres::{Array, ArrayDimension};
+                    let mut elements = Vec::new();
+                    let mut dimensions = Vec::new();
+                    for (i, expr) in inputs.iter().enumerate() {
+                        let value = child(expr)?;
+                        let bytes = value.as_bytes()?.ok_or(Error::InvalidText)?;
+                        let part = Array::parse(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?, *element)
+                            .ok_or(Error::InvalidText)?;
+                        if i == 0 {
+                            dimensions = part.dimensions;
+                        } else if dimensions != part.dimensions {
+                            return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+                                sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR,
+                                "multidimensional arrays must have array expressions with matching dimensions",
+                            ))));
+                        }
+                        elements.extend(part.elements);
+                    }
+                    if dimensions.len() >= Array::MAX_DIMENSIONS { return Err(Error::ProgramLimit); }
+                    if !elements.is_empty() {
+                        dimensions.insert(0, ArrayDimension { lower: 1, len: inputs.len() as i32 });
+                    }
+                    return Ok(postgres::text(Array { dimensions, elements }.to_string()));
+                }
+                // Object identity arrays store OIDs. Resolve display names only at output.
+                let stored = match *element {
+                    Oid::REGTYPE | Oid::REGCLASS => Oid::OID,
+                    ty => ty,
+                };
                 let elements = inputs.iter().map(|expr| {
-                    let value = child(expr)?;
-                    (!value.is_null()).then(|| postgres::render(&value, *element)).transpose()
-                }).collect::<Result<_, _>>()?;
-                postgres::construct_array(*element, elements)
+                    let value = child(expr).map_err(|error| {
+                        let base = expr.result_type().base_type();
+                        if matches!(error, Error::StringTooLong | Error::ValueTooLong) {
+                            if let Some(width) = base.max_chars() {
+                                return Error::Function(Box::new(sql_error::Diagnostic::error(
+                                    sql_error::SqlState::STRING_DATA_RIGHT_TRUNCATION,
+                                    format!("value too long for type {}({width})", base.oid().display_name()),
+                                )));
+                            }
+                        }
+                        error
+                    })?;
+                    (!value.is_null()).then(|| postgres::type_output(&value, stored)).transpose()
+                }).collect::<Result<Vec<_>, _>>()?;
+                let target = self.result_type().oid();
+                if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+                    if elements.is_empty() || elements.iter().any(Option::is_none) {
+                        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+                            sql_error::SqlState::DATATYPE_MISMATCH,
+                            format!("array is not a valid {}", target.name()),
+                        ))));
+                    }
+                    return Ok(postgres::text(elements.into_iter().flatten().collect::<Vec<_>>().join(" ")));
+                }
+                let text = sql_types::postgres::Array::vector(1, elements).to_string();
+                if target == Oid::RECORD_ARRAY {
+                    let layouts = inputs.iter().map(|expr| expr.result_type().clone()).collect();
+                    return Ok(ScalarValue::record_array(text.into_bytes().into(), layouts));
+                }
+                Ok(postgres::text(text))
+            }
+            PhysicalExprKind::Range { inputs } => {
+                let arguments = inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?;
+                let (lo, hi, bounds) = match arguments.as_slice() {
+                    [] => return Ok(postgres::text("empty".into())),
+                    [lo, hi] => (lo, hi, &b"[)"[..]),
+                    [lo, hi, flags] => (lo, hi, flags.as_bytes()?.ok_or(Error::InvalidText)?),
+                    _ => return Err(Error::InvalidText),
+                };
+                // Query execution can check a domain before constructing even an
+                // empty range. Standalone row programs use the relation's checks.
+                if let Some(domain) = self.result_type().range_subtype().filter(|id| *id != Oid::INT4) {
+                    let function = sql_types::postgres::routines::SessionFunction::DomainInput(domain, None);
+                    for value in [lo, hi] {
+                        context.functions.services.session_value(function, std::slice::from_ref(value)).transpose()?;
+                    }
+                }
+                let text = sql_types::postgres::make_integer_range(lo.as_i64()?, hi.as_i64()?, bounds)
+                    .map_err(|message| Error::Function(Box::new(sql_error::Diagnostic::error(
+                        sql_error::SqlState::INVALID_PARAMETER_VALUE, message))))?;
+                Ok(postgres::text(text))
             }
             PhysicalExprKind::Record { inputs, types } => record::construct(
                 inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?,
@@ -1388,8 +1741,16 @@ impl PhysicalExpr {
                 if let (PhysicalExprKind::Record { inputs: a, .. }, PhysicalExprKind::Record { inputs: b, .. }) =
                     (left.kind(), right.kind())
                 {
-                    if left.result_type().builtin() == Some(Oid::TEXT) && right.result_type().builtin() == Some(Oid::TEXT) {
+                    if left.result_type().record_fields().is_some() && right.result_type().record_fields().is_some() {
                         return record::compare(*operation, a, b, operand);
+                    }
+                    // Named composites compare fields by value, with two
+                    // null fields considered equal (unlike anonymous ROW).
+                    if left.result_type().is_composite() && left.result_type() == right.result_type()
+                        && matches!(operation, Comparison::Eq | Comparison::Ne)
+                    {
+                        let equal = record::compare(Comparison::NullSafeEq, a, b, operand)?;
+                        return Ok(ScalarValue::boolean((equal.truth()? == Truth::True) == (*operation == Comparison::Eq)));
                     }
                 }
                 let comparison = PreparedComparison::Native(*operation, *collation);
@@ -1401,7 +1762,11 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::NullIf(comparison, left, right) => {
                 let value = child(left)?;
-                let equal = comparison.test(&value, child(right)?, left.result_type(), right.result_type(), context)?;
+                // Both operands run, but even a non-strict equality operator
+                // must not be called when either operand is NULL.
+                let other = child(right)?;
+                if value.is_null() || other.is_null() { return Ok(value); }
+                let equal = comparison.test(&value, other, left.result_type(), right.result_type(), context)?;
                 Ok(if equal == Truth::True { ScalarValue::NULL } else { value })
             }
             PhysicalExprKind::And(children) | PhysicalExprKind::Or(children) => {
@@ -1439,20 +1804,9 @@ impl PhysicalExpr {
             PhysicalExprKind::Truth(id) => Ok(operand(id)?.view()?.truth()?.into()),
             PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view()?.is_null()).into()),
             PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view()?.is_null()).into()),
-            PhysicalExprKind::RowNullTest { input, width, negated } => {
-                let expect_null = !*negated;
-                let matches = if let PhysicalExprKind::Record { inputs, .. } = input.kind() {
-                    // Test only immediate fields. Evaluate each once, even after a
-                    // mismatch, just as constructing the row would.
-                    let mut all_match = true;
-                    for field in inputs {
-                        all_match &= operand(field)?.view()?.is_null() == expect_null;
-                    }
-                    all_match
-                } else {
-                    record::null_test(operand(input)?.view()?, *width, expect_null)?
-                };
-                Ok(Truth::from(matches).into())
+            PhysicalExprKind::RecordNull { input, negated, row_width } => {
+                let value = operand(input)?;
+                Ok(Truth::from(record::null_test(value.view()?.as_bytes()?, *negated, *row_width)?).into())
             }
             PhysicalExprKind::IsTruth { input, expected, negated } => {
                 let matches = operand(input)?.view()?.truth()? == *expected;
@@ -1483,15 +1837,39 @@ impl PhysicalExpr {
                     Truth::Unknown
                 }.into())
             }
-            PhysicalExprKind::In { operator, input, members, all } => {
+            PhysicalExprKind::In { index, operator, input, members, all } => {
                 let value = child(input)?;
-                if value.is_null() {
+                // User operators need not be strict. Let the resolved
+                // function decide which null arguments it accepts.
+                if value.is_null() && !matches!(operator, PreparedComparison::UserComparison(_)) {
                     return Ok(Truth::Unknown.into());
                 }
+                // A non-strict equality can match a null subject to any key.
+                // For other subjects probe one bucket, then the null key.
+                let probe = match index {
+                    Some(table) if !value.is_null() => {
+                        let word = i32::try_from(value.as_i64()?.ok_or(Error::TypeMismatch)?)
+                            .map_err(|_| Error::TypeMismatch)?;
+                        let hash = sql_types::postgres::hash_int4(word);
+                        Some((table.buckets.get(&hash), table.null))
+                    }
+                    _ => None,
+                };
+                let linear = if probe.is_none() { 0..members.len() } else { 0..0 };
+                let (bucket, null) = probe.unwrap_or_default();
+                let candidates = linear.chain(bucket.into_iter().flatten().copied()).chain(null);
                 let mut result = Truth::from(*all);
-                for (index, member) in members.iter().enumerate() {
-                    context.check_iteration(index)?;
-                    let matched = operator.test(&value, child(member)?, input.result_type(), member.result_type(), context)?;
+                for (step, offset) in candidates.enumerate() {
+                    context.check_iteration(step)?;
+                    let member = &members[offset];
+                    let test = |op: &PreparedComparison| op.test(
+                        &value, child(member)?, input.result_type(), member.result_type(), context);
+                    let matched = if let Some(table) = index {
+                        let equal = test(&PreparedComparison::UserComparison(table.equality))?;
+                        if *all { equal.negated() } else { equal }
+                    } else {
+                        test(operator)?
+                    };
                     if matched == Truth::Unknown {
                         result = Truth::Unknown;
                     } else if matched != Truth::from(*all) {
@@ -1510,6 +1888,29 @@ impl PhysicalExpr {
                 }
                 Ok(ScalarValue::NULL)
             }
+            PhysicalExprKind::BinaryCast { input } => {
+                let value = child(input)?;
+                let source = input.result_type().base_type();
+                let target = self.result_type.base_type().oid();
+                if value.is_null() || source.oid() == target {
+                    return Ok(value);
+                }
+                use sql_types::Oid;
+                match (value.view(source)?, target) {
+                    (ScalarValueView::Signed { value, .. }, Oid::FLOAT4) if source.oid() == Oid::INT4 =>
+                        Ok(ScalarValue::float(f32::from_bits(value as u32))),
+                    (ScalarValueView::Signed { value, .. }, Oid::FLOAT8) if source.oid() == Oid::INT8 =>
+                        Ok(ScalarValue::double(f64::from_bits(value as u64))),
+                    (ScalarValueView::Float32 { value, .. }, Oid::INT4) =>
+                        Ok(ScalarValue::integer(value.to_bits() as i32)),
+                    (ScalarValueView::Float64 { value, .. }, Oid::INT8) =>
+                        Ok(ScalarValue::bigint(value.to_bits() as i64)),
+                    _ => Err(Error::TypeMismatch),
+                }
+            }
+            PhysicalExprKind::Convert { input } if self.result_type.record_fields() == Some(&[])
+                && input.result_type().record_fields().is_some() =>
+                Ok(child(input)?.with_record_type(input.result_type())?),
             PhysicalExprKind::Convert { input } => Ok(conversion::convert_value(
                 &context.functions, child(input)?, input.result_type(), &self.result_type,
             )?),
@@ -1526,22 +1927,22 @@ impl PhysicalExpr {
                 target,
                 overflow,
             } => assign_floating(operand(input)?.view()?, target, *overflow),
-            PhysicalExprKind::AssignCharacter { input, target, overflow, assignment } => {
+            PhysicalExprKind::AssignCharacter { input, target, overflow } => {
                 let value = child(input)?;
                 match value.view(input.result_type())? {
                     ScalarValueView::Null(_) => Ok(value),
                     ScalarValueView::Text { collation, .. }
                         if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) => {
-                        assign_character(value.into_bytes()?, target, *overflow, *assignment)
+                        assign_character(value.into_bytes()?, target, *overflow)
                     }
                     _ => Err(Error::TypeMismatch),
                 }
             }
             PhysicalExprKind::AssignText { input, target, overflow } => match operand(input)?.view()? {
                 value @ ScalarValueView::Null(_) => Ok(value.into_owned()),
-                ScalarValueView::Text { bytes, collation, .. }
+                value @ ScalarValueView::Text { collation, .. }
                     if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) =>
-                        assign_text(bytes, target, *overflow),
+                        assign_text(value, target, *overflow),
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::AssignBinary {
@@ -1597,6 +1998,9 @@ impl PhysicalExpr {
                     OverflowPolicy::Error => values::decimal::AssignmentMode::Strict,
                     OverflowPolicy::Clamp => values::decimal::AssignmentMode::Clamp,
                 };
+                if mode == values::decimal::AssignmentMode::Strict && target.numeric_spec().is_some() {
+                    return Ok(conversion::convert_value(&context.functions, value, input.result_type(), target)?);
+                }
                 let view = value.view(input.result_type())?;
                 let source = match view {
                     ScalarValueView::Null(_) => None,
@@ -1668,3 +2072,6 @@ pub fn matches_filter(
 
 #[cfg(test)]
 mod tests;
+
+/// Rows are evaluated on demand; the next value can fail after startup.
+pub type SetRows = Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Error>> + Send>;

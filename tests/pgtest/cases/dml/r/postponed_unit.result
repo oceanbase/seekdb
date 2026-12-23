@@ -1,0 +1,24 @@
+QUERY PLAN
+Nested Loop Left Join
+  Output: (4), (6), (5)
+  Join Filter: ((5 = 4) AND (5 = (6)))
+  ->  Nested Loop
+        Output: 4, (6)
+        ->  Result
+              Output: 4
+        ->  Materialize
+              Output: 6
+              ->  Result
+                    Output: 6
+  ->  Materialize
+        Output: 5
+        ->  Result
+              Output: 5
+x	y	z
+4	6	NULL
+x	y	z
+4	6	NULL
+x	y	z
+4	4	4
+x	y	z
+4	6	5

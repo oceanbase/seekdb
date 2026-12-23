@@ -1,0 +1,151 @@
+QUERY PLAN
+Result
+  Output: COALESCE(COALESCE(a.k, b.k), c.k), a.v, b.v, c.v
+  ->  Merge Full Join
+        Output: a.k, a.v, b.k, b.v, c.k, c.v
+        Merge Cond: (COALESCE(a.k, b.k) = c.k)
+        ->  Sort
+              Output: a.k, a.v, b.k, b.v
+              Sort Mode: If Needed
+              Sort Key: COALESCE(a.k, b.k)
+              ->  Merge Full Join
+                    Output: a.k, a.v, b.k, b.v
+                    Merge Cond: (a.k = b.k)
+                    ->  Sort
+                          Output: a.k, a.v
+                          Sort Mode: If Needed
+                          Sort Key: a.k
+                          ->  Seq Scan on pg_temp.l a
+                                Output: a.k, a.v
+                    ->  Sort
+                          Output: b.k, b.v
+                          Sort Mode: If Needed
+                          Sort Key: b.k
+                          ->  Seq Scan on pg_temp.r b
+                                Output: b.k, b.v
+        ->  Sort
+              Output: c.k, c.v
+              Sort Mode: If Needed
+              Sort Key: c.k
+              ->  Seq Scan on pg_temp.l c
+                    Output: c.k, c.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Join Type":"Full","Merge Cond":"(COALESCE(a.k, b.k) = c.k)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Full","Merge Cond":"(a.k = b.k)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"}],"Presorted Runs":0,"Sort Key":["a.k"],"Sort Mode":"If Needed","Sort Runs":1},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}],"Presorted Runs":1,"Sort Key":["b.k"],"Sort Mode":"If Needed","Sort Runs":0}]}],"Presorted Runs":1,"Sort Key":["COALESCE(a.k, b.k)"],"Sort Mode":"If Needed","Sort Runs":0},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"}],"Presorted Runs":0,"Sort Key":["c.k"],"Sort Mode":"If Needed","Sort Runs":1}]}]}}]
+k	v	v	v
+1	10	3	10
+2	5	7	5
+2	5	7	20
+2	20	7	5
+2	20	7	20
+3	NULL	20	NULL
+NULL	1	NULL	NULL
+NULL	NULL	4	NULL
+NULL	NULL	NULL	1
+QUERY PLAN
+Sort
+  Output: a.k, a.v, b.k, b.v
+  Sort Key: a.k DESC, b.k DESC
+  ->  Merge Full Join
+        Output: a.k, a.v, b.k, b.v
+        Merge Cond: (a.k = b.k)
+        ->  Sort
+              Output: a.k, a.v
+              Sort Mode: If Needed
+              Sort Key: a.k
+              ->  Seq Scan on pg_temp.l a
+                    Output: a.k, a.v
+        ->  Sort
+              Output: b.k, b.v
+              Sort Mode: If Needed
+              Sort Key: b.k
+              ->  Seq Scan on pg_temp.r b
+                    Output: b.k, b.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Sort","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Full","Merge Cond":"(a.k = b.k)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"}],"Presorted Runs":0,"Sort Key":["a.k"],"Sort Mode":"If Needed","Sort Runs":1},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}],"Presorted Runs":1,"Sort Key":["b.k"],"Sort Mode":"If Needed","Sort Runs":0}]}],"Sort Key":["a.k DESC","b.k DESC"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+k	v	k	v
+NULL	1	NULL	NULL
+NULL	NULL	NULL	4
+NULL	NULL	3	20
+2	5	2	7
+2	20	2	7
+1	10	1	3
+QUERY PLAN
+Sort
+  Output: a.k, a.v, b.k, b.v
+  Sort Key: b.k DESC
+  ->  Merge Full Join
+        Output: a.k, a.v, b.k, b.v
+        Merge Cond: (a.k = b.k)
+        ->  Sort
+              Output: a.k, a.v
+              Sort Mode: If Needed
+              Sort Key: a.k
+              ->  Seq Scan on pg_temp.l a
+                    Output: a.k, a.v
+        ->  Sort
+              Output: b.k, b.v
+              Sort Mode: If Needed
+              Sort Key: b.k
+              ->  Seq Scan on pg_temp.r b
+                    Output: b.k, b.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Sort","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Full","Merge Cond":"(a.k = b.k)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"}],"Presorted Runs":0,"Sort Key":["a.k"],"Sort Mode":"If Needed","Sort Runs":1},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}],"Presorted Runs":1,"Sort Key":["b.k"],"Sort Mode":"If Needed","Sort Runs":0}]}],"Sort Key":["b.k DESC"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+k	v	k	v
+NULL	1	NULL	NULL
+NULL	NULL	NULL	4
+NULL	NULL	3	20
+2	5	2	7
+2	20	2	7
+1	10	1	3
+QUERY PLAN
+Limit
+  Output: a.k, a.v, b.k, b.v
+  ->  Merge Full Join
+        Output: a.k, a.v, b.k, b.v
+        ->  Seq Scan on pg_temp.l a
+              Output: a.k, a.v
+        ->  Materialize
+              Output: b.k, b.v
+              ->  Seq Scan on pg_temp.r b
+                    Output: b.k, b.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Full","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}]}}]
+k	v	k	v
+2	5	1	3
+QUERY PLAN
+Limit
+  Output: a.k, a.v, b.k, b.v
+  ->  Merge Full Join
+        Output: a.k, a.v, b.k, b.v
+        Join Filter: false
+        ->  Seq Scan on pg_temp.l a
+              Output: a.k, a.v
+        ->  Materialize
+              Output: b.k, b.v
+              ->  Seq Scan on pg_temp.r b
+                    Output: b.k, b.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Filter":"false","Join Type":"Full","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}]}]}]}}]
+k	v	k	v
+NULL	NULL	1	3
+QUERY PLAN
+Limit
+  Output: a.k, a.v, b.k, b.v
+  ->  Merge Full Join
+        Output: a.k, a.v, b.k, b.v
+        Merge Cond: (a.k = b.k)
+        ->  Sort
+              Output: a.k, a.v
+              Sort Mode: If Needed
+              Sort Key: a.k
+              ->  Seq Scan on pg_temp.l a
+                    Output: a.k, a.v
+        ->  Sort
+              Output: b.k, b.v
+              Sort Mode: If Needed
+              Sort Key: b.k
+              ->  Seq Scan on pg_temp.r b
+                    Output: b.k, b.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Join Type":"Full","Merge Cond":"(a.k = b.k)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l"}],"Sort Key":["a.k"],"Sort Mode":"If Needed"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"r"}],"Sort Key":["b.k"],"Sort Mode":"If Needed"}]}]}}]
+k	v	k	v

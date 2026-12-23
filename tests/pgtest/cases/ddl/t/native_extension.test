@@ -1,0 +1,72 @@
+--disable_query_log
+CREATE SCHEMA pkg;
+SELECT count(*) AS installed FROM pg_extension WHERE extname='pgcrypto';
+BEGIN;
+CREATE EXTENSION pgcrypto WITH SCHEMA pkg;
+SELECT pg_typeof(pkg.gen_random_uuid()) AS kind, pkg.gen_random_uuid()<>pkg.gen_random_uuid() AS fresh;
+ROLLBACK;
+SELECT count(*) AS installed FROM pg_extension WHERE extname='pgcrypto';
+--error 42883
+SELECT pkg.gen_random_uuid();
+CREATE EXTENSION IF NOT EXISTS "pgcrypto" SCHEMA pkg;
+SELECT installed_version=default_version AS active FROM pg_available_extensions WHERE name='pgcrypto';
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+--error 42710
+CREATE EXTENSION pgcrypto;
+SELECT e.extname,n.nspname,p.proname,d.deptype FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace JOIN pg_depend d ON d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid JOIN pg_proc p ON d.classid='pg_proc'::regclass AND d.objid=p.oid WHERE e.extname='pgcrypto' AND p.proname='gen_random_uuid';
+--error 2BP01
+DROP FUNCTION pkg.gen_random_uuid();
+CREATE TABLE uses_uuid(id uuid PRIMARY KEY DEFAULT pkg.gen_random_uuid(),n int);
+INSERT INTO uses_uuid(n) VALUES (1),(2);
+SELECT count(*) AS inserted, count(DISTINCT id) AS ids FROM uses_uuid;
+--error 2BP01
+DROP EXTENSION pgcrypto;
+SELECT installed_version IS NULL AS absent FROM pg_available_extensions WHERE name='pgcrypto';
+DROP TABLE uses_uuid;
+BEGIN;
+DROP EXTENSION pgcrypto;
+SELECT installed_version IS NULL AS absent FROM pg_available_extensions WHERE name='pgcrypto';
+ROLLBACK;
+SELECT pkg.gen_random_uuid() IS NOT NULL AS restored;
+DROP EXTENSION pgcrypto;
+SELECT installed_version IS NULL AS absent FROM pg_available_extensions WHERE name='pgcrypto';
+--error 42883
+SELECT pkg.gen_random_uuid();
+SELECT pg_catalog.gen_random_uuid() IS NOT NULL AS builtin;
+--error 42704
+DROP EXTENSION pgcrypto;
+SELECT installed_version IS NULL AS absent FROM pg_available_extensions WHERE name='pgcrypto';
+DROP SCHEMA pkg;
+CREATE SCHEMA owner_pkg;
+CREATE FUNCTION owner_pkg.gen_random_uuid() RETURNS uuid LANGUAGE SQL AS 'SELECT pg_catalog.gen_random_uuid()';
+--error 42723
+CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA owner_pkg;
+SELECT count(*) AS installed FROM pg_extension WHERE extname='pgcrypto';
+SELECT owner_pkg.gen_random_uuid() IS NOT NULL AS remains;
+DROP FUNCTION owner_pkg.gen_random_uuid();
+SET search_path TO owner_pkg,public;
+CREATE EXTENSION pgcrypto;
+SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE extname='pgcrypto';
+SELECT owner_pkg.gen_random_uuid() IS NOT NULL AS live;
+--error 2BP01
+DROP SCHEMA owner_pkg;
+DROP EXTENSION pgcrypto;
+SELECT installed_version IS NULL AS absent FROM pg_available_extensions WHERE name='pgcrypto';
+DROP SCHEMA owner_pkg;
+RESET search_path;
+--error 3F000
+CREATE EXTENSION pgcrypto WITH SCHEMA nonexistent_schema;
+SELECT count(*) AS installed FROM pg_extension WHERE extname='pgcrypto';
+SELECT name FROM pg_available_extensions() WHERE name='pgcrypto';
+SELECT name FROM pg_available_extensions WHERE name='pgcrypto';
+CREATE SCHEMA pkg;
+CREATE EXTENSION pgcrypto WITH SCHEMA pkg;
+CREATE TABLE dependent(id uuid DEFAULT pkg.gen_random_uuid());
+INSERT INTO dependent DEFAULT VALUES;
+DROP EXTENSION pgcrypto CASCADE;
+INSERT INTO dependent DEFAULT VALUES;
+SELECT count(*) AS rows_left, count(id) AS generated FROM dependent;
+CREATE EXTENSION pgcrypto WITH SCHEMA pkg;
+DROP SCHEMA pkg CASCADE;
+SELECT count(*) AS installed FROM pg_extension WHERE extname='pgcrypto';
+DROP TABLE dependent;

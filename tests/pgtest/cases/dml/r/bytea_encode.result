@@ -1,0 +1,14 @@
+hex	encoded
+005c7f8081ff	AFx/gIH/
+escaped	empty_length
+\000\\\200\201\377ABC	0
+null_value	null_format
+NULL	NULL
+mixed_case	padded
+616263	YWI=
+id	bytes	wrapped
+1	76	YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWjEyMzQ=
+2	77	YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWjEyMzQ1-
+3	81	YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWjEyMzQ1-Ng==
+id	data
+3	{"value": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWjEyMzQ1Ng=="}

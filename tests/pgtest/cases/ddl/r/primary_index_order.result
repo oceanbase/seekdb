@@ -1,0 +1,8 @@
+unchanged
+4
+keydef
+PRIMARY KEY (label, tenant) INCLUDE (v)
+label	tenant	v
+x	10	first
+x	20	third
+y	10	second

@@ -1,0 +1,14 @@
+--disable_query_log
+drop text search parser if exists missing_parser;
+drop text search configuration if exists missing_schema.c;
+drop language if exists missing_language;
+drop access method if exists missing_method;
+drop collation if exists missing_collation;
+create text search configuration copied (copy=english);
+create text search dictionary words(template=ispell, dictfile=ispell_sample, afffile=ispell_sample);
+--kill
+--start
+select cfgname,prsname from pg_ts_config join pg_ts_parser on cfgparser=pg_ts_parser.oid where cfgname='copied';
+select dictname,tmplname,dictinitoption from pg_ts_dict join pg_ts_template on dicttemplate=pg_ts_template.oid where dictname='words';
+drop text search configuration if exists copied;
+drop text search dictionary if exists words;

@@ -1,0 +1,12 @@
+id	name	generated	n
+11	alpha	t	9
+id	name	n
+12	NULL	9
+id	name
+13	BETA
+id	name
+15	changed
+id	name	n
+11	alpha	9
+12	NULL	9
+13	BETA	9

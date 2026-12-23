@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE j(k int);
+INSERT INTO j VALUES (1),(2);
+SELECT a.k,row_to_json(r) FROM j a LEFT JOIN (SELECT k,x FROM (VALUES (1,7)) s(k,x) OFFSET 0) r ON a.k=r.k ORDER BY 1;
+SELECT a.k,row_to_json(r) FROM j a LEFT JOIN (SELECT k FROM j OFFSET 0) r ON a.k=r.k AND r.k=1 ORDER BY 1;
+SELECT a.k,row_to_json(r) FROM j a LEFT JOIN (SELECT NULL::int x,NULL::int y OFFSET 0) r ON a.k=1 ORDER BY 1;
+SELECT a.k,row_to_json(r) FROM j a LEFT JOIN j r ON a.k=r.k AND r.k=1 ORDER BY 1;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT a.k,row_to_json(r) FROM j a LEFT JOIN (SELECT NULL::int x,NULL::int y OFFSET 0) r ON a.k=1 ORDER BY 1;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) SELECT a.k,row_to_json(r) FROM j a LEFT JOIN (SELECT NULL::int x,NULL::int y OFFSET 0) r ON a.k=1 ORDER BY 1;

@@ -35,7 +35,7 @@ impl Session {
         run()
     }
 
-    pub(super) fn check_restricted(&self, operation: &str) -> error::Result<()> {
+    pub(in crate::session) fn check_restricted(&self, operation: &str) -> error::Result<()> {
         if self.security_restricted.get() {
             return Err(Diagnostic::error(
                 SqlState::INSUFFICIENT_PRIVILEGE,

@@ -33,12 +33,16 @@ pub enum ColumnError {
     DuplicateColumn(Vec<u8>),
     MultiplePrimaryKeys,
     ConflictingAttributes,
+    NotNullNames(String, String),
+    NotNullInheritance { column: Vec<u8>, inline: bool },
     InvalidBoolean,
     TypeMismatch,
     IntegerDefault(catalog_types::integer_defaults::DecodeError),
 }
 
 pub struct CreateIndex<'a> {
+    pub timing: parser::ConstraintTiming,
+    pub only: bool,
     pub concurrently: bool,
     pub method: IndexMethod,
     pub include: &'a [Node],
@@ -60,11 +64,14 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     if !matches!(index.kind, IndexKind::Normal | IndexKind::Unique)
         || index.partition.is_some()
         || !index.hints.is_empty() || !index.options().is_empty() || index.name.as_ref().is_some_and(|name| name.schema.is_some())
-        || keys.iter().any(|k|k.prefix.is_some() || k.explicit_direction)
+        || keys.iter().any(|k| k.prefix.is_some()
+            || (k.explicit_direction && index.method != parser::IndexMethod::Default))
     {
         return None;
     }
     Some(CreateIndex {
+        timing: Default::default(),
+        only: index.only,
         concurrently: index.concurrently,
         method: index.method,
         include: index.include,
@@ -185,7 +192,8 @@ pub struct InlineConstraints<'a> {
     pub composite_primary: Vec<Vec<u8>>,
     pub primary_include: Vec<Vec<u8>>,
     pub primary: Option<&'a [u8]>,
-    pub unique: Vec<(usize, Option<&'a [u8]>, bool)>,
+    pub primary_timing: parser::ConstraintTiming,
+    pub unique: Vec<(usize, Option<&'a [u8]>, bool, parser::ConstraintTiming)>,
 }
 
 pub fn bind_create_columns<'a>(
@@ -239,17 +247,56 @@ pub fn bind_column_type(
     case_sensitive: bool,
 ) -> Result<ColumnDefinition, ColumnError> {
     let syntax = parser::expression::type_syntax(data_type);
+    if case_sensitive && syntax.name == TypeName::Named && syntax.argument_count == 1
+        && matches!(parser::expression::declared_type_name(data_type), Some((None | Some("pg_catalog"), "interval")))
+    {
+        let size = u32::try_from(syntax.length).map_err(|_| ColumnError::Unsupported)?;
+        let ty = sql_types::Oid::INTERVAL.declared(size).ok_or(ColumnError::Unsupported)?;
+        let (kind, size) = ColumnKind::from_type(&ty).ok_or(ColumnError::Unsupported)?;
+        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
+        column.sql_type = Some(ty);
+        return Ok(column);
+    }
+    if case_sensitive && syntax.name == TypeName::Time && syntax.argument_count <= 1 {
+        use sql_types::Oid;
+        let oid = match parser::expression::declared_type_name(data_type) {
+            Some((_, "timetz")) => Oid::TIME_WITH_TIME_ZONE,
+            _ => Oid::TIME,
+        };
+        let ty = if syntax.has_scale {
+            oid.declared(syntax.scale.min(6) as u32).ok_or(ColumnError::Unsupported)?
+        } else {
+            oid.sql_type()
+        };
+        let (kind, size) = ColumnKind::from_type(&ty).ok_or(ColumnError::Unsupported)?;
+        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
+        column.sql_type = Some(ty);
+        return Ok(column);
+    }
+    if case_sensitive && syntax.name == TypeName::Bit {
+        use sql_types::Oid;
+        let oid = if syntax.spelling == "varbit" { Oid::VARBIT } else { Oid::BIT };
+        let ty = if syntax.has_length {
+            oid.declared(syntax.length.try_into().map_err(|_| ColumnError::Unsupported)?)
+        } else if oid == Oid::BIT {
+            oid.declared(1)
+        } else {
+            Some(oid.sql_type())
+        }.ok_or(ColumnError::Unsupported)?;
+        let (kind, size) = ColumnKind::from_type(&ty).ok_or(ColumnError::Unsupported)?;
+        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
+        column.sql_type = Some(ty);
+        return Ok(column);
+    }
     if case_sensitive && syntax.name == TypeName::Decimal && !syntax.is_unsigned && !syntax.zerofill {
         let builtin = sql_types::postgres::Oid::NUMERIC;
         let (kind, size) = ColumnKind::from_type(&builtin.sql_type()).ok_or(ColumnError::Unsupported)?;
         let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
         if syntax.has_precision {
             let scale = if syntax.has_scale { syntax.scale } else { 0 };
-            if syntax.argument_count > 2 || !(1..=65).contains(&syntax.precision)
-                || scale > 30 || scale > syntax.precision {
-                return Err(ColumnError::Unsupported);
-            }
-            column.sql_type=sql_types::SqlType::numeric(syntax.precision as u16,scale as i16);
+            let precision = u16::try_from(syntax.precision).map_err(|_| ColumnError::Unsupported)?;
+            let scale = i16::try_from(scale as i64).map_err(|_| ColumnError::Unsupported)?;
+            column.sql_type = Some(sql_types::SqlType::numeric(precision,scale).ok_or(ColumnError::Unsupported)?);
         }
         return Ok(column);
     }
@@ -257,7 +304,7 @@ pub fn bind_column_type(
         .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
         .map_err(|_| ColumnError::Unsupported)?;
     let temporal = if case_sensitive && syntax.name == TypeName::Timestamp && syntax.argument_count <= 1 {
-        let precision = if syntax.argument_count == 0 { 6 } else { syntax.precision };
+        let precision = if syntax.argument_count == 0 { 6 } else { syntax.scale };
         Some((
             ColumnKind::PgTimestamp,
             sql_types::FractionalSecondsPrecision::new(precision).ok_or(ColumnError::Unsupported)?,
@@ -337,11 +384,24 @@ pub fn bind_column_type(
                 && !syntax.has_charset
                 && !syntax.has_collation =>
         {
-            (ColumnKind::Char(text), 1)
+            // The catalog name bpchar omits the length constraint. Only
+            // SQL CHAR and CHARACTER default to one character.
+            if case_sensitive && matches!(parser::expression::explicit_type_name(data_type), Some((_, "bpchar"))) {
+                ColumnKind::catalog_scalar(sql_types::Oid::BPCHAR).ok_or(ColumnError::Unsupported)?
+            } else {
+                (ColumnKind::Char(text), 1)
+            }
         }
         (None, None, None) => {
+            let limit = if case_sensitive && matches!(syntax.name, TypeName::Char | TypeName::VarChar) {
+                sql_types::SqlType::MAX_CHARACTERS as u64
+            } else if syntax.name == TypeName::Char {
+                u64::from(sql_types::SqlType::MAX_CHAR_WIDTH)
+            } else {
+                u64::from(sql_types::SqlType::MAX_VARBINARY_BYTES)
+            };
             if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
-                || syntax.length > u64::from(sql_types::SqlType::MAX_VARBINARY_BYTES)
+                || syntax.length > limit
             {
                 return Err(ColumnError::Unsupported);
             }
@@ -351,9 +411,6 @@ pub fn bind_column_type(
                     && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
                     && (!syntax.has_collation || TextCollation::resolve(None,Some(syntax.collation),text).is_some()) => {
                     if syntax.name == TypeName::Char {
-                        if syntax.length > u64::from(sql_types::SqlType::MAX_CHAR_WIDTH) {
-                            return Err(ColumnError::Unsupported);
-                        }
                         ColumnKind::Char(text)
                     } else {
                         ColumnKind::Varchar(text)
@@ -365,6 +422,11 @@ pub fn bind_column_type(
         }
     };
     let mut definition = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
+    // Native LOB declarations share their catalog type OIDs with text
+    // and bytea, but do not opt into PostgreSQL tuple compression.
+    if lob.is_some() && (!case_sensitive || syntax.name != TypeName::Text) {
+        definition.storage_strategy = Some(catalog_types::column_history::StorageStrategy::Plain);
+    }
     if let Some((_, precision)) = temporal {
         definition.storage.scale = i16::from(precision.digits());
         definition.storage.precision = 19 + i16::from(precision.digits());
@@ -433,6 +495,7 @@ fn bind_column_definitions<'a>(
         if let Some(key) = item.table_primary_key() {
             if let Some(output) = constraints.as_deref_mut() {
                 output.primary = (!item.as_text().is_empty()).then(|| item.as_text());
+                output.primary_timing = item.key_timing();
                 output.primary_include = key.include.iter().map(|node| node.as_text().to_vec()).collect();
             }
             if table_primary.replace(key.names).is_some() {
@@ -471,6 +534,7 @@ fn bind_column_definitions<'a>(
         let mut key = false;
         let mut nullable = true;
         let mut allow_null = false;
+        let mut no_inherit = None;
         let mut default = None;
         let mut autoincrement = false;
         for attribute in column.attributes {
@@ -490,27 +554,31 @@ fn bind_column_definitions<'a>(
                     ),
                 NodeKind::NotNull if !allow_null => {
                     nullable = false;
+                    let local = attribute.not_null_no_inherit();
+                    if no_inherit.replace(local).is_some_and(|old| old != local) {
+                        return Err(ColumnError::NotNullInheritance { column: name.to_vec(), inline: true });
+                    }
                     if !attribute.as_text().is_empty() || attribute.not_null_no_inherit() {
                         let output = constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?;
-                        if let Some(existing) = output.not_null.iter().find(|n| n.column == name) {
-                            if existing.constraint.as_bytes() == attribute.as_text() {
-                                continue;
+                        let constraint = std::str::from_utf8(attribute.as_text()).map_err(|_| ColumnError::Unsupported)?;
+                        if let Some(existing) = output.not_null.iter_mut().find(|n| n.column == name) {
+                            if existing.constraint.is_empty() {
+                                constraint.clone_into(&mut existing.constraint);
+                            } else if !constraint.is_empty() && existing.constraint != constraint {
+                                return Err(ColumnError::NotNullNames(existing.constraint.clone(), constraint.into()));
                             }
-                            return Err(ColumnError::ConflictingAttributes);
+                        } else {
+                            output.not_null.push(NotNullName {
+                                validated: true, no_inherit: local, column: name.to_vec(), constraint: constraint.into(),
+                            });
                         }
-                        output.not_null.push(NotNullName {
-                            validated: true,
-                            no_inherit: attribute.not_null_no_inherit(),
-                            column: name.to_vec(),
-                            constraint: std::str::from_utf8(attribute.as_text())
-                                .map_err(|_| ColumnError::Unsupported)?.to_owned(),
-                        });
                     }
                 }
                 NodeKind::Nullable if nullable => allow_null = true,
                 NodeKind::ColumnPrimaryKey if !key => {
                     key = true;
                     if let Some(output) = constraints.as_deref_mut() {
+                        output.primary_timing = attribute.key_timing();
                         output.primary = (!attribute.as_text().is_empty()).then(|| attribute.as_text());
                     }
                 }
@@ -520,7 +588,7 @@ fn bind_column_definitions<'a>(
                 NodeKind::UniqueKey => {
                     let output = constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?;
                     let name = (!attribute.as_text().is_empty()).then(|| attribute.as_text());
-                    output.unique.push((slot, name, attribute.unique_nulls_not_distinct()));
+                    output.unique.push((slot, name, attribute.unique_nulls_not_distinct(), attribute.key_timing()));
                 }
                 NodeKind::SerialColumn => {
                     constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?.serials.push(slot);
@@ -554,6 +622,9 @@ fn bind_column_definitions<'a>(
         }
 
         let serial = constraints.as_deref().is_some_and(|c| c.serials.last() == Some(&slot));
+        if no_inherit == Some(true) && (key || definition.identity.is_some() || serial) {
+            return Err(ColumnError::NotNullInheritance { column: name.to_vec(), inline: true });
+        }
         if definition.identity.is_some() || serial {
             if allow_null || default.is_some() || autoincrement || (serial && definition.identity.is_some()) {
                 return Err(ColumnError::ConflictingAttributes);
@@ -588,6 +659,9 @@ fn bind_column_definitions<'a>(
         for name in names {
             let slot = columns.iter().position(|c| catalog_types::name_matches(case_sensitive, &c.name, name.as_text()))
                 .ok_or(ColumnError::UnknownColumn)?;
+            if constraints.as_ref().is_some_and(|c| c.not_null.iter().any(|n| n.column == columns[slot].name && n.no_inherit)) {
+                return Err(ColumnError::NotNullInheritance { column: columns[slot].name.clone(), inline: false });
+            }
             if names.len() == 1 && constraints.as_ref().is_none_or(|c| c.primary_include.is_empty()) {
                 columns[slot].key_position = 1;
             } else {
@@ -614,12 +688,12 @@ fn bind_column_definitions<'a>(
             if explicit_null {
                 return Err(ColumnError::ConflictingAttributes);
             }
-            if !column.data_type.supports_native_index_key() {
+            if !column.data_type.supports_native_index_key() || constraints.as_ref().is_some_and(|c| !matches!(c.primary_timing, parser::ConstraintTiming::Immediate)) {
                 if !case_sensitive {
                     return Err(ColumnError::Unsupported);
                 }
-                // Keys that do not fit the integer locator use a separate
-                // unique index, just like multi-column primary keys.
+                // Keep unresolved PostgreSQL types in the constraint until
+                // CREATE has bound their types and selected the table key.
                 column.key_position = 0;
                 constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?
                     .composite_primary.push(column.name.clone());

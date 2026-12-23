@@ -1,0 +1,14 @@
+--disable_query_log
+create table accounts (tenant int, id int, primary key (tenant,id));
+create table charges (tenant int, account int default 0, constraint owner_account foreign key (tenant,account) references accounts on delete set default (account,account));
+insert into accounts values (1,0),(1,4),(2,4);
+insert into charges values(1,4),(2,4);
+--kill
+--start
+select confdelsetcols,pg_get_constraintdef(oid) as definition from pg_constraint where conname='owner_account';
+delete from accounts where tenant=1 and id=4;
+select * from charges order by tenant;
+--error 23503
+delete from accounts where tenant=1;
+select * from charges order by tenant;
+drop table charges,accounts;

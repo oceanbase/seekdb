@@ -1,0 +1,12 @@
+qualified
+{mixed_1$,"A\"B",汉字}
+relaxed	reversed
+{mixed}	{ab,cd}
+parse_ident	parse_ident
+NULL	NULL
+original	clipped
+72	62
+bytes	control	codepoint	empty_string
+ABC	2	26641	0
+Warnings:
+NOTICE	00000	foo."My Column"

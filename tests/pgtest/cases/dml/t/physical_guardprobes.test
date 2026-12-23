@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table box(k int primary key,v int);
+create temp table weights(k int,d int);
+insert into box values (1,10),(2,20),(3,30);
+insert into weights values (1,5),(3,7);
+explain(costs off,verbose,format json) insert into box as b values(1,100),(2,200),(3,300),(4,400) on conflict(k) do update set v=excluded.v+(select d from weights where k=b.k) where b.k=(select k from weights where k=b.k) returning *;
+select 'plain',* from box order by k;
+explain(analyze,costs off,buffers off,timing off,summary off,verbose,format json) insert into box as b values(1,100),(2,200),(3,300),(4,400) on conflict(k) do update set v=excluded.v+(select d from weights where k=b.k) where b.k=(select k from weights where k=b.k) returning *;
+select 'applied',* from box order by k;
+explain(analyze,costs off,buffers off,timing off,summary off,verbose) insert into box as b values(2,0) on conflict(k) do update set v=excluded.v+(select d from weights where k=b.k) where b.k=(select k from weights where k=b.k) returning *;
+explain(analyze,costs off,buffers off,timing off,summary off,verbose,format json) insert into box as b values(5,0) on conflict(k) do update set v=excluded.v+(select d from weights where k=b.k) where b.k=(select k from weights where k=b.k) returning *;
+insert into weights values(1,8);
+--error 21000
+explain(analyze,costs off,buffers off,timing off,summary off,verbose) insert into box as b values(1,42) on conflict(k) do update set v=excluded.v+(select d from weights where k=b.k) returning *;
+select 'final',* from box order by k;

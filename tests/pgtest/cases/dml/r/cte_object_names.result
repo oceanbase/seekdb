@@ -1,0 +1,5 @@
+part	min	max	sum
+log_a	1	3	3
+log_b	4	6	3
+parent	kind
+values_log	integer

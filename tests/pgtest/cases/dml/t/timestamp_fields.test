@@ -1,0 +1,10 @@
+--disable_query_log
+BEGIN;
+SET TIME ZONE 'America/Los_Angeles';
+SELECT extract(julian from timestamp '2020-01-01') AS midnight, extract(julian from timestamp '2020-01-01 12:00') AS noon, extract(julian from timestamp '2020-01-01 05:34:00.123456') AS fraction, extract(julian from timestamp '2001-01-02 00:00:00.000001') AS tiny;
+SELECT extract(timezone from timestamptz 'infinity') AS tz,extract(isoyear from timestamp '-infinity') AS y;
+SELECT extract(timezone_hour from timestamptz '0101-01-01 BC') AS hr,extract(timezone_minute from timestamptz '0101-01-01 BC') AS mins;
+SELECT extract(epoch from timestamp '294276-12-31 23:59:59.999999') AS large,extract(epoch from timestamp '1969-12-31 23:59:59.999999') AS small;
+SELECT date_part('year',timestamp '0001-01-01 BC') AS y,date_part('week',timestamp '2021-01-01') AS w;
+SELECT extract(second from timestamp '2024-03-01 01:02:03.054006') AS secs, extract(milliseconds from timestamp '2024-03-01 01:02:03.054006') AS ms, date_part('usec',timestamp '2024-03-01 01:02:03.054006') AS us;
+ROLLBACK;

@@ -1,0 +1,27 @@
+--disable_query_log
+set enable_partitionwise_join=on;
+create table ex_left(k int, s varchar) partition by range(k);
+create table ex_left_lo partition of ex_left for values from (0) to (10);
+create table ex_left_hi partition of ex_left for values from (10) to (20);
+create table ex_mid(i int, k int) partition by range(k);
+create table ex_mid_hi partition of ex_mid for values from (10) to (20);
+create table ex_mid_lo partition of ex_mid for values from (0) to (10);
+create index mid_keys on ex_mid(k);
+create table ex_right(k int, flag int, v varchar) partition by range(k);
+create table ex_right_lo partition of ex_right for values from (0) to (10);
+create table ex_right_hi partition of ex_right for values from (10) to (20);
+create table outside_values(i int);
+insert into outside_values values (5),(7),(null);
+insert into ex_left values (1,'abc'),(2,'7'),(3,'5'),(10,'5'),(11,null);
+insert into ex_mid values (1,1),(2,1),(3,2),(4,3),(5,10),(6,10),(7,11);
+insert into ex_right values (1,0,'abc'),(2,0,null),(3,1,null),(10,0,null),(11,0,null);
+analyze ex_left;
+analyze ex_mid;
+analyze ex_right;
+analyze outside_values;
+select a.k,b.k,c.v,d.i from ex_left a join ex_mid b on a.k=b.k join ex_right c on b.k=c.k,outside_values d where a.s=coalesce(c.v,d.i::text) and c.flag=0 order by a.k,d.i;
+select a.k,b.i,c.v,d.i from ex_left a join ex_mid b on a.k=b.k join ex_right c on b.k=c.k,outside_values d where a.s=coalesce(c.v,d.i::text) and c.flag=0 order by a.k,b.i,d.i;
+select a.k,b.k,c.v,d.i from ex_left a join ex_mid b on a.k=b.k join ex_right c on b.k=c.k,outside_values d where a.s=coalesce(c.v,d.i::text) and c.flag=0 and b.i>1 order by a.k,d.i;
+reset enable_partitionwise_join;
+select a.k,b.k,c.v,d.i from ex_left a join ex_mid b on a.k=b.k join ex_right c on b.k=c.k,outside_values d where a.s=coalesce(c.v,d.i::text) and c.flag=0 order by a.k,d.i;
+drop table ex_left, ex_mid, ex_right, outside_values;

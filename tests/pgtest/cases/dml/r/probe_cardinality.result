@@ -1,0 +1,12 @@
+a	count
+1	NULL
+2	2
+a	exists
+1	f
+2	t
+exists	exists
+f	f
+exists	exists
+f	f
+exists	exists
+t	t

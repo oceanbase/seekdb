@@ -1,0 +1,71 @@
+--disable_query_log
+begin;
+create temp table width_probe(k int);
+insert into width_probe values (7);
+explain (analyze,timing off,buffers off,summary off,costs off) select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe
+union all select k from width_probe;
+rollback;

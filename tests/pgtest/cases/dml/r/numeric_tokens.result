@@ -1,0 +1,8 @@
+x	fraction	amount	tens
+5001	0.10	12.34	10
+tenth	hex	binary_num	octal_num
+1.23	255	12	15
+kind	scaled	scaled_again	shifted
+numeric	1.20	1.20	101.2
+raw	quoted	3rd
+12_345	12_345	1

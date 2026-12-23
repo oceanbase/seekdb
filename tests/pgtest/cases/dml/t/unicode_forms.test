@@ -1,0 +1,19 @@
+--disable_query_log
+select unicode_version() as version, unicode_assigned('') as empty_text, unicode_assigned(null) as unknown_text;
+select unicode_assigned(U&'\E000') as private_use, unicode_assigned(U&'\FDD0') as noncharacter, unicode_assigned(U&'\0378') as unassigned;
+select U&'!0041!!' uescape '!' as U&"na*006De" uescape '*', U&'\D83D\DE00' = U&'\+01F600' as paired;
+select U&"\0061" from (values (3)) v(a);
+select normalize(U&'\1100\1161\11A8', NFC) as hangul, normalize(U&'\00E4\24D1', NFKD) as expanded;
+select v is nfc normalized as nfc, v is not nfkd normalized as composed from (values (U&'\00E4')) t(v);
+--error 42601
+select U&'\0000';
+--error 42601
+select U&'\D800\0041';
+--error 42601
+select U&'\+110000';
+--error 42601
+select U&'\0zzz';
+--error 42601
+select U&'x' uescape '0';
+--error 22023
+select is_normalized('test','invalid');

@@ -1,0 +1,16 @@
+--disable_query_log
+select E'd\u0061t\U00000061' as word, E'\u3042' as japanese, E'\uD83D\uDE00' = E'\U0001F600' as supplementary, E'\\u00e9' as escaped;
+--error 22025
+select E'\u0ff';
+--error 22025
+select E'\U1234';
+--error 42601
+select E'\ud800';
+--error 42601
+select E'\ud833\U00000061';
+--error 42601
+select E'\uDC01';
+--error 42601
+select E'\U00110000';
+--error 42601
+select E'\u0000';

@@ -14,8 +14,17 @@
 
 use super::*;
 use query::{Candidate, SqlFunction};
-use sql_types::SqlType;
+use sql_types::{postgres::routines::RoutineLanguage, SqlType};
 use std::sync::Arc;
+
+impl Reader<'_> {
+    pub(crate) fn check_procedural_language(self, oid: Oid) -> Result<()> {
+        if self.require::<Language>(oid)?.lanispl == 0 {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
+    }
+}
 
 impl Proc {
     pub(super) fn unqualified_label(&self) -> String {
@@ -30,35 +39,62 @@ impl Proc {
         identifier::quote(self.proname.clone())
     }
 
+    pub(crate) const C: Oid = Oid(13);
     pub(crate) const SQL: Oid = Oid(14);
-    pub(crate) const PLPGSQL: Oid = Oid(14534);
+    pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
     pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
+
+    /// SQL procedures can discard a SELECT result. A PL/pgSQL procedure
+    /// stores its complete block without an output signature.
+    pub(crate) fn valid_procedure_body(language: Oid, body: &query::FunctionBody) -> bool {
+        match language {
+            Self::SQL => body.sql_type().is_some(),
+            Self::PLPGSQL => matches!(body,
+                query::FunctionBody::Block { result: Oid::VOID, outputs, bindings }
+                    if outputs.is_empty() && bindings.is_empty()),
+            _ => false,
+        }
+    }
 
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
-            || (self.prolang == Oid(12) && self.oid >= Oid::FIRST_USER && (self.prokind == ProcedureKind::Aggregate || !self._body.is_empty()))
+            || (matches!(self.prolang, Oid(12) | Self::C) && self.oid >= Oid(crate::FIRST))
     }
 
-    pub(crate) fn trigger_source(&self) -> Result<&str> {
-        if self.prolang != Self::PLPGSQL || self.prorettype != Oid::TRIGGER
+    pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
+        if self.oid == Oid(1291) {
+            return Ok(crate::TriggerProgram::SuppressRedundantUpdates);
+        }
+        if self.prorettype != Oid::TRIGGER || self.prokind != ProcedureKind::Function
             || self.pronargdefaults != 0 || self.proargdefaults.is_some() || self.prosqlbody.is_some()
             || self.pronargs != 0 || !self.proargtypes.is_empty() || self.proretset != 0 {
             return Err(Error::WrongObjectType);
         }
-        use crate::relation::TriggerProgram;
-        let body: TriggerProgram = serde_json::from_slice(&self._body).map_err(|_| Error::InvalidCatalog)?;
-        if matches!(body, TriggerProgram::Block(ref source) if *source != self.prosrc) {
-            return Err(Error::InvalidCatalog);
+        match (self.prolang, &self.probin) {
+            (Self::PLPGSQL, None) => Ok(crate::TriggerProgram::Block(self.prosrc.clone())),
+            (Self::C, Some(library)) if !library.is_empty() && !self.prosrc.is_empty()
+                && !library.contains('\0') && !self.prosrc.contains('\0') => {
+                Ok(crate::TriggerProgram::Native { library: library.clone(), symbol: self.prosrc.clone() })
+            }
+            _ => Err(Error::InvalidCatalog),
         }
-        Ok(&self.prosrc)
     }
 
     pub(super) fn argument_names(&self) -> Result<Vec<String>> {
         match &self.proargnames {
             None => Ok(Vec::new()),
-            Some(names) => sql_types::postgres::decode_text_array(names)
-                .filter(|n| n.len() as i64 == self.pronargs)
-                .ok_or(Error::InvalidCatalog),
+            Some(names) => {
+                let mut names = sql_types::postgres::decode_text_array(names).ok_or(Error::InvalidCatalog)?;
+                if let Some(modes) = &self.proargmodes {
+                    let modes = sql_types::postgres::decode_text_array(modes).ok_or(Error::InvalidCatalog)?;
+                    if names.len() != modes.len() { return Err(Error::InvalidCatalog); }
+                    names = names.into_iter().zip(modes)
+                        .filter_map(|(name, mode)| matches!(mode.as_str(), "i" | "b" | "v").then_some(name))
+                        .collect();
+                }
+                if names.len() as i64 != self.pronargs { return Err(Error::InvalidCatalog); }
+                Ok(names)
+            }
         }
     }
 }
@@ -75,11 +111,60 @@ pub struct BlockFunction {
 }
 
 impl Resolver<'_, '_> {
+    pub fn procedure_name_exists(self, name: &str) -> Result<bool> {
+        Ok(!self.reader.procedures_named(name)?.is_empty())
+    }
+
+    pub fn function_scan_name(self, oid: Oid, verbose: bool) -> Result<String> {
+        let p = self.reader.require::<Proc>(oid)?;
+        let name = p.unqualified_label();
+        if !verbose { return Ok(name) }
+        let schema = self.reader.require::<Namespace>(p.pronamespace)?;
+        Ok(format!("{}.{name}", identifier::quote(schema.nspname)))
+    }
+
+    pub fn fixed_io(self, proc: Oid, size: i16) -> Result<crate::TypeIo> {
+        let entry = self.reader.require::<Proc>(proc)?;
+        let Some((_, Oid::BYTEA, input)) = entry.base_io() else { return Err(Error::UnsupportedConstraint) };
+        Ok(crate::TypeIo {
+            library: entry.probin.ok_or(Error::InvalidCatalog)?,
+            symbol: entry.prosrc, input, size,
+        })
+    }
+
+    pub fn type_io(self, ty: &SqlType, input: bool) -> Result<Option<crate::TypeIo>> {
+        if !ty.is_domain() || ty.base_type().oid() != Oid::BYTEA { return Ok(None); }
+        let row = self.reader.require::<TypeDefinition>(ty.oid())?;
+        if !row.is_base_definition() { return Ok(None); }
+        let size = i16::try_from(row.typlen).map_err(|_| Error::InvalidCatalog)?;
+        self.fixed_io(if input { row.typinput } else { row.typoutput }, size).map(Some)
+    }
+
+    pub fn comparison_function(self, oid: Oid) -> Result<Arc<SqlFunction>> {
+        self.require_execute(oid)?;
+        let def = self.load_function(self.reader.require::<Proc>(oid)?)?;
+        if def.args.len() != 2 || def.result.oid() != Oid::BOOL || def.returns_set {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(def)
+    }
+
+    pub fn plpgsql_source(self, oid: Oid) -> Result<String> {
+        let row = self.reader.require::<Proc>(oid)?;
+        if row.prolang != Proc::PLPGSQL { return Err(Error::InvalidCatalog); }
+        Ok(row.prosrc)
+    }
+
+    pub fn inline_sql_function(self, oid: Oid) -> Result<Option<(String, Vec<String>, Arc<SqlFunction>)>> {
+        if self.reader.require::<Proc>(oid)?.prosecdef != 0 { return Ok(None); }
+        self.block_function(oid).map(|block| Some((block.source, block.names, block.definition)))
+    }
+
     pub fn block_function(self, oid: Oid) -> Result<BlockFunction> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
         let definition = self.load_function(proc.clone())?;
-        if !definition.uses_block() && !matches!(definition.body, query::FunctionBody::SqlSource(_)) {
+        if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
             return Err(Error::InvalidCatalog);
         }
         let errors_only = match proc.proconfig.as_deref() {
@@ -87,27 +172,24 @@ impl Resolver<'_, '_> {
             Some("{client_min_messages=error}") => true,
             _ => return Err(Error::InvalidCatalog),
         };
+        let source = match &definition.body {
+            query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => self.atomic_statement(updates)?,
+            query::FunctionBody::SqlQuery { select: Some(select), .. } => self.atomic_select(select, &definition.args)?,
+            _ => proc.prosrc.clone(),
+        };
         Ok(BlockFunction {
             definition,
             errors_only,
             definer: proc.prosecdef != 0,
             role: if proc.prosecdef != 0 { proc.proowner } else { self.current_role()? },
             names: proc.argument_names()?,
-            source: proc.prosrc,
+            source,
             name: proc.proname,
         })
     }
 
     pub(crate) fn load_function(self, p: Proc) -> Result<Arc<SqlFunction>> {
-        let mut function = self.function_definition(p)?.0;
-        if function.uses_block() && function.result.is_composite() {
-            let layout = self.composite_fields(function.result.oid())?;
-            let query::FunctionBody::Block { outputs, .. } = &mut Arc::make_mut(&mut function).body else {
-                return Err(Error::InvalidCatalog);
-            };
-            *outputs = layout.into_iter().map(|(name, ty)| (name, ty.oid())).collect();
-        }
-        Ok(function)
+        Ok(self.function_definition(p)?.0)
     }
 
     pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
@@ -136,7 +218,10 @@ impl Resolver<'_, '_> {
     /// Keep signature dependencies separate from analyzed expressions until
     /// ALTER has determined which uses require a stable record layout.
     pub(crate) fn function_program(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
-        if !p.user_defined() || !matches!(p.prokind, ProcedureKind::Function | ProcedureKind::Procedure) || p.prosrc.is_empty() != p.prosqlbody.is_some()
+        if !p.user_defined() || !(p.prokind == ProcedureKind::Function
+            || (p.prokind == ProcedureKind::Window && p.prolang == Oid(12) && p.proretset == 0)
+            || (p.prokind == ProcedureKind::Procedure && p.prorettype == Oid::VOID && p.proretset == 0))
+            || p.prosrc.is_empty() != p.prosqlbody.is_some()
             || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
         }
@@ -148,8 +233,12 @@ impl Resolver<'_, '_> {
                 let oid = Oid(s.parse().map_err(|_| Error::InvalidCatalog)?);
                 if let Some(ty) = Oid::as_builtin(oid) { return Ok(ty.sql_type()); }
                 let ty = self.reader.require::<TypeDefinition>(oid)?;
-                if !matches!(ty.typtype.as_str(), "c" | "d" | "e") { return Err(Error::InvalidCatalog); }
-                self.resolve_type(oid, -1, ty.typcollation)
+                let resolved = self.resolve_type(oid, -1, ty.typcollation)?;
+                if !matches!(ty.typtype.as_str(), "c" | "e" | "d") && !ty.is_base_definition()
+                    && resolved.record_element().is_none() && resolved.enum_element().is_none() {
+                    return Err(Error::InvalidCatalog);
+                }
+                Ok(resolved)
             })
             .collect::<Result<Vec<_>>>()?;
         let (defaults, default_refs) = self.parameter_defaults(p)?;
@@ -157,48 +246,101 @@ impl Resolver<'_, '_> {
             return Err(Error::InvalidCatalog);
         }
         let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
-        let (query::codec::RoutineBody { result: body, assertions, notices, atomic }, refs) = if bytes.is_empty()
-            && p.prolang == Proc::SQL && p.prosqlbody.is_none() && p.proretset == 0
-        {
-            (query::codec::RoutineBody {
-                result: query::FunctionBody::SqlSource(p.prorettype), assertions: vec![], notices: vec![], atomic: false,
-            }, query::codec::References::default())
-        } else {
+        let (query::codec::RoutineBody { result: mut body, assertions, mut notices, atomic, cost }, refs) =
             query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
-            })?
-        };
-        if (matches!(&body, query::FunctionBody::Block { .. } if
-                p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty()))
+            })?;
+        match &body {
+            query::FunctionBody::Window {implementation,names} => {
+                let routine = sql_types::postgres::routines::routine(*implementation).ok_or(Error::InvalidCatalog)?;
+                if p.prokind!=ProcedureKind::Window || routine.kind!=ProcedureKind::Window ||
+                    p.proargtypes!=argument_vector(routine.args) || p.prorettype!=routine.result || names.len()!=args.len() {
+                    return Err(Error::InvalidCatalog);
+                }
+            }
+            _ if p.prokind==ProcedureKind::Window => return Err(Error::InvalidCatalog),
+            _=>{}
+        }
+        for notice in &mut notices {
+            for arg in &mut notice.arguments {
+                if let sql_types::postgres::NoticeArgument::RowJson { input, fields } = arg {
+                    *fields = self.composite_fields(args[*input].oid())?.into_iter()
+                        .map(|(name, ty)| (name, ty.base_type().oid())).collect();
+                }
+            }
+        }
+        if matches!(&body, query::FunctionBody::Block { .. })
+            && (p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty())
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        // Named result types follow the relation's current live attributes.
+        if let query::FunctionBody::Block { result, outputs, .. }
+            | query::FunctionBody::SqlQuery { result, outputs, .. } = &mut body
+        {
+            if result.as_builtin().is_none() && p.proretset != 0 {
+                if !outputs.is_empty() { return Err(Error::InvalidCatalog); }
+                *outputs = self.composite_fields(*result)?.into_iter().map(|(name, ty)| (name, ty.oid())).collect();
+                if outputs.iter().any(|(_, ty)| ty.as_builtin().is_none()) { return Err(Error::UnsupportedConstraint); }
+            }
+        }
+        if matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
+                p.prolang != Proc::SQL || (p.proretset == 0 && p.prorettype != Oid::RECORD && !outputs.is_empty()) || !notices.is_empty())
+            || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::C)
+            || matches!(&body, query::FunctionBody::Native { library, .. } if
+                library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0 || !notices.is_empty())
             || args.len() as i64 != p.pronargs
             || if p.prokind == ProcedureKind::Procedure {
-                p.prorettype != Oid::VOID || p.proretset != 0 || p.prolang != Proc::SQL
+                !Proc::valid_procedure_body(p.prolang, &body)
             } else { body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype) }
         {
             return Err(Error::InvalidCatalog);
         }
-        let mut result = body.sql_type().ok_or(Error::InvalidCatalog)?;
-        if result.is_composite() {
-            if let Some(domain) = self.domain_type(p.prorettype)? {
-                result = domain;
+        let result = match &body {
+            query::FunctionBody::Block { result, .. } | query::FunctionBody::SqlQuery { result, .. }
+                if p.proretset == 0 && !result.is_builtin() => {
+                match self.domain_type(*result)? {
+                    Some(domain) => domain,
+                    None if matches!(body, query::FunctionBody::Block { .. }) => {
+                        self.composite_fields(*result)?;
+                        sql_types::SqlType::composite(*result).ok_or(Error::InvalidCatalog)?
+                    }
+                    None => return Err(Error::InvalidCatalog),
+                }
+            }
+            _ => body.sql_type().ok_or(Error::InvalidCatalog)?,
+        };
+        if let query::FunctionBody::SqlQuery { outputs, .. } = &mut body {
+            if result.is_domain() && result.base_type().is_composite() {
+                *outputs = self.composite_fields(result.base_type().oid())?.into_iter()
+                    .map(|(name, ty)| Ok((name, ty.builtin().ok_or(Error::UnsupportedConstraint)?)))
+                    .collect::<Result<_>>()?;
             }
         }
+        let result_fields = if p.proretset == 0 && result.is_composite() {
+            self.composite_fields(result.oid())?
+        } else { Vec::new() };
         Ok((Arc::new(SqlFunction {
-            plpgsql: p.prolang == Proc::PLPGSQL,
+            result_fields,
+            variadic: p.provariadic,
+            language: if p.prolang == Proc::PLPGSQL {
+                RoutineLanguage::Procedural(p.prolang)
+            } else {
+                RoutineLanguage::Sql
+            },
+            polymorphic: Default::default(),
             parallel: match p.proparallel.as_str() {
                 "s" => query::ParallelSafety::Safe,
                 "r" => query::ParallelSafety::Restricted,
                 "u" => query::ParallelSafety::Unsafe,
                 _ => return Err(Error::InvalidCatalog),
             },
-            assertions, notices, defaults, atomic,
+            assertions, notices, defaults, atomic, cost: cost.unwrap_or(100.0), leakproof: p.proleakproof != 0,
             strict: p.proisstrict != 0,
             volatility: p.provolatile,
             oid: p.oid,
             args,
-            variadic: p.provariadic,
-            polymorphic: Default::default(),
             result,
             returns_set: p.proretset != 0,
             body,
@@ -212,6 +354,19 @@ impl Resolver<'_, '_> {
                 .lookup::<Proc>(Proc::SIGNATURE_INDEX, &procedure_key(name, args, ns))?
                 .map(|p| p.oid))
         })
+    }
+
+    pub fn text_config_parser(self, name: TableName<'_>) -> Result<Oid> {
+        let id = self.support_oid(crate::SupportKind::Configuration, name)?;
+        Ok(self.reader.require::<TextConfig>(id)?.cfgparser)
+    }
+
+    pub fn language_oid(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.lookup::<Language>(Oid(2681), name.as_bytes())?.map(|row| row.oid))
+    }
+
+    pub fn access_method_oid(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.lookup::<AccessMethod>(Oid(2651), name.as_bytes())?.map(|row| row.oid))
     }
 
     pub fn support_oid(self, kind: crate::SupportKind, name: TableName<'_>) -> Result<Oid> {
@@ -231,11 +386,6 @@ impl Resolver<'_, '_> {
         Ok(oid)
     }
 
-    pub fn function_properties(self, oid: Oid) -> Result<(Oid, Volatility)> {
-        let row = self.reader.require::<Proc>(oid)?;
-        Ok((row.prorettype, row.provolatile))
-    }
-
     pub fn typed_function_oid(
         self,
         schema: Option<&str>,
@@ -253,35 +403,48 @@ impl Resolver<'_, '_> {
         Ok(self.signature(None, &p.proname, &p.proargtypes)? == Some(p.oid))
     }
 
-    pub fn function_scan_name(self, oid: Oid, verbose: bool) -> Result<String> {
+    pub fn function_name(self, oid: Oid, qualified: bool) -> Result<(Option<String>, String)> {
         let p = self.reader.require::<Proc>(oid)?;
-        let name = p.unqualified_label();
-        if !verbose { return Ok(name) }
-        let schema = self.reader.require::<Namespace>(p.pronamespace)?;
-        Ok(format!("{}.{name}", identifier::quote(schema.nspname)))
+        let schema = if qualified || !self.visible_function(&p)? {
+            Some(self.reader.require::<Namespace>(p.pronamespace)?.nspname)
+        } else {
+            None
+        };
+        Ok((schema, p.proname))
+    }
+
+    fn display_function(self, oid: Oid, qualified: bool) -> Result<String> {
+        let (schema, name) = self.function_name(oid, qualified)?;
+        let name = identifier::quote(name);
+        Ok(match schema {
+            Some(schema) => format!("{}.{name}", identifier::quote(schema)),
+            None => name,
+        })
+    }
+
+    pub fn qualified_function_label(self, oid: Oid) -> Result<String> {
+        self.display_function(oid, true)
     }
 
     pub fn function_label(self, oid: Oid) -> Result<String> {
-        let p = self.reader.require::<Proc>(oid)?;
-        if self.visible_function(&p)? {
-            Ok(identifier::quote(p.proname))
-        } else {
-            let schema = self.reader.require::<Namespace>(p.pronamespace)?;
-            Ok(format!(
-                "{}.{}",
-                identifier::quote(schema.nspname),
-                identifier::quote(p.proname)
-            ))
-        }
+        self.display_function(oid, false)
     }
 
-    fn candidate(self, p: Proc) -> Result<Candidate> {
-        if p.user_defined() && p.prokind == ProcedureKind::Aggregate {
-            return Ok(Candidate::Builtin(self.validate_procedure(p)?));
-        }
+    pub(super) fn candidate(self, p: Proc) -> Result<Candidate> {
         if p.user_defined() {
-            if p.prorettype == Oid::TRIGGER {
+            if p.prorettype == Oid::TRIGGER || p.prokind == ProcedureKind::Procedure {
                 return Err(Error::WrongObjectType);
+            }
+            if p.prokind == ProcedureKind::Aggregate {
+                let inputs = p.proargtypes.split_ascii_whitespace().map(|s| {
+                    self.aggregate_type(Oid(s.parse().map_err(|_| Error::InvalidCatalog)?))
+                }).collect::<Result<Vec<_>>>()?;
+                return Ok(Candidate::Aggregate {
+                    variadic: p.provariadic,
+                    function: query::ProcedureRef::aggregate(p.oid, p.provolatile),
+                    inputs,
+                    result: self.aggregate_type(p.prorettype)?,
+                });
             }
             Ok(Candidate::Sql(self.load_function(p)?))
         } else {
@@ -310,7 +473,20 @@ impl Resolver<'_, '_> {
             .filter(|p| p.prokind != ProcedureKind::Procedure)
             .filter(|p| sql_types::postgres::builtins::procedure::signature(p.oid)
                 .is_none_or(|entry| !entry.support_only))
-            .map(|p| self.candidate(p))
+            .map(|p| {
+                let mut candidate = self.candidate(p)?;
+                if let Candidate::Aggregate { inputs, result, variadic: Oid::INVALID, .. } = &mut candidate {
+                    for (input, actual) in inputs.iter_mut().zip(args) {
+                        let Some(actual) = actual else {continue};
+                        let poly = input.oid();
+                        if poly == Oid::ANYELEMENT || (poly == Oid::ANYARRAY && actual.array_element().is_some()) {
+                            *input = self.aggregate_type(*actual)?;
+                            if result.oid() == poly { *result = input.clone(); }
+                        }
+                    }
+                }
+                Ok(candidate)
+            })
             .collect()
     }
 
@@ -339,8 +515,24 @@ impl Resolver<'_, '_> {
             .collect())
     }
 
-    pub fn procedure_name_exists(self, name: &str) -> Result<bool> {
-        Ok(!self.reader.procedures_named(name)?.is_empty())
+    pub fn routine_strict(self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<Proc>(oid)?.proisstrict != 0)
+    }
+
+    pub fn routine_support(self, oid: Oid) -> Result<Oid> {
+        Ok(self.reader.require::<Proc>(oid)?.prosupport)
+    }
+
+    pub fn routine_parallel_safe(self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<Proc>(oid)?.proparallel == "s")
+    }
+
+    pub fn routine_result_and_volatility(
+        self,
+        oid: Oid,
+    ) -> Result<(Oid, sql_types::postgres::routines::Volatility)> {
+        let row = self.reader.require::<Proc>(oid)?;
+        Ok((row.prorettype, row.provolatile))
     }
 
     pub fn procedure_oids(self, schema: Option<&str>, name: &str) -> Result<Vec<Oid>> {
@@ -462,6 +654,10 @@ impl Resolver<'_, '_> {
             let member = dep.edge()?.dependent;
             if member.class_id == AccessOperator::DEF.oid {
                 objects.push(self.member_class(member)?.1);
+            } else if member.class_id == Rewrite::DEF.oid {
+                let rule = self.reader.require::<Rewrite>(member.object_id)?;
+                let name = self.relation_label(rule.ev_class)?.ok_or(Error::InvalidCatalog)?;
+                objects.push(format!("view {name}"));
             }
         }
         Ok(objects)
@@ -491,6 +687,8 @@ impl Resolver<'_, '_> {
                     };
                     format!("{kind} {}", relation(id)?)
                 }
+                class if class == Proc::DEF.oid =>
+                    format!("function {}", self.object_name(Oid::REGPROCEDURE, id)?),
                 class if class == Trigger::DEF.oid => {
                     let trigger = self.reader.require::<Trigger>(id)?;
                     format!("trigger {} on table {}", identifier::quote(trigger.tgname), relation(trigger.tgrelid)?)

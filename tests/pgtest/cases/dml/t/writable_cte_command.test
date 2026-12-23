@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE queue_in(id int PRIMARY KEY, owner_id int);
+CREATE TABLE queue_out(id int PRIMARY KEY, owner_id int);
+CREATE TABLE removed_owners(id int PRIMARY KEY);
+INSERT INTO queue_in VALUES (1,1),(2,1),(3,2);
+INSERT INTO queue_out VALUES (1,1),(2,2);
+INSERT INTO removed_owners VALUES (1);
+BEGIN;
+WITH gone AS (
+  DELETE FROM queue_in q USING removed_owners r WHERE q.owner_id=r.id RETURNING q.owner_id
+)
+DELETE FROM queue_out o USING gone g WHERE o.owner_id=g.owner_id RETURNING o.id;
+SELECT id FROM queue_in ORDER BY id;
+SELECT id FROM queue_out ORDER BY id;
+ROLLBACK;
+--error 23505
+WITH gone AS (DELETE FROM queue_in WHERE id=1 RETURNING id,owner_id)
+INSERT INTO queue_out SELECT * FROM gone;
+SELECT id FROM queue_in ORDER BY id;
+WITH gone(k) AS (DELETE FROM queue_in WHERE id=3 RETURNING owner_id)
+UPDATE queue_out o SET owner_id=9 FROM gone g WHERE g.k=o.owner_id RETURNING o.id,o.owner_id;
+WITH purge AS (DELETE FROM queue_in) DELETE FROM removed_owners WHERE id=42;
+SELECT count(*) AS left_in FROM queue_in;
+SELECT * FROM queue_out ORDER BY id;
+DROP TABLE removed_owners, queue_out, queue_in;

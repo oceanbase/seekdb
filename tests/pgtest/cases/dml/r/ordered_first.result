@@ -1,0 +1,15 @@
+QUERY PLAN
+Limit
+  ->  Index Scan using laps_score on laps
+        Filter: (team = 1)
+team	score
+1	-1
+team	score
+2	NULL
+id	score
+5	9223372036854775807
+id	score
+4	-10
+id	score
+3	NULL
+id	score

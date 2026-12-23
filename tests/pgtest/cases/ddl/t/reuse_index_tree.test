@@ -1,0 +1,24 @@
+--disable_query_log
+create table rp(i int) partition by list(i);
+create table mid partition of rp default partition by list(i);
+create table rc partition of mid default;
+create index on only mid(i);
+create index on rp(i);
+select indexrelid::regclass as idx,indisvalid from pg_index where indrelid in ('rp'::regclass,'mid'::regclass,'rc'::regclass) order by indexrelid::regclass::text;
+--error 2BP01
+drop index mid_i_idx;
+--error 0A000
+drop index concurrently rp_i_idx;
+--kill
+--start
+create index on rc(i);
+alter index mid_i_idx attach partition rc_i_idx;
+select indexrelid::regclass as idx,indisvalid from pg_index where indrelid in ('rp'::regclass,'mid'::regclass,'rc'::regclass) order by indexrelid::regclass::text;
+drop index rp_i_idx;
+drop table rp;
+create temp table rp(i int) partition by list(i);
+create temp table rc partition of rp default;
+create index on rp(i);
+drop index concurrently rp_i_idx;
+select count(*) as indexes_left from pg_index where indrelid in ('rp'::regclass,'rc'::regclass);
+drop table rp;

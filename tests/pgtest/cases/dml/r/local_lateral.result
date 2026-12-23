@@ -1,0 +1,51 @@
+id	k	x
+0	1	1
+0	1	1
+0	2	NULL
+0	NULL	NULL
+1	1	1
+1	1	1
+1	2	NULL
+1	NULL	NULL
+id	k	x
+0	1	1
+0	1	1
+0	1	1
+0	2	NULL
+0	NULL	NULL
+1	1	1
+1	1	1
+1	1	1
+1	2	NULL
+1	NULL	NULL
+id	k	x
+0	1	1
+0	1	2
+0	2	NULL
+0	NULL	NULL
+1	1	1
+1	1	2
+1	2	NULL
+1	NULL	NULL
+id	k	x
+0	1	0
+0	2	NULL
+0	NULL	NULL
+1	1	1
+1	1	1
+1	2	NULL
+1	NULL	NULL
+count
+2
+count
+4
+id	k	x
+0	NULL	NULL
+1	NULL	NULL
+id	k	x
+0	NULL	7
+0	NULL	7
+0	NULL	7
+1	NULL	7
+1	NULL	7
+1	NULL	7

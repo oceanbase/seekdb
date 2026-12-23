@@ -1,0 +1,24 @@
+--disable_query_log
+SET enable_partitionwise_join=on;
+CREATE TABLE span_l (a double precision, b bigint, c text) PARTITION BY RANGE(a);
+CREATE TABLE span_l1 PARTITION OF span_l FOR VALUES FROM (MINVALUE) TO (0) PARTITION BY RANGE(b);
+CREATE TABLE span_l1a PARTITION OF span_l1 FOR VALUES FROM (0) TO (10);
+CREATE TABLE span_l1b PARTITION OF span_l1 FOR VALUES FROM (10) TO (20);
+CREATE TABLE span_l1c PARTITION OF span_l1 FOR VALUES FROM (20) TO (30);
+CREATE TABLE span_l2 PARTITION OF span_l FOR VALUES FROM (0) TO (MAXVALUE);
+CREATE TABLE span_r (a double precision, b bigint, c text) PARTITION BY RANGE(a);
+CREATE TABLE span_r1 PARTITION OF span_r FOR VALUES FROM (MINVALUE) TO (0) PARTITION BY RANGE(b);
+CREATE TABLE span_r1a PARTITION OF span_r1 FOR VALUES FROM (0) TO (9);
+CREATE TABLE span_r1b PARTITION OF span_r1 FOR VALUES FROM (10) TO (20);
+CREATE TABLE span_r1c PARTITION OF span_r1 FOR VALUES FROM (21) TO (32);
+CREATE TABLE span_r2 PARTITION OF span_r FOR VALUES FROM (0) TO (MAXVALUE);
+INSERT INTO span_l VALUES (-1,0,'a'),(-1,1,'a'),(-1,9,'b'),(-1,10,'c'),(-1,21,'b'),(1,28,'c');
+INSERT INTO span_r VALUES (-1,0,'a'),(-1,1,'a'),(-1,10,'c'),(-1,21,'b'),(-1,21,'b'),(1,28,'c');
+ANALYZE span_l;
+ANALYZE span_r;
+SELECT x.b,y.b FROM span_l x JOIN span_r y ON x.a=y.a AND x.b=y.b WHERE (x.b<=1 OR (x.b>=1 AND x.b<3) OR x.b>=21) ORDER BY x.b,y.b;
+SELECT x.b,y.b FROM span_l x JOIN span_r y ON x.a=y.a AND x.c=y.c WHERE ((x.b>=0 AND x.b<2) OR (x.b>=20 AND x.b<22)) AND y.b<25 ORDER BY x.b,y.b;
+SELECT x.b,y.b FROM span_l x JOIN span_r y ON x.a=y.a AND x.b=y.b WHERE x.b>=10 AND x.b<21 ORDER BY x.b,y.b;
+SELECT x.b,y.b FROM span_l x JOIN span_r y ON x.a=y.a AND x.b=y.b WHERE x.b<1 OR x.c='b' ORDER BY x.b,y.b;
+DROP TABLE span_l,span_r;
+RESET enable_partitionwise_join;

@@ -30,6 +30,30 @@ fn failure(session: &mut Session, source: &str) -> sql_error::Diagnostic {
 }
 
 #[test]
+fn language_selection_is_local_to_each_instance() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let named = crate::LanguageRegistry::new(None, &[&::plpgsql::Handler]).unwrap();
+    let a = Instance::with_languages(first.path(), true, named).unwrap();
+    let b = Instance::with_languages(second.path(), true, Default::default()).unwrap();
+    let config = Arc::new(Config::open(&first.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut named_only = Session::new(a.main, config.clone(), || false, 1);
+    let mut sql_only = Session::new(b.main, config, || false, 2);
+
+    let create = "CREATE FUNCTION answer() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 42; END $$";
+    query(&mut named_only, create).unwrap();
+    assert_eq!(failure(&mut sql_only, create).state, SqlState::FEATURE_NOT_SUPPORTED);
+    assert_eq!(failure(&mut named_only, "DO $$ BEGIN NULL; END $$").state,
+        SqlState::FEATURE_NOT_SUPPORTED);
+    let inline = "DO LANGUAGE plpgsql $$ BEGIN RAISE NOTICE 'named'; END $$";
+    assert_eq!(failure(&mut sql_only, inline).state, SqlState::FEATURE_NOT_SUPPORTED);
+    query(&mut named_only, inline).unwrap();
+    assert_eq!(named_only.drain_notices().next().unwrap().message, "named");
+    assert_eq!(query(&mut named_only, "SELECT answer()").unwrap()[0][0].as_i64().unwrap(), Some(42));
+    assert_eq!(query(&mut sql_only, "SELECT 6 * 7").unwrap()[0][0].as_i64().unwrap(), Some(42));
+}
+
+#[test]
 fn notices_capture_the_current_pl_stack_without_leaking_previous_frames() {
     with_session(|session| {
         query(session, "CREATE FUNCTION note() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE 'inside'; RETURN 1; END $$").unwrap();
@@ -104,11 +128,11 @@ END $$"
             "DO $$\nDECLARE x int := x + 1;\nBEGIN NULL; END $$",
         );
         assert_eq!(report.state, SqlState::UNDEFINED_COLUMN);
-        assert_eq!(report.internal_query, Some(("x + 1".to_owned(), 1)));
+        assert_eq!(report.internal_query.as_deref(), Some(&sql_error::InternalQuery { sql: "x + 1".into(), position: 1 }));
         assert_eq!(report.context.as_deref(), Some("PL/pgSQL function inline_code_block line 2 during statement block local variable initialization"));
         let report = failure(session, "DO $$ BEGIN RAISE NOTICE '%', $2; END $$");
         assert_eq!(report.state, SqlState::UNDEFINED_PARAMETER);
-        assert_eq!(report.internal_query, Some(("$2".to_owned(), 1)));
+        assert_eq!(report.internal_query.as_deref(), Some(&sql_error::InternalQuery { sql: "$2".into(), position: 1 }));
     });
 }
 
@@ -138,8 +162,8 @@ fn loop_diagnostics_point_at_the_failing_statement() {
         assert_eq!(report.state, SqlState::UNDEFINED_PARAMETER);
         assert_eq!(report.message, "there is no parameter $2");
         assert_eq!(
-            report.internal_query,
-            Some(("SELECT 'unused $2', $2, $8".into(), 21))
+            report.internal_query.as_deref(),
+            Some(&sql_error::InternalQuery { sql: "SELECT 'unused $2', $2, $8".into(), position: 21 })
         );
         assert_eq!(
             report.context.as_deref(),
@@ -427,16 +451,15 @@ fn cancelling_after_capture_releases_the_queue_and_rolls_back() {
                     &crate::WriteKind::Insert,
                     None,
                 )?;
-                let table = access.resolve(&target.handle)?;
+                let table = access.resolve(target.handle.stored()?)?;
                 writer
-                    .triggers
                     .transitions
                     .bind(&table, &table, catalog::TriggerEvent::Insert)?;
                 let row = [
                     ScalarValue::bigint(1),
                     crate::system_view::text("x".repeat(8192)),
                 ];
-                assert!(writer.direct().insert(&table, &row)?);
+                assert!(writer.direct().insert(&table, &row, false)?);
                 assert!(access.memory.reserve().grow(LIMIT - 8192).is_err());
                 signal.store(true, Ordering::Release);
                 Ok(())
@@ -452,5 +475,27 @@ fn cancelling_after_capture_releases_the_queue_and_rolls_back() {
             .unwrap()
             .is_empty());
         query(session, "INSERT INTO cancel_target VALUES (1,'ok')").unwrap();
+    });
+}
+
+#[test]
+fn describe_fetch_reports_columns_without_advancing_sql_or_pl_cursors() {
+    with_session(|session| {
+        query(session, "CREATE TABLE cursor_input (n int)").unwrap();
+        query(session, "INSERT INTO cursor_input VALUES (37)").unwrap();
+        query(session, "BEGIN").unwrap();
+        query(session, "DECLARE ordinary CURSOR FOR SELECT n FROM cursor_input").unwrap();
+        query(session, "DO $$ DECLARE c refcursor := 'procedural';
+            BEGIN OPEN c FOR SELECT n FROM cursor_input; END $$").unwrap();
+        for name in ["ordinary", "procedural"] {
+            let fetch = format!("FETCH NEXT FROM {name}");
+            let metadata = session.describe_prepared(fetch.as_bytes(), &[]).unwrap().unwrap();
+            assert_eq!(metadata.columns.len(), 1);
+            assert_eq!(metadata.columns[0].descriptor.sql_type, sql_types::Oid::INT4.sql_type());
+            let movement = format!("MOVE NEXT FROM {name}");
+            assert!(session.describe_prepared(movement.as_bytes(), &[]).unwrap().unwrap().columns.is_empty());
+            assert_eq!(query(session, &fetch).unwrap()[0][0].as_i64().unwrap(), Some(37));
+        }
+        query(session, "ROLLBACK").unwrap();
     });
 }

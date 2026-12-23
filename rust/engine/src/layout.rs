@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Layouts share the metadata tablet's ordinary MVCC, WAL and checkpoint.
-//! Keys 0..=2 belong to application metadata. Tablet IDs identify incarnations.
+//! A layout lives in the same database as its tablet. Shared catalogs use
+//! the instance metadata root. DDL publishes layout changes with the catalog.
 
+use crate::{Error, Mutation, Snapshot, StorageEngine, TabletId, Transaction};
 use storage_row::Layout;
-use crate::{Mutation, Snapshot, TabletId, Transaction};
 
-use crate::{Error, StorageEngine, METADATA_TABLET};
-
+pub(crate) fn metadata_for(tablet: TabletId) -> TabletId {
+    catalog_storage::database_metadata((tablet.0 >> 32) as u32)
+}
 
 impl StorageEngine {
     /// Stage alongside catalog publication or retirement in the same DDL transaction.
@@ -29,7 +30,8 @@ impl StorageEngine {
         tablet: TabletId,
         layout: Option<&Layout>,
     ) -> Result<(), Error> {
-        if tablet.0 <= METADATA_TABLET.0 {
+        let root = metadata_for(tablet);
+        if tablet.0 == 0 || tablet == root {
             return Err(Error::InvalidTabletEffect);
         }
         let key = crate::tablet::layout_key(tablet);
@@ -47,7 +49,7 @@ impl StorageEngine {
             .map_err(Error::transaction)?;
         let written = self
             .engine
-            .write_statement_batch(&tx.0, &stmt, METADATA_TABLET, &[mutation]);
+            .write_statement_batch(&tx.0, &stmt, root, &[mutation]);
         let end = self.engine.end_statement(&tx.0, &stmt, written.is_err());
         written.map_err(Error::transaction)?;
         end.map_err(Error::transaction).inspect(|_| crate::catalog_step("layout"))
@@ -59,6 +61,6 @@ impl StorageEngine {
         tablet: TabletId,
         snapshot: &Snapshot,
     ) -> Result<Option<Layout>, Error> {
-        self.tablets.read_layout(METADATA_TABLET, tablet, &snapshot.view).map_err(Error::Tablet)
+        self.tablets.read_layout(metadata_for(tablet), tablet, &snapshot.view).map_err(Error::Tablet)
     }
 }

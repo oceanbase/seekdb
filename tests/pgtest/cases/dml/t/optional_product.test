@@ -1,0 +1,24 @@
+--disable_query_log
+create temp table names(v text);
+create temp table details(x bigint,y bigint);
+create temp table ids(id int);
+insert into names values ('abc'), ('xyz');
+insert into details values (11,8),(12,7),(13,9);
+insert into ids values (11),(11),(13);
+vacuum names;
+vacuum details;
+vacuum ids;
+explain (verbose,costs off)
+select * from names n join details d on d.y=8
+right join names kept on n.v='xyz'
+left join ids t on d.x=t.id;
+select * from names n join details d on d.y=8
+right join names kept on n.v='xyz'
+left join ids t on d.x=t.id order by kept.v;
+select * from names n join details d on d.y=8
+right join names kept on n.v='missing'
+left join ids t on d.x=t.id order by kept.v;
+select * from names n join details d on d.y=7
+right join names kept on n.v='abc' left join ids t on d.x=t.id order by kept.v;
+select * from names n join details d on d.y=99
+right join names kept on n.v='abc' left join ids t on d.x=t.id order by kept.v;

@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE SEQUENCE spi_counter;
+--delimiter //
+CREATE FUNCTION explain_nested(v int) RETURNS text LANGUAGE plpgsql VOLATILE AS $$
+DECLARE plan_line text;
+BEGIN
+  EXPLAIN (COSTS OFF) SELECT v + nextval('spi_counter') INTO plan_line;
+  RETURN plan_line;
+END $$//
+CREATE FUNCTION analyze_nested(v int) RETURNS text LANGUAGE plpgsql VOLATILE AS $$
+DECLARE plan_line text;
+BEGIN
+  EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT v + nextval('spi_counter') INTO plan_line;
+  RETURN plan_line;
+END $$//
+--delimiter ;
+SELECT explain_nested(4) AS plain;
+SELECT nextval('spi_counter') AS after_plain;
+SELECT analyze_nested(4) AS measured;
+SELECT nextval('spi_counter') AS after_measured;
+--delimiter //
+DO $$
+DECLARE c refcursor; line text;
+BEGIN
+  OPEN c FOR EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT nextval(''spi_counter'')';
+  FETCH c INTO line;
+  IF line IS DISTINCT FROM 'Result (actual rows=1.00 loops=1)' THEN
+    RAISE EXCEPTION 'unexpected cursor result %', line;
+  END IF;
+  CLOSE c;
+END $$//
+--delimiter ;
+SELECT nextval('spi_counter') AS after_cursor;
+DROP FUNCTION explain_nested(int);
+DROP FUNCTION analyze_nested(int);
+DROP SEQUENCE spi_counter;

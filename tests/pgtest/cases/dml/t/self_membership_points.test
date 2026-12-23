@@ -1,0 +1,27 @@
+--disable_query_log
+create temp table messages (k int primary key, status smallint);
+create index on messages(status);
+explain (costs off)
+select count(*) from messages
+where (status is null or status = 0)
+and k in (select k from messages where k in (4,9));
+insert into messages values (1,0),(4,null),(6,1),(9,0),(10,null);
+select count(*) from messages
+where (status is null or status = 0)
+and k in (select k from messages where k in (4,9));
+select count(*) from messages
+where k in (select k from messages where k in (6,4))
+and (status is null or status=0);
+select count(*) from messages
+where k in (select k from messages where k in (9,9))
+and (status is null or status=0);
+select count(*) from messages
+where k in (select k from messages where k in (5,6))
+and (status is null or status=0);
+select count(*) from messages
+where k not in (select k from messages where k in (4,9))
+and (status is null or status=0);
+set enable_bitmapscan=off;
+select count(*) from messages
+where k in (select k from messages where k in (4,6))
+and (status is null or status=0);

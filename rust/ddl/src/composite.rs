@@ -60,6 +60,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         cascade: bool,
         path: catalog::SearchPath<'_>,
         modify: impl FnOnce(&mut VersionedColumns) -> error::Result<CompositeChanges>,
+        mut rebind: impl FnMut(&sql_types::SqlType, &str) -> error::Result<query::Expr>,
         mut propagate: impl FnMut(TableName<'_>) -> error::Result<()>,
     ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
@@ -69,6 +70,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             let (oid, mut schema) = catalog.lock_composite_schema(name)?;
             let CompositeChanges { dropped, retyped } = modify(&mut schema)?;
+            let fields = schema.columns.iter().enumerate()
+                .filter(|(_, c)| retyped.contains(&c.definition.storage.id))
+                .map(|(index, _)| (index + 1) as i64);
+            let checks = catalog.domain_checks_for_fields(oid, fields)?;
             let mut targets = Vec::with_capacity(dropped.len());
             for (slot, behavior) in dropped {
                 targets.push((catalog::ObjectAddress::column(oid, i64::try_from(slot + 1)?)?, behavior));
@@ -86,6 +91,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let change = catalog.revise_composite(oid, schema, &retyped)?;
                 self.project_records(&catalog, change)
             })?;
+            for (stored, ty) in checks {
+                let expression = rebind(&ty, &stored.sql)?;
+                self.with_catalog(|catalog| Ok(catalog.replace_domain_check(stored, expression)?))?;
+            }
             for (schema, table) in &tables {
                 propagate(TableName { schema, table })?;
             }
@@ -100,20 +109,42 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         change: Option<catalog::RecordChange>,
     ) -> error::Result<catalog::RecordIndexes> {
         let Some(change) = change else { return Ok(Default::default()) };
-        for (edit, paths) in change.tables {
-            let target = edit.table().clone().into_descriptor()?;
-            let read = self.storage.read(edit.table().tablet)?;
-            self.storage.with_statement(|statement| {
-                let writer = row_store::RowWriter::new(statement);
-                Ok(writer.project_records(
-                    target.leaf()?,
-                    &read,
-                    &paths,
-                    change.width,
-                    &change.projection,
-                )?)
+        let width = change.width;
+        let projection = &change.projection;
+        for (mut edit, source, paths) in change.tables {
+            // Dropping a field can coalesce formerly distinct primary or
+            // secondary keys. Build fresh roots under the destination codec
+            // and use the same uniqueness checks as ALTER COLUMN TYPE.
+            let mut transforms = std::collections::BTreeMap::new();
+            for (slot, column) in source.codec().columns().iter().enumerate() {
+                let Some(nested) = paths.get(&column.column_type.sql_type.oid()) else { continue };
+                let transform: row_store::RowTransform<'_> = Box::new(move |row| {
+                    let mut value = row[slot].clone();
+                    if !value.is_null() {
+                        for path in nested {
+                            let bytes = value.as_bytes().map_err(|_| row_store::Error::InvalidRow)?
+                                .ok_or(row_store::Error::InvalidRow)?;
+                            let bytes = values::record::project_nested(bytes, path, width, projection)
+                                .map_err(|_| row_store::Error::InvalidRow)?;
+                            value = values::ScalarValue::binary(bytes.into());
+                        }
+                    }
+                    Ok(value)
+                });
+                transforms.insert(column.id, transform);
+            }
+            if transforms.is_empty() {
+                return Err(catalog::Error::InvalidCatalog.into());
+            }
+            let schema = edit.table().schema().clone();
+            let action = super::columns::StorageAction::Rewrite;
+            let retired = self.stage_altered_layout(catalog, &mut edit, &schema, action)?;
+            let target = edit.table().clone().into_descriptor()?.in_schema(&edit.namespace);
+            catalog.stage_table(edit, catalog::TableChange::Storage)?;
+            self.apply_rows(super::rewrite::RowWork {
+                source, target, schema, action, retired, transforms,
+                checks: Vec::new(), generated: Vec::new(), identities: Vec::new(),
             })?;
-            self.publish_revision(catalog, edit)?;
         }
         Ok(change.indexes)
     }

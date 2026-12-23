@@ -20,9 +20,21 @@ use std::ops::Range;
 use storage_row::{Layout, Mutation, RowRead, ScanRange, ScannedRow, StatementWrite, TabletId};
 
 /// Fixed root for application metadata, provisioned before WAL recovery.
-pub const METADATA_TABLET: TabletId = TabletId(1);
-/// Layout records are ordered by the big-endian tablet ID after this prefix.
+pub use storage_row::METADATA_TABLET;
+
+/// Local ID 1 is reserved for internal metadata in every database.
+/// Database zero contains the fixed instance root and the shared catalogs.
+pub fn database_metadata(database: u32) -> TabletId {
+    TabletId((u64::from(database) << 32) | METADATA_TABLET.0)
+}
+
+/// Layout records are ordered by the big-endian local tablet ID after this prefix.
 pub const LAYOUT_PREFIX: u8 = 3;
+
+/// Exclusive frontiers, stored as one big-endian u64 each. A new namespace
+/// explicitly stores 1 so that losing a row cannot silently restart allocation.
+pub const OID_BOUND: &[u8] = &[5];
+pub const ROW_ID_BOUND: &[u8] = &[6];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectLockKind {
@@ -64,9 +76,37 @@ pub struct RelationLock {
     pub waiting_since: Option<std::time::SystemTime>,
 }
 
+pub struct AdvisoryLock {
+    pub database: u32,
+    pub client_id: u32,
+    pub class_id: u32,
+    pub object_id: u32,
+    pub sub_id: i16,
+    pub shared: bool,
+    pub waiting_since: Option<std::time::SystemTime>,
+}
+
+pub struct LockOwner {
+    pub id: u64,
+    pub client_id: u32,
+    /// The blocking transaction and start of the current row conflict.
+    pub waiting_for: Option<(u64, std::time::SystemTime)>,
+}
+
 pub struct LockSnapshot {
-    pub owners: Vec<(u64, u32)>,
+    pub advisory: Vec<AdvisoryLock>,
+    pub owners: Vec<LockOwner>,
     pub objects: Vec<RelationLock>,
+}
+
+/// Key in the database metadata tablet. A new generation invalidates local leases.
+pub const SEQUENCE_PREFIX: u8 = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SequenceKey {
+    pub database: u32,
+    pub oid: u32,
+    pub generation: u64,
 }
 
 /// A sequence's last reserved value. The revision advances even on a backward
@@ -78,7 +118,7 @@ pub struct SequencePosition {
     pub called: bool,
     /// Number of additional steps covered by the durable WAL reservation.
     pub log_cnt: u8,
-    /// WAL record that established the reservation, zero before publication.
+    /// Durable WAL frontier observed before the refill, zero before the first refill.
     pub page_lsn: u64,
 }
 
@@ -97,13 +137,15 @@ pub enum SequenceLog {
 
 /// The records, schema and cache epochs must all come from the same pinned view.
 pub trait View: Sync {
-    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
+    fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>>;
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
+    /// None when the snapshot sees private catalog changes or predates the slot.
     fn cache_generation(&self, slot: u16) -> Option<u64>;
-    fn has_transaction_writes(&self) -> bool;
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>>;
+    /// Whether a visible catalog key was absent before the caller's writes.
+    fn inserted_here(&self, tablet: TabletId, key: &[u8]) -> error::Result<bool>;
     fn get(&self, tablet: TabletId, key: &[u8]) -> error::Result<Option<Vec<u8>>>;
     fn scan(
         &self,
@@ -119,25 +161,34 @@ pub enum RowLockResult {
     Deleted,
 }
 
+/// SQL reports the live position by OID, even for a catalog snapshot that
+/// still describes an earlier generation. A dropped sequence has no value.
+pub trait SequenceRead {
+    fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>>;
+}
+
 /// Catalog edits can refresh their view after locking, but cannot finish the transaction.
-pub trait Edit {
+pub trait Edit: SequenceRead {
+    fn writer_xid(&self) -> u32;
     fn is_read_only(&self) -> bool;
     fn view(&self) -> error::Result<Box<dyn View>>;
+    fn wait_for_relation_holders(&self, relation: NonZeroU64, mode: ObjectLockMode) -> error::Result<()>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
     /// Reserve one primary key and check it against the catalog view that selected it.
     fn lock_row(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<RowLockResult>;
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
-    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
+    /// Allocation and DDL require the exact locked generation. Never apply
+    /// options from an old descriptor to the counter that replaced it.
+    fn allocation_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>>;
     /// Install the next revision only if the preceding one is still current.
-    fn update_sequence(&self, tablet: TabletId, next: SequencePosition, log: SequenceLog) -> error::Result<bool>;
-    fn initialize_sequence(&self, tablet: TabletId, value: i64, called: bool) -> error::Result<bool> {
-        self.update_sequence(tablet, SequencePosition::initial(value, called), SequenceLog::ReserveThrough(value))
+    fn update_sequence(&self, key: SequenceKey, next: SequencePosition, log: SequenceLog) -> error::Result<bool>;
+    fn initialize_sequence(&self, key: SequenceKey, value: i64, called: bool) -> error::Result<bool> {
+        self.update_sequence(key, SequencePosition::initial(value, called), SequenceLog::ReserveThrough(value))
     }
-    fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64>;
-    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>>;
-    fn reserve(
+    fn remove_sequence(&self, key: SequenceKey) -> error::Result<()>;
+    fn reserve_oids(
         &self,
-        tablet: TabletId,
+        database: u32,
         count: NonZeroU64,
         end: u64,
     ) -> error::Result<Option<Range<u64>>>;
@@ -157,14 +208,20 @@ pub trait Bootstrap {
     ) -> Result<(), E>;
 }
 
+pub struct IndexSource {
+    pub tablet: TabletId,
+    pub revision: NonZeroU64,
+    /// Concurrent builds defer the write fence until after the scan.
+    pub concurrent_lock: Option<LockObject>,
+}
+
 /// Only a newly staged index can be backfilled without reading existing rows.
 pub trait NewIndex {
     fn backfill(
         self,
-        table: TabletId,
-        revision: NonZeroU64,
+        source: IndexSource,
         unique: bool,
-        project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()>;
 }

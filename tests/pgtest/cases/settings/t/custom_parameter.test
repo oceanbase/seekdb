@@ -1,0 +1,30 @@
+--disable_query_log
+SELECT current_setting('worker.pause',true) IS NULL AS missing;
+BEGIN;
+SELECT set_config('worker.Pause','on',true) AS changed, current_setting('WORKER.pause',true) AS visible;
+ROLLBACK;
+SELECT current_setting('worker.pause',true) = '' AS reset;
+SET worker.pause = 'off';
+BEGIN;
+SET LOCAL worker.pause TO 'on';
+SHOW worker.pause;
+SAVEPOINT marker;
+SELECT set_config('worker.pause','nested',false) AS nested;
+ROLLBACK TO marker;
+SHOW worker.pause;
+COMMIT;
+SHOW worker.pause;
+BEGIN;
+SELECT set_config('worker.pause','new',false) AS session_value;
+SELECT set_config('worker.pause','temporary',true) AS local_value;
+COMMIT;
+SHOW worker.pause;
+RESET worker.pause;
+SELECT current_setting('worker.pause')='' AS cleared;
+SELECT set_config('worker.extra.flag','active',false) AS changed;
+RESET ALL;
+SELECT current_setting('worker.extra.flag')='' AS cleared;
+--error 42602
+SELECT set_config('worker.1','bad',false);
+--error 42704
+SELECT set_config('unknown_setting','bad',false);

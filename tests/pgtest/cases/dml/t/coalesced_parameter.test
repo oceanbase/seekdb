@@ -1,0 +1,25 @@
+--disable_query_log
+create temp table original(k int);
+create temp table other(k int);
+create temp table gate(slot int);
+insert into original values (11),(22),(null);
+insert into other values (22),(33),(33),(null);
+insert into gate values (1);
+vacuum original;
+vacuum other;
+vacuum gate;
+explain (verbose,costs off)
+select t.v from ((select (select a.k) as v from original a) s full join other b(v) using(v)) j,
+ lateral (select j.v from gate offset 0) t;
+select t.v from ((select (select a.k) as v from original a) s full join other b(v) using(v)) j,
+ lateral (select j.v from gate offset 0) t order by 1;
+explain (verbose,costs off)
+select (select j.v from gate offset 0) from ((select (select a.k) as v from original a) s full join other b(v) using(v)) j;
+select (select j.v from gate offset 0) from ((select (select a.k) as v from original a) s full join other b(v) using(v)) j order by 1;
+explain (verbose,costs off)
+select t.copy from gate d left join
+ (select coalesce(s.v,9) as v from other b left join (select (select a.k) as v from original a) s on true) u on true,
+ lateral (select u.v as copy from gate offset 0) t;
+select t.copy from gate d left join
+ (select coalesce(s.v,9) as v from other b left join (select (select a.k) as v from original a) s on true) u on true,
+ lateral (select u.v as copy from gate offset 0) t order by 1;

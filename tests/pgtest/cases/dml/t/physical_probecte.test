@@ -1,0 +1,13 @@
+--disable_query_log
+create temp table inbox(k int primary key, v int);
+create temp table events(k int primary key, d int);
+insert into inbox values(1,10);
+explain(costs off,verbose,format json) with accepted as (select 1 id) insert into inbox values(1,17) on conflict(k) do update set v=(select id from accepted)+excluded.v where inbox.k=(select id from accepted where id=inbox.k) returning *;
+select 'plain',* from inbox;
+explain(analyze,costs off,verbose,buffers off,timing off,summary off,format json) with accepted as (select 1 id) insert into inbox values(1,17) on conflict(k) do update set v=(select id from accepted)+excluded.v where inbox.k=(select id from accepted where id=inbox.k) returning *;
+select 'accepted',* from inbox;
+explain(analyze,costs off,verbose,buffers off,timing off,summary off) with u as (insert into events values(1,42) returning *) insert into inbox values(1,90) on conflict(k) do update set v=(select d from u where u.k=inbox.k) returning *;
+select 'applied',* from inbox;
+explain(analyze,costs off,verbose,buffers off,timing off,summary off,format json) with u as (insert into events values(2,41) returning *) insert into inbox values(1,90) on conflict(k) do update set v=(select d from u where u.k=inbox.k) where false returning *;
+select 'skipped',* from inbox;
+select 'events',* from events order by k;

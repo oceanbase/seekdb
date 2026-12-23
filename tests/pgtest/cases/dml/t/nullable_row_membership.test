@@ -1,0 +1,24 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE numbers(k integer NOT NULL, v integer NOT NULL);
+CREATE TEMP TABLE options(n integer);
+CREATE TEMP TABLE blocked(x integer, y integer);
+INSERT INTO numbers VALUES(1,5),(2,6),(3,7);
+INSERT INTO options VALUES(5),(6),(NULL);
+INSERT INTO blocked VALUES(1,5),(1,5),(2,NULL),(NULL,6);
+EXPLAIN (COSTS OFF) SELECT * FROM numbers a, options b WHERE (a.k,b.n) NOT IN (SELECT k,v FROM numbers);
+SELECT * FROM numbers a, options b WHERE (a.k,b.n) NOT IN (SELECT k,v FROM numbers) ORDER BY 1,2,3;
+EXPLAIN (COSTS OFF) SELECT * FROM numbers WHERE (k,v) NOT IN (SELECT a.k,b.n FROM numbers a, options b);
+SELECT * FROM numbers WHERE (k,v) NOT IN (SELECT a.k,b.n FROM numbers a, options b) ORDER BY 1,2;
+SELECT * FROM numbers WHERE (k,v) NOT IN (SELECT x,y FROM blocked) ORDER BY 1,2;
+SELECT * FROM numbers WHERE (k,v) IN (SELECT x,y FROM blocked) ORDER BY 1,2;
+CREATE TEMP TABLE probes(x int, y int);
+INSERT INTO probes VALUES(NULL,NULL),(NULL,5),(NULL,6),(NULL,7),(1,NULL),(2,NULL),(3,NULL),(3,7),(3,6),(1,7),(1,5);
+SELECT * FROM probes WHERE (x,y) NOT IN (SELECT x,y FROM blocked) ORDER BY 1,2;
+DELETE FROM blocked;
+INSERT INTO blocked VALUES(1,5),(1,6);
+SELECT * FROM probes WHERE (x,y) NOT IN (SELECT x,y FROM blocked) ORDER BY 1,2;
+SELECT * FROM probes WHERE (x,y) IN (SELECT x,y FROM blocked) ORDER BY 1,2;
+DELETE FROM blocked;
+SELECT * FROM probes WHERE (x,y) NOT IN (SELECT x,y FROM blocked) ORDER BY 1,2;
+ROLLBACK;

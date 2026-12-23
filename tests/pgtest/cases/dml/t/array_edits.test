@@ -1,0 +1,29 @@
+--disable_query_log
+select array_cat(array[1,2],array[[3,4],[5,6]]),array[[1,2],[3,4]]||array[5,6];
+select '[2:3]={1,2}'::int[]||'[5:6][2:3]={{3,4},{5,6}}'::int[];
+--error 2202E
+select array_cat(array[1,2,3],array[[3,4],[5,6]]);
+--error 2202E
+select array_cat(array[[1,2,3]],array[[3,4],[5,6]]);
+--error 2202E
+select array_cat(array[1],array[[[2]]]);
+select array_remove(array[1.0,2.1,3.3],1),array_replace(array[1,2,null,3],null,5);
+--error 0A000
+select array_remove('{{1,2,2},{1,4,3}}', 2);
+select array_replace(array[['abc','cc'],['dd','cc']],'cc',null),array_replace(array['ab',null],null,'cd');
+select array_to_string(array[1,null,3],',','nil'),array_to_string(array[1,null,3],',',null),array_to_string(array[1,2],null,'*');
+--delimiter //
+DO $$
+DECLARE
+  o int;
+  a int[] := ARRAY[1,2,3,2,3,1,2];
+BEGIN
+  o := array_position(a, 2);
+  WHILE o IS NOT NULL
+  LOOP
+    RAISE NOTICE '%', o;
+    o := array_position(a, 2, o + 1);
+  END LOOP;
+END
+$$ LANGUAGE plpgsql//
+--delimiter ;
