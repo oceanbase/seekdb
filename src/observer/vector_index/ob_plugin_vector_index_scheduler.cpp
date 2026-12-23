@@ -17,6 +17,7 @@
 #include "share/ob_server_struct.h"
 #include <inttypes.h>
 #include "ob_plugin_vector_index_scheduler.h"
+#include "observer/vector_index/delta_checkpoint.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
@@ -968,6 +969,9 @@ int ObPluginVectorIndexLoadScheduler::check_and_execute_tasks(ObIArray<uint64_t>
     int tmp_ret = OB_SUCCESS;
     if (is_stopped() || !is_leader_) { // skip
     } else if (OB_TMP_FAIL(start_task_executors())) {
+    }
+    if (!is_stopped() && is_leader_ && can_schedule(ObVectorTaskScheduleType::ADAPTER_MAINTENANCE)) {
+      DeltaCheckpoint::run(*index_mgr);
     }
     // write tablets need memdata sync to clog
     if (OB_FAIL(ret)) {

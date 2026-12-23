@@ -1499,6 +1499,13 @@
   edit_level: DYNAMIC_EFFECTIVE
   description: "[1, 2147483647]specifies transform how much const params in IN list to values table"
 
+- name: _enable_vector_delta_checkpoint
+  type: BOOL
+  default: "False"
+  section: OBSERVER
+  edit_level: DYNAMIC_EFFECTIVE
+  description: "Periodically checkpoint mutable HNSW graphs and reuse them when loading vector indexes."
+
 - name: vector_index_optimize_duty_time
   type: STR_WITH_CHECKER
   default: "[24:00:00, 24:00:00]"

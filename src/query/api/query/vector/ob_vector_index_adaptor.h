@@ -26,6 +26,7 @@
 #include "query/vector/ob_vector_query_result.h"
 #include "lib/oblog/ob_log_module.h"
 #include "lib/lock/ob_tc_rwlock.h"
+#include "lib/lock/ob_mutex.h"
 #include "query/vector/ob_vector_index_serialize.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "query/engine/expr/ob_expr.h"
@@ -279,6 +280,7 @@ public:
       is_sparse_vector_(false) {};
   ~ObVectorQueryAdaptorResultContext();
   int init_bitmaps();
+  ObVectorIndexRoaringBitMap *get_bitmaps() const { return bitmaps_; }
   int init_prefilter(const int64_t &min, const int64_t &max);
   int init_prefilter(void *adaptor, double selectivity, const ObIArray<const ObNewRange *> &range,
                      const sql::ExprFixedArray &rowkey_exprs, const ObIArray<int64_t> &extra_in_rowkey_idxs);
@@ -473,6 +475,17 @@ public:
   ObVecIdxVidArray *vid_array_; // for hnsw+sq
   ObVecIdxVecArray *vec_array_; // for hnsw+sq
   ObVecExtraInfoBuffer *extra_info_buf_; // for hnsw+sq
+  // Adapters can share this Delta across a partial -> complete transition.
+  // Acquire before mem_data_rwlock_ and bitmap_rwlock_ on either table.
+  TCRWLock checkpoint_lock_;
+  uint64_t checkpoint_changes_ = 0;
+  int64_t checkpoint_dirty_since_ = 0;
+  uint64_t checkpoint_saved_changes_ = 0;
+  // Only cold readers take this mutex. If DML initializes the graph
+  // concurrently, the reader discards its private candidate.
+  lib::ObMutex checkpoint_restore_lock_;
+  bool checkpoint_probed_ = false;
+  bool checkpoint_restored_ = false;
   TCRWLock mem_data_rwlock_;
   TCRWLock bitmap_rwlock_;
   SCN scn_;
@@ -564,6 +577,7 @@ class ObPluginVectorIndexAdaptor
 {
 public:
   friend class ObVsagMemContext;
+  friend class DeltaCheckpoint;
   ObPluginVectorIndexAdaptor(common::ObIAllocator *allocator, lib::MemoryContext &entity);
   ~ObPluginVectorIndexAdaptor();
 
@@ -729,7 +743,8 @@ public:
                                          ObArray<uint64_t> &i_vids);
   // Background bitmap refresh uses the same table-scan code path as query-time refresh.
   int refresh_bitmap_background();
-  int update_incr_bitmap(const int64_t *vids, int64_t count);
+  int apply_async_delta(const SCN &dml_scn, int64_t event_count, float *vectors, int64_t *vids,
+                        int64_t insert_count, int64_t dim);
   int prepare_delta_mem_data(roaring::api::roaring64_bitmap_t *gene_bitmap,
                              ObArray<uint64_t> &i_vids,
                              ObVectorQueryAdaptorResultContext *ctx);
@@ -864,6 +879,7 @@ public:
               K_(mem_check_cnt), K_(is_mem_limited), K_(is_need_vid));
 
 private:
+  class DeltaMutationGuard;
   void *get_incr_index();
   void *get_snap_index();
   int add_datum_row_into_array(blocksstable::ObDatumRow *datum_row,

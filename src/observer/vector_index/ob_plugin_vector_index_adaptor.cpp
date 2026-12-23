@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE
 
 #include "rust/config.h"
+#include "observer/vector_index/delta_checkpoint.h"
 #include <inttypes.h>
 #include "query/vector/ob_vector_index_adaptor.h"
 #include "storage/tx/ob_ts_mgr.h"
@@ -433,6 +434,28 @@ int try_free_memdata_resource(ObVectorIndexRecordType type,
   return ret;
 }
 
+// The adapter guard pins the adapter, and the adapter retains its shared
+// Delta. Writers can run concurrently until a checkpoint acquires exclusivity.
+class ObPluginVectorIndexAdaptor::DeltaMutationGuard
+{
+public:
+  explicit DeltaMutationGuard(ObVectorIndexMemData &data) : data_(data), lock_(data.checkpoint_lock_) {}
+
+  void record_changes(uint64_t count)
+  {
+    if (count > 0) {
+      ATOMIC_AAF(&data_.checkpoint_changes_, count);
+      if (0 == ATOMIC_LOAD(&data_.checkpoint_dirty_since_)) {
+        ATOMIC_BCAS(&data_.checkpoint_dirty_since_, 0, ObTimeUtility::fast_current_time());
+      }
+    }
+  }
+
+private:
+  ObVectorIndexMemData &data_;
+  TCRLockGuard lock_;
+};
+
 ObPluginVectorIndexAdaptor::ObPluginVectorIndexAdaptor(common::ObIAllocator *allocator,
                                                        lib::MemoryContext &entity)
   : create_type_(CreateTypeMax), type_(VIAT_MAX),
@@ -760,6 +783,7 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
   const char* DATATYPE_SPARSE = "sparse";
   if (OB_FAIL(get_hnsw_param(param))) {
   } else if (type == VIRT_INC) {
+    DeltaMutationGuard mutation(*incr_data_);
     TCWLockGuard lock_guard(incr_data_->mem_data_rwlock_);
     if (!incr_data_->is_inited()) {
       if (OB_FAIL(incr_data_->mem_ctx_->init(parent_mem_ctx_, all_vsag_use_mem_))) {
@@ -820,6 +844,7 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
       }
     }
   } else if (type == VIRT_BITMAP) {
+    DeltaMutationGuard mutation(*incr_data_);
     TCWLockGuard lock_guard(vbitmap_data_->mem_data_rwlock_);
     if (!vbitmap_data_->is_inited()) {
       if (OB_ISNULL(vbitmap_data_->bitmap_ = static_cast<ObVectorIndexRoaringBitMap *>
@@ -1091,6 +1116,7 @@ bool ObPluginVectorIndexAdaptor::is_sync_index()
 void ObPluginVectorIndexAdaptor::update_index_id_dml_scn(share::SCN &current_scn)
 {
   if (OB_NOT_NULL(incr_data_)) {
+    DeltaMutationGuard mutation(*incr_data_);
     incr_data_->last_dml_scn_.inc_update(current_scn);
   }
 }
@@ -1103,6 +1129,7 @@ void ObPluginVectorIndexAdaptor::update_index_id_read_scn()
   if (OB_FAIL(get_current_scn(current_scn))) {
     ret = OB_SUCCESS;
   } else {
+    DeltaMutationGuard mutation(*incr_data_);
     incr_data_->last_read_scn_.atomic_set(current_scn);
   }
 }
@@ -1115,6 +1142,7 @@ int ObPluginVectorIndexAdaptor::init_vbitmap_scn_after_snapshot_build(const shar
   } else if (!snapshot_scn.is_valid_and_not_min()) {
     ret = OB_INVALID_ARGUMENT;
   } else {
+    DeltaMutationGuard mutation(*incr_data_);
     TCWLockGuard lock_guard(vbitmap_data_->mem_data_rwlock_);
     vbitmap_data_->scn_ = snapshot_scn;
   }
@@ -1161,10 +1189,14 @@ int ObPluginVectorIndexAdaptor::handle_insert_incr_table_rows(blocksstable::ObDa
       }
     }
     if (OB_SUCC(ret)) {
+      DeltaMutationGuard mutation(*incr_data_);
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPH"));
       TCWLockGuard lock_guard(incr_data_->bitmap_rwlock_);
       for (int64_t i = 0; OB_SUCC(ret) && i < del_vid_count; i++) {
         CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(incr_data_->bitmap_->insert_bitmap_, del_vids[i]));
+      }
+      if (OB_SUCC(ret)) {
+        mutation.record_changes(del_vid_count);
       }
     }
   }
@@ -1254,6 +1286,7 @@ int ObPluginVectorIndexAdaptor::handle_insert_embedded_table_rows(blocksstable::
                                                      extra_info_actual_size, incr_vid_count, extra_info_buf_ptr))) {
       }
     }
+    DeltaMutationGuard mutation(*incr_data_);
     if (OB_SUCC(ret) && incr_vid_count > 0) {
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       if (OB_FAIL(obvectorutil::add_index(incr_data_->index_,
@@ -1274,6 +1307,9 @@ int ObPluginVectorIndexAdaptor::handle_insert_embedded_table_rows(blocksstable::
       for (int64_t i = 0; OB_SUCC(ret) && i < null_vid_count; i++) {
         CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(incr_data_->bitmap_->insert_bitmap_, null_vids[i]));
       }
+      if (OB_SUCC(ret)) {
+        mutation.record_changes(incr_vid_count + null_vid_count);
+      }
     }
 
   }
@@ -1283,12 +1319,13 @@ int ObPluginVectorIndexAdaptor::handle_insert_embedded_table_rows(blocksstable::
 
 void ObPluginVectorIndexAdaptor::update_can_skip(ObCanSkip3rdAnd4thVecIndex can_skip)
 {
-  incr_data_->can_skip_ = can_skip;
+  DeltaMutationGuard mutation(*incr_data_);
+  ATOMIC_STORE(&incr_data_->can_skip_, can_skip);
 }
 
 ObCanSkip3rdAnd4thVecIndex ObPluginVectorIndexAdaptor::get_can_skip()
 {
-  return incr_data_->can_skip_;
+  return DeltaCheckpoint::needs_replay(*this) ? NOT_SKIP : ATOMIC_LOAD(&incr_data_->can_skip_);
 }
 
 void ObPluginVectorIndexAdaptor::free_sparse_vector_type_mem()
@@ -1506,6 +1543,7 @@ int ObPluginVectorIndexAdaptor::insert_rows(blocksstable::ObDatumRow *rows,
                                                      extra_info_actual_size, incr_vid_count, extra_info_buf_ptr))) {
       }
     }
+    DeltaMutationGuard mutation(*incr_data_);
     if (OB_SUCC(ret) && incr_vid_count > 0) {
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       if (is_sparse_vector_index_type()) {
@@ -1540,6 +1578,9 @@ int ObPluginVectorIndexAdaptor::insert_rows(blocksstable::ObDatumRow *rows,
       }
       for (int64_t i = 0; OB_SUCC(ret) && i < null_vid_count; i++) {
         CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(incr_data_->bitmap_->insert_bitmap_, null_vids[i]));
+      }
+      if (OB_SUCC(ret)) {
+        mutation.record_changes(incr_vid_count + del_vid_count + null_vid_count);
       }
     }
 
@@ -1979,6 +2020,7 @@ int ObPluginVectorIndexAdaptor::inherit_index_id_watermarks_from(ObPluginVectorI
       old_last_read_scn = old_incr_data->last_read_scn_;
     }
     {
+      DeltaMutationGuard mutation(*incr_data_);
       TCWLockGuard new_incr_lock_guard(incr_data_->mem_data_rwlock_);
       if (old_last_dml_scn.is_valid() && old_last_dml_scn > incr_data_->last_dml_scn_) {
         incr_data_->last_dml_scn_.inc_update(old_last_dml_scn);
@@ -2142,6 +2184,7 @@ int ObPluginVectorIndexAdaptor::write_into_delta_mem(ObVectorQueryAdaptorResultC
   } else if (!is_mem_data_init_atomic(VIRT_INC)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
+    DeltaMutationGuard mutation(*incr_data_);
     TCWLockGuard lock_guard(incr_data_->mem_data_rwlock_);
     if (check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, count)) {
       char *extra_info_buf = nullptr;
@@ -2182,6 +2225,7 @@ int ObPluginVectorIndexAdaptor::write_into_delta_mem(ObVectorQueryAdaptorResultC
         }
         if (OB_SUCC(ret)) {
           incr_data_->set_vid_bound(vid_bound);
+          mutation.record_changes(count);
         }
       }
       LOG_TRACE("write into delta mem.", K(ret), K(ctx->get_dim()), K(count));
@@ -2356,7 +2400,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
       TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
-      if (vbitmap_data_->scn_ <= query_scn && is_pruned_read_index_id()) {
+      if (vbitmap_data_->scn_ <= query_scn && !DeltaCheckpoint::needs_replay(*this) && is_pruned_read_index_id()) {
         CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(ctx->bitmaps_->insert_bitmap_,
                                                    vbitmap_data_->bitmap_->insert_bitmap_));
         CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(ctx->bitmaps_->delete_bitmap_,
@@ -2400,7 +2444,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
       TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
-      if (read_scn <= vbitmap_data_->scn_ && vbitmap_data_->scn_ <= query_scn) {
+      if (!DeltaCheckpoint::needs_replay(*this) && read_scn <= vbitmap_data_->scn_ && vbitmap_data_->scn_ <= query_scn) {
         CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(ctx->bitmaps_->insert_bitmap_,
                                                    vbitmap_data_->bitmap_->insert_bitmap_));
         CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(ctx->bitmaps_->delete_bitmap_,
@@ -2417,7 +2461,8 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
       ret = OB_ERR_UNEXPECTED;
     } else {
       bool need_check_if_complete_delta = is_hybrid_index() ? is_sync_index() : true;
-      if (need_check_if_complete_delta && check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, i_vids.count())) {
+      if (need_check_if_complete_delta && !DeltaCheckpoint::try_restore(*this, *ctx, query_scn)
+          && check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, i_vids.count())) {
         if (OB_FAIL(prepare_delta_mem_data(ctx->bitmaps_->insert_bitmap_, i_vids, ctx))) {
         } else if (ctx->vec_data_.count_ > 0) {
           ctx->status_ = PVQ_COM_DATA;
@@ -2472,6 +2517,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
         // In async mode, completeness should not depend on snapshot rb_flag.
         // Manual refresh expects current query to see all refresh-visible rows.
         if (OB_NOT_NULL(ctx->bitmaps_) && OB_NOT_NULL(ctx->bitmaps_->insert_bitmap_) &&
+            !DeltaCheckpoint::try_restore(*this, *ctx, query_scn) &&
             check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, i_vids.count())) {
           if (OB_FAIL(prepare_delta_mem_data(ctx->bitmaps_->insert_bitmap_, i_vids, ctx))) {
           } else if (ctx->vec_data_.count_ > 0) {
@@ -2509,6 +2555,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
     }
     if (OB_SUCC(ret)) {
       if (OB_NOT_NULL(ctx->bitmaps_) && OB_NOT_NULL(ctx->bitmaps_->insert_bitmap_) &&
+          !DeltaCheckpoint::try_restore(*this, *ctx, query_scn) &&
           check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, i_vids.count())) {
         if (OB_FAIL(prepare_delta_mem_data(ctx->bitmaps_->insert_bitmap_, i_vids, ctx))) {
         } else if (ctx->vec_data_.count_ > 0) {
@@ -2623,6 +2670,7 @@ int ObPluginVectorIndexAdaptor::write_into_index_mem(int64_t dim, SCN read_scn,
                                                      ObArray<uint64_t> &d_vids)
 {
   INIT_SUCC(ret);
+  DeltaMutationGuard mutation(*incr_data_);
   TCWLockGuard lock_guard(vbitmap_data_->mem_data_rwlock_);
   if (read_scn > vbitmap_data_->scn_) {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPK"));
@@ -2844,7 +2892,7 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
       // The shared view may have advanced since the async path chose this
       // helper. A newer view cannot seed this snapshot's incremental scan.
-      if (vbitmap_data_->scn_ <= query_scn) {
+      if (!DeltaCheckpoint::needs_replay(*this) && vbitmap_data_->scn_ <= query_scn) {
         base_scn = vbitmap_data_->scn_;
         CROARING_TRY_CATCH(ibitmap = roaring::api::roaring64_bitmap_copy(vbitmap_data_->bitmap_->insert_bitmap_));
         CROARING_TRY_CATCH(dbitmap = roaring::api::roaring64_bitmap_copy(vbitmap_data_->bitmap_->delete_bitmap_));
@@ -2934,7 +2982,8 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
       ibitmap = nullptr;
       dbitmap = nullptr;
       if (last_row_scn.is_valid_and_not_min()) {
-        update_index_id_dml_scn(last_row_scn);
+        DeltaMutationGuard mutation(*incr_data_);
+        incr_data_->last_dml_scn_.inc_update(last_row_scn);
         TCWLockGuard lock_guard(vbitmap_data_->mem_data_rwlock_);
         TCWLockGuard wr_vbit_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
         if (last_row_scn > vbitmap_data_->scn_) {
@@ -2992,20 +3041,34 @@ int ObPluginVectorIndexAdaptor::refresh_bitmap_background()
   return ret;
 }
 
-int ObPluginVectorIndexAdaptor::update_incr_bitmap(const int64_t *vids, int64_t count)
+int ObPluginVectorIndexAdaptor::apply_async_delta(const SCN &dml_scn, int64_t event_count,
+                                                 float *vectors, int64_t *vids,
+                                                 int64_t insert_count, int64_t dim)
 {
   INIT_SUCC(ret);
-  if (!is_mem_data_init_atomic(VIRT_INC) || OB_ISNULL(incr_data_->bitmap_) ||
-      OB_ISNULL(incr_data_->bitmap_->insert_bitmap_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(vids) || count <= 0) {
-    // nothing to do
+  if (event_count <= 0 || insert_count < 0 || insert_count > event_count ||
+      (insert_count > 0 && (OB_ISNULL(vectors) || OB_ISNULL(vids) || dim <= 0))) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(try_init_mem_data(VIRT_INC))) {
   } else {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPH"));
-    TCWLockGuard lock_guard(incr_data_->bitmap_rwlock_);
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; i++) {
-      CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(
-          incr_data_->bitmap_->insert_bitmap_, static_cast<uint64_t>(vids[i])));
+    DeltaMutationGuard mutation(*incr_data_);
+    incr_data_->last_dml_scn_.inc_update(dml_scn);
+    if (insert_count > 0) {
+      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("CSVsagAdd"));
+      if (OB_FAIL(obvectorutil::add_index(incr_data_->index_, vectors, vids, dim, nullptr, insert_count))) {
+      } else {
+        lib::ObMallocHookAttrGuard bitmap_guard(lib::ObMemAttr("VIBitmapADPH"));
+        TCWLockGuard lock_guard(incr_data_->bitmap_rwlock_);
+        for (int64_t i = 0; OB_SUCC(ret) && i < insert_count; i++) {
+          CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(
+              incr_data_->bitmap_->insert_bitmap_, static_cast<uint64_t>(vids[i])));
+          incr_data_->vid_bound_.set_vid(vids[i]);
+        }
+      }
+    }
+    if (OB_SUCC(ret)) {
+      // Delete-only batches change visibility even without a graph insertion.
+      mutation.record_changes(event_count);
     }
   }
   return ret;
@@ -3056,11 +3119,26 @@ int ObPluginVectorIndexAdaptor::prepare_delta_mem_data(roaring::api::roaring64_b
     }
     if (OB_FAIL(ret)) {
     } else {
-      // The query bitmap may already contain IDs read from the index table.
-      // Materialize the union once, retaining all explicitly requested IDs.
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPL"));
-      for (int64_t i = 0; OB_SUCC(ret) && i < i_vids.count(); ++i) {
-        CROARING_TRY_CATCH(roaring64_bitmap_add(andnot_bitmap, i_vids.at(i)));
+      // Index ID rows may list the entire restored generation again. Only
+      // missing live nodes should reach VSAG, including on a concurrent first read.
+      if (incr_data_->checkpoint_restored_) {
+        TCRLockGuard bitmap_guard(incr_data_->bitmap_rwlock_);
+        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPL"));
+        for (int64_t i = 0; OB_SUCC(ret) && i < i_vids.count(); ++i) {
+          if (!roaring64_bitmap_contains(delta_bitmap, i_vids.at(i))) {
+            CROARING_TRY_CATCH(roaring64_bitmap_add(andnot_bitmap, i_vids.at(i)));
+          }
+        }
+        if (OB_SUCC(ret) && ctx->bitmaps_ != nullptr) {
+          CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(andnot_bitmap, ctx->bitmaps_->delete_bitmap_));
+        }
+      } else {
+        // The query bitmap may already contain IDs read from the index table.
+        // Materialize the union once, retaining all explicitly requested IDs.
+        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPL"));
+        for (int64_t i = 0; OB_SUCC(ret) && i < i_vids.count(); ++i) {
+          CROARING_TRY_CATCH(roaring64_bitmap_add(andnot_bitmap, i_vids.at(i)));
+        }
       }
     }
     if (OB_FAIL(ret)) {
