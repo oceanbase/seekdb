@@ -40,7 +40,7 @@ fn root() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-fn read(name: &str, file: &str, limit: u64) -> error::Result<Vec<u8>> {
+pub(crate) fn read_package_file(name: &str, file: &str, limit: u64) -> error::Result<Vec<u8>> {
     if !valid_name(name) {
         return Err(invalid("invalid extension name"));
     }
@@ -70,7 +70,7 @@ fn read(name: &str, file: &str, limit: u64) -> error::Result<Vec<u8>> {
 
 impl Control {
     pub fn load(name: &str) -> error::Result<Self> {
-        let data = read(name, &format!("{name}.control"), 65536)?;
+        let data = read_package_file(name, &format!("{name}.control"), 65536)?;
         Self::parse(std::str::from_utf8(&data)?)
     }
 
@@ -122,7 +122,7 @@ impl Control {
     }
 
     pub fn script(&self, name: &str) -> error::Result<Vec<u8>> {
-        read(name, &format!("{name}--{}.sql", self.version), 1 << 20)
+        read_package_file(name, &format!("{name}--{}.sql", self.version), 1 << 20)
     }
 }
 
@@ -140,12 +140,4 @@ pub(crate) fn available() -> Vec<(String, Control)> {
         .collect();
     packages.sort_by(|a, b| a.0.cmp(&b.0));
     packages
-}
-
-#[cfg(feature = "wasm")]
-pub(crate) fn module(path: &str) -> error::Result<Vec<u8>> {
-    let name = path
-        .strip_prefix("$libdir/")
-        .ok_or_else(|| invalid("expected $libdir/module"))?;
-    read(name, &format!("{name}.wasm"), 8 << 20)
 }

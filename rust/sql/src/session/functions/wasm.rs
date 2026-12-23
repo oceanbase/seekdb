@@ -23,6 +23,17 @@ fn failure(reason: impl std::fmt::Display) -> error::Error {
     .into()
 }
 
+#[cfg(feature = "wasm")]
+fn read_module(path: &str) -> error::Result<Vec<u8>> {
+    let name = path.strip_prefix("$libdir/").ok_or_else(|| {
+        sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            "expected $libdir/module".to_owned(),
+        )
+    })?;
+    crate::extensions::read_package_file(name, &format!("{name}.wasm"), 8 << 20)
+}
+
 impl Session {
     pub(in crate::session) fn bind_wasm(
         &self,
@@ -43,7 +54,7 @@ impl Session {
             {
                 return Err(sql_error::unsupported());
             }
-            let bytes = crate::extensions::module(module)?;
+            let bytes = read_module(module)?;
             self.instance
                 .wasm
                 .bind(&bytes, export, args.len(), result == Oid::BOOL)
@@ -78,7 +89,7 @@ impl Calls<'_> {
                     let query::FunctionBody::Wasm { digest, result } = &def.body else {
                         return Err(sql_error::invalid_row());
                     };
-                    let bytes = crate::extensions::module(&module)?;
+                    let bytes = read_module(&module)?;
                     if Runtime::digest(&bytes) != *digest {
                         return Err(failure("component changed since registration"));
                     }

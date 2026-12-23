@@ -34,9 +34,9 @@ type Name = &'static str;
 #[rustfmt::skip]
 const CRATES: &[Crate] = &[
     member("server"),
+    member("wasm_runtime").used_by(&["sql"]),
     member("sql").used_by(&["server"])
         .private(&[
-            member("wasm_runtime"),
             member("sql_session").used_by(&["binding", "scalar", "executor", "codegen"]).used_and_exposed_by(&["sql_function"]),
             // Executor re-exports the same interruption reason as ReadInterruption.
             member("sql_function").used_by(&["codegen"]).used_and_exposed_by(&["binding", "scalar", "executor"]),
