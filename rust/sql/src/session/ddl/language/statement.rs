@@ -525,9 +525,14 @@ impl Statements for Invocation<'_, '_> {
                 }
                 let plan = plan?;
                 self.check_worker_read(access, &plan)?;
+                // Publish set_config changes only when this statement attempt succeeds.
+                let run = spi::Run {
+                    settings: access.statement_settings.unwrap_or(self.run.settings),
+                    ..self.run
+                };
                 let rows = spi::read(
                     self.session, access, &plan, &args.values, demand,
-                    writable.then_some(checks), self.run,
+                    writable.then_some(checks), run,
                 )
                 .map_err(|error| if capture { sql_context(error, source) } else { error })?;
                 Ok((rows, if capture { columns(plan.columns())? } else { Vec::new() }))
