@@ -3756,7 +3756,7 @@ peg::parser! {
         pub rule fragment_statement() -> crate::fragment::Statement
             = _ (select_statement() / explain()) { crate::fragment::Statement::Query }
             / _ value:write_statement() {
-                if value.children.iter().any(|child| child.kind == Kind::Returning) { crate::fragment::Statement::Returning }
+                if value.has_returning() { crate::fragment::Statement::Returning }
                 else { crate::fragment::Statement::Command }
             }
             / _ (ddl() / pg_set_constraints() / pg_maintenance()) { crate::fragment::Statement::Command }

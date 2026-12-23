@@ -970,6 +970,11 @@ impl Node {
         Some(insert)
     }
 
+    /// MERGE keeps RETURNING on its actions, other writes on the root.
+    pub fn has_returning(&self) -> bool {
+        self.merge_returns_rows() || self.children.iter().any(|node| node.kind == Kind::Returning)
+    }
+
     pub fn returning_projection(&self) -> Option<(Self, Self)> {
         let items = self.children.iter().find(|n| n.kind == Kind::Returning)?;
         let target = self.children.iter().find(|n| matches!(n.kind, Kind::InsertTarget | Kind::FromList))?;

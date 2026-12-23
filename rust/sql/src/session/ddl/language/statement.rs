@@ -457,7 +457,7 @@ impl Statements for Invocation<'_, '_> {
         let plan = match command_kind {
             // A FOR loop can consume RETURNING rows, but OPEN still needs
             // a read plan. Finish the write before the first pull.
-            crate::Statement::Write(write) if dynamic_for && write.node.returning_projection().is_some() => {
+            crate::Statement::Write(write) if dynamic_for && write.node.has_returning() => {
                 self.writable(&command_kind)?;
                 let mut checks = self.pending.borrow_mut();
                 let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
@@ -573,7 +573,7 @@ impl Statements for Invocation<'_, '_> {
             });
         }
         if capture
-            && !matches!(&command, crate::Statement::Write(write) if write.node.returning_projection().is_some())
+            && !matches!(&command, crate::Statement::Write(write) if write.node.has_returning())
         {
             return Err(sql_error::unsupported());
         }
@@ -598,7 +598,7 @@ impl Statements for Invocation<'_, '_> {
         let mut checks = self.pending.borrow_mut();
         let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
         if let crate::Statement::Write(write) = command {
-            if !capture && !dynamic && write.node.returning_projection().is_some() {
+            if !capture && !dynamic && write.node.has_returning() {
                 return Err(Diagnostic::error(
                     SqlState::SYNTAX_ERROR,
                     "query has no destination for result data",
