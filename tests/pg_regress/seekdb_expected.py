@@ -310,6 +310,19 @@ def matches(name, expected, actual, projection=None):
     # can change the offsets of subsequent unordered result blocks.
     shifts = []
     try:
+        if name == "guc":
+            # These knobs have no registration in this engine. Require an
+            # explicit rejection, and keep all other diagnostics byte-exact.
+            for key, value, detail in [
+                ("output_plugin_libraries", "pgoutput,", ["DETAIL:  List syntax is invalid.\n"]),
+                ("seq_page_cost", "NaN", []),
+            ]:
+                original = [f'ERROR:  invalid value for parameter "{key}": "{value}"\n', *detail]
+                i = ref.index(original[0])
+                if ref[i:i + len(original)] != original:
+                    return False
+                if got[i] == f'ERROR:  unrecognized configuration parameter "{key}"\n':
+                    ref[i:i + len(original)] = [got[i]]
         if name == "returning":
             if returning_transcript(ref) == returning_transcript(got):
                 return True

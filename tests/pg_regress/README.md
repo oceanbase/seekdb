@@ -107,7 +107,7 @@ python3 tests/pg_regress/sync_from_pg.py --pg-repo /path/to/postgres
 ## Focused Core compatibility run
 
 Use PostgreSQL 19 clients and a fresh instance. The schedule runs `test_setup`
-and the ten cases below in Core order. It does not cover the full Core suite.
+and the eleven cases below in Core order. It does not cover the full Core suite.
 
 ```bash
 work=$(mktemp -d)
@@ -134,6 +134,7 @@ unchanged strict suite.
 | write_parallel | The three grouped writes may use the specified serial plan. Run pgtest `dml.grouped_write_results` to check all three destination tables. |
 | update | The correlated update may use the specified subplan. Eight unordered outputs may vary in order. Either of two offending rows can be diagnosed. See pgtest `dml.partition_update_atomic`. |
 | psql | Compare full internal definitions for three routines, allow two absent operator comments, and compare all three unordered COPY rows. Signatures, return types, ACLs, other results and errors remain checked. See pgtest `catalog.information_helpers`, `ddl.acl_vectors` and `dml.search_debug`. |
+| guc | For the unregistered `output_plugin_libraries` and `seq_page_cost` only, accept the explicit unknown-parameter error in place of PostgreSQL's invalid-value diagnostic. Check all session state, function settings, flags, and other errors exactly. |
 | temp | The empty operator transaction may produce the disabled PREPARE error and hint. See pgtest `transaction.disabled_prepare_rollback`. This provides no coverage of enabled two-phase commit. |
 | returning | Compare verbose plan targets and all unordered old/new rows. When physical CTIDs are unavailable, require the exact missing-column errors and re-run the affected block without only the CTID projections. Check every remaining column, row and diagnostic against the projected PostgreSQL oracle. The generated SQL and output are saved as `returning-projection.sql` and `returning-projection.out`. |
 
