@@ -333,10 +333,12 @@ peg::parser! {
             }
             / cursor:cursor_action() { BlockAction::Cursor(Box::new(cursor)) }
             / block:statement_block(level) { BlockAction::Block(block) }
-            / kw("if") block_depth(level) condition:block_predicate() kw("then")
-              then_body:block_statements(level+1) other:(kw("else") body:block_statements(level+1) { body })?
+            / kw("if") block_depth(level)
+              branches:((condition:block_predicate() kw("then") body:block_statements(level+1)
+                        { (condition, body) }) ++ (kw("elsif") / kw("elseif")))
+              other:(kw("else") body:block_statements(level+1) { body })?
               kw("end") kw("if") {
-                BlockAction::If { condition, then_body, else_body:other.unwrap_or_default() }
+                BlockAction::If { branches, else_body:other.unwrap_or_default() }
             }
             / &("<<" / kw("for") / kw("foreach") / kw("while") / kw("loop")) block_depth(level)
               label:block_label()? offset:position!() kind:loop_control() kw("loop")
@@ -376,7 +378,7 @@ peg::parser! {
                 }
             }
             / kw("null") { BlockAction::Null }
-            / !kw("end") !kw("else") !kw("exception") !kw("when") action:embedded(Form::Statement) { action }
+            / !kw("end") !kw("else") !kw("elsif") !kw("elseif") !kw("exception") !kw("when") action:embedded(Form::Statement) { action }
         rule embedded(form: Form) -> BlockAction
             = #{|input, pos| embedded_sql(ctx, input, pos, form)}
         #[no_eof]

@@ -359,13 +359,15 @@ impl Execution<'_> {
                         Flow::Next
                     }
                 },
-                Action::If {
-                    condition,
-                    then_body,
-                    else_body,
-                } => {
-                    let yes = self.condition(condition, stmt)?;
-                    self.statements(if yes { then_body } else { else_body })?
+                Action::If { branches, else_body } => {
+                    let mut selected = else_body;
+                    for (condition, body) in branches {
+                        if self.condition(condition, stmt)? {
+                            selected = body;
+                            break;
+                        }
+                    }
+                    self.statements(selected)?
                 }
                 Action::Loop(spec) => self.run_loop(spec, stmt)?,
                 Action::Jump { jump, condition } => {

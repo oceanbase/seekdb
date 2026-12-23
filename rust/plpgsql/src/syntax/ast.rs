@@ -281,8 +281,7 @@ pub(crate) enum BlockAction {
     Cursor(Box<CursorAction>),
     Block(Block),
     If {
-        condition: BlockExpr,
-        then_body: Vec<BlockStatement>,
+        branches: Vec<(BlockExpr, Vec<BlockStatement>)>,
         else_body: Vec<BlockStatement>,
     },
     Assign {
@@ -444,12 +443,10 @@ mod tests {
         .unwrap();
         assert_eq!(block.label, block.end_label.map(|(_, name)| name));
         assert_eq!(block.declarations[0].name, "return");
-        let BlockAction::If {
-            condition,
-            then_body,
-            ..
-        } = &block.body[0].action
-        else {
+        let BlockAction::If { branches, .. } = &block.body[0].action else {
+            panic!()
+        };
+        let [(condition, then_body)] = branches.as_slice() else {
             panic!()
         };
         assert_eq!(

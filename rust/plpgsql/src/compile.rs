@@ -185,8 +185,7 @@ pub(super) enum Action {
     },
     Block(Block),
     If {
-        condition: Expression,
-        then_body: Vec<Statement>,
+        branches: Vec<(Expression, Vec<Statement>)>,
         else_body: Vec<Statement>,
     },
     Assign {
@@ -559,13 +558,13 @@ impl Compiler<'_, '_> {
                     condition: condition.map(|expr| self.expression(expr, scope)),
                 },
                 BlockAction::Block(block) => Action::Block(self.block(block, scope)?),
-                BlockAction::If {
-                    condition,
-                    then_body,
-                    else_body,
-                } => Action::If {
-                    condition: self.expression(condition, scope),
-                    then_body: self.statements(then_body, scope)?,
+                BlockAction::If { branches, else_body } => Action::If {
+                    branches: branches
+                        .into_iter()
+                        .map(|(condition, body)| {
+                            Ok((self.expression(condition, scope), self.statements(body, scope)?))
+                        })
+                        .collect::<error::Result<_>>()?,
                     else_body: self.statements(else_body, scope)?,
                 },
                 BlockAction::Assign {
