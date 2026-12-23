@@ -777,6 +777,13 @@ impl<T> PhysicalExprKind<T> {
         self,
         mut map: impl FnMut(T) -> Result<U, E>,
     ) -> Result<PhysicalExprKind<U>, E> {
+        self.map_children(&mut map)
+    }
+
+    fn map_children<U, E>(
+        self,
+        mut map: &mut dyn FnMut(T) -> Result<U, E>,
+    ) -> Result<PhysicalExprKind<U>, E> {
         Ok(match self {
             Self::Input(value) => PhysicalExprKind::Input(value),
             Self::OuterInput(value) => PhysicalExprKind::OuterInput(value),
@@ -1417,7 +1424,7 @@ impl PhysicalExpr {
 
     fn operand<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1435,7 +1442,7 @@ impl PhysicalExpr {
 
     fn eval<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1453,7 +1460,7 @@ impl PhysicalExpr {
 
     fn eval_kind<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,

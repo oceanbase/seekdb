@@ -27,7 +27,39 @@ pub enum SubqueryKind {
     Array,
 }
 
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+// Keep these recursive operations out of downstream codegen units. The built-in
+// derives inline them in many crates, including each other's Box and slice copies.
+// Both matches are exhaustive, including every field of each struct variant.
+macro_rules! expression_traits {
+    ($name:ident { $($variant:ident $(($value:ident))? $({ $($field:ident),* })?),* $(,)? }) => {
+        impl Clone for $name {
+            #[inline(never)]
+            fn clone(&self) -> Self {
+                match self {
+                    $(Self::$variant $(($value))? $({ $($field),* })? =>
+                        Self::$variant $((Clone::clone($value)))? $({ $($field: Clone::clone($field)),* })?,)*
+                }
+            }
+        }
+
+        impl PartialEq for $name {
+            #[inline(never)]
+            fn eq(&self, other: &Self) -> bool {
+                match self {
+                    $(Self::$variant $(($value))? $({ $($field),* })? => {
+                        let left = ($($value,)? $($($field,)*)?);
+                        let Self::$variant $(($value))? $({ $($field),* })? = other else {
+                            return false;
+                        };
+                        left == ($($value,)? $($($field,)*)?)
+                    },)*
+                }
+            }
+        }
+    };
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     Null,
     Literal(Box<Literal>),
@@ -135,6 +167,38 @@ pub enum Expr {
         display_width: catalog_types::ColumnWidth,
     },
 }
+
+expression_traits!(Expr {
+    Null,
+    Literal(value),
+    StatementTimestamp { keyword, explicit_precision, utc, with_zone, precision },
+    UserVariable(value),
+    Boolean(value),
+    Parameter(value),
+    Column(value),
+    InsertedValue(value),
+    DefaultColumn(value),
+    InsertSelectColumn { index, return_type, nullable, display_width, inserted_value },
+    OuterColumn { levels, value },
+    OuterOutput { levels, index, return_type, nullable, display_width },
+    Subquery { index, width, return_type, nullable, display_width, kind },
+    Quantified { query, any },
+    SignedInteger { value, length, precision },
+    UnsignedInteger { value, length, precision },
+    ConvertCharset { value, return_type },
+    Coalesce { operands, return_type, nullable },
+    MatchAgainst { mode, columns, search },
+    ElasticMatch { columns, search, options },
+    MatchScore,
+    Call { function, sql, operands, return_type, nullable },
+    Collate { value, target },
+    Case(value),
+    Aggregate(value),
+    Window(value),
+    Predicate(value),
+    Row(value),
+    OutputRef { index, return_type, nullable, display_width },
+});
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
@@ -246,7 +310,7 @@ pub enum LogicalOperator {
     Xor,
 }
 
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Predicate {
     NullTest {
         operand: Expr,
@@ -294,6 +358,19 @@ pub enum Predicate {
     },
     Truth(Expr),
 }
+
+expression_traits!(Predicate {
+    NullTest { operand, negated, row_width },
+    AutoIncrementNullTest { operand, match_last_insert_id },
+    Compare { operator, comparison_type, left, right },
+    Like { operands, insensitive },
+    Logical { operator, operands },
+    Not(value),
+    Between { subject, lower, upper, comparison_types, operators, negated },
+    Membership { subject, values, comparison_type, operator, negated },
+    Exists { query, negated },
+    Truth(value),
+});
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SortKey {
@@ -660,7 +737,7 @@ impl Expr {
 
     /// Visit the values consumed by an expression above aggregation. Stop
     /// at an aggregate or grouping key: its operands use the pre-group row.
-    pub fn visit_group_inputs(&self, keys: &[Expr], visit: &mut impl FnMut(&Expr)) {
+    pub fn visit_group_inputs(&self, keys: &[Expr], visit: &mut dyn FnMut(&Expr)) {
         if matches!(self, Self::Aggregate(_) | Self::Subquery { .. }) || keys.contains(self) {
             visit(self);
         } else {
@@ -677,7 +754,7 @@ impl Expr {
 
     /// A window reads ordinary row values. Scalar expressions around the
     /// window run after the partition results have been filled in.
-    pub fn visit_window_inputs(&self, visit: &mut impl FnMut(&Expr)) {
+    pub fn visit_window_inputs(&self, visit: &mut dyn FnMut(&Expr)) {
         if matches!(self, Self::Window(_)) || !self.contains_window() {
             visit(self);
         } else {
@@ -734,7 +811,7 @@ impl Expr {
     }
 
     /// Visit the original variables once. Do not recurse into replacements.
-    pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
+    pub fn substitute_columns(&mut self, f: &mut dyn FnMut(super::Var, usize) -> Option<Expr>) {
         let replacement = match self {
             Self::Column(ColumnRef::Column(var)) => f(var.clone(), 0),
             Self::OuterColumn { value: ColumnRef::Column(var), levels } => f(var.clone(), *levels),
@@ -750,7 +827,7 @@ impl Expr {
 }
 
 impl Predicate {
-    pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
+    pub fn substitute_columns(&mut self, f: &mut dyn FnMut(super::Var, usize) -> Option<Expr>) {
         self.for_each_child_mut(|operand| operand.substitute_columns(f));
     }
 }
