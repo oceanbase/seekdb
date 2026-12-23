@@ -201,9 +201,13 @@ impl CatalogEdit<'_> {
     }
 
     pub fn lock_reindex_table(&self, name: TableName<'_>, concurrently: bool) -> Result<Vec<TableEdit>, Error> {
-        // The storage root swap is atomic. Keep readers running, but exclude
-        // writes during backfill until the engine supports a second catch-up scan.
+        // A whole-table rebuild can replace the heap itself, which does not
+        // participate in the secondary index change tracker.
         let mode = if concurrently { ObjectLockMode::ShareRowExclusive } else { ObjectLockMode::AccessExclusive };
+        self.lock_reindex_targets(name, mode)
+    }
+
+    fn lock_reindex_targets(&self, name: TableName<'_>, mode: ObjectLockMode) -> Result<Vec<TableEdit>, Error> {
         let root = self.lock_with_privilege(
             name, &["r", "p", "m"], mode, sql_types::postgres::acl::Privileges::MAINTAIN,
         )?;
@@ -241,12 +245,24 @@ impl CatalogEdit<'_> {
         &self, name: TableName<'_>, concurrently: bool,
     ) -> Result<Vec<(TableEdit, Option<Oid>)>, Error> {
         let (owner, address) = self.index_owner(name)?;
-        let edits = self.lock_reindex_table(TableName { schema: name.schema, table: &owner }, concurrently)
+        let read = self.writer().read;
+        let mode = if !concurrently {
+            ObjectLockMode::AccessExclusive
+        } else if read.require::<IndexEntry>(address.object_id)?.indisprimary != 0
+            || read.require::<Class>(address.object_id)?.relam == crate::IndexAccess::Brin.oid()
+        {
+            // Heap rewrites and range summaries need a stable source.
+            ObjectLockMode::ShareRowExclusive
+        } else {
+            // Backfill tracks concurrent changes and takes Share to drain
+            // writers before publishing the rebuilt secondary index.
+            ObjectLockMode::ShareUpdateExclusive
+        };
+        let edits = self.lock_reindex_targets(TableName { schema: name.schema, table: &owner }, mode)
             .map_err(|err| match err {
                 Error::RelationPermission("table", _) => Error::RelationPermission("index", name.table.into()),
                 other => other,
             })?;
-        let read = self.writer().read;
         let tree = read.resolver().partition_tree(address.object_id)?;
         let mut leaves = std::collections::BTreeMap::new();
         if tree.is_empty() {
