@@ -14,6 +14,8 @@
 
 //! PostgreSQL discrete integer ranges use inclusive lower and exclusive upper bounds.
 use std::fmt;
+mod literal;
+pub use literal::{Range,LiteralError,parse_range,parse_multirange};
 
 /// Empty precedes every nonempty range. The wider internal limits represent
 /// unbounded endpoints without consuming either finite i32 endpoint.

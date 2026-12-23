@@ -669,7 +669,7 @@ comparisons! {
     Ge, ">=", is_ge;
 }
 
-mod range;
+pub mod range;
 mod exclusion;
 pub use exclusion::{ExclusionOps, ExclusionOperator};
 pub use range::{Int4Range, make_integer_range, range_bounds};
