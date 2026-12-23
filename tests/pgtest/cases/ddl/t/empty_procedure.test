@@ -1,0 +1,9 @@
+--disable_query_log
+BEGIN;
+CREATE ROLE empty_caller;
+CREATE PROCEDURE empty_body(integer) LANGUAGE SQL AS '';
+CALL empty_body(1);
+SELECT prokind,pg_get_function_result(oid) IS NULL AS no_result FROM pg_proc WHERE proname='empty_body';
+--error 22012
+CALL empty_body(1/0);
+ROLLBACK;

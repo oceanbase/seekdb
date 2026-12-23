@@ -221,7 +221,7 @@ impl Resolver<'_, '_> {
         if !p.user_defined() || !(p.prokind == ProcedureKind::Function
             || (p.prokind == ProcedureKind::Window && p.prolang == Oid(12) && p.proretset == 0)
             || (p.prokind == ProcedureKind::Procedure && p.prorettype == Oid::VOID && p.proretset == 0))
-            || p.prosrc.is_empty() != p.prosqlbody.is_some()
+            || (p.prosqlbody.is_some() && !p.prosrc.is_empty())
             || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
         }
@@ -251,6 +251,14 @@ impl Resolver<'_, '_> {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
             })?;
+        // A quoted, empty SQL procedure has no source bytes and still has
+        // a compiled body. Other empty sources must be SQL-standard bodies.
+        if p.prosrc.is_empty() && p.prosqlbody.is_none()
+            && !(p.prokind == ProcedureKind::Procedure && p.prolang == Proc::SQL
+                && matches!(&body, query::FunctionBody::Expression(expr) if matches!(**expr, query::Expr::Null)))
+        {
+            return Err(Error::InvalidCatalog);
+        }
         match &body {
             query::FunctionBody::Window {implementation,names} => {
                 let routine = sql_types::postgres::routines::routine(*implementation).ok_or(Error::InvalidCatalog)?;

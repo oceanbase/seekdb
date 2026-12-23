@@ -971,18 +971,24 @@ impl Session {
                     },
                 )
                 .map_err(|_| sql_error::syntax())?;
-                let expr = parsed
-                    .sql_function_body(&aliases)
-                    .ok_or_else(sql_error::unsupported)?;
-                if procedure {
-                    // CALL evaluates its projection but discards the result.
-                    let binder = binding::state::Binder::simple(resolver);
-                    let context = self.compile_settings().binding(name.schema.as_bytes(), false);
-                    binding::bind_table_expression(expr, scope, name.table.as_bytes(), context, &binder)?
+                if procedure && parsed.root().kind() == parser::NodeKind::EmptyQuery {
+                    // An empty SQL procedure still resolves privileges and evaluates
+                    // CALL arguments. Its discarded expression has no side effects.
+                    query::Expr::Null
                 } else {
-                    self.bind_row_expression(
-                        name, resolver, scope, expr, ddl::ExpressionUse::Assignment(result.clone()),
-                    )?
+                    let expr = parsed
+                        .sql_function_body(&aliases)
+                        .ok_or_else(sql_error::unsupported)?;
+                    if procedure {
+                        // CALL evaluates its projection but discards the result.
+                        let binder = binding::state::Binder::simple(resolver);
+                        let context = self.compile_settings().binding(name.schema.as_bytes(), false);
+                        binding::bind_table_expression(expr, scope, name.table.as_bytes(), context, &binder)?
+                    } else {
+                        self.bind_row_expression(
+                            name, resolver, scope, expr, ddl::ExpressionUse::Assignment(result.clone()),
+                        )?
+                    }
                 }
             };
             let expr = if expr.sql_type().is_some_and(|ty| ty.is_domain() && ty.base_type() == &result) {
