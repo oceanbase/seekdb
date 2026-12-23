@@ -25,6 +25,7 @@ pub struct Parents {
     required: Vec<NotNullName>,
     local_required: BTreeSet<Vec<u8>>,
     pub local: BTreeSet<Vec<u8>>,
+    pub conflicting_defaults: BTreeSet<Vec<u8>>,
     direct: BTreeSet<Oid>,
     counts: BTreeMap<Vec<u8>, i64>,
     checks: BTreeMap<String, i64>,
@@ -84,7 +85,8 @@ impl Parents {
                     if old.storage.has_current_default
                         && old.storage.current_default != def.storage.current_default
                     {
-                        return Err(Error::InvalidColumnDefinition);
+                        // An explicit child DEFAULT can still resolve the conflict.
+                        self.conflicting_defaults.insert(def.name.clone());
                     }
                     old.storage.has_current_default = true;
                     old.storage.current_default_is_expression =

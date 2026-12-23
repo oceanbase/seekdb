@@ -143,6 +143,13 @@ pub(super) fn expand(
     }
     if !parents.copies.is_empty() {
         merge_locals(resolver, table, &mut parents, &copies, notices)?;
+        if let Some(column) = parents.columns.iter().find(|c| parents.conflicting_defaults.contains(&c.name)) {
+            let name = std::str::from_utf8(&column.name)?;
+            let mut report = Diagnostic::error(SqlState::INVALID_COLUMN_DEFINITION,
+                format!(r#"column "{name}" inherits conflicting default values"#));
+            report.hint = Some("To resolve the conflict, specify a default explicitly.".into());
+            return Err(report.into());
+        }
     }
     Ok((parents, copies))
 }
@@ -231,6 +238,9 @@ fn merge_locals(
                 (generation, conflict)
             }
         };
+        if conflict == Some("default") {
+            parents.conflicting_defaults.remove(column);
+        }
         let inherited = parents
             .copies
             .iter()
