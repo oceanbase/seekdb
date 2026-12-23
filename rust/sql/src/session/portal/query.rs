@@ -34,22 +34,20 @@ impl Portals {
         name: &str,
         source: &[u8],
         plan: ReadPlan,
-        mut parameters: Vec<ScalarValue>,
+        parameters: Vec<ScalarValue>,
         access: Access<'_>,
         locator: Option<catalog::RelationVersion>,
         scroll: Option<bool>,
         pinned: bool,
         control: ExecContext<'_>,
-        initialize: impl FnOnce(&Access<'_>, &mut Vec<ScalarValue>) -> error::Result<()>,
     ) -> error::Result<u64> {
         let scroll = scroll.unwrap_or_else(|| plan.supports_backward_scan());
+        let bindings = access.bindings.into_inner();
+        let bytes =
+            size_of::<Query>() + super::row_bytes(&parameters) + bindings.capacity() * size_of::<Binding>();
         let id = self.open(name, source, plan.columns(), locator, scroll, pinned, control)?;
         // A failed OPEN must not reserve a name or leak the entry's charge.
         let result = self.with_rows(name, id, |rows| {
-            initialize(&access, &mut parameters)?;
-            let bindings = access.bindings.into_inner();
-            let bytes = size_of::<Query>() + super::row_bytes(&parameters)
-                + bindings.capacity() * size_of::<Binding>();
             self.charge(bytes, control)?;
             rows.bytes += bytes;
             rows.query = Some(Box::new(Query {

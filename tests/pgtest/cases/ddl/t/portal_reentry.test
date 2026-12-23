@@ -35,9 +35,10 @@ create function stable_bound(cmd text) returns int language sql stable as $$sele
 begin//
 --error 24000
 do $$
-declare r refcursor := 'reader';
+declare r refcursor := 'reader'; x int;
 begin
  open r for select k from cursor_ranges where k < stable_bound('close reader');
+ fetch next from r into x;
 end$$//
 rollback//
 select count(*) from pg_cursors//
@@ -45,6 +46,10 @@ begin//
 do $$
 declare r refcursor := 'reader'; x int;
 begin
+ open r for select k from cursor_ranges where false and k < stable_bound('close reader');
+ fetch r into x;
+ if found then raise exception 'unexpected unreachable row'; end if;
+ close r;
  open r for select k from cursor_ranges where k < bound_command('close reader');
  close r;
  open r for select k from cursor_ranges where k < stable_bound('close all');

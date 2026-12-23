@@ -75,7 +75,6 @@ struct Prepared<'a, 'call, 'tx> {
     snapshot: engine::Snapshot,
     bindings: RefCell<Vec<crate::rows::Binding>>,
     locator: Option<catalog::RelationVersion>,
-    bounds: spi::CursorBounds,
     plan: ReadPlan,
     columns: Vec<Column>,
     args: Arguments,
@@ -176,7 +175,6 @@ impl Plan for Prepared<'_, '_, '_> {
             env,
             snapshot,
             bindings,
-            bounds,
             plan,
             args,
             locator,
@@ -194,12 +192,6 @@ impl Plan for Prepared<'_, '_, '_> {
             scroll,
             pinned,
             host.run.control,
-            |access, values| {
-                let spi = spi::Spi::new(host.session, access, host.run, host.pending.borrow().is_some());
-                bounds.initialize(&spi, values)?;
-                spi.publish(host.pending.borrow_mut().as_deref_mut());
-                Ok(())
-            },
         )
     }
 }
@@ -453,15 +445,10 @@ impl Statements for Invocation<'_, '_> {
             .map_err(context)?;
         let mut constant = false;
         let mut locator = None;
-        let mut bounds = spi::CursorBounds::default();
         let purpose = match purpose {
             Purpose::Query => spi::Purpose::Query,
             Purpose::Cursor { positioned } => {
-                spi::Purpose::Cursor {
-                    locator: positioned.then_some(&mut locator),
-                    bounds: &mut bounds,
-                    parameters: args.values.len(),
-                }
+                spi::Purpose::Cursor(positioned.then_some(&mut locator))
             }
             Purpose::Expression => spi::Purpose::Expression(&mut constant),
             Purpose::ReturnQuery => spi::Purpose::ReturnQuery,
@@ -503,7 +490,6 @@ impl Statements for Invocation<'_, '_> {
             snapshot,
             bindings,
             locator,
-            bounds,
             plan,
             columns,
             args,
