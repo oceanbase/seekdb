@@ -59,9 +59,15 @@ pub(super) struct Cursor {
     position: Option<Position>,
     // Keep repeated OIDs: each locked alias is a separate row reference.
     lock_targets: Option<Vec<catalog::Oid>>,
+    lock_scan: Option<LockScan>,
     command_mark: usize,
     command_source: Option<(engine::TabletId, Vec<usize>)>,
     current: Option<i64>,
+}
+
+struct LockScan {
+    start: engine::WritePosition,
+    skipped: usize,
 }
 
 impl Cursor {
@@ -82,6 +88,37 @@ impl Cursor {
         let row = self.rows.get(self.at.checked_sub(1)?)?;
         let id = u64::try_from(row.last()?.as_i64().ok()??).ok()?;
         Some((*tablet, commands.page_at(*tablet, id, self.command_mark)?))
+    }
+
+    // A forward locking cursor must ignore versions this transaction has
+    // since replaced or deleted. Only visit rows demanded by this motion:
+    // an unread row may become visible again after ROLLBACK TO.
+    fn recheck_locked(&mut self, motion: parser::CursorMotion, snapshot: &engine::Snapshot) -> error::Result<()> {
+        use parser::CursorMotion::*;
+        let (Some(scan), Some((tablet, _))) = (&mut self.lock_scan, &self.command_source) else { return Ok(()) };
+        let end = match motion {
+            Traverse(n) | Relative(n) if n > 0 => self.at.saturating_add(n as usize),
+            Absolute(n) if n > 0 => n as usize,
+            _ => return Ok(()),
+        };
+        let mut next = self.at;
+        while next < end {
+            let index = next + scan.skipped;
+            let Some(row) = self.rows.get(index) else {
+                self.rows.truncate(next);
+                self.lock_scan = None;
+                break;
+            };
+            let id = row.last().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
+                .ok_or_else(sql_error::invalid_row)?;
+            if snapshot.changed_since(*tablet, &row_store::key(id), scan.start)? {
+                scan.skipped += 1;
+            } else {
+                if index != next { self.rows.swap(index, next); }
+                next += 1;
+            }
+        }
+        Ok(())
     }
 
     fn move_to(&mut self, motion: parser::CursorMotion, move_only: bool) -> error::Result<std::ops::Range<usize>> {
@@ -205,8 +242,12 @@ impl Portals {
         self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
     }
 
-    fn advance(&mut self, name: &str, motion: parser::CursorMotion, move_only: bool, limit: usize, commands: &crate::rows::commands::HeapCommands) -> error::Result<std::ops::Range<usize>> {
+    fn advance(
+        &mut self, name: &str, motion: parser::CursorMotion, move_only: bool, limit: usize,
+        commands: &crate::rows::commands::HeapCommands, snapshot: impl FnOnce() -> error::Result<engine::Snapshot>,
+    ) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
+        if cursor.lock_scan.is_some() { cursor.recheck_locked(motion, &snapshot()?)?; }
         let rows = cursor.move_to(motion, move_only)?;
         // Positions belong to portals. CLOSE, rollback and end-of-scan release
         // their page automatically. Readers on the same block share a buffer.
@@ -429,7 +470,8 @@ impl Session {
                 self.materialize_cursor(name)?;
             }
             let limit = self.buffer_limit()?;
-            let span = self.activity.cursors.get_mut().advance(name, motion, command.move_only(), limit, &self.commands.borrow())?;
+            let span = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), limit,
+                &self.commands.borrow(), || Ok(self.read_access()?.snapshot))?;
             if command.move_only() {
                 return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
             }
@@ -524,7 +566,11 @@ impl Session {
             if select.lock().is_none() || select.with_clause().definitions().len() != 0 {
                 return Ok(cursor);
             }
-            cursor.lock_targets = Self::locked_targets(&self.read_access()?, select);
+            let access = self.read_access()?;
+            cursor.lock_targets = Self::locked_targets(&access, select);
+            if cursor.command_source.is_some() && select.sources().len() == 1 {
+                cursor.lock_scan = Some(LockScan { start: access.snapshot.current_write_position()?, skipped: 0 });
+            }
             if cursor.position.is_some() || select.sources().len() != 1 { return Ok(cursor); }
             let table = self.cursor_table(select.sources())?;
             let codec = table.codec();
@@ -624,7 +670,7 @@ impl Session {
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, position, lock_targets: None, command_mark: self.commands.borrow().mark(), command_source, current: None }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, position, lock_targets: None, lock_scan: None, command_mark: self.commands.borrow().mark(), command_source, current: None }
     }
 
     fn buffer_limit(&self) -> error::Result<usize> {
@@ -679,7 +725,7 @@ impl Session {
                     *settings = Some(changed);
                 }
             }
-            let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), self.buffer_limit()?, &self.commands.borrow())?;
+            let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), self.buffer_limit()?, &self.commands.borrow(), || Ok(access.snapshot.clone()))?;
             return Ok(rows.len() as u64);
         } else {
             self.close_cursor(name)?;
