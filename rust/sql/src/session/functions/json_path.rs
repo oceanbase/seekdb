@@ -15,41 +15,13 @@
 //! SQL/JSON query expressions. Path evaluation, result cardinality and
 //! RETURNING conversion can fail independently. ON EMPTY is not ON ERROR.
 use super::{
-    json, system_view::text, text_arg, Calls, Diagnostic, ScalarValue, SessionFunction, SqlState,
+    system_view::text, text_arg, Calls, Diagnostic, ScalarValue, SessionFunction, SqlState,
 };
 use sql_function::JsonPathOutput as Output;
 use sql_types::{
-    postgres::sql_json::{Behavior, PathFunction, PathSpec, Wrapper},
+    postgres::sql_json::{Behavior, PathFunction, PathSpec},
     Oid, SqlType,
 };
-
-fn query_item(spec: PathSpec, mut items: Vec<String>) -> error::Result<Option<String>> {
-    if spec.function == PathFunction::Exists {
-        return Ok(Some((!items.is_empty()).to_string()));
-    }
-    if items.is_empty() {
-        return Ok(None);
-    }
-    if spec.function == PathFunction::Value {
-        if items.len() != 1 || items[0].starts_with(['[', '{']) {
-            return Err(Diagnostic::error(
-                SqlState::SQL_JSON_SCALAR_REQUIRED,
-                "JSON path expression in JSON_VALUE must return single scalar item",
-            )
-            .into());
-        }
-    } else if spec.wrapper == Wrapper::Always
-        || (spec.wrapper == Wrapper::Conditional && items.len() > 1)
-    {
-        return Ok(Some(format!("[{}]", items.join(", "))));
-    } else if items.len() != 1 {
-        let mut d=Diagnostic::error(SqlState::MORE_THAN_ONE_SQL_JSON_ITEM,
-            "JSON path expression in JSON_QUERY must return single item when no wrapper is requested");
-        d.hint = Some("Use the WITH WRAPPER clause to wrap SQL/JSON items into an array.".into());
-        return Err(d.into());
-    }
-    Ok(items.pop())
-}
 
 pub(super) fn behavior_error(
     err: error::Error,
@@ -146,7 +118,12 @@ impl Calls<'_> {
             value.clone()
         } else {
             let raw = scalar::postgres_text(value, source.base_type().oid())?;
-            self.read_input(&text(raw), ty.base_type())?
+            if ty.base_type().record_element().is_some() {
+                let quoted = serde_json::to_string(&raw).map_err(|_| scalar::Error::InvalidText)?;
+                self.populate_field(ty.base_type(), "", &ScalarValue::NULL, &quoted)?
+            } else {
+                self.read_input(&text(raw), ty.base_type())?
+            }
         };
         self.checked_json_result(result, ty)
     }
@@ -196,10 +173,11 @@ impl Calls<'_> {
     pub(super) fn query_json_path(
         &self,
         spec: PathSpec,
-        args: &[ScalarValue],
+        args: &[(ScalarValue, Oid)],
         ty: &SqlType,
+        context: sql_function::FunctionContext<'_>,
     ) -> error::Result<Output> {
-        let [doc, path, vars @ ..] = args else {
+        let [(doc, _), (path, _), ..] = args else {
             return Err(sql_error::invalid_row());
         };
         if doc.is_null() || path.is_null() {
@@ -209,19 +187,6 @@ impl Calls<'_> {
                 Err(_) => self.path_behavior(spec, false, ty),
             };
         }
-        let mut pairs = Vec::with_capacity(vars.len());
-        for pair in vars.chunks_exact(2) {
-            let key = serde_json::to_string(text_arg(&pair[0])?)
-                .map_err(|_| scalar::Error::InvalidText)?;
-            pairs.push(text(key));
-            pairs.push(pair[1].clone());
-        }
-        let args = [
-            doc.clone(),
-            path.clone(),
-            json::build(&pairs, true, true)?,
-            ScalarValue::boolean(false),
-        ];
         let warn = |message| {
             self.session
                 .notices
@@ -233,15 +198,8 @@ impl Calls<'_> {
                 ))
         };
         let evaluate = || -> error::Result<Option<ScalarValue>> {
-            let items = sql_function::sql_path_items(
-                &args,
-                spec.function == PathFunction::Exists,
-                &self.control,
-                self,
-                &warn,
-            )
-            .map_err(scalar::Error::from)?;
-            query_item(spec, items)?
+            sql_function::sql_path_item(spec, args, ty, context, &warn)
+                .map_err(scalar::Error::from)?
                 .map(|raw| self.path_result(spec, &raw, ty))
                 .transpose()
         };

@@ -200,6 +200,37 @@ pub(super) fn bind_path(
             )?;
         }
     }
+    // Store typed constants in their PostgreSQL output form. Expressions
+    // such as a dynamically assembled path must still be evaluated at runtime.
+    for field in &mut values[..2] {
+        let Expr::Call {
+            function: Function::Cast | Function::CatalogCast { .. },
+            operands,
+            return_type,
+            ..
+        } = field
+        else {
+            continue;
+        };
+        let [Expr::Literal(literal)] = operands.as_mut() else {
+            continue;
+        };
+        let oid = return_type.oid();
+        if !matches!(oid, Oid::JSONB | Oid::JSONPATH) || literal.form != query::LiteralForm::Text {
+            continue;
+        }
+        let Ok(raw) = std::str::from_utf8(&literal.bytes) else {
+            continue;
+        };
+        if let Ok(value) = sql_function::conversion::postgres_input(raw.to_string(), oid, -1) {
+            if let Ok(Some(bytes)) = value.as_bytes() {
+                literal.bytes = bytes.into();
+                // Quoted member names and JSON punctuation can grow beyond
+                // the source literal width during normalization.
+                literal.return_type=Oid::TEXT.sql_type();
+            }
+        }
+    }
     Ok(Expr::Call {
         function: Function::SqlJson(SqlJson::Path(spec)),
         operands: values.into(),

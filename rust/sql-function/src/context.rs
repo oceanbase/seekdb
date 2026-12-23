@@ -40,15 +40,18 @@ pub enum JsonPathOutput {
 }
 
 pub trait ExecutionServices {
-    fn json_path(&self, _spec: sql_types::postgres::sql_json::PathSpec, _inputs:&[ScalarValue], _result:&sql_types::SqlType)
-        -> Result<JsonPathOutput, FunctionError> {
-        Err(FunctionError::MissingInput)
+    fn json_path(&self, spec: sql_types::postgres::sql_json::PathSpec, inputs:&[(ScalarValue,Oid)],
+        result:&sql_types::SqlType, context:FunctionContext<'_>) -> Result<JsonPathOutput, FunctionError> {
+        crate::builtins::jsonpath::stored_path(spec, inputs, result, context)
     }
 
     fn json_default(&self, _spec:sql_types::postgres::sql_json::PathSpec, _index:usize,
-        _value:Result<ScalarValue,sql_error::Diagnostic>, _source:&sql_types::SqlType, _result:&sql_types::SqlType)
+        value:Result<ScalarValue,sql_error::Diagnostic>, source:&sql_types::SqlType, result:&sql_types::SqlType)
         -> Result<ScalarValue, FunctionError> {
-        Err(FunctionError::MissingInput)
+        let value = value.map_err(|d| FunctionError::Function(Box::new(d)))?;
+        if value.is_null() || source == result {return Ok(value);}
+        let text = crate::conversion::postgres_text(&value, source.base_type().oid())?;
+        crate::conversion::input_value(None, text, result)
     }
 
     fn mark_sleeping(&self, _sleeping: bool) {}

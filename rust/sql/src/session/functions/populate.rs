@@ -308,7 +308,7 @@ impl Calls<'_> {
             && (base.oid().is_true_array() || base.record_element().is_some())
         {
             let element = if let Some(record) = base.record_element() {
-                SqlType::composite(record).ok_or_else(sql_error::invalid_row)?
+                self.access.resolver()?.resolve_type(record, -1, Oid::INVALID)?
             } else {
                 let oid = base
                     .oid()
@@ -355,10 +355,16 @@ impl Calls<'_> {
                         format!(r#"malformed array literal: "{input}""#),
                     )
                 })?;
-                let record = SqlType::composite(element).ok_or_else(sql_error::invalid_row)?;
-                for item in array.elements.iter_mut().flatten() {
-                    let value = self.read_input(&text(item.as_str()), &record)?;
-                    *item = text_arg(&value)?.to_owned();
+                let ty = self.access.resolver()?.function_type(element)?;
+                for item in array.elements.iter_mut() {
+                    let value = match item {
+                        Some(s) => self.read_input(&text(s.as_str()), &ty)?,
+                        None => ScalarValue::NULL,
+                    };
+                    if ty.is_domain() {
+                        self.invoke(SessionFunction::DomainInput(ty.oid(),None),std::slice::from_ref(&value))?;
+                    }
+                    *item = output(&value, &ty)?;
                 }
                 text(&array.to_string())
             } else {

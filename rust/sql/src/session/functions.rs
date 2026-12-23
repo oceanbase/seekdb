@@ -1539,9 +1539,10 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
-    fn json_path(&self, spec:sql_types::postgres::sql_json::PathSpec, args:&[ScalarValue], result:&sql_types::SqlType)
+    fn json_path(&self, spec:sql_types::postgres::sql_json::PathSpec, args:&[(ScalarValue,Oid)],
+        result:&sql_types::SqlType, context:sql_function::FunctionContext<'_>)
         -> Result<sql_function::JsonPathOutput, FunctionError> {
-        self.query_json_path(spec,args,result).map_err(|e|self.service_failure(e))
+        self.query_json_path(spec,args,result,context).map_err(|e|self.service_failure(e))
     }
 
     fn json_default(&self, spec:sql_types::postgres::sql_json::PathSpec, index:usize,
@@ -1589,6 +1590,12 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<sql_function::SetRows, FunctionError> {
+        if let (SessionFunction::Unnest(array), [raw]) = (function, args) {
+            if !array.is_builtin() {
+                let rows = self.unnest_named(raw,result).map_err(|e|self.service_failure(e))?;
+                return Ok(Box::new(rows.into_iter().map(Ok)));
+            }
+        }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
             let rows = self.populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));

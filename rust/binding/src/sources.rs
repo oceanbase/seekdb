@@ -1609,7 +1609,7 @@ fn bind_function_columns(
     if !anonymous && !matches!(
         function.implementation(),
         Some(Implementation::Session(
-            SessionFunction::JsonPopulate { .. }
+            SessionFunction::JsonPopulate { .. } | SessionFunction::Unnest(_)
         ))
     ) {
         return if typed {

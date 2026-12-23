@@ -111,6 +111,14 @@ impl ScalarEntry {
             } else {
                 signature.args[index]
             };
+            if signature.oid == sql_types::postgres::builtins::procedure::UNNEST {
+                if let Some(ty) = argument.base_type().record_element() {
+                    if result == ty || (result == Oid::RECORD && description.return_type.record_fields().is_some()) {
+                        continue;
+                    }
+                    return Err(PrepareError::ReturnType);
+                }
+            }
             if expected == Oid::ANY_RANGE && argument.range_subtype() == Some(result) {
                 continue;
             }

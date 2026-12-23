@@ -385,7 +385,7 @@ pub fn postgres_text(value: &ScalarValue, source: Oid) -> Result<String, Functio
     render(None, value.view(&source.sql_type())?, source)
 }
 
-fn render(
+pub(super) fn render(
     context: Option<&FunctionContext<'_>>,
     value: ScalarValueView<'_>,
     source: Oid,

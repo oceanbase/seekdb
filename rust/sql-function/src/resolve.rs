@@ -310,7 +310,9 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
                         if (ty.array_element().is_none()
-                                && (target == Oid::ANYARRAY || catalog.named_array_element(ty)?.is_none()))
+                                && ((target == Oid::ANYARRAY && !routine.builtin().is_some_and(|p|
+                                    p.oid == sql_types::postgres::builtins::procedure::UNNEST))
+                                    || catalog.named_array_element(ty)?.is_none()))
                             || (target == Oid::ANYARRAY && array.replace(ty).is_some_and(|previous| previous != ty))
                         {
                             continue 'candidate;

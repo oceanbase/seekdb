@@ -368,7 +368,7 @@ impl crate::Expr {
         }
         if let Self::Call { function, sql, return_type, .. } = self {
             if let Some(Implementation::Session(f)) = function.implementation() {
-                if matches!(f, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }) {
+                if matches!(f, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. } | sql_types::postgres::routines::SessionFunction::Unnest(_)) {
                     return return_type.record_fields().unwrap_or_default().iter()
                         .map(|(name, ty)| (name.as_str(), ty.oid())).collect();
                 }

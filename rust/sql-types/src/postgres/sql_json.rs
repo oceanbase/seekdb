@@ -174,12 +174,15 @@ impl SqlJson {
     }
 
     pub fn render(self, fields: &[String], returning: Oid, plan: bool) -> Option<String> {
+        self.render_typed(fields, returning.display_name(), plan)
+    }
+
+    pub fn render_typed(self, fields: &[String], ty: &str, plan: bool) -> Option<String> {
         if !self.accepts_arity(fields.len()) {
             return None;
         }
         let mut parts = Vec::new();
         let mut options = Vec::new();
-        let ty = returning.display_name();
         match self {
             Self::Path(spec) => {
                 let mut result = format!(
@@ -201,12 +204,17 @@ impl SqlJson {
                     result.push_str(&format!(" RETURNING {ty}"));
                 }
                 match spec.wrapper {
+                    Wrapper::None if spec.function == PathFunction::Query => {
+                        result.push_str(" WITHOUT WRAPPER")
+                    }
                     Wrapper::None => (),
                     Wrapper::Always => result.push_str(" WITH UNCONDITIONAL WRAPPER"),
                     Wrapper::Conditional => result.push_str(" WITH CONDITIONAL WRAPPER"),
                 }
                 if spec.omit_quotes {
                     result.push_str(" OMIT QUOTES");
+                } else if spec.function == PathFunction::Query {
+                    result.push_str(" KEEP QUOTES");
                 }
                 let mut defaults = fields[spec.inputs()..].iter();
                 for (behavior, clause) in [(spec.empty, "EMPTY"), (spec.error, "ERROR")] {

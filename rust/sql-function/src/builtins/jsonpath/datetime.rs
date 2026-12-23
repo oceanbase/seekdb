@@ -56,6 +56,19 @@ fn require_zone(cx: &Context<'_>, source: &str, target: &str) -> Result<()> {
 }
 
 impl Value {
+    pub(super) fn utc(micros: i64) -> Result<Self> {
+        Ok(Self {
+            date: Some(timestamp::date(micros).ok_or_else(|| invalid("timestamp out of range"))?),
+            time: Some(micros.rem_euclid(timestamp::DAY)),
+            east: Some(0),
+        })
+    }
+
+    pub(super) fn instant(self) -> Option<i64> {
+        self.date?;
+        self.time?;
+        (self.wall() - i128::from(self.east?) * i128::from(SECOND)).try_into().ok()
+    }
     pub(super) fn name(&self) -> &'static str {
         match (self.date, self.time, self.east) {
             (_, None, _) => "date",

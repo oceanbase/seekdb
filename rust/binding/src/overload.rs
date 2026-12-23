@@ -1945,6 +1945,11 @@ fn apply_signature(
         let array = catalog.array_type_oid(element.oid())?.ok_or_else(sql_error::unsupported)?;
         Some(SqlType::enum_array(array, element).ok_or_else(sql_error::unsupported)?)
     } else { None };
+    if proc.oid == sql_types::postgres::builtins::procedure::UNNEST {
+        if let Some(element) = values.first().and_then(Expr::sql_type).and_then(|t| t.base_type().record_element()) {
+            return call(proc.into(), values, catalog.declaration(element)?).map(BoundCall::Scalar);
+        }
+    }
     let result = match proc.result {
         Oid::ANYARRAY if enum_array.is_some() => Oid::ANYARRAY,
         Oid::ANYARRAY if array_type.is_some() => array_type.unwrap(),

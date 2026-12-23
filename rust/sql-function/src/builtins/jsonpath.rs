@@ -25,6 +25,9 @@ use std::cell::Cell;
 use values::{Decimal, ScalarValue};
 
 mod datetime;
+mod query;
+pub use query::sql_path_item;
+pub(crate) use query::stored_path;
 mod methods;
 mod mutability;
 pub use mutability::path_is_mutable;
@@ -155,6 +158,7 @@ fn soft(err: &Error) -> bool {
 struct Context<'a> {
     root: &'a str,
     vars: &'a str,
+    passing: &'a [(ScalarValue,Oid)],
     lax: bool,
     tz: bool,
     control: &'a dyn ExecutionControl,
@@ -214,6 +218,7 @@ impl Context<'_> {
         self.poll()?;
         let result: Item = match expr {
             Expr::Root => self.root.to_owned().into(),
+            Expr::Variable(name) if !self.passing.is_empty() => self.passing_item(name)?,
             Expr::Variable(name) => {
                 let value = if self.with_ids {
                     let vars = Item {
@@ -508,6 +513,7 @@ fn execute(
     warn: &dyn Fn(String),
     exists: bool,
     keep_partial: bool,
+    passing:&[(ScalarValue,Oid)],
 ) -> Result<(Option<Items>, bool)> {
     let (doc, path, vars, silent) = match args {
         [doc, path, vars, silent] => (doc, path, input(vars)?, silent.as_i64()? == Some(1)),
@@ -528,6 +534,7 @@ fn execute(
     let cx = Context {
         root: input(doc)?,
         vars,
+        passing,
         lax,
         tz,
         control,
@@ -546,20 +553,6 @@ fn execute(
     }
 }
 
-/// SQL/JSON distinguishes no match, a JSON null and a path error.
-/// Preserve all three until the caller handles ON EMPTY / ON ERROR.
-pub fn sql_path_items(
-    args: &[ScalarValue],
-    exists: bool,
-    control: &dyn ExecutionControl,
-    services: &dyn crate::ExecutionServices,
-    warn: &dyn Fn(String),
-) -> Result<Vec<String>> {
-    let items = execute(args, true, control, services, warn, exists, false)?
-        .0.ok_or(Error::InvalidProgram)?;
-    Ok(items.values.into_iter().map(|v|v.raw).collect())
-}
-
 pub fn jsonb_path_rows(
     args: &[ScalarValue],
     tz: bool,
@@ -570,7 +563,7 @@ pub fn jsonb_path_rows(
     if args.iter().any(ScalarValue::is_null) {
         return Ok(vec![]);
     }
-    execute(args, tz, control, services, warn, false, true)?
+    execute(args, tz, control, services, warn, false, true, &[])?
         .0
         .unwrap_or_default()
         .values
@@ -605,6 +598,7 @@ pub(crate) fn jsonb_path(call: &FunctionCall<'_>) -> Result<ScalarValue> {
                 | JSONB_PATH_QUERY_FIRST
                 | JSONB_PATH_QUERY_FIRST_TZ
         ),
+        &[],
     )?;
     match id {
         JSONB_PATH_EXISTS_OPR | JSONB_PATH_EXISTS | JSONB_PATH_EXISTS_TZ => {

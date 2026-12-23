@@ -397,6 +397,8 @@ impl Parser<'_> {
     }
 
     fn atom(&mut self) -> Result<Expr> {
+        // An unquoted word ends at the separator consumed by the PG scanner.
+        let delimiter = self.rest.chars().next().filter(char::is_ascii_whitespace);
         let mut base = match self.bump()? {
             Token::Symbol("$") => Expr::Root,
             Token::Symbol("@") if self.filters == 0 => {
@@ -446,6 +448,12 @@ impl Parser<'_> {
                 } else {
                     Expr::Unary(op, Box::new(arg))
                 }
+            }
+            word @ Token::Word(_) => {
+                let Some(separator) = delimiter else { return Err(word.unexpected()) };
+                return Err(InputError::Syntax(format!(
+                    r#"syntax error at or near "{separator}" of jsonpath input"#
+                )));
             }
             t => return Err(t.unexpected()),
         };
