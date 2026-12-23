@@ -65,10 +65,12 @@ Subquery Scan on s (actual rows=1.00 loops=1)
   ->  WindowAgg (actual rows=2.00 loops=1)
         Window: w1 AS (ORDER BY scores.g, scores.k ROWS UNBOUNDED PRECEDING)
         Run Condition: (row_number() OVER w1 <= 2)
-        ->  Sort (actual rows=6.00 loops=1)
+        ->  Sort (actual rows=3.00 loops=1)
               Sort Key: scores.g, scores.k
               Sort Method: heapsort  Memory: 1kB
               ->  Seq Scan on scores (actual rows=6.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Alias":"s","Filter":"(s.n = 2)","Node Type":"Subquery Scan","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"WindowAgg","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"scores","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"scores"}],"Sort Key":["scores.g","scores.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}],"Run Condition":"(row_number() OVER w1 <= 2)","Window":"w1 AS (ORDER BY scores.g, scores.k ROWS UNBOUNDED PRECEDING)"}],"Rows Removed by Filter":1.0}}]
 g	k	row_number
 1	1	1
 QUERY PLAN

@@ -12,6 +12,7 @@ explain (analyze,costs off,buffers off,timing off,summary off) select * from (se
 select * from (select g,k,row_number() over(order by g,k) as n from scores) s where n=2 order by 1,2;
 explain (costs off) select * from (select g,k,row_number() over(order by g,k) as n from scores) s where n=2;
 explain (analyze,costs off,buffers off,timing off,summary off) select * from (select g,k,row_number() over(order by g,k) as n from scores) s where n=2;
+explain (analyze,format json,costs off,buffers off,timing off,summary off) select * from (select g,k,row_number() over(order by g,k) as n from scores) s where n=2;
 select g,k,row_number() over(order by g,k) from scores limit 1;
 explain (costs off) select g,k,row_number() over(order by g,k) from scores limit 1;
 explain (analyze,costs off,buffers off,timing off,summary off) select g,k,row_number() over(order by g,k) from scores limit 1;
