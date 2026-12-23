@@ -122,7 +122,10 @@ impl Calls<'_> {
             Err(error) => {
                 let report = crate::into_diagnostic(error)?;
                 let code = report.state.code();
-                if code.starts_with("22")
+                // jsonpath reports grammar errors as 42601 even when it is
+                // called as a type input function on a single field.
+                if (oid == Oid::JSONPATH && report.state == SqlState::SYNTAX_ERROR)
+                    || code.starts_with("22")
                     || code.starts_with("23")
                     || matches!(
                         report.state,

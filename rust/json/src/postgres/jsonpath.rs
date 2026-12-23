@@ -31,122 +31,15 @@ fn literal(value: &Literal) -> Result<String, Error> {
     })
 }
 
-fn method_name(method: ItemMethod) -> Result<&'static str, Error> {
-    Ok(match method {
-        ItemMethod::Double => "double",
-        ItemMethod::Size => "size",
-        ItemMethod::Type => "type",
-        ItemMethod::Abs => "abs",
-        ItemMethod::Floor => "floor",
-        ItemMethod::Ceiling => "ceiling",
-        _ => return Err(Error::Syntax),
-    })
-}
+mod input;
+mod lexer;
 
-fn index_text(index: ArrayIndex) -> String {
-    match (index.from_end, index.value) {
-        (false, n) => n.to_string(),
-        (true, 0) => "last".into(),
-        (true, n) => format!("last - {n}"),
-    }
-}
-
-fn path_text(path: &SqlPath, in_filter: bool) -> Result<String, Error> {
-    let mut out = match path.root() {
-        PathRoot::Root => "$".to_owned(),
-        PathRoot::Current if in_filter => "@".to_owned(),
-        PathRoot::Current => return Err(Error::Syntax),
-    };
-    for step in path.steps() {
-        match step {
-            Step::Member(key) => {
-                out.push('.');
-                super::quoted(key, &mut out)?;
-            }
-            Step::MemberWildcard => out.push_str(".*"),
-            Step::Descendant => out.push_str(".**"),
-            Step::ArrayWildcard => out.push_str("[*]"),
-            Step::Array(selectors) => {
-                out.push('[');
-                for (i, selector) in selectors.iter().enumerate() {
-                    if i != 0 {
-                        out.push(',');
-                    }
-                    match *selector {
-                        ArraySelector::Cell(index) => out.push_str(&index_text(index)),
-                        ArraySelector::Range(lo, hi) => {
-                            out.push_str(&format!("{} to {}", index_text(lo), index_text(hi)));
-                        }
-                    }
-                }
-                out.push(']');
-            }
-            Step::Method(method) => out.push_str(&format!(".{}()", method_name(*method)?)),
-            Step::Filter(test) => out.push_str(&format!("?({})", predicate_text(test, true, 1)?)),
-        }
-    }
-    Ok(out)
-}
-
-fn operand_text(op: &Operand, in_filter: bool) -> Result<String, Error> {
-    match op {
-        Operand::Path(path) => path_text(path, in_filter),
-        Operand::Literal(value) => literal(value),
-        Operand::Method(value, method) => {
-            Ok(format!("{}.{}()", literal(value)?, method_name(*method)?))
-        }
-        Operand::Variable(_) => Err(Error::Syntax),
-    }
-}
-
-fn predicate_text(test: &Predicate, in_filter: bool, parent: u8) -> Result<String, Error> {
-    let (level, text) = match test {
-        Predicate::Or(left, right) | Predicate::And(left, right) => {
-            let (level, op) = if matches!(test, Predicate::Or(..)) {
-                (1, "||")
-            } else {
-                (2, "&&")
-            };
-            let left = predicate_text(left, in_filter, level)?;
-            let right = predicate_text(right, in_filter, level)?;
-            (level, format!("{left} {op} {right}"))
-        }
-        Predicate::Not(test) => (4, format!("!({})", predicate_text(test, in_filter, 1)?)),
-        Predicate::Exists(path, negate) => {
-            let expr = format!("exists ({})", path_text(path, in_filter)?);
-            (4, if *negate { format!("!({expr})") } else { expr })
-        }
-        Predicate::Compare(op, left, right) => {
-            let symbol = match op {
-                Comparison::Equal => "==",
-                Comparison::NotEqual => "!=",
-                Comparison::Less => "<",
-                Comparison::LessEqual => "<=",
-                Comparison::Greater => ">",
-                Comparison::GreaterEqual => ">=",
-                Comparison::StartsWith => "starts with",
-                _ => return Err(Error::Syntax),
-            };
-            let left = operand_text(left, in_filter)?;
-            let right = operand_text(right, in_filter)?;
-            (3, format!("{left} {symbol} {right}"))
-        }
-    };
-    Ok(if level < parent {
-        format!("({text})")
-    } else {
-        text
-    })
-}
+pub use input::{normalize_checked, InputError};
 
 pub fn normalize(input: &str) -> Result<String, Error> {
-    let (lax, expression) = parse_postgres(input.as_bytes()).map_err(|_| Error::Syntax)?;
-    let text = match expression {
-        Expression::Path(path) => path_text(&path, false)?,
-        Expression::Predicate(test) => predicate_text(&test, false, 4)?,
-    };
-    Ok(if lax { text } else { format!("strict {text}") })
+    normalize_checked(input, |_, _| {}).map_err(|_| Error::Syntax)
 }
+
 pub use evaluate::{evaluate, EvaluationError};
 
 /// Extract a necessary scalar equality for a lossy GIN probe. The document

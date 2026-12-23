@@ -237,6 +237,44 @@ fn check_json_stack(context: Option<&FunctionContext<'_>>, input: &str) -> Resul
     Ok(())
 }
 
+fn jsonpath_input(input: &str) -> Result<ScalarValue, FunctionError> {
+    use json::postgres::jsonpath::{normalize_checked, InputError};
+    use sql_error::{Diagnostic, SqlState};
+    let mut invalid_pattern = None;
+    let result = normalize_checked(input, |source, flags| {
+        if invalid_pattern.is_none() && !flags.contains('q') {
+            invalid_pattern = super::regexp::Pattern::compile(source, flags).err();
+        }
+    });
+    if let Some(error) = invalid_pattern {
+        return Err(FunctionError::Function(Box::new(error)));
+    }
+    let err = match result {
+        Ok(normalized) => return Ok(text(normalized)),
+        Err(err) => err,
+    };
+    let mut report = match err {
+        InputError::Invalid => return Err(FunctionError::InvalidText),
+        InputError::Syntax(ref message) => Diagnostic::error(SqlState::SYNTAX_ERROR, message.clone()),
+        InputError::Null => Diagnostic::error(SqlState::UNTRANSLATABLE_CHARACTER, "unsupported Unicode escape sequence"),
+        InputError::LowSurrogate | InputError::HighSurrogate => Diagnostic::error(
+            SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type jsonpath"),
+        InputError::RegexFlag(_) => Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid input syntax for type jsonpath"),
+        InputError::ExpandedRegex => Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            r#"XQuery "x" flag (expanded regular expressions) is not implemented"#),
+        InputError::Range => Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value overflows numeric format"),
+        InputError::Depth => Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, "jsonpath nesting limit exceeded"),
+    };
+    report.detail = match err {
+        InputError::Null => Some(r"\u0000 cannot be converted to text.".into()),
+        InputError::HighSurrogate => Some("Unicode high surrogate must not follow a high surrogate.".into()),
+        InputError::LowSurrogate => Some("Unicode low surrogate must follow a high surrogate.".into()),
+        InputError::RegexFlag(c) => Some(format!(r#"Unrecognized flag character "{c}" in LIKE_REGEX predicate."#)),
+        _ => None,
+    };
+    Err(FunctionError::Function(Box::new(report)))
+}
+
 pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionError {
     use json::postgres::{Error, EscapeError};
     use sql_error::{Diagnostic, SqlState};
@@ -995,9 +1033,7 @@ fn convert_representation(
             Ok(ScalarValue::bigint(oid.into()))
         }
         Oid::JSONPATH if source == Oid::JSONPATH => Ok(value),
-        Oid::JSONPATH => json::postgres::jsonpath::normalize(&render(context, view, source)?)
-            .map(text)
-            .map_err(|_| FunctionError::InvalidText),
+        Oid::JSONPATH => jsonpath_input(&render(context, view, source)?),
         Oid::TSQUERY if source == Oid::TSQUERY => Ok(value),
         Oid::TSQUERY => super::search::query_input(&render(context, view, source)?).map(text),
         Oid::TSVECTOR if source == Oid::TSVECTOR => Ok(value),
