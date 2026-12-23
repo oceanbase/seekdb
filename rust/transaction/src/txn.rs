@@ -2758,11 +2758,11 @@ impl DeadlineQueue {
         }
     }
 
-    fn remove(&self, deadline: Instant, id: TxId) {
+    fn remove(&self, deadline: Instant, id: TxId) -> bool {
         let mut state = self.state.lock().unwrap();
         let key = (deadline, id);
         // Keeping the earlier wakeup is safe when the next deadline moves later.
-        state.pending.remove(&key);
+        state.pending.remove(&key).is_some()
     }
 
     fn stop(&self) {
@@ -3796,17 +3796,47 @@ impl Engine {
         self.begin_with_access(isolation, read_only, None, 0, true)
     }
 
-    /// Admit a timed transaction and associate its activity with the caller's client ID.
-    pub fn begin_for_client_until(
+    /// Keep the client identity and transaction kind even when timeouts are disabled.
+    pub fn begin_for_client(
         self: &Arc<Self>,
         isolation: Isolation,
         read_only: bool,
-        deadline: Instant,
+        deadline: Option<Instant>,
         client_id: u32,
         explicit: bool,
     ) -> Result<Transaction> {
-        self.deadlines.start(Arc::downgrade(self))?;
-        self.begin_with_access(isolation, read_only, Some(deadline), client_id, explicit)
+        if deadline.is_some() {
+            self.deadlines.start(Arc::downgrade(self))?;
+        }
+        self.begin_with_access(isolation, read_only, deadline, client_id, explicit)
+    }
+
+    pub fn set_deadline(self: &Arc<Self>, tx: &mut Transaction, deadline: Option<Instant>) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        let operation = self.lock_active_operation(tx)?;
+        if deadline.is_some() {
+            self.deadlines.start(Arc::downgrade(self))?;
+        }
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        let entry = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?;
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        // Once the worker has claimed the old timer, it will abort this
+        // transaction as soon as we release the operation lock.
+        if let Some(old) = tx.deadline {
+            if !self.deadlines.remove(old, tx.id) {
+                return Err(TxFailure::TimedOut.into());
+            }
+        }
+        entry.workspace_mut().deadline = deadline;
+        if let Some(at) = deadline {
+            self.deadlines.insert(at, tx);
+        }
+        drop(operation);
+        tx.deadline = deadline;
+        Ok(())
     }
 
     fn begin_with_access(

@@ -436,18 +436,13 @@ impl StorageEngine {
         client_id: u32,
         explicit: bool,
     ) -> Result<Transaction, TransactionError> {
-        match deadline {
-            Some(deadline) => self.engine.begin_for_client_until(
-                isolation.policy(),
-                read_only,
-                deadline,
-                client_id,
-                explicit,
-            ),
-            None => self.engine.begin(isolation.policy(), read_only),
-        }
-        .map(|tx| Transaction(tx, Default::default()))
-        .map_err(TransactionError::classify)
+        self.engine.begin_for_client(isolation.policy(), read_only, deadline, client_id, explicit)
+            .map(|tx| Transaction(tx, Default::default()))
+            .map_err(TransactionError::classify)
+    }
+
+    pub fn set_deadline(&self, tx: &mut Transaction, deadline: Option<Instant>) -> Result<(), TransactionError> {
+        self.engine.set_deadline(&mut tx.0, deadline).map_err(TransactionError::classify)
     }
 
     pub fn try_set_mode(
