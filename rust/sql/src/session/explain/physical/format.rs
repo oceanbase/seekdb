@@ -13,23 +13,10 @@
 // limitations under the License.
 
 use super::{
-    ActionDetail, Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath,
+    details::Detail, Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath,
 };
 use serde_json::{json, Value};
 use sql_types::postgres::identifier::quote;
-
-impl Algorithm {
-    fn fallback_label(&self) -> Option<&'static str> {
-        match self {
-            Self::Merge(_)
-            | Self::NestedLoop {
-                ordered_lookup: Some(_),
-            } => None,
-            Self::Hash(_) => Some("Hash Build Fallbacks"),
-            Self::NestedLoop { .. } => Some("Materialize Fallbacks"),
-        }
-    }
-}
 
 impl Step {
     fn label(&self) -> &'static str {
@@ -106,14 +93,6 @@ impl Step {
             Operator::Materialize => "Materialize",
             Operator::Hash => "Hash",
         }
-    }
-}
-
-fn conjunction(terms: &[String]) -> String {
-    if terms.len() == 1 {
-        terms[0].clone()
-    } else {
-        format!("({})", terms.join(" AND "))
     }
 }
 
@@ -294,47 +273,59 @@ impl Plan {
             }
             lines.push(line);
             let detail = " ".repeat(indent + 2);
-            if matches!(
-                step.op,
-                Operator::Scan { disabled: true, .. }
-                    | Operator::Join { disabled: true, .. }
-                    | Operator::Aggregate { disabled: true, .. }
-            ) {
-                lines.push(format!("{detail}Disabled: true"));
-            }
-            if !step.output.is_empty() {
-                lines.push(format!("{detail}Output: {}", step.output.join(", ")));
-            }
-            match &step.op {
-                Operator::Modification(action) => {
-                    for leaf in &action.targets {
-                        let schema = leaf
-                            .schema
-                            .clone()
-                            .map(|s| format!("{}.", quote(s)))
-                            .unwrap_or_default();
-                        lines.push(format!(
-                            "{detail}{} on {schema}{} {}",
-                            action.operation,
-                            quote(leaf.name.clone()),
-                            quote(leaf.alias.clone())
-                        ));
+            step.details(|field| {
+                use Detail::*;
+                let value = match field {
+                    Text(key, value) => format!("{key}: {value}"),
+                    List("Group Key", []) | RemovedCount(_, 0) => return,
+                    List(key, items) => format!("{key}: {}", items.join(", ")),
+                    Names(key, names) => {
+                        let names = names.iter().cloned().map(quote).collect::<Vec<_>>();
+                        format!("{key}: {}", names.join(", "))
                     }
-                    for field in &action.details {
-                        let value = match field {
-                            ActionDetail::Text(key, text) => format!("{key}: {text}"),
-                            ActionDetail::Removed(_, 0) => continue,
-                            ActionDetail::Count(key, n) | ActionDetail::Removed(key, n) => {
-                                format!("{key}: {n}")
-                            }
-                            ActionDetail::Arbiters(names) => {
-                                let names = names.iter().cloned().map(quote).collect::<Vec<_>>();
-                                format!("Conflict Arbiter Indexes: {}", names.join(", "))
-                            }
-                        };
-                        lines.push(format!("{detail}{value}"));
+                    Flag(key, value) => format!("{key}: {value}"),
+                    Count(key, n) | RemovedCount(key, n) => format!("{key}: {n}"),
+                    Removed(_, n) if n == 0.0 => return,
+                    Removed(key, n) => format!("{key}: {n:.0}"),
+                    Rescan(key, n) => format!("{key}: {n} (rescan)"),
+                    Sampling(method, percent, seed) => {
+                        let mut sampling = format!("Sampling: {method} ({percent})");
+                        if let Some(seed) = seed {
+                            sampling.push_str(&format!(" REPEATABLE ({seed})"));
+                        }
+                        sampling
                     }
-                    if let Some(counts) = action.tuples {
+                    Cache(c) => format!(
+                        "Hits: {}  Misses: {}  Overflows: {}",
+                        c.hits, c.misses, c.overflows
+                    ),
+                    Runs(sorted, ordered) => {
+                        format!("Sort Runs: {sorted}  Presorted Runs: {ordered}")
+                    }
+                    Sort(stats) => {
+                        let storage = if stats.spilled { " (spilled)" } else { "" };
+                        format!(
+                            "Sort Method: {}  Memory: {}kB{storage}",
+                            stats.method, stats.space_kb
+                        )
+                    }
+                    Targets(action) => {
+                        for leaf in &action.targets {
+                            let schema = leaf
+                                .schema
+                                .clone()
+                                .map(|s| format!("{}.", quote(s)))
+                                .unwrap_or_default();
+                            lines.push(format!(
+                                "{detail}{} on {schema}{} {}",
+                                action.operation,
+                                quote(leaf.name.clone()),
+                                quote(leaf.alias.clone())
+                            ));
+                        }
+                        return;
+                    }
+                    Tuples(counts) => {
                         let values = ["inserted", "updated", "deleted", "skipped"]
                             .into_iter()
                             .zip(counts)
@@ -344,257 +335,26 @@ impl Plan {
                         if !values.is_empty() {
                             lines.push(format!("{detail}Tuples: {}", values.join(" ")));
                         }
+                        return;
                     }
-                }
-                Operator::Recursive(union) => {
-                    lines.push(format!("{detail}Distinct: {}", union.distinct));
-                    for (key, value) in &union.traversal {
-                        lines.push(format!("{detail}{key}: {value}"));
-                    }
-                }
-                Operator::Sample {
-                    method,
-                    percent,
-                    seed,
-                } => {
-                    let mut sampling = format!("{detail}Sampling: {method} ({percent})");
-                    if let Some(seed) = seed {
-                        sampling.push_str(&format!(" REPEATABLE ({seed})"));
-                    }
-                    lines.push(sampling);
-                }
-                Operator::BitmapIndex { condition, .. } => {
-                    if let Some(condition) = condition {
-                        lines.push(format!("{detail}Index Cond: {condition}"))
-                    }
-                }
-                Operator::Scan {
-                    index: Some(idx), ..
-                } => {
-                    if let Some(condition) = &idx.condition {
-                        let label = if idx.bitmap {
-                            "Recheck Cond"
-                        } else {
-                            "Index Cond"
-                        };
-                        lines.push(format!("{detail}{label}: {condition}"));
-                        if let Some(n) = idx.recheck_removed.filter(|n| *n > 0.0) {
-                            lines.push(format!("{detail}Rows Removed by Index Recheck: {n:.0}"));
+                    Sets(sets) => {
+                        for set in sets {
+                            if !set.sort.is_empty() {
+                                lines.push(format!("{detail}Sort Key: {}", set.sort.join(", ")));
+                            }
+                            let label = if set.hash { "Hash Key" } else { "Group Key" };
+                            let keys = if set.keys.is_empty() {
+                                "()".to_owned()
+                            } else {
+                                set.keys.join(", ")
+                            };
+                            lines.push(format!("{detail}{label}: {keys}"));
                         }
+                        return;
                     }
-                }
-                _ => {}
-            }
-            if let Operator::Memoize { keys, mode, .. } = &step.op {
-                lines.push(format!("{detail}Cache Key: {}", keys.join(", ")));
-                lines.push(format!("{detail}Cache Mode: {mode}"));
-            }
-            if let Operator::Probe {
-                strategy,
-                condition,
-                ..
-            } = &step.op
-            {
-                lines.push(format!("{detail}Strategy: {strategy}"));
-                lines.push(format!("{detail}Probe Cond: {condition}"));
-            }
-            if matches!(step.op, Operator::Hash) && step.fallbacks > 0 {
-                lines.push(format!("{detail}Hash Build Fallbacks: {}", step.fallbacks));
-            }
-            if let Operator::Memoize { cache, .. } | Operator::Probe { cache, .. } = &step.op {
-                if let Some(c) = cache {
-                    lines.push(format!(
-                        "{detail}Hits: {}  Misses: {}  Overflows: {}",
-                        c.hits, c.misses, c.overflows
-                    ));
-                }
-            }
-            if let Operator::Function {
-                call: Some(call), ..
-            } = &step.op
-            {
-                lines.push(format!("{detail}Function Call: {call}"));
-            }
-            if let Operator::Gather {
-                planned,
-                launched,
-                single,
-                ..
-            } = &step.op
-            {
-                lines.push(format!("{detail}Workers Planned: {planned}"));
-                if let Some(n) = launched {
-                    lines.push(format!("{detail}Workers Launched: {n}"));
-                }
-                if *single {
-                    lines.push(format!("{detail}Single Copy: true"));
-                }
-            }
-            if let Operator::Limit(ties) = &step.op {
-                if !ties.is_empty() {
-                    lines.push(format!("{detail}With Ties: {}", ties.join(", ")));
-                }
-            }
-            if let Operator::LockRows {
-                targets,
-                mode,
-                wait,
-                skipped,
-            } = &step.op
-            {
-                let names = targets.iter().cloned().map(quote).collect::<Vec<_>>();
-                lines.push(format!("{detail}Row Marks: {}", names.join(", ")));
-                lines.push(format!("{detail}Lock Mode: {mode}"));
-                lines.push(format!("{detail}Wait Policy: {wait}"));
-                if let Some(n) = skipped.filter(|n| *n > 0.0) {
-                    lines.push(format!("{detail}Rows Skipped by Lock: {n:.0}"));
-                }
-            }
-            if let Operator::Window {
-                definition,
-                run,
-                pass,
-            } = &step.op
-            {
-                lines.push(format!("{detail}Window: {definition}"));
-                if !run.is_empty() {
-                    lines.push(format!("{detail}Run Condition: {}", conjunction(run)));
-                }
-                if *pass {
-                    lines.push(format!("{detail}Pass Through: true"));
-                }
-            }
-            if let Operator::ReplacedAggregate(replaced) = step.op {
-                lines.push(format!("{detail}Replaces: {replaced}"));
-            }
-            if let Operator::Gate(test) = &step.op {
-                lines.push(format!("{detail}One-Time Filter: {test}"));
-            }
-            if let Operator::EmptyJoin(names) = &step.op {
-                lines.push(format!("{detail}Replaces: Join on {names}"));
-                lines.push(format!("{detail}One-Time Filter: false"));
-            }
-            if let Operator::EmptyScan(alias) = &step.op {
-                lines.push(format!(
-                    "{detail}Replaces: Scan on {}",
-                    quote(alias.clone())
-                ));
-                lines.push(format!("{detail}One-Time Filter: false"));
-            }
-            if let Operator::Join {
-                algorithm,
-                residual,
-                unique,
-                rejected,
-                ..
-            } = &step.op
-            {
-                if *unique {
-                    lines.push(format!("{detail}Inner Unique: true"));
-                }
-                if let Algorithm::Merge(keys) = algorithm {
-                    if !keys.is_empty() {
-                        lines.push(format!("{detail}Merge Cond: {}", conjunction(keys)));
-                    }
-                }
-                if let Algorithm::Hash(keys) = algorithm {
-                    lines.push(format!("{detail}Hash Cond: {}", conjunction(keys)));
-                }
-                if let Algorithm::NestedLoop {
-                    ordered_lookup: Some(condition),
-                } = algorithm
-                {
-                    lines.push(format!("{detail}Ordered Lookup Cond: {condition}"));
-                }
-                if !residual.is_empty() {
-                    lines.push(format!("{detail}Join Filter: {}", conjunction(residual)));
-                    if let Some(n) = rejected.filter(|n| *n > 0.0) {
-                        lines.push(format!("{detail}Rows Removed by Join Filter: {n:.0}"));
-                    }
-                }
-                let n = step.fallbacks;
-                if let Some(label) = algorithm.fallback_label().filter(|_| n > 0) {
-                    lines.push(format!("{detail}{label}: {n} (rescan)"));
-                }
-            }
-            if let Operator::MergeOrder { keys, runs } = &step.op {
-                lines.push(format!("{detail}Sort Mode: If Needed"));
-                lines.push(format!("{detail}Sort Key: {}", keys.join(", ")));
-                if let Some((sorted, ordered)) = runs {
-                    lines.push(format!(
-                        "{detail}Sort Runs: {sorted}  Presorted Runs: {ordered}"
-                    ));
-                }
-            }
-            if let Operator::MergeAppend(keys) = &step.op {
-                if !keys.is_empty() {
-                    lines.push(format!("{detail}Sort Key: {}", keys.join(", ")));
-                }
-            }
-            if let Operator::Sort {
-                keys,
-                presorted,
-                stats,
-            } = &step.op
-            {
-                lines.push(format!("{detail}Sort Key: {}", keys.join(", ")));
-                if *presorted > 0 {
-                    lines.push(format!(
-                        "{detail}Presorted Key: {}",
-                        keys[..*presorted].join(", ")
-                    ));
-                }
-                if let Some(stats) = stats {
-                    let method = stats.method;
-                    let space = stats.space_kb;
-                    let storage = if stats.spilled { " (spilled)" } else { "" };
-                    lines.push(format!(
-                        "{detail}Sort Method: {method}  Memory: {space}kB{storage}"
-                    ));
-                }
-            }
-            if let Operator::Aggregate { sets, .. } = &step.op {
-                for set in sets {
-                    if !set.sort.is_empty() {
-                        lines.push(format!("{detail}Sort Key: {}", set.sort.join(", ")));
-                    }
-                    let label = if set.hash { "Hash Key" } else { "Group Key" };
-                    let keys = if set.keys.is_empty() {
-                        "()".to_owned()
-                    } else {
-                        set.keys.join(", ")
-                    };
-                    lines.push(format!("{detail}{label}: {keys}"));
-                }
-            }
-            if let Operator::Aggregate { groups, .. } | Operator::Group(groups) = &step.op {
-                if !groups.is_empty() {
-                    lines.push(format!("{detail}Group Key: {}", groups.join(", ")));
-                }
-            }
-            if let Operator::Membership {
-                restrictions: predicates,
-                ..
-            } = &step.op
-            {
-                if !predicates.is_empty() {
-                    lines.push(format!(
-                        "{detail}SubPlan Filter: {}",
-                        conjunction(predicates)
-                    ));
-                }
-            }
-            if step.fallbacks > 0
-                && matches!(step.op, Operator::Membership { .. } | Operator::Materialize)
-            {
-                lines.push(format!(
-                    "{detail}SubPlan Build Fallbacks: {} (rescan)",
-                    step.fallbacks
-                ));
-            }
-            if !step.filter.is_empty() {
-                lines.push(format!("{detail}Filter: {}", conjunction(&step.filter)));
-            }
+                };
+                lines.push(format!("{detail}{value}"));
+            });
             if let Some(n) = rejected {
                 lines.push(format!("{detail}Rows Removed by Filter: {n:.0}"));
             }
@@ -613,55 +373,43 @@ impl Plan {
         let mut plans: Vec<Value> = Vec::with_capacity(steps.len());
         for step in steps {
             let mut plan = json!({});
-            if matches!(
-                step.op,
-                Operator::Scan { disabled: true, .. }
-                    | Operator::Join { disabled: true, .. }
-                    | Operator::Aggregate { disabled: true, .. }
-            ) {
-                plan["Disabled"] = json!(true);
-            }
-            if step.fallbacks > 0
-                && matches!(step.op, Operator::Membership { .. } | Operator::Materialize)
-            {
-                plan["SubPlan Build Fallbacks"] = json!(step.fallbacks);
-                plan["Fallback Strategy"] = json!("Rescan");
-            }
-            if let Operator::Memoize { cache: Some(c), .. }
-            | Operator::Probe { cache: Some(c), .. } = &step.op
-            {
-                plan["Cache Hits"] = json!(c.hits);
-                plan["Cache Misses"] = json!(c.misses);
-                plan["Cache Overflows"] = json!(c.overflows);
-            }
-            match &step.op {
-                Operator::Modification(action) => {
-                    plan["Operation"] = json!(action.operation);
-                    plan["Parallel Aware"] = json!(false);
-                    plan["Async Capable"] = json!(false);
-                    if let Some(schema) = &action.schema {
-                        plan["Schema"] = json!(schema);
+            step.details(|field| {
+                use Detail::*;
+                match field {
+                    Text(key, value) => plan[key] = json!(value),
+                    List(key, items) | Names(key, items) => plan[key] = json!(items),
+                    Flag(key, value) => plan[key] = json!(value),
+                    Count(key, n) | RemovedCount(key, n) => plan[key] = json!(n),
+                    Removed(key, n) => plan[key] = json!(n),
+                    Rescan(key, n) => {
+                        plan[key] = json!(n);
+                        plan["Fallback Strategy"] = json!("Rescan");
                     }
-                    plan["Relation Name"] = json!(action.relation);
-                    plan["Alias"] = json!(action.alias.as_ref().unwrap_or(&action.relation));
-                    plan["Disabled"] = json!(false);
-                    if let Some(counts) = action.tuples {
-                        for (key, n) in [
-                            "Tuples Inserted",
-                            "Tuples Updated",
-                            "Tuples Deleted",
-                            "Tuples Skipped",
-                        ]
-                        .into_iter()
-                        .zip(counts)
-                        {
-                            plan[key] = json!(n);
+                    Sampling(method, percent, seed) => {
+                        plan["Sampling Method"] = json!(method);
+                        plan["Sampling Parameters"] = json!([percent]);
+                        if let Some(seed) = seed {
+                            plan["Repeatable Seed"] = json!(seed);
                         }
                     }
-                    if let Some(reads) = action.reads {
-                        plan["Shared Read Blocks"] = json!(reads);
+                    Cache(c) => {
+                        plan["Cache Hits"] = json!(c.hits);
+                        plan["Cache Misses"] = json!(c.misses);
+                        plan["Cache Overflows"] = json!(c.overflows);
                     }
-                    if !action.targets.is_empty() {
+                    Runs(sorted, ordered) => {
+                        plan["Sort Runs"] = json!(sorted);
+                        plan["Presorted Runs"] = json!(ordered);
+                    }
+                    Sort(stats) => {
+                        plan["Sort Method"] = json!(stats.method);
+                        plan["Sort Space Used"] = json!(stats.space_kb);
+                        plan["Sort Space Type"] = json!("Memory");
+                        if stats.spilled {
+                            plan["Spilled"] = json!(true);
+                        }
+                    }
+                    Targets(action) => {
                         plan["Target Tables"] = Value::Array(
                             action
                                 .targets
@@ -677,82 +425,55 @@ impl Plan {
                                 .collect(),
                         );
                     }
-                    for field in &action.details {
-                        match field {
-                            ActionDetail::Text(key, text) => plan[*key] = json!(text),
-                            ActionDetail::Count(key, n) | ActionDetail::Removed(key, n) => {
-                                plan[*key] = json!(n)
-                            }
-                            ActionDetail::Arbiters(names) => {
-                                plan["Conflict Arbiter Indexes"] = json!(names)
-                            }
+                    Tuples(counts) => {
+                        for (key, n) in [
+                            "Tuples Inserted",
+                            "Tuples Updated",
+                            "Tuples Deleted",
+                            "Tuples Skipped",
+                        ]
+                        .into_iter()
+                        .zip(counts)
+                        {
+                            plan[key] = json!(n);
                         }
                     }
-                }
-                Operator::Sample {
-                    method,
-                    percent,
-                    seed,
-                } => {
-                    plan["Sampling Method"] = json!(method);
-                    plan["Sampling Parameters"] = json!([percent]);
-                    if let Some(seed) = seed {
-                        plan["Repeatable Seed"] = json!(seed);
+                    Sets(sets) => {
+                        plan["Grouping Sets"] = Value::Array(
+                            sets.iter()
+                                .map(|set| {
+                                    let mut entry = json!({});
+                                    if !set.sort.is_empty() {
+                                        entry["Sort Key"] = json!(set.sort);
+                                    }
+                                    entry[if set.hash { "Hash Keys" } else { "Group Keys" }] =
+                                        json!([set.keys]);
+                                    entry
+                                })
+                                .collect(),
+                        );
                     }
                 }
-                Operator::BitmapCombine { .. } => {}
-                Operator::BitmapIndex { name, condition } => {
-                    plan["Index Name"] = json!(name);
-                    if let Some(condition) = condition {
-                        plan["Index Cond"] = json!(condition);
+            });
+            match &step.op {
+                Operator::Modification(action) => {
+                    plan["Operation"] = json!(action.operation);
+                    plan["Parallel Aware"] = json!(false);
+                    plan["Async Capable"] = json!(false);
+                    if let Some(schema) = &action.schema {
+                        plan["Schema"] = json!(schema);
+                    }
+                    plan["Relation Name"] = json!(action.relation);
+                    plan["Alias"] = json!(action.alias.as_ref().unwrap_or(&action.relation));
+                    plan["Disabled"] = json!(false);
+                    if let Some(reads) = action.reads {
+                        plan["Shared Read Blocks"] = json!(reads);
                     }
                 }
-                Operator::Window {
-                    definition,
-                    run,
-                    pass,
-                } => {
-                    plan["Window"] = json!(definition);
-                    if !run.is_empty() {
-                        plan["Run Condition"] = json!(conjunction(run));
-                    }
-                    if *pass {
-                        plan["Pass Through"] = json!(true);
-                    }
-                }
-                Operator::ReplacedAggregate(replaced) => plan["Replaces"] = json!(replaced),
-                Operator::Gate(test) => plan["One-Time Filter"] = json!(test),
-                Operator::EmptyJoin(names) => {
-                    plan["Replaces"] = json!(format!("Join on {names}"));
-                    plan["One-Time Filter"] = json!("false");
-                }
-                Operator::EmptyScan(alias) => {
-                    plan["Replaces"] = json!(format!("Scan on {}", quote(alias.clone())));
-                    plan["One-Time Filter"] = json!("false");
-                }
-                Operator::Gather {
-                    planned,
-                    launched,
-                    single,
-                    ..
-                } => {
-                    plan["Workers Planned"] = json!(planned);
-                    if let Some(n) = launched {
-                        plan["Workers Launched"] = json!(n);
-                    }
-                    if *single {
-                        plan["Single Copy"] = json!(true);
-                    }
-                }
+                Operator::BitmapIndex { name, .. } => plan["Index Name"] = json!(name),
                 Operator::SetOp { command, hashed } => {
                     plan["Command"] = json!(command.command());
                     plan["Strategy"] = json!(if *hashed { "Hashed" } else { "Sorted" });
-                }
-                Operator::Recursive(union) => {
-                    plan["Distinct"] = json!(union.distinct);
-                    for (key, value) in &union.traversal {
-                        plan[*key] = json!(value);
-                    }
                 }
                 Operator::Transition { name, alias } => {
                     plan["Tuplestore Name"] = json!(name);
@@ -766,67 +487,18 @@ impl Plan {
                     name,
                     schema,
                     alias,
-                    call,
+                    ..
                 } => {
                     plan["Function Name"] = json!(name);
                     plan["Alias"] = json!(alias);
                     if let Some(schema) = schema {
                         plan["Schema"] = json!(schema);
                     }
-                    if let Some(call) = call {
-                        plan["Function Call"] = json!(call);
-                    }
-                }
-                Operator::Probe {
-                    strategy,
-                    condition,
-                    ..
-                } => {
-                    plan["Strategy"] = json!(strategy);
-                    plan["Probe Cond"] = json!(condition);
-                }
-                Operator::Hash if step.fallbacks > 0 => {
-                    plan["Hash Build Fallbacks"] = json!(step.fallbacks);
-                }
-                Operator::Memoize { keys, mode, .. } => {
-                    plan["Cache Key"] = json!(keys.join(", "));
-                    plan["Cache Mode"] = json!(mode);
                 }
                 Operator::Values(alias) | Operator::Subquery(alias) => plan["Alias"] = json!(alias),
                 Operator::Append { parallel } => {
                     if *parallel {
                         plan["Parallel Aware"] = json!(true);
-                    }
-                }
-                Operator::MergeOrder { keys, runs } => {
-                    plan["Sort Mode"] = json!("If Needed");
-                    plan["Sort Key"] = json!(keys);
-                    if let Some((sorted, ordered)) = runs {
-                        plan["Sort Runs"] = json!(sorted);
-                        plan["Presorted Runs"] = json!(ordered);
-                    }
-                }
-                Operator::MergeAppend(keys) => {
-                    if !keys.is_empty() {
-                        plan["Sort Key"] = json!(keys);
-                    }
-                }
-                Operator::Sort {
-                    keys,
-                    presorted,
-                    stats,
-                } => {
-                    plan["Sort Key"] = json!(keys);
-                    if *presorted > 0 {
-                        plan["Presorted Key"] = json!(keys[..*presorted]);
-                    }
-                    if let Some(stats) = stats {
-                        plan["Sort Method"] = json!(stats.method);
-                        plan["Sort Space Used"] = json!(stats.space_kb);
-                        plan["Sort Space Type"] = json!("Memory");
-                        if stats.spilled {
-                            plan["Spilled"] = json!(true);
-                        }
                     }
                 }
                 Operator::Scan {
@@ -842,24 +514,11 @@ impl Plan {
                     }
                     if let Some(index) = index.as_ref().filter(|idx| !idx.bitmap) {
                         plan["Index Name"] = json!(index.name);
-                        if let Some(condition) = &index.condition {
-                            plan["Index Cond"] = json!(condition);
-                        }
                         plan["Scan Direction"] = json!(if index.backward {
                             "Backward"
                         } else {
                             "Forward"
                         });
-                    }
-                    if let Some(condition) = index
-                        .as_ref()
-                        .filter(|idx| idx.bitmap)
-                        .and_then(|idx| idx.condition.as_ref())
-                    {
-                        plan["Recheck Cond"] = json!(condition);
-                        if let Some(n) = index.as_ref().and_then(|idx| idx.recheck_removed) {
-                            plan["Rows Removed by Index Recheck"] = json!(n);
-                        }
                     }
                     plan["Relation Name"] = json!(name);
                     plan["Alias"] = json!(alias);
@@ -867,59 +526,9 @@ impl Plan {
                         plan["Schema"] = json!(schema);
                     }
                 }
-                Operator::Join {
-                    kind,
-                    algorithm,
-                    residual,
-                    unique,
-                    rejected,
-                    ..
-                } => {
-                    if *unique {
-                        plan["Inner Unique"] = json!(true);
-                    }
-                    plan["Join Type"] = json!(kind);
-                    if let Algorithm::Merge(keys) = algorithm {
-                        if !keys.is_empty() {
-                            plan["Merge Cond"] = json!(conjunction(keys));
-                        }
-                    }
-                    if let Algorithm::Hash(keys) = algorithm {
-                        plan["Hash Cond"] = json!(conjunction(keys));
-                    }
-                    if let Algorithm::NestedLoop {
-                        ordered_lookup: Some(condition),
-                    } = algorithm
-                    {
-                        plan["Ordered Lookup Cond"] = json!(condition);
-                    }
-                    if !residual.is_empty() {
-                        plan["Join Filter"] = json!(conjunction(residual));
-                        if let Some(n) = rejected {
-                            plan["Rows Removed by Join Filter"] = json!(n);
-                        }
-                    }
-                    let n = step.fallbacks;
-                    if let Some(label) = algorithm.fallback_label().filter(|_| n > 0) {
-                        plan[label] = json!(n);
-                        plan["Fallback Strategy"] = json!("Rescan");
-                    }
-                }
-                Operator::Membership {
-                    restrictions: predicates,
-                    ..
-                } => {
-                    if !predicates.is_empty() {
-                        plan["SubPlan Filter"] = json!(conjunction(predicates));
-                    }
-                }
-                Operator::Group(keys) => plan["Group Key"] = json!(keys),
+                Operator::Join { kind, .. } => plan["Join Type"] = json!(kind),
                 Operator::Aggregate {
-                    phase,
-                    strategy,
-                    groups,
-                    sets,
-                    ..
+                    phase, strategy, ..
                 } => {
                     plan["Partial Mode"] = json!(match phase {
                         super::aggregate::Phase::Simple => "Simple",
@@ -932,56 +541,32 @@ impl Plan {
                         Aggregation::Hashed => "Hashed",
                         Aggregation::Mixed => "Mixed",
                     });
-                    if !sets.is_empty() {
-                        plan["Grouping Sets"] = Value::Array(
-                            sets.iter()
-                                .map(|set| {
-                                    let mut entry = json!({});
-                                    if !set.sort.is_empty() {
-                                        entry["Sort Key"] = json!(set.sort);
-                                    }
-                                    entry[if set.hash { "Hash Keys" } else { "Group Keys" }] =
-                                        json!([set.keys]);
-                                    entry
-                                })
-                                .collect(),
-                        );
-                    }
-                    if !groups.is_empty() {
-                        plan["Group Key"] = json!(groups);
-                    }
-                }
-                Operator::Limit(ties) => {
-                    if !ties.is_empty() {
-                        plan["With Ties"] = json!(ties);
-                    }
-                }
-                Operator::LockRows {
-                    targets,
-                    mode,
-                    wait,
-                    skipped,
-                } => {
-                    plan["Row Marks"] = json!(targets);
-                    plan["Lock Mode"] = json!(mode);
-                    plan["Wait Policy"] = json!(wait);
-                    if let Some(n) = skipped {
-                        plan["Rows Skipped by Lock"] = json!(n);
-                    }
                 }
                 Operator::Result
+                | Operator::Sample { .. }
                 | Operator::ProjectSet
                 | Operator::Unique
                 | Operator::Materialize
-                | Operator::Hash => {}
+                | Operator::Hash
+                | Operator::BitmapCombine { .. }
+                | Operator::Window { .. }
+                | Operator::ReplacedAggregate(_)
+                | Operator::Gate(_)
+                | Operator::EmptyJoin(_)
+                | Operator::EmptyScan(_)
+                | Operator::Gather { .. }
+                | Operator::Recursive(_)
+                | Operator::Probe { .. }
+                | Operator::Memoize { .. }
+                | Operator::MergeOrder { .. }
+                | Operator::MergeAppend(_)
+                | Operator::Sort { .. }
+                | Operator::Membership { .. }
+                | Operator::Group(_)
+                | Operator::Limit(_)
+                | Operator::LockRows { .. } => {}
             }
             plan["Node Type"] = Value::from(step.label());
-            if !step.output.is_empty() {
-                plan["Output"] = json!(step.output);
-            }
-            if !step.filter.is_empty() {
-                plan["Filter"] = json!(conjunction(&step.filter));
-            }
             match step.runtime.per_loop() {
                 Runtime::Measured {
                     rows,

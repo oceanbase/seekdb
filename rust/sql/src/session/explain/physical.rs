@@ -16,6 +16,7 @@
 //! bottom-up, while the physical plan remains borrowed for measurement.
 use super::mutation::{extend_fields, row_identity};
 mod aggregate;
+mod details;
 mod expressions;
 mod format;
 mod function;
