@@ -1,0 +1,25 @@
+--disable_query_log
+create table periods (id integer, span int4range);
+insert into periods values (1,'[3,7)'),(2,'[7,8]'),(3,'(9,)'),(4,'empty'),(5,null);
+create index periods_span_idx on periods using spgist (span);
+create index periods_expr_idx on periods using spgist (int4range(id,id+2));
+set enable_seqscan = off;
+select span from periods where span -|- int4range(7,10) order by span;
+select id, span from periods where span <@ int4range(2,9) order by id;
+select count(*) as contained from periods where int4range(id,id+2) <@ int4range(2,6);
+reset enable_seqscan;
+select range_agg(span) as combined, range_intersect_agg(span) as shared from periods;
+select range_agg(span) is null as no_input from periods where id<0;
+select range_agg(span) is null as null_input from periods where id=5;
+select range_agg(span) as empty_input from periods where id=4;
+select nummultirange(variadic '{}'::numrange[]) as none;
+select nummultirange(numrange(2.1,3.1),numrange(1.1,2.1)) as merged;
+select int8range(2147483648,2147483649,'[]') as wide;
+select upper(daterange('2024-02-28','2024-02-29','[]')) as leap_day;
+select tsrange('2000-01-01 08:00','2000-01-01 09:00') @> timestamp '2000-01-01 09:00' as at_end;
+create domain bounded_period as int4range check (upper(value)<10);
+select '[2,8]'::bounded_period @> 8 as has_eight;
+--error 23514
+select '[2,9]'::bounded_period;
+drop domain bounded_period;
+drop table periods;
