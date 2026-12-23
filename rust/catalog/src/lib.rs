@@ -37,7 +37,7 @@ pub use settings::LoginDefaults;
 pub use directory::{AdmissionGuard, Connection, Directory};
 pub mod partition;
 mod descriptor;
-pub use descriptor::{is_system_column, CMIN_COLUMN, CMAX_COLUMN, ROWID_ATTRIBUTE, ROWID_COLUMN, ROWID_NAME, TABLE_OID_COLUMN, TABLE_OID_NAME, XMAX_COLUMN, XMIN_COLUMN, XMIN_NAME};
+pub use descriptor::{is_system_column, CTID_COLUMN, CMIN_COLUMN, CMAX_COLUMN, ROWID_ATTRIBUTE, ROWID_COLUMN, ROWID_NAME, TABLE_OID_COLUMN, TABLE_OID_NAME, XMAX_COLUMN, XMIN_COLUMN, XMIN_NAME};
 mod edit;
 mod records;
 pub use records::{AggregateFinalModify, TypeDefinition};

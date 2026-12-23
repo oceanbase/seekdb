@@ -404,11 +404,11 @@ impl Returning {
             }
         }
         slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN]);
-        let needs_tid = analyzed.query.visit_returning_columns(|_, _, id| id == Some(crate::rows::CTID_COLUMN));
+        let needs_tid = analyzed.query.visit_returning_columns(|_, _, id| id == Some(catalog::CTID_COLUMN));
         let tid_start = slots.len();
         if needs_tid {
             // Current, OLD and NEW physical addresses precede the user images.
-            slots.extend([crate::rows::CTID_COLUMN, 0, 0]);
+            slots.extend([catalog::CTID_COLUMN, 0, 0]);
         }
         let image_start = slots.len();
         if !images.is_empty() {
@@ -552,7 +552,7 @@ impl Returning {
                             let id = var.catalog_id()?.0;
                             let slot = match id {
                                 catalog::TABLE_OID_COLUMN => target_width - 4 + version,
-                                crate::rows::CTID_COLUMN => tid_start + 1 + version,
+                                catalog::CTID_COLUMN => tid_start + 1 + version,
                                 _ => image_start + version * image_width + slots[..image_width].iter().position(|slot| *slot == id)?,
                             };
                             var.relation = query::RelationIndex(0);

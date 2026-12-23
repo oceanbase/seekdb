@@ -1,3 +1,8 @@
+QUERY PLAN
+Insert on pg_temp.versions
+  Output: old.ctid, new.ctid
+  ->  Result
+        Output: 1
 ctid	k
 (0,1)	1
 (0,2)	2

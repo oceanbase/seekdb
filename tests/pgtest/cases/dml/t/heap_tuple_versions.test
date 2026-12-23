@@ -6,6 +6,7 @@ alter table versions add column ctid int;
 alter table versions rename k to ctid;
 --error 42701
 create temporary table bad_locator(ctid int);
+explain (verbose, costs off) insert into versions values (1) returning old.ctid,new.ctid;
 insert into versions values (1),(2) returning ctid,k;
 begin;
 savepoint original;
