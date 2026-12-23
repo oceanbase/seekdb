@@ -25,7 +25,7 @@ QUERY = ("SELECT /*+ INDEX(items vi) */ id FROM items "
 
 
 @contextmanager
-def server(binary, directory, port, enabled):
+def server(binary, directory, port):
     command = [
         str(binary), "--nodaemon", "--base-dir", directory, "--port", str(port),
         "--log-level", "INFO",
@@ -33,7 +33,6 @@ def server(binary, directory, port, enabled):
         "--parameter", "datafile_maxsize=2G",
         "--parameter", "log_disk_size=2G",
         "--parameter", "memory_budget=2G",
-        "--parameter", f"_enable_vector_delta_checkpoint={str(enabled).lower()}",
     ]
     with subprocess.Popen(command, cwd=directory) as process:
         try:
@@ -119,11 +118,8 @@ def concurrent_first_reads(port, expected):
 
 
 def exercise(binary, directory, port, empty_base):
-    def start(enabled=True):
-        return server(binary, directory, port, enabled)
-
     log = Path(directory, "log", "seekdb.log")
-    with start() as cursor:
+    with server(binary, directory, port) as cursor:
         cursor.execute("CREATE TABLE items(id INT PRIMARY KEY, v VECTOR(3)) ORGANIZATION INDEX")
         if not empty_base:
             cursor.execute("INSERT INTO items VALUES (1,'[1,0,0]'),(2,'[2,0,0]')")
@@ -132,7 +128,7 @@ def exercise(binary, directory, port, empty_base):
         first = wait_for_checkpoint(cursor)
 
     offset = log.stat().st_size
-    with start() as cursor:
+    with server(binary, directory, port) as cursor:
         # No tail. A restored graph must remain writable.
         check_query(cursor, (3, 4, 5, 6) if empty_base else (1, 2, 3, 4))
         verify_replay(directory, first, 0, offset)
@@ -150,7 +146,7 @@ def exercise(binary, directory, port, empty_base):
 
     expected = (2001, 6, 4, 5) if empty_base else (2001, 6, 1, 2)
     offset = log.stat().st_size
-    with start() as cursor:
+    with server(binary, directory, port) as cursor:
         # The committed tail must override old membership. Rolled-back vertices
         # must not enter the visible candidate set.
         if empty_base:
@@ -166,7 +162,7 @@ def exercise(binary, directory, port, empty_base):
             raise AssertionError("failed to damage test checkpoint")
 
     offset = log.stat().st_size
-    with start() as cursor:
+    with server(binary, directory, port) as cursor:
         check_query(cursor, expected)
         verify_replay(directory, first, 1026, offset)
         cursor.execute(f"UPDATE {CHECKPOINTS} SET payload_checksum=payload_checksum ^ 1 "
@@ -174,15 +170,20 @@ def exercise(binary, directory, port, empty_base):
         if cursor.rowcount == 0:
             raise AssertionError("previous generation was not retained")
 
-    with start() as cursor:
+    with server(binary, directory, port) as cursor:
         check_query(cursor, expected)
-    with start(enabled=False) as cursor:
+        # A cold start without any saved generation must also replay the Delta.
+        cursor.execute(f"DELETE FROM {CHECKPOINTS}")
+        if cursor.rowcount == 0:
+            raise AssertionError("no checkpoints to remove")
+
+    with server(binary, directory, port) as cursor:
         check_query(cursor, expected)
 
 
 def exercise_deletes(binary, directory, port):
     # A Delta with only tombstones has no graph bytes to deserialize.
-    with server(binary, directory, port, True) as cursor:
+    with server(binary, directory, port) as cursor:
         cursor.execute("CREATE TABLE items(id INT PRIMARY KEY, v VECTOR(3)) ORGANIZATION INDEX")
         insert_batch(cursor, 1)
         cursor.execute("INSERT INTO items VALUES (1025,'[1025,0,0]'),(1026,'[1026,0,0]'),"
@@ -191,20 +192,20 @@ def exercise_deletes(binary, directory, port):
         cursor.execute("DELETE FROM items WHERE id<=1024")
         generation = wait_for_checkpoint(cursor)
 
-    with server(binary, directory, port, True) as cursor:
+    with server(binary, directory, port) as cursor:
         check_query(cursor, (1025, 1026, 1027, 1028))
         verify_replay(directory, generation, 0)
 
 
 def exercise_async(binary, directory, port):
-    with server(binary, directory, port, True) as cursor:
+    with server(binary, directory, port) as cursor:
         cursor.execute("CREATE TABLE items(id INT PRIMARY KEY, v VECTOR(3)) ORGANIZATION HEAP")
         cursor.execute("CREATE VECTOR INDEX vi ON items(v) "
                        "WITH(distance=l2,type=hnsw,lib=vsag,sync_mode=async)")
         insert_batch(cursor, 1)
         generation = wait_for_checkpoint(cursor)
 
-    with server(binary, directory, port, True) as cursor:
+    with server(binary, directory, port) as cursor:
         check_query(cursor, (1, 2, 3, 4))
         verify_replay(directory, generation, 0)
         # Crash before waiting for consumption. A restored graph must not
@@ -212,7 +213,7 @@ def exercise_async(binary, directory, port):
         cursor.execute("INSERT INTO items VALUES (2000,'[0.1,0,0]'),(2001,'[0.2,0,0]')")
 
     expected = (2000, 2001, 1, 2)
-    with server(binary, directory, port, True) as cursor:
+    with server(binary, directory, port) as cursor:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             cursor.execute(QUERY)

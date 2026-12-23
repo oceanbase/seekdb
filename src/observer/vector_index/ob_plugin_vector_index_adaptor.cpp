@@ -2027,7 +2027,7 @@ int ObPluginVectorIndexAdaptor::inherit_index_id_watermarks_from(ObPluginVectorI
       }
       // A private replacement may have a different set of Delta nodes. The
       // first read must verify durable rows committed during the switch.
-      if (!DeltaCheckpoint::enabled_for(*this) && old_last_read_scn.is_valid()
+      if (!DeltaCheckpoint::supports(*this) && old_last_read_scn.is_valid()
           && old_last_read_scn > incr_data_->last_read_scn_) {
         incr_data_->last_read_scn_.atomic_set(old_last_read_scn);
       }

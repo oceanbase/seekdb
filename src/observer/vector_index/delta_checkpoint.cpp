@@ -62,15 +62,6 @@ struct DeltaHeader
   int64_t delete_bytes_ = 0;
 };
 
-bool supports_delta_checkpoint(ObPluginVectorIndexAdaptor &adapter)
-{
-  const auto *param = static_cast<const ObVectorIndexParam *>(adapter.get_algo_data());
-  return param != nullptr && param->type_ == VIAT_HNSW && param->dim_ > 0
-      && param->extra_info_actual_size_ == 0 && !adapter.is_hybrid_index()
-      && adapter.is_inc_tablet_valid() && adapter.is_vbitmap_tablet_valid()
-      && adapter.is_data_tablet_valid() && adapter.is_snap_tablet_valid();
-}
-
 // DAS may reach this code before loading the Base. Read the durable key at
 // the same version as the query, never the adapter's temporary prefix.
 int read_checkpoint_key(ObPluginVectorIndexAdaptor &adapter, SCN scn, DeltaCheckpointKey &key)
@@ -387,7 +378,7 @@ int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorInde
     if (OB_FAIL(encode_checkpoint(adapter, *view.get_bitmaps(), header, buffer, blob, changes))) {
     } else if (OB_FAIL(manager.get_adapter_inst_guard(adapter.get_inc_tablet_id(), current))) {
     } else if (current.get_adatper() != &adapter || data != adapter.get_incr_data()
-               || !manager.is_leader() || !config::_enable_vector_delta_checkpoint()) {
+               || !manager.is_leader()) {
       ret = OB_EAGAIN;
     } else if (OB_FAIL(DeltaCheckpointStore::publish(key, generation, blob))) {
     } else {
@@ -410,7 +401,7 @@ int DeltaCheckpoint::catch_up(ObPluginVectorIndexAdaptor &previous,
                               ObPluginVectorIndexAdaptor &replacement, SCN base_scn)
 {
   int ret = OB_SUCCESS;
-  if (!enabled_for(replacement) || !replacement.is_complete()) {
+  if (!supports(replacement) || !replacement.is_complete()) {
     return ret;
   }
   const auto &param = *static_cast<ObVectorIndexParam *>(replacement.get_algo_data());
@@ -460,7 +451,7 @@ int DeltaCheckpoint::catch_up(ObPluginVectorIndexAdaptor &previous,
 
 void DeltaCheckpoint::run(ObPluginVectorIndexMgr &manager)
 {
-  if (!config::_enable_vector_delta_checkpoint() || !manager.is_leader()) {
+  if (!manager.is_leader()) {
     return;
   }
   int ret = OB_SUCCESS;
@@ -482,7 +473,7 @@ void DeltaCheckpoint::run(ObPluginVectorIndexMgr &manager)
     auto &adapter = *guard.get_adatper();
     auto *data = adapter.get_incr_data();
     if (adapter.get_inc_tablet_id() != tablet || data == nullptr || !adapter.is_complete()
-        || !supports_delta_checkpoint(adapter)) {
+        || !supports(adapter)) {
       continue;
     }
     const int64_t since = ATOMIC_LOAD(&data->checkpoint_dirty_since_);
@@ -499,16 +490,20 @@ void DeltaCheckpoint::run(ObPluginVectorIndexMgr &manager)
   }
 }
 
-bool DeltaCheckpoint::enabled_for(ObPluginVectorIndexAdaptor &adapter)
+bool DeltaCheckpoint::supports(ObPluginVectorIndexAdaptor &adapter)
 {
-  return config::_enable_vector_delta_checkpoint() && supports_delta_checkpoint(adapter);
+  const auto *param = static_cast<const ObVectorIndexParam *>(adapter.get_algo_data());
+  return param != nullptr && param->type_ == VIAT_HNSW && param->dim_ > 0
+      && param->extra_info_actual_size_ == 0 && !adapter.is_hybrid_index()
+      && adapter.is_inc_tablet_valid() && adapter.is_vbitmap_tablet_valid()
+      && adapter.is_data_tablet_valid() && adapter.is_snap_tablet_valid();
 }
 
 bool DeltaCheckpoint::needs_replay(ObPluginVectorIndexAdaptor &adapter)
 {
   auto *data = adapter.get_incr_data();
   return data != nullptr && !data->is_inited() && !ATOMIC_LOAD(&data->checkpoint_probed_)
-      && enabled_for(adapter);
+      && supports(adapter);
 }
 
 bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
@@ -573,7 +568,7 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
       TCWLockGuard graph_guard(data.checkpoint_lock_);
       TCWLockGuard mem_guard(data.mem_data_rwlock_);
       if (adapter.get_incr_data() != &data || data.is_inited() || data.index_ != nullptr
-          || data.bitmap_ != nullptr || !config::_enable_vector_delta_checkpoint()) {
+          || data.bitmap_ != nullptr) {
         break;
       }
       auto &source = *candidate.incr_data_;
