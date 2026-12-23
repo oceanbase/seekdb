@@ -64,7 +64,7 @@ pub fn plan_merge(db: &StorageEngine, id: TabletId, sweep: bool) -> Option<impl 
         .plan_history(&db.engine, id, sweep)
         .unwrap()?;
     Some(move || {
-        db.tablets.execute_history(db.engine.reader(), plan).unwrap();
+        db.tablets.execute_history(&db.engine, plan).unwrap();
     })
 }
 

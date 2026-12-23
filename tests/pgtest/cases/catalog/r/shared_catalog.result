@@ -1,5 +1,6 @@
-oid	datname	datdba	datallowconn	dattablespace	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
-5	test	10	t	1663	6	b	C	C	C	NULL	NULL
+oid	datname	datdba	datistemplate	datallowconn	dattablespace	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
+5	test	10	f	t	1663	6	b	C	C	C	NULL	NULL
+6	postgres	10	f	t	1663	6	b	C	C	C	NULL	NULL
 oid	rolname	rolsuper	rolinherit	rolcanlogin
 10	root	t	t	t
 3374	pg_read_all_settings	f	t	f
@@ -10,13 +11,19 @@ oid	rolname	rolsuper	rolinherit	rolcanlogin
 oid	roleid	member	grantor	admin_option	inherit_option	set_option
 dbid	classid	objid	objsubid	refclassid	refobjid	deptype
 0	1262	5	0	1260	10	o
+0	1262	6	0	1260	10	o
 datname	datallowconn	dbid	classid	refclassid	rolname	deptype
+postgres	t	0	1262	1260	root	o
 shared_probe	t	0	1262	1260	root	o
 test	t	0	1262	1260	root	o
 datname	datallowconn	dbid	classid	refclassid	rolname	deptype
+postgres	t	0	1262	1260	root	o
 shared_probe	t	0	1262	1260	root	o
 test	t	0	1262	1260	root	o
 objid
 datname	datallowconn	dbid	classid	refclassid	rolname	deptype
+postgres	t	0	1262	1260	root	o
 shared_probe	t	0	1262	1260	root	o
 test	t	0	1262	1260	root	o
+current_database	datistemplate	datallowconn
+postgres	f	t

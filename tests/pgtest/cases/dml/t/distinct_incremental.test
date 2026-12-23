@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create table pairs(x int, y int, z int);
+insert into pairs select i%7,i%3,i%11 from generate_series(1,1000) as i;
+create index pairs_xy on pairs(x,y);
+analyze pairs;
+set enable_hashagg to off;
+explain (costs off) select distinct on (y,x) x,y from (select * from pairs order by x) s;
+explain (costs off) select distinct on (y,x) x,y from (select * from pairs order by x,z,y) s order by y,x,z;
+select distinct on (y,x) x,y,z from (select * from pairs order by x,z,y) s order by y,x,z limit 4;
+insert into pairs values (null,null,1),(null,1,90),(null,1,4),(null,3,9),(null,null,2);
+select distinct on (x,y) x,y,z from (select * from pairs order by x desc nulls first) s order by x desc nulls first,y,z limit 5;
+select distinct on (x,y) x,y,z from (select * from pairs order by x) s order by x,y,z desc limit 6 offset 1;
+rollback;

@@ -145,6 +145,9 @@ impl Datum {
         if let Ok(Some(n)) = value.as_i64() {
             return Ok(Self::Number(n));
         }
+        if let Ok(Some(float)) = value.as_float() {
+            return Ok(Self::Float(values::float_key(float)));
+        }
         if let Ok(Some(bytes)) = value.as_bytes() {
             return Ok(Self::Text(bytes.to_vec()));
         }
@@ -156,6 +159,18 @@ impl Datum {
 }
 
 impl PartitionMap {
+    pub(crate) fn native_keys(&self, keys: &[super::PartitionJoinKey<'_>]) -> bool {
+        use super::{KeyOrder, PartitionJoinKey};
+        !keys.is_empty()
+            && self.sources.len() == keys.len()
+            && self.orders.iter().all(|order| matches!(order, KeyOrder::Native))
+            && self.sources.iter().zip(keys).all(|(source, key)| match (source, key) {
+                (Source::Slot(i), PartitionJoinKey::Slot(j)) => i == j,
+                (Source::Computed(program), PartitionJoinKey::Expression(expr)) => &program.expression == *expr,
+                _ => false,
+            })
+    }
+
     pub(super) fn load(
         reader: Reader<'_>,
         class: &Class,
@@ -215,7 +230,7 @@ impl PartitionMap {
                         live.clone().map(|c| c.definition.storage.id).collect()
                     });
                     for (slot, id) in ids.iter().enumerate() {
-                        if !matches!(expr, query::Expr::Call { function: query::Function::WholeRow(_), .. })
+                        if !matches!(expr, query::Expr::Call { function: query::Function::WholeRow(..), .. })
                             && expr.references_column(query::CatalogColumnId(*id)) {
                             expression_slots.insert(slot);
                         }
@@ -249,6 +264,7 @@ impl PartitionMap {
         slots.extend(expression_slots);
         slots.sort_unstable();
         Ok(Self {
+            relation_oid: class.oid,
             relation: class.relname.clone(),
             key_label: labels.join(", "),
             strategy: p.strategy()?,

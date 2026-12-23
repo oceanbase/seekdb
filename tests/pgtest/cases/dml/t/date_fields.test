@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT make_date(-1,2,29) AS leap_bc, make_time(23,59,60) AS carry, make_time(9,8,7.000001) AS fractional;
+SELECT date '0001-01-01' - date '0001-12-31 BC' AS days, date '5874897-12-31' - date '4714-11-24 BC' AS span;
+SELECT date 'infinity' - 100 AS future, date '-infinity' + 3000 AS past, isfinite(date '2000-01-01') AS finite;
+SELECT extract(century FROM date '0101-01-01 BC') AS c, extract(decade FROM date '0012-01-01 BC') AS d, extract(millennium FROM date '1000-01-01 BC') AS m;
+SELECT extract(week FROM date '2021-01-01') AS w, extract(isoyear FROM date '2021-01-01') AS y, extract(doy FROM date '2000-12-31') AS ordinal;
+SELECT extract(week FROM date '4714-11-24 BC') AS w, extract(isoyear FROM date '5874897-12-31') AS y;
+SELECT extract(julian FROM date 'J0') AS jd, date_part('epoch',date '1969-12-31') AS seconds, date_part('hour',date '2000-01-01') AS hr;
+SELECT extract(isoyear FROM date '-infinity') AS y, extract(isodow FROM date 'infinity') AS dow, isfinite(date '-infinity') AS finite;
+--error 22008
+SELECT make_date(0,1,1);
+--error 22008
+SELECT make_time(24,0,1);
+--error 22008
+SELECT date 'infinity' - date '2011-01-01';
+--error 22008
+SELECT date '5874897-12-31' + 1;

@@ -1,0 +1,21 @@
+--disable_query_log
+create temp table ranks (p int, id int, v int);
+insert into ranks values (1,1,10),(1,2,10),(1,3,30),(1,4,null),(1,5,40),(2,6,90);
+select id, rank() over w, dense_rank() over w, percent_rank() over w, cume_dist() over w from ranks window w as (partition by p order by v) order by id;
+select id, ntile(3) over w, ntile(9) over w, ntile(null) over w from ranks window w as (partition by p order by id) order by id;
+select id, lag(v) over w, lag(v, id%3) over w, lead(v, -1, -100) over w, lead(v, 2) over w, lag(v, null, -3) over w from ranks window w as (partition by p order by id) order by id;
+select id, lag(v, 1, 0.7) over w, lead(v+1, 1, -1.4) over w from ranks window w as (partition by p order by id) order by id;
+select id, first_value(v) over w, last_value(v) over w, nth_value(v,2) over w from ranks window w as (partition by p order by id) order by id;
+select id, rank() over w, sum(v) over w, last_value(v) over w, nth_value(v,2) over w from ranks window w as (partition by p order by v) order by id;
+--error 22014
+select ntile(0) over () from ranks;
+--error 22016
+select nth_value(id,0) over (order by id) from ranks;
+select id, nth_value(id,null) over (),ntile(2) over () from ranks order by id limit 1;
+select id, row_number() over (partition by p order by id rows between 1 preceding and current row), lead(v) over (partition by p order by id) from ranks order by id;
+drop table ranks;
+select n,rank() over w, dense_rank() over w, percent_rank() over w, cume_dist() over w from generate_series(1,2100) as n window w as (order by n/1025) order by n limit 4 offset 1022;
+select n, lag(n,1024) over w, lead(n,1024) over w, nth_value(n,1024) over w from generate_series(1,2100) as n window w as (order by n) limit 4 offset 1022;
+select n,lag(n, 1, 0.7) over w,lead(n, 2, -0.4) over w from generate_series(1,3) as n window w as (order by n);
+select n, ntile(1) over w,ntile(2) over w,ntile(3) over w,ntile(4) over w from generate_series(1,7) as n window w as (order by n);
+select n,lag(n, 1) over w,rank() over w,lead(n,1) over w from generate_series(1,6) as n window w as (partition by n%2 order by n);

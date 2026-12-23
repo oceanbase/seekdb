@@ -20,9 +20,25 @@ use storage_row::TabletId;
 pub enum IndexEncoding {
     Signed,
     Tuple,
+    JsonbPath,
+    JsonbOps,
+    Trigram,
+    IntArray,
+    TextPrefix,
+    TextRange,
+    ExclusionOps(sql_types::postgres::ExclusionOps),
+    ScalarHash,
+    RecordHash,
+    RecordArray,
     BigEndianPrefix,
     NamePrefix,
     PackedColumn,
+}
+
+impl IndexEncoding {
+    pub fn inverted(self) -> bool {
+        matches!(self, Self::JsonbOps | Self::JsonbPath | Self::Trigram | Self::IntArray | Self::RecordArray)
+    }
 }
 
 /// The base write and every maintained index for a single physical leaf.
@@ -42,11 +58,14 @@ pub struct IndexTarget {
     pub nulls_not_distinct: bool,
 }
 
+mod trigram;
+pub use trigram::like_trigram;
 mod keys;
-pub use keys::{append as append_key, CoveringKey, equality_key, KeyFormat, KeyPart, RecordKey, UniqueProbe};
+pub use keys::{scalar_hash, append as append_key, append_formatted, CoveringKey, equality_key, integer_array, integer_array_key, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
 mod expression;
-pub use expression::{RowExpression, RowTransform};
+pub use expression::{RowCall, RowExpression, RowTransform};
 mod codec;
+mod toast;
 
 pub use codec::{decode_default, set_missing_value, key, row_key, RowCodec};
 
@@ -66,6 +85,8 @@ pub enum Error {
     NotNull { slot: usize },
     #[error("duplicate key")]
     DuplicateKey { tablet: TabletId },
+    #[error("conflicting exclusion key")]
+    ExclusionConflict { tablet: TabletId, attempted: Vec<String>, existing: Vec<String> },
     #[error("row storage failed: {0}")]
     Engine(error::Error),
 }

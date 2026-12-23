@@ -294,6 +294,10 @@ impl EffectBatch {
         Ok(())
     }
 
+    pub(crate) fn last_mut(&mut self) -> Option<&mut StorageEffect<Box<[u8]>>> {
+        self.effects.last_mut()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &StorageEffect<Box<[u8]>>> {
         self.effects.iter()
     }

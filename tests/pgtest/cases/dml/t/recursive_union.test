@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE edge_union(src int, dest int);
+INSERT INTO edge_union VALUES (1,2),(1,2),(1,3),(2,4),(3,4),(4,1),(4,NULL),(4,NULL);
+WITH RECURSIVE reachable(k) AS (
+ SELECT dest FROM edge_union WHERE src=1
+ UNION
+ SELECT e.dest FROM edge_union e JOIN reachable r ON e.src=r.k
+) SELECT k FROM reachable ORDER BY k NULLS LAST;
+SELECT EXISTS(WITH RECURSIVE cycle_check(k) AS (
+ SELECT dest FROM edge_union WHERE src=1
+ UNION
+ SELECT e.dest FROM edge_union e JOIN cycle_check c ON e.src=c.k
+) SELECT 1 FROM cycle_check WHERE k=1) AS has_cycle;
+DELETE FROM edge_union WHERE dest=1;
+SELECT (EXISTS(WITH RECURSIVE cycle_check(k) AS (
+ SELECT dest FROM edge_union WHERE src=1
+ UNION
+ SELECT e.dest FROM edge_union e JOIN cycle_check c ON e.src=c.k
+) SELECT 1 FROM cycle_check WHERE k=1))::boolean AS has_cycle;
+WITH RECURSIVE paths(k) AS (
+ SELECT dest FROM edge_union WHERE src=1
+ UNION ALL
+ SELECT e.dest FROM edge_union e JOIN paths p ON e.src=p.k
+) SELECT count(*) AS paths FROM paths;
+DROP TABLE edge_union;
+SELECT EXISTS(SELECT 1 WHERE false UNION ALL SELECT 2) AS second_branch;
+SELECT EXISTS(SELECT 1 WHERE false UNION ALL SELECT 2 WHERE false) AS neither;

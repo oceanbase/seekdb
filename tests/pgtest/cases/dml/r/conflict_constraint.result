@@ -1,0 +1,15 @@
+i	j
+1	3
+k	tag	n
+1	NULL	11
+k	tag	n
+1	x	22
+1	NULL	11
+2	NULL	44
+k	tag	n
+1	NULL	11
+k	tag	n
+1	x	22
+2	NULL	44
+nullable_rows
+2

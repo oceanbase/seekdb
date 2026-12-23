@@ -1,0 +1,14 @@
+--disable_query_log
+create domain tiny_words varchar(4)[2][3];
+create domain small_nums numeric(4,2)[1];
+select typname,typtypmod from pg_type where typname in ('tiny_words','small_nums') order by typname;
+create table typed_arrays(a tiny_words,b small_nums);
+insert into typed_arrays values ('{{"a","b"}}','{3.145,12.1}');
+--error 22001
+insert into typed_arrays values ('{toolong}',null);
+--error 22003
+insert into typed_arrays values (null,'{135}');
+select * from typed_arrays;
+drop table typed_arrays;
+drop domain small_nums;
+drop domain tiny_words;

@@ -1,0 +1,40 @@
+--disable_query_log
+SELECT oid,proname,prorettype,proisstrict,provolatile,proretset,proargtypes,proallargtypes,proargmodes,proargnames
+FROM pg_catalog.pg_proc WHERE oid IN (6210,6211) ORDER BY oid;
+SELECT pg_input_is_valid(NULL, 'invalid_name') AS null_value, pg_input_is_valid('1', NULL) AS null_type;
+SELECT * FROM pg_input_error_info(NULL, 'integer');
+SELECT * FROM pg_input_error_info('42', 'int');
+SELECT pg_catalog.pg_input_error_info('invalid', 'boolean') AS info;
+SELECT (pg_input_error_info('invalid','bool')).sql_error_code AS code;
+SELECT message,sql_error_code FROM pg_catalog.pg_input_error_info('𝄞猫x', 'character varying(2)');
+SELECT pg_input_is_valid('𝄞猫 ', 'character varying(2)') AS padded,
+       pg_input_is_valid('𝄞猫x', 'char(2)') AS too_long,
+       pg_input_is_valid('abc', '"char"') AS internal_char,
+       pg_input_is_valid('ab','bpchar') AS no_limit;
+SELECT pg_input_is_valid('{1, 2}', 'integer[]') AS valid_array, pg_input_is_valid('{1, x}', 'int[]') AS bad_array;
+SELECT * FROM pg_input_error_info('01 01XYZ 3', 'oidvector');
+SELECT * FROM pg_input_error_info('4294967296', 'pg_catalog.oid');
+--error 42704
+SELECT * FROM pg_input_error_info('x', 'bogus_type_name');
+--error 22023
+SELECT pg_input_is_valid('a', 'varchar(0)');
+--error 42601
+SELECT pg_input_is_valid('3', 'int; SELECT 1');
+CREATE TABLE probes(id int, v text, target text);
+INSERT INTO probes VALUES (1, '0xff', 'oid'), (2, 'FF', 'oid'), (3, 't', 'boolean'), (4, 'oops', 'integer'), (5, NULL, 'text');
+SELECT id, pg_input_is_valid(v,target) AS valid FROM probes ORDER BY id;
+SELECT id, i.message, i.sql_error_code FROM probes CROSS JOIN LATERAL pg_input_error_info(v,target) AS i ORDER BY id;
+PREPARE validate_input(text,text) AS SELECT pg_input_is_valid($1,$2) AS valid;
+EXECUTE validate_input('12345', 'char(3)');
+EXECUTE validate_input('12345', 'int');
+DEALLOCATE validate_input;
+DROP TABLE probes;
+CREATE TYPE mood AS ENUM ('blue','green');
+SELECT pg_input_is_valid('green', 'mood') AS valid;
+SELECT * FROM pg_input_error_info('none','mood');
+DROP TYPE mood;
+CREATE DOMAIN positive AS integer CHECK (VALUE > 0);
+SELECT pg_input_is_valid('1','positive') AS valid;
+SELECT * FROM pg_input_error_info('-1','positive');
+SELECT * FROM pg_input_error_info('bad','positive');
+DROP DOMAIN positive;

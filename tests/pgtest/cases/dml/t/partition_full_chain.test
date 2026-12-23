@@ -1,0 +1,16 @@
+--disable_query_log
+set enable_partitionwise_join=on;
+create table fc_l(k int, v int, x int) partition by range(k);
+create table fc_l_hi partition of fc_l for values from (10) to (20);
+create table fc_l_lo partition of fc_l for values from (0) to (10);
+create table fc_r(v int,k int,x int) partition by range(k);
+create table fc_r_lo partition of fc_r for values from (0) to (10);
+create table fc_r_hi partition of fc_r for values from (10) to (20);
+insert into fc_l values (3,4,10),(5,6,11),(10,null,12),(13,4,13),(19,5,14);
+insert into fc_r values (1,1,20),(4,3,21),(4,3,22),(null,10,23),(4,13,24),(2,15,25);
+select k,v,a.x,b.x,c.x from fc_l a full join fc_r b using(k,v) full join fc_r c using(k,v) order by 1,2,3,4,5;
+select count(*) from fc_l a full join fc_r b using(k,v) full join fc_r c using(k,v) full join fc_l d using(k,v) where k between 3 and 15;
+select k,v,a.x,b.x,c.x,d.x from fc_l a full join fc_r b using(k,v) full join fc_r c using(k,v) full join fc_l d using(k,v) where k between 5 and 15 order by 1,2,3,4,5,6;
+select count(*) from (fc_l a full join fc_r b using(k,v)) full join fc_r c on a.k=c.k and a.v=c.v;
+drop table fc_l,fc_r;
+reset enable_partitionwise_join;

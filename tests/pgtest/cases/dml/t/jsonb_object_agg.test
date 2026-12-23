@@ -1,0 +1,27 @@
+--disable_query_log
+SELECT jsonb_object_agg('a',NULL) AS mapped_null, jsonb_object_agg(false,true) AS bool_pair;
+SELECT jsonb_object_agg(7,ARRAY[1,2]) AS int_key, jsonb_object_agg('q"'::text,'hello"'::text) AS quoted;
+SELECT jsonb_object_agg('x'::text,'{"a":[true,null],"n":12345678901234567890123.4500}'::jsonb) AS nested;
+--error 22023
+SELECT jsonb_object_agg(NULL::text,1);
+--error 22023
+SELECT jsonb_object_agg('{}'::jsonb,1);
+SELECT jsonb_object_agg((10/(n-1))::text,10/(n-1)) FILTER(WHERE n>1) AS guarded FROM generate_series(1,3) AS g(n);
+SELECT jsonb_object_agg('same',n ORDER BY n DESC) AS first_value FROM generate_series(1,1500) AS g(n);
+SELECT jsonb_object_agg(NULL::text,0) FILTER(WHERE false) AS excluded_key;
+CREATE TABLE pairs(id int PRIMARY KEY, k text, v int, bucket int);
+INSERT INTO pairs VALUES(1,'abc',3,1),(2,'k',2,1),(3,'abc',1,1),(4,'x',NULL,2),(5,NULL,0,3);
+SELECT bucket,jsonb_object_agg(k,v ORDER BY id) FILTER (WHERE k IS NOT NULL) AS obj FROM pairs GROUP BY bucket ORDER BY bucket;
+SELECT jsonb_object_agg(k,v ORDER BY id DESC) AS reversed FROM pairs WHERE bucket=1;
+SELECT jsonb_object_agg(k,12/v) FILTER (WHERE v>0 AND v<3) AS guarded FROM pairs;
+SELECT jsonb_object_agg(k,v) AS empty_set FROM pairs WHERE false;
+SELECT jsonb_object_agg(k,v) FILTER (WHERE false) AS all_filtered FROM pairs;
+DROP TABLE pairs;
+CREATE TABLE payloads(id int PRIMARY KEY, data jsonb);
+INSERT INTO payloads VALUES(1,'{"a":true,"b":"discard","c":{"d":[2,null]}}'),(2,'{}'),(3,NULL),(4,'[1]'),(5,'{"a":null}'),(6,'{"a":"untouched"}');
+BEGIN;
+UPDATE payloads p SET data=(SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(CASE WHEN jsonb_typeof(p.data)='object' THEN p.data ELSE '{}'::jsonb END) AS e WHERE e.key IN ('a','c')) WHERE id<6;
+SELECT id,data FROM payloads ORDER BY id;
+ROLLBACK;
+SELECT id,data FROM payloads ORDER BY id;
+DROP TABLE payloads;

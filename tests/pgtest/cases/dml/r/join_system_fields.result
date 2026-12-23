@@ -1,0 +1,12 @@
+ctid
+1
+?column?
+t
+?column?
+t
+QUERY PLAN
+Result
+  Output: 1
+  Replaces: Scan on bounded
+  One-Time Filter: false
+?column?

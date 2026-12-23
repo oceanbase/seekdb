@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create type score as (v numeric, label text);
+create temp table a(k score);
+create temp table b(k score);
+insert into a values (row(1.00,'x')),(row(1.0,'x')),(row(1,'x')),(row(1,'y')),(row(null,null)),(null),(null);
+insert into b values (row(1.000,'x')),(row(1.000,'x')),(row(1.0,'z')),(row(null,null)),(null);
+select * from (select distinct k from a) s where k *= row(1.00,'x')::score;
+select k from (select k from a union select k from b) s order by k;
+select k from (select k from a intersect select k from b) s order by k;
+select k from (select k from a intersect all select k from b) s order by k;
+select k from (select k from a except select k from b) s order by k;
+select k from (select k from a except all select k from b) s order by k;
+select * from (select k from a union all select k from b) s where k *= row(1.0,'x')::score;
+explain (costs off) select * from (select k from a union select k from b) s where k *= row(1.0,'x')::score;
+explain (costs off) select * from (select k from a intersect all select k from b) s where k *= row(1.0,'x')::score;
+explain (costs off) select * from (select k from a union all select k from b) s where k *= row(1.0,'x')::score;
+rollback;

@@ -1,0 +1,15 @@
+p	p	p	p	p	p
+NULL	NULL	NULL	NULL	NULL	NULL
+(10,10)	10	10	NULL	NULL	NULL
+(NaN,Infinity)	NaN	Infinity	NULL	NULL	NULL
+p
+NULL
+p
+NULL
+p
+NULL
+(10,10)
+(NaN,Infinity)
+NULL
+p
+(-10,1.5)

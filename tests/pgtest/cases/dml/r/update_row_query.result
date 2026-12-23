@@ -1,0 +1,18 @@
+k	a	b
+1	42	from one
+2	NULL	NULL
+k	a	b
+1	44	foo
+k	a	b
+1	44	foo
+2	7	bar
+id	k	n
+1	1	2
+2	1	2
+currval
+2
+id	k	n
+1	4	5
+2	7	8
+currval
+6

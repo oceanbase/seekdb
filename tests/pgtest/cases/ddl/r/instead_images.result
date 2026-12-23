@@ -1,0 +1,22 @@
+id
+6
+id	id
+1	6
+2	8
+id	id	x
+1	6	2
+1	8	3
+i	x	k	v
+2	3	8	4
+2	3	8	4
+id	id
+3	NULL
+op	was	field	now
+INSERT	NULL	NULL	3
+UPDATE	1	2	3
+UPDATE	2	4	4
+UPDATE	1	2	3
+UPDATE	1	2	4
+UPDATE	2	4	4
+UPDATE	2	4	4
+DELETE	3	6	NULL

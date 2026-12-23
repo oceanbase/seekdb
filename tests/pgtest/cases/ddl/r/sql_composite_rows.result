@@ -1,0 +1,13 @@
+Warnings:
+NOTICE	00000	function "row_source" will be effectively temporary
+k	label
+1	one
+2	two
+row_source
+(1,one)
+k	label
+1	one
+2	two
+k	label
+pairs
+(1,one)

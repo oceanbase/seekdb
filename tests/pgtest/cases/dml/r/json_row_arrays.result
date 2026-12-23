@@ -1,0 +1,16 @@
+matrix	strict
+[[1,2],[3,null]]	NULL
+rows_doc
+[{"b":1,"c":2},{"b":2,"c":4},{"b":3,"c":6}]
+packed
+[{"f1":1,"f2":"a"},{"f1":2,"f2":"b"}]
+nested
+{"f1":1,"f2":[2,3],"f3":{"f1":"a","f2":"b"}}
+row_breaks
+{"f1":"a,b",| "f2":[2,3],| "f3":{"f1":1,"f2":2}}
+item_breaks
+["a,b",| "c,d",| null]
+unknown_format
+NULL
+doc	binary_array
+[{"a": 1},[1,2]]	[{"a": 2, "b": 1}]

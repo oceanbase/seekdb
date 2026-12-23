@@ -1,0 +1,11 @@
+--disable_query_log
+-- Check complete large rows and the final short row across multiple writes.
+--replace_regex /x{512}/X/
+SELECT i, repeat('x', CASE WHEN i = 2 THEN 40960 ELSE 512 END) AS payload, i + 10 AS tail
+FROM generate_series(1, 3) AS s(i);
+--delimiter //
+SELECT i FROM generate_series(1, 3) AS s(i); SELECT 4 AS next_value//
+--error 22012
+SELECT 10 / (4 - i) AS quotient FROM generate_series(1, 5) AS s(i); SELECT 0//
+--delimiter ;
+SELECT 42 AS recovered;

@@ -1,0 +1,8 @@
+--disable_query_log
+SELECT ARRAY['12345678-90AB-CDEF-1234-567890ABCDEF', NULL, '1234567890abcdef1234567890abcdef']::uuid[] AS ids;
+SELECT ARRAY['01','-2',NULL]::integer[] AS nums, pg_typeof(ARRAY[NULL]::uuid[]) AS kind;
+SELECT ARRAY[]::uuid[] AS empty_ids, ARRAY['x',NULL]::text[] AS labels;
+--error 22P02
+SELECT ARRAY['bad']::uuid[];
+--error 42846
+SELECT ARRAY[1]::uuid[];

@@ -1,0 +1,41 @@
+pg_get_viewdef
+ SELECT unnamed_subquery.i,
+    unnamed_subquery_1.j,
+    unnamed_subquery_1.v
+   FROM ( SELECT q_left.i
+           FROM q_left) unnamed_subquery,
+    q_right unnamed_subquery_1
+  WHERE unnamed_subquery.i = unnamed_subquery_1.j
+ FOR UPDATE OF unnamed_subquery_1;
+i	j	v
+42	42	ok
+pg_get_viewdef
+ SELECT i
+   FROM q_left
+ FOR KEY SHARE OF q_left SKIP LOCKED;
+i
+42
+17
+pg_get_viewdef
+ SELECT v
+   FROM q_right t
+ FOR NO KEY UPDATE OF t NOWAIT;
+v
+ok
+extra
+pg_get_viewdef
+ SELECT i
+   FROM ( SELECT q_left.i
+           FROM q_left) unnamed_subquery;
+pg_get_viewdef
+ SELECT x.i,
+    y.j
+   FROM q_left x,
+    q_right y
+  WHERE x.i = y.j
+ FOR SHARE OF y NOWAIT
+ FOR SHARE OF x NOWAIT;
+i	j
+42	42
+k
+2

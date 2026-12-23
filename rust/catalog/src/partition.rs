@@ -18,6 +18,8 @@ use super::*;
 mod attributes;
 mod conflict;
 mod tree;
+mod join;
+pub use join::JoinRestriction;
 pub(crate) use tree::Dispatch;
 mod keys;
 mod record;
@@ -36,6 +38,7 @@ enum KeyOrder {
     BlankPadded,
     Unsigned,
     Array(Oid),
+    Int4Range,
     Record(RecordOrder),
     Sql(std::sync::Arc<row_store::RowExpression>),
     Hash(std::sync::Arc<row_store::RowExpression>),
@@ -43,12 +46,18 @@ enum KeyOrder {
 
 impl KeyOrder {
     fn load(reader: Reader<'_>, class: &OperatorClass, input: Oid) -> Result<Self> {
+        if class.opcintype == Oid::ANY_RANGE && input == Oid::INT4_RANGE {
+            return Ok(Self::Int4Range);
+        }
         if class.opcintype == Oid::ANYARRAY {
             return Ok(Self::Array(input));
         }
         if class.oid >= Oid(crate::FIRST) {
             let method = IndexMethod::from_oid(class.opcmethod)?;
             let support = class.support(reader)?;
+            if method == IndexMethod::Btree && IndexMethod::native_integer_order(support.amproc) {
+                return Ok(Self::Native);
+            }
             let (_, arguments, result) = method.partition_support(input);
             let def = reader.resolver().load_function(reader.require::<Proc>(support.amproc)?)?;
             if def.args.iter().map(|t| t.builtin()).ne(arguments.iter().copied().map(Some)) || def.result.oid() != result || def.returns_set {
@@ -76,6 +85,10 @@ impl KeyOrder {
         Ok(match (self, left, right) {
             (Self::BlankPadded, Datum::Text(a), Datum::Text(b)) => unpad(a).cmp(unpad(b)),
             (Self::Record(order), Datum::Text(a), Datum::Text(b)) => order.compare(a, b)?,
+            (Self::Int4Range, Datum::Text(a), Datum::Text(b)) => {
+                let parse = |v: &[u8]| sql_types::postgres::Int4Range::from_bytes(v).ok_or(Error::InvalidCatalog);
+                parse(a)?.cmp(&parse(b)?)
+            }
             (Self::Array(ty), Datum::Text(a), Datum::Text(b)) => {
                 let parse = |bytes: &[u8]| std::str::from_utf8(bytes).ok()
                     .and_then(|s| sql_types::postgres::Array::parse(s, *ty))
@@ -89,6 +102,8 @@ impl KeyOrder {
                 n.cmp(&0)
             }
             (Self::Unsigned, Datum::Number(a), Datum::Number(b)) => (*a as u32).cmp(&(*b as u32)),
+            (_, Datum::Float(a), Datum::Float(b)) =>
+                f64::from_bits(*a as u64).total_cmp(&f64::from_bits(*b as u64)),
             (_, Datum::Numeric(a), Datum::Numeric(b)) => a.compare(b),
             (_, Datum::Number(a), Datum::Number(b)) => a.cmp(b),
             (_, Datum::Text(a), Datum::Text(b)) => a.cmp(b),
@@ -143,6 +158,8 @@ pub enum Datum {
     Min,
     Null,
     Number(i64),
+    /// Widened, canonical bits keep infinities and NaN lossless in JSON bounds.
+    Float(i64),
     Numeric(#[serde(with = "numeric")] values::Decimal),
     Text(Vec<u8>),
     Max,
@@ -172,6 +189,12 @@ pub enum Bound {
     Default,
 }
 
+pub(crate) fn float_text(bits: i64, ty: Oid) -> String {
+    use sql_types::postgres::FloatText;
+    let value = f64::from_bits(bits as u64);
+    if ty == Oid::FLOAT4 { FloatText(value as f32).to_string() } else { FloatText(value).to_string() }
+}
+
 impl Bound {
     pub(crate) fn decode(class: &Class) -> Result<Self> {
         serde_json::from_str(class.relpartbound.as_deref().ok_or(Error::InvalidCatalog)?)
@@ -181,6 +204,7 @@ impl Bound {
     pub(crate) fn validate(&self, strategy: Strategy, types: &[Oid]) -> Result<()> {
         let valid = |d: &Datum, t: Oid| match d {
             Datum::Min | Datum::Max | Datum::Null => true,
+            Datum::Float(_) => matches!(t, Oid::FLOAT4 | Oid::FLOAT8),
             Datum::Numeric(_) => t == Oid::NUMERIC,
             Datum::Number(n) => match t {
                 Oid::BOOL => matches!(*n, 0 | 1),
@@ -191,6 +215,7 @@ impl Bound {
             },
             Datum::Text(bytes) if t.category() == "A" => std::str::from_utf8(bytes).ok()
                 .and_then(|s| sql_types::postgres::Array::parse(s, t)).is_some(),
+            Datum::Text(bytes) if t == Oid::INT4_RANGE => sql_types::postgres::Int4Range::from_bytes(bytes).is_some(),
             Datum::Text(bytes) if t == Oid::RECORD => values::record::parse(bytes).is_ok(),
             Datum::Text(_) => matches!(t, Oid::VARCHAR | Oid::TEXT | Oid::BPCHAR),
         };
@@ -234,43 +259,10 @@ impl Bound {
     }
 }
 
-// PostgreSQL lookup3 with the partition seed. Equal integers of different
-// widths hash alike. Text uses its exact UTF-8 bytes under the C collation.
-fn mix(state: &mut [u32; 3]) {
-    for rot in [4, 6, 8, 16, 19, 4] {
-        state[0] = state[0].wrapping_sub(state[2]) ^ state[2].rotate_left(rot);
-        state[2] = state[2].wrapping_add(state[1]);
-        state.rotate_left(1);
-    }
-}
-
 const HASH_PARTITION_SEED: u64 = 0x7a5b22367996dcfd;
 
 fn hash_bytes(bytes: &[u8]) -> u64 {
-    let base = (0x9e3779b9u32 + 3923095).wrapping_add(bytes.len() as u32);
-    let mut state = [
-        base.wrapping_add((HASH_PARTITION_SEED >> 32) as u32),
-        base.wrapping_add(HASH_PARTITION_SEED as u32),
-        base,
-    ];
-    mix(&mut state);
-    let mut blocks = bytes.chunks_exact(12);
-    for chunk in &mut blocks {
-        for (word, bytes) in state.iter_mut().zip(chunk.chunks_exact(4)) {
-            *word = word.wrapping_add(u32::from_le_bytes(bytes.try_into().unwrap()));
-        }
-        mix(&mut state);
-    }
-    // lookup3 reserves the low byte of the final word for the length.
-    for (i, &byte) in blocks.remainder().iter().enumerate() {
-        let shift = (i % 4 + usize::from(i >= 8)) * 8;
-        state[i / 4] = state[i / 4].wrapping_add(u32::from(byte) << shift);
-    }
-    for rot in [14, 11, 25, 16, 4, 14, 24] {
-        state[2] = (state[2] ^ state[1]).wrapping_sub(state[1].rotate_left(rot));
-        state.rotate_left(1);
-    }
-    (u64::from(state[0]) << 32) | u64::from(state[1])
+    sql_types::postgres::hash_bytes_extended(bytes, HASH_PARTITION_SEED)
 }
 
 // bpchar ignores only trailing ASCII spaces, including in hash support.
@@ -297,7 +289,7 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
                 let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
                 n as u64
             }
-            (_, Datum::Numeric(_)) => return Err(Error::InvalidPartition),
+            (_, Datum::Numeric(_) | Datum::Float(_)) => return Err(Error::InvalidPartition),
             (_, Datum::Number(n)) => {
                 let high = (n >> 32) as u32;
                 let key = (*n as u32) ^ if *n >= 0 { high } else { !high };
@@ -314,6 +306,13 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
     Ok(hash)
 }
 
+/// A bound query key in a single input relation's column namespace.
+#[derive(Clone, Copy)]
+pub enum PartitionJoinKey<'a> {
+    Slot(usize),
+    Expression(&'a query::Expr),
+}
+
 #[derive(Clone)]
 pub struct PartitionMap {
     pub(crate) strategy: Strategy,
@@ -321,6 +320,7 @@ pub struct PartitionMap {
     pub(crate) slots: Vec<usize>,
     sources: Vec<keys::Source>,
     names: Vec<Option<String>>,
+    relation_oid: Oid,
     relation: String,
     key_label: String,
     pub(crate) types: Vec<Oid>,
@@ -330,6 +330,15 @@ pub struct PartitionMap {
 }
 
 impl PartitionMap {
+    /// Ordered scans may concatenate children only for a plain range
+    /// column with native ordering and no catch-all partition.
+    pub(crate) fn ordered_slot(&self) -> Option<usize> {
+        match (&self.strategy, self.sources.as_slice(), self.orders.as_slice(), self.default) {
+            (Strategy::Range, [keys::Source::Slot(slot)], [KeyOrder::Native], None) => Some(*slot),
+            _ => None,
+        }
+    }
+
     pub fn key_type(&self, i: usize) -> sql_types::SqlType {
         match &self.orders[i] {
             KeyOrder::Record(record) => record.ty.clone(),
@@ -349,6 +358,37 @@ impl PartitionMap {
             if !relation.is_eq() { return Ok(relation); }
         }
         Ok(Ordering::Equal)
+    }
+
+    /// LIST partitions appear at their least non-null datum. A partition
+    /// accepting only NULL follows those with values, before DEFAULT.
+    fn first_list_value(&self, bound: &Bound) -> Result<Option<usize>> {
+        let Bound::List(items) = bound else { return Ok(None) };
+        let mut first = None;
+        for (i, value) in items.iter().enumerate() {
+            if *value == Datum::Null { continue; }
+            if let Some(previous) = first {
+                if !self.orders[0].compare(value, &items[previous])?.is_lt() { continue; }
+            }
+            first = Some(i);
+        }
+        Ok(first)
+    }
+
+    fn compare_children(&self, (a, i): (&Bound, Option<usize>), (b, j): (&Bound, Option<usize>)) -> Result<Ordering> {
+        Ok(match (a, b) {
+            (Bound::Default, Bound::Default) => Ordering::Equal,
+            (Bound::Default, _) => Ordering::Greater,
+            (_, Bound::Default) => Ordering::Less,
+            (Bound::Range(lo, _), Bound::Range(other, _)) => self.compare(lo, other)?,
+            (Bound::List(x), Bound::List(y)) => match (i, j) {
+                (Some(i), Some(j)) => self.orders[0].compare(&x[i], &y[j])?,
+                _ => i.is_none().cmp(&j.is_none()),
+            },
+            (Bound::Hash { modulus: m, remainder: r }, Bound::Hash { modulus: n, remainder: s }) =>
+                (m, r).cmp(&(n, s)),
+            _ => return Err(Error::InvalidCatalog),
+        })
     }
 
     /// Default partition constraints use the same B-tree ordering as routing.
@@ -455,12 +495,29 @@ impl Reader<'_> {
             if bound == Bound::Default {
                 map.default = Some(c.oid);
             }
+            let first = map.first_list_value(&bound)?;
+            // Validation of later siblings must still see every prior bound.
             map.items.push((c.oid, bound));
-            children.push(c);
+            children.push((c, first));
         }
         if p.partdefid != map.default.unwrap_or(Oid::INVALID) {
             return Err(Error::InvalidCatalog);
         }
+        // Routing indexes address the child array directly. Build both
+        // arrays from the same ordered sequence.
+        let mut children: Vec<_> = children.into_iter().zip(std::mem::take(&mut map.items)).collect();
+        let mut error = None;
+        children.sort_by(|((_, i), (_, a)), ((_, j), (_, b))| {
+            map.compare_children((a, *i), (b, *j)).unwrap_or_else(|err| {
+                error = Some(err);
+                Ordering::Equal
+            })
+        });
+        if let Some(err) = error { return Err(err); }
+        let children = children.into_iter().map(|((child, _), entry)| {
+            map.items.push(entry);
+            child
+        }).collect();
         Ok((map, children))
     }
 }

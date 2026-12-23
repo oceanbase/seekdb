@@ -14,7 +14,7 @@
 
 //! Resolve the target once and dispatch standalone operations. The batch
 //! path binds against locked descriptors and publishes a single layout.
-use super::{column_changes::change_default, Ddl, Session};
+use super::{column_changes::bind_default, Ddl, Session};
 use crate::ddl::alter::{AlterTable, AlterTableCmd as Cmd};
 use crate::{ColumnChange, TableReference};
 
@@ -31,9 +31,13 @@ impl Session {
         // enclosing statement rather than the session's active slot.
         let tx = ddl.storage().transaction();
         let access = crate::rows::Access {
+            statement: None,
             path: self.search_path(),
-            settings: Some((self.config.as_ref(), &self.settings)),
+            prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
+            settings: Some((self.config.as_ref(), self.execution_settings())),
+            statement_settings: None,
             bindings: Default::default(),
+            common: &[], transition_tables: &[],
             owner: Some(tx),
             reads: None,
             instance: &self.instance,
@@ -58,6 +62,19 @@ impl Session {
         if relation.is_view() {
             for cmd in &actions.commands {
                 let action = match cmd {
+                    Cmd::TriggerMode(change) => {
+                        use sql_types::postgres::TriggerMode::*;
+                        match (change.mode, change.name, change.user_only) {
+                            (Always, ..) => "ENABLE ALWAYS TRIGGER",
+                            (Replica, ..) => "ENABLE REPLICA TRIGGER",
+                            (Origin, Some(_), _) => "ENABLE TRIGGER",
+                            (Origin, None, true) => "ENABLE TRIGGER USER",
+                            (Origin, None, false) => "ENABLE TRIGGER ALL",
+                            (Disabled, Some(_), _) => "DISABLE TRIGGER",
+                            (Disabled, None, true) => "DISABLE TRIGGER USER",
+                            (Disabled, None, false) => "DISABLE TRIGGER ALL",
+                        }
+                    }
                     Cmd::Column(ColumnChange::NotNull(_, true)) => "ALTER COLUMN ... SET NOT NULL",
                     Cmd::Column(ColumnChange::NotNull(_, false)) => "ALTER COLUMN ... DROP NOT NULL",
                     Cmd::Column(ColumnChange::Drop { .. }) => "DROP COLUMN",
@@ -80,7 +97,23 @@ impl Session {
             [Cmd::Rename { .. } | Cmd::RenameConstraint { .. } | Cmd::SetSchema(_)
                 | Cmd::Column(ColumnChange::Rename(..))])
         {
-            ddl.check_pending_triggers(expected.oid, owner.table, "ALTER TABLE")?;
+            ddl.check_relation_use(expected.oid, owner.table, "ALTER TABLE")?;
+        }
+        // Trigger switches belong to the final ALTER pass. Apply each
+        // against a fresh catalog snapshot under the same transaction.
+        let mut switches = Vec::new();
+        actions.commands.retain(|cmd| match cmd {
+            Cmd::TriggerMode(change) => { switches.push(*change); false },
+            _ => true,
+        });
+        if !switches.is_empty() {
+            if !actions.commands.is_empty() {
+                self.alter_table(ddl, table, actions, notices, settings)?;
+            }
+            for change in switches {
+                ddl.alter_trigger_mode(owner, change)?;
+            }
+            return Ok(());
         }
         if actions.origin != crate::ddl::alter::AlterOrigin::Composite && relation.of_type().is_some() {
             for cmd in &actions.commands {
@@ -106,7 +139,11 @@ impl Session {
                 if relation.is_index() {
                     return ddl.rename_index(owner, expected, target, *index);
                 }
-                return ddl.rename_table(owner, catalog::TableName { schema: owner.schema, table: target });
+                return ddl.rename_table(owner, catalog::TableName { schema: owner.schema, table: target })
+                    .map_err(|error| match error.downcast_ref() {
+                        Some(catalog::Error::TableExists) => catalog::Error::DuplicateRelation(target.into()).into(),
+                        _ => error,
+                    });
             }
             [Cmd::RenameConstraint { from, to, only }] => {
                 return ddl.rename_constraint(owner, expected, text(from)?, text(to)?, *only);
@@ -138,6 +175,9 @@ impl Session {
                 use parser::PartitionAction;
                 use super::partition::Action;
                 if !relation.is_partitioned_table() {
+                    if relation.is_partitioned_index() && matches!(action, PartitionAction::Attach(_)) {
+                        return Err(catalog::Error::WrongRelationKind(owner.table.into(), "partitioned table").into());
+                    }
                     return Err(catalog::Error::UnsupportedAlter {
                         action: match action {
                             PartitionAction::Attach(_) => "ATTACH PARTITION",
@@ -145,7 +185,8 @@ impl Session {
                             _ => "DETACH PARTITION",
                         },
                         relation: owner.table.into(),
-                        kind: "tables",
+                        kind: if relation.is_partitioned_index() { "partitioned indexes" }
+                            else if relation.is_index() { "indexes" } else { "tables" },
                     }.into());
                 }
                 let name = crate::rows::table_name(*child)?;
@@ -176,7 +217,7 @@ impl Session {
                     .compile_settings()
                     .binding(owner.schema.as_bytes(), false);
                 return ddl.alter_default(owner, expected, text(column)?, |def| {
-                    change_default(def, resolver, context, owner.table, *value)
+                    bind_default(def, resolver, context, owner.table, *value)
                 });
             }
             _ => {}
@@ -204,7 +245,8 @@ impl Session {
         // Index expressions must bind against the final ALTER TYPE layout.
         for mut index in exclusions {
             index.schema = Some(owner.schema.as_bytes());
-            self.create_index(ddl, index, ::ddl::IndexKind::Exclusion, notices)?;
+            let timing = super::foreign_key::timing(index.timing);
+            self.create_index(ddl, index, ::ddl::IndexKind::Exclusion(timing), notices)?;
         }
         if !attributes.is_empty() {
             ddl.alter_attribute_settings(owner, expected.oid, &attributes)?;

@@ -47,7 +47,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 }
             }
             if before != after {
-                self.update(table, before, &after, &assigned)?;
+                self.update(table, before, &after, &assigned, None)?;
             }
         }
         Ok(())

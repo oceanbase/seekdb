@@ -1,0 +1,10 @@
+--disable_query_log
+create table accounts(k int primary key, v text);
+create view positive as select k as key, v from accounts where k > 0;
+insert into positive values(3,'before');
+explain(costs off) update positive set key=7 where key=3 returning *;
+explain(costs off) merge into positive p using(values(3)) as s(k) on p.key=s.k when matched then delete;
+explain(costs off) insert into positive values(3,'after') on conflict(key) do update set v=excluded.v where excluded.key > 0;
+select * from accounts;
+drop view positive;
+drop table accounts;

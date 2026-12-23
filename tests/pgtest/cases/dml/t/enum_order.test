@@ -1,0 +1,24 @@
+--disable_query_log
+create type priority as enum ('normal','urgent');
+create type category as enum ('normal','urgent');
+create type empty_list as enum ();
+alter type priority add value 'deferred' before 'normal';
+alter type priority add value 'high' before 'urgent';
+select enum_first(NULL::priority) as first_label, enum_last('high'::priority) as last_label;
+select 'deferred'::priority < 'normal' as before_normal, 'high' > 'urgent'::priority as after_urgent;
+select 'high'::priority >= 'normal'::priority as ge, 'high'::priority <= 'high'::priority as le;
+select 'high'::priority <> 'normal' as ne, 'normal'::priority = 'normal' as eq;
+--error 42883
+select 'normal'::priority = 'normal'::category;
+--error 55000
+select enum_first(null::empty_list);
+begin;
+alter type priority add value 'highest';
+select enum_first(NULL::priority) as old_first;
+--error 55P04
+select enum_last(NULL::priority);
+rollback;
+select enum_last(NULL::priority) as after_rollback;
+drop type empty_list;
+drop type category;
+drop type priority;

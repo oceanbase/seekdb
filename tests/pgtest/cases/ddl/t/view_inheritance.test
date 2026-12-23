@@ -1,0 +1,17 @@
+--disable_query_log
+begin;
+create table orders(n int);
+create table dated(d text) inherits(orders);
+insert into orders values (1),(2);
+insert into dated values (3,'old'),(4,'older');
+create view all_orders as select n as id from orders;
+create view originals as select n as id from only orders;
+update only all_orders set id=id*10 where id in (1,3);
+update originals set id=id+1 where id=4;
+merge into all_orders t using (values(2),(30)) s(k) on t.id=s.k when matched then update set id=t.id+5;
+update all_orders set id=id+100 from (values(10),(4)) s(k) where k=id;
+select * from only orders order by 1;
+select * from dated order by 1;
+delete from only all_orders where id=35;
+select * from all_orders order by 1;
+rollback;

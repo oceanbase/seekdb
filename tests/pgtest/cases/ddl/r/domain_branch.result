@@ -1,0 +1,4 @@
+both	one	neither
+t	NULL	t
+both	inverted
+f	t

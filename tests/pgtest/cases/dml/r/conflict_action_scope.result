@@ -1,0 +1,29 @@
+QUERY PLAN
+Insert on products p
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: id_unique
+  Conflict Filter: (excluded.* IS NULL)
+  ->  Result
+QUERY PLAN
+Insert on products
+  Conflict Resolution: SELECT FOR KEY SHARE
+  Conflict Arbiter Indexes: id_unique
+  ->  Result
+id	label
+1	b
+id	label
+1	b
+id	label
+1	b
+id	label
+1	b
+QUERY PLAN
+Insert on products
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: id_unique
+  Conflict Filter: ((excluded.id IS NULL) AND (excluded.label IS NULL))
+  ->  Result
+id	label
+1	c
+id	label
+1	c

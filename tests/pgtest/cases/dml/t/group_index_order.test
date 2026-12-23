@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE batches (site int, bin int, label text, qty int);
+INSERT INTO batches VALUES (1,-1,'b',8),(2,-1,'a',4),(1,-1,'a',6),(1,-1,'b',8),(1,0,'a',9),(2,1,'b',3),(NULL,-2,'a',1),(2,NULL,'b',4),(1,-1,'a',NULL),(1,-1,'b',2);
+CREATE INDEX batch_bins ON batches(site,bin);
+ANALYZE batches;
+SET enable_hashagg=off;
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT count(*) FROM batches GROUP BY bin,site;
+EXPLAIN (COSTS OFF) SELECT count(*) FROM batches GROUP BY label,bin,site;
+SELECT site,bin,label,count(*),sum(qty) FROM batches GROUP BY label,bin,site ORDER BY site,bin,label;
+SELECT bin,site,label,count(*) FROM batches GROUP BY label,site,bin ORDER BY bin,site,label;
+SELECT site,bin,qty,label FROM batches ORDER BY site,bin,label,qty;
+SELECT site,bin,label,count(*) FROM (SELECT * FROM batches ORDER BY site,bin,label) a GROUP BY label,bin,site ORDER BY site,bin,label;
+CREATE INDEX batch_quantities ON batches(bin,site,qty);
+SELECT bin,site,array_agg(distinct qty) FROM batches WHERE bin < 0 GROUP BY site,bin;
+SELECT bin,site,array_agg(distinct qty) FROM batches WHERE bin < -1 GROUP BY site,bin;
+SELECT bin,site,array_agg(distinct qty) FROM batches WHERE bin < 2 GROUP BY site,bin;
+RESET enable_seqscan;
+RESET enable_hashagg;
+DROP TABLE batches;

@@ -1,0 +1,4 @@
+int4	text	text
+{1,2}	{}	{NULL,"null","null"}
+pg_input_is_valid
+f

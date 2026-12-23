@@ -1,0 +1,233 @@
+sum_plus_one
+4619066
+QUERY PLAN
+Finalize Aggregate
+  Output: sum_plus_one(pieces.v)
+  ->  Gather
+        Output: PARTIAL sum_plus_one(pieces.v)
+        Workers Planned: 4
+        ->  Partial Aggregate
+              Output: PARTIAL sum_plus_one(pieces.v)
+              ->  Parallel Seq Scan on public.pieces
+                    Output: pieces.v
+QUERY PLAN
+Finalize Aggregate (actual rows=1.00 loops=1)
+  Output: sum_plus_one(pieces.v)
+  ->  Gather (actual rows=5.00 loops=1)
+        Output: PARTIAL sum_plus_one(pieces.v)
+        Workers Planned: 4
+        Workers Launched: 4
+        ->  Partial Aggregate (actual rows=1.00 loops=5)
+              Output: PARTIAL sum_plus_one(pieces.v)
+              ->  Parallel Seq Scan on public.pieces (actual rows=534.20 loops=5)
+                    Output: pieces.v
+sum_plus_one
+4619066
+QUERY PLAN
+Finalize Aggregate
+  Output: sum_plus_one(pieces.v)
+  ->  Gather
+        Output: PARTIAL sum_plus_one(pieces.v)
+        Workers Planned: 3
+        ->  Partial Aggregate
+              Output: PARTIAL sum_plus_one(pieces.v)
+              ->  Parallel Seq Scan on public.pieces
+                    Output: pieces.v
+QUERY PLAN
+Finalize Aggregate (actual rows=1.00 loops=1)
+  Output: sum_plus_one(pieces.v)
+  ->  Gather (actual rows=3.00 loops=1)
+        Output: PARTIAL sum_plus_one(pieces.v)
+        Workers Planned: 3
+        Workers Launched: 3
+        ->  Partial Aggregate (actual rows=1.00 loops=3)
+              Output: PARTIAL sum_plus_one(pieces.v)
+              ->  Parallel Seq Scan on public.pieces (actual rows=890.33 loops=3)
+                    Output: pieces.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["sum_plus_one(pieces.v)"],"Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Gather","Output":["PARTIAL sum_plus_one(pieces.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["PARTIAL sum_plus_one(pieces.v)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":3,"Actual Rows":890.3333333333334,"Alias":"pieces","Node Type":"Seq Scan","Output":["pieces.v"],"Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"pieces","Schema":"public"}],"Strategy":"Plain"}],"Workers Launched":3,"Workers Planned":3}],"Strategy":"Plain"}}]
+sum_plus_one
+4619066
+QUERY PLAN
+Aggregate
+  Output: sum_plus_one(pieces.v)
+  ->  Seq Scan on public.pieces
+        Output: pieces.v
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: sum_plus_one(pieces.v)
+  ->  Seq Scan on public.pieces (actual rows=2671.00 loops=1)
+        Output: pieces.v
+sum_plus_one
+495001
+QUERY PLAN
+Finalize Aggregate
+  Output: sum_plus_one(widx.v)
+  ->  Gather
+        Output: PARTIAL sum_plus_one(widx.v)
+        Workers Planned: 4
+        ->  Partial Aggregate
+              Output: PARTIAL sum_plus_one(widx.v)
+              ->  Parallel Index Only Scan using w_idx on public.widx
+                    Output: widx.v
+QUERY PLAN
+Finalize Aggregate (actual rows=1.00 loops=1)
+  Output: sum_plus_one(widx.v)
+  ->  Gather (actual rows=5.00 loops=1)
+        Output: PARTIAL sum_plus_one(widx.v)
+        Workers Planned: 4
+        Workers Launched: 4
+        ->  Partial Aggregate (actual rows=1.00 loops=5)
+              Output: PARTIAL sum_plus_one(widx.v)
+              ->  Parallel Index Only Scan using w_idx on public.widx (actual rows=2000.00 loops=5)
+                    Output: widx.v
+sum_plus_one
+505994
+QUERY PLAN
+Finalize Aggregate
+  Output: sum_plus_one(widx.v)
+  ->  Gather
+        Output: PARTIAL sum_plus_one(widx.v)
+        Workers Planned: 4
+        ->  Partial Aggregate
+              Output: PARTIAL sum_plus_one(widx.v)
+              ->  Parallel Seq Scan on public.widx
+                    Output: widx.v
+QUERY PLAN
+Finalize Aggregate (actual rows=1.00 loops=1)
+  Output: sum_plus_one(widx.v)
+  ->  Gather (actual rows=4.00 loops=1)
+        Output: PARTIAL sum_plus_one(widx.v)
+        Workers Planned: 4
+        Workers Launched: 4
+        ->  Partial Aggregate (actual rows=1.00 loops=4)
+              Output: PARTIAL sum_plus_one(widx.v)
+              ->  Parallel Seq Scan on public.widx (actual rows=2500.75 loops=4)
+                    Output: widx.v
+avg	variance	sum	regr_count
+-1.6374925000000000	14.0790044167583333	9223372036854775808	3
+QUERY PLAN
+Finalize Aggregate
+  Output: avg(u.v), variance(u.v), sum(u.k), regr_count((u.i)::double precision, (u.k)::double precision)
+  ->  Gather
+        Output: PARTIAL avg(u.v), PARTIAL variance(u.v), PARTIAL sum(u.k), PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)
+        Workers Planned: 2
+        ->  Partial Aggregate
+              Output: PARTIAL avg(u.v), PARTIAL variance(u.v), PARTIAL sum(u.k), PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)
+              ->  Result
+                    Output: u.v, u.v, u.k, (u.i)::double precision, (u.k)::double precision
+                    ->  Append
+                          Output: u.v, u.i, u.k
+                          ->  Parallel Seq Scan on public.xparts
+                                Output: xparts.v, xparts.i, xparts.k
+                          ->  Parallel Seq Scan on public.yparts
+                                Output: yparts.n, yparts.j, yparts.other
+QUERY PLAN
+Finalize Aggregate (actual rows=1.00 loops=1)
+  Output: avg(u.v), variance(u.v), sum(u.k), regr_count((u.i)::double precision, (u.k)::double precision)
+  ->  Gather (actual rows=3.00 loops=1)
+        Output: PARTIAL avg(u.v), PARTIAL variance(u.v), PARTIAL sum(u.k), PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)
+        Workers Planned: 2
+        Workers Launched: 2
+        ->  Partial Aggregate (actual rows=1.00 loops=3)
+              Output: PARTIAL avg(u.v), PARTIAL variance(u.v), PARTIAL sum(u.k), PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)
+              ->  Result (actual rows=2.00 loops=3)
+                    Output: u.v, u.v, u.k, (u.i)::double precision, (u.k)::double precision
+                    ->  Append (actual rows=2.00 loops=3)
+                          Output: u.v, u.i, u.k
+                          ->  Parallel Seq Scan on public.xparts (actual rows=1.00 loops=3)
+                                Output: xparts.v, xparts.i, xparts.k
+                          ->  Parallel Seq Scan on public.yparts (actual rows=1.00 loops=3)
+                                Output: yparts.n, yparts.j, yparts.other
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["avg(u.v)","variance(u.v)","sum(u.k)","regr_count((u.i)::double precision, (u.k)::double precision)"],"Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Gather","Output":["PARTIAL avg(u.v)","PARTIAL variance(u.v)","PARTIAL sum(u.k)","PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["PARTIAL avg(u.v)","PARTIAL variance(u.v)","PARTIAL sum(u.k)","PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":3,"Actual Rows":2.0,"Node Type":"Result","Output":["u.v","u.v","u.k","(u.i)::double precision","(u.k)::double precision"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":2.0,"Node Type":"Append","Output":["u.v","u.i","u.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Alias":"xparts","Node Type":"Seq Scan","Output":["xparts.v","xparts.i","xparts.k"],"Parallel Aware":true,"Parent Relationship":"Member","Relation Name":"xparts","Schema":"public"},{"Actual Loops":3,"Actual Rows":1.0,"Alias":"yparts","Node Type":"Seq Scan","Output":["yparts.n","yparts.j","yparts.other"],"Parallel Aware":true,"Parent Relationship":"Member","Relation Name":"yparts","Schema":"public"}]}]}],"Strategy":"Plain"}],"Workers Launched":2,"Workers Planned":2}],"Strategy":"Plain"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["avg(u.v)","variance(u.v)","sum(u.k)","regr_count((u.i)::double precision, (u.k)::double precision)"],"Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Gather","Output":["PARTIAL avg(u.v)","PARTIAL variance(u.v)","PARTIAL sum(u.k)","PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["PARTIAL avg(u.v)","PARTIAL variance(u.v)","PARTIAL sum(u.k)","PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["u.v","u.v","u.k","(u.i)::double precision","(u.k)::double precision"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Append","Output":["u.v","u.i","u.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Alias":"xparts","Node Type":"Seq Scan","Output":["xparts.v","xparts.i","xparts.k"],"Parallel Aware":true,"Parent Relationship":"Member","Relation Name":"xparts","Schema":"public"},{"Actual Loops":3,"Actual Rows":0.0,"Alias":"yparts","Node Type":"Seq Scan","Output":["yparts.n","yparts.j","yparts.other"],"Parallel Aware":true,"Parent Relationship":"Member","Relation Name":"yparts","Schema":"public"}]}]}],"Strategy":"Plain"}],"Workers Launched":2,"Workers Planned":2}],"Strategy":"Plain"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["avg(u.v)","variance(u.v)","sum(u.k)","regr_count((u.i)::double precision, (u.k)::double precision)"],"Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Gather","Output":["PARTIAL avg(u.v)","PARTIAL variance(u.v)","PARTIAL sum(u.k)","PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["PARTIAL avg(u.v)","PARTIAL variance(u.v)","PARTIAL sum(u.k)","PARTIAL regr_count((u.i)::double precision, (u.k)::double precision)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Result","Output":["u.v","u.v","u.k","(u.i)::double precision","(u.k)::double precision"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Append","Output":["u.v","u.i","u.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":0.0,"Alias":"xparts","Node Type":"Seq Scan","Output":["xparts.v","xparts.i","xparts.k"],"Parallel Aware":true,"Parent Relationship":"Member","Relation Name":"xparts","Schema":"public"},{"Actual Loops":3,"Actual Rows":0.0,"Alias":"yparts","Node Type":"Seq Scan","Output":["yparts.n","yparts.j","yparts.other"],"Parallel Aware":true,"Parent Relationship":"Member","Relation Name":"yparts","Schema":"public"}]}]}],"Strategy":"Plain"}],"Workers Launched":2,"Workers Planned":2}],"Strategy":"Plain"}}]
+k	cardinality
+0	250
+1	250
+2	250
+3	250
+QUERY PLAN
+Sort
+  Output: series_rows.k, cardinality(array_agg(series_rows.v))
+  Sort Key: series_rows.k
+  ->  Result
+        Output: series_rows.k, cardinality(array_agg(series_rows.v))
+        ->  Finalize HashAggregate
+              Output: series_rows.k, array_agg(series_rows.v)
+              Group Key: series_rows.k
+              ->  Gather
+                    Output: series_rows.k, PARTIAL array_agg(series_rows.v)
+                    Workers Planned: 3
+                    ->  Partial HashAggregate
+                          Output: series_rows.k, PARTIAL array_agg(series_rows.v)
+                          Group Key: series_rows.k
+                          ->  Parallel Seq Scan on public.series_rows
+                                Output: series_rows.k, series_rows.v
+QUERY PLAN
+Sort (actual rows=4.00 loops=1)
+  Output: series_rows.k, cardinality(array_agg(series_rows.v))
+  Sort Key: series_rows.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Result (actual rows=4.00 loops=1)
+        Output: series_rows.k, cardinality(array_agg(series_rows.v))
+        ->  Finalize HashAggregate (actual rows=4.00 loops=1)
+              Output: series_rows.k, array_agg(series_rows.v)
+              Group Key: series_rows.k
+              ->  Gather (actual rows=16.00 loops=1)
+                    Output: series_rows.k, PARTIAL array_agg(series_rows.v)
+                    Workers Planned: 3
+                    Workers Launched: 3
+                    ->  Partial HashAggregate (actual rows=4.00 loops=4)
+                          Output: series_rows.k, PARTIAL array_agg(series_rows.v)
+                          Group Key: series_rows.k
+                          ->  Parallel Seq Scan on public.series_rows (actual rows=250.00 loops=4)
+                                Output: series_rows.k, series_rows.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["series_rows.k","cardinality(array_agg(series_rows.v))"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Output":["series_rows.k","cardinality(array_agg(series_rows.v))"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Group Key":["series_rows.k"],"Node Type":"Aggregate","Output":["series_rows.k","array_agg(series_rows.v)"],"Parent Relationship":"Outer","Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":16.0,"Node Type":"Gather","Output":["series_rows.k","PARTIAL array_agg(series_rows.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":4.0,"Group Key":["series_rows.k"],"Node Type":"Aggregate","Output":["series_rows.k","PARTIAL array_agg(series_rows.v)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":4,"Actual Rows":250.0,"Alias":"series_rows","Node Type":"Seq Scan","Output":["series_rows.k","series_rows.v"],"Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"series_rows","Schema":"public"}],"Strategy":"Hashed"}],"Workers Launched":3,"Workers Planned":3}],"Strategy":"Hashed"}]}],"Sort Key":["series_rows.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+length
+3892
+QUERY PLAN
+Result
+  Output: length(string_agg((series_rows.v)::text, ','::character varying))
+  ->  Finalize Aggregate
+        Output: string_agg((series_rows.v)::text, ','::character varying)
+        ->  Gather
+              Output: PARTIAL string_agg((series_rows.v)::text, ','::character varying)
+              Workers Planned: 3
+              ->  Partial Aggregate
+                    Output: PARTIAL string_agg((series_rows.v)::text, ','::character varying)
+                    ->  Result
+                          Output: (series_rows.v)::text, ','::character varying
+                          ->  Parallel Seq Scan on public.series_rows
+                                Output: k, v
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Output: length(string_agg((series_rows.v)::text, ','::character varying))
+  ->  Finalize Aggregate (actual rows=1.00 loops=1)
+        Output: string_agg((series_rows.v)::text, ','::character varying)
+        ->  Gather (actual rows=4.00 loops=1)
+              Output: PARTIAL string_agg((series_rows.v)::text, ','::character varying)
+              Workers Planned: 3
+              Workers Launched: 3
+              ->  Partial Aggregate (actual rows=1.00 loops=4)
+                    Output: PARTIAL string_agg((series_rows.v)::text, ','::character varying)
+                    ->  Result (actual rows=250.00 loops=4)
+                          Output: (series_rows.v)::text, ','::character varying
+                          ->  Parallel Seq Scan on public.series_rows (actual rows=250.00 loops=4)
+                                Output: k, v
+count
+1000
+QUERY PLAN
+Aggregate
+  Output: count(*)
+  ->  Seq Scan on public.series_rows
+        Output: k, v
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: count(*)
+  ->  Seq Scan on public.series_rows (actual rows=1000.00 loops=1)
+        Output: k, v

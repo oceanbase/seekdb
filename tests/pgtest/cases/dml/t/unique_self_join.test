@@ -1,0 +1,22 @@
+--disable_query_log
+create temp table entity(id int unique, qty int, alt int unique);
+insert into entity values (1,null,10),(null,8,1),(2,1,2),(null,8,null);
+analyze entity;
+explain (costs off)
+select p.* from entity p,entity q where p.id=q.id and q.qty=q.id-1;
+select p.* from entity p,entity q where p.id=q.id and q.qty=q.id-1;
+explain (costs off)
+select p.* from entity p where exists(select * from entity q where q.id=p.id and q.qty<4);
+select p.* from entity p where exists(select * from entity q where q.id=p.id and q.qty<4);
+explain (costs off)
+select * from entity a join entity b on a.id=b.id and a.qty=b.qty
+ join entity c on c.id=b.id and b.qty+1=c.qty+1;
+select * from entity a join entity b on a.id=b.id and a.qty=b.qty
+ join entity c on c.id=b.id and b.qty+1=c.qty+1;
+select p.id,q.id from entity p,entity q where p.id=q.alt order by p.id;
+select p.id,q.id from entity p,entity q where p.qty=q.qty and p.id is null and q.id is null;
+create temp table slots(a int, b int, data int, unique(a,b));
+insert into slots values (1,1,5),(1,2,7),(1,null,7),(1,null,8);
+select x.data,y.data from slots x join slots y on x.a=y.a and x.b=y.b;
+select x.data,y.data from slots x join slots y on x.a=y.a where x.b=1 and y.b=2;
+select x.data,y.data from slots x join slots y on x.a=y.a where x.b=2 and y.b=2;

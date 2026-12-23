@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE work_items(id int PRIMARY KEY, rank_no int, claimed int);
+INSERT INTO work_items VALUES(1,4,0),(2,2,0),(3,1,0),(4,3,0),(5,5,0);
+--connect worker_b
+--switch default
+BEGIN;
+UPDATE work_items SET claimed=1 WHERE id IN (SELECT id FROM work_items WHERE claimed=0 ORDER BY rank_no LIMIT 2 FOR UPDATE SKIP LOCKED);
+SELECT id FROM work_items WHERE claimed=1 ORDER BY id;
+--switch worker_b
+--error 55P03
+SELECT id FROM work_items WHERE id=3 FOR UPDATE NOWAIT;
+--error 55P03
+UPDATE work_items SET claimed=7 WHERE id IN (SELECT id FROM work_items WHERE claimed=0 ORDER BY rank_no LIMIT 1 FOR UPDATE NOWAIT);
+BEGIN;
+UPDATE work_items SET claimed=2 WHERE id IN (SELECT id FROM work_items WHERE claimed=0 ORDER BY rank_no LIMIT 2 FOR UPDATE SKIP LOCKED);
+SELECT id FROM work_items WHERE claimed=2 ORDER BY id;
+--switch default
+SELECT id FROM work_items WHERE claimed=0 ORDER BY id FOR UPDATE SKIP LOCKED;
+ROLLBACK;
+--switch worker_b
+COMMIT;
+--disconnect worker_b
+--switch default
+UPDATE work_items SET claimed=3 WHERE id IN (SELECT id FROM work_items WHERE claimed=0 ORDER BY rank_no LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id;
+SELECT id,claimed FROM work_items ORDER BY id;
+DROP TABLE work_items;

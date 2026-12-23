@@ -1,0 +1,17 @@
+minimum_of	minimum_of	common_min
+3	3	3
+common_min	common_min	pg_typeof
+2.5	2.5	numeric
+minimum_of
+4
+minimum_of
+a
+first_min	second_min
+3	1.25
+first_min	second_min
+-4	-4
+proname	provariadic	proargmodes	proargnames
+common_min	anycompatible	{v}	{items}
+minimum_of	anyelement	{v}	{items}
+pick_common	anycompatible	{i,v}	NULL
+pick_small	anyelement	{i,v}	NULL

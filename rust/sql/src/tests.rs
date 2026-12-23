@@ -55,6 +55,16 @@ fn postgres_select(source: &[u8], parameter_count: u16) -> crate::CompiledQuery<
         .unwrap_or_else(|error| panic!("plan {}: {error:?}", String::from_utf8_lossy(source)))
 }
 
+fn plan_native_select(source: &[u8]) -> error::Result<crate::CompiledQuery<(), ()>> {
+    let bounds = StackBounds { low: 0, high: usize::MAX };
+    let parsed = parse_statement(source, bounds, Default::default())
+        .unwrap_or_else(|_| panic!("parse {}", String::from_utf8_lossy(source)));
+    let Statement::Select { query, explain: None } = parsed.classify().unwrap() else {
+        panic!("expected SELECT");
+    };
+    prepare_select(query, false)
+}
+
 fn plan_postgres_select(source: &[u8], parameter_count: u16) -> error::Result<crate::CompiledQuery<(), ()>> {
     let bounds = StackBounds { low: 0, high: usize::MAX };
     let parsed = crate::statement::parse_postgres(source, bounds, Default::default())
@@ -72,7 +82,7 @@ fn prepare_select(
     query: crate::QuerySource<'_>,
     prepared: bool,
 ) -> error::Result<crate::CompiledQuery<(), ()>> {
-    use crate::catalog::Parameters;
+    use binding::state::Parameters;
     let directory = tempfile::tempdir().unwrap();
     let rows = crate::RowDirectory::open(directory.path(), true).unwrap();
     let metadata = kv::KVStore::open(directory.path().join("kv")).unwrap();
@@ -82,7 +92,7 @@ fn prepare_select(
     let resolver = store.catalog().unwrap().resolver(&snapshot);
 
     let parameters = if prepared { Parameters::Prepared(&[]) } else { Parameters::Simple };
-    crate::prepare_select(resolver, b"test", query, parameters, || Ok(LocalCatalog))
+    crate::prepare_select(resolver, b"test", query, parameters, crate::select::ScanParameters::Execute(&[]), || Ok(LocalCatalog))
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -105,7 +115,7 @@ impl From<executor::MemoryLimit> for StorageError {
 }
 
 fn has_state(error: &error::Error, state: sql_error::SqlState) -> bool {
-    error.downcast_ref::<sql_error::Diagnostic>().is_some_and(|d| d.state == state)
+    sql_error::Diagnostic::from_error(error).is_some_and(|d| d.state == state)
 }
 
 struct LocalCatalog;
@@ -114,9 +124,9 @@ impl ReadCatalog for LocalCatalog {
     type Table = ();
     type Index = ();
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<bool>> {
+    fn lookup_source(&mut self, source: TableReference<'_>, _: &mut crate::select::ColumnChecks) -> error::Result<Option<crate::select::ReadSource<bool>>> {
         assert!(matches!(source.name, b"sample" | b"protected"));
-        Ok(ReadTable {
+        Ok(Some(crate::select::ReadSource::Base(ReadTable {
             virtuals: Default::default(),
             handle: source.name == b"sample",
             name: source.name.to_vec(),
@@ -124,7 +134,6 @@ impl ReadCatalog for LocalCatalog {
                 schema: b"test".to_vec(),
                 id: catalog_types::Oid(1),
                 version: std::num::NonZeroU64::MIN,
-                has_triggers: false,
                 columns: vec![Column {
                     id: 16,
                     name: b"id".to_vec(),
@@ -140,10 +149,12 @@ impl ReadCatalog for LocalCatalog {
             primary_key: Some(16),
             ordinary_columns: true,
             fulltext_columns: false,
-        })
+        })))
     }
 
-    fn authorize_select(&mut self, allowed: bool) -> error::Result<()> {
+    fn prepare_scan(&mut self, _: bool, _: usize, _: bool, _: &[query::Predicate], _: query::VirtualColumns, _: crate::select::ScanParameters<'_>) -> error::Result<()> { Ok(()) }
+
+    fn authorize_select(&mut self, allowed: &bool) -> error::Result<()> {
         allowed.then_some(()).ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE, "permission denied").into())
     }
 
@@ -244,7 +255,7 @@ impl FulltextReader for PointReader {
 impl PartitionedReader for PointReader {
     fn worker_unavailable() -> StorageError { StorageError::Storage }
 
-    fn snapshot(&self, _: &RowLayout) -> Result<impl PartitionReader<Error = StorageError>, StorageError> {
+    fn snapshot<'a>(&'a self, _: &'a RowLayout, _: Option<(&'a Self::Probe, &'a executor::plan::TupleSearch)>) -> Result<impl PartitionReader<Error = StorageError> + 'a, StorageError> {
         Err::<Self, _>(StorageError::Storage)
     }
 }
@@ -256,6 +267,9 @@ impl CandidateLookup for PointReader {
 
 impl PartitionReader for PointReader {
     type Error = StorageError;
+    fn ordered(&self, _: RangeInclusive<i64>) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, StorageError>> + '_>, StorageError> {
+        Err(StorageError::Storage)
+    }
     fn open(&self, _: RangeInclusive<i64>) -> Result<impl Cursor<Error = StorageError> + '_, StorageError> {
         Err::<PointCursor<'_>, _>(StorageError::Storage)
     }
@@ -314,12 +328,21 @@ fn reject_unsupported_results_before_running_native_expressions() {
     for (source, expected) in [
         ("SELECT ABS('123'::text)", SqlState::UNDEFINED_FUNCTION),
         ("SELECT ROUND(X'FF', 1)", SqlState::UNDEFINED_FUNCTION),
-        ("SELECT X'FF'", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT X'01' UNION ALL SELECT NULL", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT CASE WHEN id = 1 THEN X'FF' ELSE NULL END FROM sample WHERE id=1", SqlState::FEATURE_NOT_SUPPORTED),
     ] {
         assert!(matches!(plan_postgres_select(source.as_bytes(), 0),
             Err(error) if has_state(&error, expected)), "{source}");
+    }
+    // PostgreSQL X literals are result-capable bit strings. Packed binary
+    // literals from the native parser still cannot be exposed directly.
+    for source in [
+        "SELECT X'FF'",
+        "SELECT X'01' UNION ALL SELECT NULL",
+        "SELECT CASE WHEN id = 1 THEN X'FF' ELSE NULL END FROM sample WHERE id=1",
+    ] {
+        let plan = postgres_select(source.as_bytes(), 0);
+        assert_eq!(plan.columns()[0].descriptor.sql_type.oid(), Oid::BIT);
+        assert!(matches!(plan_native_select(source.as_bytes()),
+            Err(error) if has_state(&error, SqlState::FEATURE_NOT_SUPPORTED)), "{source}");
     }
 }
 
@@ -491,6 +514,7 @@ fn extended_explain_describes_the_physical_operators() {
     let access = plan.explain(|_| b"the_index").unwrap();
     assert_eq!((access.access, access.key), (b"PRIMARY KEY LOOKUP".as_slice(), Some(b"PRIMARY".as_slice())));
     let description = plan.explain_extended(|_| b"sample", |_| b"the_index");
+    assert!(!description.contains("0x") && !description.contains("PhysicalExpr"), "{description}");
     let lines = description.lines().collect::<Vec<_>>();
     let addition = format!("function_oid: {:?}", procedure::INT4PL);
     assert!(matches!(lines.as_slice(), [projection, filter, scan]
@@ -601,10 +625,13 @@ fn searched_case_converts_only_the_selected_result() {
         },
     )
     .unwrap();
-    let overflow = compile(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END");
+    let constant = plan_postgres_select(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END", 0);
+    assert!(constant.is_err_and(|error| has_state(&error, sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE)));
+
+    let overflow = postgres_select(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE $1::bigint + 1 END", 1);
     assert!(overflow
         .execute_test(
-            &[],
+            &[ScalarValue::bigint(i64::MAX)],
             &PointReader::default(),
             ExecContext::default(),
             None,
@@ -645,9 +672,9 @@ fn projection_shares_computed_values_and_skips_unreachable_expressions() {
 #[test]
 fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
     let sql = b"SELECT CONVERT(X'C3A9' USING utf8mb4), CONVERT(X'41F090' USING utf8mb4), \
-        CONVERT(X'FF' USING utf8mb4), LENGTH(CONVERT(X'FF' USING utf8mb4)), \
+        CONVERT(X'FF' USING utf8mb4), length(CONVERT(X'FF' USING utf8mb4)), \
         CASE WHEN 1=0 THEN CONVERT(X'FE' USING utf8mb4) END, NULL / 0";
-    let plan = postgres_select(sql, 0);
+    let plan = plan_native_select(sql).unwrap();
     assert!(plan.columns()[1..=3].iter().all(|column| column.descriptor.nullable));
     let warnings = std::cell::RefCell::new(Vec::new());
     let warn = |warning: scalar::Warning<'_>| match warning {
@@ -926,6 +953,50 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
 }
 
 #[test]
+fn measured_pulls_distinguish_unopened_exhausted_stopped_and_failed() {
+    let query = postgres_select(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 3", 0);
+    let reader = PointReader::default();
+    let metrics = executor::PlanMetrics::default();
+    let control = ExecContext::default().with_metrics(&metrics);
+    query.execute_test(&[], &reader, control, None, |_| Ok(())).unwrap();
+    assert!(metrics.get(query.root()).is_none());
+
+    query.execute_test(&[], &reader, control, None, |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::integer(1)]]));
+        Ok(())
+    }).unwrap();
+    let first = metrics.get(query.root()).unwrap();
+    assert_eq!((first.loops, first.rows, first.stopped, first.failed), (1, 1, 1, 0));
+
+    query.execute_test(&[], &reader, control, None, |mut batches| {
+        for id in 1..=3 {
+            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::integer(id)]]));
+        }
+        assert!(batches.next_batch(NonZeroUsize::MIN)?.is_none());
+        Ok(())
+    }).unwrap();
+    let total = metrics.get(query.root()).unwrap();
+    assert_eq!((total.loops, total.rows, total.stopped, total.failed), (2, 4, 1, 0));
+
+    let empty = postgres_select(b"SELECT 1 LIMIT 0", 0);
+    empty.execute_test(&[], &reader, control, None, |mut batches| {
+        assert!(batches.next_batch(NonZeroUsize::MIN)?.is_none());
+        Ok(())
+    }).unwrap();
+    let zero = metrics.get(empty.root()).unwrap();
+    assert_eq!((zero.loops, zero.rows, zero.stopped, zero.failed), (1, 0, 0, 0));
+
+    let invalid = postgres_select(b"SELECT (SELECT 42 UNION ALL SELECT 43)", 0);
+    let result = invalid.execute_test(&[], &reader, control, None, |mut batches| {
+        batches.next_batch(NonZeroUsize::MIN)?;
+        Ok(())
+    });
+    assert_eq!(result, Err(StorageError::Storage));
+    let error = metrics.get(invalid.root()).unwrap();
+    assert_eq!((error.loops, error.rows, error.stopped, error.failed), (1, 0, 0, 1));
+}
+
+#[test]
 fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let compile = |sql: &[u8]| postgres_select(sql, 0);
     let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
@@ -943,7 +1014,8 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let reader = PointReader::default();
     let cancelled = AtomicBool::new(false);
     let control = ExecContext::new(Instant::now() + Duration::from_secs(10), Some(&cancelled));
-    let result = limited.execute_test(&[], &reader, control, None, |mut batches| {
+    let metrics = executor::PlanMetrics::default();
+    let result = limited.execute_test(&[], &reader, control.with_metrics(&metrics), None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::integer(4)]]));
         cancelled.store(true, Ordering::Release);
         batches.next_batch(NonZeroUsize::MIN)?;
@@ -952,6 +1024,9 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     assert!(result.is_err());
     assert_eq!(reader.advances.load(Ordering::Relaxed), 4);
     assert_eq!(reader.closed.load(Ordering::Relaxed), 1);
+    // Cancellation was observed at the consumer boundary before another pull.
+    let partial = metrics.get(limited.root()).unwrap();
+    assert_eq!((partial.loops, partial.rows, partial.stopped, partial.failed), (1, 1, 1, 0));
 }
 
 #[test]
@@ -978,10 +1053,10 @@ fn native_abs_and_round_execute_exact_values() {
 
 #[test]
 fn native_string_functions_use_character_positions_and_type_output() {
-    let sql = "SELECT SUBSTRING('é🙂Z', 2, 1), CONCAT('é', 123, -0.20), \
-        CONCAT(X'61', '好'), SUBSTRING(CONVERT(X'E5A5BD' USING utf8mb4), 1, 1), CONCAT('a', NULL), \
-        CONCAT('é' COLLATE C, '好'), textcat('a', NULL)";
-    let plan = postgres_select(sql.as_bytes(), 0);
+    let sql = "SELECT substring('é🙂Z', 2, 1), concat('é', 123, -0.20), \
+        concat(X'61', '好'), substring(CONVERT(X'E5A5BD' USING utf8mb4), 1, 1), concat('a', NULL), \
+        concat('é' COLLATE C, '好'), textcat('a', NULL)";
+    let plan = plan_native_select(sql.as_bytes()).unwrap();
     let mut values = Vec::new();
     plan.execute_test(
         &[],
@@ -1056,8 +1131,8 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
 
 #[test]
 fn length_functions_distinguish_text_bytes_and_numeric_output() {
-    let sql = "SELECT OCTET_LENGTH('好'), CHAR_LENGTH('好'), LENGTH(X'E5A5BD'), \
-        OCTET_LENGTH(X'E5A5BD'), OCTET_LENGTH(''), LENGTH((-123)::text), \
+    let sql = "SELECT OCTET_LENGTH('好'), CHAR_LENGTH('好'), LENGTH(decode('E5A5BD','hex')), \
+        OCTET_LENGTH(decode('E5A5BD','hex')), OCTET_LENGTH(''), LENGTH((-123)::text), \
         CHAR_LENGTH((-12.30)::text), LENGTH(0.00::text), LENGTH(NULL), CHAR_LENGTH(NULL)";
     let plan = postgres_select(sql.as_bytes(), 0);
     let mut values = Vec::new();

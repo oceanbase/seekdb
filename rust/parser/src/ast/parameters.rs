@@ -49,8 +49,10 @@ pub enum StatementClass {
 pub enum TransactionCommand {
     None,
     Begin,
+    PrepareTransaction,
     Commit,
     Rollback,
+    Chain { commit: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

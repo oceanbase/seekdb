@@ -1,0 +1,13 @@
+--disable_query_log
+create temp table gu(a int, b int);
+create temp table gv(a bigint, c int);
+insert into gu values (1,10),(2,20),(2,22);
+insert into gv values (1,11),(1,12),(3,30);
+create temp view v_group as select a::int from gu left join gv using(a) group by a;
+select pg_get_viewdef('v_group'::regclass);
+select pg_get_viewdef('v_group'::regclass,true);
+select * from v_group order by a;
+create temp view v_join as select a, count(*) as n from gu full join gv using(a) group by a;
+select pg_get_viewdef('v_join'::regclass);
+select * from v_join order by a;
+select x.a,a2.a from gu x left join (gu left join gv using(a)) a2 on x.a = 0 group by x.a,a2.a order by x.a;

@@ -1,0 +1,33 @@
+inserted
+t
+t
+id	same
+1	t
+2	t
+updated
+t
+id	same	mine
+1	f	t
+2	t	f
+id	same
+1	t
+2	t
+matched
+t
+writers
+2
+id	restored
+1	t
+2	t
+writers
+2
+old_version
+t
+leaf_version
+t
+locator	heap_version
+(0,1)	t
+class_writer
+t
+attribute_writer
+t

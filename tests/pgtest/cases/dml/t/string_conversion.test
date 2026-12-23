@@ -1,0 +1,17 @@
+--disable_query_log
+select initcap('foo-2BAR tHReE') as titled, translate('abcdaba','aab','xy') as first_mapping, translate('😀ab字','😀b字','真') as shortened;
+select to_bin(19) as binary_digits, to_oct(511) as octal_digits, to_hex(65533) as hex_digits;
+select length(to_bin(-1)) as bits, length(to_bin(-1::bigint)) as wide_bits, to_hex(-2) as negative, to_oct(-1::bigint) as negative_oct;
+select unistr('\D83D\DE00') as pair, unistr('\uD83D\+00DE00') as mixed, unistr('a\\b\0063') as literal;
+--error 42601
+select unistr('\dc00');
+--error 42601
+select unistr('\db00a');
+--error 42601
+select unistr('\db00');
+--error 22023
+select unistr('\0000');
+--error 22023
+select unistr('\U00110000');
+--error 42601
+select unistr('\xyz');

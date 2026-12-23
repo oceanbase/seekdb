@@ -1,0 +1,10 @@
+--disable_query_log
+SELECT date_trunc('hour','1969-12-31 23:59:59.88'::timestamp) AS negative_epoch;
+SELECT date_trunc('week','2024-03-03 09:15'::timestamp) AS week_start, date_trunc('quarter','2024-05-29 12:30'::timestamp) AS quarter_start;
+SELECT date_trunc('milliseconds','2024-02-29 01:02:03.123987'::timestamp) AS ms, date_trunc('month',NULL::timestamp) AS absent;
+SET TIME ZONE '+05:00';
+SELECT date_trunc('day','2024-03-10 17:30:00+00'::timestamptz AT TIME ZONE 'America/New_York') AT TIME ZONE 'America/New_York' AT TIME ZONE 'UTC' AS dst_day;
+SELECT (date_trunc('hour','2024-02-29 19:58:00+01'::timestamptz AT TIME ZONE 'UTC')) AT TIME ZONE 'UTC' AS bucket;
+SET TIME ZONE 'UTC';
+--error 22023
+SELECT date_trunc('bogus','2024-01-01'::timestamp);

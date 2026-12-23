@@ -1,0 +1,12 @@
+first_label	last_label
+deferred	urgent
+before_normal	after_urgent
+t	f
+ge	le
+t	t
+ne	eq
+t	t
+old_first
+deferred
+after_rollback
+urgent

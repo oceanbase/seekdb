@@ -1,0 +1,18 @@
+id	v
+1	{"1": [{"k": 123456789123456789123456789.00}]}
+2	{"list": [null, null, null, {"item": true}]}
+3	[null, null, null, {"nested": {"k": null}}]
+v	v	?column?
+123456789123456789123456789.00	NULL	t
+NULL	true	t
+NULL	NULL	f
+id	v
+1	{"1": [{"k": 123456789123456789123456789.00}]}
+2	{"list": [null, null, null, {"item": false}]}
+3	[null, null, null, {"nested": {"k": null}}]
+jsonb	jsonb
+9	5
+id	leaf
+1	NULL
+2	false
+3	NULL

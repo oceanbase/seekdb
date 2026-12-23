@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE probe_l(id int primary key);
+CREATE TABLE probe_r(id int primary key, owner_id int);
+CREATE TABLE probe_skip(id int primary key);
+INSERT INTO probe_l VALUES (1), (2);
+INSERT INTO probe_r VALUES (11,1), (12,2), (13,2), (14,3);
+INSERT INTO probe_skip VALUES (12), (13);
+SELECT (SELECT count(*) FROM probe_l) + (SELECT count(*) FROM probe_r) AS total;
+SELECT a.id,b.id AS rid FROM probe_l a,probe_r b WHERE a.id=b.owner_id AND NOT EXISTS (SELECT 1 FROM probe_skip s WHERE s.id=b.id) ORDER BY b.id;
+SELECT count(*) AS kept FROM probe_l a JOIN probe_r b ON a.id=b.owner_id WHERE EXISTS (SELECT 1 FROM probe_skip s WHERE s.id=b.id AND a.id=2);
+DELETE FROM probe_l a USING probe_r b WHERE a.id=b.owner_id AND NOT EXISTS (SELECT 1 FROM probe_skip s WHERE s.id=b.id) RETURNING a.id;
+SELECT * FROM probe_l ORDER BY id;
+DROP TABLE probe_skip,probe_r,probe_l;

@@ -1,0 +1,13 @@
+--disable_query_log
+create temp table products(k int);
+create temp table attributes(id int);
+insert into products values(1),(2);
+insert into attributes values(1);
+explain (costs off) select root.n,s.k,s.id from (select 5 as n) root
+left join (select p.k,a.id from products p left join attributes a on p.k=a.id where p.k=2) s on false;
+select root.n,s.k,s.id from (select 5 as n) root
+left join (select p.k,a.id from products p left join attributes a on p.k=a.id where p.k=2) s on false;
+explain (costs off) select root.n,s.k from (select 5 as n) root
+left join (select p.k from products p) s on false;
+select n, k from (select 8 as n) one left join
+(select p.k / (p.k - p.k) as k from products p) unused on false;

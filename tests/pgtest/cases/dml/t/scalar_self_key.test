@@ -1,0 +1,20 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table source_rows (k int unique, value int);
+create temp table details (k int, value int);
+insert into source_rows values (1,1),(null,9),(2,3),(3,null),(4,4);
+insert into details values (1,11),(2,22),(2,23),(3,33);
+analyze source_rows;
+analyze details;
+explain (costs off)
+select a.k, (select d.value from details d where d.k=b.value and d.k=a.k) as result
+from source_rows a,source_rows b where a.k=b.k;
+select a.k, (select d.value from details d where d.k=b.value and d.k=a.k) as result
+from source_rows a,source_rows b where a.k=b.k;
+select a.k, (select d.value from details d where a.k=d.k and d.k=b.value) as result
+from source_rows a,source_rows b where a.k=b.k;
+insert into details values (1,12);
+--error 21000
+select b.k, (select d.value from details d where d.k=b.k and d.k=a.k) as result
+from source_rows a join source_rows b on a.k=b.k;

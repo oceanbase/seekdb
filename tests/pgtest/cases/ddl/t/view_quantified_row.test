@@ -1,0 +1,6 @@
+--disable_query_log
+create view row_cmp as select (x,y) <= ANY (values(1,2),(3,4)) as matched from (values(1,2)) v(x,y);
+--kill
+--start
+SELECT pg_get_viewdef('row_cmp',true) LIKE '%((x, y) <= ANY ( VALUES (1,2), (3,4))) AS matched%' AS preserved;
+drop view row_cmp;

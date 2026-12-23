@@ -1,0 +1,24 @@
+--disable_query_log
+SELECT 'dog:4C,8A cat:7,12B dog:4A,1D blue'::tsvector AS v;
+SELECT '''can''''t'':1A,1B b:20000*'::tsvector AS v;
+SELECT 'cat:2'::tsvector < 'cat:1'::tsvector AS pos,
+       'cat:3A'::tsvector < 'cat:3B'::tsvector AS weight,
+       'dog:4,4A'::tsvector = 'dog:4A'::tsvector AS same;
+SELECT 'a:1'::tsvector AS v UNION SELECT 'a:2'::tsvector ORDER BY 1;
+--error 42601
+SELECT 'foo:0'::tsvector;
+--error 42601
+SELECT 'foo:1aA'::tsvector;
+--error 0A000
+SELECT 'b:2'::tsvector, NULL::aclitem[] UNION SELECT NULL, NULL;
+--error 0A000
+SELECT NULL::tsvector, NULL::aclitem[] INTERSECT ALL SELECT NULL, NULL;
+--error 0A000
+SELECT NULL::tsvector, NULL::aclitem[] EXCEPT SELECT NULL, NULL;
+--error 0A000
+SELECT random()::text::tsvector, NULL::aclitem[] GROUP BY 1,2;
+--error 0A000
+SELECT DISTINCT random()::text::tsvector, NULL::aclitem[];
+SELECT count(*) AS n FROM (SELECT NULL::varbit[], NULL::xid UNION ALL SELECT NULL,NULL) AS s;
+--error 42703
+SELECT 1 AS a UNION ALL SELECT 2 AS b ORDER BY b;

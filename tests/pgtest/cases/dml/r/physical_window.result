@@ -1,0 +1,159 @@
+g	k	rank	dense_rank
+1	1	3	2
+1	2	1	1
+1	3	1	1
+2	1	1	1
+2	2	3	3
+2	3	2	2
+QUERY PLAN
+WindowAgg
+  Window: w1 AS (PARTITION BY g ORDER BY v DESC NULLS LAST ROWS UNBOUNDED PRECEDING)
+  ->  Sort
+        Sort Key: g, v DESC NULLS LAST
+        ->  Seq Scan on scores
+QUERY PLAN
+WindowAgg (actual rows=6.00 loops=1)
+  Window: w1 AS (PARTITION BY g ORDER BY v DESC NULLS LAST ROWS UNBOUNDED PRECEDING)
+  ->  Sort (actual rows=6.00 loops=1)
+        Sort Key: g, v DESC NULLS LAST
+        Sort Method: heapsort  Memory: 1kB
+        ->  Seq Scan on scores (actual rows=6.00 loops=1)
+g	k	n	z
+1	1	1	1
+1	2	2	2
+2	1	1	4
+2	2	2	5
+QUERY PLAN
+WindowAgg
+  Window: w2 AS (ORDER BY scores.g, scores.k ROWS UNBOUNDED PRECEDING)
+  Filter: (row_number() OVER w1 <= 2)
+  ->  WindowAgg
+        Window: w1 AS (PARTITION BY scores.g ORDER BY scores.k ROWS UNBOUNDED PRECEDING)
+        Run Condition: (row_number() OVER w1 <= 2)
+        Pass Through: true
+        ->  Sort
+              Sort Key: scores.g, scores.k
+              ->  Seq Scan on scores
+QUERY PLAN
+WindowAgg (actual rows=4.00 loops=1)
+  Window: w2 AS (ORDER BY scores.g, scores.k ROWS UNBOUNDED PRECEDING)
+  Filter: (row_number() OVER w1 <= 2)
+  Rows Removed by Filter: 2
+  ->  WindowAgg (actual rows=6.00 loops=1)
+        Window: w1 AS (PARTITION BY scores.g ORDER BY scores.k ROWS UNBOUNDED PRECEDING)
+        Run Condition: (row_number() OVER w1 <= 2)
+        Pass Through: true
+        ->  Sort (actual rows=6.00 loops=1)
+              Sort Key: scores.g, scores.k
+              Sort Method: heapsort  Memory: 1kB
+              ->  Seq Scan on scores (actual rows=6.00 loops=1)
+g	k	n
+1	2	2
+QUERY PLAN
+Subquery Scan on s
+  Filter: (s.n = 2)
+  ->  WindowAgg
+        Window: w1 AS (ORDER BY scores.g, scores.k ROWS UNBOUNDED PRECEDING)
+        Run Condition: (row_number() OVER w1 <= 2)
+        ->  Sort
+              Sort Key: scores.g, scores.k
+              ->  Seq Scan on scores
+QUERY PLAN
+Subquery Scan on s (actual rows=1.00 loops=1)
+  Filter: (s.n = 2)
+  Rows Removed by Filter: 1
+  ->  WindowAgg (actual rows=2.00 loops=1)
+        Window: w1 AS (ORDER BY scores.g, scores.k ROWS UNBOUNDED PRECEDING)
+        Run Condition: (row_number() OVER w1 <= 2)
+        ->  Sort (actual rows=6.00 loops=1)
+              Sort Key: scores.g, scores.k
+              Sort Method: heapsort  Memory: 1kB
+              ->  Seq Scan on scores (actual rows=6.00 loops=1)
+g	k	row_number
+1	1	1
+QUERY PLAN
+Limit
+  ->  WindowAgg
+        Window: w1 AS (ORDER BY g, k ROWS UNBOUNDED PRECEDING)
+        ->  Sort
+              Sort Key: g, k
+              ->  Seq Scan on scores
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  WindowAgg (actual rows=1.00 loops=1)
+        Window: w1 AS (ORDER BY g, k ROWS UNBOUNDED PRECEDING)
+        ->  Sort (actual rows=1.00 loops=1)
+              Sort Key: g, k
+              Sort Method: heapsort  Memory: 1kB
+              ->  Seq Scan on scores (actual rows=6.00 loops=1)
+g	k	sum
+1	1	18
+1	2	18
+1	3	18
+2	1	5
+2	2	5
+2	3	5
+QUERY PLAN
+WindowAgg
+  Output: scores.g, scores.k, sum(CASE WHEN (scores.v > 3) THEN scores.v ELSE NULL::integer END) OVER w1
+  Window: w1 AS (PARTITION BY scores.g)
+  ->  Sort
+        Output: scores.g, scores.k, CASE WHEN (scores.v > 3) THEN scores.v ELSE NULL::integer END
+        Sort Key: scores.g
+        ->  Result
+              Output: scores.g, scores.k, CASE WHEN (scores.v > 3) THEN scores.v ELSE NULL::integer END
+              ->  Seq Scan on pg_temp.scores
+                    Output: g, k, v
+QUERY PLAN
+WindowAgg (actual rows=6.00 loops=1)
+  Window: w1 AS (PARTITION BY g)
+  ->  Sort (actual rows=6.00 loops=1)
+        Sort Key: g
+        Sort Method: heapsort  Memory: 1kB
+        ->  Result (actual rows=6.00 loops=1)
+              ->  Seq Scan on scores (actual rows=6.00 loops=1)
+g	k	count
+1	1	3
+1	2	2
+1	3	2
+2	1	3
+2	2	2
+2	3	2
+QUERY PLAN
+WindowAgg
+  Window: w1 AS (PARTITION BY g ORDER BY v GROUPS BETWEEN '1'::bigint PRECEDING AND '1'::bigint FOLLOWING EXCLUDE TIES)
+  ->  Sort
+        Sort Key: g, v
+        ->  Result
+              ->  Seq Scan on scores
+QUERY PLAN
+WindowAgg (actual rows=6.00 loops=1)
+  Window: w1 AS (PARTITION BY g ORDER BY v GROUPS BETWEEN '1'::bigint PRECEDING AND '1'::bigint FOLLOWING EXCLUDE TIES)
+  ->  Sort (actual rows=6.00 loops=1)
+        Sort Key: g, v
+        Sort Method: heapsort  Memory: 1kB
+        ->  Result (actual rows=6.00 loops=1)
+              ->  Seq Scan on scores (actual rows=6.00 loops=1)
+g	k	lead
+1	1	7
+1	2	7
+1	3	NULL
+2	1	1
+2	2	1
+2	3	NULL
+QUERY PLAN
+WindowAgg
+  Output: scores.g, scores.k, lead(scores.v) IGNORE NULLS OVER w1
+  Window: w1 AS (PARTITION BY scores.g ORDER BY scores.k)
+  ->  Sort
+        Output: scores.g, scores.k, scores.v
+        Sort Key: scores.g, scores.k
+        ->  Seq Scan on pg_temp.scores
+              Output: scores.g, scores.k, scores.v
+QUERY PLAN
+WindowAgg (actual rows=6.00 loops=1)
+  Window: w1 AS (PARTITION BY g ORDER BY k)
+  ->  Sort (actual rows=6.00 loops=1)
+        Sort Key: g, k
+        Sort Method: heapsort  Memory: 1kB
+        ->  Seq Scan on scores (actual rows=6.00 loops=1)

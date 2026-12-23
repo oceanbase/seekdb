@@ -1,0 +1,6 @@
+label	id	next_id
+row=(fallback,1,2)	1	2
+id
+1
+id	label
+1	base=(1,changed)

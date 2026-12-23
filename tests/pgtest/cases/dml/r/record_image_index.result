@@ -1,0 +1,12 @@
+count
+5
+a	?column?	?column?
+(1.0,)	f	t
+(1.0,ab)	t	t
+(1.00,ab)	f	f
+NULL	NULL	NULL
+NULL	NULL	NULL
+a
+(1.0,)
+(1.0,ab)
+NULL

@@ -1,0 +1,29 @@
+--disable_query_log
+BEGIN;
+CREATE TYPE pair9 AS (x int, y bigint);
+CREATE TEMP TABLE l9(k pair9);
+CREATE TEMP TABLE r9(k pair9);
+CREATE INDEX li9 ON l9(k);
+CREATE INDEX ri9 ON r9(k);
+INSERT INTO l9 VALUES ('(-3,8)'), ('(2,9)'), ('(2,9)'), ('(,)'), (NULL), ('(6,4)');
+INSERT INTO r9 VALUES ('(2,9)'), ('(,)'), ('(2,9)'), ('(-3,8)'), (NULL), ('(8,4)');
+EXPLAIN (FORMAT JSON) SELECT l.k, r.k FROM l9 l, r9 r WHERE r.k=l.k;
+SET LOCAL enable_mergejoin=off;
+SET LOCAL enable_hashjoin=off;
+EXPLAIN (FORMAT JSON) SELECT l.k, r.k FROM l9 l, r9 r WHERE l.k=r.k;
+ROLLBACK;
+BEGIN;
+CREATE TABLE a9(k int,v int);
+CREATE TABLE b9(k int,v int);
+INSERT INTO a9 SELECT (i*73)%10000,(i*67)%10000 FROM generate_series(0,9999) i;
+INSERT INTO b9 SELECT (i*71)%10000,(i*89)%10000 FROM generate_series(0,9999) i;
+CREATE INDEX a9_k ON a9(k);
+CREATE INDEX a9_v ON a9(v);
+CREATE INDEX b9_k ON b9(k);
+ANALYZE a9;
+ANALYZE b9;
+EXPLAIN (FORMAT JSON) SELECT a.k,b.v FROM a9 a, b9 b
+ WHERE (a.k=1 AND b.k=2) OR (a.v=3 AND b.k=4);
+EXPLAIN (FORMAT JSON) SELECT k,v FROM a9 WHERE k<3;
+EXPLAIN (FORMAT JSON) SELECT k,v FROM a9 WHERE k=4;
+ROLLBACK;

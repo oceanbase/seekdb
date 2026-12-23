@@ -1,0 +1,9 @@
+merge_action	id	v	v	v
+UPDATE	1	10	1	-100
+UPDATE	3	30	3	34
+k	v
+1	-100
+2	2
+3	34
+currval	currval
+3	1

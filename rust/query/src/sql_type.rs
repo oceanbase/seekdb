@@ -21,9 +21,8 @@ use ::sql_types::{SqlType, Oid};
 impl Expr {
     /// Predicates can compare binary-compatible inputs without materializing
     /// a cast. The stored definition must permit exactly those same inputs.
-    pub fn comparison_relabel(&self, source: Option<Oid>, target: Oid, stored_pair: bool) -> bool {
+    pub fn comparison_relabel(&self, source: Option<Oid>, target: Oid) -> bool {
         match (source, target) {
-            (Some(Oid::VARCHAR), Oid::BPCHAR) => stored_pair,
             (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS), Oid::OID) => true,
             // Empty input for "char" becomes a zero byte. NAME reserves
             // its last byte for a terminating zero.
@@ -48,9 +47,9 @@ impl Expr {
         source == Some(target)
             || (target == Oid::ANYARRAY && source.is_some_and(|ty| ty.category() == "A"))
             || matches!(self, Expr::Null)
-            || self.comparison_relabel(source, target, matches!(self, Expr::Column(_)))
+            || self.comparison_relabel(source, target)
             || (matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text)
-                && self.comparison_relabel(None, target, false))
+                && self.comparison_relabel(None, target))
     }
 
     /// Unconstrained literals in an ANY argument retain their unknown input
@@ -86,9 +85,12 @@ impl Expr {
             | Self::Aggregate(_)
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::Literal(literal) => Some(match literal.form {
-                LiteralForm::Temporal=>literal.return_type.clone(),
+                LiteralForm::Temporal | LiteralForm::EnumMember(_) | LiteralForm::EnumArray => literal.return_type.clone(),
+                // Folded array constants carry their resolved element type in text format.
+                LiteralForm::Text if literal.return_type.oid().is_true_array() => literal.return_type.clone(),
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
+                LiteralForm::Bit => Oid::BIT.sql_type(),
                 LiteralForm::Decimal => Oid::NUMERIC.sql_type(),
                 LiteralForm::Double => Oid::FLOAT8.sql_type(),
             }),

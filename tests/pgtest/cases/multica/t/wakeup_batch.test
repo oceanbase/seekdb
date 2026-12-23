@@ -1,0 +1,23 @@
+--disable_query_log
+-- DeleteExpiredWakeupReceipts, with the batch reduced to two. The limit
+-- must not slide as DELETE removes rows. Pending events have no cutoff.
+CREATE TABLE issue_wakeup_receipt (id int PRIMARY KEY, processed_at timestamptz);
+INSERT INTO issue_wakeup_receipt VALUES
+    (1, NULL), (2, '2025-01-01 00:00:00+00'), (3, '2025-01-02 00:00:00+00'),
+    (4, '2025-01-02 00:00:00+00'), (5, '2025-01-02 00:00:00+00'), (6, '2026-01-01 00:00:00+00');
+BEGIN;
+SELECT id FROM issue_wakeup_receipt WHERE id = 2 FOR UPDATE;
+--connect sweeper
+SET lock_timeout = '2s';
+--enable_command_tag ONCE
+WITH batch AS MATERIALIZED (
+    SELECT expired.id FROM issue_wakeup_receipt expired
+    WHERE expired.processed_at < '2026-01-01 00:00:00+00'
+    ORDER BY expired.processed_at, expired.id LIMIT 2 FOR UPDATE SKIP LOCKED
+)
+DELETE FROM issue_wakeup_receipt r USING batch WHERE r.id = batch.id;
+--switch default
+ROLLBACK;
+--disconnect sweeper
+SELECT id FROM issue_wakeup_receipt ORDER BY id;
+DROP TABLE issue_wakeup_receipt;

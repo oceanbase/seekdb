@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TABLE unrestricted(k int);
+CREATE VIEW restricted AS SELECT * FROM unrestricted;
+SET restrict_nonsystem_relation_kind TO 'view, foreign-table';
+--error 55000
+SELECT * FROM restricted;
+--error 55000
+INSERT INTO restricted VALUES (1);
+SELECT viewname FROM pg_views WHERE viewname='restricted';
+RESET restrict_nonsystem_relation_kind;
+INSERT INTO restricted VALUES (2);
+SELECT * FROM restricted;
+DROP VIEW restricted;
+DROP TABLE unrestricted;

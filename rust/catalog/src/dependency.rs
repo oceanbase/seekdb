@@ -86,6 +86,7 @@ pub(crate) enum DependencyKind {
     Normal,
     Auto,
     Internal,
+    Extension,
     PartitionPrimary,
     PartitionSecondary,
 }
@@ -96,6 +97,7 @@ impl DependencyKind {
             Self::Normal => "n",
             Self::Auto => "a",
             Self::Internal => "i",
+            Self::Extension => "e",
             Self::PartitionPrimary => "P",
             Self::PartitionSecondary => "S",
         }
@@ -145,6 +147,7 @@ impl Dependency {
                 "n" => DependencyKind::Normal,
                 "a" => DependencyKind::Auto,
                 "i" => DependencyKind::Internal,
+                "e" => DependencyKind::Extension,
                 "P" => DependencyKind::PartitionPrimary,
                 "S" => DependencyKind::PartitionSecondary,
                 _ => return Err(Error::InvalidCatalog),
@@ -174,8 +177,16 @@ impl Writer<'_> {
         referenced: ObjectAddress,
         kind: DependencyKind,
     ) -> Result<()> {
-        self.insert(&Dependency {
-            _key: i64::from(self.oid()?),
+        let edge = DependencyEdge { dependent, referenced, kind };
+        self.insert(&edge.record(i64::from(self.oid()?)))
+    }
+}
+
+impl DependencyEdge {
+    pub(crate) fn record(self, key: i64) -> Dependency {
+        let Self { dependent, referenced, kind } = self;
+        Dependency {
+            _key: key,
             classid: dependent.class_id,
             objid: dependent.object_id,
             objsubid: dependent.sub_id.into(),
@@ -183,21 +194,33 @@ impl Writer<'_> {
             refobjid: referenced.object_id,
             refobjsubid: referenced.sub_id.into(),
             deptype: kind.code().into(),
-        })
+        }
     }
-}
 
-impl DependencyEdge {
     pub(crate) fn references(
         dependent: ObjectAddress,
         references: &query::codec::References,
         auto_owner: Option<Oid>,
     ) -> crate::Result<Vec<Self>> {
         let mut edges = Vec::new();
+        for &oid in &references.constraints {
+            edges.push(DependencyEdge {
+                dependent,
+                referenced: ObjectAddress::constraint(oid),
+                kind: DependencyKind::Normal,
+            });
+        }
         for &oid in &references.row_types {
             edges.push(DependencyEdge {
                 dependent,
                 referenced: ObjectAddress::row_type(oid),
+                kind: DependencyKind::Normal,
+            });
+        }
+        for &oid in &references.operators {
+            edges.push(DependencyEdge {
+                dependent,
+                referenced: ObjectAddress::whole(Operator::DEF.oid, oid),
                 kind: DependencyKind::Normal,
             });
         }

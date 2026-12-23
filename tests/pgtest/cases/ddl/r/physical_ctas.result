@@ -1,0 +1,68 @@
+QUERY PLAN
+Result
+is_called
+t
+is_called
+f
+?column?
+t
+QUERY PLAN
+Result (never executed)
+last_value	is_called
+2	t
+is_called
+f
+count
+0
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+last_value	is_called
+3	t
+last_value	is_called
+1	t
+k	v
+3	1
+QUERY PLAN
+HashAggregate
+  Group Key: g
+  Filter: (count(*) > 1)
+  ->  Seq Scan on source_rows
+        Filter: (k >= 4)
+?column?
+t
+QUERY PLAN
+HashAggregate (actual rows=1.00 loops=1)
+  Group Key: g
+  Filter: (count(*) > 1)
+  Rows Removed by Filter: 1
+  ->  Seq Scan on source_rows (actual rows=3.00 loops=1)
+        Filter: (k >= 4)
+        Rows Removed by Filter: 2
+g	total
+1	10
+QUERY PLAN
+HashAggregate (never executed)
+  Group Key: g
+  Filter: (count(*) > 1)
+  ->  Seq Scan on source_rows (never executed)
+        Filter: (k >= 4)
+count
+0
+QUERY PLAN
+ProjectSet (actual rows=3.00 loops=1)
+  ->  Seq Scan on source_rows (actual rows=1.00 loops=1)
+        Filter: (k IS NULL)
+        Rows Removed by Filter: 4
+id	n
+3	1
+3	2
+3	3
+?column?	?column?	?column?
+t	t	t
+QUERY PLAN
+Result
+  ->  Seq Scan on divisors
+?column?
+t
+?column?
+t

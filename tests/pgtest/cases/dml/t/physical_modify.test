@@ -1,0 +1,48 @@
+--disable_query_log
+create table edit(k int primary key, n int);
+create index edit_by_n on edit(n);
+insert into edit values (1,12),(2,9),(3,12),(4,10);
+begin;
+explain (verbose,costs off) update edit set n=n+1 where n=12 returning k;
+explain (verbose,format json,costs off) update edit set n=n+1 where n=12 returning k;
+select * from edit order by k;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) update edit set n=n+1 where n=12 returning k;
+select * from edit order by k;
+explain (analyze,costs off,timing off,summary off,buffers off,format json) delete from edit where k=3 and n=12 returning n;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) delete from edit where k=3 returning n;
+select * from edit order by k;
+rollback;
+select * from edit order by k;
+explain (analyze,verbose,format json,costs off,timing off,summary off,buffers off) update edit set n=n+1 where n=12 returning k;
+explain (analyze,costs off,timing off,summary off,buffers off) update edit set n=99 where k=1;
+explain (analyze,costs off,timing off,summary off,buffers off) delete from edit where n=7;
+--error 22012
+explain (analyze,costs off,timing off,summary off,buffers off) update edit set n=1/(k-3);
+select * from edit order by k;
+prepare upd(int) as update edit set n=n+$1 where k=$1 returning k;
+set plan_cache_mode=force_custom_plan;
+explain (verbose,costs off) execute upd(2);
+explain (analyze,costs off,timing off,summary off,buffers off) execute upd(2);
+set plan_cache_mode=force_generic_plan;
+explain (verbose,costs off) execute upd(4);
+explain (analyze,costs off,timing off,summary off,buffers off,format json) execute upd(4);
+select generic_plans,custom_plans from pg_prepared_statements where name='upd';
+select * from edit order by k;
+deallocate upd;
+reset plan_cache_mode;
+drop table edit;
+create table focus(k int primary key,v int);
+insert into focus values (1,1),(2,2),(3,3);
+explain (verbose,costs off) update focus as x set v=x.v+1 where x.k=2;
+explain (verbose,costs off) delete from focus x where x.k=2 and x.v=2 returning v;
+explain (analyze,costs off,timing off,summary off,buffers off) delete from focus where k=8;
+--delimiter //
+create function rejecttwo() returns trigger language plpgsql as $$begin if old.k = 2 then return null; end if; return new; end$$//
+--delimiter ;
+create trigger reject before update on focus for each row execute function rejecttwo();
+explain (analyze,costs off,timing off,summary off,buffers off) update focus set v=v+10 where v<3 returning k;
+select * from focus order by k;
+explain (analyze,costs off,timing off,summary off,buffers off) delete from focus where k=1 and v=11 and k>0;
+select * from focus order by k;
+drop table focus;
+drop function rejecttwo();

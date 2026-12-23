@@ -1,0 +1,8 @@
+combined	short
+aabc	abc
+amount	flags
+12.35	010
+nchars	bytes	size	stripped
+2	4100	66000	目录
+decoded
+good: a

@@ -1,0 +1,25 @@
+QUERY PLAN
+MixedAggregate
+  Hash Key: (4 + facts.n)
+  Group Key: ()
+  ->  Result
+        ->  Seq Scan on facts
+y
+5
+6
+NULL
+NULL
+QUERY PLAN
+HashAggregate
+  Hash Key: (8 - 2)
+  Hash Key: (8 - 2)
+  ->  Nested Loop
+        ->  Nested Loop
+              ->  Result
+              ->  Result
+        ->  Function Scan on generate_series g
+x
+6
+6
+y
+NULL

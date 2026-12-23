@@ -43,6 +43,7 @@ pub enum SupportDefinition {
     },
     Dictionary {
         template: Oid,
+        options: Option<String>,
     },
 }
 
@@ -108,7 +109,11 @@ macro_rules! members {
                 $(for row in self.all::<$row>()? {
                     check_name(row.name())?;
                     self.require::<Namespace>(row.namespace())?;
-                    if row.key() < Oid(crate::FIRST) { return Err(Error::InvalidCatalog); }
+                    if row.key() < Oid(crate::FIRST) {
+                        // Seed::seed verifies the complete pinned row, including callbacks.
+                        if row.namespace() != crate::PG_CATALOG { return Err(Error::InvalidCatalog); }
+                        continue;
+                    }
                     $(self.require::<$target>(row.$id)?;)?
                     for edge in member_edges(&row) {
                         if !edges.remove(&edge) { return Err(Error::InvalidCatalog); }
@@ -160,6 +165,7 @@ impl CatalogEdit<'_> {
 
     fn move_member<T: Member>(&self, oid: Oid, ns: Oid) -> Result<(), Error> {
         let w = self.writer();
+        if oid < Oid(crate::FIRST) { return Err(Error::ProtectedSchema); }
         let old = w.read.require::<T>(oid)?;
         self.lock_record(&old, SchemaMember, AccessExclusive)?;
         if old.namespace() == ns {
@@ -173,6 +179,7 @@ impl CatalogEdit<'_> {
     }
 
     pub fn support_for_drop(&self, kind: SupportKind, oid: Oid) -> Result<ObjectAddress, Error> {
+        if oid < Oid(crate::FIRST) { return Err(Error::ProtectedSchema); }
         kind.lock(self, oid)
     }
 
@@ -237,7 +244,7 @@ impl CatalogEdit<'_> {
                 tmplinit: init,
                 tmpllexize: lexize,
             }),
-            SupportDefinition::Dictionary { template } => {
+            SupportDefinition::Dictionary { template, options } => {
                 self.lock_record(
                     &w.read.require::<TextTemplate>(template)?,
                     SchemaMember,
@@ -249,7 +256,7 @@ impl CatalogEdit<'_> {
                     dictnamespace: ns,
                     dictowner: self.actor,
                     dicttemplate: template,
-                    dictinitoption: None,
+                    dictinitoption: options,
                 })
             }
         }

@@ -1,0 +1,10 @@
+--disable_query_log
+create temp table side(k int primary key);
+create temp table sink(k int primary key);
+explain (analyze,verbose,timing off,buffers off,costs off,summary off,format json) with ins as (insert into side values(1),(2),(3) returning k) insert into sink select k from ins returning k;
+select * from sink order by k;
+explain (analyze,verbose,timing off,buffers off,costs off,summary off,format json) with ins as (insert into side select * from (values(4),(5)) s(k) returning k) insert into sink select k from ins returning k;
+select * from sink order by k;
+explain (analyze,verbose,timing off,buffers off,costs off,summary off,format json) with del as (delete from side where k=99 returning k) insert into sink select k from del returning k;
+select * from sink order by k;
+drop table sink,side;

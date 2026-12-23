@@ -1,0 +1,23 @@
+--disable_query_log
+set plan_cache_mode=force_custom_plan;
+create temp table base(k int, u int);
+insert into base values (1,4),(2,2),(3,1),(0,4),(null,1);
+prepare p(int,numeric,text) as select k from base where sin(k)*u/($3::real) in (values (sin($2)),(2),($1));
+explain (costs off) execute p(42, 3.14, '-1.5');
+execute p(0, 3.14, '-1.5');
+execute p(42, 3.14, '-1.5');
+explain (costs off) execute p(null, 3.14, null);
+execute p(null, 3.14, null);
+explain (costs off) execute p(null,3.14,'-1.5');
+execute p(0, 3.14, '-1.5');
+deallocate p;
+reset plan_cache_mode;
+prepare ints(int,int) as select k from base where k in (values($1), ($2), (1), (null)) order by k;
+execute ints(1,2);
+execute ints(2,3);
+execute ints(null,null);
+set plan_cache_mode=force_generic_plan;
+execute ints(2,0);
+execute ints(3,1);
+reset plan_cache_mode;
+deallocate ints;

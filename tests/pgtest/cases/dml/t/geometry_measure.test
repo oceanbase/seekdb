@@ -1,0 +1,13 @@
+--disable_query_log
+select isopen('[(0,0),(1,2)]'::path), isclosed('((1,2),(3,4))'::path), popen('((1,2),(1,2))'::path), pclose('[(1,1)]'::path);
+select isclosed(pclose('[(0,0),(1,2)]'::path)), isopen(popen(null::path));
+select center(circle '3,4,2'), radius(circle '3,4,2'), diameter(circle '3,4,2'), round(area(circle '3,4,2')::numeric,3) as rounded;
+select circle '0,0,2' <-> circle '3,4,1' as gap, circle '0,0,3' <-> circle '3,4,3' as overlap_gap;
+select circle '0,0,3' = circle '10,30,3' as by_area,
+       circle '0,0,1' = circle '1,1,1.000000001' as close_enough,
+       circle '1,1,NaN' <> circle '0,0,1' as unordered,
+       circle '0,0,2' > circle '3,4,1' as larger;
+--error 22003
+select diameter(circle '0,0,1e308');
+--error 22003
+select area(circle '0,0,1e-300');

@@ -1,0 +1,4 @@
+--disable_query_log
+explain (verbose,costs off) select random()::int in (1,4,8.0);
+explain (verbose,costs off) select random() not in (1,4,null,8.0);
+explain (verbose, costs off) select random() in (0.25,0.5,0.75), random() not in (2.0,3.0);

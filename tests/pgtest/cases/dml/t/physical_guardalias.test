@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create table names(k int primary key, v int, tag text);
+insert into names values(1,2,'A');
+explain(costs off,verbose,format json) insert into names as dst values(1,3,'B') on conflict(k) do update set v=excluded.v where excluded.* is null;
+explain(costs off,verbose) insert into names as dst values(1,3,'B') on conflict(k) do update set v=excluded.v where row(excluded.k,excluded.v,excluded.tag) is null;
+explain(costs off,verbose) insert into names as dst values(1,3,'B') on conflict(k) do update set v=excluded.v where dst.* is not null;
+explain(costs off,verbose) insert into names as dst select 1,3,'B' on conflict(k) do update set v=excluded.v where dst.v<excluded.v;
+prepare uf(int,int) as insert into names as dst values(1,$1,'B') on conflict(k) do update set v=excluded.v where dst.v<$2 and excluded.v>0;
+set plan_cache_mode=force_custom_plan;
+explain(costs off,verbose) execute uf(3,5);
+explain(analyze,costs off,verbose,format json,buffers off,summary off,timing off) execute uf(3,5);
+select 'updated',* from names;
+set plan_cache_mode=force_generic_plan;
+explain(costs off,verbose) execute uf(4,2);
+explain(analyze,costs off,verbose,format json,buffers off,summary off,timing off) execute uf(4,2);
+select 'rejected',* from names;
+rollback;

@@ -1,0 +1,35 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE inventory(k int PRIMARY KEY,qty int);
+CREATE TABLE orders(k int);
+INSERT INTO inventory VALUES (1,10),(2,20);
+--delimiter //
+CREATE FUNCTION adjust() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE inventory SET qty=qty+1 WHERE k=NEW.k;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER take_item AFTER INSERT ON orders FOR EACH ROW EXECUTE FUNCTION adjust();
+BEGIN;
+UPDATE inventory SET qty=qty+100 WHERE k=1;
+--switch waiter
+BEGIN;
+UPDATE inventory SET qty=qty+10 WHERE k=2;
+--send
+INSERT INTO orders VALUES (1);
+--source include/wait_for_ddl_lock.inc
+--error 40P01
+INSERT INTO orders VALUES (2);
+--switch waiter
+--reap
+COMMIT;
+--switch default
+ROLLBACK;
+--disconnect observer
+--disconnect waiter
+SELECT * FROM inventory ORDER BY k;
+SELECT * FROM orders;
+DROP TABLE orders,inventory;
+DROP FUNCTION adjust();

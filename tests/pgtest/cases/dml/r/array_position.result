@@ -1,0 +1,10 @@
+first_pos	next_pos	missing
+1	3	t
+null_pos	null_arr	empty_arr
+2	t	t
+lower_pos	later_pos	inferred
+-1	1	2
+uuid_pos
+1
+by_member	by_default
+2	1

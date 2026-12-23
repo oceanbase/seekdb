@@ -1,0 +1,57 @@
+--disable_query_log
+create table turn(id int primary key deferrable, pos int unique initially deferred);
+insert into turn values(1,1),(2,2),(3,null),(4,null);
+update turn set id=id+1;
+--error 23505
+update turn set id=2;
+begin;
+insert into turn values(6,2);
+savepoint s;
+delete from turn where id=3;
+set constraints turn_pos_key immediate;
+rollback to s;
+--error 23505
+set constraints all immediate;
+rollback;
+begin;
+insert into turn values(6,2);
+update turn set pos=1 where id=6;
+--error 23505
+commit;
+begin;
+insert into turn values(6,2);
+delete from turn where id=3;
+commit;
+--kill
+--start
+select conname, condeferrable, condeferred, pg_get_constraintdef(oid) from pg_constraint where conrelid='turn'::regclass and contype in ('p','u') order by conname;
+select id,pos from turn order by id;
+--error 23505
+insert into turn values(9,2);
+create table part(k int unique deferrable) partition by list(k);
+create table leaf partition of part default;
+begin;
+set constraints part_k_key deferred;
+insert into part values(3),(3);
+--error 23505
+commit;
+select count(*) as remaining from part;
+create table bad(k int);
+insert into bad values (1),(1);
+--error 23505
+alter table bad add unique(k) initially deferred;
+--error 55000
+insert into turn values(10,3) on conflict do nothing;
+--error 55000
+create table rejected(x int references turn(id));
+create table ex(k int, constraint ex_key exclude(k with =) initially deferred);
+begin;
+insert into ex values (1),(1);
+--error 23P01
+commit;
+--error 55000
+insert into ex values (1) on conflict on constraint ex_key do nothing;
+insert into part values(1);
+--error 23505
+insert into part values(1);
+drop table ex,bad,part,turn;

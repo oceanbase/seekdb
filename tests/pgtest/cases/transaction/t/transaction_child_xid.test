@@ -1,0 +1,21 @@
+--disable_query_log
+create table child_rows (k int);
+begin;
+insert into child_rows values (1);
+savepoint child;
+insert into child_rows values (2);
+savepoint inner_child;
+insert into child_rows values (3);
+release inner_child;
+insert into child_rows values (4);
+select k, xmin::text::xid8 = pg_current_xact_id() as parent, pg_xact_status(xmin::text::xid8) as state from child_rows order by k;
+release child;
+insert into child_rows values (5);
+savepoint child;
+insert into child_rows values (6);
+rollback to child;
+insert into child_rows values (7);
+commit;
+select a.k,b.k from child_rows a join child_rows b on a.xmin=b.xmin where a.k < b.k order by 1,2;
+select k, pg_xact_status(xmin::text::xid8) as state from child_rows order by k;
+drop table child_rows;

@@ -1,0 +1,68 @@
+--disable_query_log
+CREATE TABLE intake(k int);
+CREATE TABLE staged(k int);
+CREATE TABLE applied(k int);
+--delimiter //
+CREATE FUNCTION put_stage() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO staged VALUES(NEW.k);
+  RETURN NULL;
+END;
+$$//
+CREATE FUNCTION put_result() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO applied VALUES(NEW.k);
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE CONSTRAINT TRIGGER stage_step AFTER INSERT ON intake DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION put_stage();
+CREATE CONSTRAINT TRIGGER final_step AFTER INSERT ON staged DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION put_result();
+BEGIN;
+INSERT INTO intake VALUES(1);
+SAVEPOINT first_set;
+SET CONSTRAINTS stage_step IMMEDIATE;
+SELECT * FROM staged;
+SELECT count(*) FROM applied;
+ROLLBACK TO first_set;
+SELECT count(*) FROM staged;
+INSERT INTO intake VALUES(2);
+SET CONSTRAINTS stage_step IMMEDIATE;
+INSERT INTO intake VALUES(3);
+SELECT * FROM staged ORDER BY k;
+SELECT count(*) FROM applied;
+SAVEPOINT second_set;
+SET CONSTRAINTS final_step IMMEDIATE;
+SELECT * FROM applied ORDER BY k;
+ROLLBACK TO second_set;
+SELECT count(*) FROM applied;
+COMMIT;
+SELECT * FROM applied ORDER BY k;
+DROP TABLE intake,staged,applied;
+DROP FUNCTION put_stage(),put_result();
+CREATE TABLE incoming(k int);
+CREATE TABLE items(k int PRIMARY KEY);
+CREATE TABLE pending_item(k int REFERENCES items(k) DEFERRABLE INITIALLY DEFERRED);
+--delimiter //
+CREATE FUNCTION add_item() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO pending_item VALUES(NEW.k);
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE CONSTRAINT TRIGGER item_step AFTER INSERT ON incoming INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION add_item();
+BEGIN;
+INSERT INTO incoming VALUES (15);
+SET CONSTRAINTS item_step IMMEDIATE;
+INSERT INTO items VALUES (15);
+COMMIT;
+SELECT * FROM pending_item;
+BEGIN;
+INSERT INTO incoming VALUES (17);
+SET CONSTRAINTS item_step IMMEDIATE;
+--error 23503
+COMMIT;
+SELECT * FROM pending_item;
+DROP TABLE incoming,pending_item,items;
+DROP FUNCTION add_item();

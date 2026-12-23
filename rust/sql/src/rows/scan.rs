@@ -26,26 +26,62 @@ use fulltext::{
 };
 use sql_types::RowLayout;
 use values::{RowAccess, ScalarValue};
-use row_store::{IndexEncoding, KeyFormat};
+use row_store::IndexEncoding;
 use std::ops::RangeInclusive;
 
 pub(crate) enum BaseRead {
-    Stored { table: Relation, reads: Vec<(usize, TabletRead)>, with_oid: Option<RowLayout> },
+    Stored { table: Relation, reads: Vec<(usize, TabletRead)>, extended: Option<RowLayout> },
     Virtual { layout: RowLayout, rows: Vec<Vec<ScalarValue>> },
+}
+
+fn signed_projection(codec: &row_store::RowCodec, slot: usize, bytes: &[u8], payload: &[u8])
+    -> error::Result<Vec<ScalarValue>> {
+    let id = row_store::LocatorBitmap::locator(payload)?;
+    let mut values = vec![ScalarValue::NULL; codec.layout().len()];
+    values[codec.primary_slot()] = ScalarValue::bigint(id);
+    // Only non-unique nullable keys carry the sentinel followed
+    // by a locator. MAX with a MAX locator is still just 16 bytes.
+    values[slot] = match bytes.len() {
+        8 | 16 => ScalarValue::bigint(row_store::LocatorBitmap::locator(bytes)?),
+        24 if bytes.starts_with(&[u8::MAX; 16]) => ScalarValue::NULL,
+        _ => return Err(sql_error::invalid_row()),
+    };
+    Ok(values)
+}
+
+fn index_leaf<'a>(table: &'a Relation, reads: &[(usize, TabletRead)]) -> error::Result<&'a Relation> {
+    let [(slot, _)] = reads else { return Err(sql_error::invalid_row()) };
+    table.leaves().get(*slot).ok_or_else(sql_error::invalid_row)
 }
 
 pub(crate) enum Probe {
     Clustered,
-    Secondary { read: TabletRead, encoding: IndexEncoding, format: KeyFormat, id: Oid },
+    Secondary(TabletRead, IndexEncoding, Oid, row_store::KeyFormat),
 }
 
 impl Access<'_> {
     fn open_base(&self, version: &BindingId, slots: Option<&[usize]>) -> error::Result<BaseRead> {
+        if let Some(slot) = version.common_slot() {
+            let entry = self.common.iter().chain(self.transition_tables).nth(slot).ok_or_else(sql_error::invalid_row)?;
+            return Ok(BaseRead::Virtual {
+                layout: RowLayout::new(entry.columns.iter().map(|column| column.descriptor.clone()).collect()),
+                rows: entry.rows.as_ref().clone(),
+            });
+        }
         if let ScanSource::Virtual(source) = version.source {
             use catalog::SystemView;
             let (config, settings) = self.settings.ok_or_else(sql_error::invalid_row)?;
             let rows = match source {
-                VirtualSource::System(SystemView::Activity) => self.instance.backends.rows(),
+                VirtualSource::System(SystemView::Cursors) =>
+                    self.cursors.ok_or_else(sql_error::invalid_row)?.borrow().rows(),
+                VirtualSource::System(SystemView::PreparedStatements) => {
+                    crate::session::prepared::rows(self.prepared.ok_or_else(sql_error::invalid_row)?)
+                }
+                VirtualSource::System(SystemView::CopyProgress) => self.instance.backends.copy_rows(settings),
+                VirtualSource::System(SystemView::Activity) => {
+                    let waiting = self.instance.engine().lock_waiting_clients();
+                    self.instance.backends.rows(&waiting, settings)
+                }
                 VirtualSource::System(SystemView::Settings) => {
                     crate::Session::settings_rows(config, settings, self.owner)
                 }
@@ -56,6 +92,7 @@ impl Access<'_> {
                     let role = Oid(settings.current_role());
                     let resolver = self.resolver()?;
                     match source {
+                        VirtualSource::Toast => resolver.toast_rows(version.version.oid, role)?,
                         VirtualSource::Sequence => vec![resolver.sequence_row(version.version.oid, role, tx)?],
                         VirtualSource::System(view) => resolver.metadata(view, role, tx)?,
                     }
@@ -68,23 +105,40 @@ impl Access<'_> {
         }
         let table = self.resolve(version)?;
         let layout = table.codec().layout();
-        let with_oid = slots.is_none_or(|s| s.contains(&layout.len())).then(|| {
-            let columns = (0..layout.len()).map(|i| layout.column(i).unwrap().clone());
-            RowLayout::new(columns.chain([sql_types::ColumnDesc {
-                sql_type: sql_types::Oid::OID.sql_type(),
-                nullable: false,
-            }]).collect())
+        let has_tid = super::has_heap_locator(&table);
+        let xid_slot = layout.len() + 1 + usize::from(has_tid);
+        let need_cid = has_tid && table.is_temporary()
+            && slots.is_none_or(|s| s.iter().any(|&slot| slot > xid_slot));
+        let need_xid = need_cid || slots.is_none_or(|s| s.contains(&xid_slot));
+        let extended = slots.is_none_or(|s| s.iter().any(|&i| i >= layout.len())).then(|| {
+            let mut columns: Vec<_> = (0..layout.len()).map(|i| layout.column(i).unwrap().clone()).collect();
+            columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::OID.sql_type(), nullable: false });
+            if has_tid && (need_xid || slots.is_none_or(|s| s.contains(&(layout.len() + 1)))) {
+                columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::TID.sql_type(), nullable: false });
+            }
+            if need_xid {
+                columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::XID.sql_type(), nullable: false });
+            }
+            if need_cid {
+                columns.extend((0..2).map(|_| sql_types::ColumnDesc::new(sql_types::Oid::CID.sql_type(), false)));
+            }
+            RowLayout::new(columns)
         });
-        // Selected slots are ordered and deduplicated by the executor.
-        // Only pass real attributes through the parent-to-leaf mapping.
-        let slots = slots.map(|s| s.strip_suffix(&[layout.len()]).unwrap_or(s));
+        // Sorted system slots follow all stored columns. The physical key
+        // travels separately even when no user values are selected.
+        let slots = slots.filter(|_| !table.has_row_security()).map(|s| &s[..s.partition_point(|&i| i < layout.len())]);
         let reads = self.binding(version)?
             .leaves()
             .map(|(i, leaf)| {
-                let projection = match slots {
+                let mut projection = match slots {
                     Some(slots) => leaf.codec().projection(&leaf.leaf_slots(slots)?)?,
                     None => None,
                 };
+                if need_xid {
+                    if let Some(ids) = &mut projection {
+                        ids.push(storage_row::Layout::WRITER_XID);
+                    }
+                }
                 Ok((i, self.instance.engine().read(
                     leaf.leaf()?.base.tablet,
                     &self.snapshot,
@@ -92,23 +146,31 @@ impl Access<'_> {
                 )?))
             })
             .collect::<error::Result<_>>()?;
-        Ok(BaseRead::Stored { table, reads, with_oid })
+        Ok(BaseRead::Stored { table, reads, extended })
     }
 }
 
 pub(super) struct LeafCursor<'a> {
-    parent: &'a RowLayout,
+    parent: &'a Relation,
     table: &'a Relation,
     rows: crate::RowCursor<'a>,
 }
 
 impl<'a> LeafCursor<'a> {
+    pub(super) fn advance_for_arbiter(&mut self) -> error::Result<Option<values::Row>> {
+        Ok(self.rows.advance()?.map(|row| self.table.parent_row(self.parent.codec().layout(), row)).transpose()?)
+    }
+
     pub(super) fn advance(&mut self) -> error::Result<Option<values::Row>> {
-        Ok(self
-            .rows
-            .advance()?
-            .map(|row| self.table.parent_row(self.parent, row))
-            .transpose()?)
+        Ok(self.advance_with_writer()?.map(|(row, _)| row))
+    }
+
+    fn advance_with_writer(&mut self) -> error::Result<Option<(values::Row, Option<u32>)>> {
+        while let Some((row, writer)) = self.rows.advance_with_writer()? {
+            let row = self.table.parent_row(self.parent.codec().layout(), row)?;
+            if self.parent.policy_allows(row.values(), false)? { return Ok(Some((row, writer))); }
+        }
+        Ok(None)
     }
 }
 
@@ -124,37 +186,139 @@ pub(super) fn scan<'a>(
         ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
     };
     Ok(LeafCursor {
-        parent: parent.codec().layout(),
+        parent,
         table,
         rows: row_store::scan(table.codec(), read, first, last)?,
     })
 }
 
+pub(crate) struct MeasuredCursor<'a> {
+    cursor: StoredCursor<'a>,
+    owner: executor::ScanOwner<'a>,
+    leaves: Vec<executor::ProbeStats>,
+}
+
+impl Drop for MeasuredCursor<'_> {
+    fn drop(&mut self) {
+        self.owner.record(std::mem::take(&mut self.leaves));
+    }
+}
+
 pub(crate) enum QueryCursor<'a> {
-    Stored(std::vec::IntoIter<LeafCursor<'a>>, Option<&'a RowLayout>),
+    Stored(StoredCursor<'a>),
+    Measured(Box<MeasuredCursor<'a>>),
     Virtual { layout: &'a RowLayout, rows: std::slice::Iter<'a, Vec<ScalarValue>> },
+}
+
+pub(crate) fn append_system_columns(table: &Relation, values: &mut Vec<ScalarValue>) -> error::Result<()> {
+    values.push(ScalarValue::bigint(i64::from(table.oid())));
+    if super::has_heap_locator(table) {
+        values.push(ScalarValue::bigint(heap_tid(values).map_err(|_| sql_error::invalid_row())?));
+    }
+    Ok(())
+}
+
+// Pack the allocator's one-based heap locator into PostgreSQL's 32:16
+// block/offset format. Offset zero is invalid. Reject overflow, never wrap.
+pub(crate) fn heap_tid(values: &[ScalarValue]) -> Result<i64, values::Error> {
+    let locator = values.first().ok_or(values::Error::InvalidRow)?
+        .as_i64()?.filter(|&id| id > 0).ok_or(values::Error::InvalidRow)?;
+    sql_types::postgres::TupleId::from_heap_locator(locator as u64)
+        .map(|tid| tid.packed()).ok_or(values::Error::InvalidRow)
 }
 
 /// A scan can expose the physical leaf identity without extending the
 /// stored row or growing its value buffer.
 struct ScanRow<'a> {
     data: values::Row,
-    origin: Option<(&'a RowLayout, Oid)>,
+    origin: Option<(&'a RowLayout, Oid, Option<u32>, Option<u32>)>,
 }
 
 impl RowAccess for ScanRow<'_> {
     fn column_count(&self) -> usize {
-        self.data.column_count() + usize::from(self.origin.is_some())
+        self.origin.map_or_else(|| self.data.column_count(), |(layout, ..)| layout.len())
     }
     fn value<'a>(
         &'a self,
         slot: usize,
         ty: &'a sql_types::SqlType,
     ) -> Result<values::ScalarValueView<'a>, values::Error> {
-        if let Some((_, oid)) = self.origin.filter(|_| slot == self.data.column_count()) {
-            return values::ScalarValueView::signed_with_type(ty, oid.into());
+        if let Some((layout, oid, writer, command)) = self.origin {
+            if slot > self.data.column_count() && layout.column(slot).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::CID) {
+                return values::ScalarValueView::signed_with_type(ty, i64::from(command.ok_or(values::Error::InvalidRow)?));
+            }
+            if slot == self.data.column_count() {
+                return values::ScalarValueView::signed_with_type(ty, oid.into());
+            }
+            if slot > self.data.column_count() && slot < layout.len()
+                && layout.column(slot).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
+            {
+                let xid = writer.ok_or(values::Error::InvalidRow)?;
+                return values::ScalarValueView::signed_with_type(ty, i64::from(xid));
+            }
+            if slot == self.data.column_count() + 1 && slot < layout.len() {
+                return values::ScalarValueView::signed_with_type(ty, heap_tid(self.data.values())?);
+            }
         }
         self.data.value(slot, ty)
+    }
+
+    fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, values::Error> {
+        // Preserve per-value metadata such as the element type of pg_stats
+        // arrays. Only synthesized system columns need materialization.
+        if self.origin.is_none() {
+            return self.data.into_row_values(layout);
+        }
+        if self.column_count() != layout.len() {
+            return Err(values::Error::InvalidRow);
+        }
+        let suffix = (self.data.column_count()..layout.len())
+            .map(|slot| self.value(slot, &layout.columns()[slot].sql_type).map(values::ScalarValueView::into_owned))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut row = self.data.into_values();
+        row.extend(suffix);
+        Ok(row)
+    }
+}
+
+fn has_command(layout: &RowLayout) -> bool {
+    layout.columns().last().is_some_and(|column| column.sql_type.oid() == sql_types::Oid::CID)
+}
+
+pub(crate) fn command_word(
+    commands: Option<&std::cell::RefCell<super::commands::HeapCommands>>,
+    table: &Relation, row: &[ScalarValue],
+) -> error::Result<u32> {
+    let key = row[table.codec().primary_slot()].as_i64().map_err(scalar::Error::from)?
+        .ok_or_else(sql_error::invalid_row)?;
+    Ok(commands.ok_or_else(sql_error::unsupported)?.borrow().raw(table.leaf()?.base.tablet, key))
+}
+
+pub(crate) struct StoredCursor<'a> {
+    cursors: std::vec::IntoIter<LeafCursor<'a>>,
+    extended: Option<&'a RowLayout>,
+    commands: Option<&'a std::cell::RefCell<super::commands::HeapCommands>>,
+}
+
+impl<'a> StoredCursor<'a> {
+    fn advance(&mut self, mut visited: impl FnMut(usize, bool)) -> error::Result<Option<ScanRow<'a>>> {
+        while self.cursors.len() != 0 {
+            let remaining = self.cursors.len();
+            let cursor = &mut self.cursors.as_mut_slice()[0];
+            let next = cursor.advance_with_writer()?;
+            visited(remaining, next.is_some());
+            if let Some((row, writer)) = next {
+                let command = if self.extended.is_some_and(has_command) {
+                    Some(command_word(self.commands, cursor.table, row.values())?)
+                } else { None };
+                return Ok(Some(ScanRow {
+                    data: row,
+                    origin: self.extended.map(|layout| (layout, cursor.table.oid(), writer, command)),
+                }));
+            }
+            self.cursors.next();
+        }
+        Ok(None)
     }
 }
 
@@ -163,18 +327,13 @@ impl Cursor for QueryCursor<'_> {
 
     fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         match self {
-            Self::Stored(cursors, with_oid) => {
-                while let Some(cursor) = cursors.as_mut_slice().first_mut() {
-                    if let Some(row) = cursor.advance()? {
-                        return Ok(Some(ScanRow {
-                            data: row,
-                            origin: with_oid.map(|layout| (layout, cursor.table.oid())),
-                        }));
-                    }
-                    cursors.next();
-                }
-                Ok(None)
-            }
+            Self::Stored(cursor) => cursor.advance(|_, _| {}),
+            Self::Measured(scan) => scan.cursor.advance(|remaining, returned| {
+                let leaves = &mut scan.leaves;
+                let i = leaves.len() - remaining;
+                leaves[i].loops = 1;
+                leaves[i].rows += u64::from(returned);
+            }),
             Self::Virtual { layout, rows } => rows
                 .next()
                 .map(|row| values::Row::new(layout, row.clone())
@@ -193,8 +352,8 @@ impl ReadTypes for Access<'_> {
 impl ScanReader for Access<'_> {
     fn layout(storage: &BaseRead) -> &RowLayout {
         match storage {
-            BaseRead::Stored { table, with_oid, .. } => {
-                with_oid.as_ref().unwrap_or_else(|| table.codec().layout())
+            BaseRead::Stored { table, extended, .. } => {
+                extended.as_ref().unwrap_or_else(|| table.codec().layout())
             }
             BaseRead::Virtual { layout, .. } => layout,
         }
@@ -205,6 +364,38 @@ impl ScanReader for Access<'_> {
         = QueryCursor<'a>
     where
         Self: 'a;
+
+    fn prepare_row_lock(&self, table: &BindingId) -> error::Result<()> {
+        let tx = self.owner.ok_or_else(sql_error::unsupported)?;
+        if tx.is_read_only() { return Err(error::transaction::Failure::ReadOnly.into()); }
+        let relation = self.resolve(table)?;
+        self.instance.catalog()?.lock_relation(
+            &self.instance.engine().catalog_transaction(tx), relation.oid(), engine::ObjectLockMode::RowShare, false,
+        )?;
+        Ok(())
+    }
+
+    fn lock_row(&self, table: &BindingId, key: i64, policy: executor::plan::LockPolicy) -> error::Result<bool> {
+        use executor::plan::LockPolicy;
+        let tx = self.owner.ok_or_else(sql_error::unsupported)?;
+        let statement = self.statement.ok_or_else(sql_error::unsupported)?;
+        let target = self.resolve(table)?.leaf()?.base;
+        use engine::RowLockMode as Mode;
+        use LockPolicy::*;
+        let mode = match policy {
+            KeyShare | KeyShareNoWait | KeyShareSkipLocked => Mode::KeyShare,
+            Share | ShareNoWait | ShareSkipLocked => Mode::Share,
+            NoKeyUpdate | NoKeyUpdateNoWait | NoKeyUpdateSkipLocked => Mode::NoKeyUpdate,
+            Wait | NoWait | SkipLocked => Mode::Update,
+        };
+        let wait = matches!(policy, Wait | KeyShare | Share | NoKeyUpdate);
+        let locked = self.instance.engine().lock_row(tx, statement, target, &row_store::key(key), mode, wait)?;
+        if !locked && matches!(policy, NoWait | KeyShareNoWait | ShareNoWait | NoKeyUpdateNoWait) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::LOCK_NOT_AVAILABLE,
+                "could not obtain lock on row in relation").into());
+        }
+        Ok(locked)
+    }
 
     fn prepare(&self, table: &BindingId) -> error::Result<BaseRead> {
         self.open_base(table, None)
@@ -224,11 +415,13 @@ impl ScanReader for Access<'_> {
         selection: ScanBounds,
     ) -> error::Result<QueryCursor<'a>> {
         match table {
-            BaseRead::Stored { table, reads, with_oid } => {
+            BaseRead::Stored { table, reads, extended } => {
                 let cursors = reads.iter()
                     .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
                     .collect::<error::Result<Vec<_>>>()?;
-                Ok(QueryCursor::Stored(cursors.into_iter(), with_oid.as_ref()))
+                Ok(QueryCursor::Stored(StoredCursor {
+                    cursors: cursors.into_iter(), extended: extended.as_ref(), commands: self.commands,
+                }))
             }
             BaseRead::Virtual { layout, rows } if matches!(selection, ScanBounds::Full) => {
                 Ok(QueryCursor::Virtual {
@@ -237,6 +430,18 @@ impl ScanReader for Access<'_> {
                 })
             }
             _ => Err(sql_error::unsupported()),
+        }
+    }
+
+    fn measured_scan<'a>(
+        &'a self, table: &'a BaseRead, selection: ScanBounds, owner: executor::ScanOwner<'a>,
+    ) -> error::Result<QueryCursor<'a>> {
+        match self.scan(table, selection)? {
+            QueryCursor::Stored(cursor) if cursor.cursors.len() > 1 => {
+                let leaves = vec![executor::ProbeStats::default(); cursor.cursors.len()];
+                Ok(QueryCursor::Measured(Box::new(MeasuredCursor { cursor, owner, leaves })))
+            }
+            cursor => Ok(cursor),
         }
     }
 }
@@ -250,9 +455,10 @@ impl<'tx> IndexReader for Access<'tx> {
     }
 
     fn prepare_index(&self, base: &BaseRead, id: &Oid) -> error::Result<Probe> {
-        let BaseRead::Stored { table, .. } = base else {
+        let BaseRead::Stored { table, reads, .. } = base else {
             return Err(sql_error::invalid_row());
         };
+        let table = index_leaf(table, reads)?;
         let target = table.index_target(*id)?;
         if target.tablet == table.leaf()?.base.tablet {
             return Ok(Probe::Clustered);
@@ -261,46 +467,291 @@ impl<'tx> IndexReader for Access<'tx> {
             .instance
             .engine()
             .read(target.tablet, &self.snapshot, None)?;
-        Ok(Probe::Secondary {
-            read,
-            encoding: target.encoding,
-            format: target.key_format(0).unwrap_or_default(),
-            id: *id,
-        })
+        Ok(Probe::Secondary(read, target.encoding, *id, target.key_format(0)))
+    }
+
+    fn index_endpoint(&self, probe: &Probe, bounds: &executor::plan::IndexEndpoint)
+        -> error::Result<Option<i64>> {
+        let Probe::Secondary(index, encoding, ..) = probe else { return Err(sql_error::invalid_row()) };
+        Ok(row_store::signed_endpoint(index, *encoding, &bounds.prefix,
+            bounds.lower, bounds.upper, bounds.reverse, row_store::KeyOrder {
+                descending: bounds.descending, nulls_first: bounds.nulls_first,
+            })?)
     }
 
     fn tuple_rows<'a>(
-        &'a self, base: &'a BaseRead, probe: &'a Probe, key: &executor::plan::TupleSearch,
-        check: &mut dyn FnMut() -> error::Result<()>,
+        &'a self, base: &'a BaseRead, searches: &[(&'a Probe, &executor::plan::TupleSearch)],
+        bitmap_rows: Option<&mut Option<u64>>,
+        mut inputs: Option<&mut [executor::ProbeStats]>,
+        check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
         use scalar::Comparison;
-        let BaseRead::Stored { table, reads, with_oid } = base else { return Err(sql_error::invalid_row()) };
-        let Probe::Secondary { read: index, encoding: IndexEncoding::Tuple, id, .. } = probe else { return Err(sql_error::invalid_row()) };
-        let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
-        let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
-        let target = table.index_target(*id)?;
-        let rows = row_store::tuple_range(index, target, lower, upper)?;
-        let finish = move |mut values: Vec<ScalarValue>| {
-            if with_oid.is_some() { values.push(ScalarValue::bigint(i64::from(table.oid()))); }
-            values
-        };
-        if key.bitmap {
-            let mut bitmap = row_store::LocatorBitmap::default();
-            for row in rows {
-                check()?;
-                bitmap.insert(&row?.1)?;
+        let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
+        let leaf = index_leaf(table, reads)?;
+        let &(probe, key) = searches.first().ok_or_else(sql_error::invalid_row)?;
+        if searches.len() > 1 && !key.bitmap { return Err(sql_error::invalid_row()); }
+        let lower = (!key.bound.is_empty() && key.comparison != Comparison::Le).then_some(key.bound.as_slice());
+        let upper = (!key.bound.is_empty() && key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
+        let need_cid = extended.as_ref().is_some_and(has_command);
+        let need_xid = need_cid || extended.as_ref().is_some_and(|layout| {
+            layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
+        });
+        let key_only = matches!(key.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }
+            | executor::plan::HeapFetch::CoveredPrefix | executor::plan::HeapFetch::CoveredBackward));
+        let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
+            // A covering probe requests no system columns. Keep BindOuter's
+            // slot offsets without looking up a heap writer for unused slots.
+            if key_only {
+                if let Some(layout) = extended { values.resize(layout.len(), ScalarValue::NULL); }
+                return Ok(values);
             }
+            if let Some(layout) = extended {
+                values.push(ScalarValue::bigint(i64::from(leaf.oid())));
+                if layout.len() > values.len() + usize::from(need_xid) {
+                    values.push(ScalarValue::bigint(heap_tid(&values).map_err(|_| sql_error::invalid_row())?));
+                }
+            }
+            if need_xid {
+                values.push(ScalarValue::bigint(i64::from(writer.ok_or_else(sql_error::invalid_row)?)));
+            }
+            if need_cid {
+                let word = command_word(self.commands, leaf, &values)?;
+                values.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
+            }
+            Ok(values)
+        };
+        if matches!(probe, Probe::Clustered) && key.bound.is_empty() {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
-            return Ok(Box::new(bitmap.locators().map(move |id| {
-                let mut point = row_store::scan(table.codec(), read, Some(id), Some(id))?;
-                let row = point.advance()?.ok_or_else(sql_error::invalid_row)?;
-                Ok(finish(row.into_values()))
+            let mut cursor = scan(table, leaf, read, ScanBounds::Full)?;
+            return Ok(Box::new(std::iter::from_fn(move || {
+                cursor.advance_with_writer().transpose().map(|result| {
+                    let (row, writer) = result?;
+                    finish(row.into_values(), writer)
+                })
             })));
         }
-        let covering = target.covering_key(table.codec()).ok_or_else(sql_error::invalid_row)?;
+        let Probe::Secondary(index, encoding, id, format) = probe else { return Err(sql_error::invalid_row()) };
+        use executor::plan::HeapFetch;
+        let points = matches!(key.heap, Some(HeapFetch::BitmapPoints | HeapFetch::BitmapRecheck { points: true, .. }));
+        if key.bitmap && (*encoding == IndexEncoding::Signed && !key.bound.is_empty() || points || searches.len() > 1) {
+            fn collect<T>(iter: impl Iterator<Item = T>, mut insert: impl FnMut(T) -> error::Result<()>,
+                count: Option<&mut u64>) -> error::Result<()> {
+                if let Some(count) = count {
+                    for item in iter { insert(item)?; *count += 1; }
+                } else {
+                    for item in iter { insert(item)?; }
+                }
+                Ok(())
+            }
+            let mut bitmap = row_store::LocatorBitmap::default();
+            for (ordinal, &(probe, key)) in searches.iter().enumerate() {
+                let stats = inputs.as_deref_mut().and_then(|s| s.get_mut(ordinal));
+                let mut entries = 0;
+                let Probe::Secondary(index, encoding, id, _) = probe else { return Err(sql_error::invalid_row()) };
+                let points = matches!(key.heap, Some(HeapFetch::BitmapPoints | HeapFetch::BitmapIntersection
+                    | HeapFetch::BitmapRecheck { points: true, .. }));
+                let previous = matches!(key.heap, Some(HeapFetch::BitmapIntersection))
+                    .then(|| std::mem::take(&mut bitmap));
+                if !key.bitmap || !(*encoding == IndexEncoding::Signed || points && *encoding == IndexEncoding::Tuple) {
+                    return Err(sql_error::invalid_row());
+                }
+                for value in &key.bound {
+                    check()?;
+                    if points && *encoding == IndexEncoding::Tuple {
+                        let prefix = Some(std::slice::from_ref(value));
+                        let range = row_store::tuple_range(index, leaf.index_target(*id)?, prefix, prefix)?;
+                        collect(range, |entry| {
+                            check()?;
+                            bitmap.insert(&entry?.1)?;
+                            Ok(())
+                        }, stats.as_ref().map(|_| &mut entries))?;
+                        continue;
+                    }
+                    let value = value.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                    let bounds = match key.comparison {
+                        Comparison::Eq if points => Some((value, value)),
+                        Comparison::Lt => value.checked_sub(1).map(|hi| (i64::MIN, hi)),
+                        Comparison::Le => Some((i64::MIN, value)),
+                        Comparison::Gt => value.checked_add(1).map(|lo| (lo, i64::MAX)),
+                        Comparison::Ge => Some((value, i64::MAX)),
+                        _ => return Err(sql_error::invalid_row()),
+                    };
+                    if let Some((lo, hi)) = bounds {
+                        collect(row_store::signed_range(index, lo, hi)?, |id| {
+                            check()?;
+                            bitmap.insert_id(id?);
+                            Ok(())
+                        }, stats.as_ref().map(|_| &mut entries))?;
+                    }
+                }
+                if let Some(stats) = stats {
+                    *stats = executor::ProbeStats { loops: 1, rows: entries };
+                }
+                if let Some(previous) = previous {
+                    bitmap.intersect(&previous);
+                }
+            }
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            if let Some(rows) = bitmap_rows {
+                *rows = Some(bitmap.cardinality());
+            }
+            return Ok(Box::new(bitmap.locators().map(move |id| {
+                let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
+                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                finish(row.into_values(), writer)
+            })));
+        }
+        let before = key_only && key.comparison == Comparison::Lt && !key.bitmap;
+        let signed_range = *encoding == IndexEncoding::Signed && key_only && !key.bitmap
+            && !key.bound.is_empty() && matches!(key.comparison,
+                Comparison::Lt | Comparison::Le | Comparison::Ge);
+        if *encoding == IndexEncoding::Signed && !key.bound.is_empty() && !signed_range {
+            let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+            let codec = leaf.codec();
+            let target = leaf.index_target(*id)?;
+            if matches!(key.heap, Some(executor::plan::HeapFetch::Member {position:0,covered:true})) {
+                let slot = codec.columns().iter().position(|c| c.id == target.column)
+                    .ok_or_else(sql_error::invalid_row)?;
+                let rows = row_store::lookup(index, *encoding, *format, value)?;
+                let value = value.clone();
+                return Ok(Box::new(rows.map(move |id| {
+                    let mut values = vec![ScalarValue::NULL; codec.layout().len()];
+                    values[codec.primary_slot()] = ScalarValue::bigint(id?);
+                    values[slot] = value.clone();
+                    let parent = leaf.parent_values(&values)?;
+                    finish(match parent {
+                        std::borrow::Cow::Borrowed(_) => values,
+                        std::borrow::Cow::Owned(mapped) => mapped,
+                    }, None)
+                })));
+            }
+            if need_xid || key.comparison != Comparison::Eq || codec.columns().len() != 2
+                || codec.columns()[1 - codec.primary_slot()].id != target.column {
+                return Err(sql_error::invalid_row());
+            }
+            let primary = codec.primary_slot();
+            let value = value.clone();
+            let rows = row_store::lookup(index, *encoding, *format, &value)?;
+            return Ok(Box::new(rows.map(move |id| {
+                let id = id?;
+                let mut values = vec![value.clone(); 2];
+                values[primary] = ScalarValue::bigint(id);
+                finish(values, None)
+            })));
+        }
+        if let Some(executor::plan::HeapFetch::Member { position, covered }) =
+            key.heap.filter(|_| !key.bound.is_empty() && !before && !signed_range)
+        {
+            let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+            let value = bound.clone();
+            let codec = leaf.codec();
+            let target = leaf.index_target(*id)?;
+            let covering = target.projected_key(codec, &[]).or_else(|| target.record_column_key(codec))
+                .ok_or_else(sql_error::invalid_row)?;
+            let slot = *covering.slots().get(position).ok_or_else(sql_error::invalid_row)?;
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            let prefix = (position == 0).then_some(key.bound.as_slice());
+            let mut rows = row_store::tuple_range(index, leaf.index_target(*id)?, prefix, prefix)?;
+            // Without a leading equality there is no single contiguous range.
+            // Inspect index tuples in key order, fetching only matching rows.
+            let mut next = move || -> error::Result<Option<Vec<ScalarValue>>> {
+                for entry in rows.by_ref() {
+                    check()?;
+                    let (bytes, payload) = entry?;
+                    let values = covering.decode(codec, &bytes, &payload)?;
+                    if position != 0 && values[slot] != value { continue; }
+                    if covered { return finish(values, None).map(Some); }
+                    let id = row_store::LocatorBitmap::locator(&payload)?;
+                    let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
+                    let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                    return finish(row.into_values(), writer).map(Some);
+                }
+                Ok(None)
+            };
+            return Ok(Box::new(std::iter::from_fn(move || next().transpose())));
+        }
+        let rows = match encoding {
+            IndexEncoding::Tuple | IndexEncoding::Signed if key.bound.is_empty() && !key.bitmap
+                && matches!(key.heap, Some(executor::plan::HeapFetch::CoveredBackward)) =>
+                row_store::index_backward(index)?,
+            IndexEncoding::NamePrefix if matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))) =>
+                row_store::name_range(index, &key.bound)?,
+            IndexEncoding::Signed if signed_range => {
+                let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+                let value = value.as_i64().map_err(|_| sql_error::invalid_row())?.ok_or_else(sql_error::invalid_row)?;
+                let bounds = match key.comparison {
+                    Comparison::Lt => value.checked_sub(1).map(|end| (i64::MIN, end)),
+                    Comparison::Le => Some((i64::MIN, value)),
+                    Comparison::Ge => Some((value, i64::MAX)),
+                    _ => return Err(sql_error::invalid_row()),
+                };
+                let Some((lo, hi)) = bounds else { return Ok(Box::new(std::iter::empty())) };
+                row_store::signed_partition(index, lo, hi)?
+            }
+            IndexEncoding::Signed if key.bound.is_empty() =>
+                row_store::tuple_range(index, leaf.index_target(*id)?, None, None)?,
+            IndexEncoding::TextRange => row_store::tuple_range(index, leaf.index_target(*id)?, None, None)?,
+            IndexEncoding::Tuple if key.comparison == Comparison::Lt && !key.bitmap =>
+                row_store::tuple_before(index, leaf.index_target(*id)?, &key.bound)?,
+            IndexEncoding::Tuple | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram
+            | IndexEncoding::IntArray | IndexEncoding::TextPrefix => row_store::tuple_range(index, leaf.index_target(*id)?, lower, upper)?,
+            _ => return Err(sql_error::invalid_row()),
+        };
+        // A subplan can request all system columns. Fetch its writers in
+        // index order because a locator bitmap destroys the requested order.
+        let ordered_heap = key.heap.is_some_and(|action| !matches!(action, HeapFetch::BitmapRecheck { .. }));
+        if !key_only && (ordered_heap || (need_xid && !key.bitmap)) {
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            return Ok(Box::new(rows.map(move |row| {
+                let id = row_store::LocatorBitmap::locator(&row?.1)?;
+                let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
+                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                finish(row.into_values(), writer)
+            })));
+        }
+        // An unchanged covering index entry can outlive several base-row versions.
+        if key.bitmap || (need_xid && !key_only) {
+            let mut bitmap = row_store::LocatorBitmap::default();
+            if *encoding == IndexEncoding::TextRange {
+                let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+                bitmap = row_store::range_bitmap(rows, bound, check)?;
+            } else {
+                for row in rows {
+                    check()?;
+                    bitmap.insert(&row?.1)?;
+                }
+            }
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            if let Some(rows) = bitmap_rows {
+                *rows = Some(bitmap.cardinality());
+            }
+            return Ok(Box::new(bitmap.locators().map(move |id| {
+                let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
+                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                finish(row.into_values(), writer)
+            })));
+        }
+        let target = leaf.index_target(*id)?;
+        if *encoding == IndexEncoding::Signed && (key.bound.is_empty() || signed_range) {
+            let codec = table.codec();
+            let leaf_slot = leaf.codec().columns().iter().position(|c| c.id == target.column)
+                .ok_or_else(sql_error::invalid_row)?;
+            let slots = (0..codec.columns().len()).collect::<Vec<_>>();
+            let slot = leaf.leaf_slots(&slots)?.iter().position(|&s| s == leaf_slot)
+                .ok_or_else(sql_error::invalid_row)?;
+            return Ok(Box::new(rows.map(move |row| {
+                let (bytes, payload) = row?;
+                finish(signed_projection(codec, slot, &bytes, &payload)?, None)
+            })));
+        }
+        let covering = if key_only || key.bound.is_empty() || key.comparison == Comparison::Lt {
+            target.projected_key(table.codec(), &[]).or_else(|| target.record_column_key(table.codec()))
+        } else {
+            target.covering_key(table.codec())
+        }.ok_or_else(sql_error::invalid_row)?;
         Ok(Box::new(rows.map(move |row| {
             let (key, payload) = row?;
-            Ok(finish(covering.decode(table.codec(), &key, &payload)?))
+            finish(covering.decode(table.codec(), &key, &payload)?, None)
         })))
     }
 
@@ -317,13 +768,15 @@ impl<'tx> IndexReader for Access<'tx> {
             Probe::Clustered => (
                 &reads.first().ok_or_else(sql_error::invalid_row)?.1,
                 IndexEncoding::PackedColumn,
-                KeyFormat::default(),
+                row_store::KeyFormat::default(),
             ),
-            Probe::Secondary { read, encoding, format, .. } => (read, *encoding, *format),
+            Probe::Secondary(read, encoding, _, format) => (read, *encoding, *format),
         };
         use executor::plan::IndexSearch;
         let cursor = match key {
             IndexSearch::Point(value) => row_store::lookup(read, encoding, format, value)?,
+            IndexSearch::Tuple(search) if encoding == IndexEncoding::PackedColumn
+                && search.comparison == scalar::Comparison::Eq => row_store::packed_column(read, &search.bound)?,
             IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
                 row_store::signed_range(read, *lower, *upper)?,
             _ => return Err(sql_error::invalid_row()),
@@ -352,26 +805,88 @@ impl FulltextReader for Access<'_> {
     }
 }
 
+type OpenRead = Box<dyn Fn() -> Result<TabletRead, engine::TabletError> + Sync>;
+
+struct WorkerRead<'a> {
+    table: &'a Relation,
+    reads: Vec<(usize, OpenRead, Option<&'a [u32]>)>,
+    extended: Option<&'a RowLayout>,
+    index: Option<(Oid, OpenRead)>,
+}
+
 impl PartitionedReader for Access<'_> {
+    fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> {
+        let instance = self.instance;
+        let path = self.path;
+        let snapshot = self.snapshot.clone();
+        let bindings = self.bindings.borrow().clone();
+        // Keep session state on the leader. Only stored scans on the pinned
+        // read view are admitted by the single-copy safety check.
+        Some(move || Access {
+            instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
+            statement_settings: None, prepared: None, commands: None, cursors: None,
+            common: &[], transition_tables: &[], settings: None, owner: None,
+            statement: None, reads: None,
+        })
+    }
+
     fn worker_unavailable() -> error::Error {
         sql_error::unsupported()
     }
 
     fn snapshot<'a>(
         &'a self,
-        _: &'a BaseRead,
+        base: &'a BaseRead,
+        index: Option<(&'a Probe, &'a executor::plan::TupleSearch)>,
     ) -> error::Result<impl PartitionReader<Error = error::Error> + 'a> {
-        Err::<NoIndex, _>(sql_error::unsupported())
+        let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::unsupported()) };
+        let open = |read: &TabletRead| Box::new(read.worker_factory()) as OpenRead;
+        let index = match index {
+            None => None,
+            Some((Probe::Secondary(read, IndexEncoding::Tuple | IndexEncoding::Signed, oid, _), key))
+                if key.bound.is_empty() && !key.bitmap && key.heap.is_none() && extended.is_none() =>
+                Some((*oid, open(read))),
+            _ => return Err(sql_error::unsupported()),
+        };
+        let reads = reads.iter().map(|(leaf, read)| (*leaf, open(read), read.columns())).collect();
+        Ok(WorkerRead { table, reads, extended: extended.as_ref(), index })
     }
 }
 
-impl PartitionReader for NoIndex {
+impl PartitionReader for WorkerRead<'_> {
     type Error = error::Error;
-    fn open(
-        &self,
-        _: RangeInclusive<i64>,
-    ) -> error::Result<impl Cursor<Error = error::Error> + '_> {
-        Err::<QueryCursor<'_>, _>(sql_error::unsupported())
+
+    fn open(&self, keys: RangeInclusive<i64>) -> error::Result<impl Cursor<Error = error::Error> + '_> {
+        let (first, last) = keys.into_inner();
+        let cursors = self.reads.iter()
+            .map(|(i, read, columns)| {
+                let table = &self.table.leaves()[*i];
+                let rows = row_store::scan_projected(table.codec(), &read()?, *columns, Some(first), Some(last))?;
+                Ok(LeafCursor { parent: self.table, table, rows })
+            })
+            .collect::<error::Result<Vec<_>>>()?;
+        Ok(QueryCursor::Stored(StoredCursor { cursors: cursors.into_iter(), extended: self.extended, commands: None }))
+    }
+
+    fn ordered(&self, range: RangeInclusive<i64>) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {
+        let (id, open) = self.index.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let codec = self.table.codec();
+        let target = self.table.index_target(*id)?;
+        if target.encoding == IndexEncoding::Signed {
+            let slot = codec.columns().iter().position(|c| c.id == target.column).ok_or_else(sql_error::invalid_row)?;
+            let rows = row_store::signed_partition(&open()?, *range.start(), *range.end())?;
+            return Ok(Box::new(rows.map(move |row| {
+                let (bytes,payload) = row?;
+                signed_projection(codec,slot,&bytes,&payload)
+            })));
+        }
+        if range != (i64::MIN..=i64::MAX) { return Err(sql_error::invalid_row()); }
+        let key = target.projected_key(codec, &[]).ok_or_else(sql_error::invalid_row)?;
+        let rows = row_store::tuple_range(&open()?, target, None, None)?;
+        Ok(Box::new(rows.map(move |row| {
+            let (bytes, payload) = row?;
+            Ok(key.decode(codec, &bytes, &payload)?)
+        })))
     }
 }
 

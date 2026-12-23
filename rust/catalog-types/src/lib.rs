@@ -15,6 +15,9 @@
 //! Catalog relation metadata and historical record interpretation.
 
 pub mod change;
+/// PostgreSQL's synthetic tuple identifier attribute.
+pub const CTID_COLUMN: u64 = (-1_i16) as u64;
+
 pub mod column_history;
 pub mod grants;
 pub mod integer_defaults;
@@ -47,7 +50,6 @@ pub struct Table {
     pub schema: Vec<u8>,
     pub id: Oid,
     pub version: NonZeroU64,
-    pub has_triggers: bool,
     pub columns: Vec<Column>,
 }
 

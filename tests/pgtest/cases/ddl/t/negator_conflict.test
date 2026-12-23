@@ -1,0 +1,6 @@
+--disable_query_log
+--error 42P13
+create operator =^= (leftarg=int, rightarg=int, procedure=int4eq, negator = <>);
+--error 42P13
+create operator ^<> (leftarg=int, rightarg=int, procedure=int4ne, negator = =);
+select count(*) as created from pg_operator where oprname in ('=^=', '^<>') and oprleft = 23 and oprright = 23;

@@ -19,13 +19,654 @@ use executor::plan::TupleSearch;
 use query::{CatalogColumnId, ColumnRef, Comparison, Expr, Function, Predicate};
 use values::ScalarValue;
 
+// tuple_range encodes each supplied prefix field in ascending order
+// with NULLs last. Suffix directions do not affect that prefix.
+pub(super) fn default_prefix(
+    target: &row_store::IndexTarget,
+    codec: &row_store::RowCodec,
+    column: u64,
+) -> bool {
+    target.encoding == row_store::IndexEncoding::Tuple
+        && matches!(target.parts.first(), Some(row_store::KeyPart::Column(slot, order, _))
+            if *order == row_store::KeyOrder::default()
+                && codec.columns().get(*slot).is_some_and(|c| c.id == column))
+}
+
+// Removing a bpchar typmod preserves equality. Narrowing to another
+// width can discard non-space characters, so it cannot use the base key.
+fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
+    let field = match column {
+        Expr::Call { function: Function::Cast, operands, return_type, .. }
+            if return_type.builtin() == Some(Oid::BPCHAR) && return_type.typmod() == -1 => {
+                let [field] = operands.as_ref() else { return None };
+                field
+            }
+        _ => column,
+    };
+    let Expr::Column(ColumnRef::Column(var)) = field else { return None };
+    let ty = &var.column_type.sql_type;
+    if ty.builtin() != Some(Oid::BPCHAR) || ty.typmod() <= 4
+        || value.sql_type()?.builtin() != Some(Oid::BPCHAR)
+        || column.sql_type()?.collation_oid() != ty.collation_oid()
+    {
+        return None;
+    }
+    let bytes = crate::select::constant_value(value)?.into_bytes().ok()?;
+    let raw = std::str::from_utf8(&bytes).ok()?.trim_end_matches(' ');
+    let bound = scalar::postgres_input(raw.to_owned(), Oid::BPCHAR, ty.typmod()).ok()?;
+    Some((var.catalog_id()?.0, bound))
+}
+
+pub(super) enum IndexUse {
+    Tuple,
+    Ordered,
+    Leaf,
+    StrictPoint,
+}
+
+/// Any permutation of all grouping columns gives adjacent equal rows.
+/// Keep the original projection slots so a requested final order can be
+/// applied after removing duplicates.
+pub(super) fn ordered_index(
+    access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64], usage: IndexUse,
+) -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+    if table.is_virtual() { return Ok(None); }
+    let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
+    let prefer_index = !enabled(variables::Key::EnableSeqscan);
+    let mut relation = access.resolve(table)?;
+    if matches!(usage, IndexUse::Leaf) {
+        let binding = access.binding(table)?;
+        if binding.selected.is_none() || !relation.is_partitioned() || relation.has_row_security() {
+            return Ok(None);
+        }
+        let mut leaves = binding.leaves();
+        let Some((_, leaf)) = leaves.next() else { return Ok(None) };
+        // Covering keys decode directly into the parent's physical layout.
+        if leaves.next().is_some() || leaf.converts_partition_row() { return Ok(None); }
+        relation = leaf.clone();
+    }
+    if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
+        return Ok(None);
+    }
+    let codec = relation.codec();
+    // A non-unique compact key includes a locator even for a NULL value.
+    // Prefer the most recently created of equally narrow paths.
+    if keys.is_empty() && required.is_empty() {
+        if !enabled(variables::Key::EnableIndexonlyscan) { return Ok(None); }
+        let mut candidate = None;
+        for index in relation.indexes().iter().filter(|index| !index.partial) {
+            let target = relation.index_target(index.oid)?;
+            if !target.unique && target.encoding == row_store::IndexEncoding::Signed {
+                candidate = Some(candidate.map_or(index.oid, |oid: Oid| oid.max(index.oid)));
+            }
+        }
+        return Ok(candidate.map(|storage| codegen::OrderedIndex {
+            storage, positions: Vec::new(), fetch_heap: false,
+        }));
+    }
+    // Prefer the longest usable prefix, then coverage. On a tie keep
+    // the requested key order instead of paying for a permutation.
+    let rank = |path: &codegen::OrderedIndex<Oid>| (
+        path.positions.len(),
+        !path.fetch_heap,
+        path.positions.iter().copied().eq(0..path.positions.len()),
+    );
+    let mut partial = None;
+    for index in relation.indexes().iter().filter(|index| !index.partial) {
+        let target = relation.index_target(index.oid)?;
+        if prefer_index && !target.unique && target.encoding == row_store::IndexEncoding::Signed
+            && keys.first() == Some(&target.column)
+        {
+            let path = codegen::OrderedIndex {
+                storage: index.oid, positions: vec![0], fetch_heap: true,
+            };
+            if partial.as_ref().is_none_or(|prev| rank(prev) < rank(&path)) {
+                partial = Some(path);
+            }
+        }
+        if !enabled(variables::Key::EnableIndexonlyscan) { continue; }
+        if !matches!(usage, IndexUse::Tuple) && target.encoding == row_store::IndexEncoding::Signed
+            && keys == [target.column] && !codec.has_virtual_columns()
+            && required.iter().all(|id| *id == target.column || *id == codec.columns()[codec.primary_slot()].id)
+        {
+            // A nullable unique index omits NULL rows entirely.
+            // A strict comparison never needs a missing NULL entry.
+            if matches!(usage, IndexUse::StrictPoint) || !target.unique
+                || codec.columns().iter().any(|c| c.id == target.column && c.not_null_for_read) {
+                return Ok(Some(codegen::OrderedIndex {
+                    storage: index.oid, positions: vec![0], fetch_heap: false,
+                }));
+            }
+        }
+        let (key, fetch_heap) = match target.projected_key(codec, required) {
+            Some(key) => (key, false),
+            None if prefer_index => {
+                let Some(key) = target.projected_key(codec, &[]) else { continue };
+                (key, true)
+            }
+            None => continue,
+        };
+        let mut permutation = Vec::new();
+        for &slot in key.slots().iter().take(keys.len()) {
+            let Some(pos) = keys.iter().position(|&id| id == codec.columns()[slot].id) else { break };
+            if permutation.contains(&pos) { break; }
+            permutation.push(pos);
+        }
+        let path = codegen::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap };
+        if !fetch_heap && path.positions.len() == keys.len() { return Ok(Some(path)); }
+        if prefer_index && !path.positions.is_empty() && partial.as_ref()
+            .is_none_or(|prev| rank(prev) < rank(&path))
+        {
+            partial = Some(path);
+        }
+    }
+    Ok(partial)
+}
+
+fn regex_probe(predicate: &Predicate) -> Option<(&Expr, String)> {
+    let Predicate::Truth(Expr::Call { function, operands, .. }) = predicate else { return None };
+    if !matches!(function.implementation(), Some(sql_types::postgres::routines::Implementation::Regex {
+        insensitive: false, negate: false,
+    })) {
+        return None;
+    }
+    let [field, pattern] = operands.as_ref() else { return None };
+    let bytes = crate::select::constant_value(pattern)?.into_bytes().ok()?;
+    Some((field, std::str::from_utf8(&bytes).ok()?.to_owned()))
+}
+
+fn name_bound(predicate: &Predicate) -> Option<(u64, Vec<ScalarValue>)> {
+    use crate::system_view::text;
+    let (Expr::Column(ColumnRef::Column(var)), pattern) = regex_probe(predicate)? else { return None };
+    if var.column_type.sql_type.builtin() != Some(Oid::NAME) { return None; }
+    let (mut prefix, exact) = sql_function::regexp_prefix(&pattern)?;
+    let mut bound = vec![text(&prefix)];
+    if !exact {
+        let last = prefix.pop()?;
+        prefix.push(char::from_u32(last as u32 + 1)?);
+        bound.push(text(prefix));
+    }
+    Some((var.catalog_id()?.0, bound))
+}
+
+// Set-column coercion can add a binary-compatible text relabel. Never
+// remove casts that change the input type, typmod, or collation.
+fn text_key(expr: &Expr) -> Option<&Expr> {
+    let ty = expr.try_return_type()?;
+    if ty.oid() != Oid::TEXT || !matches!(ty.collation_oid(),
+        Oid::DEFAULT_COLLATION | Oid::C_COLLATION | Oid::POSIX_COLLATION) {
+        return None;
+    }
+    if let Expr::Call { function: Function::Cast, operands, .. } = expr {
+        if let [input] = operands.as_ref() {
+            // The storage-only LOB size is not part of a PostgreSQL type.
+            if input.try_return_type().is_some_and(|source| {
+                source.oid() == ty.oid() && source.typmod() == ty.typmod()
+                    && source.collation_oid() == ty.collation_oid()
+            }) {
+                return Some(input);
+            }
+        }
+    }
+    Some(expr)
+}
+
+pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue)> {
+    let Predicate::Compare { left, right, operator, .. } = predicate else { return None };
+    if codegen::key_comparison(*operator) != Some(Comparison::Eq) { return None; }
+    let key = text_key(left)?;
+    let bound = crate::select::constant_value(right)?;
+    bound.as_bytes().ok()??;
+    Some((key, bound))
+}
+
+/// MIN/MAX ignores NULLs. An index omitting exactly those entries
+/// covers the aggregate even though it cannot cover a general scan.
+pub(super) fn extremum_leaves(
+    access: &Access<'_>, table: &BindingId, column: u64,
+) -> error::Result<Vec<codegen::ExtremumPath<BindingId, Oid>>> {
+    use row_store::{IndexEncoding, KeyOrder, KeyPart};
+    if table.is_virtual() || access.settings.is_some_and(|(_, s)|
+        !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan)) {
+        return Ok(Vec::new());
+    }
+    let relation = access.resolve(table)?;
+    if !relation.has_descendants() || relation.has_row_security() { return Ok(Vec::new()); }
+    let resolver = access.resolver()?;
+    let mut paths = Vec::new();
+    for (slot, leaf) in access.binding(table)?.leaves() {
+        let id = leaf.leaf_ids(&[column])?[0];
+        let mut best = None;
+        for index in leaf.indexes() {
+            let target = leaf.index_target(index.oid)?;
+            let order = match (target.encoding, target.parts.as_slice()) {
+                (IndexEncoding::Signed, []) if target.column == id => KeyOrder::default(),
+                (IndexEncoding::Tuple, [KeyPart::Column(pos, order, _)])
+                    if leaf.codec().columns().get(*pos).is_some_and(|c| c.id == id) => *order,
+                _ => continue,
+            };
+            if index.partial {
+                let Some(Expr::Predicate(test)) = resolver.index_predicate(index.oid)? else { continue };
+                let Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: true } = *test
+                    else { continue };
+                if v.catalog_id() != Some(CatalogColumnId(id)) { continue; }
+            }
+            best = Some((index.oid, order));
+            break;
+        }
+        let Some((index, order)) = best else { return Ok(Vec::new()) };
+        paths.push((slot, index, order));
+    }
+    let mut bindings = access.bindings.borrow_mut();
+    Ok(paths.into_iter().map(|(slot, index, order)| {
+        let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
+        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]) });
+        codegen::ExtremumPath { table: id, index, descending: order.descending, nulls_first: order.nulls_first }
+    }).collect())
+}
+
+/// Keep the parent row shape for the executor, but compare index
+/// expressions in each leaf's own column namespace.
+pub(super) fn ordered_leaves(
+    access: &Access<'_>, table: &BindingId, expr: &Expr,
+) -> error::Result<Vec<(BindingId, Option<Oid>)>> {
+    if table.is_virtual() || access.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableIndexscan)) {
+        return Ok(Vec::new());
+    }
+    let relation = access.resolve(table)?;
+    if relation.has_row_security() || relation.is_partitioned() {
+        return Ok(Vec::new());
+    }
+    let expr = match text_key(expr) {
+        Some(key) => key,
+        None if expr.try_return_type().is_some_and(|ty| ty.is_signed_integer()) => expr,
+        _ => return Ok(Vec::new()),
+    };
+    let resolver = access.resolver()?;
+    let mut paths = Vec::new();
+    for (slot, leaf) in access.binding(table)?.leaves() {
+        let mut key = expr.clone();
+        let mut valid = true;
+        key.substitute_columns(&mut |mut var, levels| {
+            let Some(id) = var.catalog_id().filter(|_| levels == 0 && !var.generated) else {
+                valid = false;
+                return None;
+            };
+            let Ok(ids) = leaf.leaf_ids(&[id.0]).map(|v| v[0]) else {
+                valid = false;
+                return None;
+            };
+            var.identity = query::ColumnIdentity::Catalog(CatalogColumnId(ids));
+            Some(Expr::Column(ColumnRef::Column(var)))
+        });
+        if !valid { return Ok(Vec::new()); }
+        let mut path = None;
+        for index in leaf.indexes().iter().filter(|i| !i.partial) {
+            let target = leaf.index_target(index.oid)?;
+            let matches = match target.encoding {
+                row_store::IndexEncoding::Tuple => resolver.single_index_key_matches(index.oid, &key)?,
+                row_store::IndexEncoding::Signed => {
+                    matches!(&key, Expr::Column(ColumnRef::Column(v)) if v.catalog_id() == Some(CatalogColumnId(target.column)))
+                        && (!target.unique || leaf.codec().columns().iter().any(|c| c.id == target.column && c.not_null_for_read))
+                }
+                _ => false,
+            };
+            if matches {
+                path = Some(index.oid);
+                break;
+            }
+        }
+        paths.push((slot, path));
+    }
+    let mut bindings = access.bindings.borrow_mut();
+    Ok(paths.into_iter().map(|(slot, path)| {
+        let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
+        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]) });
+        (id, path)
+    }).collect())
+}
+
+pub(crate) fn signed_bound(predicate: &Predicate) -> Option<(u64, Comparison, i64)> {
+    let Predicate::Compare { left: Expr::Column(ColumnRef::Column(var)),
+        operator, right: Expr::SignedInteger { value, .. }, .. } = predicate else { return None };
+    let comparison @ (Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge) =
+        codegen::key_comparison(*operator)? else { return None };
+    if !var.column_type.sql_type.is_signed_integer() { return None; }
+    Some((var.catalog_id()?.0, comparison, *value))
+}
+
+// Compare a sequential scan with a bitmap of matching heap locators.
+// Charge one random fetch per hit (capped by the estimated heap size)
+// plus the index descent. Keep all restrictions for executor rechecks.
+fn signed_bitmap(
+    access: &Access<'_>, relation: &catalog::Relation, filter: &[Predicate],
+) -> error::Result<Option<(Oid, TupleSearch)>> {
+    for predicate in filter {
+        let Some((id, comparison, value)) = signed_bound(predicate) else { continue };
+        for index in relation.indexes().iter().filter(|i| !i.partial && i.column == id) {
+            if relation.index_target(index.oid)?.encoding != row_store::IndexEncoding::Signed { continue; }
+            let resolver = access.resolver()?;
+            let Some(rows) = resolver.estimated_rows(relation.oid())? else { continue };
+            let Some(fraction) = resolver.integer_range_fraction(relation.oid(), id, value, comparison)?
+                else { continue };
+            let width = 28 + 4 * relation.codec().layout().len();
+            let pages = (f64::from(rows) * width as f64 / 8192.0).ceil();
+            let hits = (fraction * f64::from(rows)).max(1.0);
+            if 2.0 + 4.0 * hits.min(pages) < pages {
+                return Ok(Some((index.oid, TupleSearch {
+                    heap: None, comparison, bitmap: true, bound: vec![ScalarValue::bigint(value)],
+                })));
+            }
+        }
+    }
+    Ok(None)
+}
+
+// Recheck the complete comparison after fetching the union of the point
+// probes. In particular, a NULL element cannot make an equality ANY true.
+fn array_bitmap(
+    access: &Access<'_>, relation: &catalog::Relation, filter: &[Predicate],
+) -> error::Result<Option<(Oid, TupleSearch)>> {
+    use row_store::{IndexEncoding, KeyPart};
+    let mut arrays = filter.iter().enumerate().filter_map(|(slot, p)| match p {
+        Predicate::Truth(Expr::Call {
+            function: Function::ArrayComparison { procedure, all: false }, operands, ..
+        }) => Some((slot, procedure, operands)),
+        _ => None,
+    });
+    let Some((slot, procedure, operands)) = arrays.next() else { return Ok(None) };
+    if arrays.next().is_some() { return Ok(None); }
+    let [Expr::Column(ColumnRef::Column(var)), Expr::Literal(array)] = operands.as_ref()
+        else { return Ok(None) };
+    let Some(CatalogColumnId(id)) = var.catalog_id() else { return Ok(None) };
+    let ty = var.column_type.sql_type.oid();
+    let array_type = array.return_type.oid();
+    let signed = matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8)
+        && matches!(array_type.array_element(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8));
+    let name = ty == Oid::NAME && matches!(array_type.array_element(), Some(Oid::TEXT | Oid::NAME));
+    if !(signed || name)
+        || codegen::key_comparison(query::ComparisonOperator::Catalog(*procedure)) != Some(Comparison::Eq)
+    {
+        return Ok(None);
+    }
+    for index in relation.indexes().iter().filter(|i| !i.partial && i.column == id) {
+        let target = relation.index_target(index.oid)?;
+        match (target.encoding, target.parts.as_slice()) {
+            (IndexEncoding::Signed, []) if signed => {}
+            (IndexEncoding::Tuple, [KeyPart::Column(slot, order, _)])
+                if (name || signed && array_type.array_element() == Some(ty))
+                    && *order == Default::default() && relation.codec().columns()[*slot].id == id => {}
+            _ => continue,
+        }
+        let resolver = access.resolver()?;
+        let stats = resolver.estimated_groups(relation.oid(), id)?
+            .zip(resolver.estimated_rows(relation.oid())?);
+        let Some(values) = std::str::from_utf8(&array.bytes).ok()
+            .and_then(|raw| sql_types::postgres::Array::parse(raw, array_type))
+            else { continue };
+        let keys = values.elements.into_iter().flatten().collect::<std::collections::BTreeSet<_>>();
+        if keys.is_empty() { continue; }
+        if let Some((groups, rows)) = stats {
+            let width = 28 + resolver.estimated_payload(relation.oid())?;
+            let pages = (f64::from(rows) * width as f64 / 8192.).ceil();
+            let hits = f64::from(rows / groups.max(1.)) * keys.len() as f64;
+            if 2. + 4. * hits.min(pages) >= pages { continue; }
+        } else {
+            // A unique point has at most one heap hit. Use the same
+            // initial ten pages as an unmeasured fixed-width heap scan.
+            if !signed || !target.unique || filter.len() == 1 || 2. + 4. * keys.len() as f64 > 10. {
+                continue;
+            }
+        }
+        let Some(bound) = keys.into_iter().map(|value| {
+            if signed {
+                Some(ScalarValue::bigint(value.parse().ok()?))
+            } else {
+                ScalarValue::from_bytes(&Oid::TEXT.sql_type(), value.as_bytes()).ok()
+            }
+        }).collect::<Option<Vec<_>>>() else { continue };
+        return Ok(Some((index.oid, TupleSearch {
+            heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: slot, points: true }),
+            comparison: Comparison::Eq, bitmap: true, bound,
+        })));
+    }
+    Ok(None)
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
     filter: &[Predicate],
+    order: &[u64],
+    bounded: bool,
 ) -> error::Result<Option<(Oid, TupleSearch)>> {
-    if table.is_virtual() {
+    if table.is_virtual() || access.resolve(table)?.has_row_security() {
         return Ok(None);
+    }
+    let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
+    let bitmap = enabled(variables::Key::EnableBitmapscan);
+    let covering = enabled(variables::Key::EnableIndexscan) && enabled(variables::Key::EnableIndexonlyscan);
+    if bitmap && !bounded && !filter.is_empty() {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            if let Some(path) = array_bitmap(access, &relation, filter)? {
+                // Bitmap scans return heap order. Decline an ordered path
+                // and let the caller request an explicit sort.
+                return Ok(order.is_empty().then_some(path));
+            }
+        }
+    }
+    if !order.is_empty() {
+        let relation = access.resolve(table)?;
+        if !enabled(variables::Key::EnableIndexscan) || relation.has_descendants() || relation.is_partitioned()
+        {
+            return Ok(None);
+        }
+        let codec = relation.codec();
+        for index in relation.indexes().iter().filter(|index| !index.partial) {
+            let target = relation.index_target(index.oid)?;
+            // An ordered scan can stop after the requested prefix.
+            // Compact unique keys omit NULLs and cannot supply every row.
+            if bounded || !filter.is_empty() {
+                let matches = match target.encoding {
+                    row_store::IndexEncoding::Signed => !target.unique && order == [target.column],
+                    row_store::IndexEncoding::Tuple => target.parts.iter().take(order.len()).map(|part| {
+                        if let row_store::KeyPart::Column(slot, direction, _) = part {
+                            if *direction == Default::default() { return Some(codec.columns()[*slot].id); }
+                        }
+                        None
+                    }).eq(order.iter().copied().map(Some)),
+                    _ => false,
+                };
+                if matches {
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: Some(executor::plan::HeapFetch::Ordered),
+                        bound: Vec::new(), comparison: Comparison::Eq, bitmap: false,
+                    })));
+                }
+                continue;
+            }
+            if !covering || enabled(variables::Key::EnableSeqscan) { continue; }
+            let Some(key) = target.covering_key(codec) else { continue };
+            if key.slots().iter().map(|&slot| codec.columns()[slot].id).take(order.len()).eq(order.iter().copied()) {
+                return Ok(Some((index.oid, TupleSearch {
+                    heap: None, bound: Vec::new(), comparison: Comparison::Eq, bitmap: false,
+                })));
+            }
+        }
+        return Ok(None);
+    }
+    if enabled(variables::Key::EnableIndexscan) {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            for (slot, predicate) in filter.iter().enumerate() {
+                if let Some((column, bound)) = name_bound(predicate) {
+                    for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
+                        if relation.index_target(index.oid)?.encoding == row_store::IndexEncoding::NamePrefix {
+                            return Ok(Some((index.oid, TupleSearch {
+                                heap: Some(executor::plan::HeapFetch::NamePrefix(slot)), bound,
+                                comparison: Comparison::Eq, bitmap: false,
+                            })));
+                        }
+                    }
+                }
+                let Predicate::Compare { left, right, operator, .. } = predicate else { continue };
+                if codegen::key_comparison(*operator) != Some(Comparison::Eq) { continue; }
+                let Some((column, value)) = fixed_char_bound(left, right)
+                    .or_else(|| fixed_char_bound(right, left)) else { continue };
+                for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
+                    let target = relation.index_target(index.oid)?;
+                    if target.unique && default_prefix(target, relation.codec(), column) {
+                        return Ok(Some((index.oid, TupleSearch {
+                            heap: Some(executor::plan::HeapFetch::Condition(slot)), bound: vec![value],
+                            comparison: Comparison::Eq, bitmap: false,
+                        })));
+                    }
+                }
+            }
+        }
+    }
+    if !enabled(variables::Key::EnableSeqscan) && enabled(variables::Key::EnableIndexscan) {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            // Tuple scans use inclusive bounds. Leave the original predicates
+            // in place to recheck strict comparisons and any opposite bound.
+            for (slot, predicate) in filter.iter().enumerate() {
+                let Predicate::Compare { left, right, operator, .. } = predicate else { continue };
+                let Some(op) = codegen::key_comparison(*operator) else { continue };
+                let (var, value, reversed) = match (left, right) {
+                    (Expr::Column(ColumnRef::Column(var)), expr) => (var, expr, false),
+                    (expr, Expr::Column(ColumnRef::Column(var))) => (var, expr, true),
+                    _ => continue,
+                };
+                let Some(ty) = var.column_type.sql_type.builtin().filter(|t| row_store::integer_array(*t))
+                    else { continue };
+                if value.sql_type().and_then(|v| v.builtin()) != Some(ty) { continue; }
+                let Some(column) = var.catalog_id() else { continue };
+                let comparison = match op {
+                    Comparison::Eq => Comparison::Eq,
+                    Comparison::Lt | Comparison::Le if !reversed => Comparison::Le,
+                    Comparison::Gt | Comparison::Ge if reversed => Comparison::Le,
+                    Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge => Comparison::Ge,
+                    _ => continue,
+                };
+                for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column.0) {
+                    let target = relation.index_target(index.oid)?;
+                    if !default_prefix(target, relation.codec(), column.0) { continue; }
+                    let Some(constant) = crate::select::constant_value(value).filter(|v| !v.is_null())
+                        else { continue };
+                    let bound = row_store::integer_array_key(&constant, ty)?;
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: Some(executor::plan::HeapFetch::Condition(slot)),
+                        bound: vec![bound], comparison, bitmap: false,
+                    })));
+                }
+            }
+            let resolver = access.resolver()?;
+            // Tuple indexes store the full C-collated text, including the
+            // empty string. Expression indexes still need the original row.
+            for (slot, predicate) in filter.iter().enumerate() {
+                let Some((expr, bound)) = text_equality(predicate) else { continue };
+                for index in relation.indexes().iter().filter(|i| !i.partial) {
+                    let target = relation.index_target(index.oid)?;
+                    if target.encoding != row_store::IndexEncoding::Tuple
+                        || !resolver.single_index_key_matches(index.oid, expr)? { continue; }
+                    let covered = covering && target.covering_key(relation.codec()).is_some();
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: (!covered).then_some(executor::plan::HeapFetch::Condition(slot)),
+                        bound: vec![bound], comparison: Comparison::Eq, bitmap: false,
+                    })));
+                }
+            }
+            for index in relation.indexes().iter().filter(|i| i.partial || i.column == 0) {
+                let target = relation.index_target(index.oid)?;
+                if target.encoding != row_store::IndexEncoding::Tuple {
+                    continue;
+                }
+                if index.partial {
+                    let Some(Expr::Predicate(required)) = resolver.index_predicate(index.oid)? else { continue };
+                    if !filter.contains(&required) { continue; }
+                }
+                for (slot, p) in filter.iter().enumerate() {
+                    let Predicate::Compare { left, right, operator, .. } = p else { continue };
+                    if codegen::key_comparison(*operator) != Some(Comparison::Eq)
+                        || !left.sql_type().is_some_and(|ty| ty.is_signed_integer()) {
+                        continue;
+                    }
+                    let Expr::SignedInteger { value, .. } = right else { continue };
+                    if !resolver.single_index_key_matches(index.oid, left)? { continue; }
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: Some(executor::plan::HeapFetch::Condition(slot)), bound: vec![ScalarValue::bigint(*value)],
+                        comparison: Comparison::Eq, bitmap: false,
+                    })));
+                }
+            }
+        }
+    }
+    if !bitmap && !covering {
+        return Ok(None);
+    }
+    if bitmap && !filter.is_empty() {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            if let Some(path) = signed_bitmap(access, &relation, filter)? {
+                return Ok(Some(path));
+            }
+        }
+    }
+    let candidate = if bitmap && filter.len() == 1 { bitmap_probe(&filter[0]) } else { None };
+    if let Some(probe) = candidate {
+        let binding = access.binding(table)?;
+        let mut leaves = binding.leaves();
+        if let (Some((_, leaf)), None) = (leaves.next(), leaves.next()) {
+            let column = leaf.leaf_ids(&[probe.column.0])?[0];
+            for index in leaf.indexes().iter().filter(|i| !i.partial && i.column == column) {
+                let encoding = leaf.index_target(index.oid)?.encoding;
+                if matches!((encoding, probe.array),
+                    (row_store::IndexEncoding::IntArray, true)
+                    | (row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange, false))
+                {
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: 0, points: false }),
+                        bound: vec![probe.bound], comparison: Comparison::Eq, bitmap: true,
+                    })));
+                }
+            }
+        }
+    }
+    if bitmap && filter.iter().any(|p| matches!(p, Predicate::Like { .. })) {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            for index in relation.indexes().iter().filter(|i| !i.partial) {
+                if relation.index_target(index.oid)?.encoding != row_store::IndexEncoding::Trigram {
+                    continue;
+                }
+                if let Some((slot, hash)) = trigram_probe(access.resolver()?, index, filter)? {
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: slot, points: false }),
+                        bound: vec![ScalarValue::integer(hash)],
+                        comparison: Comparison::Eq,
+                        bitmap: true,
+                    })));
+                }
+            }
+        }
+    }
+    if bitmap && filter.iter().any(|p| path_probe(p).is_some()) {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            for index in relation.indexes().iter().filter(|i| !i.partial) {
+                let encoding = relation.index_target(index.oid)?.encoding;
+                if let Some((slot, bound)) = jsonb_probe(access.resolver()?, index, encoding, filter)? {
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: slot, points: false }),
+                        bound: vec![bound],
+                        comparison: Comparison::Eq,
+                        bitmap: true,
+                    })));
+                }
+            }
+        }
     }
     let row = match filter {
         [Predicate::Compare {
@@ -111,9 +752,10 @@ pub(super) fn choose(
             return Ok(Some((
                 index.oid,
                 TupleSearch {
+                    heap: None,
                     bound,
                     comparison,
-                    bitmap: !prefer_index,
+                    bitmap: bitmap && (!prefer_index || !covering),
                 },
             )));
         }
@@ -150,12 +792,290 @@ pub(super) fn choose(
             return Ok(Some((
                 index.oid,
                 TupleSearch {
+                    heap: None,
                     bound,
                     comparison: Comparison::Eq,
-                    bitmap: false,
+                    bitmap: !covering,
                 },
             )));
         }
+    }
+    Ok(None)
+}
+
+/// A bound on one literal trigram is lossy. Match the entire subject,
+/// including its function and arguments, and leave the LIKE filter intact.
+fn trigram_probe(
+    resolver: catalog::Resolver<'_, '_>,
+    index: &catalog::IndexDescriptor,
+    predicates: &[Predicate],
+) -> error::Result<Option<(usize, i32)>> {
+    for (slot, predicate) in predicates.iter().enumerate() {
+        let Predicate::Like { operands: [subject, pattern, escape], .. } = predicate else {
+            continue;
+        };
+        let text = |value| crate::select::constant_value(value)?.into_bytes().ok();
+        let (Some(pattern), Some(escape)) = (text(pattern), text(escape)) else { continue };
+        let (Ok(pattern), Ok(escape)) = (std::str::from_utf8(&pattern), std::str::from_utf8(&escape)) else { continue };
+        let Some(hash) = row_store::like_trigram(pattern, escape) else { continue };
+        let matches = match subject {
+            Expr::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(CatalogColumnId(index.column)),
+            _ if index.column == 0 => resolver.index_keys_match(index.oid, &[], std::slice::from_ref(subject))?,
+            _ => false,
+        };
+        if matches {
+            return Ok(Some((slot, hash)));
+        }
+    }
+    Ok(None)
+}
+
+struct BitmapProbe {
+    column: CatalogColumnId,
+    array: bool,
+    bound: ScalarValue,
+}
+
+fn bitmap_probe(predicate: &Predicate) -> Option<BitmapProbe> {
+    use sql_types::postgres::builtins::procedure;
+    let (field, query, array) = match predicate {
+        Predicate::Compare { operator, left, right, .. }
+            if codegen::key_comparison(*operator) == Some(Comparison::Eq)
+                && left.try_return_type()?.oid() == Oid::TEXT => (left, right, false),
+        Predicate::Truth(Expr::Call { function: Function::Procedure(p), operands, .. })
+            if p.oid == procedure::ARRAYCONTAINS => {
+                let [field, value] = &operands[..] else { return None };
+                if field.try_return_type()?.oid() != Oid::INT4_ARRAY {
+                    return None;
+                }
+                (field, value, true)
+            }
+        _ => return None,
+    };
+    let Expr::Column(ColumnRef::Column(var)) = field else { return None };
+    let value = crate::select::constant_value(query)?;
+    let text = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
+    // Containment implies membership of every non-null search element.
+    // One posting list suffices when the executor rechecks containment.
+    let bound = if array {
+        let items = sql_types::postgres::Array::parse(text, Oid::INT4_ARRAY)?;
+        ScalarValue::integer(items.elements.iter().flatten().next()?.parse().ok()?)
+    } else {
+        value
+    };
+    Some(BitmapProbe { column: var.catalog_id()?, array, bound })
+}
+
+struct PathProbe<'a> {
+    field: &'a Expr,
+    document: String,
+    operator: &'static str,
+}
+
+fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
+    use sql_types::postgres::builtins::procedure;
+    let Predicate::Truth(Expr::Call { function: query::Function::Procedure(function), operands, .. }) = predicate else {
+        return None;
+    };
+    let [a, b] = &operands[..] else { return None };
+    let (field, query, operator) = match function.oid {
+        procedure::JSONB_CONTAINS => (a, b, "@>"),
+        procedure::JSONB_CONTAINED => (b, a, "@>"),
+        procedure::JSONB_EXISTS => (a, b, "?"),
+        procedure::JSONB_PATH_EXISTS_OPR => (a, b, "@?"),
+        procedure::JSONB_PATH_MATCH_OPR => (a, b, "@@"),
+        _ => return None,
+    };
+    let bytes = crate::select::constant_value(query)?.into_bytes().ok()?;
+    Some(PathProbe {
+        field,
+        document: std::str::from_utf8(&bytes).ok()?.to_owned(),
+        operator,
+    })
+}
+
+impl PathProbe<'_> {
+    fn bound(&self, encoding: row_store::IndexEncoding) -> Option<ScalarValue> {
+        use row_store::IndexEncoding;
+        let derived;
+        let required = match self.operator {
+            "@?" | "@@" => {
+                derived = json::postgres::jsonpath::required_document(&self.document, self.operator == "@?")?;
+                &derived
+            }
+            "?" if encoding == IndexEncoding::JsonbOps => {
+                return Some(ScalarValue::binary(serde_json::to_vec(&self.document).ok()?.into()));
+            }
+            "@>" => &self.document,
+            _ => return None,
+        };
+        // A single necessary entry bounds the scan. Recheck the full predicate
+        // against the heap tuple to enforce structure and all other clauses.
+        match encoding {
+            IndexEncoding::JsonbPath => json::postgres::path_keys(required).ok()?.into_iter().next().map(ScalarValue::integer),
+            IndexEncoding::JsonbOps => json::postgres::entries(required).ok()?.into_iter().next()
+                .map(|entry| ScalarValue::binary(entry.into_bytes().into())),
+            _ => None,
+        }
+    }
+}
+
+fn jsonb_probe(
+    resolver: catalog::Resolver<'_, '_>,
+    index: &catalog::IndexDescriptor,
+    encoding: row_store::IndexEncoding,
+    predicates: &[Predicate],
+) -> error::Result<Option<(usize, ScalarValue)>> {
+    if !matches!(encoding, row_store::IndexEncoding::JsonbPath | row_store::IndexEncoding::JsonbOps) {
+        return Ok(None);
+    }
+    for (slot, predicate) in predicates.iter().enumerate() {
+        let Some(probe) = path_probe(predicate) else { continue };
+        let matches = match probe.field {
+            Expr::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(CatalogColumnId(index.column)),
+            field if index.column == 0 => resolver.index_keys_match(index.oid, &[], std::slice::from_ref(field))?,
+            _ => false,
+        };
+        if matches {
+            if let Some(bound) = probe.bound(encoding) {
+                return Ok(Some((slot, bound)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Match a single int4 key against a constant ANY array. For a monotone
+/// comparison its extreme non-null element defines the exact WHERE range.
+fn array_range(test: &Predicate) -> Option<(u64, Comparison, Vec<i64>)> {
+    let Predicate::Truth(Expr::Call {
+        function, operands, ..
+    }) = test
+    else {
+        return None;
+    };
+    let [a, b] = operands.as_ref() else {
+        return None;
+    };
+    let (field, array, op) = match function {
+        Function::ArrayMember => (b, a, Comparison::Eq),
+        Function::ArrayComparison {
+            procedure,
+            all: false,
+        } => (
+            a,
+            b,
+            codegen::key_comparison(query::ComparisonOperator::Catalog(*procedure))?,
+        ),
+        _ => return None,
+    };
+    let Expr::Column(ColumnRef::Column(v)) = field else {
+        return None;
+    };
+    if v.column_type.sql_type.builtin() != Some(Oid::INT4) {
+        return None;
+    }
+    let Expr::Call {
+        function: Function::ArrayConstructor,
+        operands: values,
+        ..
+    } = array
+    else {
+        return None;
+    };
+    let values = values
+        .iter()
+        .map(|value| match value {
+            Expr::SignedInteger { value, .. } => i32::try_from(*value).ok().map(i64::from),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((v.catalog_id()?.0, op, values))
+}
+
+/// Both the partial predicate and any ordered bound are enforced by the
+/// scan. Decline the path if even one local condition would be lost.
+pub(super) fn partial_join(
+    access: &Access<'_>,
+    table: &BindingId,
+    key: u64,
+    filters: &[Predicate],
+) -> error::Result<Option<(Oid, executor::plan::IndexSearch)>> {
+    use executor::plan::{HeapFetch, IndexSearch};
+    use row_store::{IndexEncoding, KeyPart};
+    if table.is_virtual() || filters.is_empty() || filters.len() > 2 {
+        return Ok(None);
+    }
+    let relation = access.resolve(table)?;
+    if relation.has_descendants()
+        || relation.has_row_security()
+        || relation.is_partitioned()
+        || relation.codec().has_virtual_columns()
+    {
+        return Ok(None);
+    }
+    let resolver = access.resolver()?;
+    for index in relation.indexes().iter().filter(|i| i.partial) {
+        let target = relation.index_target(index.oid)?;
+        let signed = match (target.encoding, target.parts.as_slice()) {
+            (IndexEncoding::Signed, []) if target.column == key && !target.unique => true,
+            (IndexEncoding::Tuple, [KeyPart::Column(slot, order, _)])
+                if *order == Default::default()
+                    && relation
+                        .codec()
+                        .columns()
+                        .get(*slot)
+                        .is_some_and(|c| c.id == key) =>
+            {
+                false
+            }
+            _ => continue,
+        };
+        let Some(Expr::Predicate(required)) = resolver.index_predicate(index.oid)? else {
+            continue;
+        };
+        let Some(pos) = filters.iter().position(|p| p == &*required) else {
+            continue;
+        };
+        let mut search = TupleSearch {
+            bound: Vec::new(),
+            heap: Some(HeapFetch::Ordered),
+            comparison: Comparison::Eq,
+            bitmap: false,
+        };
+        if filters.len() == 2 {
+            let Some((column, op, values)) = array_range(&filters[1 - pos]) else {
+                continue;
+            };
+            if column != key || values.is_empty() {
+                continue;
+            }
+            let extreme = match op {
+                Comparison::Eq if values.len() == 1 => values[0],
+                Comparison::Ge => *values.iter().min().unwrap(),
+                Comparison::Le => *values.iter().max().unwrap(),
+                _ => continue,
+            };
+            let value = ScalarValue::bigint(extreme);
+            if signed {
+                let key = match op {
+                    Comparison::Eq => IndexSearch::Point(value),
+                    Comparison::Ge => IndexSearch::SignedRange {
+                        lower: extreme,
+                        upper: i64::MAX,
+                    },
+                    Comparison::Le => IndexSearch::SignedRange {
+                        lower: i64::MIN,
+                        upper: extreme,
+                    },
+                    _ => unreachable!(),
+                };
+                return Ok(Some((index.oid, key)));
+            }
+            search.bound.push(value);
+            search.comparison = op;
+        }
+        return Ok(Some((index.oid, IndexSearch::Tuple(search))));
     }
     Ok(None)
 }

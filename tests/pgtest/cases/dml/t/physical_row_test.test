@@ -1,0 +1,17 @@
+--disable_query_log
+begin;
+create temp table dr(k int,b int);
+create temp table lk(k int,v int);
+insert into dr values(1,11),(1,7),(2,8),(3,4),(4,44),(null,0);
+insert into lk values(1,11),(2,NULL),(4,44),(null,55);
+select d.k,d.b,(d.k,d.b) in(select i.k,i.v from lk i) as a,(d.k,d.b) <> all(select i.k,i.v from lk i) as b from dr d order by 1,2;
+explain (verbose,costs off) select d.k,d.b,(d.k,d.b) in(select i.v,i.k from lk i) from dr d;
+explain (analyze,verbose,format json) select d.k,d.b,(d.k,d.b) in(select i.k,i.v from lk i) from dr d;
+explain (analyze,verbose,buffers off,timing off,summary off,costs off) select d.k,d.b,(d.k,d.b) <> all(select i.k,i.v from lk i) from dr d;
+explain (analyze,verbose,buffers off,timing off,summary off,costs off) select d.k,d.b,(d.k,d.b) in(select i.k,i.v from lk i where i.k=d.k) from dr d;
+explain (analyze,verbose,buffers off,timing off,summary off,costs off) select d.k,d.b,case when d.k<0 then (d.k,d.b) in(select i.k,i.v from lk i) end from dr d;
+explain (analyze,buffers off,timing off,summary off,costs off) select d.k,d.b,(d.k,d.b) in(select i.k,i.v from lk i) from dr d limit 1;
+set local work_mem='64kB';
+insert into lk select n,n+10 from generate_series(5,1024) n;
+explain (analyze,verbose,buffers off,timing off,summary off,costs off) select d.k,d.b,(d.k,d.b) in(select i.k,i.v from lk i) from dr d;
+rollback;

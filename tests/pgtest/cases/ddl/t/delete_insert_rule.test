@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE ledger(k int);
+INSERT INTO ledger VALUES (1),(2);
+CREATE RULE compensate AS ON DELETE TO ledger DO INSTEAD
+  INSERT INTO ledger VALUES (12) RETURNING *;
+WITH changes AS (DELETE FROM ledger RETURNING k+1 AS credit)
+SELECT * FROM changes;
+SELECT k FROM ledger ORDER BY k;
+DELETE FROM ledger WHERE k<3 RETURNING *;
+DELETE FROM ledger WHERE k=0 RETURNING *;
+SELECT k,count(*) FROM ledger GROUP BY k ORDER BY k;
+DROP RULE compensate ON ledger;
+DELETE FROM ledger WHERE k=1 RETURNING *;
+DROP TABLE ledger;

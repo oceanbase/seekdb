@@ -1,0 +1,8 @@
+--disable_query_log
+SELECT repeat('ab',3) AS copies, repeat('猫',2) AS cats;
+SELECT repeat('x',-3) = '' AS negative,repeat('abc',0) = '' AS zero,repeat('',4) = '' AS empty;
+SELECT repeat(NULL,1) IS NULL AS null_text, repeat('abc',NULL) IS NULL AS null_count;
+SELECT length(jsonb_build_object('large',repeat('x',65536))->>'large') AS n;
+SELECT oid,proisstrict,provolatile FROM pg_proc WHERE proname='repeat';
+--error 54000
+SELECT repeat('xx',2147483647);

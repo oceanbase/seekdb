@@ -1,0 +1,37 @@
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on samples
+  ->  Index Scan using events_k on events e
+        Index Cond: (k = samples.id)
+payload	id
+10	1
+20	2
+30	3
+40	4
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on samples s
+  ->  Index Scan using events_k on events
+        Index Cond: (k = s.id)
+payload	id
+10	1
+20	2
+30	3
+NULL	5000
+40	4
+payload	id
+10	1
+20	2
+NULL	3
+NULL	3
+NULL	4
+NULL	5000
+NULL	NULL
+payload	id
+NULL	1
+NULL	2
+NULL	3
+NULL	3
+NULL	4
+NULL	5000
+NULL	NULL

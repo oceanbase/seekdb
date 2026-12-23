@@ -1,0 +1,11 @@
+grp	all_vals	yes	no
+1	{x,NULL,a,b}	{NULL,a}	{b}
+2	{d}	NULL	{d}
+yes	no
+{a,NULL}	{d,b}
+yes	all_vals
+{1,2}	{x,NULL,a,b,d}
+yes	no
+a	d,b
+guarded
+344661212

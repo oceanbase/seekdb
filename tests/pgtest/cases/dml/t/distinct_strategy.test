@@ -1,0 +1,7 @@
+--disable_query_log
+show enable_hashagg;
+set enable_hashagg to off;
+explain (costs off) select distinct n*10+m as v from generate_series(1,4) m, generate_series(2,5) n, generate_series(2,9) t where m>1 order by v;
+select distinct n*10+m as v from generate_series(1,4) m, generate_series(2,5) n, generate_series(2,9) t where m>1 order by v;
+reset enable_hashagg;
+explain (costs off) select distinct n*10+m as v from generate_series(1,4) m, generate_series(2,5) n, generate_series(2,9) t where m>1 order by v;

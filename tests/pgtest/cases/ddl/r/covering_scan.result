@@ -1,5 +1,6 @@
 QUERY PLAN
 Bitmap Heap Scan on ranges
+  Recheck Cond: (ROW(a, b) <= ROW(2, 5))
   Filter: (ROW(a, b, extra) < ROW(2, 5, 6))
   ->  Bitmap Index Scan on ranges_pkey
         Index Cond: (ROW(a, b) <= ROW(2, 5))
@@ -16,9 +17,10 @@ QUERY PLAN
 Index Only Scan using tags_lookup on tags
   Index Cond: ((code = 'abc'::name) AND (n = 2))
 QUERY PLAN
-Index Only Scan using tags_lookup on tags
-  Index Cond: ((code = 'abc'::name) AND (n = 2))
-  Filter: (payload > (1)::double precision)
+Subquery Scan on t
+  Filter: (t.payload > '1'::double precision)
+  ->  Index Only Scan using tags_lookup on tags
+        Index Cond: ((code = 'abc'::name) AND (n = 2))
 payload
 3.5
 4.5

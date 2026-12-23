@@ -1,0 +1,15 @@
+--disable_query_log
+explain (verbose, costs off) select generate_series(0,2) as s,generate_series((random()*.1)::int,2) as z;
+explain (verbose,costs off) select generate_series(0,2) as s,generate_series((random()*.1)::int,2) as z order by z desc;
+begin;
+create table cross_key(k int, g int);
+insert into cross_key select i,i%11 from generate_series(1,11000) i;
+create index ix_cross_key on cross_key(g,k);
+analyze cross_key;
+explain (verbose,costs off) select sum(k),sum(k)+random()*0 from cross_key group by g order by g limit 3;
+create temp sequence scans;
+create index ix_cross_k on cross_key(k);
+explain (verbose,costs off) select g,k,nextval('scans') from cross_key order by k limit 3;
+explain (verbose,costs off) select g,k,generate_series(1,5) from cross_key order by k limit 3;
+explain (verbose,costs off) select k,nextval('scans') from cross_key order by g+k limit 3;
+rollback;

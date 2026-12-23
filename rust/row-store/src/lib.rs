@@ -15,9 +15,40 @@
 mod record;
 mod alteration;
 pub use alteration::visit_altered_rows;
+mod heap;
+pub use heap::HeapPages;
 mod mutations;
 mod scan;
 
 pub use mutations::RowWriter;
-pub use row_format::{set_missing_value, equality_key, KeyFormat, KeyPart, RecordKey, UniqueProbe, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
-pub use scan::{tuple_range, LocatorBitmap, scan, lookup, signed_range, IndexCursor, RowCursor};
+pub use row_format::{row_key, like_trigram, set_missing_value, equality_key, integer_array, integer_array_key, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe, RowCall, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
+pub use scan::{signed_endpoint, packed_column, name_range, range_bitmap, tuple_before, tuple_range, index_backward, LocatorBitmap, scan, scan_projected, lookup, signed_range, signed_partition, IndexCursor, RowCursor};
+
+/// A statement's read handles for a referenced unique key. Each target can
+/// use a different local index and column order.
+pub struct ReferenceLookup<R> {
+    targets: Vec<(UniqueProbe, R)>,
+}
+
+impl<R: storage_row::RowRead> ReferenceLookup<R> {
+    pub fn open(
+        probes: Vec<(storage_row::WriteTarget, UniqueProbe)>,
+        mut read: impl FnMut(storage_row::TabletId) -> error::Result<R>,
+    ) -> error::Result<Self> {
+        let mut targets = Vec::with_capacity(probes.len());
+        for (_, probe) in probes {
+            let handle = read(probe.tablet)?;
+            targets.push((probe, handle));
+        }
+        Ok(Self { targets })
+    }
+
+    pub fn contains(&self, values: &[values::ScalarValue]) -> Result<bool, Error> {
+        for (probe, handle) in &self.targets {
+            if probe.contains(handle, values)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}

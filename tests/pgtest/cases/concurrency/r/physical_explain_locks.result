@@ -1,0 +1,44 @@
+QUERY PLAN
+LockRows
+  Row Marks: jobs
+  Lock Mode: Update
+  Wait Policy: Wait
+  ->  Seq Scan on jobs
+QUERY PLAN
+[{"Plan":{"Lock Mode":"Update","Node Type":"LockRows","Plans":[{"Alias":"jobs","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"jobs"}],"Row Marks":["jobs"],"Wait Policy":"Wait"}}]
+id
+1
+2
+3
+QUERY PLAN
+LockRows (actual rows=1.00 loops=1)
+  Row Marks: jobs
+  Lock Mode: Update
+  Wait Policy: Wait
+  ->  Index Scan using jobs_pkey on jobs (actual rows=1.00 loops=1)
+        Index Cond: (id = 1)
+QUERY PLAN
+LockRows (actual rows=2.00 loops=1)
+  Row Marks: jobs
+  Lock Mode: Update
+  Wait Policy: Skip Locked
+  Rows Skipped by Lock: 1
+  ->  Seq Scan on jobs (actual rows=3.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Lock Mode":"Update","Node Type":"LockRows","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"jobs","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"jobs"}],"Row Marks":["jobs"],"Rows Skipped by Lock":1.0,"Wait Policy":"Skip Locked"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Lock Mode":"Update","Node Type":"LockRows","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"jobs","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"jobs"}],"Row Marks":["jobs"],"Wait Policy":"Wait"}]}}]
+id
+1
+2
+3
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  With Ties: priority
+  ->  Sort (actual rows=3.00 loops=1)
+        Sort Key: priority
+        Sort Method: heapsort  Memory: 1kB
+        ->  Seq Scan on jobs (actual rows=3.00 loops=1)
+priority
+7
+7

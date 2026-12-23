@@ -1,0 +1,54 @@
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+?column?
+t
+QUERY PLAN
+Result
+  Output: feed.k, (feed.v + 1)
+  ->  Seq Scan on pg_temp.feed
+        Output: k, v
+        Filter: (feed.v IS NOT NULL)
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Output":["feed.k","(feed.v + 1)"],"Plans":[{"Alias":"feed","Filter":"(feed.v IS NOT NULL)","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Outer","Relation Name":"feed","Schema":"pg_temp"}]}}]
+?column?
+t
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Output":["nextval('seq'::regclass)"]}}]
+is_called
+f
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Output":["feed.k","(feed.v + 1)"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"feed","Filter":"(feed.v IS NOT NULL)","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Outer","Relation Name":"feed","Rows Removed by Filter":1.0,"Schema":"pg_temp"}]}}]
+t	n
+1	3
+2	6
+QUERY PLAN
+[{"Plan":{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result"}}]
+is_called
+f
+count
+0
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}}]
+k
+1
+last_value
+1
+QUERY PLAN
+["CREATE TABLE AS"]
+Warnings:
+NOTICE	42P07	relation "dest" already exists, skipping
+QUERY PLAN
+Seq Scan on pg_temp.feed
+  Output: feed.k
+QUERY PLAN
+Warnings:
+NOTICE	42P07	relation "existing" already exists, skipping
+QUERY PLAN
+Warnings:
+NOTICE	42P07	relation "existing" already exists, skipping
+QUERY PLAN
+["CREATE TABLE AS"]
+Warnings:
+NOTICE	42P07	relation "existing" already exists, skipping
+is_called
+f

@@ -27,8 +27,10 @@ pub struct PartitionKey<'a> {
 
 #[derive(Default)]
 pub struct PartitionOptions<'a> {
+    pub generated: Vec<super::GeneratedColumn<'a>>,
     pub partition: Option<PartitionKey<'a>>,
     pub not_null: Vec<catalog_types::change::NotNullName>,
+    pub indexes: Vec<catalog_types::change::InlineIndex>,
     pub checks: Vec<super::CheckChange<'a>>,
 }
 
@@ -40,7 +42,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         unlogged: bool,
         options: &[catalog::RelationOption<'_>],
         bind: impl FnOnce(&catalog::partition::PartitionMap) -> error::Result<Bound>,
-        configure: impl FnOnce(&mut VersionedColumns) -> error::Result<PartitionOptions<'a>>,
+        configure: impl FnOnce(&mut VersionedColumns, &VersionedColumns) -> error::Result<PartitionOptions<'a>>,
     ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
             let edit = catalog.lock_parent(parent)?;
@@ -52,27 +54,35 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             self.validate_default(&catalog, &edit, &bound)?;
             let mut schema = edit.new_leaf_schema()?;
             let PartitionOptions {
+                generated,
                 not_null,
+                indexes,
                 mut checks,
                 partition,
-            } = configure(&mut schema)?;
+            } = configure(&mut schema, &edit.schema)?;
+            if indexes.iter().any(|key| key.primary) {
+                catalog.check_partition_primary(&edit, name.table)?;
+            }
             checks.extend(
                 catalog.parent_checks(&edit)?.into_iter()
                     .map(|check| super::CheckChange::Inherit(check.into())),
             );
             let create = super::CreateTable {
+                foreign_server: None,
                 name,
                 definition: catalog::TableDefinition {
                     unlogged,
                     options,
                     not_null: &not_null,
+                    indexes: &indexes,
                     ..(&schema).into()
                 },
                 partition,
-                expressions: super::TableExpressions { checks, ..Default::default() },
+                expressions: super::TableExpressions { checks, generated },
             };
             let merged = self.stage_new_table(catalog, create, Some((&edit, &bound)))?;
             self.inherit_indexes(name)?;
+            self.with_catalog(|catalog| Ok(catalog.inherit_triggers(edit.columns().oid(), name)?))?;
             Ok(merged)
         })
     }
@@ -156,6 +166,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             self.check_inactive(edit.columns().oid(), parent.table, "ALTER TABLE")?;
             let keys = catalog.membership_foreign_keys(edit.columns().oid(), bound.is_some())?;
             let mut tree = catalog.lock_membership_target(child)?;
+            if bound.is_none() && !keys.is_empty() {
+                let id = tree.parents.first().map(|p| p.columns().oid())
+                    .or_else(|| tree.tables.first().map(|t| t.columns().oid()))
+                    .ok_or(catalog::Error::InvalidCatalog)?;
+                for key in &keys {
+                    self.check_detach(key, id)?;
+                }
+            }
             catalog.stage_membership(&edit, &mut tree, bound.as_ref(), false)?;
             if let Some(bound) = &bound {
                 self.validate_default(&catalog, &edit, bound)?;
@@ -170,9 +188,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             if bound.is_some() {
                 self.inherit_indexes(child)?;
-            }
-            for key in keys {
-                self.validate_foreign_key(key)?;
+                self.with_catalog(|catalog| Ok(catalog.inherit_triggers(edit.columns().oid(), child)?))?;
+                for key in keys {
+                    self.validate_foreign_key(key)?;
+                }
             }
             Ok(())
         })

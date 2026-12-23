@@ -1,0 +1,28 @@
+--disable_query_log
+create type access_level as enum ('read','write');
+begin;
+alter type access_level add value 'admin';
+savepoint s;
+--error 55P04
+select 'admin'::access_level;
+rollback to s;
+select 'write'::access_level as old_value;
+alter type access_level rename value 'write' to 'edit';
+select 'edit'::access_level as renamed;
+alter type access_level rename to perm_level;
+--error 55P04
+select 'admin'::perm_level;
+rollback to s;
+commit;
+select 'admin'::access_level as committed;
+begin;
+alter type access_level add value 'expired';
+rollback;
+--error 22P02
+select 'expired'::access_level;
+begin;
+create type trial_level as enum ('a');
+alter type trial_level add value 'b';
+select 'b'::trial_level as new_type;
+rollback;
+drop type access_level;

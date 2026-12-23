@@ -1,0 +1,24 @@
+QUERY PLAN
+Nested Loop
+  Output: "*VALUES*".column1, s.k
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1
+  ->  Nested Loop Semi Join
+        Output: s.k
+        Join Filter: (s.k = d.v)
+        ->  Seq Scan on pg_temp.src s
+              Output: s.k
+        ->  Materialize
+              Output: d.v
+              ->  Index Scan using dictionary_g on pg_temp.dictionary d
+                    Output: d.v
+                    Index Cond: (d.g = "*VALUES*".column1)
+                    Filter: (d.g = "*VALUES*".column1)
+g	k
+2	1
+2	1
+3	2
+g	k
+2	1
+2	1
+3	2

@@ -1,0 +1,17 @@
+--disable_query_log
+begin;
+create table plain_pairs(x int, y int, z int);
+insert into plain_pairs select i%7,i%3,i%11 from generate_series(1,1000) as i;
+create index plain_pairs_xy on plain_pairs(x,y);
+analyze plain_pairs;
+set enable_hashagg to off;
+explain (costs off) select distinct y,x from plain_pairs;
+explain (costs off) select distinct y,x from plain_pairs order by y;
+explain (costs off) select distinct y,x from (select * from plain_pairs order by x) s;
+select distinct y,x from plain_pairs order by y,x limit 4;
+create index plain_pairs_z on plain_pairs(z);
+set enable_seqscan to off;
+explain (costs off) select distinct z,x from plain_pairs;
+insert into plain_pairs values(8,2,null),(8,3,null),(null,1,null);
+select distinct z,x from plain_pairs order by z,x offset 74;
+rollback;

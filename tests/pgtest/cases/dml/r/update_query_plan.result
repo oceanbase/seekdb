@@ -1,0 +1,70 @@
+QUERY PLAN
+Update on public.paired t
+  ->  Result
+        Output: t.ctid, (SubPlan expr_1).col1
+        One-Time Filter: (CURRENT_USER = SESSION_USER)
+        ->  Result
+              Output: t.ctid, (SubPlan expr_1).col1
+              ->  Seq Scan on public.paired t
+                    Output: t.a, t.b, t.c
+              SubPlan expr_1
+                ->  Result
+                      Output: ROW(s.b, s.a)
+                      ->  Seq Scan on public.paired s
+                            Output: s.a, s.b, s.c
+                            Filter: (s.a = t.a)
+QUERY PLAN
+Update on public.paired tgt
+  ->  Result
+        Output: tgt.ctid, (SubPlan expr_1).col1
+        ->  Seq Scan on public.paired tgt
+              Output: tgt.a, tgt.b, tgt.c
+        SubPlan expr_1
+          ->  Result
+                Output: ROW(src.a, src.c)
+                ->  Seq Scan on public.paired src
+                      Output: src.a, src.b, src.c
+                      Filter: (src.b = tgt.b)
+QUERY PLAN
+Update on paired t
+  ->  Result
+        One-Time Filter: (CURRENT_USER = SESSION_USER)
+        ->  Result
+              ->  Seq Scan on paired t
+              SubPlan expr_1
+                ->  Result
+                      ->  Seq Scan on paired s
+                            Filter: (s.a = t.a)
+QUERY PLAN
+Update on public.paired t
+  ->  Result
+        Output: t.ctid, (SubPlan expr_1).col1
+        Filter: (t.b > 0)
+        ->  Seq Scan on public.paired t
+              Output: t.a, t.b, t.c
+        SubPlan expr_1
+          ->  Result
+                Output: ROW(s.b, s.a)
+                ->  Seq Scan on public.paired s
+                      Output: s.a, s.b, s.c
+                      Filter: (s.a = t.a)
+a	b	c
+1	1	abc
+2	2	def
+is_called
+f
+currval
+3
+k	v	x
+1	5	1
+2	0	0
+3	5	3
+k	v	x
+1	5	1
+2	0	0
+3	5	3
+currval
+1
+a	b
+1	1
+2	1

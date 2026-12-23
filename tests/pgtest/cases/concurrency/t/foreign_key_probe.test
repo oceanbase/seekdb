@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE parent_queue(id int PRIMARY KEY, n int);
+CREATE TABLE child_queue(id int PRIMARY KEY, parent_id int REFERENCES parent_queue(id), n int);
+INSERT INTO parent_queue VALUES(1,10),(2,20);
+INSERT INTO child_queue VALUES(1,1,0),(2,1,0);
+--connect peer
+SET lock_timeout='300ms';
+--switch default
+BEGIN;
+UPDATE parent_queue SET n=n+1 WHERE id=1;
+--switch peer
+UPDATE child_queue SET n=n+1 WHERE id=0;
+UPDATE child_queue SET n=n+1 WHERE id=1;
+UPDATE child_queue SET parent_id=NULL WHERE id=2;
+DELETE FROM child_queue WHERE id=2;
+--switch default
+ROLLBACK;
+BEGIN;
+DELETE FROM parent_queue WHERE id=2;
+--switch peer
+--error 55P03
+INSERT INTO child_queue VALUES(3,2,0);
+--switch default
+COMMIT;
+--switch peer
+--error 23503
+INSERT INTO child_queue VALUES(3,2,0);
+SELECT * FROM child_queue ORDER BY id;
+--disconnect peer
+--switch default
+DROP TABLE child_queue;
+DROP TABLE parent_queue;

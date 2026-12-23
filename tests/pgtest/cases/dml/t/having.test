@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE votes (team int, approved bool);
+INSERT INTO votes VALUES (1,true),(1,true),(1,NULL),(2,false),(2,NULL),(3,NULL),(4,true),(4,false);
+SELECT team FROM votes GROUP BY team HAVING NOT (bool_or(approved) AND bool_and(approved)) ORDER BY team;
+SELECT team, count(*) AS n FROM votes WHERE approved IS NOT NULL GROUP BY team HAVING count(*)>1 AND team>1 ORDER BY team;
+SELECT team FROM votes GROUP BY team HAVING count(*) FILTER (WHERE approved)=1 ORDER BY team;
+SELECT 1 AS empty_ok FROM votes WHERE false HAVING count(*)=0;
+SELECT 2 AS constant_group FROM votes WHERE false HAVING true;
+SELECT 3 AS no_rows FROM votes HAVING false;
+SELECT 10 / (team-1) AS safe FROM votes GROUP BY team HAVING team>1 ORDER BY safe;
+DROP TABLE votes;

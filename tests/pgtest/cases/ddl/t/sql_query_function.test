@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE sample_clock(id int PRIMARY KEY, value_n int, last_tick timestamptz);
+INSERT INTO sample_clock VALUES(1,12,NULL),(2,23,'2025-01-01 00:01:00.25+00');
+CREATE FUNCTION lookup_value(p int) RETURNS bigint LANGUAGE sql STABLE AS 'SELECT value_n FROM sample_clock WHERE id = p';
+CREATE FUNCTION lookup_last(int) RETURNS int LANGUAGE sql STABLE AS 'SELECT value_n FROM sample_clock WHERE id >= $1 ORDER BY id DESC';
+CREATE FUNCTION lookup_default(p int, fallback int) RETURNS int LANGUAGE sql STABLE PARALLEL SAFE AS $$SELECT CASE WHEN p IN (0, -1) THEN 0 ELSE COALESCE((SELECT s.value_n FROM sample_clock s WHERE s.id=p),fallback) END$$;
+SELECT lookup_default(1,50) AS hit,lookup_default(3,50) AS miss,lookup_default(0,50) AS direct;
+CREATE FUNCTION lag_seconds(p int) RETURNS double precision LANGUAGE sql STABLE AS 'SELECT EXTRACT(EPOCH FROM (last_tick - ''2025-01-01 00:00+00''::timestamptz)) FROM sample_clock WHERE id=p';
+SELECT lookup_value(1) AS first_value,lookup_value(9) AS no_row,lookup_last(1) AS last_value;
+SELECT lag_seconds(1) AS missing,lag_seconds(2) AS elapsed;
+BEGIN;
+UPDATE sample_clock SET value_n=45 WHERE id=1;
+SELECT lookup_value(1) AS changed;
+ROLLBACK;
+BEGIN READ ONLY;
+SELECT lookup_value(1) AS original;
+COMMIT;
+CREATE OR REPLACE FUNCTION lookup_value(p int) RETURNS bigint LANGUAGE sql STABLE AS 'SELECT value_n + 1 FROM sample_clock WHERE id = p';
+SELECT lookup_value(1) AS replaced;
+--error 42703
+CREATE FUNCTION bad_lookup() RETURNS int LANGUAGE sql AS 'SELECT no_such_column FROM sample_clock';
+DROP FUNCTION lookup_default(int,int);
+DROP FUNCTION lag_seconds(int);
+DROP FUNCTION lookup_last(int);
+DROP FUNCTION lookup_value(int);
+DROP TABLE sample_clock;
+CREATE TABLE documents(k int, body text);
+INSERT INTO documents VALUES (1,'one');
+CREATE FUNCTION lookup_body(p int) RETURNS text LANGUAGE SQL STABLE AS 'SELECT body FROM documents WHERE k = p';
+SELECT lookup_body(1) AS hit, lookup_body(2) IS NULL AS missing;
+DROP FUNCTION lookup_body(int);
+DROP TABLE documents;

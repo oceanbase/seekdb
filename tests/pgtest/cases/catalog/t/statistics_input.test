@@ -1,0 +1,11 @@
+--disable_query_log
+SELECT '[{"ndistinct":32,"attributes":[1,2,-1]},{"attributes":[1,-1],"ndistinct":8}]'::pg_ndistinct AS counts;
+SELECT '[{"degree":0.25,"dependency":3,"attributes":[2,4]}]'::pg_dependencies AS dependencies;
+SELECT pg_input_is_valid('[{"attributes":[2,1],"ndistinct":5}]','pg_ndistinct') AS unordered,
+       pg_input_is_valid('[{"attributes":[-1],"dependency":2,"degree":1}]','pg_dependencies') AS expression;
+SELECT detail, sql_error_code FROM pg_input_error_info(
+  '[{"attributes":[1,2],"ndistinct":2,"ndistinct":3}]', 'pg_ndistinct');
+SELECT detail, sql_error_code FROM pg_input_error_info(
+  '[{"attributes":[1,4],"dependency":4,"degree":0.75}]', 'pg_dependencies');
+SELECT detail, sql_error_code FROM pg_input_error_info(
+  '[{"attributes":[1,2,3],"ndistinct":5},{"attributes":[1,4],"ndistinct":2}]', 'pg_ndistinct');

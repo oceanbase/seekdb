@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE loop_src(k int PRIMARY KEY, v text);
+INSERT INTO loop_src VALUES (1,'a'),(2,'b'),(3,'c');
+CREATE TABLE loop_out(i int,v text);
+--delimiter //
+DO $$
+DECLARE a int; b text; n int; top_k int;
+BEGIN
+  SELECT k INTO top_k FROM loop_src ORDER BY k DESC LIMIT 1;
+  FOR a,b IN SELECT k,v FROM loop_src ORDER BY k LOOP
+    IF a=2 THEN CONTINUE; END IF;
+    n := 0;
+    WHILE n<2 LOOP
+      n := n+1;
+      IF n=1 THEN CONTINUE; END IF;
+      INSERT INTO loop_out VALUES(a,b);
+    END LOOP;
+  END LOOP;
+  FOR a IN SELECT k FROM loop_src WHERE k > top_k LOOP
+    INSERT INTO loop_out VALUES(a,'invalid');
+  END LOOP;
+  INSERT INTO loop_out VALUES(top_k,'top');
+END $$//
+--delimiter ;
+SELECT i,v FROM loop_out ORDER BY i,v;
+DROP TABLE loop_out;
+DROP TABLE loop_src;

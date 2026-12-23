@@ -1,0 +1,8 @@
+escaped	spaced
+6100ff5ce4b8ad	4142
+via_text
+6153
+host	host6	net
+192.0.2.13/24	2001:db8::1/64	192.0.2.0/24
+scores	weights
+[0:2]={1.25,NULL,-2}	{1.5,NULL,NaN,Infinity}

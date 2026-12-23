@@ -1,0 +1,17 @@
+--disable_query_log
+create temp table wanted (tag text, id bigint);
+create temp table supplied (id bigint, tag text);
+insert into wanted values ('miss',9), ('null',null), ('dup',3), ('low',-1), ('fallback',1);
+insert into supplied values (null,'a'),(3,'b'),(3,'c'),(-1,'d');
+set enable_hashjoin to off;
+set enable_nestloop to off;
+explain (verbose, costs off)
+ select a.id, b.id from wanted a left join supplied b on a.id = coalesce(b.id,1)
+ where coalesce(b.id,1) > 0;
+select a.id, b.id from wanted a left join supplied b on a.id = coalesce(b.id,1)
+ where coalesce(b.id,1) > 0;
+select a.tag, b.tag, coalesce(b.id,1) as after_join
+ from wanted a left join supplied b on coalesce(b.id,1) = a.id
+ where coalesce(b.id,1) > 0 order by 1,2;
+reset enable_nestloop;
+reset enable_hashjoin;

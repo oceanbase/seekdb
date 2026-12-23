@@ -1,0 +1,17 @@
+--disable_query_log
+select interval '13' month,interval '1 2' day to hour,interval '11:44' minute to second, interval '11:44' hour to minute;
+select '20:36:10.4'::interval hour to minute, interval(2) '14:22:01.069', interval '-1.235' second(2), cast(interval '10 years 2 mons' as interval year);
+--error 22007
+select interval '1 2' day to minute;
+--error 22008
+select interval '2562047788:00:54.775807' second(2);
+create table range_span(a interval year,b interval day to minute,c interval second(2),d interval(1));
+select attname,atttypmod,format_type(atttypid,atttypmod) from pg_attribute where attrelid='range_span'::regclass and attnum>0 order by attnum;
+insert into range_span values ('2','1 day 04:20:59','3.125','1 second 151 ms');
+insert into range_span values ('26 mons'::interval,interval '2 days 4:32:55.11',interval '2.345s',interval '-1.18s');
+--kill
+--start
+select * from range_span order by b;
+update range_span set a='4', c=interval '7.655 seconds' where b < interval '2 days';
+select * from range_span order by b;
+drop table range_span;

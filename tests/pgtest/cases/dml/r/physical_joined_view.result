@@ -1,0 +1,316 @@
+QUERY PLAN
+Update on pg_temp.stocks
+  Output: old.code, old.qty, old.label, tags_1.tag, new.code, new.qty, new.label, tags_1.tag, stocks.code, stocks.qty, stocks.label, tags_1.tag
+  ->  Hash Join
+        Output: (stocks_1.qty + 3), stocks.ctid, tags_1.ctid, stocks_1.ctid, tags.ctid, tags_1.tag
+        Hash Cond: (stocks.code = stocks_1.code)
+        ->  Hash Join
+              Output: stocks.ctid, stocks.code, tags_1.ctid, tags_1.tag, tags_1.ref
+              Hash Cond: (tags_1.ref = stocks.code)
+              ->  Seq Scan on pg_temp.tags tags_1
+                    Output: tags_1.ctid, tags_1.tag, tags_1.ref
+              ->  Hash
+                    Output: stocks.ctid, stocks.code
+                    ->  Seq Scan on pg_temp.stocks
+                          Output: stocks.ctid, stocks.code
+        ->  Hash
+              Output: tags.tag, tags.ctid, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+              ->  Hash Join
+                    Output: tags.tag, tags.ctid, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+                    Hash Cond: (tags.ref = stocks_1.code)
+                    Filter: (tags.tag = 'high'::text)
+                    ->  Seq Scan on pg_temp.tags
+                          Output: tags.tag, tags.ctid, tags.ref
+                    ->  Hash
+                          Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                          ->  Seq Scan on pg_temp.stocks stocks_1
+                                Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+[{"Plan":{"Alias":"stocks","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["old.code","old.qty","old.label","tags_1.tag","new.code","new.qty","new.label","tags_1.tag","stocks.code","stocks.qty","stocks.label","tags_1.tag"],"Parallel Aware":false,"Plans":[{"Hash Cond":"(stocks.code = stocks_1.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["(stocks_1.qty + 3)","stocks.ctid","tags_1.ctid","stocks_1.ctid","tags.ctid","tags_1.tag"],"Parent Relationship":"Outer","Plans":[{"Hash Cond":"(tags_1.ref = stocks.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["stocks.ctid","stocks.code","tags_1.ctid","tags_1.tag","tags_1.ref"],"Parent Relationship":"Outer","Plans":[{"Alias":"tags_1","Node Type":"Seq Scan","Output":["tags_1.ctid","tags_1.tag","tags_1.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Node Type":"Hash","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Inner","Plans":[{"Alias":"stocks","Node Type":"Seq Scan","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]},{"Node Type":"Hash","Output":["tags.tag","tags.ctid","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Filter":"(tags.tag = 'high'::text)","Hash Cond":"(tags.ref = stocks_1.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["tags.tag","tags.ctid","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Plans":[{"Alias":"tags","Node Type":"Seq Scan","Output":["tags.tag","tags.ctid","tags.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Node Type":"Hash","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Alias":"stocks_1","Node Type":"Seq Scan","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]}]}]}],"Relation Name":"stocks","Schema":"pg_temp"}}]
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"stocks","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["old.code","old.qty","old.label","tags_1.tag","new.code","new.qty","new.label","tags_1.tag","stocks.code","stocks.qty","stocks.label","tags_1.tag"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Hash Cond":"(stocks.code = stocks_1.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["(stocks_1.qty + 3)","stocks.ctid","tags_1.ctid","stocks_1.ctid","tags.ctid","tags_1.tag"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Hash Cond":"(tags_1.ref = stocks.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["stocks.ctid","stocks.code","tags_1.ctid","tags_1.tag","tags_1.ref"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"tags_1","Node Type":"Seq Scan","Output":["tags_1.ctid","tags_1.tag","tags_1.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"stocks","Node Type":"Seq Scan","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Hash","Output":["tags.tag","tags.ctid","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Filter":"(tags.tag = 'high'::text)","Hash Cond":"(tags.ref = stocks_1.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["tags.tag","tags.ctid","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"tags","Node Type":"Seq Scan","Output":["tags.tag","tags.ctid","tags.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"stocks_1","Node Type":"Seq Scan","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}],"Rows Removed by Filter":1.0}]}]}],"Relation Name":"stocks","Schema":"pg_temp"}}]
+code	qty	label
+5	6	a
+5	6	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+Update on pg_temp.stocks (actual rows=2.00 loops=1)
+  Output: old.code, old.qty, old.label, tags_1.tag, new.code, new.qty, new.label, tags_1.tag, stocks.code, stocks.qty, stocks.label, tags_1.tag
+  ->  Hash Join (actual rows=2.00 loops=1)
+        Output: (stocks_1.qty + 3), stocks.ctid, tags_1.ctid, stocks_1.ctid, tags.ctid, tags_1.tag
+        Hash Cond: (stocks.code = stocks_1.code)
+        ->  Hash Join (actual rows=3.00 loops=1)
+              Output: stocks.ctid, stocks.code, tags_1.ctid, tags_1.tag, tags_1.ref
+              Hash Cond: (tags_1.ref = stocks.code)
+              ->  Seq Scan on pg_temp.tags tags_1 (actual rows=4.00 loops=1)
+                    Output: tags_1.ctid, tags_1.tag, tags_1.ref
+              ->  Hash (actual rows=3.00 loops=1)
+                    Output: stocks.ctid, stocks.code
+                    ->  Seq Scan on pg_temp.stocks (actual rows=4.00 loops=1)
+                          Output: stocks.ctid, stocks.code
+        ->  Hash (actual rows=1.00 loops=1)
+              Output: tags.tag, tags.ctid, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+              ->  Hash Join (actual rows=4.00 loops=1)
+                    Output: tags.tag, tags.ctid, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+                    Hash Cond: (tags.ref = stocks_1.code)
+                    Filter: (tags.tag = 'high'::text)
+                    Rows Removed by Filter: 1
+                    ->  Seq Scan on pg_temp.tags (actual rows=4.00 loops=1)
+                          Output: tags.tag, tags.ctid, tags.ref
+                    ->  Hash (actual rows=3.00 loops=1)
+                          Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                          ->  Seq Scan on pg_temp.stocks stocks_1 (actual rows=4.00 loops=1)
+                                Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+code	qty	label
+5	6	a
+5	6	b
+NULL	20	c
+2	1	d
+code	qty	label	tag	code	qty	label	tag	code	qty	label	tag
+5	3	a	high	5	6	a	high	5	6	a	high
+5	4	b	high	5	6	b	high	5	6	b	high
+code	qty	label
+5	6	a
+5	6	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+Update on pg_temp.stocks
+  Output: old.code, old.qty, old.label, tags.tag, new.code, new.qty, new.label, tags.tag, stocks.code, stocks.qty, stocks.label, tags.tag
+  ->  Hash Join
+        Output: (stocks_1.qty + 3), stocks.ctid, tags.ctid, stocks_1.ctid, tags_1.ctid, tags.tag
+        Hash Cond: (stocks.code = tags.ref)
+        ->  Hash Join
+              Output: stocks.ctid, stocks.code, tags_1.ctid, tags_1.ref
+              Hash Cond: (tags_1.ref = stocks.code)
+              ->  Seq Scan on pg_temp.tags tags_1
+                    Output: tags_1.ctid, tags_1.ref
+              ->  Hash
+                    Output: stocks.ctid, stocks.code
+                    ->  Seq Scan on pg_temp.stocks
+                          Output: stocks.ctid, stocks.code
+        ->  Hash
+              Output: tags.ctid, tags.tag, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+              ->  Hash Join
+                    Output: tags.ctid, tags.tag, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+                    Hash Cond: (tags.ref = stocks_1.code)
+                    ->  Seq Scan on pg_temp.tags
+                          Output: tags.ctid, tags.tag, tags.ref
+                    ->  Hash
+                          Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                          ->  Seq Scan on pg_temp.stocks stocks_1
+                                Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                                Filter: (stocks_1.qty = 1)
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+[{"Plan":{"Alias":"stocks","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["old.code","old.qty","old.label","tags.tag","new.code","new.qty","new.label","tags.tag","stocks.code","stocks.qty","stocks.label","tags.tag"],"Parallel Aware":false,"Plans":[{"Hash Cond":"(stocks.code = tags.ref)","Join Type":"Inner","Node Type":"Hash Join","Output":["(stocks_1.qty + 3)","stocks.ctid","tags.ctid","stocks_1.ctid","tags_1.ctid","tags.tag"],"Parent Relationship":"Outer","Plans":[{"Hash Cond":"(tags_1.ref = stocks.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["stocks.ctid","stocks.code","tags_1.ctid","tags_1.ref"],"Parent Relationship":"Outer","Plans":[{"Alias":"tags_1","Node Type":"Seq Scan","Output":["tags_1.ctid","tags_1.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Node Type":"Hash","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Inner","Plans":[{"Alias":"stocks","Node Type":"Seq Scan","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]},{"Node Type":"Hash","Output":["tags.ctid","tags.tag","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Hash Cond":"(tags.ref = stocks_1.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["tags.ctid","tags.tag","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Plans":[{"Alias":"tags","Node Type":"Seq Scan","Output":["tags.ctid","tags.tag","tags.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Node Type":"Hash","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Alias":"stocks_1","Filter":"(stocks_1.qty = 1)","Node Type":"Seq Scan","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]}]}]}],"Relation Name":"stocks","Schema":"pg_temp"}}]
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"stocks","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["old.code","old.qty","old.label","tags.tag","new.code","new.qty","new.label","tags.tag","stocks.code","stocks.qty","stocks.label","tags.tag"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Hash Cond":"(stocks.code = tags.ref)","Join Type":"Inner","Node Type":"Hash Join","Output":["(stocks_1.qty + 3)","stocks.ctid","tags.ctid","stocks_1.ctid","tags_1.ctid","tags.tag"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Hash Cond":"(tags_1.ref = stocks.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["stocks.ctid","stocks.code","tags_1.ctid","tags_1.ref"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"tags_1","Node Type":"Seq Scan","Output":["tags_1.ctid","tags_1.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"stocks","Node Type":"Seq Scan","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Hash","Output":["tags.ctid","tags.tag","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Hash Cond":"(tags.ref = stocks_1.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["tags.ctid","tags.tag","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"tags","Node Type":"Seq Scan","Output":["tags.ctid","tags.tag","tags.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Hash","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"stocks_1","Filter":"(stocks_1.qty = 1)","Node Type":"Seq Scan","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Rows Removed by Filter":3.0,"Schema":"pg_temp"}]}]}]}]}],"Relation Name":"stocks","Schema":"pg_temp"}}]
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	4	d
+QUERY PLAN
+Update on pg_temp.stocks (actual rows=1.00 loops=1)
+  Output: old.code, old.qty, old.label, tags.tag, new.code, new.qty, new.label, tags.tag, stocks.code, stocks.qty, stocks.label, tags.tag
+  ->  Hash Join (actual rows=1.00 loops=1)
+        Output: (stocks_1.qty + 3), stocks.ctid, tags.ctid, stocks_1.ctid, tags_1.ctid, tags.tag
+        Hash Cond: (stocks.code = tags.ref)
+        ->  Hash Join (actual rows=3.00 loops=1)
+              Output: stocks.ctid, stocks.code, tags_1.ctid, tags_1.ref
+              Hash Cond: (tags_1.ref = stocks.code)
+              ->  Seq Scan on pg_temp.tags tags_1 (actual rows=4.00 loops=1)
+                    Output: tags_1.ctid, tags_1.ref
+              ->  Hash (actual rows=3.00 loops=1)
+                    Output: stocks.ctid, stocks.code
+                    ->  Seq Scan on pg_temp.stocks (actual rows=4.00 loops=1)
+                          Output: stocks.ctid, stocks.code
+        ->  Hash (actual rows=1.00 loops=1)
+              Output: tags.ctid, tags.tag, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+              ->  Hash Join (actual rows=1.00 loops=1)
+                    Output: tags.ctid, tags.tag, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+                    Hash Cond: (tags.ref = stocks_1.code)
+                    ->  Seq Scan on pg_temp.tags (actual rows=4.00 loops=1)
+                          Output: tags.ctid, tags.tag, tags.ref
+                    ->  Hash (actual rows=1.00 loops=1)
+                          Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                          ->  Seq Scan on pg_temp.stocks stocks_1 (actual rows=1.00 loops=1)
+                                Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                                Filter: (stocks_1.qty = 1)
+                                Rows Removed by Filter: 3
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	4	d
+code	qty	label	tag	code	qty	label	tag	code	qty	label	tag
+2	1	d	low	2	4	d	low	2	4	d	low
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	4	d
+QUERY PLAN
+Update on pg_temp.stocks
+  Output: old.code, old.qty, old.label, tags.tag, new.code, new.qty, new.label, tags.tag, stocks.code, stocks.qty, stocks.label, tags.tag
+  ->  Hash Join
+        Output: (stocks_1.qty + 3), stocks.ctid, tags.ctid, stocks_1.ctid, tags_1.ctid, tags.tag
+        Hash Cond: (stocks.code = tags.ref)
+        ->  Hash Join
+              Output: stocks.ctid, stocks.code, tags_1.ctid, tags_1.ref
+              Hash Cond: (tags_1.ref = stocks.code)
+              ->  Seq Scan on pg_temp.tags tags_1
+                    Output: tags_1.ctid, tags_1.ref
+              ->  Hash
+                    Output: stocks.ctid, stocks.code
+                    ->  Seq Scan on pg_temp.stocks
+                          Output: stocks.ctid, stocks.code
+        ->  Hash
+              Output: tags.ctid, tags.tag, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+              ->  Hash Join
+                    Output: tags.ctid, tags.tag, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+                    Hash Cond: (tags.ref = stocks_1.code)
+                    ->  Seq Scan on pg_temp.tags
+                          Output: tags.ctid, tags.tag, tags.ref
+                    ->  Hash
+                          Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                          ->  Seq Scan on pg_temp.stocks stocks_1
+                                Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                                Filter: (stocks_1.qty = 99)
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+[{"Plan":{"Alias":"stocks","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["old.code","old.qty","old.label","tags.tag","new.code","new.qty","new.label","tags.tag","stocks.code","stocks.qty","stocks.label","tags.tag"],"Parallel Aware":false,"Plans":[{"Hash Cond":"(stocks.code = tags.ref)","Join Type":"Inner","Node Type":"Hash Join","Output":["(stocks_1.qty + 3)","stocks.ctid","tags.ctid","stocks_1.ctid","tags_1.ctid","tags.tag"],"Parent Relationship":"Outer","Plans":[{"Hash Cond":"(tags_1.ref = stocks.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["stocks.ctid","stocks.code","tags_1.ctid","tags_1.ref"],"Parent Relationship":"Outer","Plans":[{"Alias":"tags_1","Node Type":"Seq Scan","Output":["tags_1.ctid","tags_1.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Node Type":"Hash","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Inner","Plans":[{"Alias":"stocks","Node Type":"Seq Scan","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]},{"Node Type":"Hash","Output":["tags.ctid","tags.tag","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Hash Cond":"(tags.ref = stocks_1.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["tags.ctid","tags.tag","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Plans":[{"Alias":"tags","Node Type":"Seq Scan","Output":["tags.ctid","tags.tag","tags.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Node Type":"Hash","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Alias":"stocks_1","Filter":"(stocks_1.qty = 99)","Node Type":"Seq Scan","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]}]}]}],"Relation Name":"stocks","Schema":"pg_temp"}}]
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"stocks","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["old.code","old.qty","old.label","tags.tag","new.code","new.qty","new.label","tags.tag","stocks.code","stocks.qty","stocks.label","tags.tag"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Hash Cond":"(stocks.code = tags.ref)","Join Type":"Inner","Node Type":"Hash Join","Output":["(stocks_1.qty + 3)","stocks.ctid","tags.ctid","stocks_1.ctid","tags_1.ctid","tags.tag"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Hash Cond":"(tags_1.ref = stocks.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["stocks.ctid","stocks.code","tags_1.ctid","tags_1.ref"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"tags_1","Node Type":"Seq Scan","Output":["tags_1.ctid","tags_1.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Hash","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"stocks","Node Type":"Seq Scan","Output":["stocks.ctid","stocks.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]},{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Hash","Output":["tags.ctid","tags.tag","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Hash Cond":"(tags.ref = stocks_1.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["tags.ctid","tags.tag","tags.ref","stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"tags","Node Type":"Seq Scan","Output":["tags.ctid","tags.tag","tags.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Hash","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"stocks_1","Filter":"(stocks_1.qty = 99)","Node Type":"Seq Scan","Output":["stocks_1.qty","stocks_1.ctid","stocks_1.code"],"Parent Relationship":"Outer","Relation Name":"stocks","Rows Removed by Filter":4.0,"Schema":"pg_temp"}]}]}]}]}],"Relation Name":"stocks","Schema":"pg_temp"}}]
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+Update on pg_temp.stocks (actual rows=0.00 loops=1)
+  Output: old.code, old.qty, old.label, tags.tag, new.code, new.qty, new.label, tags.tag, stocks.code, stocks.qty, stocks.label, tags.tag
+  ->  Hash Join (actual rows=0.00 loops=1)
+        Output: (stocks_1.qty + 3), stocks.ctid, tags.ctid, stocks_1.ctid, tags_1.ctid, tags.tag
+        Hash Cond: (stocks.code = tags.ref)
+        ->  Hash Join (never executed)
+              Output: stocks.ctid, stocks.code, tags_1.ctid, tags_1.ref
+              Hash Cond: (tags_1.ref = stocks.code)
+              ->  Seq Scan on pg_temp.tags tags_1 (never executed)
+                    Output: tags_1.ctid, tags_1.ref
+              ->  Hash (never executed)
+                    Output: stocks.ctid, stocks.code
+                    ->  Seq Scan on pg_temp.stocks (never executed)
+                          Output: stocks.ctid, stocks.code
+        ->  Hash (actual rows=0.00 loops=1)
+              Output: tags.ctid, tags.tag, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+              ->  Hash Join (actual rows=0.00 loops=1)
+                    Output: tags.ctid, tags.tag, tags.ref, stocks_1.qty, stocks_1.ctid, stocks_1.code
+                    Hash Cond: (tags.ref = stocks_1.code)
+                    ->  Seq Scan on pg_temp.tags (actual rows=4.00 loops=1)
+                          Output: tags.ctid, tags.tag, tags.ref
+                    ->  Hash (actual rows=0.00 loops=1)
+                          Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                          ->  Seq Scan on pg_temp.stocks stocks_1 (actual rows=0.00 loops=1)
+                                Output: stocks_1.qty, stocks_1.ctid, stocks_1.code
+                                Filter: (stocks_1.qty = 99)
+                                Rows Removed by Filter: 4
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+code	qty	label	tag	code	qty	label	tag	code	qty	label	tag
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+Update on pg_temp.tagged
+  Output: old.code, old.qty, old.label, old.tag, new.code, new.qty, new.label, new.tag, tagged.code, tagged.qty, tagged.label, tagged.tag
+  ->  Hash Join
+        Output: (stocks.qty + 3), ROW(stocks.code, stocks.qty, stocks.label, tags.tag), stocks.ctid, tags.ctid
+        Hash Cond: (tags.ref = stocks.code)
+        ->  Seq Scan on pg_temp.tags
+              Output: tags.tag, tags.ctid, tags.ref
+        ->  Hash
+              Output: stocks.qty, stocks.code, stocks.label, stocks.ctid
+              ->  Seq Scan on pg_temp.stocks
+                    Output: stocks.qty, stocks.code, stocks.label, stocks.ctid
+                    Filter: (stocks.qty = 1)
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+[{"Plan":{"Alias":"tagged","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["old.code","old.qty","old.label","old.tag","new.code","new.qty","new.label","new.tag","tagged.code","tagged.qty","tagged.label","tagged.tag"],"Parallel Aware":false,"Plans":[{"Hash Cond":"(tags.ref = stocks.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["(stocks.qty + 3)","ROW(stocks.code, stocks.qty, stocks.label, tags.tag)","stocks.ctid","tags.ctid"],"Parent Relationship":"Outer","Plans":[{"Alias":"tags","Node Type":"Seq Scan","Output":["tags.tag","tags.ctid","tags.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Node Type":"Hash","Output":["stocks.qty","stocks.code","stocks.label","stocks.ctid"],"Parent Relationship":"Inner","Plans":[{"Alias":"stocks","Filter":"(stocks.qty = 1)","Node Type":"Seq Scan","Output":["stocks.qty","stocks.code","stocks.label","stocks.ctid"],"Parent Relationship":"Outer","Relation Name":"stocks","Schema":"pg_temp"}]}]}],"Relation Name":"tagged","Schema":"pg_temp"}}]
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	1	d
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"tagged","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["old.code","old.qty","old.label","old.tag","new.code","new.qty","new.label","new.tag","tagged.code","tagged.qty","tagged.label","tagged.tag"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Hash Cond":"(tags.ref = stocks.code)","Join Type":"Inner","Node Type":"Hash Join","Output":["(stocks.qty + 3)","ROW(stocks.code, stocks.qty, stocks.label, tags.tag)","stocks.ctid","tags.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"tags","Node Type":"Seq Scan","Output":["tags.tag","tags.ctid","tags.ref"],"Parent Relationship":"Outer","Relation Name":"tags","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Hash","Output":["stocks.qty","stocks.code","stocks.label","stocks.ctid"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"stocks","Filter":"(stocks.qty = 1)","Node Type":"Seq Scan","Output":["stocks.qty","stocks.code","stocks.label","stocks.ctid"],"Parent Relationship":"Outer","Relation Name":"stocks","Rows Removed by Filter":3.0,"Schema":"pg_temp"}]}]}],"Relation Name":"tagged","Schema":"pg_temp"}}]
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	4	d
+QUERY PLAN
+Update on pg_temp.tagged (actual rows=1.00 loops=1)
+  Output: old.code, old.qty, old.label, old.tag, new.code, new.qty, new.label, new.tag, tagged.code, tagged.qty, tagged.label, tagged.tag
+  ->  Hash Join (actual rows=1.00 loops=1)
+        Output: (stocks.qty + 3), ROW(stocks.code, stocks.qty, stocks.label, tags.tag), stocks.ctid, tags.ctid
+        Hash Cond: (tags.ref = stocks.code)
+        ->  Seq Scan on pg_temp.tags (actual rows=4.00 loops=1)
+              Output: tags.tag, tags.ctid, tags.ref
+        ->  Hash (actual rows=1.00 loops=1)
+              Output: stocks.qty, stocks.code, stocks.label, stocks.ctid
+              ->  Seq Scan on pg_temp.stocks (actual rows=1.00 loops=1)
+                    Output: stocks.qty, stocks.code, stocks.label, stocks.ctid
+                    Filter: (stocks.qty = 1)
+                    Rows Removed by Filter: 3
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	4	d
+code	qty	label	tag	code	qty	label	tag	code	qty	label	tag
+2	1	d	low	2	4	d	low	2	4	d	low
+code	qty	label
+5	3	a
+5	4	b
+NULL	20	c
+2	4	d

@@ -1,0 +1,24 @@
+--disable_query_log
+create temp table parent(id int primary key, tag int);
+create temp table child(fk int);
+insert into parent values (1,11),(2,22),(4,44);
+insert into child values (1),(1),(3),(null);
+analyze parent;
+analyze child;
+select * from parent p join child c on c.fk=p.id order by 1,2,3;
+select * from parent p right join child c on c.fk=p.id order by 1,2,3;
+select * from parent p full join child c on c.fk=p.id order by 1,2,3;
+select * from parent p left join child c on c.fk=p.id order by 1,2,3;
+create temp table item(k int, part int,primary key(k,part));
+create temp table detail(k int, part int,primary key(k,part));
+insert into item values(1,5),(1,7);
+insert into detail values (1,5);
+analyze item;
+analyze detail;
+select * from item a join detail b on a.k=b.k order by 1,2,3,4;
+select * from item a join detail b on a.k=b.k and a.part=b.part;
+insert into detail values (1,8);
+select * from item a join detail b on a.k=b.k order by 1,2,3,4;
+select * from item a join detail b on a.k=b.k and a.part<b.part order by 1,2,3,4;
+select * from item a join (select distinct k from detail) b on a.k=b.k order by 1,2,3;
+select * from item a join (select k from detail group by k) b on a.k=b.k order by 1,2,3;

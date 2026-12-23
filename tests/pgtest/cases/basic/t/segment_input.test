@@ -1,0 +1,13 @@
+--disable_query_log
+SELECT point(-7,2) AS origin, pg_catalog.point(3.5,-4) AS target;
+SELECT lseg(point(1,2),point(3,4)) AS segment,
+       pg_catalog.lseg('(-2.5,4)'::point,point(1.25,-0.5)) AS second;
+SELECT lseg(NULL,point(1,2)) IS NULL AS strict, point(NULL,1) IS NULL AS strict_point;
+CREATE TABLE segments(x float8,y float8,s lseg);
+INSERT INTO segments VALUES (3.5, -0.25, '[(1,2),(4,5)]');
+SELECT lseg(point(y,x),point(x,y)), s FROM segments;
+--error 22P02
+INSERT INTO segments(s) VALUES ('[(1,2),(,4)]');
+SELECT message,sql_error_code FROM pg_input_error_info('[(1e400,2),(4,5)]','lseg');
+SELECT message,sql_error_code FROM pg_input_error_info('[(1,2),(,4)]','lseg');
+DROP TABLE segments;

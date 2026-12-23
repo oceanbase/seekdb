@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE changes(k int PRIMARY KEY);
+CREATE TABLE audit(id serial,kind text, k int, n bigint, total bigint);
+--delimiter //
+CREATE FUNCTION starting() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO audit(kind) VALUES(TG_WHEN); RETURN NULL; END;
+$$//
+CREATE FUNCTION summarize() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit(kind,k,n,total) SELECT TG_LEVEL, NEW.k, count(*), sum(k) FROM written;
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER start BEFORE INSERT ON changes FOR EACH STATEMENT EXECUTE FUNCTION starting();
+CREATE TRIGGER each_change AFTER INSERT ON changes REFERENCING NEW TABLE AS written FOR EACH ROW EXECUTE FUNCTION summarize();
+CREATE TRIGGER all_changes AFTER INSERT ON changes REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION summarize();
+WITH x AS (INSERT INTO changes VALUES(1) RETURNING k)
+  INSERT INTO changes SELECT k+10 FROM x RETURNING k;
+SELECT kind,k,n,total FROM audit ORDER BY id;
+--error 23505
+WITH x AS (INSERT INTO changes VALUES(5) RETURNING k)
+  INSERT INTO changes SELECT k-4 FROM x;
+SELECT count(*) FROM audit;
+SELECT k FROM changes ORDER BY k;
+DROP TABLE changes,audit;
+DROP FUNCTION starting(),summarize();

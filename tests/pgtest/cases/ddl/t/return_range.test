@@ -1,0 +1,15 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP VIEW v_return AS SELECT 4 AS n;
+--delimiter //
+CREATE FUNCTION return_value() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN n FROM v_return; END $$//
+--delimiter ;
+SELECT return_value();
+CREATE OR REPLACE TEMP VIEW v_return AS SELECT 12 AS n WHERE false;
+SELECT return_value() IS NULL;
+CREATE OR REPLACE TEMP VIEW v_return AS SELECT 2 + (SELECT max(i) FROM generate_series(1,4) s(i)) AS n;
+SELECT return_value();
+CREATE OR REPLACE TEMP VIEW v_return AS SELECT generate_series(2,3) AS n;
+--error 21000
+SELECT return_value();
+ROLLBACK;

@@ -1,0 +1,17 @@
+--disable_query_log
+create domain code4 varchar(4) not null constraint no_blank check(value <> '');
+create domain price numeric(7,2) default 0 check(value>=0);
+create domain numberlist as int[];
+create domain tag as code4;
+create table listing(k code4, v price);
+create view listed as select k from listing;
+select domain_schema,domain_name,table_name,column_name from information_schema.column_domain_usage where domain_name in ('code4','price') order by domain_name,table_name;
+select constraint_name,domain_name,is_deferrable,initially_deferred from information_schema.domain_constraints where domain_name in ('code4','price') order by constraint_name;
+select domain_name,data_type,character_maximum_length,character_octet_length,numeric_precision,numeric_precision_radix,numeric_scale,domain_default,udt_schema,udt_name,dtd_identifier from information_schema.domains where domain_name in ('code4','price','numberlist','tag') order by domain_name;
+select constraint_name,check_clause from information_schema.check_constraints where (constraint_schema, constraint_name) in (select constraint_schema, constraint_name from information_schema.domain_constraints where domain_name in ('code4','price')) order by constraint_name;
+drop view listed;
+drop table listing;
+drop domain tag;
+drop domain numberlist;
+drop domain code4;
+drop domain price;

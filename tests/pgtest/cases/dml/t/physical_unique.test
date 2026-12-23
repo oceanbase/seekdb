@@ -1,0 +1,15 @@
+--disable_query_log
+begin;
+create table sort_input(x int,y int,z int);
+insert into sort_input select i%7,i%3,i%11 from generate_series(1,1000) as i;
+create index sort_input_xy on sort_input(x,y);
+analyze sort_input;
+set enable_hashagg=off;
+select count(*) from (select distinct y,x from sort_input) u;
+explain (analyze,format json) select distinct y,x from sort_input;
+explain (analyze,format json) select z from sort_input order by x,y limit 2;
+explain (format json) select distinct b,a from (select * from sort_input order by x) s(a,b,c);
+explain (costs off) select distinct b,a from (select * from sort_input order by x) s(a,b,c);
+explain (analyze,format json) select distinct y,x from (select * from sort_input order by x) s limit 0;
+select distinct b,a from (select * from sort_input order by x) s(a,b,c) order by b,a limit 4;
+rollback;

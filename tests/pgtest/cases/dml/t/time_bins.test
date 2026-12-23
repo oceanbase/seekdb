@@ -1,0 +1,18 @@
+--disable_query_log
+SELECT date_bin('35 min', timestamp '2024-05-01 12:05', timestamp '2024-05-01 12:00') AS forward, date_bin('35 min', timestamp '2024-05-01 11:25', timestamp '2024-05-01 12:00') AS exact;
+SELECT date_bin('1 h',timestamp '0001-12-31 23:59 BC',timestamp '0001-01-01') AS before_era, date_bin('1 d',timestamp '1999-12-31 23:59:59.9999',timestamp '2000-01-01') AS pre_epoch;
+SELECT age(timestamp '2004-06-01',timestamp '2004-04-30') AS borrowed, age(timestamp '2023-03-01 12:00',timestamp '2023-01-31 13:00') AS less_one_hour;
+SELECT timestamp 'infinity' - timestamp '-infinity' AS positive, age(timestamp 'infinity') AS negative, isfinite(timestamp 'infinity') AS finite;
+SELECT date_bin('0 days', timestamp 'infinity',timestamp '2000-01-01') AS infinite;
+--error 0A000
+SELECT date_bin('1 month',now(),now());
+--error 22008
+SELECT date_bin('0 days',now(),now());
+--error 22008
+SELECT date_bin('infinity',now(),now());
+--error 22008
+SELECT timestamp 'infinity'-timestamp 'infinity';
+--error 0A000
+SELECT date_trunc('timezone',timestamp 'infinity');
+--error 22023
+SELECT date_trunc('invalid',timestamp 'infinity');

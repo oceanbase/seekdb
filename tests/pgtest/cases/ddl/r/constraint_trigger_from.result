@@ -1,0 +1,19 @@
+count
+0
+tgrelid	tgconstrrelid	conrelid	confrelid	pg_get_triggerdef
+late	linked	late	-	CREATE CONSTRAINT TRIGGER ct AFTER INSERT ON public.late FROM linked DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION f()
+leaf	linked	leaf	-	CREATE CONSTRAINT TRIGGER ct AFTER INSERT ON public.leaf FROM linked DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION f()
+rel	linked	rel	-	CREATE CONSTRAINT TRIGGER ct AFTER INSERT ON public.rel FROM linked DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION f()
+count
+5
+count
+0
+a
+1
+2
+count
+0
+count
+0
+count
+2

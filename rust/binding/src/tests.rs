@@ -53,7 +53,7 @@ fn native_binding_preserves_catalog_failures_for_reads_and_writes() {
         let parsed = parse_query(sql);
         let node = parsed.root();
         let error = if let Some(target) = write_target(node) {
-            let settings = StatementContext { query: context, safe_updates: false };
+            let settings = StatementContext { target: None, query: context, safe_updates: false };
             target.bind(node, sql, settings, &FailingCatalog).err()
         } else {
             bind_native_read(node, sql, context, &FailingCatalog).err()
@@ -649,7 +649,7 @@ fn values_source_checks_every_row_and_the_column_limit() {
 
 #[test]
 fn insert_reports_width_errors_after_the_valid_prefix() {
-    let context = || StatementContext { query: BindingContext::default(), safe_updates: false };
+    let context = || StatementContext { target: None, query: BindingContext::default(), safe_updates: false };
     for (sql, prefix) in [
         ("INSERT INTO db.tab(id) VALUES(1),(2,3),(4)", 1),
         ("INSERT INTO db.tab(id,secret) VALUES(1)", 0),
@@ -671,7 +671,7 @@ fn insert_reports_width_errors_after_the_valid_prefix() {
     let sql = b"INSERT INTO db.tab VALUES(),()";
     let parsed = parse_query(sql);
     let target = write_target(parsed.root()).unwrap();
-    let Some(query::BoundWrite::Insert(rows)) =
+    let Some(query::BoundWrite::Insert { rows, .. }) =
         target.bind(parsed.root(), sql, context(), &TestCatalog).unwrap()
     else {
         panic!("default rows should bind");
@@ -1041,7 +1041,6 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
             schema: Vec::new(),
             id: Oid(911),
             version: TEST_VERSION,
-            has_triggers: false,
             columns: types
                 .into_iter()
                 .enumerate()
@@ -1079,7 +1078,6 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
             schema: Vec::new(),
             id: Oid(910),
             version: TEST_VERSION,
-            has_triggers: false,
             columns: vec![
                 Column {
                     id: 19,
@@ -1359,7 +1357,7 @@ fn unfiltered_delete_honors_safe_updates() {
         bind_statement(
             parsed.root(),
             sql,
-            StatementContext {
+            StatementContext { target: None,
                 query: BindingContext::default(),
                 safe_updates,
             },
@@ -1412,7 +1410,7 @@ fn multi_delete_uses_the_default_schema_for_physical_names_only() {
     {
         bind_statement(
             parsed.root(), sql,
-            StatementContext {
+            StatementContext { target: None,
                 query: BindingContext { default_schema: b"db", ..BindingContext::default() },
                 safe_updates: false,
             },
@@ -1528,7 +1526,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
         let Ok(Some(BoundStatement::Insert(bound))) = bind_statement(
             parsed.root(),
             sql,
-            StatementContext {
+            StatementContext { target: None,
                 query: BindingContext::default(),
                 safe_updates: false,
             },
@@ -1555,7 +1553,7 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
     let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
         parsed.root(),
         sql,
-        StatementContext { query: BindingContext::default(), safe_updates: false },
+        StatementContext { target: None, query: BindingContext::default(), safe_updates: false },
         &TestCatalog,
     ) else {
         panic!("expected INSERT")
@@ -1587,7 +1585,7 @@ fn insert_set_preserves_name_errors_before_generated_assignment_checks() {
     let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
         parsed.root(),
         sql,
-        StatementContext { query: BindingContext::default(), safe_updates: false },
+        StatementContext { target: None, query: BindingContext::default(), safe_updates: false },
         &TestCatalog,
     ) else {
         panic!("expected INSERT")
@@ -1606,7 +1604,7 @@ fn duplicate_update_distinguishes_inserted_values_from_existing_columns() {
     let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
         parsed.root(),
         sql,
-        StatementContext { query: BindingContext::default(), safe_updates: false },
+        StatementContext { target: None, query: BindingContext::default(), safe_updates: false },
         &postgres::Catalog::default(),
     ) else {
         panic!("expected INSERT")
@@ -1628,7 +1626,7 @@ fn duplicate_update_binds_aliased_values_by_output_position() {
     let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
         parsed.root(),
         sql,
-        StatementContext { query: BindingContext::default(), safe_updates: false },
+        StatementContext { target: None, query: BindingContext::default(), safe_updates: false },
         &TestCatalog,
     ) else {
         panic!("expected INSERT")
@@ -1958,7 +1956,7 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
     let statement = bind_statement(
         parsed.root(),
         sql,
-        StatementContext {
+        StatementContext { target: None,
             query: BindingContext::default(),
             safe_updates: false,
         },
@@ -2127,7 +2125,8 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
         SortKey {
             expression: Expr::OutputRef { index: OutputOrdinal(0), .. },
             descending: true,
-            nulls_first: false
+            nulls_first: false,
+            comparison: sql_types::query::SortComparison::Default,
         }
     ));
     let Expr::Call { operands, .. } = &query.order[1].expression else {
@@ -2147,7 +2146,7 @@ fn safe_delete_with_limit_requires_a_column_filter() {
     let sql = b"DELETE FROM db.tab WHERE 1=1 ORDER BY Id LIMIT 1";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_statement(parsed.root(), sql, StatementContext {
+        bind_statement(parsed.root(), sql, StatementContext { target: None,
             query: BindingContext::default(),
             safe_updates: true,
         }, &TestCatalog),
@@ -2286,7 +2285,7 @@ fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
 
 #[test]
 fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
-    let context = || StatementContext {
+    let context = || StatementContext { target: None,
         query: BindingContext { default_schema: b"db", ..BindingContext::default() },
         safe_updates: false,
     };
@@ -2481,7 +2480,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
         .unwrap();
     let sequence = &bound.common_tables[1];
     let set = sequence.query.set.as_ref().expect("recursive set");
-    let SetInput::Recursive(branches) = &set.input else { panic!("expected recursive query") };
+    let SetInput::Recursive(branches, _) = &set.input else { panic!("expected recursive query") };
     assert!(matches!(
         &branches[1].relations[..],
         [RangeTableEntry::WorkingTable { name, .. },

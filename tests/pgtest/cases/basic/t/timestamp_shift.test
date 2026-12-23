@@ -1,0 +1,17 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+SELECT '2024-01-31 23:59:59.123456'::timestamp + interval '1 month' AS leap, '2024-03-31'::timestamp - interval '1 month 1 day' AS prior;
+SELECT interval '1 day' + '2024-02-29 00:00'::timestamp AS march, interval '1 hour' + '2024-02-29 23:00+00'::timestamptz AS midnight;
+SELECT '1969-12-31 23:59:59.9+00'::timestamptz + interval '0.1 seconds' AS epoch, NULL::timestamp + interval '1 day' AS missing;
+SET TIME ZONE '+04:00';
+SELECT ('2025-03-08 12:00:00-05'::timestamptz AT TIME ZONE 'America/New_York' + interval '1 day') AT TIME ZONE 'America/New_York' AS calendar_day, '2025-03-08 12:00:00-05'::timestamptz + interval '24 hours' AS elapsed;
+SELECT ('2025-11-02 12:00:00-05'::timestamptz AT TIME ZONE 'America/New_York' - interval '1 day') AT TIME ZONE 'America/New_York' AS calendar_day;
+SET TIME ZONE 'UTC';
+CREATE TABLE shift_target (id int PRIMARY KEY, created timestamptz NOT NULL DEFAULT now(), expires timestamptz NOT NULL DEFAULT now() + INTERVAL '7 days');
+INSERT INTO shift_target (id) VALUES (1);
+--kill
+--start
+INSERT INTO shift_target (id) VALUES (2);
+SELECT id,expires = created + interval '7 days' AS shifted FROM shift_target ORDER BY id;
+DROP TABLE shift_target;
+RESET TimeZone;

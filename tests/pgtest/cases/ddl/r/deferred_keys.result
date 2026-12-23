@@ -1,0 +1,10 @@
+conname	condeferrable	condeferred	pg_get_constraintdef
+turn_pkey	t	f	PRIMARY KEY (id) DEFERRABLE
+turn_pos_key	t	t	UNIQUE (pos) DEFERRABLE INITIALLY DEFERRED
+id	pos
+2	1
+4	NULL
+5	NULL
+6	2
+remaining
+0

@@ -12,134 +12,222 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Deferred foreign keys are checked against the final state of the affected
-//! keys. A full validation here would also reject pre-existing NOT VALID rows.
-use catalog::{ForeignKey, Oid};
-use std::collections::BTreeMap;
-use values::ScalarValue;
+//! Deferred constraints fire in event order at the requested boundary.
+//! Only affected foreign keys are probed. A full validation would also
+//! reject pre-existing NOT VALID rows.
+use super::references::DeferredReference;
+use catalog::Oid;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+mod foreign;
+mod queue;
+use foreign::ReferenceBatch;
+pub(crate) use queue::ConstraintEvents;
 
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
-    events: Vec<Event>,
-    savepoints: Vec<(Vec<u8>, usize)>,
+    pub(crate) catalog_changed: bool,
+    pub(crate) on_commit: Vec<(Oid, parser::OnCommit)>,
+    savepoints: Vec<Savepoint>,
+}
+
+struct Savepoint {
+    name: Vec<u8>,
+    actions: usize,
+    catalog_changed: bool,
+    constraints: queue::Checkpoint,
 }
 
 struct Event {
     relation: Oid,
     constraint: Oid,
-    key: Vec<u8>,
-    parent_change: bool,
+    check: Check,
 }
 
-fn identity(values: &[ScalarValue]) -> error::Result<Vec<u8>> {
-    // A partially null MATCH FULL key must also survive until the check.
-    let mut bytes = Vec::new();
-    for value in values {
-        match row_store::equality_key(std::slice::from_ref(value))? {
-            None => bytes.push(0),
-            Some(key) => {
-                bytes.push(1);
-                bytes.extend_from_slice(&key.len().to_be_bytes());
-                bytes.extend(key);
-            }
-        }
-    }
-    Ok(bytes)
-}
-
-impl ddl::PendingTriggers for DeferredChecks {
-    fn has_pending(&self, relation: Oid) -> bool {
-        self.events.iter().any(|event| event.relation == relation)
-    }
+enum Check {
+    Trigger(crate::session::trigger::AfterRow),
+    Reference(DeferredReference),
+    Index {
+        row: Box<super::IndexRecheck>,
+        conflict: bool,
+    },
 }
 
 impl DeferredChecks {
-    pub(super) fn record(
-        &mut self,
-        fk: &ForeignKey,
-        values: &[ScalarValue],
-        parent_change: bool,
-    ) -> error::Result<()> {
-        self.events.push(Event {
-            relation: if parent_change { fk.parent } else { fk.child },
-            constraint: fk.oid,
-            key: identity(values)?,
-            parent_change,
-        });
-        Ok(())
-    }
-
     pub(crate) fn append(&mut self, mut statement: Self) {
-        self.events.append(&mut statement.events);
+        self.catalog_changed |= statement.catalog_changed;
+        self.on_commit.append(&mut statement.on_commit);
     }
 
-    pub(crate) fn savepoint(&mut self, name: &[u8]) {
-        self.savepoints.push((name.to_vec(), self.events.len()));
+    pub(crate) fn finish_command(&mut self, statement: Self, constraints: &ConstraintEvents) {
+        self.append(statement);
+        if self.savepoints.is_empty() {
+            constraints.discard_done();
+        }
     }
 
-    pub(crate) fn rollback_to(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
-            self.events.truncate(self.savepoints[i].1);
+    pub(crate) fn savepoint(&mut self, name: &[u8], constraints: &ConstraintEvents) {
+        self.savepoints.push(Savepoint {
+            catalog_changed: self.catalog_changed,
+            name: name.to_vec(),
+            actions: self.on_commit.len(),
+            constraints: constraints.checkpoint(),
+        });
+    }
+
+    pub(crate) fn rollback_to(&mut self, name: &[u8], constraints: &ConstraintEvents) {
+        if let Some(i) = self.savepoints.iter().rposition(|s| s.name == name) {
+            let point = &self.savepoints[i];
+            constraints.restore(&point.constraints);
+            self.catalog_changed = point.catalog_changed;
+            self.on_commit.truncate(point.actions);
             self.savepoints.truncate(i + 1);
         }
     }
 
-    pub(crate) fn release(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
+    pub(crate) fn release(&mut self, name: &[u8], constraints: &ConstraintEvents) {
+        if let Some(i) = self.savepoints.iter().rposition(|s| s.name == name) {
             self.savepoints.truncate(i);
+            if self.savepoints.is_empty() {
+                constraints.discard_done();
+            }
         }
     }
 
+    /// At commit every remaining constraint must fire, including those
+    /// queued by a user function while validating foreign keys.
     pub(crate) fn validate(
         &self,
+        session: &crate::Session,
         store: &crate::RowStore,
         tx: &engine::Transaction,
         path: catalog::SearchPath<'_>,
-    ) -> error::Result<()> {
-        if self.events.is_empty() {
-            return Ok(());
-        }
-        let engine = store.engine();
-        let catalog = store.catalog()?;
-        let snapshot = engine.catalog_snapshot(tx)?;
-        let resolver = catalog.resolver(&snapshot).with_search_path(path);
-        let mut affected = BTreeMap::<Oid, BTreeMap<&[u8], bool>>::new();
-        for event in &self.events {
-            affected
-                .entry(event.constraint)
-                .or_default()
-                .entry(&event.key)
-                .or_insert(event.parent_change);
-        }
-        for (oid, keys) in affected {
-            let Some(fk) = catalog.foreign_key_by_oid(&snapshot, oid)? else {
-                continue;
-            };
-            let child = catalog.key_relation(&snapshot, fk.child)?;
-            let parent = catalog.key_relation(&snapshot, fk.parent)?;
-            let slots = fk.slots(&child, false)?;
-            let contains = catalog.reference_lookup(&snapshot, &fk, &parent,
-                |tablet| Ok(engine.read(tablet, &snapshot, None)?))?;
-            for leaf in child.leaves() {
-                let base = engine.read(leaf.leaf()?.base.tablet, &snapshot, None)?;
-                let mut rows = row_store::scan(leaf.codec(), &base, None, None)?;
-                let physical = leaf.leaf_slots(&slots)?;
-                while let Some(row) = rows.advance()? {
-                    let values = super::references::project(row.values(), &physical);
-                    let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
-                        continue;
-                    };
-                    if fk.needs_probe(&values, &child.schema_name, &child.name)? && !contains(&values)? {
-                        if parent_change {
-                            return Err(super::references::still_referenced(
-                                resolver, &fk, &parent, &child, &values,
-                            )?);
-                        }
-                        return Err(super::references::missing_reference(resolver, &fk, &child, &parent, &slots, values)?);
-                    }
+    ) -> error::Result<Vec<(Oid, parser::OnCommit)>> {
+        let mut extra = session.activity
+            .constraints
+            .validate_selected(session, store, tx, path, None, true)?;
+        let mut actions = self.on_commit.clone();
+        actions.append(&mut extra.on_commit);
+        // Permit temporary catalog repairs, but never commit a dependency
+        // graph that would fail validation at the next server start.
+        if self.catalog_changed || extra.catalog_changed {
+            let snapshot = store.engine().catalog_snapshot(tx)?;
+            if let Err(error) = store.catalog()?.resolver(&snapshot).check_dependencies() {
+                if !matches!(error, catalog::Error::InvalidCatalog) {
+                    return Err(error.into());
                 }
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST,
+                    "cannot commit an inconsistent catalog dependency graph",
+                )
+                .into());
             }
         }
+        Ok(actions)
+    }
+}
+
+impl ConstraintEvents {
+    pub(crate) fn record_reference(
+        &self,
+        constraint: Oid,
+        relation: Oid,
+        check: DeferredReference,
+    ) {
+        self.record(Event {
+            relation,
+            constraint,
+            check: Check::Reference(check),
+        });
+    }
+
+    pub(crate) fn record_trigger(
+        &self,
+        relation: Oid,
+        constraint: Oid,
+        row: crate::session::trigger::AfterRow,
+    ) {
+        self.record(Event {
+            relation,
+            constraint,
+            check: Check::Trigger(row),
+        });
+    }
+
+    pub(crate) fn record_index(&self, row: Box<super::IndexRecheck>, conflict: bool) {
+        self.record(Event {
+            relation: row.relation(),
+            constraint: row.constraint(),
+            check: Check::Index { row, conflict },
+        });
+    }
+
+    pub(crate) fn validate_selected(
+        &self,
+        session: &crate::Session,
+        store: &crate::RowStore,
+        tx: &engine::Transaction,
+        path: catalog::SearchPath<'_>,
+        selected: Option<&BTreeSet<Oid>>,
+        at_commit: bool,
+    ) -> error::Result<DeferredChecks> {
+        let mut generated = DeferredChecks::default();
+        if !self.has_pending() {
+            return Ok(generated);
+        }
+        let probe = session.cancellation_probe();
+        let control = session.nested_control(tx, &probe)?;
+        self.fire(selected, at_commit, |round| {
+            Self::fire_round(session, store, tx, path, round, &control, &mut generated)
+        })?;
+        Ok(generated)
+    }
+
+    fn fire_round(
+        session: &crate::Session,
+        store: &crate::RowStore,
+        tx: &engine::Transaction,
+        path: catalog::SearchPath<'_>,
+        round: &[(usize, Arc<Event>)],
+        control: &executor::ExecContext<'_>,
+        generated: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        use std::collections::btree_map::Entry;
+        let mut targets = BTreeMap::new();
+        let transitions = crate::session::trigger::TransitionTables::default();
+        let mut references = ReferenceBatch::default();
+        for (_, event) in round {
+            let relation = event.relation;
+            control.check()?;
+            // Adjacent FK events can share a scan. Flush before any other
+            // trigger can change the referenced keys or raise an error.
+            if let Check::Reference(check) = &event.check {
+                references.push(event.constraint, check);
+                continue;
+            }
+            references.flush(session, store, tx, path, control, generated)?;
+            let Check::Trigger(row) = &event.check else {
+                if let Check::Index { row, .. } = &event.check {
+                    row.validate(store, tx)?;
+                }
+                continue;
+            };
+            // Keep the relation active as long as this round retains its
+            // descriptor, including calls to triggers on another table.
+            let (table, _) = match targets.entry(relation) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let snapshot = store.engine().catalog_snapshot(tx)?;
+                    let resolver = store.catalog()?.resolver(&snapshot).with_search_path(path);
+                    entry.insert((
+                        resolver.cascade_target(relation)?,
+                        session.use_relation(relation),
+                    ))
+                }
+            };
+            row.fire(session, tx, generated, table, &transitions)?;
+        }
+        references.flush(session, store, tx, path, control, generated)?;
         Ok(())
     }
 }

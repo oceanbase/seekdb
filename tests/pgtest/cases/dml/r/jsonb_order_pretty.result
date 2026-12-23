@@ -1,0 +1,4 @@
+lt	le	gt	ge	jsonb_cmp
+t	t	t	f	1
+pretty
+{|    "a": [|        {|        },|        [|        ],|        2.30|    ],|    "zz": "a, b{}"|}

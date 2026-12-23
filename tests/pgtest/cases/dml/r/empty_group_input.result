@@ -1,0 +1,18 @@
+QUERY PLAN
+Result
+  Replaces: Aggregate
+v
+9
+QUERY PLAN
+Result
+  Replaces: Aggregate
+v
+4
+count
+2
+v
+v
+8
+8
+count
+9

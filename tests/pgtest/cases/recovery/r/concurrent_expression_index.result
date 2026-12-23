@@ -1,0 +1,8 @@
+idx	indisvalid	indisready
+leaf_expr	f	f
+root_expr	f	t
+idx	indisvalid	indisready
+leaf_expr	t	t
+root_expr	t	t
+k	v
+4	2

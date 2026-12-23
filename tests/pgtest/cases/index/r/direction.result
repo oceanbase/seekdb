@@ -1,0 +1,12 @@
+indoption	definition	column_name
+0 3 2	CREATE INDEX sort_opts ON public.sort_data USING btree (bucket, rank_value DESC, id NULLS FIRST)	rank_value
+indoption	definition
+1	CREATE UNIQUE INDEX sort_unique ON public.sort_data USING btree (rank_value DESC NULLS LAST)
+indoption	definition
+0 3 2	CREATE INDEX sort_opts ON public.sort_data USING btree (bucket, rank_value DESC, id NULLS FIRST)
+bucket	rank_value	id
+a	NULL	3
+a	3	1
+a	-4	4
+b	5	2
+b	0	5

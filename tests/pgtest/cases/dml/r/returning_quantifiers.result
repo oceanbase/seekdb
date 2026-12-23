@@ -1,0 +1,30 @@
+x	x	?column?
+1	11	t
+2	12	t
+NULL	NULL	NULL
+x	x	?column?
+1	11	t
+2	12	t
+NULL	NULL	NULL
+x	x	?column?
+1	11	t
+2	12	f
+NULL	NULL	NULL
+x	x	?column?	?column?	?column?
+1	11	t	t	t
+2	12	f	t	t
+NULL	NULL	NULL	NULL	NULL
+?column?	?column?
+NULL	t
+NULL	f
+NULL	NULL
+x	y	?column?	?column?
+1	2	t	f
+2	NULL	NULL	f
+NULL	4	NULL	NULL
+merge_action	before	after	present
+INSERT	NULL	t	f
+current_id	nested	greater	both
+t	t	t	t
+merge_action	absent	was_two	gone
+DELETE	NULL	t	t

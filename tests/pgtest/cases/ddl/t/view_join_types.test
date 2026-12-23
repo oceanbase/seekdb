@@ -1,0 +1,10 @@
+--disable_query_log
+create table aa(a int, b int, c int);
+create table bb(ax int8, b int2, c numeric);
+insert into aa values(1,47777,9),(2,3,8),(3,3,9);
+insert into bb values(12,3,8),(31,3,9.1);
+create view gj as select * from aa natural join bb;
+select * from gj order by a;
+select attname, atttypid::regtype from pg_attribute where attrelid='gj'::regclass and attnum>0 order by attnum;
+drop view gj;
+drop table aa, bb;

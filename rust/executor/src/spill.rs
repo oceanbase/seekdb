@@ -91,6 +91,20 @@ impl SortRow {
         })
     }
 
+    /// Borrow a row retained in its original form for another grouping pass.
+    pub(super) fn record_array_key(&self, slot: usize) -> Option<(&ScalarValue, &[SqlType])> {
+        let RowData::Scalars { values, .. } = &self.data else { return None };
+        let value = values.get(slot)?;
+        Some((value, value.record_array_types()?))
+    }
+
+    pub(super) fn values(&self) -> Result<&[ScalarValue], Error> {
+        match &self.data {
+            RowData::Scalars { values, payloads, .. } if payloads.is_empty() => Ok(values),
+            _ => Err(Error::InvalidProgram),
+        }
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         match &self.data {
             RowData::Signed(values) => size_of_val(values.as_ref()),

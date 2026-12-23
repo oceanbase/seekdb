@@ -1,0 +1,14 @@
+message	sql_error_code
+invalid input syntax for type integer: "abc"	22P02
+message	sql_error_code
+value "32768" is out of range for type smallint	22003
+a	b	c	d
+125.0	-0.0003	1200	0.314
+message	sql_error_code
+value overflows numeric format	22003
+message	detail	sql_error_code
+numeric field overflow	A field with precision 5, scale 2 must round to an absolute value less than 10^3.	22003
+message	detail	sql_error_code
+numeric field overflow	A field with precision 2, scale 2 must round to an absolute value less than 1.	22003
+message	sql_error_code
+value for domain soft_divisor violates check constraint "soft_divisor_check"	23514

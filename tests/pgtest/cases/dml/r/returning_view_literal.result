@@ -1,0 +1,31 @@
+k	label	marker
+1	a	xx
+k	label	marker	k	label	marker
+1	blue	xx	2	blue	xx
+marker	marker
+xx	xx
+?column?	?column?
+was:xx	is:xx
+tableoid	k	label
+ptest_two	2	blue!
+ptest_two	2	green
+marker	marker
+NULL	xx
+?column?
+v:blue
+?column?
+c:xx
+?column?
+d:yy
+?column?
+4
+?column?
+c:xx
+?column?
+xx!
+length	upper
+2	XX
+?column?
+c:xx
+?column?	pg_typeof
+c:xx	text

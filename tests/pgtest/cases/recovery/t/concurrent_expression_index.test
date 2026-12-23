@@ -1,0 +1,29 @@
+--disable_query_log
+create table cbase(k int,v int) partition by list(k);
+create table cleaf partition of cbase default;
+create index root_expr on only cbase((k/v));
+insert into cleaf values(2,0);
+--error 22012
+create index concurrently leaf_expr on cleaf((k/v));
+--kill
+--start
+select indexrelid::regclass as idx,indisvalid,indisready from pg_index where indrelid in ('cbase'::regclass,'cleaf'::regclass) order by indexrelid::regclass::text;
+alter index root_expr attach partition leaf_expr;
+begin;
+--error 25001
+reindex index concurrently leaf_expr;
+rollback;
+--error 22012
+reindex index concurrently leaf_expr;
+insert into cleaf values(3,0);
+delete from cleaf where v=0;
+reindex index concurrently leaf_expr;
+alter index root_expr attach partition leaf_expr;
+--kill
+--start
+select indexrelid::regclass as idx,indisvalid,indisready from pg_index where indrelid in ('cbase'::regclass,'cleaf'::regclass) order by indexrelid::regclass::text;
+--error 22012
+insert into cleaf values(1,0);
+insert into cleaf values(4,2);
+select * from cleaf;
+drop table cbase;

@@ -56,3 +56,98 @@ impl CatalogEdit<'_> {
         Ok(oid)
     }
 }
+
+impl CatalogEdit<'_> {
+    fn enum_for_edit(&self, oid: Oid, label: &str) -> Result<Vec<EnumMember>, Error> {
+        if self.owned_scalar_type(oid, false)?.typtype != "e" {
+            return Err(Error::WrongObjectType);
+        }
+        if label.len() > 63 || label.contains('\0') {
+            return Err(Error::InvalidEnumLabel(label.into()));
+        }
+        // A relation descriptor embeds the enum labels and their ranks.
+        // Retire it at the same commit as the pg_enum cache entry.
+        let writer = self.writer();
+        for dep in writer.read.record_dependents(oid)? {
+            if dep.classid == Class::DEF.oid {
+                writer.invalidate_relation(dep.objid)?;
+            }
+        }
+        writer.read.enum_members(oid)
+    }
+
+    pub fn rename_enum_value(&self, oid: Oid, old: &str, new: &str) -> Result<(), Error> {
+        let members = self.enum_for_edit(oid, new)?;
+        let before = members.iter().find(|m| m.enumlabel == old)
+            .ok_or_else(|| Error::MissingEnumLabel(old.into()))?;
+        if members.iter().any(|m| m.enumlabel == new) {
+            return Err(Error::EnumLabelExists(new.into()));
+        }
+        let mut next = before.clone();
+        next.enumlabel = new.into();
+        self.writer().change(Some(before), Some(&next))
+    }
+
+    pub fn add_enum_value(
+        &self,
+        oid: Oid,
+        label: &str,
+        neighbor: Option<(&str, bool)>,
+        if_absent: bool,
+    ) -> Result<Option<Oid>, Error> {
+        let mut members = self.enum_for_edit(oid, label)?;
+        if members.iter().any(|m| m.enumlabel == label) {
+            return if if_absent { Ok(None) } else { Err(Error::EnumLabelExists(label.into())) };
+        }
+        let slot = match neighbor {
+            None => members.len(),
+            Some((name, after)) => members.iter().position(|m| m.enumlabel == name)
+                .ok_or_else(|| Error::MissingEnumLabel(name.into()))? + usize::from(after),
+        };
+        let writer = self.writer();
+        let order = if let Some(position) = insertion_order(&members, slot) {
+            position
+        } else {
+            // All positions start at 1..=n and insertions can only move a
+            // member's rank up. Move the largest first to free unique keys.
+            for (i, member) in members.iter_mut().enumerate().rev() {
+                let position = (i + 1) as f32;
+                if member.enumsortorder.value() != position {
+                    let old = member.clone();
+                    member.enumsortorder = position.into();
+                    writer.change(Some(&old), Some(member))?;
+                }
+            }
+            insertion_order(&members, slot).ok_or(Error::InvalidEnumDefinition)?
+        };
+        let id = writer.oid()?;
+        writer.insert(&EnumMember {
+            oid: id,
+            enumtypid: oid,
+            enumsortorder: order.into(),
+            enumlabel: label.into(),
+        })?;
+        Ok(Some(id))
+    }
+}
+
+fn insertion_order(members: &[EnumMember], slot: usize) -> Option<f32> {
+    let (left, right) = members.split_at(slot);
+    match (left.last(), right.first()) {
+        (None, None) => Some(1.0),
+        (None, Some(b)) => {
+            let hi = b.enumsortorder.value();
+            (hi - 1.0 < hi).then_some(hi - 1.0)
+        }
+        (Some(a), None) => {
+            let lo = a.enumsortorder.value();
+            (lo + 1.0 > lo).then_some(lo + 1.0)
+        }
+        (Some(a), Some(b)) => {
+            let lo = a.enumsortorder.value();
+            let hi = b.enumsortorder.value();
+            let mid = (lo + hi) / 2.0;
+            (lo < mid && mid < hi).then_some(mid)
+        }
+    }
+}

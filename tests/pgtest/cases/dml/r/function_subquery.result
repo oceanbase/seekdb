@@ -1,0 +1,38 @@
+x	n
+3	1
+2	2
+1	3
+x
+4
+id	combined
+1	{1,2,3}
+2	{4,5}
+3	NULL
+id	x
+1	2
+1	3
+2	5
+3	NULL
+x	last_id
+1	3
+2	3
+3	3
+x
+1
+2
+3
+x
+x
+9
+id	picked
+1	0
+2	4
+3	NULL
+id	items
+1	{1,2,3}
+2	{4,5}
+3	{}
+id	items
+1	{2,1,2}
+2	{4}
+3	{}

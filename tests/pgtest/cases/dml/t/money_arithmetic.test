@@ -1,0 +1,23 @@
+--disable_query_log
+create table invoices(item int, price money, qty int);
+insert into invoices values (1,'$123.455',2),(2,'($7.23)',3),(3,'1.1-',0);
+select item,price,price*qty as total,2::bigint*price as doubled,price/'$1'::money as units from invoices order by item;
+select cashsmaller(min(price),'0'),cashlarger(max(price),'0') from invoices;
+select '0.05'::money/2 as truncated,'0.07'::money/2::float8 as rounded,'90000000000000099.00'::money / 10::bigint as exact_division;
+select 12.345::numeric::money as positive,(-12.345)::numeric::money as negative,'-92233720368547758.08'::money::numeric as minimum;
+select cash_words(1000::money) as thousands;
+select cash_words('-1.01'::money) as singular,cash_words('1111.11'::money) as plural;
+select pg_input_is_valid('92233720368547758.075','money') as too_large, pg_input_is_valid('92233720368547758.074','money') as fits;
+--error 22003
+select '92233720368547758.07'::money+'0.01'::money;
+--error 22003
+select '-92233720368547758.08'::money / (-1)::bigint;
+--error 22003
+select '1'::money * 'NaN'::float4;
+--error 22003
+select '-1'::money / 1.175494e-38::float4;
+--error 22012
+select '$123.00'::money / 0::float8;
+--error 22P02
+select '$23x'::money;
+drop table invoices;

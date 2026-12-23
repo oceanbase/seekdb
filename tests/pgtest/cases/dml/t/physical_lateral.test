@@ -1,0 +1,21 @@
+--disable_query_log
+begin;
+create temp table sides(k int, v int);
+insert into sides values(1,10),(1,20),(2,30),(3,40),(null,100);
+analyze sides;
+explain (costs off) select a.v,s.v from sides a left join lateral (select b.v from sides b where b.k=a.k and b.v>a.v order by b.v limit 1) s on true;
+explain (analyze, timing off, costs off, buffers off, summary off) select a.v,s.v from sides a left join lateral (select b.v from sides b where b.k=a.k and b.v>a.v order by b.v limit 1) s on true;
+explain (format json) select a.v,s.v from sides a left join lateral (select b.v from sides b where b.k=a.k and b.v>a.v order by b.v limit 1) s on true;
+explain (analyze,format json) select a.v,s.v from sides a left join lateral (select b.v from sides b where b.k=a.k and b.v>a.v order by b.v limit 1) s on true;
+select a.v,s.v from sides a left join lateral (select b.v from sides b where b.k=a.k and b.v>a.v order by b.v limit 1) s on true order by 1;
+explain (costs off) select a.k,s.c from sides a left join lateral (select count(*) c from sides b where b.k=a.k) s on true;
+explain (analyze, timing off, costs off, buffers off, summary off) select a.k,s.c from sides a left join lateral (select count(*) c from sides b where b.k=a.k) s on true;
+explain (format json) select a.k,s.c from sides a left join lateral (select count(*) c from sides b where b.k=a.k) s on true;
+explain (analyze,format json) select a.k,s.c from sides a left join lateral (select count(*) c from sides b where b.k=a.k) s on true;
+select a.k,s.c from sides a left join lateral (select count(*) c from sides b where b.k=a.k) s on true order by 1;
+explain (costs off) select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,t.v as cv from sides b left join lateral (select c.v from sides c where c.k=a.k and c.v>b.v order by c.v limit 1) t on true where b.v<=a.v offset 0) s on true;
+explain (analyze, timing off, costs off, buffers off, summary off) select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,t.v as cv from sides b left join lateral (select c.v from sides c where c.k=a.k and c.v>b.v order by c.v limit 1) t on true where b.v<=a.v offset 0) s on true;
+explain (format json) select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,t.v as cv from sides b left join lateral (select c.v from sides c where c.k=a.k and c.v>b.v order by c.v limit 1) t on true where b.v<=a.v offset 0) s on true;
+explain (analyze,format json) select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,t.v as cv from sides b left join lateral (select c.v from sides c where c.k=a.k and c.v>b.v order by c.v limit 1) t on true where b.v<=a.v offset 0) s on true;
+select a.v,s.bv,s.cv from sides a left join lateral (select b.v as bv,t.v as cv from sides b left join lateral (select c.v from sides c where c.k=a.k and c.v>b.v order by c.v limit 1) t on true where b.v<=a.v offset 0) s on true order by 1,2;
+rollback;

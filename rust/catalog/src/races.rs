@@ -270,6 +270,8 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
     let cache = Cache::default();
     let root = r.db.root(Class::DEF.oid);
     let key = row_store::key(i64::from(class.oid));
+    let initial = catalog.with_cache(&cache).reader(&before).require::<Class>(class.oid)?;
+    assert_eq!(initial._revision, class._revision);
     let old = cache.load(&before, root, &key, || {
         let old = r.open(&class)?.into_descriptor()?;
         let neighbor = cache.open(other_db, &before, peer)?.unwrap();
@@ -297,9 +299,17 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
     })?;
     assert_eq!(old.codec().columns()[0].name, b"id");
     let now = engine.snapshot(None).map_err(error::Error::from)?;
+    // Both lookups use the same pg_class key and publication generation.
+    let reader = catalog.with_cache(&cache).reader(&now);
+    let changed = reader.require::<Class>(class.oid)?;
+    assert_ne!(changed._revision, initial._revision);
     let hot: Relation = cache.load(&now, root, &key, || {
         panic!("stale descriptor displaced current revision")
     })?;
+    let cached: Option<Class> = cache.load(&now, root, &key, || {
+        panic!("class tuple was not retained beside the descriptor")
+    })?;
+    assert_eq!(cached.unwrap()._revision, changed._revision);
     assert_eq!(hot.codec().columns()[0].name, b"changed");
     assert_ne!(hot.version(), old.version());
     let current = catalog.find_table(&now, name)?.unwrap().into_descriptor()?;
@@ -448,7 +458,7 @@ fn catalog_primary_keys_reject_out_of_range_oids() -> Result<()> {
         nspacl: None,
         nspowner: Oid(10),
     };
-    let bytes = row.encode()?;
+    let bytes = row.encode(Some(42))?;
     assert_eq!(Namespace::decode(i64::from(u32::MAX), &bytes)?, row);
     for key in [-1, i64::from(u32::MAX) + 1] {
         assert!(matches!(

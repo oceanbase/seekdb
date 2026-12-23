@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE stocks(id int, label text, price int);
+CREATE UNIQUE INDEX stock_key ON stocks(id, label);
+CREATE UNIQUE INDEX stock_folded ON stocks(id, lower(label));
+EXPLAIN (COSTS OFF) INSERT INTO stocks VALUES (1,'a',7) ON CONFLICT(id,label) DO UPDATE SET price=excluded.price WHERE EXISTS (SELECT 1 FROM stocks s WHERE s.id=excluded.id);
+INSERT INTO stocks VALUES(1,'a',1),(2,'b',2);
+INSERT INTO stocks VALUES(1,'a',3) ON CONFLICT(id,label) DO UPDATE SET price=excluded.price WHERE EXISTS (SELECT 1 FROM stocks s WHERE s.id=excluded.id) RETURNING *;
+INSERT INTO stocks VALUES(1,'a',4) ON CONFLICT(id,label) DO UPDATE SET price=excluded.price WHERE EXISTS (SELECT 1 FROM stocks s WHERE s.id=excluded.price) RETURNING *;
+INSERT INTO stocks VALUES(2,'b',NULL) ON CONFLICT(id,label) DO UPDATE SET price=excluded.price WHERE EXISTS (SELECT 1 FROM stocks s WHERE s.id=excluded.price) RETURNING *;
+INSERT INTO stocks VALUES(2,'b',9) ON CONFLICT(id,label) DO UPDATE SET price=excluded.price WHERE EXISTS (SELECT 1 FROM stocks s WHERE s.price>excluded.id) RETURNING *;
+SELECT * FROM stocks ORDER BY id;
+CREATE TEMP TABLE pairs(id int, label text);
+CREATE UNIQUE INDEX pairs_key ON pairs(id, label);
+CREATE UNIQUE INDEX pairs_folded ON pairs(id, lower(label));
+EXPLAIN (COSTS OFF) INSERT INTO pairs VALUES (1,'a') ON CONFLICT(id,label) DO UPDATE SET label=excluded.label WHERE EXISTS (SELECT 1 FROM pairs p WHERE p.id=excluded.id);
+INSERT INTO pairs VALUES(1,'a'),(2,NULL);
+INSERT INTO pairs VALUES(1,'a') ON CONFLICT(id,label) DO UPDATE SET label='z' WHERE EXISTS (SELECT 1 FROM pairs p WHERE p.id=excluded.id) RETURNING *;
+INSERT INTO pairs VALUES(1,'z') ON CONFLICT(id,label) DO UPDATE SET label='x' WHERE EXISTS (SELECT 1 FROM pairs p WHERE p.id=excluded.id) RETURNING *;
+SELECT * FROM pairs ORDER BY id;

@@ -1,0 +1,10 @@
+l	r	ln	rn
+a中	🌏z	a中🌏	🌏z
+zero	clipped	whole	absent
+		abc	NULL
+prefix
+SEE
+first_match	captures
+a!b2	1a:a1$12b:b2$1
+insensitive	quoted	absent
+He__o	axbxc	NULL

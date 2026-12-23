@@ -1,0 +1,16 @@
+k	matched	missing	any_key
+1	t	f	t
+2	NULL	NULL	t
+NULL	NULL	NULL	t
+k	present
+1	f
+2	t
+NULL	f
+k	empty_input
+2	f
+3	f
+NULL	f
+k	absent
+2	t
+3	t
+NULL	t

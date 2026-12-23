@@ -42,7 +42,7 @@ pub(super) fn needs_row_order<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) 
                         .any(|expr| !matches!(expr.kind(), PhysicalExprKind::Constant(_)))
             }
             IndexNestedLoopJoin(join) => return needs_row_order(&join.outer),
-            NestedLoop { outer, .. } => return needs_row_order(outer),
+            Join { outer, .. } => return needs_row_order(outer),
             SubqueryFilter { outer, .. } => return earlier || needs_row_order(outer),
             Projection { .. } => false,
             _ => {
@@ -93,7 +93,7 @@ pub(super) fn scan_slots<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) -> Op
                     }
                 }
             }
-            PhysicalNode::Scan { .. } => {
+            PhysicalNode::Scan { .. } | PhysicalNode::Append { .. } => {
                 let mut slots = selected?;
                 slots.sort_unstable();
                 slots.dedup();
@@ -199,7 +199,7 @@ impl<'a> Project<'a> {
         PhysicalExpr::evaluate_projection_into(
             self.computed.iter().copied(),
             memo,
-            |slot, declaration| Ok(get(slot.0)?.view(declaration)?),
+            |slot| get(slot.0),
             params,
             eval,
             |slot, value| {
@@ -220,16 +220,18 @@ pub(super) fn filter(
     predicates: &[Arc<PhysicalExpr>],
     params: &[ScalarValue],
     eval: EvalContext<'_>,
+    mut rejected: impl FnMut(usize),
 ) -> Result<Vec<Vec<ScalarValue>>, Error> {
     let mut selected = Vec::new();
     'rows: for (index, row) in rows.into_iter().enumerate() {
         eval.check_iteration(index)?;
-        for predicate in predicates {
+        for (position, predicate) in predicates.iter().enumerate() {
             if predicate
                 .evaluate_with_values(&row, params, eval)?
                 .truth()?
                 != Truth::True
             {
+                rejected(position);
                 continue 'rows;
             }
         }

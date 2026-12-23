@@ -1,0 +1,20 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE lhs(a bigint);
+CREATE TABLE rhs(b text);
+INSERT INTO lhs VALUES (NULL),(1),(2),(3),(-1);
+INSERT INTO rhs VALUES (NULL),('1'),('1'),('2'),('4');
+CREATE FUNCTION both_keys(bigint, text) RETURNS boolean LANGUAGE sql AS 'SELECT $1::text = $2 AND ($1+1)::text = $2';
+CREATE OPERATOR = (procedure=both_keys, leftarg=bigint, rightarg=text);
+EXPLAIN (COSTS OFF) SELECT a FROM lhs WHERE a IN (SELECT b FROM rhs);
+SELECT a FROM lhs WHERE a IN (SELECT b FROM rhs);
+CREATE OR REPLACE FUNCTION both_keys(bigint, text) RETURNS boolean LANGUAGE sql AS 'SELECT $1::text = $2';
+EXPLAIN (COSTS OFF) SELECT a FROM lhs WHERE a IN (SELECT b FROM rhs);
+SELECT a FROM lhs WHERE a IN (SELECT b FROM rhs);
+CREATE OR REPLACE FUNCTION both_keys(bigint, text) RETURNS boolean LANGUAGE sql AS 'SELECT $2 = $1::text';
+EXPLAIN (COSTS OFF) SELECT a FROM lhs WHERE a IN (SELECT b FROM rhs);
+SELECT a FROM lhs WHERE a IN (SELECT b FROM rhs);
+CREATE OR REPLACE FUNCTION both_keys(bigint, text) RETURNS boolean LANGUAGE sql AS 'SELECT $1::text = $2 OR $2 IS NULL';
+SELECT a FROM lhs WHERE a IN (SELECT b FROM rhs);
+
+ROLLBACK;

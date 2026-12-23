@@ -1,0 +1,29 @@
+parent_column	child_column
+b	c
+a	d
+proname	types	proargmodes	result	proretset
+generate_subscripts	[0:1]={anyarray,integer}	NULL	integer	t
+generate_subscripts	[0:2]={anyarray,integer,boolean}	NULL	integer	t
+int4pl	[0:1]={integer,integer}	NULL	integer	f
+jsonb_each	{jsonb,text,jsonb}	{i,o,o}	record	t
+pg_options_to_table	{text[],text,text}	{i,o,o}	record	t
+proargmodes
+{i,v}
+types	ids
+{integer,text,NULL}	{23,25}
+labels
+[0:1]={integer,text}
+typname	typelem
+_regtype	2206
+array_type
+regtype[]
+enum_labels
+{cli_status,NULL}
+types	labels
+{integer,text}	{integer,text}
+proargnames	proargmodes
+{from_json,key,value}	{i,o,o}
+input_types
+[0:1]={integer,integer}
+second_type
+text

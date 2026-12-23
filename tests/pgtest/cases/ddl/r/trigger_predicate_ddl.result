@@ -1,0 +1,15 @@
+refobjsubid	deptype
+0	a
+1	n
+1	n
+2	n
+pg_get_triggerdef	pg_get_triggerdef
+CREATE TRIGGER changed BEFORE UPDATE OF "Key" ON public.sample FOR EACH ROW WHEN (((old."Key" <> new."Key") AND (new.b IS NOT NULL))) EXECUTE FUNCTION observe()	CREATE TRIGGER changed BEFORE UPDATE OF "Key" ON sample FOR EACH ROW WHEN (old."Key" <> new."Key" AND new.b IS NOT NULL) EXECUTE FUNCTION observe()
+event
+changed
+count
+0
+count
+1
+count
+0

@@ -4,7 +4,9 @@ schemaname	tablename	indexname	indexdef
 public	objects	by_n	CREATE INDEX by_n ON public.objects USING btree (n)
 public	objects	objects_pkey	CREATE UNIQUE INDEX objects_pkey ON public.objects USING btree (id)
 viewname	definition
-readable	SELECT "id", "n" FROM "public"."objects";
+readable	 SELECT id,
+    n
+   FROM objects;
 table_catalog	table_schema	table_name	table_type
 test	public	objects	BASE TABLE
 test	public	readable	VIEW
@@ -18,6 +20,8 @@ objects_pkey	PRIMARY KEY (id)
 pg_get_expr
 42
 pg_get_viewdef
-SELECT "id", "n" FROM "public"."objects";
+ SELECT id,
+    n
+   FROM objects;
 count
 0

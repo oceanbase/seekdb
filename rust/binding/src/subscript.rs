@@ -16,23 +16,29 @@
 use crate::{
     AssignmentValue, BindingCatalog, BindingContext, ColumnScope, Namespace, OperandInput,
 };
-use parser::Node;
+use parser::{Node, NodeKind};
 use query::{Expr, LiteralForm};
 use sql_error::{Diagnostic, SqlState};
-use sql_types::postgres::Oid;
+use sql_types::postgres::{AssignmentStep, Oid, PartialAssignment};
+use sql_types::SqlType;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Subscript<'sql> {
     column: &'sql Node,
-    key: &'sql Node,
+    fields: &'sql [Node],
+    tail: &'sql [Node],
 }
 
 impl<'sql> Subscript<'sql> {
-    pub(crate) fn split(node: &'sql Node) -> (&'sql Node, Option<Self>) {
-        match node.array_assignment_target() {
-            Some((column, key)) => (column, Some(Self { column, key })),
-            None => (node, None),
-        }
+    pub(crate) fn split(node: &'sql Node, postgres: bool) -> (&'sql Node, Option<Self>) {
+        let (column, tail) = node.array_assignment_target().unwrap_or((node, &[]));
+        let fields = if postgres {
+            column.column_path().and_then(|p| p.get(1..)).unwrap_or_default()
+        } else {
+            &[]
+        };
+        let partial = !fields.is_empty() || !tail.is_empty();
+        (column, partial.then_some(Self { column, fields, tail }))
     }
 
     pub(crate) fn bind(
@@ -40,63 +46,108 @@ impl<'sql> Subscript<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         catalog: &impl BindingCatalog,
-        ty: Oid,
+        declaration: &sql_types::SqlType,
         value: AssignmentValue,
         value_offset: usize,
     ) -> error::Result<AssignmentValue> {
         let offset = self.column.span().start;
         let builtins = catalog.builtins().ok_or_else(sql_error::unsupported)?;
-        let Some(element) = ty.array_element() else {
-            let label = builtins.type_label(ty)?;
-            return Err(Diagnostic::error(
-                SqlState::DATATYPE_MISMATCH,
-                format!("cannot subscript type {label} because it does not support subscripting"),
-            )
-            .at_offset(offset)
-            .into());
-        };
-        if matches!(ty, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-            return Err(sql_error::unsupported());
+        let mut target = declaration.clone();
+        let mut path = Vec::new();
+        let mut parts = self.fields.iter().chain(self.tail).peekable();
+        while let Some(part) = parts.next() {
+            let base = target.base_type();
+            if part.kind() == NodeKind::Ident {
+                if !base.is_composite() {
+                    return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        format!("cannot assign to field \"{}\" of column \"{}\" because its type {} is not a composite type",
+                            String::from_utf8_lossy(part.as_text()),
+                            String::from_utf8_lossy(self.column.column_path().unwrap()[0].as_text()),
+                            builtins.type_label(base.oid())?)).at_offset(offset).into());
+                }
+                let fields = builtins.composite_fields(base.oid())?;
+                let slot = fields.iter().position(|(name, _)| name.as_bytes() == part.as_text())
+                    .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_COLUMN, "unknown composite field")
+                        .at_offset(part.span().start))?;
+                target = fields[slot].1.clone();
+                path.push(AssignmentStep::Field { slot, fields: fields.into_iter().map(|(_, ty)| ty).collect() });
+                continue;
+            }
+            if base.oid() == Oid::JSONB {
+                let mut bounds = Vec::new();
+                let mut axis = Some(part);
+                while let Some(node) = axis {
+                    reject_json_slice(node)?;
+                    let key = OperandInput::read(node, context).ok_or_else(sql_error::unsupported)?
+                        .bind(scope, context, ColumnScope::FieldList, catalog)?
+                        .ok_or_else(sql_error::unsupported)?;
+                    bounds.push(json_key(builtins, key, node.span().start)?);
+                    axis = parts.next_if(|n| n.kind() != NodeKind::Ident);
+                }
+                path.push(AssignmentStep::Jsonb { bounds });
+                target = Oid::JSONB.sql_type();
+                continue;
+            }
+            let (array, element) = if let Some(oid) = base.record_element() {
+                let ty = builtins.domain_type(oid)?.or_else(|| SqlType::composite(oid))
+                    .ok_or_else(sql_error::unsupported)?;
+                let storage = ty.base_type().builtin().and_then(Oid::array_type).unwrap_or(Oid::TEXT_ARRAY);
+                (storage, ty)
+            } else if let Some(element) = base.oid().subscript_element() {
+                if matches!(base.oid(), Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+                    return Err(sql_error::unsupported());
+                }
+                (base.oid(), element.sql_type())
+            } else {
+                let label = builtins.type_label(target.oid())?;
+                return Err(Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH,
+                    format!("cannot subscript type {label} because it does not support subscripting"),
+                ).at_offset(offset).into());
+            };
+            let mut nodes = vec![part];
+            while let Some(next) = parts.next_if(|n| n.kind() != NodeKind::Ident) {
+                nodes.push(next);
+            }
+            let spec = axis_layout(nodes.iter().copied())?;
+            let mut indices = Vec::new();
+            for key in nodes.into_iter().flat_map(axis_bounds) {
+                let index = OperandInput::read(key, context)
+                    .ok_or_else(sql_error::unsupported)?
+                    .bind(scope, context, ColumnScope::FieldList, catalog)?
+                    .ok_or_else(sql_error::unsupported)?;
+                indices.push(coerce_index(builtins, index, key.span().start)?);
+            }
+            if array != Oid::POINT && !spec.is_slice() && indices.len() == 1 {
+                path.push(AssignmentStep::Element { array, index: indices.remove(0) });
+            } else {
+                path.push(AssignmentStep::Subscripts { array, spec, bounds: indices });
+            }
+            if !spec.is_slice() { target = element; }
         }
         let AssignmentValue::Scalar(value) = value else {
-            return Err(Diagnostic::error(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "cannot set an array element to DEFAULT",
-            )
-            .at_offset(offset)
-            .into());
+            let message = match path.last() {
+                Some(AssignmentStep::Field { .. }) => "cannot set a subfield to DEFAULT",
+                _ => "cannot set an array element to DEFAULT",
+            };
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message).at_offset(offset).into());
         };
-        let index = OperandInput::read(self.key, context)
-            .ok_or_else(sql_error::unsupported)?
-            .bind(scope, context, ColumnScope::FieldList, catalog)?
-            .ok_or_else(sql_error::unsupported)?;
-        let position = self.key.span().start;
-        let index = coerce(builtins, index, Oid::INT4, position).map_err(|e| {
-            if e.downcast_ref::<Diagnostic>()
-                .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)
-            {
-                Diagnostic::error(
-                    SqlState::DATATYPE_MISMATCH,
-                    "array subscript must have type integer",
-                )
-                .at_offset(position)
-                .into()
-            } else {
-                e
-            }
-        })?;
-        let input = value.sql_type().and_then(|t| t.builtin());
-        let value = coerce(builtins, value, element, value_offset).map_err(|e| {
-            let Some(from) = input.filter(|_| e.downcast_ref::<Diagnostic>()
-                .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)) else { return e };
-            let Some(name) = self.column.column_path().and_then(|path| path.last()) else {return e};
-            let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, format!(
-                r#"subscripted assignment to "{}" requires type {} but expression is of type {}"#,
-                String::from_utf8_lossy(name.as_text()), element.display_name(), from.display_name()));
-            report.hint = Some("You will need to rewrite or cast the expression.".into());
-            report.at_offset(offset).into()
-        })?;
-        Ok(AssignmentValue::ArrayElements(vec![[index, value]]))
+        let value = if let (Some(AssignmentStep::Element { .. } | AssignmentStep::Subscripts { .. }), Some(element)) = (path.last(), target.builtin()) {
+            let input = value.sql_type().and_then(|t| t.builtin());
+            coerce(builtins, value, element, value_offset).map_err(|e| {
+                let Some(from) = input.filter(|_| e.downcast_ref::<Diagnostic>()
+                    .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)) else { return e };
+                let Some(name) = self.column.column_path().and_then(|path| path.last()) else {return e};
+                let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, format!(
+                    r#"subscripted assignment to "{}" requires type {} but expression is of type {}"#,
+                    String::from_utf8_lossy(name.as_text()), element.display_name(), from.display_name()));
+                report.hint = Some("You will need to rewrite or cast the expression.".into());
+                report.at_offset(offset).into()
+            })?
+        } else {
+            crate::type_rules::assignment_expression(builtins, value, target.clone())?
+        };
+        Ok(AssignmentValue::Partial(vec![PartialAssignment { path, target, value }]))
     }
 }
 
@@ -149,4 +200,112 @@ fn coerce(
         };
     }
     crate::type_rules::assignment_expression(catalog, value, target.sql_type())
+}
+
+fn axis_layout<'a>(axes: impl Iterator<Item = &'a Node>) -> error::Result<sql_types::postgres::ArraySubscripts> {
+    use sql_types::postgres::{ArrayAxis, ArraySubscripts, Array};
+    let shape = axes.map(|axis| match axis.slice_bounds() {
+        Some((lo,hi)) => ArrayAxis::Slice {lower:lo.is_some(),upper:hi.is_some()},
+        None => ArrayAxis::Index,
+    }).collect::<Vec<_>>();
+    ArraySubscripts::new(&shape).ok_or_else(|| Diagnostic::error(
+        SqlState::PROGRAM_LIMIT_EXCEEDED,
+        format!("number of array dimensions ({}) exceeds the maximum allowed ({})", shape.len(), Array::MAX_DIMENSIONS),
+    ).into())
+}
+
+fn axis_bounds(axis: &Node) -> impl Iterator<Item = &Node> {
+    let (lower, upper) = axis.slice_bounds().unwrap_or((None, Some(axis)));
+    lower.into_iter().chain(upper)
+}
+
+fn reject_json_slice(axis: &Node) -> error::Result<()> {
+    if let Some((lower, upper)) = axis.slice_bounds() {
+        let d = Diagnostic::error(SqlState::DATATYPE_MISMATCH, "jsonb subscript does not support slices");
+        return Err(match upper.or(lower) {
+            Some(bound) => d.at_offset(bound.span().start).into(),
+            None => d.into(),
+        });
+    }
+    Ok(())
+}
+
+fn json_key(catalog: &dyn crate::catalog::Builtins, value: Expr, offset: usize) -> error::Result<Expr> {
+    use sql_types::postgres::routines::Coercion;
+    let oid = value.sql_type().map(|ty| ty.base_type().oid()).unwrap_or(Oid::UNKNOWN);
+    let target = if oid == Oid::UNKNOWN || matches!(value, Expr::Null)
+        || matches!(&value, Expr::Literal(lit) if lit.form == LiteralForm::Text)
+    {
+        Oid::TEXT
+    } else {
+        let integer = crate::overload::allowed(catalog, oid, Oid::INT4, Coercion::Implicit)?;
+        let text = crate::overload::allowed(catalog, oid, Oid::TEXT, Coercion::Implicit)?;
+        if integer == text {
+            let mut d = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                format!("subscript type {} is not supported",catalog.type_label(oid)?));
+            d.hint = Some("jsonb subscript must be coercible to either integer or text.".into());
+            return Err(d.at_offset(offset).into());
+        }
+        if integer { Oid::INT4 } else { Oid::TEXT }
+    };
+    crate::overload::coerce(catalog, value, target.sql_type(), Coercion::Implicit)
+}
+
+fn coerce_index(catalog: &dyn crate::catalog::Builtins, value: Expr, position: usize) -> error::Result<Expr> {
+    coerce(catalog, value, Oid::INT4, position).map_err(|e| {
+        if e.downcast_ref::<Diagnostic>().is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH) {
+            Diagnostic::error(SqlState::DATATYPE_MISMATCH, "array subscript must have type integer")
+                .at_offset(position).into()
+        } else {
+            e
+        }
+    })
+}
+
+pub(super) fn read(
+    catalog: &dyn crate::catalog::Builtins,
+    base: &Node,
+    axes: &[Node],
+    values: Vec<Expr>,
+) -> error::Result<Expr> {
+    let mut values = values.into_iter();
+    let source = values.next().ok_or_else(sql_error::unsupported)?;
+    let declaration = source.sql_type().ok_or_else(sql_error::unsupported)?;
+    let array = declaration.base_type();
+    if array.oid() == Oid::JSONB {
+        let mut current = source;
+        for axis in axes {
+            reject_json_slice(axis)?;
+            let index = values.next().ok_or_else(sql_error::invalid_row)?;
+            let key = json_key(catalog, index, axis.span().start)?;
+            // A chain traverses separate containers. SQL array dimensions
+            // impose no bound on the number of nested JSON values.
+            current = crate::overload::call(query::Function::ArraySubscript(axis_layout([axis].into_iter())?),
+                vec![current, key], Oid::JSONB.sql_type())?;
+        }
+        return Ok(current);
+    }
+    let spec = axis_layout(axes.iter())?;
+    let mut arguments = vec![source];
+    for (value,node) in values.zip(axes.iter().flat_map(axis_bounds)) {
+        arguments.push(coerce_index(catalog,value,node.span().start)?);
+    }
+    if let Some(element) = array.enum_element().filter(|_| !spec.is_slice() && axes.len()==1) {
+        return crate::overload::call(query::Function::ArrayElement, arguments, element.clone());
+    }
+    if let Some(oid) = array.record_element() {
+        let result = if spec.is_slice() {
+            array.clone()
+        } else {
+            catalog.domain_type(oid)?.or_else(|| SqlType::composite(oid)).ok_or_else(sql_error::unsupported)?
+        };
+        return crate::overload::call(query::Function::ArraySubscript(spec), arguments, result);
+    }
+    let Some(element) = array.oid().subscript_element() else {
+        let label = catalog.type_label(array.oid())?;
+        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+            format!("cannot subscript type {label} because it does not support subscripting")).at_offset(crate::boolean::offset(base)).into());
+    };
+    let result = if spec.is_slice() {array.clone()} else {element.sql_type()};
+    crate::overload::call(query::Function::ArraySubscript(spec), arguments, result)
 }

@@ -21,12 +21,19 @@ use reclamation::{DeferredEviction, PendingPublication, PhysicalReadPins};
 
 mod parallel;
 mod statement;
+mod serializable;
 mod directory;
+mod xid;
+mod export;
+pub use export::SnapshotImport;
+pub use xid::{TransactionIds, TransactionStatus};
 pub(crate) use directory::TransactionDirectory;
+mod index_changes;
+pub use index_changes::IndexChanges;
 mod lock_waits;
 
 use lock_waits::{LockWaits, WaitEnd};
-pub use lock_waits::LockRelease;
+pub use lock_waits::{AdvisoryKey, AdvisoryScope, LockRelease};
 
 mod object_locks;
 pub use object_locks::{
@@ -92,6 +99,14 @@ pub(crate) enum Decision {
     Abort,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockWaitKind {
+    Transaction,
+    Relation,
+    Object,
+    Advisory,
+}
+
 /// An active transaction's claim on an object, observed under the state lock.
 #[derive(Clone, Copy, Debug)]
 pub struct LockActivity {
@@ -103,12 +118,28 @@ pub struct LockActivity {
     pub waiting_since: Option<std::time::SystemTime>,
 }
 
+pub struct AdvisoryActivity {
+    pub database: u32,
+    pub key: AdvisoryKey,
+    pub client_id: u32,
+    pub shared: bool,
+    pub waiting_since: Option<std::time::SystemTime>,
+}
+
+pub struct LockOwner {
+    pub id: TxId,
+    pub client_id: u32,
+    /// The blocking transaction and start of the current row conflict.
+    pub waiting_for: Option<(TxId, std::time::SystemTime)>,
+}
+
 /// The live owners and their object locks are captured under one state
 /// guard, including transactions that currently hold no relation lock.
 #[derive(Default)]
 pub struct LockSnapshot {
-    pub owners: Vec<(TxId, u32)>,
+    pub owners: Vec<LockOwner>,
     pub objects: Vec<LockActivity>,
+    pub advisory: Vec<AdvisoryActivity>,
 }
 
 /// An observation of one undecided transaction.
@@ -127,6 +158,7 @@ pub struct TransactionActivity {
 pub enum Isolation {
     ReadCommitted,
     RepeatableRead,
+    Serializable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -277,6 +309,11 @@ pub struct Transaction {
     id: TxId,
     isolation: Isolation,
     read_only: bool,
+    // A subtransaction can tighten access until its named boundary ends.
+    read_only_scope: AtomicU64,
+    // Row headers identify the writing subtransaction. Visibility, locks
+    // and the decision record remain owned by the top-level transaction.
+    writer_id: AtomicU64,
     deadline: Option<Instant>,
     statement_deadline: Option<Instant>,
     lock_timeout: Option<std::time::Duration>,
@@ -315,6 +352,12 @@ impl Transaction {
 
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+
+    /// The frontend sets this once per command. Reentrant executors and
+    /// lock waits must all consume the same statement time budget.
+    pub fn statement_deadline(&self) -> Option<Instant> {
+        self.statement_deadline
     }
 
     pub fn set_cancellation(&mut self, cancelled: Arc<dyn Fn() -> bool + Send + Sync>) {
@@ -357,7 +400,17 @@ impl Transaction {
     }
 
     pub fn is_read_only(&self) -> bool {
+        self.read_only || self.read_only_scope.load(Ordering::Relaxed) != u64::MAX
+    }
+
+    pub fn top_level_read_only(&self) -> bool {
         self.read_only
+    }
+
+    fn leave_read_only_scope(&self, boundary: u64) {
+        if self.read_only_scope.load(Ordering::Relaxed) >= boundary {
+            self.read_only_scope.store(u64::MAX, Ordering::Relaxed);
+        }
     }
 }
 
@@ -413,6 +466,7 @@ impl SnapshotReservations {
             version,
             deadline,
             current: AtomicBool::new(false),
+            xids: OnceLock::new(),
         }
     }
 
@@ -434,6 +488,7 @@ impl SnapshotReservations {
 }
 
 struct SnapshotReservation {
+    xids: OnceLock<Arc<xid::Frontier>>,
     current: AtomicBool,
     reservations: Arc<SnapshotReservations>,
     shard: usize,
@@ -463,6 +518,7 @@ impl Drop for SnapshotReservation {
 
 #[derive(Clone)]
 struct SnapshotTransaction {
+    serial: Option<Arc<serializable::Tracking>>,
     visibility: Arc<TxVisibility>,
     read: Arc<Mutex<TransactionReadState>>,
 }
@@ -498,7 +554,17 @@ pub struct Snapshot {
     view: ReadView,
     statement: Option<u64>,
     branch: Option<Arc<BranchRead>>,
+    // Captured with the read view, before commit or rollback can retire the workspace.
+    private_catalog: bool,
     _reservation: Arc<SnapshotReservation>,
+}
+
+/// Point in an active transaction's own changes. Unlike a snapshot it
+/// does not pin committed history or change a subsequent read view.
+#[derive(Clone, Copy)]
+pub struct WritePosition {
+    owner: TxId,
+    sequence: u64,
 }
 
 /// Stable owner of a durable committed read, such as a catalog task ID.
@@ -579,10 +645,26 @@ impl Snapshot {
     /// A creation effect can name an already published root. Only a genuinely
     /// new tablet has no physical rows outside the creating transaction.
     pub fn owns_unpublished_tablet(&self, tablet: TabletId) -> Result<bool> {
+        self.owns_new_tablet(tablet, false)
+    }
+
+    /// A named savepoint starts a SQL subtransaction. Internal statement
+    /// boundaries do not change ownership. Rolling back trims the effects,
+    /// and releasing the savepoint transfers its creations to the parent.
+    pub fn owns_current_tablet(&self, tablet: TabletId) -> Result<bool> {
+        self.owns_new_tablet(tablet, true)
+    }
+
+    fn owns_new_tablet(&self, tablet: TabletId, current_scope: bool) -> Result<bool> {
         let Some(own) = self.view.transaction else { return Ok(false) };
         let state = self.handles.reader.state.read().unwrap();
         let creating = state.transactions.get(&own.tx).is_some_and(|entry| {
-            entry.outcome() == Outcome::Active && entry.creates_tablet(tablet)
+            let floor = if current_scope {
+                entry.read_state().savepoints.as_deref().and_then(|points| {
+                    points.boundaries.values().rev().find(|point| point.name.is_some())
+                }).map_or(0, |point| point.effect_count)
+            } else { 0 };
+            entry.outcome() == Outcome::Active && entry.creates_tablet_since(tablet, floor)
         });
         Ok(creating
             && !state.live_tablets.contains(&tablet)
@@ -603,12 +685,81 @@ impl Snapshot {
     }
 
     fn visible_generation(&self, generation: impl FnOnce(&LiveState) -> u64) -> Option<u64> {
-        if self.has_transaction_writes() {
+        if self.private_catalog {
             return None;
         }
         let state = self.handles.reader.state.read().unwrap();
         let version = generation(&state.live);
         (version <= self.version()).then_some(version)
+    }
+
+    /// Has this transaction replaced the key since the input image was
+    /// read? Other transactions are handled by the normal conflict path.
+    pub fn changed_by_owner(&self, tablet: TabletId, key: &[u8]) -> Result<bool> {
+        let Some(own) = self.view_for(tablet).transaction else { return Ok(false) };
+        self.changed_since(tablet, key, WritePosition { owner: own.tx, sequence: own.sequence })
+    }
+
+    /// Is the current tuple a write of this transaction? Call before
+    /// replacing it, when the input tuple is still the live version.
+    pub fn written_by_owner(&self, tablet: TabletId, key: &[u8]) -> Result<bool> {
+        let Some(own) = self.view_for(tablet).transaction else { return Ok(false) };
+        self.changed_since(tablet, key, WritePosition { owner: own.tx, sequence: 0 })
+    }
+
+    /// Capture the current write boundary even when the statement is
+    /// reading from an earlier snapshot of the same transaction.
+    pub fn current_write_position(&self) -> Result<WritePosition> {
+        let owner = self.view.transaction.ok_or(Error::Finished)?.tx;
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        let entry = state.transactions.get(&owner).ok_or(Error::Finished)?;
+        Ok(WritePosition { owner, sequence: entry.current_sequence() })
+    }
+
+    /// Refresh the committed horizon without advancing the current command's
+    /// own-write boundary or modifying the transaction's pinned snapshot.
+    pub fn latest_committed_view(&self) -> Result<Self> {
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        let mut latest = self.clone();
+        latest.view.version = state.latest_version;
+        latest._reservation = reader.current_pin(&state);
+        Ok(latest)
+    }
+
+    /// The committed chain ends at the first tuple changed by this writer.
+    /// Its updates are in statement order, including any rolled-back ranges.
+    pub fn own_heap_key(&self, tablet: TabletId, mut key: [u8; 8]) -> Result<[u8; 8]> {
+        let Some(own) = self.view_for(tablet).transaction else { return Ok(key) };
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        let entry = state.transactions.get(&own.tx).ok_or(Error::Finished)?;
+        let Some(workspace) = entry.workspace.get() else { return Ok(key) };
+        let writer = workspace.writer.lock().unwrap();
+        for update in &writer.heap_updates {
+            if update.tablet == tablet && update.old == key
+                && update.sequence <= own.sequence && !entry.is_undone(update.sequence) {
+                key = update.new;
+            }
+        }
+        Ok(key)
+    }
+
+    pub fn changed_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {
+        if self.view_for(tablet).transaction.is_none_or(|own| own.tx != position.owner) {
+            return Err(Error::Finished);
+        }
+        let memory = {
+            let reader = self.reader();
+            let state = reader.state.read().unwrap();
+            reader.validate_snapshot(&state, self)?;
+            state.rows.tablets.clone()
+        };
+        Ok(memory.changed_by_owner(tablet, key, position.owner, position.sequence))
     }
 
     pub fn has_transaction_writes(&self) -> bool {
@@ -683,6 +834,10 @@ impl Snapshot {
             return Err(Error::InvalidStatement);
         }
         Ok(Some(read))
+    }
+
+    fn serial(&self) -> Option<&serializable::Tracking> {
+        self.handles.transaction.as_ref()?.serial.as_deref()
     }
 
     fn view_for(&self, tablet: TabletId) -> ReadView {
@@ -762,6 +917,28 @@ impl PrefetchedScan {
 }
 
 impl PhysicalReadLease {
+    /// Retain the same visibility and reservation, but never send borrowed
+    /// prefetch buffers across threads. Each worker fills its own cache.
+    pub fn worker_factory(&self) -> impl Fn() -> Result<Self> + Sync + use<> {
+        let snapshot = self.snapshot.clone();
+        let tablet = self.tablet;
+        let coverage = self.coverage;
+        let projection = self.projection.clone();
+        move || {
+            let mut lease = snapshot.pin_physical(tablet, coverage)?;
+            lease.projection.clone_from(&projection);
+            Ok(lease)
+        }
+    }
+
+    /// Physical scans can be satisfied entirely from a persisted base.
+    /// Record the requested bounds before looking for resident changes.
+    pub fn observe_range(&self, range: &ScanRange<'_>) {
+        if let Some(serial) = self.snapshot.serial() {
+            serial.scan(self.tablet, range);
+        }
+    }
+
     /// Column IDs requested by the SQL reader. Reconstructed images need
     /// only supply the requested fields.
     pub fn set_projection(&mut self, ids: &[u32]) {
@@ -846,6 +1023,7 @@ impl PhysicalReadLease {
         if empty_range(&range)? {
             return Ok((0, true));
         }
+        self.observe_range(&range);
         Ok(state.rows.count_visible_rows(
             self.tablet,
             self.snapshot.view_for(self.tablet),
@@ -865,6 +1043,9 @@ impl PhysicalReadLease {
             return Ok(Some(0));
         }
         state.require_physical_coverage(self.tablet, self.coverage)?;
+        if let Some(serial) = self.snapshot.serial() {
+            serial.table(self.tablet);
+        }
         Ok(state.rows.estimate_live_rows(
             self.tablet,
             self.snapshot.view_for(self.tablet),
@@ -886,6 +1067,9 @@ impl PhysicalReadLease {
             return Err(Error::PhysicalMergeRequired);
         }
         state.require_physical_coverage(self.tablet, Some(coverage))?;
+        if let Some(serial) = self.snapshot.serial() {
+            serial.table(self.tablet);
+        }
         state.rows.count_uncovered_row_delta(
             self.tablet, self.snapshot.view_for(self.tablet), coverage, version_budget,
         )
@@ -1067,6 +1251,22 @@ pub struct Savepoint {
 pub struct Statement {
     snapshot: Snapshot,
     boundary: Savepoint,
+    temporary: Mutex<BTreeSet<TabletId>>,
+}
+
+impl Statement {
+    /// The SQL layer resolves the private heap and its indexes for this
+    /// statement. Nested writes to other tablets retain read-only checks.
+    pub fn register_temporary(&self, tablets: impl IntoIterator<Item = TabletId>) {
+        self.temporary.lock().unwrap().extend(tablets);
+    }
+
+    fn check_write(&self, tx: &Transaction, tablet: TabletId) -> Result<()> {
+        if tx.is_read_only() && !self.temporary.lock().unwrap().contains(&tablet) {
+            return Err(TxFailure::ReadOnly.into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1094,18 +1294,29 @@ struct SavepointEntry {
     row_lock_count: usize,
     effect_count: usize,
     object_lock_count: usize,
+    advisory_lock_count: usize,
     name: Option<Box<[u8]>>,
 }
 
 #[derive(Default)]
 struct Savepoints {
     boundaries: BTreeMap<u64, SavepointEntry>,
+    // RELEASE restores the parent writer but the child's outcome still
+    // follows the enclosing savepoint, even after its boundary disappears.
+    children: BTreeMap<u64, TxId>,
     invalid_views: BTreeMap<u64, u64>,
     scopes: Vec<u64>,
     view_clock: u64,
 }
 
 impl Savepoints {
+    fn restore_writer(&self, tx: &Transaction) {
+        let writer = self.boundaries.iter().rev().find_map(|(index, point)| {
+            point.name.as_ref().and_then(|_| self.children.get(index))
+        }).unwrap_or(&tx.id);
+        tx.writer_id.store(writer.0, Ordering::Release);
+    }
+
     fn named_point(&self, name: &[u8]) -> Option<u64> {
         let start = self.scopes.last().copied().unwrap_or(0);
         self.boundaries
@@ -1130,6 +1341,7 @@ pub(crate) struct TxEntry {
 /// reads the published outcome atomically and checks undo through the undo lock.
 pub(crate) struct TxVisibility {
     id: TxId,
+    exposed: AtomicBool,
     handle_live: AtomicBool,
     state: AtomicU8,
     decision_scn: AtomicU64,
@@ -1144,6 +1356,7 @@ impl TxVisibility {
         Self {
             id,
             state: AtomicU8::new(0),
+            exposed: AtomicBool::new(false),
             handle_live: AtomicBool::new(false),
             decision_scn: AtomicU64::new(0),
             buffered_rows: AtomicU64::new(0),
@@ -1215,6 +1428,7 @@ impl TxVisibility {
 
 #[derive(Default)]
 struct TransactionWorkspace {
+    serial: Option<Arc<serializable::Tracking>>,
     // The first relation read before any savepoint can live with the owner.
     // Only an exclusive requester needs to inspect these slots.
     first_relation: AtomicU64,
@@ -1276,8 +1490,12 @@ impl TxEntry {
     }
 
     fn creates_tablet(&self, tablet: TabletId) -> bool {
+        self.creates_tablet_since(tablet, 0)
+    }
+
+    fn creates_tablet_since(&self, tablet: TabletId, floor: usize) -> bool {
         self.workspace().effects.as_ref().is_some_and(|effects| {
-            effects.iter().any(|effect| effect.created_tablets()
+            effects.iter().skip(floor).any(|effect| effect.created_tablets()
                 .is_some_and(|mut ids| ids.any(|id| id == tablet)))
         })
     }
@@ -1349,7 +1567,76 @@ pub(crate) fn insert_range(ranges: &mut BTreeMap<u64, u64>, after: u64, mut thro
 }
 
 type RowLockKey = (TabletId, Arc<[u8]>);
-type RowLocks = BTreeMap<TabletId, BTreeMap<Arc<[u8]>, TxId>>;
+type RowLocks = BTreeMap<TabletId, BTreeMap<Arc<[u8]>, RowOwners>>;
+
+/// PostgreSQL tuple lock strengths, from weakest to strongest.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RowLockMode {
+    KeyShare,
+    Share,
+    NoKeyUpdate,
+    Update,
+}
+
+/// An upgrade retains the weaker mode until its own undo entry is
+/// released. Acquisitions only append a strictly stronger mode, so undo
+/// can remove the strongest remaining mode held by this transaction.
+#[derive(Default)]
+struct RowOwners {
+    exclusive: Option<TxId>,
+    no_key_update: Option<TxId>,
+    shares: BTreeSet<TxId>,
+    key_shares: BTreeSet<TxId>,
+}
+
+impl RowOwners {
+    fn holders(&self) -> impl Iterator<Item = TxId> + '_ {
+        self.exclusive.into_iter().chain(self.no_key_update)
+            .chain(self.shares.iter().copied()).chain(self.key_shares.iter().copied())
+    }
+
+    fn blocker(&self, tx: TxId) -> Option<TxId> {
+        self.holders().find(|&holder| holder != tx)
+    }
+
+    fn conflicting_owner(&self, tx: TxId, mode: RowLockMode) -> Option<TxId> {
+        let other = |holder: &TxId| *holder != tx;
+        match mode {
+            RowLockMode::KeyShare => self.exclusive.filter(other),
+            RowLockMode::Share => self.exclusive.or(self.no_key_update).filter(other),
+            RowLockMode::NoKeyUpdate => self.exclusive.or(self.no_key_update).filter(other)
+                .or_else(|| self.shares.iter().copied().find(other)),
+            RowLockMode::Update => self.blocker(tx),
+        }
+    }
+
+    fn acquire(&mut self, tx: TxId, mode: RowLockMode) -> bool {
+        debug_assert!(self.conflicting_owner(tx, mode).is_none());
+        if self.exclusive == Some(tx) { return false; }
+        if mode == RowLockMode::Update {
+            self.exclusive = Some(tx);
+            return true;
+        }
+        if self.no_key_update == Some(tx) { return false; }
+        match mode {
+            RowLockMode::NoKeyUpdate => { self.no_key_update = Some(tx); true }
+            RowLockMode::Share => self.shares.insert(tx),
+            RowLockMode::KeyShare => !self.shares.contains(&tx) && self.key_shares.insert(tx),
+            RowLockMode::Update => unreachable!(),
+        }
+    }
+
+    fn release(&mut self, tx: TxId) {
+        if self.exclusive == Some(tx) {
+            self.exclusive = None;
+        } else if self.no_key_update == Some(tx) {
+            self.no_key_update = None;
+        } else if !self.shares.remove(&tx) {
+            let removed = self.key_shares.remove(&tx);
+            debug_assert!(removed);
+        }
+    }
+}
 
 /// Counts of committed logical row mutations. Monitoring can aggregate them
 /// without reading row images or extending WAL retention.
@@ -1387,12 +1674,21 @@ struct DmlDelta {
     counts: DmlCounts,
 }
 
+struct HeapUpdate {
+    same_index_keys: bool,
+    tablet: TabletId,
+    sequence: u64,
+    old: [u8; 8],
+    new: [u8; 8],
+}
+
 #[derive(Default)]
 struct ActiveWriter {
     tablets: BTreeMap<TabletId, ActiveTabletWrite>,
     first_lsn: Option<u64>,
     buffered_redo: Option<Arc<Mutex<log::RedoBuffer>>>,
     dml_stats: Vec<DmlDelta>,
+    heap_updates: Vec<HeapUpdate>,
 }
 
 const MAX_REDO_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
@@ -1444,12 +1740,17 @@ pub(crate) struct State {
 // so lock release and publication stay atomic for readers and waiters.
 #[derive(Default)]
 struct LiveState {
+    serializable: Arc<Mutex<serializable::History>>,
+    index_builds: BTreeMap<TabletId, Mutex<BTreeSet<Vec<u8>>>>,
     generations: BTreeMap<u16, u64>,
     last_invalidation: u64,
     statement_readers: [Mutex<Vec<NonZeroU64>>; SNAPSHOT_SHARDS],
     // Highest WAL SCN reflected in checkpointable state during this engine lifetime.
     // Receipt acknowledgement can lag the state change or arrive out of order.
     checkpoint_min_scn: u64,
+    highest_completed: u64,
+    exposed_outcomes: BTreeMap<TxId, Outcome>,
+    exports: BTreeMap<TxId, Vec<export::Export>>,
     current_read_pins: [OnceLock<Arc<SnapshotReservation>>; SNAPSHOT_SHARDS],
     pending_publications: BTreeMap<TabletId, PendingPublication>,
     deferred_evictions: BTreeMap<TabletId, DeferredEviction>,
@@ -1463,6 +1764,9 @@ struct LiveState {
     schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
     buffered_redo_bytes: AtomicUsize,
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
+    // Advisory scan order only. Never use an old position as a lookup
+    // key or as a row lock identity. A miss uses the current tuple.
+    heap_positions: BTreeMap<(TabletId, [u8; 8]), [u8; 8]>,
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     object_lock_transactions: BTreeSet<TxId>,
     transient_object_locks: BTreeMap<TxId, Vec<(LockObject, ObjectLockMode)>>,
@@ -1576,7 +1880,7 @@ impl State {
         &self,
         tx: &Transaction,
         target: WriteTarget,
-        mut keys: impl Iterator<Item = &'a [u8]> + Clone,
+        keys: impl Iterator<Item = &'a [u8]> + Clone,
         statement_version: Option<u64>,
     ) -> Result<()> {
         self.check_write_admission(tx, target)?;
@@ -1585,7 +1889,8 @@ impl State {
         if keys.clone().any(|key| {
             locks
                 .and_then(|locks| locks.get(key))
-                .is_some_and(|&owner| owner != tx.id)
+                .and_then(|owners| owners.conflicting_owner(tx.id, RowLockMode::NoKeyUpdate))
+                .is_some()
                 || self
                     .rows
                     .latest_writer(tablet, key)
@@ -1597,12 +1902,18 @@ impl State {
         }
 
         let read_version = statement_version.or_else(|| {
-            if tx.isolation == Isolation::RepeatableRead {
+            if tx.isolation != Isolation::ReadCommitted {
                 self.transactions[&tx.id].read_state().version()
             } else {
                 None
             }
         });
+        self.check_key_versions(tablet, keys, read_version)
+    }
+
+    fn check_key_versions<'a>(
+        &self, tablet: TabletId, mut keys: impl Iterator<Item = &'a [u8]>, read_version: Option<u64>,
+    ) -> Result<()> {
         // Own writes cannot hide a commit that invalidates the statement's read.
         if let Some(version) = read_version.filter(|&version| version < self.latest_version) {
             let latest_committed = ReadView {
@@ -1642,12 +1953,23 @@ impl State {
             || reservation.is_some_and(|r| r.owner != owner)
             || self.transactions.active_entries().any(|(&writer, e)|
                 blocks(writer) && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
-            || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().copied().any(blocks))
+            || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().flat_map(RowOwners::holders).any(blocks))
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
             return Err(TxFailure::Conflict.into());
         }
         Ok(())
+    }
+
+    fn row_blocker(&self, tx: TxId, tablet: TabletId, key: &[u8], mode: RowLockMode) -> Option<TxId> {
+        let held = self.live.row_locks.get(&tablet).and_then(|locks| locks.get(key))
+            .and_then(|owners| owners.conflicting_owner(tx, mode));
+        if held.is_some() || mode == RowLockMode::KeyShare { return held; }
+        if let Some(reservation) = self.live.tablet_write_reservations.get(&tablet) {
+            if reservation.owner != tx { return Some(reservation.owner); }
+        }
+        let (holder, outcome) = self.rows.latest_writer(tablet, key)?;
+        (holder != tx && outcome == Outcome::Active).then_some(holder)
     }
 
     fn write_blocker(&self, tx: TxId, tablet: TabletId, keys: &[&[u8]]) -> Option<TxId> {
@@ -1657,8 +1979,8 @@ impl State {
         let locks = self.live.row_locks.get(&tablet);
         keys.iter().find_map(|key| {
             locks
-                .and_then(|locks| locks.get(*key).copied())
-                .filter(|&holder| holder != tx)
+                .and_then(|locks| locks.get(*key))
+                .and_then(|owners| owners.conflicting_owner(tx, RowLockMode::NoKeyUpdate))
                 .or_else(|| {
                     let (holder, outcome) = self.rows.latest_writer(tablet, key)?;
                     (holder != tx && outcome == Outcome::Active).then_some(holder)
@@ -1778,7 +2100,7 @@ impl State {
             })
             || (self.live.lock_waits.has_conflicting_request(tx, tablet, requested)
                 && !self.transactions.get(&tx).is_some_and(|e| e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet_id))
-                && !self.live.row_locks.get(&tablet_id).is_some_and(|locks| locks.values().any(|&owner| owner == tx))
+                && !self.live.row_locks.get(&tablet_id).is_some_and(|locks| locks.values().any(|owners| owners.holders().any(|owner| owner == tx)))
                 && !self.live.transient_object_locks.get(&tx).is_some_and(|locks| {
                     locks.iter().any(|&(object, mode)| object == tablet && mode.covers(requested))
                 }))
@@ -1804,7 +2126,7 @@ impl State {
                 || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != tx)
                 || (!mode.compatible(ObjectLockMode::RowExclusive)
                     && (self.transactions.active_entries().any(|(&owner, e)| owner != tx && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
-                        || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().any(|&owner| owner != tx))))
+                        || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().any(|owners| owners.blocker(tx).is_some()))))
             {
                 return Err(TxFailure::Conflict.into());
             }
@@ -1878,16 +2200,10 @@ impl State {
                 }
             }
         }
+        self.finish_xid(tx, outcome);
         self.transactions.decide(tx, part, outcome, NonZeroU64::new(version));
         if decision != Decision::Commit {
             return outcome;
-        }
-        if self.latest_version != version {
-            for slot in &mut self.live.current_read_pins {
-                if let Some(pin) = slot.take() {
-                    pin.current.store(false, Ordering::Release);
-                }
-            }
         }
         self.latest_version = version;
         if let Some(catalog_version) = effects.iter().filter_map(StorageEffect::schema_version).max() {
@@ -1981,7 +2297,7 @@ impl State {
             return false;
         };
         let released = retained < held.get().len();
-        for (tablet, key) in held.get_mut().drain(retained..) {
+        for (tablet, key) in held.get_mut().drain(retained..).rev() {
             Self::unlink_row_lock(&mut self.live.row_locks, tx, tablet, &key);
         }
         if held.get().is_empty() {
@@ -1995,7 +2311,11 @@ impl State {
             return;
         }
         let held = self.live.locks_by_transaction.get_mut(&tx).unwrap();
-        held.retain(|key| !discarded.contains(key));
+        // A parallel acquisition may have upgraded a pre-existing share.
+        let mut removals = discarded.clone();
+        held.reverse();
+        held.retain(|key| !removals.remove(key));
+        held.reverse();
         if held.is_empty() {
             self.live.locks_by_transaction.remove(&tx);
         }
@@ -2008,8 +2328,11 @@ impl State {
         let Entry::Occupied(mut locks) = row_locks.entry(tablet) else {
             unreachable!("transaction owns a lock on this tablet");
         };
-        let owner = locks.get_mut().remove(key);
-        debug_assert_eq!(owner, Some(tx));
+        let owners = locks.get_mut().get_mut(key).expect("transaction owns a lock on this row");
+        owners.release(tx);
+        if owners.holders().next().is_none() {
+            locks.get_mut().remove(key);
+        }
         if locks.get().is_empty() {
             locks.remove();
         }
@@ -2158,11 +2481,24 @@ impl Reader {
     }
 
     fn make_snapshot(self: &Arc<Self>, state: &State, view: ReadView, transaction: Option<&TxEntry>) -> Snapshot {
+        let pin = if view.version == state.latest_version {
+            self.current_pin(state)
+        } else {
+            self.snapshots.reserve(view.version)
+        };
+        self.pinned_snapshot(view, transaction, pin)
+    }
+
+    fn pinned_snapshot(
+        self: &Arc<Self>, view: ReadView, transaction: Option<&TxEntry>, pin: Arc<SnapshotReservation>,
+    ) -> Snapshot {
+        debug_assert_eq!(view.version, pin.version);
         debug_assert_eq!(view.transaction.is_some(), transaction.is_some());
         Snapshot {
             handles: SnapshotHandles::Owned(SnapshotAccess {
                 reader: Arc::clone(self),
                 transaction: transaction.map(|entry| SnapshotTransaction {
+                    serial: entry.workspace().serial.clone(),
                     visibility: Arc::clone(&entry.visibility),
                     read: Arc::clone(&entry.workspace().read),
                 }),
@@ -2170,19 +2506,10 @@ impl Reader {
             view,
             statement: None,
             branch: None,
-            _reservation: if view.version == state.latest_version {
-                // The current frontier is already retained. Publication drops this
-                // owner while outstanding statements retain their own references.
-                let shard = SNAPSHOT_SHARD.with(|shard| *shard);
-                Arc::clone(state.live.current_read_pins[shard]
-                    .get_or_init(|| {
-                        let pin = self.snapshots.reserve(view.version);
-                        pin.current.store(true, Ordering::Relaxed);
-                        pin
-                    }))
-            } else {
-                self.snapshots.reserve(view.version)
-            },
+            // Catalog writers register invalidations before changing records.
+            // Ordinary row writes leave the catalog visible to this view unchanged.
+            private_catalog: transaction.is_some_and(|entry| !entry.workspace().invalidations.is_empty()),
+            _reservation: pin,
         }
     }
     fn check_owner(&self, owner: &Arc<()>) -> Result<()> {
@@ -2228,6 +2555,9 @@ impl Reader {
             return Ok(vec![None; keys.len()]);
         }
         state.require_physical_coverage(tablet, None)?;
+        if let Some(serial) = snapshot.serial() {
+            serial.points(tablet, keys);
+        }
         let view = snapshot.view_for(tablet);
         state.rows.get_many(tablet, view, keys)
     }
@@ -2246,6 +2576,9 @@ impl Reader {
             return Ok(None);
         }
         state.require_physical_coverage(tablet, coverage)?;
+        if let Some(serial) = snapshot.serial() {
+            serial.points(tablet, keys);
+        }
         let view = snapshot.view_for(tablet);
         state.rows.point_changes(tablet, view, keys, coverage, projection).map(Some)
     }
@@ -2305,6 +2638,9 @@ impl Reader {
             });
         }
         let borrow = ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker());
+        if let Some(serial) = snapshot.serial() {
+            serial.scan(tablet, &range);
+        }
         let rows = state.rows.scan_borrowed(tablet, snapshot.view_for(tablet), range, projection, coverage)?;
         drop(state);
         Ok(BorrowedScanPage { rows, _borrow: borrow })
@@ -2339,6 +2675,9 @@ impl Reader {
         state.require_physical_coverage(tablet, coverage)?;
         if empty_range(&range)? {
             return Ok(Vec::new());
+        }
+        if let Some(serial) = snapshot.serial() {
+            serial.scan(tablet, &range);
         }
         state.rows.scan(tablet, snapshot.view_for(tablet), range, coverage, project)
     }
@@ -2508,6 +2847,33 @@ struct RowPublication {
     ticket: TrackedAppendBatch,
 }
 
+impl LiveState {
+    /// Non-key updates allow other transactions to hold FOR KEY SHARE on
+    /// the old tuple until publication. Move these locks under the commit
+    /// latch, preserving each holder's acquisition order for savepoints.
+    fn move_heap_locks<'a>(&mut self, updates: impl Iterator<Item = &'a HeapUpdate>) {
+        let mut redirects = BTreeMap::new();
+        let mut holders = BTreeSet::new();
+        for update in updates {
+            let Some(locks) = self.row_locks.get_mut(&update.tablet) else { continue };
+            let Some((old, owners)) = locks.remove_entry(update.old.as_slice()) else { continue };
+            debug_assert!(owners.exclusive.is_none() && owners.no_key_update.is_none() && owners.shares.is_empty());
+            holders.extend(owners.key_shares.iter().copied());
+            let new = Arc::<[u8]>::from(update.new);
+            redirects.insert((update.tablet, old), new.clone());
+            let previous = locks.insert(new, owners);
+            debug_assert!(previous.is_none());
+        }
+        for holder in holders {
+            for lock in self.locks_by_transaction.get_mut(&holder).unwrap() {
+                while let Some(new) = redirects.get(lock) {
+                    lock.1 = new.clone();
+                }
+            }
+        }
+    }
+}
+
 fn release_decision_resources(
     deadlines: &DeadlineQueue,
     state: &mut State,
@@ -2520,12 +2886,16 @@ fn release_decision_resources(
     if state.live.schema_locks.remove(&id).is_some() {
         state.live.lock_waits.notify_schema_lock_waiters();
     }
+    state.live.exports.remove(&id);
     state.live.object_lock_transactions.remove(&id);
     state.live.transient_object_locks.remove(&id);
     let entry = state.transactions.get_mut(&id).unwrap();
     entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
     let mut retired = entry.workspace.take();
     if let Some(workspace) = retired.as_mut() {
+        if let Some(serial) = &workspace.serial {
+            serial.finish(outcome);
+        }
         if let Some(deadline) = workspace.deadline {
             deadlines.remove(deadline, id);
         }
@@ -2539,6 +2909,18 @@ fn release_decision_resources(
                 if !entry.is_undone(delta.first) {
                     state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
                 }
+            }
+            for update in writer.heap_updates.iter().filter(|m| !entry.is_undone(m.sequence)) {
+                let positions = &mut state.live.heap_positions;
+                let root = positions.remove(&(update.tablet, update.old)).unwrap_or(update.old);
+                if update.same_index_keys {
+                    // Bound the lifetime cost of deleted or rewritten heaps.
+                    if positions.len() >= 16384 { positions.pop_first(); }
+                    positions.insert((update.tablet, update.new), root);
+                }
+            }
+            if !writer.heap_updates.is_empty() && !state.live.row_locks.is_empty() {
+                state.live.move_heap_locks(writer.heap_updates.iter().filter(|m| !entry.is_undone(m.sequence)));
             }
         }
     }
@@ -3460,6 +3842,8 @@ impl Engine {
                 let entry = TxEntry {
                     workspace: OnceLock::from(Box::new(TransactionWorkspace {
                         client_id, explicit, read_only, deadline,
+                        serial: (isolation == Isolation::Serializable)
+                            .then(|| serializable::Tracking::new(id, &state.live.serializable)),
                         ..TransactionWorkspace::default()
                     })),
                     ..TxEntry::new(id)
@@ -3471,6 +3855,7 @@ impl Engine {
                         (Arc::downgrade(pin), Arc::new(SnapshotAccess {
                             reader: Arc::clone(&self.reader),
                             transaction: Some(SnapshotTransaction {
+                                serial: None,
                                 visibility: Arc::clone(&entry.visibility),
                                 read: Arc::clone(&entry.workspace().read),
                             }),
@@ -3596,6 +3981,8 @@ impl Engine {
             id,
             isolation,
             read_only,
+            read_only_scope: AtomicU64::new(u64::MAX),
+            writer_id: AtomicU64::new(id.0),
             deadline,
             statement_deadline: None,
             lock_timeout: None,
@@ -3617,7 +4004,9 @@ impl Engine {
         }))
     }
 
-    /// Mode changes are admissible only before a snapshot, write, lock or savepoint.
+    /// Tightening access to read-only preserves the current snapshot and
+    /// existing writes. Changing isolation or relaxing access requires a
+    /// pristine transaction.
     /// Keep the client handle and activity metadata in sync under the operation lock.
     pub fn try_set_mode(&self, tx: &mut Transaction, isolation: Isolation, read_only: bool) -> Result<bool> {
         self.reader.check_owner(&tx.owner)?;
@@ -3629,18 +4018,33 @@ impl Engine {
             return Err(Error::Finished);
         }
         let read = entry.read_state();
-        if entry.part != 0 || entry.current_sequence() != 0
+        let tightening = isolation == tx.isolation && read_only && !tx.is_read_only();
+        if tightening {
+            if let Some(boundary) = read.savepoints.as_ref().and_then(|points| {
+                points.boundaries.iter().rev().find_map(|(&id, entry)| entry.name.as_ref().map(|_| id))
+            }) {
+                tx.read_only_scope.store(boundary, Ordering::Relaxed);
+                return Ok(true);
+            }
+        }
+        if !tightening && (entry.part != 0 || entry.current_sequence() != 0
             || read.reservation.is_some() || read.savepoints.is_some()
             || entry.workspace().effects.is_some()
             || state.live.locks_by_transaction.contains_key(&tx.id)
             || state.live.schema_locks.contains_key(&tx.id)
             || state.live.transient_object_locks.contains_key(&tx.id)
-            || state.live.tablet_write_reservations.values().any(|reservation| reservation.owner == tx.id)
+            || state.live.tablet_write_reservations.values().any(|reservation| reservation.owner == tx.id))
         {
             return Ok(false);
         }
         drop(read);
-        state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?.workspace_mut().read_only = read_only;
+        let serial = state.live.serializable.clone();
+        let workspace = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?.workspace_mut();
+        workspace.read_only = read_only;
+        if isolation != tx.isolation {
+            workspace.serial = (isolation == Isolation::Serializable)
+                .then(|| serializable::Tracking::new(tx.id, &serial));
+        }
         drop(operation);
         tx.isolation = isolation;
         tx.read_only = read_only;
@@ -3671,13 +4075,13 @@ impl Engine {
                         view: ReadView { version: pin.version, transaction: Some(OwnWrites {
                             tx: tx.id, sequence: 0, view_clock: 0,
                         }) },
-                        statement: None, branch: None, _reservation: pin,
+                        statement: None, branch: None, private_catalog: false, _reservation: pin,
                     });
                 }
             }
             let state = self.reader.state.read().unwrap();
             state.running()?;
-            self.pin_repeatable_read(&state, tx)?;
+            self.pin_transaction_snapshot(&state, tx)?;
             let mut snapshot = self.snapshot_locked(&state, transaction)?;
             if matches!(*operation, TransactionOperation::Unmodified(_))
                 && tx.isolation == Isolation::ReadCommitted &&
@@ -3717,14 +4121,18 @@ impl Engine {
         Ok(self.wal.applied_tail().map_err(Error::Wal)?.prev_scn)
     }
 
-    fn pin_repeatable_read(&self, state: &State, tx: &Transaction) -> Result<()> {
-        if tx.isolation == Isolation::RepeatableRead {
+    fn pin_transaction_snapshot(&self, state: &State, tx: &Transaction) -> Result<()> {
+        if tx.isolation != Isolation::ReadCommitted {
             let entry = &state.transactions[&tx.id];
             if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
-            let version = state.latest_version;
-            entry.read_state().reservation.get_or_insert_with(|| self.reader.snapshots.reserve(version));
+            entry.read_state().reservation.get_or_insert_with(|| {
+                if let Some(serial) = &entry.workspace().serial {
+                    serial.pin();
+                }
+                self.reader.current_pin(state)
+            });
         }
         Ok(())
     }
@@ -3763,13 +4171,16 @@ impl Engine {
             transaction: None,
         };
         let entry = transaction.map(|tx| &state.transactions[&tx.id]);
+        let mut pinned = None;
         if let Some((tx, entry)) = transaction.zip(entry) {
             if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
             let read = entry.read_state();
-            if tx.isolation == Isolation::RepeatableRead {
-                view.version = read.version().ok_or(Error::InvalidSnapshot)?;
+            if tx.isolation != Isolation::ReadCommitted {
+                let pin = read.reservation.as_ref().ok_or(Error::InvalidSnapshot)?;
+                view.version = pin.version;
+                pinned = Some(Arc::clone(pin));
             }
             view.transaction = Some(OwnWrites {
                 tx: tx.id,
@@ -3777,7 +4188,8 @@ impl Engine {
                 view_clock: read.view_clock(),
             });
         }
-        Ok(self.reader.make_snapshot(state, view, entry))
+        let pin = pinned.unwrap_or_else(|| self.reader.current_pin(state));
+        Ok(self.reader.pinned_snapshot(view, entry, pin))
     }
 
     fn validate_statement(&self, state: &State, tx: TxId, statement: &Statement) -> Result<()> {
@@ -3897,12 +4309,93 @@ impl Engine {
             }
             if let Some(holder) = state.live.row_locks.get(&tablet).and_then(|locks| {
                 locks.range::<[u8], _>((range.lower, range.upper))
-                    .map(|(_, &holder)| holder)
-                    .find(|&holder| holder != tx.id)
+                    .find_map(|(_, owners)| owners.blocker(tx.id))
             }) {
                 return Ok(Some(holder));
             }
             state.rows.range_write_blocker(tablet, &range, tx.id, statement.snapshot.version())
+        })
+    }
+
+    /// Recover the scan positions of recently updated index entries.
+    /// Order among rows without ORDER BY is not durable across restarts.
+    pub fn heap_scan_positions(&self, tablet: TabletId, keys: &mut [[u8; 8]]) {
+        let state = self.reader.state.read().unwrap();
+        for key in keys {
+            if let Some(position) = state.live.heap_positions.get(&(tablet, *key)) {
+                *key = *position;
+            }
+        }
+    }
+
+    /// The row store allocated a fresh locator and staged both base writes
+    /// and their secondary indexes under a single statement savepoint.
+    pub fn record_heap_update(
+        &self, tx: &Transaction, statement: &Statement, tablet: TabletId, old: [u8; 8], new: [u8; 8],
+        same_index_keys: bool,
+    ) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        let _operation = self.lock_write_operation(tx, None)?;
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        let entry = &state.transactions[&tx.id];
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        self.validate_statement(&state, tx.id, statement)?;
+        let mut writer = entry.workspace().writer.lock().unwrap();
+        // Index writes use separate tablets. Only the base table replaces
+        // a logical update by two changes in its per-transaction counters.
+        let mut changes = writer.dml_stats.iter_mut().rev().filter(|d| d.tablet == tablet);
+        let (Some(insert), Some(delete)) = (changes.next(), changes.next()) else {
+            return Err(Error::InvalidBatch);
+        };
+        if insert.counts.inserted != 1 || delete.counts.deleted != 1 || old >= new {
+            return Err(Error::InvalidBatch);
+        }
+        insert.counts.inserted -= 1;
+        insert.counts.updated += 1;
+        delete.counts.deleted -= 1;
+        let sequence = insert.first;
+        writer.heap_updates.push(HeapUpdate { tablet, sequence, old, new, same_index_keys });
+        Ok(())
+    }
+
+    /// A non-key update may coexist with a key share. Deletes and key
+    /// changes reserve the old row exclusively before publishing a write.
+    pub fn lock_statement_row(
+        &self, tx: &Transaction, statement: &Statement, target: WriteTarget, key: &[u8], mode: RowLockMode,
+    ) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        statement.check_write(tx, target.tablet)?;
+        if key.is_empty() { return Err(Error::InvalidBatch); }
+        let _operation = self.lock_write_operation(tx, None)?;
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        if state.transactions[&tx.id].outcome() != Outcome::Active { return Err(Error::Finished); }
+        self.validate_statement(&state, tx.id, statement)?;
+        self.wal.check_local_append_enabled().map_err(Error::Wal)?;
+        state.check_write_admission(tx, target)?;
+        if state.row_blocker(tx.id, target.tablet, key, mode).is_some() {
+            return Err(TxFailure::Conflict.into());
+        }
+        state.check_key_versions(target.tablet, std::iter::once(key), Some(statement.snapshot.version()))?;
+        let live = &mut state.live;
+        let key = Arc::<[u8]>::from(key);
+        let owners = live.row_locks.entry(target.tablet).or_default().entry(key.clone()).or_default();
+        if owners.acquire(tx.id, mode) {
+            live.locks_by_transaction.entry(tx.id).or_default().push((target.tablet, key));
+        }
+        Ok(())
+    }
+
+    pub fn watch_statement_lock(
+        &self, tx: &Transaction, statement: &Statement, target: WriteTarget, key: &[u8], mode: RowLockMode,
+    ) -> Result<Option<LockRelease>> {
+        self.watch_row_blocker(tx, |state| {
+            state.running()?;
+            self.validate_statement(state, tx.id, statement)?;
+            Ok(state.row_blocker(tx.id, target.tablet, key, mode))
         })
     }
 
@@ -3933,9 +4426,7 @@ impl Engine {
         mut new_locks: Option<&mut BTreeSet<RowLockKey>>,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
-            return Err(TxFailure::ReadOnly.into());
-        }
+        statement.check_write(tx, target.tablet)?;
         if keys.is_empty() || keys.iter().any(|key| key.is_empty()) {
             return Err(Error::InvalidBatch);
         }
@@ -3954,13 +4445,17 @@ impl Engine {
             Some(statement.snapshot.version()),
         )?;
 
+        if state.live.row_locks.get(&target.tablet).is_some_and(|locks| keys.iter()
+            .any(|key| locks.get(*key).is_some_and(|owners| owners.blocker(tx.id).is_some()))) {
+            return Err(TxFailure::Conflict.into());
+        }
         let LiveState { row_locks, locks_by_transaction, .. } = &mut state.live;
         let locks = row_locks.entry(target.tablet).or_default();
         let held = locks_by_transaction.entry(tx.id).or_default();
         for &key in keys {
-            if !locks.contains_key(key) {
+            if locks.get(key).and_then(|owners| owners.exclusive).is_none() {
                 let key = Arc::from(key);
-                locks.insert(Arc::clone(&key), tx.id);
+                locks.entry(Arc::clone(&key)).or_default().exclusive = Some(tx.id);
                 if let Some(new_locks) = new_locks.as_deref_mut() {
                     new_locks.insert((target.tablet, Arc::clone(&key)));
                 }
@@ -4033,9 +4528,7 @@ impl Engine {
     ) -> Result<log::UndoRange> {
         let tablet = target.tablet;
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
-            return Err(TxFailure::ReadOnly.into());
-        }
+        statement.check_write(tx, tablet)?;
         self.pace_write(tablet)?;
         let _operation = self.lock_write_operation(tx, parallel)?;
         let (part, first, through, statement_version, buffered) = {
@@ -4099,10 +4592,10 @@ impl Engine {
                 state.rows.ensure_tablet(tablet);
             };
             state.running()?;
-            self.pin_repeatable_read(&state, tx)?;
+            self.pin_transaction_snapshot(&state, tx)?;
             let access = state.check_write_admission(tx, target)?;
             if let Some(locks) = state.live.row_locks.get(&tablet) {
-                if mutations.iter().any(|row| locks.get(row.key()).is_some_and(|owner| *owner != tx.id)) {
+                if mutations.iter().any(|row| locks.get(row.key()).and_then(|owners| owners.conflicting_owner(tx.id, RowLockMode::NoKeyUpdate)).is_some()) {
                     return Err(TxFailure::Conflict.into());
                 }
             }
@@ -4132,8 +4625,9 @@ impl Engine {
                 }
             }
             let visibility = Arc::clone(&entry.visibility);
+            let serial = entry.workspace().serial.clone();
             let read_version = statement_version.or(match tx.isolation {
-                Isolation::RepeatableRead => reserved_version,
+                Isolation::RepeatableRead | Isolation::Serializable => reserved_version,
                 Isolation::ReadCommitted => None,
             });
             let view = ReadView {
@@ -4169,6 +4663,16 @@ impl Engine {
                     continue;
                 }
             };
+            // Registration and writer publication use the same state lock.
+            // Even an aborted write is safe to revisit using the two snapshots.
+            if let Some(changes) = state.live.index_builds.get(&tablet) {
+                let mut keys = changes.lock().unwrap();
+                for row in mutations {
+                    if !keys.contains(row.key()) {
+                        keys.insert(row.key().to_vec());
+                    }
+                }
+            }
             let mut writer = entry.workspace().writer.lock().unwrap();
             let previous = writer.tablets.get(&tablet).copied();
             let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
@@ -4210,6 +4714,9 @@ impl Engine {
                     drop(redo);
                     visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
                     visibility.buffered_rows.fetch_add(mutations.len() as u64, Ordering::Release);
+                    if let Some(tracking) = serial {
+                        tracking.write(tablet, first, mutations.iter().map(|row| row.key()));
+                    }
                     if let Some(affected) = affected_rows { *affected = *count; }
                     return Ok(log::UndoRange { after: first - 1, through });
                 }
@@ -4286,6 +4793,9 @@ impl Engine {
         let entry = state.transactions.get_mut(&tx.id).unwrap();
         entry.sequence = through;
         entry.part = last_part;
+        if let Some(serial) = &entry.workspace().serial {
+            serial.write(tablet, first, mutations.iter().map(|row| row.key()));
+        }
         entry.visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
         drop(state);
         self.check_append(apply.mark_applied())?;
@@ -4395,12 +4905,60 @@ impl Engine {
         effect: StorageEffect<&[u8]>,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
         self.stage_effect(&mut state, tx.id, effect)
+    }
+
+    /// Combine adjacent external records of the same size only when no
+    /// rollback boundary can separate the new operation from the last one.
+    pub fn stage_mergeable_effect<const N: usize>(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        tablet: TabletId,
+        kind: log::EffectKind,
+        payload: &[u8; N],
+        merge: impl FnOnce(&[u8; N]) -> Option<[u8; N]>,
+    ) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        statement.check_write(tx, tablet)?;
+        if !matches!(kind, log::EffectKind::External(_)) {
+            return Err(Error::InvalidBatch);
+        }
+        let _operation = self.lock_active_operation(tx)?;
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        let entry = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?;
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        let floor = entry
+            .read_state()
+            .savepoints
+            .as_ref()
+            .and_then(|points| points.boundaries.last_key_value())
+            .map_or(0, |(_, point)| point.effect_count);
+        let previous = entry
+            .workspace_mut()
+            .effects
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .filter(|batch| batch.len() > floor)
+            .and_then(|batch| batch.last_mut())
+            .filter(|op| op.kind == kind);
+        if let Some(previous) = previous {
+            if let Ok(old) = previous.payload.as_ref().try_into() {
+                if let Some(joined) = merge(old) {
+                    previous.payload.copy_from_slice(&joined);
+                    return Ok(());
+                }
+            }
+        }
+        self.stage_effect(&mut state, tx.id, StorageEffect { kind, payload })
     }
 
     fn stage_effect(&self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>) -> Result<()> {
@@ -4547,7 +5105,7 @@ impl Engine {
     /// Existing writers and row reservations conflict. Reads remain available.
     pub fn reserve_tablet_writes(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let _operation = self.lock_active_operation(tx)?;
@@ -4696,12 +5254,13 @@ impl Engine {
         self.reader.check_owner(&tx.owner)?;
         {
             let mut operation = tx.operation.state.lock().unwrap();
-            if matches!(*operation, TransactionOperation::Unmodified(_)) {
+            if tx.isolation != Isolation::Serializable && matches!(*operation, TransactionOperation::Unmodified(_)) {
                 self.check_deadline_locked(tx).inspect_err(|_| operation.release_read())?;
                 let state = self.reader.state.read().unwrap();
                 state.running()?;
                 let entry = &state.transactions[&tx.id];
                 if entry.outcome() == Outcome::Active && entry.workspace().suspended_on.is_none()
+                    && !entry.visibility.exposed.load(Ordering::Acquire)
                     && !state.live.lock_waits.needs_finish(tx.id)
                 {
                     if let Err(error) = self.wal.check_local_append_enabled() {
@@ -4902,7 +5461,13 @@ impl Engine {
                         drop(state);
                         return Err(self.handle_append_error(error));
                     }
+                    if let Some(serial) = &entry.workspace().serial {
+                        serial.admit()?;
+                    }
                     let outcome = Outcome::Committed { version: state.latest_version };
+                    if entry.visibility.exposed.load(Ordering::Acquire) {
+                        state.finish_xid(id, outcome);
+                    }
                     state.transactions.decide(id, 0, outcome, None);
                     let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
                     drop(state);
@@ -4939,7 +5504,11 @@ impl Engine {
         notify: impl FnOnce(Result<Outcome>) + Send + 'static,
     ) -> Result<bool> {
         self.reader.check_owner(&tx.owner)?;
-        if matches!(*tx.operation.state.lock().unwrap(), TransactionOperation::Unmodified(_)) {
+        // Serializable admission can fail. Retain ownership until the
+        // ordinary commit path checks predicates before submitting to WAL.
+        if tx.isolation == Isolation::Serializable
+            || matches!(*tx.operation.state.lock().unwrap(), TransactionOperation::Unmodified(_))
+        {
             return Ok(false);
         }
         let mut operation = self.lock_active_operation(tx)?;
@@ -4996,9 +5565,15 @@ impl Engine {
         payload: Vec<u8>,
         register: impl FnOnce(TrackedAppendBatch) -> (PendingCommit, T),
     ) -> Result<T> {
-        let mut records = self.reader.state.read().unwrap().buffered_records(id);
+        let (mut records, serial) = {
+            let state = self.reader.state.read().unwrap();
+            (state.buffered_records(id), state.transactions[&id].workspace().serial.clone())
+        };
         let result = {
             let _admission = self.commit_admission.lock().unwrap();
+            if let Some(serial) = serial {
+                serial.admit()?;
+            }
             let on_error = |error| self.handle_append_error(error);
             let ticket = if records.is_empty() {
                 self.enqueue(payload, 0, on_error)?.into()
@@ -5117,13 +5692,14 @@ impl Engine {
 
     fn finish_replay(&self) -> Result<()> {
         let pending = {
-            let state = self.reader.state.write().unwrap();
+            let mut state = self.reader.state.write().unwrap();
             let pending: Vec<_> = state
                 .transactions
                 .active_entries()
                 .map(|(&id, entry)| (id, Arc::clone(&entry.visibility)))
                 .collect();
             // A promoted engine must skip the unused suffix of the last durable ID reservation.
+            state.live.highest_completed = state.reserved_until;
             state.live.last_id.store(state.reserved_until, Ordering::Relaxed);
             state.live.undecided.store(pending.len(), Ordering::Relaxed);
             pending

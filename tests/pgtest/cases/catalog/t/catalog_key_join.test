@@ -1,0 +1,24 @@
+--disable_query_log
+create temp table demo_obj (one int,two text);
+create temp table demo_obj_extra (alt text);
+explain (costs off)
+select p.n,a.attname from (select d.relname::information_schema.sql_identifier n,d.oid from pg_class d) p
+right join pg_attribute a on p.oid=a.attrelid where a.attnum=2 and p.n='demo_obj';
+select p.n,a.attname from (select d.relname::information_schema.sql_identifier n,d.oid from pg_class d) p
+right join pg_attribute a on p.oid=a.attrelid where a.attnum=2 and p.n='demo_obj';
+select p.n,a.attname from (select d.relname::information_schema.sql_identifier n,d.oid from pg_class d) p
+right join pg_attribute a on p.oid=a.attrelid where a.attnum=1 and p.n='demo_obj';
+create temp table app_obj (alpha int,beta text);
+create temp table app_obj_other (noise int,different text);
+select r.relname, a.attname from pg_class r right join pg_attribute a on r.oid=a.attrelid
+  where r.relname='app_obj' and a.attnum=2;
+select r.relname, a.attname from pg_class r right join pg_attribute a on r.oid=a.attrelid
+  where 'app_obj'=r.relname and a.attnum=-1;
+select count(*) from pg_class r right join pg_attribute a on r.oid=a.attrelid
+  where r.relname='app_obj' and a.attnum=10;
+select count(*) from pg_class r right join pg_attribute a on r.oid=a.attrelid
+  where r.relname='app_ob' and a.attnum=2;
+select r.relname,a.attname from pg_class r right join pg_attribute a on r.oid=a.attrelid and r.relname='app_obj_other'
+  where a.attrelid='app_obj'::regclass and a.attnum=2;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select p.n,a.attname from (select d.relname::information_schema.sql_identifier n,d.oid from pg_class d) p
+right join pg_attribute a on p.oid=a.attrelid where a.attnum=2 and p.n='demo_obj';

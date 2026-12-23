@@ -20,34 +20,80 @@ use sql_function::{AggregateInfo, AggregateState, FunctionManager};
 use sql_types::postgres::routines::AggregateDefinition;
 use values::ScalarValue;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AggregateCall {
     input: Option<InputSlot>,
+    second: Option<InputSlot>,
     function: AggregateInfo,
 }
 
 impl AggregateCall {
     pub fn new(definition: AggregateDefinition, input: Option<InputSlot>) -> Option<Self> {
+        Self::with_arguments(definition, input.unwrap_or(InputSlot(0)), usize::from(input.is_some()))
+    }
+
+    pub fn with_arguments(definition: AggregateDefinition, start: InputSlot, arity: usize) -> Option<Self> {
         Some(Self {
-            input,
-            function: FunctionManager::prepare_aggregate(definition, input.is_some())?,
+            input: (arity > 0).then_some(start),
+            second: (arity == 2).then(|| InputSlot(start.0 + 1)),
+            function: FunctionManager::prepare_aggregate_inputs(definition, arity)?,
         })
     }
 
+    pub fn partition_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
+        Some(self.split(state, self.function.split_moments(self.second.is_some())?))
+    }
+
+    /// Only an argument-free count can be moved across a join without
+    /// evaluating an expression on the matching pair.
+    pub fn is_row_count(&self) -> bool {
+        self.input.is_none() && matches!(self.function.initial, AggregateState::Integer(0))
+            && self.function.split_exact().is_some()
+    }
+
+    pub fn row_count_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
+        if self.input.is_some() { return None; }
+        self.parallel_calls(state)
+    }
+
+    pub fn parallel_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
+        Some(self.split(state, self.function.split_exact()?))
+    }
+
+    fn split(&self, state: InputSlot, (partial, combine): (AggregateInfo, AggregateInfo)) -> (Self, Self) {
+        (
+            Self { input: self.input, second: self.second, function: partial },
+            Self { input: Some(state), second: None, function: combine },
+        )
+    }
+
+    pub fn inputs(&self) -> impl Iterator<Item = InputSlot> {
+        self.input.into_iter().chain(self.second)
+    }
+
+    pub fn unary_input(&self) -> Option<InputSlot> {
+        self.input.filter(|_| self.second.is_none())
+    }
+
+    pub fn is_partial(&self) -> bool { self.function.is_partial() }
+    pub fn is_combine(&self) -> bool { self.function.is_combine() }
+
     pub(crate) fn initial(&self) -> AggregateState {
-        self.function.initial
+        self.function.initial.clone()
     }
 
     pub(crate) fn advance(
         &self,
         state: AggregateState,
         row: &[ScalarValue],
+        context: &sql_function::FunctionContext<'_>,
     ) -> Result<AggregateState, Error> {
         let input = self
             .input
             .map(|slot| row.get(slot.0).ok_or(Error::MissingInput))
             .transpose()?;
-        Ok(self.function.advance(state, input)?)
+        let second = self.second.map(|slot| row.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
+        Ok(self.function.advance_inputs(state, input, second, Some(context))?)
     }
 
     pub(crate) fn finish(&self, state: AggregateState) -> Result<ScalarValue, Error> {
@@ -104,7 +150,7 @@ fn count_checks_overflow_on_each_row() {
     for (transition, seed) in [(INT8INC, i64::MAX), (INT8DEC, i64::MIN)] {
         let call = AggregateCall::fixture(transition, None, Some(seed)).unwrap();
         assert!(matches!(
-            call.advance(call.initial(), &[]),
+            sql_function::with_standalone_context(|ctx| call.advance(call.initial(), &[], &ctx)),
             Err(Error::IntegerDomainOutOfRange)
         ));
     }

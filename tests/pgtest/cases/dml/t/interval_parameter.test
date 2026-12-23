@@ -1,0 +1,6 @@
+--disable_query_log
+SELECT timestamp '2026-01-01 00:00:00' + '1 month 2 days 03:04:05'::interval AS shifted;
+SELECT timestamp '2026-01-01 00:00:00' + '-00:00:00.812345'::interval AS shifted;
+SELECT timestamp '2026-01-01 00:00:00' + NULL::interval AS shifted;
+--error 22007
+SELECT 'bad'::interval;

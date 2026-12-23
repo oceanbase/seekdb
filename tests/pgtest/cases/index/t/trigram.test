@@ -1,0 +1,54 @@
+--disable_query_log
+CREATE SCHEMA trig;
+BEGIN;
+CREATE EXTENSION pg_trgm WITH SCHEMA trig;
+ROLLBACK;
+SELECT count(*) AS installed FROM pg_extension WHERE extname='pg_trgm';
+CREATE TABLE text_items(id int PRIMARY KEY, title text, body text);
+INSERT INTO text_items VALUES (1,'XYZZYxyz','abc'),(2,'Abc def','123'),(3,NULL,'abcabc'),(4,'abc_abc','xyz'),(5,'zzzz','abbc'),(6,'abc123',''),(7,'测试搜索','abc');
+--error 42704
+CREATE INDEX bad ON text_items USING gin (title gin_trgm_ops);
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA trig;
+--error 42804
+CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
+CREATE INDEX CONCURRENTLY test_gin ON text_items USING gin (lower(title) trig.gin_trgm_ops);
+CREATE INDEX CONCURRENTLY test_gin_body ON text_items USING gin (lower(coalesce(body,'')) trig.gin_trgm_ops);
+CREATE INDEX test_gin_plain ON text_items USING gin (title trig.gin_trgm_ops);
+SELECT cls.relname,am.amname,opc.opcname,opc.opcintype,opc.opckeytype,att.atttypid FROM pg_index i JOIN pg_class cls ON i.indexrelid=cls.oid JOIN pg_opclass opc ON i.indclass[0]=opc.oid JOIN pg_am am ON opc.opcmethod=am.oid JOIN pg_attribute att ON att.attrelid=i.indexrelid AND att.attnum=1 WHERE cls.relname LIKE 'test_gin%' ORDER BY 1;
+SELECT pg_get_indexdef('test_gin'::regclass) AS definition;
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT id FROM text_items WHERE lower(title) LIKE '%abc%';
+EXPLAIN (COSTS OFF) SELECT id FROM text_items WHERE title ILIKE '%ABC%';
+EXPLAIN (COSTS OFF) SELECT id FROM text_items WHERE lower(coalesce(body,'')) LIKE '%abc%';
+SELECT id FROM text_items WHERE lower(title) LIKE '%abc%' ORDER BY id;
+SELECT id FROM text_items WHERE title ILIKE '%ABC%' ORDER BY id;
+SELECT id FROM text_items WHERE lower(coalesce(body,'')) LIKE '%abc%' ORDER BY id;
+SELECT id FROM text_items WHERE title LIKE '%abc!_abc%' ESCAPE '!' ORDER BY id;
+SELECT id FROM text_items WHERE title LIKE '%abc%3' ORDER BY id;
+SELECT id FROM text_items WHERE title LIKE '%试搜索%' ORDER BY id;
+SELECT id FROM text_items WHERE title LIKE '%搜索%' ORDER BY id;
+SELECT id FROM text_items WHERE title LIKE 'a_c%' ORDER BY id;
+BEGIN;
+INSERT INTO text_items VALUES (8,'abcabcabc',NULL);
+UPDATE text_items SET title='abc456' WHERE id=1;
+DELETE FROM text_items WHERE id=4;
+SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
+ROLLBACK;
+SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
+UPDATE text_items SET title=NULL WHERE id=4;
+UPDATE text_items SET title='abcABC' WHERE id=3;
+DELETE FROM text_items WHERE id=6;
+REINDEX INDEX test_gin;
+--kill
+--start
+SELECT id FROM text_items WHERE lower(title) LIKE '%abc%' ORDER BY id;
+SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
+--error 2BP01
+DROP EXTENSION pg_trgm;
+DROP INDEX test_gin, test_gin_body;
+DROP EXTENSION pg_trgm CASCADE;
+SELECT count(*) AS remaining FROM pg_class WHERE relname LIKE 'test_gin%';
+INSERT INTO text_items VALUES (9,'abc',NULL);
+SELECT id FROM text_items WHERE title ILIKE '%abc%' ORDER BY id;
+DROP TABLE text_items;
+DROP SCHEMA trig;

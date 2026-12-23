@@ -1,0 +1,20 @@
+--disable_query_log
+begin;
+create temp table alias_target(k int);
+savepoint s;
+--error 42P01
+insert into alias_target as a values (1) returning alias_target.*;
+rollback to s;
+insert into alias_target as a values (1) returning a.*;
+savepoint u;
+--error 42P01
+update alias_target as replacement set k=k+1 returning alias_target.*;
+rollback to u;
+--error 42P01
+select alias_target.* from alias_target as shadowed;
+rollback to u;
+--error 42P01
+delete from alias_target as previous returning alias_target.*;
+rollback to u;
+select * from alias_target;
+rollback;

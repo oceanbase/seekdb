@@ -72,6 +72,9 @@ pub struct Layout {
 }
 
 impl Layout {
+    // Written with each base row and column delta. The newest writer wins
+    // independently of the schema generation inherited from the base.
+    pub const WRITER_XID: u32 = u32::MAX - 1;
     pub const GENERATION: u32 = u32::MAX;
 
     pub fn new(generation: u32, columns: Vec<Column>) -> Option<Self> {
@@ -82,7 +85,7 @@ impl Layout {
         let mut previous = 0;
         for c in &columns {
             if c.id <= previous
-                || c.id == Self::GENERATION
+                || c.id >= Self::WRITER_XID
                 || c.added > generation
                 || c.dropped
                     .is_some_and(|end| end <= c.added || end > generation)
@@ -176,7 +179,7 @@ impl Layout {
         selection: Selection<'_>,
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
-        self.visit_image(row, selection, false, emit)
+        self.visit_image(row, selection, false, emit).map(drop)
     }
 
     /// Visit an image where unselected fields were omitted by the reader.
@@ -184,13 +187,22 @@ impl Layout {
         &'a self, row: &'a [u8], ids: &[u32],
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
-        self.visit_image(row, Selection::Only(ids), true, emit)
+        self.visit_image(row, Selection::Only(ids), true, emit).map(drop)
+    }
+
+    /// Decode the stored columns and the originating transaction, if selected.
+    /// Covering indexes contain column projections without transaction IDs.
+    pub fn visit_with_writer<'a>(
+        &'a self, row: &'a [u8], selected: Option<&[u32]>,
+        emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
+    ) -> Option<Option<u32>> {
+        self.visit_image(row, selected.map_or(Selection::All, Selection::Only), selected.is_some(), emit)
     }
 
     fn visit_image<'a>(
         &'a self, row: &'a [u8], selection: Selection<'_>, projected: bool,
         mut emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
-    ) -> Option<()> {
+    ) -> Option<Option<u32>> {
         let mut fields = Fields::new(row)?;
         let generation = if self.generation == 0 {
             0
@@ -216,11 +228,22 @@ impl Layout {
                 emit(c.id, value)?;
             }
         }
-        if fields.next_value()?? != (Self::GENERATION, Some(&generation.to_le_bytes()[..]))
+        let mut trailer = fields.next_value()??;
+        let writer = if trailer.0 == Self::WRITER_XID {
+            let xid = match trailer.1 {
+                Some(bytes) => Some(u32::from_le_bytes(bytes.try_into().ok()?)),
+                None => None,
+            };
+            trailer = fields.next_value()??;
+            xid
+        } else {
+            None
+        };
+        if trailer != (Self::GENERATION, Some(&generation.to_le_bytes()[..]))
             || fields.next_value()?.is_some()
         {
             return None;
         }
-        Some(())
+        Some(writer)
     }
 }

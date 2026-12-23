@@ -1,0 +1,102 @@
+sum	sum
+1700	5350
+k	m	n
+1	1	0
+1	1	0
+1	1	1
+1	1	1
+1	1	2
+1	1	2
+2	2	0
+2	2	1
+2	2	2
+NULL	NULL	0
+NULL	NULL	1
+NULL	NULL	2
+k	n
+1	1
+1	2
+1	3
+2	2
+2	3
+2	4
+NULL	NULL
+k	n
+3	3
+3	4
+3	5
+7	7
+7	8
+7	9
+QUERY PLAN
+Sort
+  Output: "*VALUES*".column1, r.m, r.n
+  Sort Key: "*VALUES*".column1, r.n
+  ->  Nested Loop
+        Output: "*VALUES*".column1, r.m, r.n
+        ->  Values Scan on "*VALUES*"
+              Output: "*VALUES*".column1
+        ->  Recursive Union
+              Output: r.m, r.n
+              Distinct: true
+              ->  Result
+                    Output: "*VALUES*".column1, 0
+              ->  WorkTable Scan on r
+                    Output: r.m, ((r.n + 1) % 3)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":12.0,"Node Type":"Sort","Output":["\"*VALUES*\".column1","r.m","r.n"],"Plans":[{"Actual Loops":1,"Actual Rows":12.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["\"*VALUES*\".column1","r.m","r.n"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"},{"Actual Loops":4,"Actual Rows":3.0,"Distinct":true,"Node Type":"Recursive Union","Output":["r.m","r.n"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":1.0,"Node Type":"Result","Output":["\"*VALUES*\".column1","0"],"Parent Relationship":"Outer"},{"Actual Loops":4,"Actual Rows":3.0,"Alias":"r","CTE Name":"r","Node Type":"WorkTable Scan","Output":["r.m","((r.n + 1) % 3)"],"Parent Relationship":"Inner"}]}]}],"Sort Key":["\"*VALUES*\".column1","r.n"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":2}}]
+QUERY PLAN
+Sort (actual rows=2.00 loops=1)
+  Sort Key: "*VALUES*".column1, r.n
+  Sort Method: heapsort  Memory: 1kB
+  ->  Nested Loop (actual rows=2.00 loops=1)
+        ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+        ->  Limit (actual rows=1.00 loops=2)
+              ->  Recursive Union (actual rows=1.00 loops=2)
+                    Distinct: false
+                    ->  Result (actual rows=1.00 loops=2)
+                    ->  WorkTable Scan on r (never executed)
+QUERY PLAN
+Sort (actual rows=0.00 loops=1)
+  Sort Key: "*VALUES*".column1, r.n
+  Sort Method: heapsort  Memory: 0kB
+  ->  Nested Loop (actual rows=0.00 loops=1)
+        ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+        ->  Recursive Union (actual rows=0.00 loops=2)
+              Distinct: false
+              ->  Result (actual rows=0.00 loops=2)
+                    Filter: ("*VALUES*".column1 < 0)
+                    Rows Removed by Filter: 1
+              ->  WorkTable Scan on r (actual rows=0.00 loops=2)
+                    Filter: (r.n < 4)
+QUERY PLAN
+Sort
+  Output: "*VALUES*".column1, "M"."Z"
+  Sort Key: "*VALUES*".column1, "M"."Z"
+  ->  Nested Loop
+        Output: "*VALUES*".column1, "M"."Z"
+        ->  Values Scan on "*VALUES*"
+              Output: "*VALUES*".column1
+        ->  Recursive Union
+              Output: "M"."Z"
+              Distinct: false
+              ->  Result
+                    Output: "*VALUES*".column1
+              ->  WorkTable Scan on "M" w
+                    Output: (w."Z" + 1)
+                    Filter: (w."Z" < 4)
+QUERY PLAN
+Sort (actual rows=8.00 loops=1)
+  Sort Key: "*VALUES*".column1, r.n
+  Sort Method: heapsort  Memory: 1kB
+  ->  Nested Loop (actual rows=8.00 loops=1)
+        ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+        ->  Recursive Union (actual rows=4.00 loops=2)
+              Distinct: false
+              Cycle: n
+              ->  Result (actual rows=1.00 loops=2)
+              ->  WorkTable Scan on r (actual rows=3.00 loops=2)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":5.0,"Node Type":"Sort","Output":["\"*VALUES*\".column1","r.n"],"Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["\"*VALUES*\".column1","r.n"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":2.5,"Distinct":false,"Node Type":"Recursive Union","Output":["r.n"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Result","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":1.5,"Join Filter":"((e.v < 4) AND (w.n = e.k))","Join Type":"Inner","Node Type":"Nested Loop","Ordered Lookup Cond":"(w.n = e.k)","Output":["e.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":2.5,"Alias":"w","CTE Name":"r","Node Type":"WorkTable Scan","Output":["w.n"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":4.0,"Alias":"e","Node Type":"Seq Scan","Output":["e.k","e.v"],"Parent Relationship":"Inner","Relation Name":"edges","Schema":"pg_temp"}],"Rows Removed by Join Filter":1.0}]}]}],"Sort Key":["\"*VALUES*\".column1","r.n"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":5.0,"Node Type":"Sort","Output":["\"*VALUES*\".column1","r.n"],"Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["\"*VALUES*\".column1","r.n"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":2.5,"Distinct":false,"Node Type":"Recursive Union","Output":["r.n"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Node Type":"Result","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":1.5,"Join Filter":"((e.v < 4) AND (w.n = e.k))","Join Type":"Inner","Node Type":"Nested Loop","Output":["e.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":2.5,"Alias":"w","CTE Name":"r","Node Type":"WorkTable Scan","Output":["w.n"],"Parent Relationship":"Outer"},{"Actual Loops":5,"Actual Rows":4.0,"Alias":"e","Node Type":"Seq Scan","Output":["e.k","e.v"],"Parent Relationship":"Inner","Relation Name":"edges","Schema":"pg_temp"}],"Rows Removed by Join Filter":8.5}]}]}],"Sort Key":["\"*VALUES*\".column1","r.n"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]

@@ -1,0 +1,8 @@
+k	evt	same	different	prior	live
+1	pre	NULL	f	t	f
+1	same_table	NULL	f	t	t
+2	changed	NULL	t	t	t
+2	pre	NULL	t	t	f
+2	same_table	NULL	t	t	t
+3	pre	t	f	t	f
+3	same_table	t	f	t	t

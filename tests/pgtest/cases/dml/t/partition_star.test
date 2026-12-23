@@ -1,0 +1,27 @@
+--disable_query_log
+SET enable_partitionwise_join=on;
+CREATE TABLE star_l (k int, v int) PARTITION BY RANGE(k);
+CREATE TABLE star_l1 PARTITION OF star_l FOR VALUES FROM (0) TO (10);
+CREATE TABLE star_l2 PARTITION OF star_l FOR VALUES FROM (10) TO (20);
+CREATE TABLE star_l3 PARTITION OF star_l FOR VALUES FROM (20) TO (30);
+CREATE TABLE star_m (k int, label text) PARTITION BY RANGE(k);
+CREATE TABLE star_m1 PARTITION OF star_m FOR VALUES FROM (1) TO (9);
+CREATE TABLE star_m2 PARTITION OF star_m FOR VALUES FROM (10) TO (20);
+CREATE TABLE star_r (k int, code int, name text) PARTITION BY RANGE(k);
+CREATE TABLE star_r1 PARTITION OF star_r FOR VALUES FROM (0) TO (10);
+CREATE TABLE star_r2 PARTITION OF star_r FOR VALUES FROM (10) TO (19);
+INSERT INTO star_l VALUES (1,0),(2,0),(3,1),(11,0),(17,0),(25,0);
+INSERT INTO star_m VALUES (1,'x'),(1,'y'),(3,'z'),(11,'w');
+INSERT INTO star_r VALUES (1,5,'a'),(2,3,'b'),(3,7,'c'),(11,8,'d'),(11,9,'e');
+CREATE INDEX ON star_m(k);
+CREATE INDEX ON star_r(k);
+ANALYZE star_l;
+ANALYZE star_m;
+ANALYZE star_r;
+SELECT l.k,m.label,r.code,r.name FROM star_l l LEFT JOIN star_m m ON l.k=m.k INNER JOIN star_r r ON l.k=r.k WHERE l.v=0 ORDER BY l.k,m.label,r.code;
+CREATE TABLE star_m3 PARTITION OF star_m DEFAULT;
+CREATE TABLE star_r3 PARTITION OF star_r DEFAULT;
+INSERT INTO star_m VALUES (25,'q');
+SELECT l.k,m.label,r.code,r.name FROM star_l l LEFT JOIN star_m m ON l.k=m.k LEFT JOIN star_r r ON l.k=r.k WHERE l.v=0 ORDER BY l.k,m.label,r.code;
+DROP TABLE star_l,star_m,star_r;
+RESET enable_partitionwise_join;

@@ -1,0 +1,19 @@
+Warnings:
+NOTICE	00000	return type ri_ctext is only a shell
+Warnings:
+NOTICE	00000	argument type ri_ctext is only a shell
+Warnings:
+NOTICE	00000	return type ri_ioint is only a shell
+Warnings:
+NOTICE	00000	argument type ri_ioint is only a shell
+a	folded	coerced
+ABC	abc	abc
+a	coerced
+1	1
+typname	typtype	typisdefined	typinput	typoutput
+ri_ctext	b	t	ri_ctext_in	ri_ctext_out
+ri_ioint	b	t	ri_ioint_in	ri_ioint_out
+Warnings:
+NOTICE	00000	drop cascades to 4 other objects
+Warnings:
+NOTICE	00000	drop cascades to 3 other objects

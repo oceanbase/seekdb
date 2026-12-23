@@ -1,0 +1,6 @@
+--disable_query_log
+create temp table wide_keys (a bigint,b bigint);
+insert into wide_keys values (1,1),(1,1),(2,4294967297),(4294967296,1),(4294967297,4294967296),(3,3),(4,4),(4294967297,2),(5,null),(null,1);
+create index on wide_keys(a,b);
+analyze wide_keys;
+select x.a,y.a from wide_keys x,wide_keys y where (x.a,y.a) in (select a+0,b+0 from wide_keys z) order by x.a,y.a;

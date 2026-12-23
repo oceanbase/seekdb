@@ -1,0 +1,19 @@
+QUERY PLAN
+[{"Plan":{"Join Type":"Inner","Node Type":"Nested Loop","Output":["results.msg"],"Plans":[{"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"},{"Node Type":"Materialize","Output":["results.msg"],"Parent Relationship":"Inner","Plans":[{"Alias":"results","Node Type":"Seq Scan","Output":["results.msg"],"Parent Relationship":"Outer","Relation Name":"results","Schema":"pg_temp"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["results.msg"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":3.0,"Node Type":"Materialize","Output":["results.msg"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"results","Node Type":"Seq Scan","Output":["results.msg"],"Parent Relationship":"Outer","Relation Name":"results","Schema":"pg_temp"}]}]}}]
+QUERY PLAN
+Nested Loop (actual rows=0.00 loops=1)
+  Output: results.msg
+  ->  Result (actual rows=0.00 loops=1)
+        Output: 1
+        Filter: false
+        Rows Removed by Filter: 1
+  ->  Materialize (never executed)
+        Output: results.msg
+        ->  Seq Scan on pg_temp.results (never executed)
+              Output: results.msg
+?column?	count
+pending	0
+?column?	count
+results	3

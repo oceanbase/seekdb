@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE batches(id int PRIMARY KEY, items int[]);
+INSERT INTO batches VALUES (1,'{2,1,2}'),(2,'{4}'),(3,'{}');
+CREATE TABLE extras(parent_id int, value int);
+INSERT INTO extras VALUES (1,3),(1,2),(2,5);
+SELECT x,n FROM unnest(ARRAY(SELECT id FROM batches ORDER BY id DESC)) WITH ORDINALITY AS u(x,n) ORDER BY n;
+SELECT x FROM unnest((SELECT items FROM batches WHERE id=2)) AS u(x);
+SELECT b.id,(SELECT array_agg(DISTINCT x) FROM unnest(array_cat(b.items,
+ ARRAY(SELECT e.value FROM extras e WHERE e.parent_id=b.id))) AS u(x)) AS combined FROM batches b ORDER BY b.id;
+SELECT b.id,u.x FROM batches b LEFT JOIN LATERAL unnest(ARRAY(
+ SELECT value FROM extras WHERE parent_id=b.id)) AS u(x) ON true ORDER BY b.id,u.x;
+SELECT x,(SELECT max(id) FROM batches) AS last_id FROM unnest(ARRAY(SELECT id FROM batches)) AS u(x) ORDER BY x;
+SELECT x FROM generate_series((SELECT min(id) FROM batches),(SELECT max(id) FROM batches)) AS u(x) ORDER BY x;
+SELECT x FROM unnest((SELECT items FROM batches WHERE id=4)) AS u(x);
+SELECT x FROM unnest(CASE WHEN true THEN '{9}'::int[] ELSE (SELECT items FROM batches) END) AS u(x);
+--error 21000
+SELECT x FROM unnest((SELECT items FROM batches)) AS u(x);
+SELECT b.id,CASE WHEN b.id=1 THEN 0 ELSE (
+ SELECT max(x) FROM unnest((SELECT p.items FROM batches p WHERE p.id=b.id OR b.id=1)) AS u(x)
+) END AS picked FROM batches b ORDER BY b.id;
+BEGIN;
+UPDATE batches b SET items=CASE WHEN b.id=3 THEN b.items ELSE (
+ SELECT array_agg(DISTINCT x) FROM unnest(array_cat(b.items,ARRAY(
+ SELECT e.value FROM extras e JOIN batches p ON e.parent_id=p.id WHERE p.id=b.id))) AS u(x)) END;
+SELECT id,items FROM batches ORDER BY id;
+ROLLBACK;
+SELECT id,items FROM batches ORDER BY id;
+DROP TABLE batches,extras;

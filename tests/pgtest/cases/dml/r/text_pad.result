@@ -1,0 +1,12 @@
+i	label
+0	row-0000
+1	row-0001
+2	row-0002
+lhs	rhs	short
+界🙂界🙂界猫	🙂猫甲乙	🙂
+leading_pad	trailing_pad
+[  z]	[x  ]
+negative	clipped	unchanged
+0	ab	abc
+n1	n2	n3
+t	t	t

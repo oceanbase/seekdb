@@ -1,0 +1,19 @@
+--disable_query_log
+BEGIN;
+SELECT int8inc(7),int8dec(-1),int8inc_any(0,1),int8dec_any(9,NULL::text);
+SELECT int4_avg_accum('{2,8}',-5), int4_avg_accum_inv('{2,8}',5), int2_avg_accum('[0:1]={2,8}',3::int2);
+SELECT int2int4_sum('{0,0}'), int8_avg('{3,5}'), int8_avg('{0,0}'), int8_avg('{5,-7}');
+CREATE AGGREGATE u_avg (sfunc=int4_avg_accum,basetype=int4,stype=_int8,finalfunc=int8_avg,initcond1='{0,0}');
+CREATE AGGREGATE u_sum (sfunc1=int4pl,basetype=int4,stype1=int4,initcond1='0');
+CREATE AGGREGATE u_cnt (*) (parallel=safe,sfunc=int8inc,stype=int8,initcond='0');
+CREATE AGGREGATE u_count (sfunc=int8inc,basetype='ANY',stype=int8,initcond='0');
+CREATE AGGREGATE u_cnt ("any") (sfunc=int8inc_any,support=int8inc_support,stype=int8,initcond='0');
+CREATE TEMP TABLE u_rows (n int, v text);
+INSERT INTO u_rows VALUES (1,'one'),(NULL,'two'),(3,NULL),(4,'four');
+SELECT u_avg(n),u_sum(n),u_cnt(*),u_count(*),u_cnt(n),u_cnt(v) FROM u_rows;
+SELECT u_avg(n),u_sum(n),u_cnt(*),u_count(*),u_cnt(n),u_cnt(v) FROM u_rows WHERE false;
+SELECT n,u_cnt(v) OVER (ORDER BY n),u_avg(n) OVER (ORDER BY n) FROM u_rows ORDER BY n;
+SELECT pronargs,proparallel,prosupport FROM pg_proc WHERE proname='u_cnt' ORDER BY pronargs;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT u_cnt(n) OVER (RANGE BETWEEN CURRENT ROW AND CURRENT ROW) c FROM u_rows) t WHERE c=1;
+SELECT * FROM (SELECT u_cnt(n) OVER (ORDER BY n) c FROM u_rows) t WHERE c<=1;
+ROLLBACK;

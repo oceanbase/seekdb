@@ -14,49 +14,51 @@
 
 use binding::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DateOrder {
-    Mdy,
-    Dmy,
-    Ymd,
+pub(crate) use sql_types::postgres::DateOrder;
+
+struct LiteralConverter(DateOrder, bool);
+
+pub(super) fn converter(order: DateOrder, history: bool) -> &'static dyn TemporalConverter {
+    let variants = match order {
+        DateOrder::Dmy => &[LiteralConverter(DateOrder::Dmy, false), LiteralConverter(DateOrder::Dmy, true)],
+        DateOrder::Mdy => &[LiteralConverter(DateOrder::Mdy, false), LiteralConverter(DateOrder::Mdy, true)],
+        DateOrder::Ymd => &[LiteralConverter(DateOrder::Ymd, false), LiteralConverter(DateOrder::Ymd, true)],
+    };
+    &variants[usize::from(history)]
 }
 
-impl DateOrder {
-    pub(super) fn from_style(style: &str) -> Self {
-        match style.split_once(", ").map(|(_, order)| order) {
-            Some("DMY") => Self::Dmy,
-            Some("YMD") => Self::Ymd,
-            _ => Self::Mdy,
-        }
-    }
-
-    pub(super) fn converter(self) -> &'static dyn TemporalConverter {
-        match self {
-            Self::Dmy => &Self::Dmy,
-            Self::Mdy => &Self::Mdy,
-            Self::Ymd => &Self::Ymd,
-        }
-    }
-
-    fn date(self, text: &str) -> Option<chrono::NaiveDate> {
-        let format = match (text.find(['-', '/', '.'])?, self) {
-            (4, _) | (_, Self::Ymd) => "%Y-%m-%d",
-            (_, Self::Mdy) => "%m-%d-%Y",
-            (_, Self::Dmy) => "%d-%m-%Y",
+impl LiteralConverter {
+    fn date(&self, text: &str) -> Option<chrono::NaiveDate> {
+        let format = match (text.find(['-', '/', '.'])?, self.0) {
+            (4, _) | (_, DateOrder::Ymd) => "%Y-%m-%d",
+            (_, DateOrder::Mdy) => "%m-%d-%Y",
+            (_, DateOrder::Dmy) => "%d-%m-%Y",
         };
         chrono::NaiveDate::parse_from_str(&text.replace(['/', '.'], "-"), format).ok()
     }
 }
 
-impl TemporalConverter for DateOrder {
+impl TemporalConverter for LiteralConverter {
+    fn has_zone_history(&self) -> bool { self.1 }
+
+    fn date_order(&self) -> DateOrder {
+        self.0
+    }
+
     fn convert(
         &self,
         kind: TemporalKind,
         text: &[u8],
     ) -> Result<TemporalValue, TemporalConversionError> {
+        if kind == TemporalKind::DateTime {
+            if let Some(value) = values::Temporal::parse_timestamp_infinity(text) {
+                return Ok(TemporalValue::Valid { value, scale: 0 });
+            }
+        }
         let text = std::str::from_utf8(text).map_err(|_| TemporalConversionError::Invalid)?;
         if text.trim().eq_ignore_ascii_case("epoch") {
-            return Ok(TemporalValue::Valid { value: 0, scale: 0 });
+            let value = if kind == TemporalKind::DateTime { -sql_types::postgres::timestamp::UNIX_OFFSET } else { 0 };
+            return Ok(TemporalValue::Valid { value, scale: 0 });
         }
         let (date, clock) = text
             .split_once(' ')
@@ -70,14 +72,15 @@ impl TemporalConverter for DateOrder {
                     .num_days(),
                 0,
             ),
-            (TemporalKind::DateTime, Some(clock)) => {
+            (TemporalKind::DateTime, clock) => {
+                let clock = clock.unwrap_or("00:00:00");
                 let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M:%S%.f")
                     .map_err(|_| TemporalConversionError::Invalid)?;
                 let digits = clock
                     .split_once('.')
                     .map_or(0, |(_, fraction)| fraction.len().min(6));
                 (
-                    date.and_time(time).and_utc().timestamp_micros(),
+                    date.and_time(time).and_utc().timestamp_micros() - sql_types::postgres::timestamp::UNIX_OFFSET,
                     digits as i16,
                 )
             }
@@ -87,37 +90,34 @@ impl TemporalConverter for DateOrder {
     }
 }
 
-pub(super) struct StatementClock {
-    zone: chrono_tz::Tz,
-}
+/// A statement keeps its setting even if the session is subsequently changed.
+#[derive(Clone)]
+pub struct StatementClock(pub(super) variables::TimeZone);
 
 impl StatementClock {
-    pub(super) fn new(zone: chrono_tz::Tz) -> Self {
-        Self { zone }
-    }
+    pub const UTC: Self = Self(variables::TimeZone::Utc);
 }
 
 impl values::TimestampTimeZone for StatementClock {
+    fn abbreviation_at_utc(&self, seconds: i64) -> Option<String> {
+        match &self.0 {
+            variables::TimeZone::Named { zone, .. } => zone.abbreviation_at_utc(seconds),
+            _ => self.0.wall_clock_zone(seconds).map(|(_, label)| label),
+        }
+    }
+
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
-        use chrono::Offset;
-        let time = chrono::DateTime::from_timestamp(seconds, 0).ok_or(values::Error::InvalidTemporal)?;
-        Ok(time
-            .with_timezone(&self.zone)
-            .offset()
-            .fix()
-            .local_minus_utc())
+        match &self.0 {
+            variables::TimeZone::Named { zone, .. } => zone.offset_at_utc(seconds),
+            variables::TimeZone::Fixed { east, .. } => Ok(*east),
+            variables::TimeZone::Utc | variables::TimeZone::Gmt => Ok(0),
+        }
     }
 
     fn offset_at_local(&self, seconds: i64) -> Result<i32, values::Error> {
-        use chrono::{Offset, TimeZone};
-        let local = chrono::DateTime::from_timestamp(seconds, 0)
-            .ok_or(values::Error::InvalidTemporal)?
-            .naive_utc();
-        let offset = self
-            .zone
-            .offset_from_local_datetime(&local)
-            .latest()
-            .ok_or(values::Error::UnexpectedTimeZoneTransition)?;
-        Ok(offset.fix().local_minus_utc())
+        match &self.0 {
+            variables::TimeZone::Named { zone, .. } => zone.offset_at_local(seconds),
+            _ => self.offset_at_utc(seconds),
+        }
     }
 }

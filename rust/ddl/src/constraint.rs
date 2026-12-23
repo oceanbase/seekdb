@@ -155,7 +155,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 .iter()
                 .position(|c| c.name == declaration.name)
                 .ok_or(catalog::Error::MissingColumn)?;
-            expressions.push((slot, (declaration.bind)(target, slot)?));
+            let value = (declaration.bind)(target, slot)?;
+            // Compare after the inherited expressions have been remapped
+            // to the same child attributes, regardless of parent order.
+            if let Some((_, existing)) = expressions.iter().find(|(index, _)| *index == slot) {
+                if existing != &value {
+                    return Err(catalog::Error::GenerationConflict(
+                        std::str::from_utf8(declaration.name)?.into()).into());
+                }
+            } else {
+                expressions.push((slot, value));
+            }
         }
         self.with_catalog(|catalog| Ok(catalog.stage_generated(target, expressions)?))
     }

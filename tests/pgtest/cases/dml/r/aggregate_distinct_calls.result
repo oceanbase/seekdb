@@ -1,0 +1,17 @@
+g	count	sum	avg	count
+1	3	6	2.0000000000000000	2
+2	0	NULL	NULL	1
+count	count	array_agg
+3	4	{1,2}
+string_agg	string_agg
+A-A-b+c	c,b,A
+string_agg	sum
+A/A	0
+count	sum	string_agg
+0	NULL	NULL
+var_pop	sum	bool_or
+0.6666666666666666	6	t
+string_agg
+a,ab,abcd
+string_agg
+a,ab,abcd

@@ -36,7 +36,11 @@ impl View for Snapshot {
 
     fn lock_activity(&self) -> error::Result<catalog_storage::LockSnapshot> {
         let snapshot = self.view.lock_activity().map_err(crate::TransactionError::classify)?;
-        let owners = snapshot.owners.into_iter().map(|(id, pid)| (id.0, pid)).collect();
+        let owners = snapshot.owners.into_iter().map(|owner| catalog_storage::LockOwner {
+            id: owner.id.0,
+            client_id: owner.client_id,
+            waiting_for: owner.waiting_for.map(|(holder, since)| (holder.0, since)),
+        }).collect();
         let objects = snapshot.objects.into_iter()
             .filter(|lock| lock.object.kind == transaction::ObjectLockKind::Table)
             .map(|lock| catalog_storage::RelationLock {
@@ -56,7 +60,17 @@ impl View for Snapshot {
                 fast_path: lock.fast_path,
                 waiting_since: lock.waiting_since,
             }).collect();
-        Ok(catalog_storage::LockSnapshot { owners, objects })
+        let advisory = snapshot.advisory.into_iter().map(|lock| {
+            let (class_id, object_id, sub_id) = match lock.key {
+                transaction::AdvisoryKey::Single(key) => ((key >> 32) as u32, key as u32, 1),
+                transaction::AdvisoryKey::Pair(a, b) => (a as u32, b as u32, 2),
+            };
+            catalog_storage::AdvisoryLock {
+                database: lock.database, client_id: lock.client_id,
+                class_id, object_id, sub_id, shared: lock.shared, waiting_since: lock.waiting_since,
+            }
+        }).collect();
+        Ok(catalog_storage::LockSnapshot { owners, objects, advisory })
     }
 
     fn version(&self) -> u64 {
@@ -65,14 +79,21 @@ impl View for Snapshot {
     fn cache_generation(&self, slot: u16) -> Option<u64> {
         self.cache_generation(slot)
     }
-    fn has_transaction_writes(&self) -> bool {
-        self.has_transaction_writes()
-    }
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>> {
         Ok(self
             .tablets
             .read_layout(METADATA_TABLET, tablet, &self.view)?)
     }
+    fn inserted_here(&self, tablet: TabletId, key: &[u8]) -> error::Result<bool> {
+        if !self.written_by_owner(tablet, key)? {
+            return Ok(false);
+        }
+        let committed = self.view.committed_at(self.version())
+            .map_err(crate::TransactionError::classify)?;
+        let read = self.tablets.pin_read(tablet, &committed)?;
+        Ok(read.get_many(&[key])?.pop().flatten().is_none())
+    }
+
     fn get(&self, tablet: TabletId, key: &[u8]) -> error::Result<Option<Vec<u8>>> {
         let read = self.tablets.pin_read(tablet, &self.view)?;
         Ok(read
@@ -204,11 +225,19 @@ impl<'a> CatalogTransaction<'a> {
 }
 
 impl Edit for CatalogTransaction<'_> {
+    fn writer_xid(&self) -> u32 {
+        self.tx.0.writer_id().0 as u32
+    }
+
     fn is_read_only(&self) -> bool {
         self.tx.is_read_only()
     }
     fn view(&self) -> error::Result<Box<dyn View>> {
         Ok(Box::new(self.engine.catalog_snapshot(self.tx)?))
+    }
+    fn wait_for_relation_holders(&self, relation: NonZeroU64, mode: ObjectLockMode) -> error::Result<()> {
+        Ok(self.engine.engine.wait_for_relation_holders(&self.tx.0, relation, crate::access::transaction_lock_mode(mode))
+            .map_err(crate::TransactionError::classify)?)
     }
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()> {
         Ok(self.engine.lock_object(self.tx, object, mode, nowait)?)
@@ -290,50 +319,107 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 }
 
+fn visit_index_keys(
+    source: &crate::TabletRead,
+    keys: &BTreeSet<Vec<u8>>,
+    mut visit: impl FnMut(&[u8], &[u8]) -> error::Result<()>,
+) -> error::Result<()> {
+    let mut remaining = keys.iter().map(Vec::as_slice);
+    loop {
+        let batch: Vec<_> = remaining.by_ref().take(128).collect();
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for (key, row) in batch.iter().zip(source.get_many(&batch)?) {
+            if let Some(row) = row {
+                visit(key, &row.value)?;
+            }
+        }
+    }
+}
+
 impl NewIndex for StagedTablet<'_> {
     fn backfill(
         self,
-        table: TabletId,
-        revision: NonZeroU64,
+        source: catalog_storage::IndexSource,
         unique: bool,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()> {
+        let catalog_storage::IndexSource { tablet, revision, concurrent_lock } = source;
+        let storage = self.storage;
         let tx = self.tx;
-        // Fence stale writers before scanning the caller's latest private changes.
-        self.storage
-            .stage_tablet_write_revision(tx, table, revision)?;
-        let snapshot = self.storage.catalog_snapshot(tx)?;
-        let source = self.storage.read(table, &snapshot, None)?;
-        let rows = source.scan(ScanRange {
+        let tracking = if let Some(lock) = concurrent_lock {
+            let changes = storage.engine.track_index_changes(&tx.0, tablet, lock.id)
+                .map_err(crate::TransactionError::classify)?;
+            Some((lock, changes))
+        } else {
+            storage.stage_tablet_write_revision(tx, tablet, revision)?;
+            None
+        };
+
+        let insert = |statement: &crate::Statement, primary: &[u8], row: &[u8], entries: storage_row::IndexRows| {
+            for entry in entries {
+                let value = entry.value_or(primary);
+                let mutation = if unique {
+                    Mutation::insert(&entry.key, value)
+                } else {
+                    Mutation::put(&entry.key, value)
+                };
+                if let Err(error) = self.write(statement, mutation) {
+                    let error = error::Error::from(error);
+                    if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
+                        return duplicate(self.id(), primary, row, error);
+                    }
+                    return Err(error);
+                }
+                crate::catalog_step("backfill");
+            }
+            Ok(())
+        };
+
+        let snapshot = storage.catalog_snapshot(tx)?;
+        let initial = storage.read(tablet, &snapshot, None)?;
+        let rows = initial.scan(ScanRange {
             lower: Unbounded,
             upper: Unbounded,
             reverse: false,
             limit: usize::MAX,
         })?;
-        self.storage
-            .catalog_transaction(tx)
-            .run_statement(|statement| {
-                for row in rows {
-                    let (primary, row) = row?;
-                    if let Some(entry) = project(&primary, &row.value)? {
-                        let value = entry.value_or(&primary);
-                        let mutation = if unique {
-                            Mutation::insert(&entry.key, value)
-                        } else {
-                            Mutation::put(&entry.key, value)
-                        };
-                        if let Err(error) = self.write(statement, mutation) {
-                            let error = error::Error::from(error);
-                            if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
-                                return duplicate(self.id(), &primary, &row.value, error);
-                            }
-                            return Err(error);
-                        }
-                        crate::catalog_step("backfill");
-                    }
+        let transaction = storage.catalog_transaction(tx);
+        transaction.run_statement(|statement| {
+            for row in rows {
+                let (primary, row) = row?;
+                insert(statement, &primary, &row.value, project(&primary, &row.value)?)?;
+            }
+            Ok(())
+        })?;
+
+        let Some((lock, changes)) = tracking else { return Ok(()) };
+        // Keep the index private until the final lock drains writers. The
+        // revision fence excludes stale write plans after publication.
+        storage.lock_object(tx, lock, ObjectLockMode::Share, false)?;
+        storage.stage_tablet_write_revision(tx, tablet, revision)?;
+        let keys = changes.finish();
+        if keys.is_empty() {
+            return Ok(());
+        }
+        // Remove all old entries before inserting any new ones. Two rows
+        // can exchange unique values while the initial scan is running.
+        transaction.run_statement(|statement| {
+            visit_index_keys(&initial, &keys, |primary, row| {
+                for entry in project(primary, row)? {
+                    self.write(statement, Mutation::delete(&entry.key))?;
                 }
                 Ok(())
             })
+        })?;
+        let latest = storage.catalog_snapshot(tx)?;
+        let current = storage.read(tablet, &latest, None)?;
+        transaction.run_statement(|statement| {
+            visit_index_keys(&current, &keys, |primary, row| {
+                insert(statement, primary, row, project(primary, row)?)
+            })
+        })
     }
 }

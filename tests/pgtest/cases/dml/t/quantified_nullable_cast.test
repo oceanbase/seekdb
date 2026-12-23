@@ -1,0 +1,16 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE words (w text);
+CREATE TEMP TABLE ids (n integer not null);
+INSERT INTO words VALUES ('0'),('1'),('5'),(NULL);
+INSERT INTO ids VALUES (1),(2);
+CREATE FUNCTION word_or_null(int4) RETURNS text AS 'SELECT CASE WHEN $1 <> 0 THEN $1::varchar END' LANGUAGE sql IMMUTABLE STRICT;
+CREATE CAST (int4 AS text) WITH FUNCTION word_or_null(int4) AS IMPLICIT;
+EXPLAIN (COSTS OFF) SELECT * FROM words WHERE w NOT IN (SELECT n FROM ids);
+SELECT * FROM words WHERE w NOT IN (SELECT n FROM ids);
+INSERT INTO ids VALUES (0);
+SELECT * FROM words WHERE w NOT IN (SELECT n FROM ids);
+SELECT * FROM words WHERE w IN (SELECT n FROM ids);
+DELETE FROM ids;
+SELECT * FROM words WHERE w NOT IN (SELECT n FROM ids);
+ROLLBACK;

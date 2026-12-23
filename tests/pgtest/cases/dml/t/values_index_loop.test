@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table postings(code int,kind int,seq int,tag name);
+insert into postings select i%2032,i%5,i,'sample' from generate_series(1,2048) i;
+create index posting_key on postings(code);
+analyze postings;
+explain (costs off) select * from postings where (code,kind) in (values (3,3),(1,1),(4,9),(8,3)) order by code;
+select code,kind,seq from postings where (code,kind) in (values(3,3),(1,1),(1,1),(4,9),(3,0),(8,3),(3,null),(null,3)) order by code,seq;
+explain (costs off) select * from postings where code in (values (1),(2) offset 1);
+select code,kind,seq from postings where code in (values (1),(2) offset 1) order by seq;
+select code,kind,seq from postings where code in (values (2),(1),(1) order by 1 limit 2) order by seq;
+select code,kind,seq from postings where code in (values (2),(1),(1) order by 1 desc limit 2) order by seq;
+select code,kind,seq from postings where code in (select i*i from (values(3),(2),(3)) t(i)) order by seq;
+set enable_indexscan=off;
+select code,kind,seq from postings where (code,kind) in (values(3,3),(1,1),(1,1),(4,9),(3,0),(8,3),(3,null),(null,3)) order by code,seq;
+reset enable_indexscan;

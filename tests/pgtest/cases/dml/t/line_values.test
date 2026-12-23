@@ -1,0 +1,19 @@
+--disable_query_log
+create table slopes(idx integer primary key, l line);
+insert into slopes values(1,'{2,-2,0}'), (2,'(1,5),(3,5)'),(3,line(point '(4,0)',point '(4,8)'));
+--kill
+--start
+select l, l = line '{1,-1,0}' as diagonal from slopes order by idx;
+select line '[(2,3),(1,2)]' as rising, line '{NaN,1,2}' = line '{NaN,1,2}' as same;
+select pg_input_is_valid('{0,0,1}', 'line') as degenerate, pg_input_is_valid('1,2,3,4', 'line') as valid;
+select message, sql_error_code from pg_input_error_info('1,2,1,2','line');
+--error 22P02
+select '{0,0,1}'::line;
+--error 22023
+select line(point '(2,3)',point '(2,3)');
+--error 22003
+select line '{1,1,1e400}';
+drop table slopes;
+set extra_float_digits = -3;
+select line '{1.234567890123456,1,0}' as rounded;
+reset extra_float_digits;

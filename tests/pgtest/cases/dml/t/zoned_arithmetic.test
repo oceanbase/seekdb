@@ -1,0 +1,12 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+SELECT to_timestamp(0) AS epoch, to_timestamp(946684800.125) AS fraction, to_timestamp('-infinity'::float8) AS past;
+--error 22008
+SELECT to_timestamp('NaN'::float8);
+SELECT date_add('2021-03-13 17:00Z'::timestamptz, interval '1 day', 'America/New_York') AS spring,
+       date_subtract('2021-11-07 17:00Z'::timestamptz, interval '1 day', 'America/New_York') AS fall;
+SELECT '2011-03-27 02:30 MSK'::timestamptz AS abbreviation, '2011-03-27 02:30 Europe/Moscow'::timestamptz AS region;
+SELECT timestamp '2011-03-27 02:30' AT TIME ZONE 'MSK' AS gap, '2023-06-01 12:00 IST'::timestamptz AS fixed;
+SET TIME ZONE 'Asia/Kathmandu';
+SELECT to_timestamp(0) AT LOCAL AS old_local, timezone(timestamp '2000-01-01') AS new_local;
+RESET TIME ZONE;

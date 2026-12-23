@@ -1,0 +1,27 @@
+--disable_query_log
+SELECT jsonb_array_length('[1, null, ["a","b"], {"k":1}]') AS n, json_array_length('  [null,1e1000]') AS raw_n, jsonb_array_length(NULL) AS missing;
+SELECT '[1e1000]'::json AS original;
+--error 22P02
+SELECT json_array_length('[] extra');
+--error 22P02
+SELECT json_array_length('[1,]');
+CREATE TABLE messages (id int PRIMARY KEY, items jsonb CHECK (jsonb_array_length(items) <= 2));
+INSERT INTO messages VALUES (1, '[]'), (2, '[{},null]');
+--error 23514
+INSERT INTO messages VALUES (3, '[1,2,3]');
+SELECT id, jsonb_array_length(items) AS n FROM messages ORDER BY id;
+--error 22023
+SELECT jsonb_array_length('null');
+--error 22023
+SELECT json_array_length('{}');
+SELECT * FROM jsonb_each_text('{"zz":null,"b":1,"a":"quote","aa":[2,3],"b":12345678901234567890123456789,"ccc":{"x":true}}');
+SELECT * FROM jsonb_object_keys('{"long":false,"b":2,"a":1}');
+SELECT count(*) AS n FROM jsonb_each_text(NULL);
+SELECT count(*) AS n FROM jsonb_object_keys('{}');
+--error 22023
+SELECT * FROM jsonb_each_text('[]');
+--error 22023
+SELECT * FROM jsonb_object_keys('false');
+--error 22023
+SELECT * FROM jsonb_object_keys('[]');
+DROP TABLE messages;

@@ -7,4 +7,6 @@ SELECT l.id,r.id FROM l_keys l, r_keys r WHERE r.k=l.x OR l.y=r.k OR r.k=l.z ORD
 SELECT l.id,r.id FROM l_keys l LEFT JOIN r_keys r ON r.k=l.x OR r.k=l.y ORDER BY l.id,r.id;
 SELECT count(*) FROM l_keys l, r_keys r WHERE r.k=l.x OR r.id=l.y;
 SELECT count(*) FROM l_keys l LEFT JOIN r_keys r ON r.k=l.x WHERE r.k=l.y OR r.k=l.z;
+EXPLAIN (COSTS OFF) SELECT l.id,r.id FROM l_keys l LEFT JOIN r_keys r ON r.k=l.x OR r.k=l.y ORDER BY l.id,r.id;
+EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT l.id,r.id FROM l_keys l LEFT JOIN r_keys r ON r.k=l.x OR r.k=l.y ORDER BY l.id,r.id;
 DROP TABLE l_keys,r_keys;

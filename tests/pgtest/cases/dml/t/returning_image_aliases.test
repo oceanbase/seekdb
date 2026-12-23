@@ -1,0 +1,23 @@
+--disable_query_log
+begin;
+create temp table rr(k int, v text);
+savepoint a;
+--error 42601
+insert into rr default values returning with (nonsuch as other) *;
+rollback to a;
+--error 42712
+insert into rr default values returning with (new as rr) *;
+rollback to a;
+--error 42601
+insert into rr default values returning with (old as o, new as n, old as z) *;
+rollback to a;
+--error 42601
+insert into rr default values returning with (old as o, new as n, new as z) *;
+rollback to a;
+--error 42712
+insert into rr default values returning with (old as x, new as x) *;
+rollback to a;
+insert into rr values (1,'alpha') returning with (old as o, new as n) o.*,n.*, *;
+update rr set v='beta' returning with(new as prev,old as next) next.k, next.v, prev.k, prev.v;
+delete from rr returning with(old as previous) previous.k,new.v,previous,new;
+rollback;

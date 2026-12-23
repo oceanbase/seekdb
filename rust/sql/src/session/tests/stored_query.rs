@@ -14,13 +14,19 @@
 
 //! Exercise the internal catalog representation before a SQL view exists.
 use super::{database, query, Config, Instance, Session};
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::{Binder, StatementCatalog};
 use ::query::{codec, ColumnRef, Expr, Function, Query};
 use ::sql_types::postgres::builtins::procedure;
 use catalog::Oid;
 use parser::{parse, ParseMode, SqlMode, StackBounds};
 use std::sync::Arc;
 use values::ScalarValue;
+
+fn encoded_procedure(oid: Oid, operator: Option<Oid>) -> String {
+    let routine = ::sql_types::postgres::routines::routine(oid).unwrap();
+    let reference = ::query::ProcedureRef { operator, ..routine.into() };
+    serde_json::to_string(&reference).unwrap()
+}
 
 fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalog::Error>> {
     let db = database(instance.main.engine());
@@ -29,18 +35,19 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
     let resolver = db
         .resolver(&snapshot)
         .with_search_path(catalog::SearchPath::new(&path, "root"));
-    let lookup = Snapshot::new(
-        |name: &catalog_types::TableName<'_>| {
-            let table = db
-                .find_table(&snapshot, std::str::from_utf8(name.name).unwrap())?
-                .ok_or(catalog::Error::TableNotFound)?;
-            Ok(catalog_types::RelationLookup::Table(
-                table.into_descriptor()?.metadata(),
-            ))
-        },
-        Parameters::Simple,
-        resolver,
-    );
+    struct Sources<'a>(Binder<'a>, catalog::Resolver<'a, 'a>);
+    impl StatementCatalog for Sources<'_> {
+        fn binder(&self) -> &Binder<'_> { &self.0 }
+
+        fn lookup_source(&self, name: &catalog_types::TableName<'_>) -> error::Result<catalog_types::RelationLookup> {
+            let relation = self.1.relation(catalog::TableName {
+                schema: std::str::from_utf8(name.schema).unwrap(),
+                table: std::str::from_utf8(name.name).unwrap(),
+            })?.ok_or(catalog::Error::TableNotFound)?;
+            Ok(catalog_types::RelationLookup::Table(relation.scan_definition()?.columns))
+        }
+    }
+    let lookup = Sources(Binder::simple(resolver), resolver);
     let parsed = parse(
         sql,
         SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() },
@@ -146,12 +153,12 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     assert_eq!((procedure.oid, procedure.operator), (procedure::INT84EQ, Some(Oid(416))));
 
     let encoded = std::str::from_utf8(&bytes).unwrap();
-    let original = format!("[{},416]", procedure::INT84EQ);
+    let original = encoded_procedure(procedure::INT84EQ, Some(Oid(416)));
     for invalid in [
         // Wrong input types, a direct call, and a non-comparison operator.
-        format!("[{},98]", procedure::TEXTEQ),
-        format!("[{},null]", procedure::INT84EQ),
-        format!("[{},688]", procedure::INT84PL),
+        encoded_procedure(procedure::TEXTEQ, Some(Oid(98))),
+        encoded_procedure(procedure::INT84EQ, None),
+        encoded_procedure(procedure::INT84PL, Some(Oid(688))),
     ] {
         let definition = encoded.replace(&original, &invalid);
         assert_ne!(encoded, definition);
@@ -447,7 +454,7 @@ fn aggregate_transition_and_initial_state_follow_the_visible_catalog() {
     let Expr::Aggregate(call) = &restored.projection[1].expression else {
         panic!("expected count(*)")
     };
-    assert_eq!(call.function.oid, procedure::COUNT_STAR);
+    assert_eq!(call.function.unwrap().oid, procedure::COUNT_STAR);
     assert_eq!(query(&mut session, grouped).unwrap(), expected(8, 9));
     assert_eq!(query(&mut session, "SELECT count(*) FROM items WHERE id=0").unwrap(),
                [vec![ScalarValue::bigint(10)]]);
@@ -483,8 +490,8 @@ fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
     assert_eq!(tree.projection.len(), expected.len());
     for (item, expected) in tree.projection.iter().zip(expected) {
         let Expr::Aggregate(call) = &item.expression else { panic!("expected aggregate") };
-        assert_eq!(call.function.oid, expected);
-        assert_eq!(call.function.operator, None);
+        assert_eq!(call.function.unwrap().oid, expected);
+        assert_eq!(call.function.unwrap().operator, None);
     }
     let window = store(&instance, b"SELECT row_number() OVER ()").unwrap();
     let tree = load(&instance, &window).unwrap();
@@ -494,8 +501,8 @@ fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
     // count(*) also returns int8 without arguments, but is not a window procedure.
     let encoded = String::from_utf8(window).unwrap();
     let invalid = encoded.replace(
-        &format!("[{},null]", procedure::ROW_NUMBER),
-        &format!("[{},null]", procedure::COUNT_STAR),
+        &encoded_procedure(procedure::ROW_NUMBER, None),
+        &encoded_procedure(procedure::COUNT_STAR, None),
     );
     assert_ne!(invalid, encoded);
     assert!(matches!(load(&instance, invalid.as_bytes()), Err(codec::Error::InvalidDefinition)));
@@ -626,6 +633,32 @@ fn stored_casts_check_identity_signatures_and_typmod_functions() {
 }
 
 #[test]
+fn stored_conditions_reject_untyped_operands_and_illegal_cast_contexts() {
+    use ::sql_types::postgres::routines::Coercion;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let bytes = store(&instance, b"SELECT 1::smallint WHERE true").unwrap();
+    let db = database(instance.main.engine());
+    let snapshot = instance.main.engine().snapshot(None).unwrap();
+    let resolver = db.resolver(&snapshot);
+
+    let mut invalid = load(&instance, &bytes).unwrap();
+    invalid.filter = vec![::query::Predicate::Truth(Expr::Null)];
+    assert!(matches!(codec::encode(invalid, &resolver), Err(codec::Error::InvalidDefinition)));
+
+    let mut changed = load(&instance, &bytes).unwrap();
+    let Expr::Call { function: Function::CatalogCast { context, .. }, .. } =
+        &mut changed.projection[0].expression else { panic!("expected a narrowing cast") };
+    *context = Coercion::Implicit;
+    assert!(matches!(codec::encode(changed, &resolver), Err(codec::Error::InvalidDefinition)));
+
+    let text = String::from_utf8(bytes).unwrap();
+    let damaged = text.replace(r#""context":"Explicit""#, r#""context":"Implicit""#);
+    assert_ne!(damaged, text);
+    assert!(matches!(load(&instance, damaged.as_bytes()), Err(codec::Error::InvalidDefinition)));
+}
+
+#[test]
 fn stored_calls_validate_decimal_declarations_before_planning() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
@@ -639,7 +672,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
         Some((6, 2))
     );
     let encoded = String::from_utf8(bytes).unwrap();
-    assert!(encoded.starts_with("Q8\n"));
+    assert!(encoded.starts_with("Q9\n"));
     let numeric = r#"{"oid":1700,"typmod":393222,"collation":0}"#;
     for invalid in [
         // Precision zero with scale two.
@@ -872,8 +905,8 @@ fn stored_calls_are_checked_and_rewritten_inside_conditional_branches() {
 
     let encoded = String::from_utf8(bytes).unwrap();
     let invalid = encoded.replace(
-        &format!("[{},null]", procedure::ABS_INT4),
-        &format!("[{},null]", procedure::LOWER),
+        &encoded_procedure(procedure::ABS_INT4, None),
+        &encoded_procedure(procedure::LOWER, None),
     );
     assert_ne!(encoded, invalid);
     assert!(matches!(

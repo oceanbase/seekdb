@@ -1,0 +1,20 @@
+--disable_query_log
+begin;
+create temporary table rx(a int,b int);
+create temporary table ry(k int);
+insert into ry values(2),(4);
+insert into rx values(1,3),(2,4);
+savepoint s;
+select b,(select max(ry.k+rx.b) from ry) from rx;
+rollback to s;
+select b,(select max(k) from ry where k<rx.b) from rx;
+rollback to s;
+select b,(select max(rx.b+x) from generate_series(1,10) x) from rx;
+rollback to s;
+update rx set b=b+1 returning b,(select max(k) from ry where k<rx.b);
+rollback to s;
+update rx set b=b+1 returning b,(select rx.b+1);
+rollback to s;
+update rx set b=b+1 returning b,(select old.b+1),(select new.b-1);
+rollback to s;
+rollback;

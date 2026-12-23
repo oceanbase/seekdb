@@ -107,9 +107,12 @@ impl EnumMembers {
 
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
+    AnonymousRecord(Vec<(String, SqlType)>),
+    Range { oid: Oid, subtype: Oid },
     Composite {
         oid: Oid,
     },
+    EnumArray { oid: Oid, element: SqlType },
     RecordArray {
         oid: Oid,
         element: Oid,
@@ -117,6 +120,7 @@ pub enum TypeInfo {
     Domain {
         oid: Oid,
         base: SqlType,
+        native_size: Option<i16>,
     },
     NamedEnum {
         oid: Oid,
@@ -143,12 +147,60 @@ impl SqlType {
         self.0.definition()
     }
 
+    pub fn range(oid: Oid, subtype: Oid) -> Option<Self> {
+        (user_defined(oid) && subtype != Oid::INVALID && oid != subtype)
+            .then(|| Self::shared(TypeInfo::Range { oid, subtype }))
+    }
+
+    pub fn range_subtype(&self) -> Option<Oid> {
+        match self.type_info() {
+            Some(TypeInfo::Range { subtype, .. }) => Some(*subtype),
+            _ => None,
+        }
+    }
+
+    /// A row produced by a subquery has no pg_class identity. Keep its
+    /// ordered names with the types so consumers can resolve (row).field.
+    pub fn anonymous_record(fields: Vec<(String, SqlType)>) -> Option<Self> {
+        fields.iter().all(|(name, ty)| !name.as_bytes().contains(&0) && ty.supports_value())
+            .then(|| Self::shared(TypeInfo::AnonymousRecord(fields)))
+    }
+
+    pub fn record_fields(&self) -> Option<&[(String, SqlType)]> {
+        match self.type_info() {
+            Some(TypeInfo::AnonymousRecord(fields)) => Some(fields),
+            _ => None,
+        }
+    }
+
     pub fn composite(oid: Oid) -> Option<Self> {
         user_defined(oid).then(|| Self::shared(TypeInfo::Composite { oid }))
     }
 
     pub fn is_composite(&self) -> bool {
         matches!(self.type_info(), Some(TypeInfo::Composite { .. }))
+    }
+
+    pub fn enum_array(oid: Oid, element: SqlType) -> Option<Self> {
+        (user_defined(oid) && element.is_named_enum() && oid != element.oid())
+            .then(|| Self::shared(TypeInfo::EnumArray { oid, element }))
+    }
+
+    pub fn enum_element(&self) -> Option<&SqlType> {
+        match self.type_info()? {
+            TypeInfo::EnumArray { element, .. } => Some(element),
+            _ => None,
+        }
+    }
+
+    /// An enum array stores member identities, independent of label changes.
+    pub fn enum_array_text(&self, stored: &str) -> Option<String> {
+        let members = self.enum_element()?.enum_members()?;
+        let mut array = crate::postgres::Array::parse(stored, Oid::TEXT_ARRAY)?;
+        for item in array.elements.iter_mut().flatten() {
+            *item = members.label(Oid(item.parse().ok()?))?.to_owned();
+        }
+        Some(array.to_string())
     }
 
     pub fn record_array(oid: Oid, element: Oid) -> Option<Self> {
@@ -166,12 +218,28 @@ impl SqlType {
     pub fn domain(oid: Oid, base: Self) -> Option<Self> {
         // A domain may name an array without a local value codec. Keep
         // its base identity for catalog lookup and dependency tracking.
-        let valid_base = base.builtin().is_some()
+        let valid_base = base.builtin().is_some() || base.is_named_enum()
             || matches!(base.type_info(), Some(
-                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::Opaque { .. }
+                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::EnumArray { .. } | TypeInfo::Opaque { .. }
             ));
         (user_defined(oid) && oid != base.oid() && valid_base)
-            .then(|| Self::shared(TypeInfo::Domain { oid, base }))
+            .then(|| Self::shared(TypeInfo::Domain { oid, base, native_size: None }))
+    }
+
+    // Native datums use the bytea storage codec but retain their own wire identity.
+    pub fn native_fixed(oid: Oid, size: i16) -> Option<Self> {
+        (user_defined(oid) && size > 0).then(|| Self::shared(TypeInfo::Domain {
+            oid,
+            base: Self::varbinary(size as u32),
+            native_size: Some(size),
+        }))
+    }
+
+    pub fn native_size(&self) -> Option<i16> {
+        match self.type_info() {
+            Some(TypeInfo::Domain { native_size, .. }) => *native_size,
+            _ => None,
+        }
     }
 
     pub fn is_domain(&self) -> bool {

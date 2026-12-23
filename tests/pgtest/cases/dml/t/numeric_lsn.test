@@ -1,0 +1,15 @@
+--disable_query_log
+select pg_lsn(18446744073709551615::numeric),pg_lsn(0.4),pg_lsn(0.5),pg_lsn(1.5);
+select pg_lsn(-0.4);
+--error 22023
+select pg_lsn(-1::numeric);
+--error 22023
+select pg_lsn(18446744073709551615.5);
+--error 0A000
+select pg_lsn('NaN'::numeric);
+--error 0A000
+select pg_lsn('inf'::numeric);
+--error 0A000
+select pg_lsn('-inf'::numeric);
+--error 42846
+select 1::numeric::pg_lsn;

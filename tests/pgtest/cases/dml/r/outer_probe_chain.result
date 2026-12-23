@@ -1,0 +1,14 @@
+k	alt	k	tag
+1	11	1	a
+1	11	1	b
+2	12	2	NULL
+3	13	3	NULL
+4	14	4	NULL
+5	15	5	original
+k	tag	k
+1	a	1
+1	b	1
+2	NULL	NULL
+3	NULL	NULL
+4	NULL	NULL
+5	original	5

@@ -128,6 +128,10 @@ pub(super) fn bind(
 pub(super) fn view_options<'a>(
     view: &parser::ViewDefinition<'a>,
 ) -> error::Result<Vec<RelationOption<'a>>> {
+    if view.recursive && !matches!(view.check, parser::ViewCheck::None) {
+        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            "WITH CHECK OPTION not supported on recursive views").at_offset(view.query.span().end).into());
+    }
     let mut options = bind_options(view.options, false, Target::View)?;
     let value = match view.check {
         parser::ViewCheck::None => return Ok(options),

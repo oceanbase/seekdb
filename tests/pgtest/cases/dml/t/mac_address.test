@@ -1,0 +1,30 @@
+--disable_query_log
+create table devices(port integer, addr macaddr, eui macaddr8);
+insert into devices values(1,'a:b:0:0:f:1','0000.0001.0203'), (2,'0a0b00-000f02','0a0b00000f02'),(3,null,null);
+create index by_addr on devices(addr);
+create index by_eui on devices using hash(eui);
+--kill
+--start
+select addr, addr::macaddr8 as expanded, eui, eui::macaddr as shortened from devices order by port;
+select addr, addr < '0a:0b:00:00:0f:02' as earlier, trunc(addr) as vendor from devices order by addr;
+select port, ~addr as inverted, macaddr8_set7bit(eui) as local_addr from devices where eui='00:00:00:ff:fe:01:02:03';
+select pg_input_is_valid('10:12-34:56:78:9a', 'macaddr8') as mixed, pg_input_is_valid('0011:2233:4455','macaddr') as groups;
+--error 22003
+select '100:00:00:00:00:00'::macaddr;
+--error 22P02
+select 'no-such-address'::macaddr8;
+--error 22003
+select macaddr8 '00:11:22:33:44:55:66:77'::macaddr;
+select '+01:23:45:67:89:ab'::macaddr;
+--error 22003
+select '-1:23:45:67:89:ab'::macaddr;
+--error 22P02
+select '+1:23:45:67:89:ab'::macaddr8;
+set enable_seqscan = off;
+update devices set eui='00:01:02:03:04:05' where port=2;
+select port from devices where eui='00:01:02:03:04:05';
+select count(*) as old_address from devices where eui='0a:0b:00:00:0f:02';
+delete from devices where eui='00:01:02:03:04:05';
+select count(*) as removed from devices where eui='00:01:02:03:04:05';
+reset enable_seqscan;
+drop table devices;

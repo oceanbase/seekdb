@@ -1,0 +1,155 @@
+v	sum	avg	count
+0	2145	2.5029171528588098	857
+1	2145	2.5000000000000000	858
+2	2144	2.5017502917152859	857
+3	2143	2.5005834305717620	857
+4	2142	2.4994165694282380	857
+5	2141	2.4982497082847141	857
+6	2140	2.4970828471411902	857
+NULL	8	2.6666666666666667	3
+QUERY PLAN
+Sort (actual rows=8.00 loops=1)
+  Output: gw_1.v, sum(gw_1.k), avg(gw_1.k), count(*)
+  Sort Key: gw_1.v, sum(gw_1.k)
+  Sort Method: heapsort  Memory: 3kB
+  ->  Finalize GroupAggregate (actual rows=8.00 loops=1)
+        Output: gw_1.v, sum(gw_1.k), avg(gw_1.k), count(*)
+        Group Key: gw_1.v
+        ->  Gather Merge (actual rows=45.00 loops=1)
+              Workers Planned: 2
+              Workers Launched: 2
+              ->  Sort (actual rows=22.50 loops=2)
+                    Sort Key: gw_1.v
+                    Sort Method: heapsort  Memory: 7kB
+                    ->  Parallel Append (actual rows=22.50 loops=2)
+                          ->  Partial HashAggregate (actual rows=7.50 loops=2)
+                                Output: gw_1.v, PARTIAL sum(gw_1.k), PARTIAL avg(gw_1.k), PARTIAL count(*)
+                                Group Key: gw_1.v
+                                ->  Parallel Seq Scan on public.gw_b gw_1 (actual rows=1500.50 loops=2)
+                                      Output: gw_1.v, gw_1.k, gw_1.k
+                          ->  Partial HashAggregate (actual rows=7.50 loops=2)
+                                Output: gw.v, PARTIAL sum(gw.k), PARTIAL avg(gw.k), PARTIAL count(*)
+                                Group Key: gw.v
+                                ->  Parallel Seq Scan on public.gw_a gw (actual rows=1000.50 loops=2)
+                                      Output: gw.v, gw.k, gw.k
+                          ->  Partial HashAggregate (actual rows=7.50 loops=2)
+                                Output: gw_2.v, PARTIAL sum(gw_2.k), PARTIAL avg(gw_2.k), PARTIAL count(*)
+                                Group Key: gw_2.v
+                                ->  Parallel Seq Scan on public.gw_c gw_2 (actual rows=500.50 loops=2)
+                                      Output: gw_2.v, gw_2.k, gw_2.k
+k	array_agg	sum	count
+0	{0,1,2,3,4,5,6,NULL}	3003	1001
+1	{0,1,2,3,4,5,6}	3001	1000
+2	{0,1,2,3,4,5,6}	3000	1000
+3	{0,1,2,3,4,5,6,NULL}	2999	1001
+4	{0,1,2,3,4,5,6}	2998	1000
+5	{0,1,2,3,4,5,6,NULL}	2997	1001
+QUERY PLAN
+Sort (actual rows=6.00 loops=1)
+  Sort Key: gw_1.k, array_agg(DISTINCT gw_1.v)
+  Sort Method: heapsort  Memory: 2kB
+  ->  Gather (actual rows=6.00 loops=1)
+        Workers Planned: 2
+        Workers Launched: 2
+        ->  Parallel Append (actual rows=3.00 loops=2)
+              ->  GroupAggregate (actual rows=3.00 loops=1)
+                    Output: gw_1.k, array_agg(DISTINCT gw_1.v), sum(gw_1.v), count(*)
+                    Group Key: gw_1.k
+                    ->  Sort (actual rows=3001.00 loops=1)
+                          Output: gw_1.k, gw_1.v, gw_1.v
+                          Sort Key: gw_1.k, gw_1.v
+                          Sort Method: heapsort  Memory: 333kB
+                          ->  Seq Scan on public.gw_b gw_1 (actual rows=3001.00 loops=1)
+                                Output: gw_1.k, gw_1.v, gw_1.v
+              ->  GroupAggregate (actual rows=2.00 loops=1)
+                    Output: gw.k, array_agg(DISTINCT gw.v), sum(gw.v), count(*)
+                    Group Key: gw.k
+                    ->  Sort (actual rows=2001.00 loops=1)
+                          Output: gw.k, gw.v, gw.v
+                          Sort Key: gw.k, gw.v
+                          Sort Method: heapsort  Memory: 190kB
+                          ->  Seq Scan on public.gw_a gw (actual rows=2001.00 loops=1)
+                                Output: gw.k, gw.v, gw.v
+              ->  GroupAggregate (actual rows=1.00 loops=1)
+                    Output: gw_2.k, array_agg(DISTINCT gw_2.v), sum(gw_2.v), count(*)
+                    Group Key: gw_2.k
+                    ->  Sort (actual rows=1001.00 loops=1)
+                          Output: gw_2.k, gw_2.v, gw_2.v
+                          Sort Key: gw_2.k, gw_2.v
+                          Sort Method: heapsort  Memory: 95kB
+                          ->  Seq Scan on public.gw_c gw_2 (actual rows=1001.00 loops=1)
+                                Output: gw_2.k, gw_2.v, gw_2.v
+k	sum	avg	sum	count
+0	3003	3.0030000000000000	3003	1001
+1	3001	3.0010000000000000	4001	1000
+2	3000	3.0000000000000000	5000	1000
+3	2999	2.9990000000000000	5999	1001
+4	2998	2.9980000000000000	6998	1000
+5	2997	2.9970000000000000	7997	1001
+QUERY PLAN
+Sort (actual rows=6.00 loops=1)
+  Output: gw_1.k, sum(gw_1.v), avg(gw_1.v), sum((gw_1.k + gw_1.v)), count(*)
+  Sort Key: gw_1.k, sum(gw_1.v)
+  Sort Method: heapsort  Memory: 2kB
+  ->  Finalize GroupAggregate (actual rows=6.00 loops=1)
+        Output: gw_1.k, sum(gw_1.v), avg(gw_1.v), sum((gw_1.k + gw_1.v)), count(*)
+        Group Key: gw_1.k
+        ->  Gather Merge (actual rows=9.00 loops=1)
+              Output: gw_1.k, PARTIAL sum(gw_1.v), PARTIAL avg(gw_1.v), PARTIAL sum((gw_1.k + gw_1.v)), PARTIAL count(*)
+              Workers Planned: 2
+              Workers Launched: 2
+              ->  Sort (actual rows=4.50 loops=2)
+                    Output: gw_1.k, PARTIAL sum(gw_1.v), PARTIAL avg(gw_1.v), PARTIAL sum((gw_1.k + gw_1.v)), PARTIAL count(*)
+                    Sort Key: gw_1.k
+                    Sort Method: heapsort  Memory: 2kB
+                    ->  Partial HashAggregate (actual rows=4.50 loops=2)
+                          Output: gw_1.k, PARTIAL sum(gw_1.v), PARTIAL avg(gw_1.v), PARTIAL sum((gw_1.k + gw_1.v)), PARTIAL count(*)
+                          Group Key: gw_1.k
+                          ->  Result (actual rows=3001.50 loops=2)
+                                Output: gw_1.k, gw_1.v, gw_1.v, (gw_1.k + gw_1.v)
+                                ->  Parallel Append (actual rows=3001.50 loops=2)
+                                      ->  Seq Scan on public.gw_b gw_1 (actual rows=3001.00 loops=1)
+                                            Output: k, v
+                                      ->  Parallel Seq Scan on public.gw_a gw (actual rows=1000.50 loops=2)
+                                            Output: k, v
+                                      ->  Parallel Seq Scan on public.gw_c gw_2 (actual rows=500.50 loops=2)
+                                            Output: k, v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Sort","Output":["gw_1.k","sum(gw_1.v)","avg(gw_1.v)","sum((gw_1.k + gw_1.v))","count(*)"],"Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Group Key":["gw_1.k"],"Node Type":"Aggregate","Output":["gw_1.k","sum(gw_1.v)","avg(gw_1.v)","sum((gw_1.k + gw_1.v))","count(*)"],"Parent Relationship":"Outer","Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Gather Merge","Output":["gw_1.k","PARTIAL sum(gw_1.v)","PARTIAL avg(gw_1.v)","PARTIAL sum((gw_1.k + gw_1.v))","PARTIAL count(*)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":2,"Actual Rows":4.5,"Node Type":"Sort","Output":["gw_1.k","PARTIAL sum(gw_1.v)","PARTIAL avg(gw_1.v)","PARTIAL sum((gw_1.k + gw_1.v))","PARTIAL count(*)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":2,"Actual Rows":4.5,"Group Key":["gw_1.k"],"Node Type":"Aggregate","Output":["gw_1.k","PARTIAL sum(gw_1.v)","PARTIAL avg(gw_1.v)","PARTIAL sum((gw_1.k + gw_1.v))","PARTIAL count(*)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":2,"Actual Rows":3001.5,"Node Type":"Result","Output":["gw_1.k","gw_1.v","gw_1.v","(gw_1.k + gw_1.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":2,"Actual Rows":3001.5,"Node Type":"Append","Parallel Aware":true,"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3001.0,"Alias":"gw_1","Node Type":"Seq Scan","Output":["k","v"],"Parent Relationship":"Member","Relation Name":"gw_b","Schema":"public"},{"Actual Loops":2,"Actual Rows":1000.5,"Alias":"gw","Node Type":"Seq Scan","Output":["k","v"],"Parallel Aware":true,"Parent Relationship":"Member","Relation Name":"gw_a","Schema":"public"},{"Actual Loops":2,"Actual Rows":500.5,"Alias":"gw_2","Node Type":"Seq Scan","Output":["k","v"],"Parallel Aware":true,"Parent Relationship":"Member","Relation Name":"gw_c","Schema":"public"}]}]}],"Strategy":"Hashed"}],"Sort Key":["gw_1.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":2}],"Workers Launched":2,"Workers Planned":2}],"Strategy":"Sorted"}],"Sort Key":["gw_1.k","sum(gw_1.v)"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":2}}]
+v	sum	avg	sum	count
+0	2145	2.5029171528588098	2145	857
+1	2145	2.5000000000000000	3003	858
+2	2144	2.5017502917152859	3858	857
+3	2143	2.5005834305717620	4714	857
+4	2142	2.4994165694282380	5570	857
+5	2141	2.4982497082847141	6426	857
+6	2140	2.4970828471411902	7282	857
+NULL	8	2.6666666666666667	NULL	3
+QUERY PLAN
+Sort (actual rows=8.00 loops=1)
+  Output: gw_1.v, sum(gw_1.k), avg(gw_1.k), sum((gw_1.k + gw_1.v)), count(*)
+  Sort Key: gw_1.v, sum(gw_1.k)
+  Sort Method: heapsort  Memory: 3kB
+  ->  Finalize GroupAggregate (actual rows=8.00 loops=1)
+        Output: gw_1.v, sum(gw_1.k), avg(gw_1.k), sum((gw_1.k + gw_1.v)), count(*)
+        Group Key: gw_1.v
+        ->  Gather Merge (actual rows=16.00 loops=1)
+              Output: gw_1.v, PARTIAL sum(gw_1.k), PARTIAL avg(gw_1.k), PARTIAL sum((gw_1.k + gw_1.v)), PARTIAL count(*)
+              Workers Planned: 2
+              Workers Launched: 2
+              ->  Sort (actual rows=8.00 loops=2)
+                    Output: gw_1.v, PARTIAL sum(gw_1.k), PARTIAL avg(gw_1.k), PARTIAL sum((gw_1.k + gw_1.v)), PARTIAL count(*)
+                    Sort Key: gw_1.v
+                    Sort Method: heapsort  Memory: 3kB
+                    ->  Partial HashAggregate (actual rows=8.00 loops=2)
+                          Output: gw_1.v, PARTIAL sum(gw_1.k), PARTIAL avg(gw_1.k), PARTIAL sum((gw_1.k + gw_1.v)), PARTIAL count(*)
+                          Group Key: gw_1.v
+                          ->  Result (actual rows=3001.50 loops=2)
+                                Output: gw_1.v, gw_1.k, gw_1.k, (gw_1.k + gw_1.v)
+                                ->  Parallel Append (actual rows=3001.50 loops=2)
+                                      ->  Seq Scan on public.gw_b gw_1 (actual rows=3001.00 loops=1)
+                                            Output: k, v
+                                      ->  Seq Scan on public.gw_a gw (actual rows=2001.00 loops=1)
+                                            Output: k, v
+                                      ->  Seq Scan on public.gw_c gw_2 (actual rows=1001.00 loops=1)
+                                            Output: k, v

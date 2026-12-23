@@ -21,7 +21,9 @@ use values::ScalarValue;
 
 pub struct StatisticsSample {
     relation: crate::Relation,
+    attributes: Vec<Attribute>,
     definitions: Vec<Statistics>,
+    indexes: Vec<Oid>,
     capacity: usize,
     random: RandomState,
     count: u64,
@@ -31,6 +33,11 @@ pub struct StatisticsSample {
 impl StatisticsSample {
     pub fn relation(&self) -> &crate::Relation {
         &self.relation
+    }
+
+    /// Build the physical-to-logical attribute mapping once per leaf.
+    pub fn leaf_mapping(&self, leaf: &crate::Relation) -> Result<crate::Relation, Error> {
+        leaf.clone().under_parent(self.relation.codec())
     }
 
     pub fn observe(&mut self, row: &[ScalarValue]) {
@@ -62,15 +69,15 @@ impl StatisticsSample {
 }
 
 impl CatalogEdit<'_> {
-    pub fn statistics_sample(
+    pub(in crate::edit) fn statistics_sample(
         &self,
-        edit: &TableEdit,
+        edit: &MaintenanceTarget,
         columns: &[&str],
     ) -> Result<Option<StatisticsSample>, Error> {
         let read = self.writer().read;
         let mut definitions = Vec::new();
         let mut target = 0;
-        for row in read.children::<Statistics>(Oid(3379), edit.table().oid)? {
+        for row in read.children::<Statistics>(Oid(3379), edit.class.oid)? {
             if row.stxstattarget == Some(0) {
                 continue;
             }
@@ -88,14 +95,40 @@ impl CatalogEdit<'_> {
             target = target.max(row.stxstattarget.unwrap_or(100));
             definitions.push(row);
         }
-        if definitions.is_empty() {
+        let mut indexes = Vec::new();
+        if columns.is_empty() {
+            for index in edit.heap.iter().flat_map(|table| &table.indexes) {
+                if index.ready && (index.predicate.is_some()
+                    || index.parts.iter().any(|p| matches!(p, crate::IndexPart::Expression(..))))
+                {
+                    indexes.push(index.oid);
+                    target = target.max(100);
+                }
+            }
+        }
+        let attributes: Vec<_> = read.attributes(edit.class.oid)?.into_iter()
+            .filter(|a| a.attisdropped == 0 && a._virtual == 0 && a.attstattarget != Some(0))
+            .filter(|a| columns.is_empty() || columns.contains(&a.attname.as_str()))
+            .filter(|a| matches!(a.atttypid, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::FLOAT4
+                | Oid::FLOAT8 | Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BOOL | Oid::NUMERIC))
+            .collect();
+        for attr in &attributes {
+            target = target.max(attr.attstattarget.unwrap_or(100));
+        }
+        if edit.parent.is_none() && definitions.is_empty() && indexes.is_empty() && attributes.is_empty() {
             return Ok(None);
         }
-        let relation = read.cached_relation(&edit.before, || read.open(&edit.before))?;
+        let relation = if edit.class.relkind == "p" {
+            read.open_partition_scan(&edit.class, read.column_schema(&edit.class)?, true, &[], Default::default())?
+        } else {
+            read.cached_relation(&edit.class, || read.open(&edit.class))?
+        };
         let capacity = 300 * target as usize;
         Ok(Some(StatisticsSample {
             relation,
+            attributes,
             definitions,
+            indexes,
             capacity,
             random: RandomState::new(),
             count: 0,
@@ -108,12 +141,55 @@ impl CatalogEdit<'_> {
         sample: StatisticsSample,
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<u64> {
+        let w = self.writer();
+        // Use the same predicate and key projection as the index build.
+        // For partial indexes estimate the population from matching tuples.
+        for id in &sample.indexes {
+            let target = sample.relation.index_target(*id)?;
+            let codec = sample.relation.codec();
+            let mut matches = 0u64;
+            for row in &sample.rows {
+                let primary = row_store::row_key(codec, row)?;
+                let entries = target.entries_with_notice(codec, &primary, row, notice)?;
+                matches += u64::from(!entries.is_empty());
+            }
+            let old = w.read.require::<Class>(*id)?;
+            let mut new = old.clone();
+            new.reltuples = (sample.count as f32 * matches as f32 / sample.rows.len().max(1) as f32).into();
+            if new != old {
+                w.change(Some(&old), Some(&new))?;
+                w.invalidate_relation(*id)?;
+            }
+        }
         if sample.rows.is_empty() {
             return Ok(0);
         }
-        let w = self.writer();
+        let columns = sample.relation.codec().columns();
+        let mut changed = None;
+        for attr in &sample.attributes {
+            let slot = columns.iter().position(|col| col.id == attr._id as u64)
+                .ok_or(Error::InvalidCatalog)?;
+            let mut dim = Dimension::new(attr.attnum as i16, columns[slot].column_type.sql_type.clone());
+            for row in &sample.rows {
+                dim.push(&row[slot])?;
+            }
+            let mut data = dim.column_stats(w.read, attr, sample.count, &sample.rows, slot)?;
+            data.stainherit = sample.relation.is_partitioned().into();
+            let prior = w.read.get::<Statistic>(data._key)?;
+            if prior.as_ref() != Some(&data) {
+                w.change(prior.as_ref(), Some(&data))?;
+                changed = Some(attr.attrelid);
+            }
+        }
+        if let Some(oid) = changed {
+            w.invalidate_relation(oid)?;
+        }
         for definition in &sample.definitions {
-            let data = definition.analyze(w.read, &sample, notice)?;
+            let mut data = definition.analyze(w.read, &sample, notice)?;
+            if sample.relation.is_partitioned() {
+                data._key = StatisticsData::key_for(definition.oid, true);
+                data.stxdinherit = 1;
+            }
             let prior = w.read.get::<StatisticsData>(data._key)?;
             if prior.as_ref() != Some(&data) {
                 w.change(prior.as_ref(), Some(&data))?;
@@ -195,8 +271,9 @@ impl StatisticsData {
 
     pub(crate) fn validate(&self, read: Reader<'_>) -> Result<(), Error> {
         let definition = read.require::<Statistics>(self.stxoid)?;
-        if self.stxdinherit != 0
-            || self._key != Self::key_for(self.stxoid, false)
+        let inherited = read.require::<Class>(definition.stxrelid)?.relkind == "p";
+        if self.stxdinherit != i64::from(inherited)
+            || self._key != Self::key_for(self.stxoid, inherited)
             || self.stxdexpr.is_some() != definition.stxexprs.is_some()
             || self.stxdndistinct.is_some() != definition.stxkind.contains('d')
             || self.stxddependencies.is_some() && !definition.stxkind.contains('f')

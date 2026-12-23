@@ -1,0 +1,11 @@
+merge_action	x	y	old	new	id	v	first
+UPDATE	1	A	(1,a,A)	(1,A,A)	1	A	A
+DELETE	2	B	(2,,)	NULL	2	NULL	NULL
+UPDATE	NULL	NULL	(4,d,D)	(4,unmatched,UNMATCHED)	4	unmatched	UNMATCHED
+INSERT	3	C	NULL	(3,empty,EMPTY)	3	empty	EMPTY
+k	v
+1	A
+3	empty
+4	unmatched
+a	b
+1	0

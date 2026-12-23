@@ -1,0 +1,10 @@
+--disable_query_log
+SELECT interval '0s' AS zero, interval '-2s' AS negative, interval '0.5s' AS fractional;
+SELECT interval '1h 2m 3s' AS mixed, interval '1 hour 2s' AS partial_units, interval '2 secs' AS spaced;
+SELECT interval '1 HR 2 mins 3 Sec 4ms' AS expanded, interval '1m' AS minute_unit, interval '1 mon' AS month_unit;
+--error 22007
+SELECT interval '1s 2 seconds';
+--error 22007
+SELECT interval '1.5s 1ms';
+--error 22007
+SELECT interval '1secjunk';

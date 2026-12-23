@@ -1,0 +1,16 @@
+a	own	stored_id	virtual_id
+-2	f	child_oid	child_oid
+1	t	parent_oid	parent_oid
+a	own	stored_id	virtual_id
+-3	t	renamed_oid	renamed_oid
+-2	f	child_oid	child_oid
+1	t	renamed_oid	renamed_oid
+a	own	stored_id	virtual_id
+-1	f	copied_oid	copied_oid
+column_name	generation_expression
+own	(tableoid = 'renamed_oid'::regclass)
+stored_id	tableoid
+virtual_id	tableoid
+conname	conkey
+oid_checks_check	{1,-6}
+oid_checks_tableoid_check	{-6}

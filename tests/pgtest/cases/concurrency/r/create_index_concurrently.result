@@ -1,0 +1,21 @@
+missing
+0
+QUERY PLAN
+Bitmap Heap Scan on posting
+  Recheck Cond: (lower(v) ~~ '%alpha%'::text)
+  ->  Bitmap Index Scan on posting_search
+        Index Cond: (lower(v) ~~ '%alpha%'::text)
+id
+1
+3
+deleted
+0
+id
+3
+id
+1
+failed_index
+0
+id
+1
+3

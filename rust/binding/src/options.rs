@@ -112,7 +112,7 @@ pub(crate) fn bind_query_hints(
             _ => items.push(QueryHint::AccessPath(bind_access_path_hint(hint, maximum_length)?)),
         }
     }
-    Some(QueryHints { name: query_block_name(hints, maximum_length).to_vec(), items, enable_hidden_rowid })
+    Some(QueryHints { name: query_block_name(hints, maximum_length).to_vec(), items, enable_hidden_rowid, from_collapse_limit: None })
 }
 
 #[derive(Debug)]
@@ -129,6 +129,7 @@ pub fn bind_select_options(
     let mut all = false;
     for node in syntax {
         match node.kind() {
+            NodeKind::Distinct if options.distinct => return Err(SelectOptionError::ConflictingQuantifiers),
             NodeKind::Distinct => options.distinct = true,
             NodeKind::All => all = true,
             NodeKind::StraightJoin => options.straight_join = true,

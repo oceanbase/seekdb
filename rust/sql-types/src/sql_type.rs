@@ -50,9 +50,10 @@ impl SqlType {
     pub fn supports_value(&self) -> bool {
         self.is_null()
             || self.builtin().is_some_and(Oid::supports_value)
-            || self.is_named_enum()
+            || self.is_named_enum() || self.enum_element().is_some()
             || self.is_composite()
-            || self.record_element().is_some()
+            || self.record_fields().is_some()
+            || self.record_element().is_some() || self.range_subtype().is_some()
             || (self.is_domain() && self.base_type().supports_value())
     }
 
@@ -63,8 +64,8 @@ impl SqlType {
             Some(Oid::BOOL) => Some(IntegerWidth::I8),
             Some(Oid::INT2) => Some(IntegerWidth::I16),
             Some(Oid::INT4) => Some(IntegerWidth::I32),
-            Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE
-                | Oid::XID | Oid::XID8 | Oid::PG_LSN | Oid::CID | Oid::TID | Oid::MONEY | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => Some(IntegerWidth::I64),
+            Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGCONFIG
+                | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_LSN | Oid::CID | Oid::TID | Oid::MONEY | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => Some(IntegerWidth::I64),
             _ => None,
         }
     }
@@ -125,22 +126,25 @@ impl SqlType {
                 | Oid::VARCHAR
                 | Oid::CHAR
                 | Oid::ANY
+                | Oid::ANYARRAY
                 | Oid::UNKNOWN
                 | Oid::PG_NODE_TREE
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
-                | Oid::INT4_ARRAY | Oid::INT2_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::NAME_ARRAY
-                | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
+                | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::TID_ARRAY | Oid::UUID_ARRAY | Oid::BYTEA_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::INT2_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::NAME_ARRAY
+                | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY
+                | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
                 | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
-                | Oid::INET | Oid::CIDR | Oid::POINT | Oid::BOX | Oid::LSEG | Oid::PATH
-                | Oid::POLYGON | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::VOID
+                | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
+                | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
+                | Oid::POLYGON | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::JSONPATH_ARRAY | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::RECORD_ARRAY | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::VOID
         ) && !self.is_lob()
     }
     pub fn is_varbinary(&self) -> bool {
         self.is_binary_string() && !self.is_lob()
     }
     pub fn is_text(&self) -> bool {
-        self.is_char() || self.is_varchar() || self.is_text_lob() || self.is_composite() || self.record_element().is_some()
+        self.is_char() || self.is_varchar() || self.is_text_lob() || self.is_composite() || self.enum_element().is_some() || self.record_element().is_some() || self.range_subtype().is_some()
     }
     pub fn is_text_lob(&self) -> bool {
         self.oid() == Oid::TEXT && self.is_lob()
@@ -155,7 +159,7 @@ impl SqlType {
         self.0.lob_size()
     }
     pub fn is_binary_string(&self) -> bool {
-        self.oid() == Oid::BYTEA
+        matches!(self.oid(), Oid::BYTEA | Oid::UUID | Oid::MACADDR | Oid::MACADDR8 | Oid::BIT | Oid::VARBIT)
     }
 
     #[inline]
@@ -247,7 +251,13 @@ impl SqlType {
 
     #[inline]
     pub const fn binary_width(&self) -> Option<u32> {
-        if matches!(self.builtin(), Some(Oid::BYTEA)) {
+        if let Some(ty @ (Oid::UUID | Oid::MACADDR | Oid::MACADDR8)) = self.builtin() {
+            Some(ty.len_bytes() as u32)
+        } else if matches!(self.builtin(), Some(Oid::BIT | Oid::VARBIT)) {
+            // In row images each bit is one digit. Unbounded columns are
+            // still subject to the physical row limit at encoding time.
+            Some(if self.0.typmod() < 0 { i32::MAX as u32 } else { self.0.typmod() as u32 })
+        } else if matches!(self.builtin(), Some(Oid::BYTEA)) {
             self.0.width()
         } else {
             None

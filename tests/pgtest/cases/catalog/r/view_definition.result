@@ -26,5 +26,7 @@ regproc_name	25
 relname	attname	attnum
 stats	k	1
 stats	next_value	2
+Warnings:
+NOTICE	00000	drop cascades to view reporting.stats
 relname
 rulename

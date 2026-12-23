@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT variance(a),var_samp(a),var_pop(a),stddev(a),stddev_samp(a),stddev_pop(a) FROM (VALUES (1::int),(2),(3),(NULL)) v(a);
+SELECT variance(a),var_samp(a),var_pop(a),stddev(a),stddev_samp(a),stddev_pop(a) FROM (VALUES (32767::smallint),(-30000::smallint)) v(a);
+SELECT variance(a),var_samp(a),var_pop(a),stddev(a),stddev_samp(a),stddev_pop(a) FROM (VALUES (9223372036854775807::bigint),(9223372036854775806::bigint),(9223372036854775807::bigint)) v(a);
+SELECT variance(a),var_samp(a),var_pop(a),stddev(a),stddev_samp(a),stddev_pop(a) FROM (VALUES (1),(NULL)) v(a);
+SELECT variance(a),var_samp(a),var_pop(a),stddev(a),stddev_samp(a),stddev_pop(a) FROM (VALUES (NULL::int),(NULL)) v(a);
+SELECT pg_typeof(variance(a)),variance(a),variance(a::bigint),avg(a::numeric) FROM (SELECT i%10000 a FROM generate_series(0,39999) i) q;

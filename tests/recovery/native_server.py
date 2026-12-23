@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 import os
@@ -10,12 +11,14 @@ import re
 import secrets
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import time
+from uuid import UUID
 
 import psycopg
-from psycopg.pq import TransactionStatus
+from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
 
 
 def wait_for_log(process, log, pattern):
@@ -72,10 +75,49 @@ def connect(port, password, database=None, **startup):
                            autocommit=True, connect_timeout=3, prepare_threshold=None, **startup)
 
 
+def check_named_time_zones(client):
+    # pgcli sends a quoted identifier after comparing SHOW with the client zone.
+    client.execute('SET TIME ZONE "Asia/Shanghai"')
+    assert client.info.parameter_status("TimeZone") == "Asia/Shanghai"
+    client.execute("BEGIN")
+    client.execute("SET LOCAL TIME ZONE 'America/New_York'")
+    assert client.info.parameter_status("TimeZone") == "America/New_York"
+    for month, hours in ((1, -5), (7, -4)):
+        instant = datetime(2024, month, 1, 12, tzinfo=timezone.utc)
+        for binary in (False, True):
+            value, = client.execute("SELECT %s::timestamptz", (instant,), binary=binary).fetchone()
+            assert value == instant and value.utcoffset() == timedelta(hours=hours)
+    client.execute("ROLLBACK")
+    assert client.info.parameter_status("TimeZone") == "Asia/Shanghai"
+    client.execute("RESET TIME ZONE")
+
+
 def check_parameter_status(port, password):
     # Check libpq's own cache, which can only be updated by ParameterStatus.
+    with closing(connect(port, password)) as client:
+        # psycopg uses the advertised zoneinfo key for binary timestamptz.
+        assert client.info.parameter_status("TimeZone") == "Etc/GMT-8"
+        before = datetime.now(timezone.utc)
+        client.execute("BEGIN")
+        now = client.execute("SELECT now()", binary=True).fetchone()[0]
+        assert before <= now <= datetime.now(timezone.utc)
+        assert now.utcoffset() == timedelta(hours=8)
+        assert client.execute("SELECT localtimestamp").fetchone()[0] == now.replace(tzinfo=None)
+        client.execute("SET LOCAL TIME ZONE 'UTC'")
+        assert client.execute("SELECT now()", binary=True).fetchone()[0] == now
+        client.execute("SET LOCAL TIME ZONE '+05:45'")
+        # Check the server's raw value even when the driver has no zoneinfo key.
+        for fmt in (0, 1):
+            row = client.pgconn.exec_params(b"SELECT now()", [], result_format=fmt)
+            field = row.get_value(0, 0)
+            if fmt:
+                epoch = datetime(2000, 1, 1, tzinfo=timezone.utc)
+                assert epoch + timedelta(microseconds=int.from_bytes(field, "big", signed=True)) == now
+            else:
+                assert field.endswith(b"+05:45") and datetime.fromisoformat(field.decode()) == now
+        client.execute("ROLLBACK")
     with closing(connect(port, password, application_name="initial",
-                         options="-c TimeZone=Asia/Shanghai -c statement_timeout=5s -c intervalstyle=postgres_verbose")) as client:
+                         options="-c TimeZone=-05:00 -c statement_timeout=5s -c intervalstyle=postgres_verbose")) as client:
         status = client.info.parameter_status
         assert status("application_name") == "initial"
         assert status("IntervalStyle") == "postgres_verbose"
@@ -83,7 +125,7 @@ def check_parameter_status(port, password):
         assert status("IntervalStyle") == "iso_8601"
         client.execute("RESET IntervalStyle")
         assert status("IntervalStyle") == "postgres_verbose"
-        assert status("TimeZone") == "Asia/Shanghai"
+        assert status("TimeZone") == "Etc/GMT+5"
         assert client.execute("SHOW statement_timeout").fetchone() == ("5s",)
         client.execute("BEGIN")
         client.execute("SET LOCAL application_name='outer'")
@@ -106,13 +148,13 @@ def check_parameter_status(port, password):
         try:
             client.execute("SHOW unknown_parameter")
         except psycopg.errors.UndefinedObject:
-            assert status("TimeZone") == "Asia/Shanghai"
+            assert status("TimeZone") == "Etc/GMT+5"
         else:
             raise AssertionError("unknown parameter accepted")
         client.execute("ROLLBACK")
         for binary in (True, False):
             now = client.execute("SELECT now()", binary=binary).fetchone()[0]
-            assert now.utcoffset().total_seconds() == 8 * 3600
+            assert now.utcoffset() == timedelta(hours=-5)
     try:
         connect(port, password, options="-c client_encoding=LATIN1").close()
     except psycopg.OperationalError as error:
@@ -222,8 +264,9 @@ def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
-            for literal in ("DATE '2026-02-30'", "TIMESTAMP 'infinity'"):
-                expect_error(cursor, f"SELECT {literal} IS NULL", "22008")
+            expect_error(cursor, "SELECT DATE '2026-02-30' IS NULL", "22008")
+            cursor.execute("SELECT TIMESTAMP 'infinity'::text")
+            assert cursor.fetchone() == ("infinity",)
             cursor.execute("SELECT CAST('2026-02-28' AS DATE) IS NULL")
             assert cursor.fetchone() == (False,)
             for literal in ("TIME '24:00:00'", "CAST(NULL AS DATETIME(3))"):
@@ -258,8 +301,8 @@ def run_error_fields(binary, work):
             cursor.execute("INSERT INTO items VALUES (1,10),(2,10)")
             # A hash must never consume the WHERE clause as a line comment.
             query = "UPDATE items SET amount = 8 # 3 WHERE false"
-            diag = expect_error(cursor, query, "42601")
-            assert diag.statement_position == str(query.index("#") + 1)
+            cursor.execute(query)
+            assert cursor.rowcount == 0
             cursor.execute("SELECT amount FROM items ORDER BY id")
             assert cursor.fetchall() == [(10,), (10,)]
             diag = expect_error(cursor, "CREATE UNIQUE INDEX by_amount ON items(amount)", "23505")
@@ -366,12 +409,14 @@ def check_type_metadata(client):
 
     pg = client.pgconn
     query = b"SELECT ROW(j, NULL::numeric(9,2)) AS item FROM type_probe"
-    for result_format in (0, 1):
-        result = pg.exec_params(query, [], result_format=result_format)
-        assert result.status == psycopg.pq.ExecStatus.FATAL_ERROR, result.error_message
-        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000"
-    # A record-returning routine can have a catalog signature even when
-    # projecting an anonymous ROW is unsupported by the wire encoder.
+    result = pg.exec_params(query, [], result_format=0)
+    assert result.status == ExecStatus.TUPLES_OK, result.error_message
+    assert (result.ftype(0), result.fmod(0), result.fformat(0)) == (2249, -1, 0)
+    assert result.get_value(0, 0) == b"(2,)"
+    # A binary record requires a type OID and length for each field.
+    result = pg.exec_params(query, [], result_format=1)
+    assert result.status == ExecStatus.FATAL_ERROR, result.error_message
+    assert result.error_field(DiagnosticField.SQLSTATE) == b"0A000"
     assert client.execute("SELECT typname,typtype FROM pg_type WHERE oid=2249").fetchone() == ("record", "p")
 
     prepared = pg.prepare(b"type_probe", b"SELECT v FROM type_probe WHERE v=$1")
@@ -530,11 +575,11 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v29"
-    marker.write_bytes(b"pg-catalog-v28")
+    assert version == b"pg-catalog-v31"
+    marker.write_bytes(b"pg-catalog-v30")
     result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
-    assert marker.read_bytes() == b"pg-catalog-v28"
+    assert marker.read_bytes() == b"pg-catalog-v30"
     marker.write_bytes(version)
     # An abrupt exit between block-file extension and header initialization
     # can leave a zero-filled staging file before the first catalog write.
@@ -640,6 +685,249 @@ def run_prepared_path(binary, work):
             assert pg.exec_prepared(b"where_am_i", []).get_value(0, 0) == b"public"
 
 
+def check_predicate_analysis(pg):
+    # Prepare alone must report the error, with a character offset even after UTF-8.
+    for sql, operand, clause, typ in (
+        ("select relname from pg_class where relname", "relname", "WHERE", "name"),
+        ("select '字' where 1 limit 0", "1", "WHERE", "integer"),
+        ("select 1 where false and 12", "12", "AND", "integer"),
+        ("select 1 where true or 23", "23", "OR", "integer"),
+        ("select not 42", "42", "NOT", "integer"),
+        ("select 1 is unknown", "1", "IS UNKNOWN", "integer"),
+        ("select 't'::text is not true", "'t'", "IS NOT TRUE", "text"),
+        ("select case when 123 then 0 end", "123", "CASE/WHEN", "integer"),
+        ("select count(*) filter (where 123)", "123", "FILTER", "integer"),
+        ("select count(*) having 42", "42", "HAVING", "integer"),
+        ("select 1 from pg_class c join pg_type t on 42", "42", "JOIN/ON", "integer"),
+    ):
+        result = pg.prepare(b"", sql.encode())
+        assert result.status == ExecStatus.FATAL_ERROR, sql
+        assert result.error_field(DiagnosticField.SQLSTATE) == b"42804", result.error_message
+        message = f"argument of {clause} must be type boolean, not type {typ}"
+        assert result.error_field(DiagnosticField.MESSAGE_PRIMARY) == message.encode(), result.error_message
+        position = str(sql.rindex(operand) + 1).encode()
+        assert result.error_field(DiagnosticField.STATEMENT_POSITION) == position, (sql, result.error_message)
+
+    result = pg.prepare(b"flag", b"select 1 where $1")
+    assert result.status == ExecStatus.COMMAND_OK, result.error_message
+    desc = pg.describe_prepared(b"flag")
+    assert desc.nparams == 1 and desc.param_type(0) == 16, desc.error_message
+    for value in (b"true", b"false", b"yes", b"no"):
+        result = pg.exec_prepared(b"flag", [value])
+        assert result.status == ExecStatus.TUPLES_OK, result.error_message
+        assert result.ntuples == int(value in (b"true", b"yes")), value
+        if result.ntuples:
+            assert result.get_value(0, 0) == b"1"
+
+
+def check_issue_metadata(pg):
+    result = pg.exec_(b"""
+        CREATE TEMP TABLE issue (id uuid PRIMARY KEY, workspace_id uuid, metadata jsonb, revision bigint);
+        INSERT INTO issue VALUES ('00000000-0000-0000-0000-000000000001',
+                                  '00000000-0000-0000-0000-000000000002', '{}', 7)
+    """)
+    assert result.status == ExecStatus.COMMAND_OK, result.error_message
+    result = pg.prepare(b"set_key", b"""
+        UPDATE issue
+        SET metadata = jsonb_set(metadata, ARRAY[$3::text], $4::jsonb), revision = revision + 1
+        WHERE id = $1 AND workspace_id = $2 AND metadata -> $3::text IS DISTINCT FROM $4::jsonb
+        RETURNING metadata, revision
+    """)
+    assert result.status == ExecStatus.COMMAND_OK, result.error_message
+    desc = pg.describe_prepared(b"set_key")
+    assert [desc.param_type(i) for i in range(desc.nparams)] == [2950, 2950, 25, 3802]
+    assert [desc.ftype(i) for i in range(desc.nfields)] == [3802, 20]
+
+    # Rebind the same UPDATE across format changes, no-ops and workspace boundaries.
+    for fmt, workspace, value, revision in (
+        (0, 2, b'"open"', b"8"),
+        (1, 2, b'"open"', None),
+        (1, 3, b'"hidden"', None),
+        (1, 2, b'"done"', b"9"),
+        (0, 2, b'"done"', None),
+        (0, 3, b'"hidden"', None),
+        (0, 2, b'null', b"10"),
+        (1, 2, b'null', None),
+    ):
+        ids = [UUID(int=1), UUID(int=workspace)]
+        args = [u.bytes if fmt else str(u).encode() for u in ids]
+        args.extend([b"state", b"\x01" + value if fmt else value])
+        result = pg.exec_prepared(b"set_key", args, param_formats=[fmt] * 4)
+        assert result.status == ExecStatus.TUPLES_OK, result.error_message
+        assert result.nfields == 2
+        if revision is None:
+            assert result.ntuples == 0 and result.command_status == b"UPDATE 0"
+        else:
+            assert result.ntuples == 1 and result.command_status == b"UPDATE 1"
+            assert result.get_value(0, 0) == b'{"state": ' + value + b'}'
+            assert result.get_value(0, 1) == revision
+
+
+# libpq handles login, but doesn't expose per-column output formats or a
+# standalone Bind. Use the unencrypted connection exclusively for frames below.
+def frame(tag, body=b""):
+    return tag + struct.pack("!I", len(body) + 4) + body
+
+
+def parse_frame(name, sql):
+    return frame(b"P", name + b"\0" + sql + b"\0\0\0")
+
+
+def wire_values(values):
+    return struct.pack("!H", len(values)) + b"".join(
+        struct.pack("!i", -1) if value is None else struct.pack("!i", len(value)) + value
+        for value in values
+    )
+
+
+def bind_frame(statement, portal=b"", values=(), inputs=(), outputs=()):
+    def formats(codes):
+        return struct.pack(f"!H{len(codes)}H", len(codes), *codes)
+
+    return frame(b"B", portal + b"\0" + statement + b"\0" + formats(inputs)
+                 + wire_values(values) + formats(outputs))
+
+
+def execute_frame(portal=b""):
+    return frame(b"E", portal + b"\0" + struct.pack("!I", 0))
+
+
+def exchange(sock, reader, *messages):
+    sock.sendall(b"".join(messages))
+    responses = []
+    while True:
+        tag, length = struct.unpack("!cI", reader.read(5))
+        body = reader.read(length - 4)
+        assert len(body) == length - 4, tag
+        if tag == b"E":
+            body = next(field[1:] for field in body.split(b"\0") if field.startswith(b"C"))
+        responses.append((tag, body))
+        if tag == b"Z":
+            return responses
+
+
+def check_portal_lifetime(sock, reader):
+    def expect(want, *messages):
+        got = exchange(sock, reader, *messages)
+        assert got == want, (want, got)
+
+    sync = frame(b"S")
+    begin = frame(b"Q", b"BEGIN\0")
+    rollback = frame(b"Q", b"ROLLBACK\0")
+    bind = bind_frame(b"s")
+    named = bind_frame(b"s", b"cursor1")
+    run = execute_frame()
+    run_named = execute_frame(b"cursor1")
+    parsed, bound = (b"1", b""), (b"2", b"")
+    idle, active, failed = (b"Z", b"I"), (b"Z", b"T"), (b"Z", b"E")
+    row = [(b"D", wire_values([b"7"])), (b"C", b"SELECT 1\0")]
+    missing = (b"E", b"34000")
+
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([parsed, bound, active], parse_frame(b"s", b"SELECT 7"), bind, sync)
+    expect([*row, active], run, sync)
+    expect([bound, active], named, sync)
+    expect([(b"C", b"COMMIT\0"), idle], frame(b"Q", b"COMMIT\0"))
+    expect([missing, idle], run_named, sync)
+
+    expect([bound, idle], named, sync)
+    expect([missing, idle], run_named, sync)
+    expect([bound, (b"E", b"42P03"), idle], named, named, sync)
+    expect([missing, idle], frame(b"D", b"Pcursor1\0"), sync)
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([bound, active], named, sync)
+    expect([*row, active], run_named, sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+    expect([missing, idle], run_named, sync)
+
+    # Force division by zero at Execute. Later messages are discarded until Sync.
+    fail = parse_frame(b"", b"SELECT 1/(i-1) FROM generate_series(1,2) AS g(i)")
+    unnamed = bind_frame(b"")
+    expect([parsed, bound, (b"E", b"22012"), idle], fail, unnamed, run, bind, run, sync)
+    expect([bound, *row, idle], bind, run, sync)
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"SAVEPOINT\0"), active], frame(b"Q", b"SAVEPOINT a\0"))
+    expect([parsed, bound, (b"E", b"22012"), failed], fail, unnamed, run, sync)
+    expect([(b"E", b"25P02"), failed], bind, run, sync)
+    expect([(b"E", b"25P02"), failed], parse_frame(b"", b"SELECT 1"), sync)
+    expect([parsed, bound, (b"C", b"ROLLBACK\0"), active],
+           parse_frame(b"", b"ROLLBACK TO SAVEPOINT a"), unnamed, run, sync)
+    expect([bound, *row, active], bind, run, sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+
+def column_formats(description):
+    count, = struct.unpack_from("!H", description)
+    offset = 2
+    fields = []
+    for _ in range(count):
+        offset = description.index(b"\0", offset) + 1
+        _, _, oid, _, _, fmt = struct.unpack_from("!IhIhih", description, offset)
+        offset += 18
+        fields.append((oid, fmt))
+    assert offset == len(description)
+    return fields
+
+
+def check_mixed_formats(sock, reader):
+    sql = b"SELECT i, $1::int4[], $2::text, repeat('z', 40960) FROM generate_series(1,3) s(i)"
+    sync = frame(b"S")
+    ready = (b"Z", b"I")
+    result = exchange(sock, reader, parse_frame(b"arrays", sql), sync)
+    assert result == [(b"1", b""), ready], result
+    arrays = [b"[0:2]={5,NULL,6}", struct.pack("!10i", 1, 1, 23, 3, 0, 4, 5, -1, 4, 6)]
+    for input_fmt, array in enumerate(arrays):
+        for output_fmt, expected in enumerate(arrays):
+            outputs = [0, output_fmt, 1 - output_fmt, 0]
+            bind = bind_frame(b"arrays", values=[array, None], inputs=[input_fmt, 1 - input_fmt], outputs=outputs)
+            result = exchange(sock, reader, bind, frame(b"D", b"P\0"), execute_frame(), sync)
+            assert b"".join(tag for tag, _ in result) == b"2TDDDCZ"
+            assert column_formats(result[1][1]) == list(zip([23, 1007, 25, 25], outputs))
+            for i, (_, data) in enumerate(result[2:5], 1):
+                assert data == wire_values([str(i).encode(), expected, None, b"z" * 40960]), (input_fmt, output_fmt, i)
+            assert result[-2:] == [(b"C", b"SELECT 3\0"), ready]
+
+
+def check_array_parameters(client):
+    matrix = [[1, None, 3], [4, 5, 6]]
+    for binary in (False, True):
+        row = client.execute("SELECT %s::int2[]", (matrix,), binary=binary).fetchone()
+        assert row == (matrix,)
+        rows = client.execute("SELECT generate_subscripts(%s::int2[], 2, true)", (matrix,), binary=binary)
+        assert rows.fetchall() == [(3,), (2,), (1,)]
+        for sql, values in (
+            ("SELECT %s::numeric[]", [Decimal("1.25"), None, Decimal("-2.50")]),
+            ("SELECT %s::boolean[]", [True, False, None]),
+        ):
+            assert client.execute(sql, (values,), binary=binary).fetchone() == (values,)
+
+        # regtype[] is an array of OIDs on the wire and type names in text.
+        data = struct.pack("!9i", 1, 0, 2206, 2, 1, 4, 23, 4, 25) if binary else b"{integer,text}"
+        result = client.pgconn.exec_params(b"SELECT $1::regtype[]", [data], param_types=[2211],
+                                           param_formats=[int(binary)], result_format=int(binary))
+        assert result.status == ExecStatus.TUPLES_OK, result.error_message
+        assert result.ftype(0) == 2211 and result.get_value(0, 0) == data
+
+
+def check_extended_protocol(client):
+    check_named_time_zones(client)
+    check_array_parameters(client)
+    check_predicate_analysis(client.pgconn)
+    check_issue_metadata(client.pgconn)
+    with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+        sock.settimeout(10)
+        with sock.makefile("rb") as reader:
+            check_portal_lifetime(sock, reader)
+            check_mixed_formats(sock, reader)
+
+
+def run_extended_protocol(binary, work):
+    password = secrets.token_hex(16)
+    with server(binary, work / "extended", password, work / "extended.log", stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as client:
+            check_extended_protocol(client)
+
+
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as port:
@@ -728,11 +1016,23 @@ def run_char_defaults(binary, work):
             connection.execute("INSERT INTO fixed_defaults (id) VALUES (1)")
             cursor.execute("INSERT INTO fixed_defaults VALUES (2, DEFAULT, DEFAULT)", prepare=True)
             cursor.execute("INSERT INTO fixed_defaults VALUES (3, 7, 'abc  ')", prepare=True)
-            cursor.execute("SELECT id, k, c, LENGTH(c) FROM fixed_defaults ORDER BY id", prepare=True)
-            assert cursor.fetchall() == [(1, 0, "default", 7), (2, 0, "default", 7), (3, 7, "abc", 3)]
+            # PostgreSQL transmits the padded CHAR value even in binary mode.
+            # Its text cast and length omit the trailing spaces.
+            cursor.execute(
+                "SELECT id, k, c, LENGTH(c), octet_length(c), c::text FROM fixed_defaults ORDER BY id",
+                prepare=True,
+            )
+            assert cursor.fetchall() == [
+                (1, 0, "default ", 7, 8, "default"),
+                (2, 0, "default ", 7, 8, "default"),
+                (3, 7, "abc     ", 3, 8, "abc"),
+            ]
             cursor.execute("UPDATE fixed_defaults SET c = 'z  ' WHERE id = 2", prepare=True)
-            cursor.execute("SELECT id, c, LENGTH(c) FROM fixed_defaults WHERE id = 2", prepare=True)
-            assert cursor.fetchall() == [(2, "z", 1)]
+            cursor.execute(
+                "SELECT id, c, LENGTH(c), octet_length(c), c::text FROM fixed_defaults WHERE id = 2",
+                prepare=True,
+            )
+            assert cursor.fetchall() == [(2, "z       ", 1, 8, "z")]
             connection.execute("DROP TABLE fixed_defaults")
 
 
@@ -740,8 +1040,8 @@ def run_text_restart(binary, work, reader=None):
     password = secrets.token_hex(16)
     directory = work / "text-restart"
     log = work / "text-restart.log"
-    query = "SELECT id, s, c, b FROM texts ORDER BY id"
-    first = (1, "中😀", "好", b"\xff\x00")
+    query = "SELECT id, s, c::text, b, c, length(c), octet_length(c) FROM texts ORDER BY id"
+    first = (1, "中😀", "好", b"\xff\x00", "好  ", 1, 5)
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client:
             client.execute("CREATE TABLE texts(id BIGINT PRIMARY KEY, s VARCHAR(2), b BLOB)")
@@ -755,16 +1055,12 @@ def run_text_restart(binary, work, reader=None):
             client.execute("INSERT INTO texts(id,s) VALUES (2,'é ')")
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client:
-            assert client.execute(query, binary=True).fetchall() == [first, (2, "é ", "好", None)]
+            assert client.execute(query, binary=True).fetchall() == [
+                first, (2, "é ", "好", None, "好  ", 1, 5),
+            ]
 
 
 def run_utf8_collations(binary, work):
-    help_text = subprocess.check_output([binary, "--help"], stderr=subprocess.STDOUT, text=True, timeout=10)
-    assert "--port" in help_text and "character-set" not in help_text and "collation" not in help_text
-    for option in ("--character-set-client=utf8mb4", "--collation_connection=C"):
-        result = subprocess.run([binary, option, "--help"], capture_output=True, text=True, timeout=10)
-        assert result.returncode != 0 and "usage:" in result.stderr, result
-
     password = secrets.token_hex(16)
     directory = work / "collations"
     log = work / "collations.log"
@@ -778,16 +1074,22 @@ def run_utf8_collations(binary, work):
                                  "@@default_collation_for_utf8mb4, @@ncharacter_set_connection").fetchone() == (
                 "C", "C", "C", None,
             )
+            first.execute("SET @@character_set_results = @@ncharacter_set_connection")
+            assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
+            first.execute("SET character_set_results = DEFAULT")
+            assert first.execute(settings).fetchone() == defaults
             first.execute("SET character_set_results = NULL")
+            expect_error(first, "SET character_set_results = 'NULL'", "22023")
+            expect_error(first, 'SET character_set_results = "NULL"', "22023")
             assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
             for name in ("utf8mb4_general_ci", "utf8mb4_bin", "utf8mb4_unicode_ci", "utf8mb4_name_case",
                          "utf8_general_ci", "utf8_bin", "utf8_unicode_ci", "utf8mb3_bin",
                          "utf8mb3_general_ci", "utf8mb3_unicode_ci", "binary"):
                 expect_error(first, f"SET NAMES utf8 COLLATE {name}", "0A000")
                 expect_error(first, f"SET collation_connection = '{name}'", "22023")
-                expect_error(first, f"SELECT 'a' COLLATE {name}", "0A000")
+                expect_error(first, f"SELECT 'a' COLLATE {name}", "42704")
                 expect_error(first, f"CREATE DATABASE bad COLLATE {name}", "0A000")
-                expect_error(first, f"CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) COLLATE {name})", "0A000")
+                expect_error(first, f"CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) COLLATE {name})", "42704")
             for number in (45, 46, 224, 63):
                 expect_error(first, f"SET collation_connection = {number}", "22023")
                 expect_error(first, f"SET GLOBAL collation_server = {number}", "22023")
@@ -812,8 +1114,8 @@ def run_utf8_collations(binary, work):
             ]:
                 expect_error(first, statement, "22023")
             assert first.execute(settings).fetchone() == defaults
+            expect_error(first, "SET NAMES binary", "22023")
             for statement in [
-                "SET NAMES binary",
                 "SELECT _binary'x'",
                 "SELECT _binary X'FF'",
                 "SELECT CONVERT('a' USING binary)",
@@ -832,7 +1134,7 @@ def run_utf8_collations(binary, work):
                 words.execute("CREATE TABLE raw_bytes(id INT PRIMARY KEY, b VARBINARY(4))")
                 words.execute("INSERT INTO raw_bytes VALUES (1, X'FF00'), (2, X'FF0020')")
                 words.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, "
-                              "name VARCHAR(12), code VARCHAR(4) COLLATE C)")
+                              'name VARCHAR(12), code VARCHAR(4) COLLATE "C")')
                 words.execute("INSERT INTO items VALUES (1, 'straße', 'A'), (2, 'STRASSE', 'a')")
                 words.execute("CREATE TABLE labels(id INT PRIMARY KEY) COLLATE C")
 
@@ -846,9 +1148,9 @@ def run_utf8_collations(binary, work):
             assert client.execute("SELECT @@collation_server").fetchone() == ("C",)
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "0A000")
-            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "0A000")
+            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "42704")
             client.execute("ALTER TABLE labels ADD COLUMN code VARCHAR(4)")
-            client.execute("ALTER TABLE labels ADD COLUMN name VARCHAR(12) COLLATE C")
+            client.execute('ALTER TABLE labels ADD COLUMN name VARCHAR(12) COLLATE "C"')
             client.execute("INSERT INTO labels VALUES (1, 'A', 'straße'), (2, 'a', 'STRASSE')")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
@@ -871,17 +1173,17 @@ def run_c_ordering(binary, work):
             client.execute("CREATE TABLE samples(id BIGINT PRIMARY KEY, s VARCHAR(32))")
             values = ",".join(f"({i},'{s}')" for i, s in enumerate(ordered[::-1] * 2))
             client.execute("INSERT INTO samples VALUES " + values + ",(16,NULL)")
-            expect_error(client, "CREATE INDEX invalid_key ON samples(s)", "0A000")
-            expected = [(None,)] + [(s,) for s in ordered for _ in range(2)]
+            client.execute("CREATE INDEX samples_s_idx ON samples(s)")
+            expected = [(s,) for s in ordered for _ in range(2)] + [(None,)]
             for suffix in ("", " COLLATE C", ' COLLATE "C"'):
                 assert client.execute("SELECT s FROM samples ORDER BY s" + suffix).fetchall() == expected
             assert client.execute("SELECT DISTINCT s FROM samples ORDER BY s").fetchall() == expected[::2]
             assert client.execute("SELECT s, count(*) FROM samples GROUP BY s ORDER BY s").fetchall() == (
-                [(None, 1)] + [(s, 2) for s in ordered]
+                [(s, 2) for s in ordered] + [(None, 1)]
             )
             assert client.execute("SELECT s, ROW_NUMBER() OVER (PARTITION BY s ORDER BY id) "
                                   "FROM samples ORDER BY s,id").fetchall() == (
-                [(None, 1)] + [(s, n) for s in ordered for n in (1, 2)]
+                [(s, n) for s in ordered for n in (1, 2)] + [(None, 1)]
             )
             assert client.execute("SELECT s FROM samples WHERE s IN ('a', 'A') ORDER BY s").fetchall() == [
                 ("A",), ("A",), ("a",), ("a",)
@@ -892,10 +1194,10 @@ def run_c_ordering(binary, work):
             for s in ordered + [None]:
                 result = client.execute("SELECT s FROM samples WHERE s=%s", (s,), prepare=True)
                 assert result.fetchall() == ([] if s is None else [(s,), (s,)])
-            client.execute("CREATE TABLE letters(id INT PRIMARY KEY, a CHAR(2), b CHAR(6), t VARCHAR(10) BINARY)")
+            client.execute('CREATE TABLE letters(id INT PRIMARY KEY, a CHAR(2), b CHAR(6), t VARCHAR(10) COLLATE "C")')
             client.execute("INSERT INTO letters VALUES (1,'a','a   ','a '),(2,'a','a\t ','a'),(3,'a','a\u00a0','a')")
             assert client.execute("SELECT a=b,a=t,COLLATION(t) FROM letters ORDER BY id").fetchall() == [
-                (1, 0, "C"), (0, 1, "C"), (0, 1, "C"),
+                (True, True, "C"), (False, True, "C"), (False, True, "C"),
             ]
 
 
@@ -957,7 +1259,7 @@ def run_catalog_contention(binary, work):
             a.execute("SELECT * FROM contested")
             with b.cursor() as cursor:
                 cursor.execute("SET ob_query_timeout=150000")
-                expect_error(cursor, "DROP TABLE contested", "57014", "statement timeout")
+                expect_error(cursor, "DROP TABLE contested", "57014", "canceling statement due to statement timeout")
                 cursor.execute("SET ob_query_timeout=10000000")
             with b.cursor() as cursor:
                 pending = pool.submit(expect_error, cursor, "DROP TABLE contested", "57014")
@@ -1018,7 +1320,8 @@ def run_row_lock_waits(binary, work):
 
             waiter.execute("SET ob_trx_lock_timeout=-1")
             waiter.execute("SET ob_query_timeout=160000")
-            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", '57014', "statement timeout")
+            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", "57014",
+                         "canceling statement due to statement timeout")
             waiter.execute("SET ob_query_timeout=10000000")
             waiter.execute("SET ob_trx_timeout=500000")
             waiter.execute("BEGIN")
@@ -1082,6 +1385,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
+        run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))
         run_database_login(binary, Path(directory))
         run_catalog(binary, Path(directory))

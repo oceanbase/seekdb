@@ -179,16 +179,31 @@ pub(crate) struct SourceInput<'sql> {
     nodes: Vec<(SourceId, SourceInputNode<'sql>)>,
     roots: Vec<SourceId>,
     needs_rows: bool,
+    lateral_limits: Vec<LateralLimit>,
+}
+
+// A RIGHT or FULL join exposes its left input during name resolution,
+// but a function or LATERAL subquery in its right input cannot read it.
+// An earlier comma item remains available on both sides.
+pub(crate) struct LateralLimit {
+    left: Range<usize>,
+    right: Range<usize>,
+}
+
+impl LateralLimit {
+    pub(crate) fn blocks(&self, source: usize, reader: usize) -> bool {
+        self.right.contains(&reader) && self.left.contains(&source)
+    }
 }
 
 pub(crate) struct BoundFrom<'sql> {
-    pub(crate) scope: Vec<ScopedTable<'sql>>,
+    pub(crate) scope: crate::RangeTable<'sql>,
     pub(crate) sources: Sources,
     pub(crate) row: Option<JoinRow>,
 }
 
 enum SourceInputNode<'sql> {
-    Table,
+    Table { image: bool, aliases: &'sql [Node] },
     Derived(DerivedTable<'sql>, Option<LateralPrefix>),
     HybridSearch(HybridSearchTable<'sql>),
     Values(&'sql [Node]),
@@ -209,12 +224,12 @@ struct JoinInput<'sql> {
 
 enum ConstraintInput<'sql> {
     On(Conditions<'sql>),
-    Using(&'sql [Node]),
+    Using(&'sql [Node], Option<&'sql [u8]>),
     Natural,
 }
 
 enum Visit<'sql> {
-    Enter(&'sql Node, Option<JoinPrefix>),
+    Enter(&'sql Node, usize),
     FinishJoin(SourceId, JoinKind, ConstraintInput<'sql>, bool),
 }
 
@@ -223,16 +238,11 @@ struct Subtree {
     first_table: usize,
 }
 
-#[derive(Clone, Copy)]
-struct JoinPrefix {
-    source: SourceId,
-    first_table: usize,
-}
-
 struct LateralPrefix {
     roots: usize,
     tables_before_root: usize,
-    sibling: Option<JoinPrefix>,
+    first_visible: usize,
+    siblings: Vec<SourceId>,
 }
 
 struct LateralScope {
@@ -255,6 +265,8 @@ impl JoinRow {
                 .columns
                 .iter()
                 .map(|column| RowColumn {
+                    source: table.id,
+                    using_aliases: Vec::new(),
                     name: column.name.clone(),
                     value: ColumnRef::Column(table.column_ref(column)),
                     star_value: ColumnRef::Column(table.column_ref(column)),
@@ -296,9 +308,9 @@ struct JoinRows {
 }
 
 impl JoinRows {
-    fn visible_prefix(&self, roots: &[SourceId], sibling: Option<SourceId>) -> JoinRow {
+    fn visible_prefix(&self, roots: &[SourceId], siblings: &[SourceId]) -> JoinRow {
         let mut prefix = JoinRow::default();
-        for source in roots.iter().copied().chain(sibling) {
+        for source in roots.iter().chain(siblings) {
             let row = self.rows[source.0].as_ref().expect("visible join row");
             prefix.columns.extend_from_slice(&row.columns);
             prefix.full_keys.extend_from_slice(&row.full_keys);
@@ -306,12 +318,18 @@ impl JoinRows {
         prefix
     }
 
-    fn finish(mut self, roots: &[SourceId], names_equal: impl Fn(&[u8], &[u8]) -> bool) -> JoinRow {
+    fn finish(mut self, roots: &[SourceId], independent: bool, names_equal: impl Fn(&[u8], &[u8]) -> bool) -> JoinRow {
         let mut root_rows = Vec::with_capacity(roots.len());
         let mut overrides = HashMap::new();
         let mut unicode_keys = false;
         for root in roots {
             let mut row = self.rows[root.0].take().expect("root output");
+            if independent {
+                // Each PostgreSQL FROM item contributes its own merged keys.
+                // Equal USING names in a sibling join are unrelated.
+                root_rows.push(row);
+                continue;
+            }
             unicode_keys |= row.star_merges.keys().any(|name| !name.is_ascii())
                 || row.columns.iter().any(|column| !column.name.is_ascii());
             for (name, value) in row.star_merges.drain() {
@@ -353,16 +371,17 @@ impl<'sql> SourceInput<'sql> {
             nodes: Vec::new(),
             roots: Vec::with_capacity(roots.len()),
             needs_rows: false,
+            lateral_limits: Vec::new(),
         };
         let mut next_id = 0;
         let mut pending = Vec::new();
         let mut completed = Vec::new();
         for root in roots {
             let tables_before_root = input.leaves;
-            pending.push(Visit::Enter(root, None));
+            pending.push(Visit::Enter(root, 0));
             while let Some(visit) = pending.pop() {
                 match visit {
-                    Visit::Enter(node, sibling) => {
+                    Visit::Enter(node, visible) => {
                         let id = SourceId(next_id);
                         next_id += 1;
                         if let Some(table) = node.as_named_query_table()
@@ -376,7 +395,10 @@ impl<'sql> SourceInput<'sql> {
                             });
                             input.leaves += 1;
                             input.names.push(table);
-                            input.nodes.push((id, SourceInputNode::Table));
+                            input.nodes.push((id, SourceInputNode::Table {
+                                image: node.returning_image().is_some(),
+                                aliases: table.columns,
+                            }));
                         } else if let Some(rows) = node.as_values_rows() {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
@@ -398,20 +420,27 @@ impl<'sql> SourceInput<'sql> {
                         } else if let Some(table) = node.as_derived_table()
                             .filter(|table| allow_table_options || table.snapshot.is_none())
                         {
-                            completed.push(Subtree {
-                                id,
-                                first_table: input.leaves,
-                            });
-                            input.leaves += 1;
-                            let lateral = table.lateral.then_some(LateralPrefix {
+                            // Completed operands on the active join spine
+                            // include every preceding CROSS JOIN sibling,
+                            // each with its own merged USING row.
+                            let lateral = table.lateral.then(|| LateralPrefix {
                                 roots: input.roots.len(),
                                 tables_before_root,
-                                sibling,
+                                first_visible: completed.get(visible).map_or(input.leaves, |s| s.first_table),
+                                siblings: completed[visible..].iter().map(|s| s.id).collect(),
                             });
+                            completed.push(Subtree { id, first_table: input.leaves });
+                            input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Derived(table, lateral)));
                         } else {
                             let join = node.as_joined_table()?;
-                            let right_first = join.kind == JoinKind::Right && node.has_lateral_source();
+                            let inherits_prefix = context.catalog_types || matches!(join.kind, JoinKind::Inner | JoinKind::Left);
+                            // A LATERAL source inside a joined left subtree binds
+                            // to its own siblings. Moving that subtree behind an
+                            // unrelated RIGHT input invalidates its range ordinals.
+                            let right_first = !context.catalog_types && join.kind == JoinKind::Right
+                                && (join.right.has_lateral_source()
+                                    || join.left.as_joined_table().is_none() && join.left.has_lateral_source());
                             // The output row keeps SQL column order when source binding is reversed.
                             input.needs_rows |= right_first;
                             let constraint = match join.constraint {
@@ -426,7 +455,7 @@ impl<'sql> SourceInput<'sql> {
                                         return None;
                                     }
                                     input.needs_rows = true;
-                                    ConstraintInput::Using(names)
+                                    ConstraintInput::Using(names, join.using_alias.map(Node::as_text))
                                 }
                                 JoinConstraint::Natural => {
                                     input.needs_rows = true;
@@ -434,11 +463,16 @@ impl<'sql> SourceInput<'sql> {
                                 }
                             };
                             let (first, second) = if right_first { (join.right, join.left) } else { (join.left, join.right) };
-                            // A child of this join sees the completed FROM roots and the first operand of this join.
-                            let first_prefix = JoinPrefix { source: SourceId(next_id), first_table: input.leaves };
+                            // A nested lateral input can read left operands
+                            // from enclosing inner and left joins. Its ON
+                            // clause still has a separate local namespace.
+                            let start = if inherits_prefix { visible } else { completed.len() };
                             pending.push(Visit::FinishJoin(id, join.kind, constraint, right_first));
-                            pending.push(Visit::Enter(second, Some(first_prefix)));
-                            pending.push(Visit::Enter(first, None));
+                            pending.push(Visit::Enter(second, start));
+                            // The first operand of a nested join inherits the
+                            // enclosing LATERAL prefix. Its own ON namespace
+                            // is still limited to the two joined operands.
+                            pending.push(Visit::Enter(first, if right_first { start } else { visible }));
                         }
                     }
                     Visit::FinishJoin(id, kind, constraint, right_first) => {
@@ -451,6 +485,12 @@ impl<'sql> SourceInput<'sql> {
                         } else {
                             (first.id, second.id, first_tables, second_tables)
                         };
+                        if context.catalog_types && matches!(kind, JoinKind::Right | JoinKind::Full) {
+                            input.lateral_limits.push(LateralLimit {
+                                left: left_tables.clone(),
+                                right: right_tables.clone(),
+                            });
+                        }
                         input.nodes.push((
                             id,
                             SourceInputNode::Join(JoinInput {
@@ -480,6 +520,7 @@ impl<'sql> SourceInput<'sql> {
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
         catalog: &C,
+        write_target: bool,
     ) -> error::Result<Option<BoundFrom<'sql>>> {
         let count = self.leaves;
         let Some(named): Option<Vec<_>> = self.names.into_iter().map(|table| {
@@ -490,29 +531,34 @@ impl<'sql> SourceInput<'sql> {
             } else {
                 None
             };
-            Some((source, name, cte, table.snapshot, table.partitions))
+            Some((source, name, cte, table.snapshot, table.partitions, table.sampling.filter(|s|parser::query::is_table_sample(s))))
         }).collect() else {
             return Ok(None);
         };
         let mut lookups = read_catalog_tables(
-            named.iter().filter_map(|(source, _, cte, _, _)| cte.is_none().then_some(source)),
+            named.iter().filter_map(|(source, _, cte, _, _, _)| cte.is_none().then_some(source)),
             catalog,
             frame.view.inside_definition(),
             context.hidden_rowid_visible,
         ).into_iter();
         let mut named = named.into_iter();
-        let mut scope = Vec::with_capacity(count);
+        let mut scope = crate::RangeTable::with_capacity(count);
         let mut nodes = Vec::with_capacity(self.nodes.len());
         let mut rows = self.needs_rows.then(|| JoinRows {
             rows: (0..self.nodes.len()).map(|_| None).collect(),
             next_coalesced: 0,
         });
         for (id, node) in self.nodes {
+            // Each JOIN operand contributes a namespace only once its
+            // subtree is complete. During binding, a LATERAL item may see
+            // names from both sides and report an ambiguous reference.
+            scope.joined_input = context.catalog_types
+                && self.roots.binary_search_by_key(&id.0, |root| root.0).is_err();
             let source = match node {
-                SourceInputNode::Table => {
-                    let (source, name, cte, snapshot, partitions) = named.next().expect("named FROM source");
+                SourceInputNode::Table { image, aliases } => {
+                    let (source, name, cte, snapshot, partitions, sampling) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
-                        if source.index_hints.is_some() || snapshot.is_some() || !partitions.is_empty() {
+                        if sampling.is_some() || source.index_hints.is_some() || snapshot.is_some() || !partitions.is_empty() {
                             return Ok(None);
                         }
                         let relation = match reference {
@@ -525,16 +571,8 @@ impl<'sql> SourceInput<'sql> {
                                 alias: source.alias.map(Into::into),
                             },
                         };
-                        let id = RelationIndex(scope.len());
                         check_table_alias(&scope, relation.schema(), relation.visible_name(), context)?;
-                        scope.push(ScopedTable {
-                            id,
-                            relation,
-                            columns: columns.to_vec(),
-                            has_triggers: false,
-                            null_extended: false,
-                        });
-                        id
+                        scope.register(relation, columns.to_vec())
                     } else {
                         let lookup = lookups.next().expect("catalog lookup for FROM table");
                         let relation = match lookup {
@@ -564,8 +602,46 @@ impl<'sql> SourceInput<'sql> {
                         }
                         relation
                     };
+                    if let Some(syntax) = sampling {
+                        let RangeTableEntry::Table(table) = &mut scope[relation.0].relation else {
+                            return Err(sql_error::unsupported());
+                        };
+                        table.sampling = Some(bind_table_sample(syntax,frame,context,catalog)?);
+                    }
+                    if !aliases.is_empty() {
+                        let table = &mut scope[relation.0];
+                        // Rename the visible prefix in this scope only. Keep the
+                        // catalog column IDs and skip internal columns.
+                        let mut visible = table.columns.iter_mut()
+                            .filter(|column| column.visibility == ColumnVisibility::Visible);
+                        for (index, alias) in aliases.iter().enumerate() {
+                            let Some(column) = visible.next() else {
+                                return Err(crate::diagnostic::alias_width(
+                                    table.relation.visible_name(), index, aliases.len(), false,
+                                ));
+                            };
+                            column.name = alias.as_text().to_vec();
+                        }
+                        if context.retain_column_labels {
+                            if let RangeTableEntry::Table(source) = &mut table.relation {
+                                let names = table.columns.iter()
+                                    .filter(|column| column.visibility == ColumnVisibility::Visible)
+                                    .zip(aliases)
+                                    .map(|(column, alias)| (column.id, alias.as_text()))
+                                    .collect();
+                                source.column_labels = Some(Box::new(query::ColumnLabels { names }));
+                            }
+                        }
+                    }
+                    if image {
+                        if let RangeTableEntry::Table(reference) = &mut scope[relation.0].relation {
+                            reference.returning_image = true;
+                        }
+                        scope[relation.0].qualified_only = true;
+                        scope[relation.0].null_extended = true;
+                    }
                     if let Some(rows) = &mut rows {
-                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
+                        rows.rows[id.0] = Some(if image { JoinRow::default() } else { JoinRow::from_table(&scope[relation.0]) });
                     }
                     Source::Table(relation)
                 }
@@ -580,17 +656,13 @@ impl<'sql> SourceInput<'sql> {
                         let RangeTableEntry::Values { generated, .. } = &mut value_table else { unreachable!() };
                         *generated = Some((id, name));
                     }
-                    let relation = RelationIndex(scope.len());
-                    scope.push(ScopedTable { id: relation, relation: value_table, columns, has_triggers: false, null_extended: false });
+                    let relation = scope.register(value_table, columns);
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
                     }
                     Source::Table(relation)
                 }
                 SourceInputNode::Generator(table) => {
-                    if rows.is_some() {
-                        return Ok(None);
-                    }
                     let input = if table.function_source {
                         OperandInput::read(table.argument, context)
                     } else {
@@ -598,11 +670,34 @@ impl<'sql> SourceInput<'sql> {
                     };
                     let Some(input) = input else { return Ok(None) };
                     // PostgreSQL function arguments can refer to preceding FROM items.
-                    let previous = if table.function_source { scope.as_slice() } else { &[] };
-                    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(previous) };
-                    let Some(argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
+                    let previous = if table.function_source { &scope[..] } else { &[] };
+                    // Completed joins replace their two input rows. A function
+                    // sees the merged USING columns of that visible prefix.
+                    let prefix = rows.as_ref().filter(|_| table.function_source).map(|rows| {
+                        let mut prefix = JoinRow::default();
+                        for row in rows.rows.iter().flatten() {
+                            prefix.columns.extend_from_slice(&row.columns);
+                            prefix.full_keys.extend_from_slice(&row.full_keys);
+                        }
+                        prefix
+                    });
+                    let mut namespace = Namespace {
+                        query: Some(frame),
+                        write_target,
+                        lateral_limits: &self.lateral_limits,
+                        ..Namespace::from_tables(previous)
+                    };
+                    if let Some(prefix) = &prefix {
+                        namespace.rows = Some([&prefix.columns, &[]]);
+                        namespace.full_keys = &prefix.full_keys;
+                    }
+                    let Some(mut argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
                         return Ok(None);
                     };
+                    if table.function_source {
+                        bind_function_columns(&mut argument, table.columns,
+                            catalog.builtins().ok_or_else(sql_error::unsupported)?)?;
+                    }
                     let sql_type = if table.function_source {
                         argument.sql_type().ok_or_else(sql_error::unsupported)?
                     } else {
@@ -632,8 +727,10 @@ impl<'sql> SourceInput<'sql> {
                         let (name, ty) = if table.ordinality && i + 1 == width {
                             (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
                         } else {
-                            fields.get(i).map_or((default, sql_type.clone()),
-                                |(name, ty)| (name.as_bytes(), ty.sql_type()))
+                            argument.scan_record_fields().and_then(|fields| fields.get(i))
+                                .map(|(name, ty)| (name.as_bytes(), ty.clone()))
+                                .unwrap_or_else(|| fields.get(i).map_or((default, sql_type.clone()),
+                                |(name, ty)| (name.as_bytes(), ty.sql_type())))
                         };
                         columns.push(Column {
                             width:catalog_types::ColumnWidth::Default,
@@ -646,45 +743,44 @@ impl<'sql> SourceInput<'sql> {
                             column_type:crate::overload::column_type(ty,true)?,
                         });
                     }
-                    let relation = RelationIndex(scope.len());
-                    scope.push(ScopedTable {
-                        id: relation,
-                        relation: RangeTableEntry::Generator {
+                    let relation = scope.register(RangeTableEntry::Generator {
+                            columns: columns.iter().map(|c| c.name.clone()).collect(),
+                            cast: table.argument.kind() == parser::NodeKind::Cast,
                             argument,
                             alias,
                             name: table.name,
                             generated_id,function_source:table.function_source,ordinality:table.ordinality,
                         },
-                        columns,
-                        has_triggers: false,
-                        null_extended: false,
-                    });
+                        columns);
+                    if let Some(rows) = &mut rows {
+                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
+                    }
                     Source::Table(relation)
                 }
                 SourceInputNode::JsonTable(table) => {
-                    let Some(relation) = bind_json_table_source(table, &scope, frame, context, catalog)? else {
+                    let Some((relation, columns)) = bind_json_table_source(table, &scope, frame, context, catalog)? else {
                         return Ok(None);
                     };
-                    let relation_index = relation.id;
+                    let relation_index = scope.register(relation, columns);
                     if let Some(rows) = &mut rows {
-                        rows.rows[id.0] = Some(JoinRow::from_table(&relation));
+                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation_index.0]));
                     }
-                    scope.push(relation);
                     Source::Table(relation_index)
                 }
                 SourceInputNode::Derived(table, prefix) => {
                     let lateral_scope = prefix.map(|prefix| {
                         let start = prefix.tables_before_root;
-                        let end = prefix.sibling.map_or(scope.len(), |sibling| sibling.first_table);
+                        let end = prefix.first_visible;
                         LateralScope {
                             row: rows.as_ref().map(|rows| rows.visible_prefix(
-                                &self.roots[..prefix.roots], prefix.sibling.map(|sibling| sibling.source),
+                                &self.roots[..prefix.roots], &prefix.siblings,
                             )),
                             hidden_tables: (start < end).then_some((start, end)),
                         }
                     });
                     let Some(relation) = bind_derived_table(
                         table, &mut scope, lateral_scope.as_ref(), frame, context, catalog,
+                        write_target, &self.lateral_limits,
                     )? else {
                         return Ok(None);
                     };
@@ -704,6 +800,12 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation)
                 }
                 SourceInputNode::Join(join) => {
+                    if context.catalog_types {
+                        check_join_aliases(&scope[join.left_tables.clone()], &scope[join.right_tables.clone()], context)?;
+                        if !scope.joined_input {
+                            check_join_aliases(&scope[..join.tables.start], &scope[join.tables.clone()], context)?;
+                        }
+                    }
                     let Some(source) =
                         join.bind(id, &mut scope, rows.as_mut(), frame, context, catalog)?
                     else {
@@ -714,7 +816,7 @@ impl<'sql> SourceInput<'sql> {
             };
             nodes.push((id, source));
         }
-        let row = rows.map(|rows| rows.finish(&self.roots, |left, right| {
+        let row = rows.map(|rows| rows.finish(&self.roots, context.catalog_types, |left, right| {
             catalog.identifier_names_equal(left, right)
         }));
         Ok(Some(BoundFrom {
@@ -742,11 +844,13 @@ fn allocate_scoped_source_name(
 
 fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: DerivedTable<'sql>,
-    scope: &mut Vec<ScopedTable<'sql>>,
+    scope: &mut crate::RangeTable<'sql>,
     lateral: Option<&LateralScope>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
+    write_target: bool,
+    lateral_limits: &[LateralLimit],
 ) -> error::Result<Option<RelationIndex>> {
     let alias = table.alias.map(Node::as_text);
     if alias.is_some_and(|name| !crate::supported_identifier(name)) {
@@ -754,6 +858,8 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
     let row = lateral.and_then(|scope| scope.row.as_ref());
     let lateral_scope = Namespace {
+        write_target,
+        lateral_limits,
         query: Some(frame),
         hidden_tables: lateral.and_then(|scope| scope.hidden_tables),
         rows: row.map(|row| [row.columns.as_slice(), &[]]),
@@ -768,7 +874,10 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(query) = bind_query_block(
         table.query, frame.original_sql, context, catalog, frame.depth + 1,
         frame.deferred_child_checks, parent, frame.ctes, frame.view, QueryUse::Derived,
-    )? else {
+    ).map_err(|error| {
+        if table.lateral || !context.catalog_types { return error; }
+        crate::namespace::hidden_source(error, table.query, &lateral_scope, context, catalog)
+    })? else {
         return Ok(None);
     };
     defer_host_group_checks(&query, frame.deferred_child_checks);
@@ -782,12 +891,12 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         None
     };
     let aliases = table.columns.iter().map(Node::as_text).collect();
-    append_derived_table(query, alias, aliases, snapshot, false, table.lateral, scope, context)
+    append_derived_table(query, alias, aliases, snapshot, false, table.lateral, table.joined, scope, context)
 }
 
 fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: HybridSearchTable<'sql>,
-    scope: &mut Vec<ScopedTable<'sql>>,
+    scope: &mut crate::RangeTable<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
@@ -810,7 +919,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         syntax, sql, generated, catalog, frame.depth + 1,
         frame.deferred_child_checks, None, frame.ctes, frame.view, QueryUse::Select,
     )? else { return Ok(None) };
-    append_derived_table(query, alias, Vec::new(), None, true, false, scope, context)
+    append_derived_table(query, alias, Vec::new(), None, true, false, false, scope, context)
 }
 
 fn append_derived_table<'sql>(
@@ -820,11 +929,19 @@ fn append_derived_table<'sql>(
     snapshot: Option<Box<Expr>>,
     hybrid_search: bool,
     lateral: bool,
-    scope: &mut Vec<ScopedTable<'sql>>,
+    joined: bool,
+    scope: &mut crate::RangeTable<'sql>,
     context: BindingContext<'_>,
 ) -> error::Result<Option<RelationIndex>> {
     if !aliases.is_empty() && aliases.len() != query.projection.len() {
-        return Err(crate::diagnostic::query_width());
+        if !context.catalog_types {
+            return Err(crate::diagnostic::query_width());
+        }
+        if aliases.len() > query.projection.len() {
+            return Err(crate::diagnostic::alias_width(
+                alias.unwrap_or_default(), query.projection.len(), aliases.len(), joined,
+            ));
+        }
     }
     let rollup = query.grouping.as_ref().is_some_and(|grouping| grouping.rollup);
     let output_names = query.projection.iter().enumerate().map(|(index, output)| {
@@ -836,7 +953,9 @@ fn append_derived_table<'sql>(
         if std::str::from_utf8(name).is_err() {
             return Ok(None);
         }
-        if !names.insert(name) {
+        // PostgreSQL derives a row type by position. A repeated label is
+        // legal until a reference needs a unique attribute with that name.
+        if !context.catalog_types && !names.insert(name) {
             return Err(crate::diagnostic::duplicate_column(name));
         }
         let Some(column) = query_output_column(output, index, name, rollup) else {
@@ -857,10 +976,8 @@ fn append_derived_table<'sql>(
     } else {
         (Cow::Borrowed(&[][..]), None)
     };
-    let id = RelationIndex(scope.len());
-    scope.push(ScopedTable {
-        id,
-        relation: RangeTableEntry::Derived {
+    let id = scope.register(RangeTableEntry::Derived {
+            joined,
             query: Box::new(query),
             alias,
             anonymous_id,
@@ -869,10 +986,7 @@ fn append_derived_table<'sql>(
             hybrid_search,
             lateral,
         },
-        columns,
-        has_triggers: false,
-        null_extended: false,
-    });
+        columns);
     Ok(Some(id))
 }
 
@@ -893,12 +1007,38 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     Ok(None)
 }
 
+fn check_join_aliases(left: &Scope<'_>, right: &Scope<'_>, context: BindingContext<'_>) -> error::Result<()> {
+    for table in right {
+        let relation = &table.relation;
+        let schema = if crate::is_unaliased_relation(relation) { relation.schema() } else { &[] };
+        check_alias_conflict(left, schema, relation.visible_name(), context)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn check_table_alias(
+    scope: &crate::RangeTable<'_>,
+    schema: &[u8],
+    name: &[u8],
+    context: BindingContext<'_>,
+) -> error::Result<()> {
+    if scope.joined_input {
+        return Ok(());
+    }
+    check_alias_conflict(scope, schema, name, context)
+}
+
+fn check_alias_conflict(
     scope: &Scope<'_>,
     schema: &[u8],
     name: &[u8],
     context: BindingContext<'_>,
 ) -> error::Result<()> {
+    // An unaliased PostgreSQL subquery contributes columns but no
+    // relation name, including across the two sides of a JOIN.
+    if context.catalog_types && name.is_empty() {
+        return Ok(());
+    }
     if scope.iter().any(|other| {
         table_name_matches(name, other.relation.visible_name(), context)
             && (table_name_matches(schema, other.relation.schema(), context)
@@ -964,11 +1104,11 @@ fn generator_argument<'sql>(
 
 fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: JsonTable<'sql>,
-    scope: &Scope<'sql>,
+    scope: &crate::RangeTable<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<ScopedTable<'sql>>> {
+) -> error::Result<Option<(RangeTableEntry<'sql>, Vec<Column>)>> {
     let Some(alias) = table.alias else { return Ok(None) };
     let name = alias.as_text();
     let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
@@ -1001,13 +1141,9 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
         .collect();
     // SQL type construction and path validation can fail before a projection diagnostic.
     frame.deferred_child_checks.set(true);
-    Ok(Some(ScopedTable {
-        id: RelationIndex(scope.len()),
-        relation: RangeTableEntry::JsonTable(BoundJsonTable { name, document, path: crate::source_range(table.path), columns: layout }),
-        columns,
-        has_triggers: false,
-        null_extended: false,
-    }))
+    Ok(Some((RangeTableEntry::JsonTable(BoundJsonTable {
+        name, document, path: crate::source_range(table.path), columns: layout,
+    }), columns)))
 }
 
 fn json_table_column_type(
@@ -1097,6 +1233,10 @@ impl<'sql> JoinInput<'sql> {
         context: BindingContext<'_>,
         parameters: &impl crate::BindingCatalog,
     ) -> error::Result<Option<Source>> {
+        let using_alias = match &self.constraint {
+            ConstraintInput::Using(_, alias) => *alias,
+            _ => None,
+        };
         let kind = self.kind;
         let left = self.left;
         let right = self.right;
@@ -1110,6 +1250,13 @@ impl<'sql> JoinInput<'sql> {
         let (conditions, keys) = if let Some(rows) = rows {
             let mut left_row = rows.rows[left.0].take().expect("left output");
             let mut right_row = rows.rows[right.0].take().expect("right output");
+            if let Some(alias) = using_alias {
+                let conflict = scope[self.tables.clone()].iter()
+                    .any(|t| crate::table_name_matches(t.relation.visible_name(), alias, context))
+                    || left_row.columns.iter().chain(&right_row.columns).any(|c|
+                        c.using_aliases.iter().any(|a| crate::table_name_matches(a, alias, context)));
+                if conflict { return Err(crate::diagnostic::duplicate_table(alias)); }
+            }
             let mut full_keys = Vec::new();
             if kind == JoinKind::Full {
                 full_keys.append(&mut left_row.full_keys);
@@ -1154,12 +1301,21 @@ impl<'sql> JoinInput<'sql> {
                     });
                 }
             }
-            let columns = if kind == JoinKind::Anti {
+            let mut columns = if kind == JoinKind::Anti {
                 left_row.columns
             } else {
                 merge_columns(left_row.columns, right_row.columns, kind, &keys,
-                    |left, right| parameters.identifier_names_equal(left, right))
+                    |left, right| parameters.identifier_names_equal(left, right)).ok_or_else(sql_error::unsupported)?
             };
+            if let Some(alias) = using_alias {
+                for column in columns.iter_mut().take(keys.len()) {
+                    column.using_aliases.push(alias.to_vec());
+                }
+            }
+            if context.catalog_types {
+                columns.retain(|c| !matches!(&c.value, ColumnRef::Column(v)
+                    if v.catalog_id().is_some_and(|id| (id.0 as i64)<0)));
+            }
             rows.rows[id.0] = Some(JoinRow {
                 columns,
                 full_keys,
@@ -1182,6 +1338,11 @@ impl<'sql> JoinInput<'sql> {
             };
             (conditions, Vec::new())
         };
+        if context.catalog_types {
+            for t in &mut scope[self.tables.clone()] {
+                t.joined = true;
+            }
+        }
         let nullable = match kind {
             JoinKind::Left => self.right_tables,
             JoinKind::Right => self.left_tables,
@@ -1200,6 +1361,7 @@ impl<'sql> JoinInput<'sql> {
             JoinKind::Anti => query::JoinKind::Anti,
         };
         Ok(Some(Source::Join {
+            using_alias: using_alias.map(Vec::from),
             kind,
             left,
             right,
@@ -1225,6 +1387,8 @@ impl<'sql> JoinInput<'sql> {
                 let namespace = Namespace {
                     tables: &scope[self.tables.clone()],
                     hidden_tables: None,
+                    write_target: false,
+                    lateral_limits: &[],
                     rows: Some([left_row.columns.as_slice(), right_row.columns.as_slice()]),
                     full_keys,
                     output: None,
@@ -1240,7 +1404,7 @@ impl<'sql> JoinInput<'sql> {
                     .bind(&namespace, context, ColumnScope::On, parameters)
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
-            ConstraintInput::Using(names) => names.iter().map(Node::as_text).collect(),
+            ConstraintInput::Using(names, _) => names.iter().map(Node::as_text).collect(),
             ConstraintInput::Natural => natural_names(scope, self.left_tables.clone(), self.right_tables.clone(),
                 |left, right| parameters.identifier_names_equal(left, right)),
         };
@@ -1260,12 +1424,28 @@ impl<'sql> JoinInput<'sql> {
             }
             let right = right_row.using_value(name, parameters)?;
             let left = left_row.using_value(name, parameters)?;
-            if !comparable_columns(&left, &right) {
+            let mixed = !comparable_columns(&left, &right);
+            if mixed && !(parameters.builtins().is_some()
+                && left.descriptor().sql_type.is_numeric() && right.descriptor().sql_type.is_numeric())
+            {
                 return Ok(None);
             }
-            let coalesced = if self.kind == JoinKind::Full {
+            // Outer joins must return the preserved input even if only
+            // the nullable side has the common SQL type.
+            let converted = if let Some(catalog) = parameters.builtins().filter(|_| mixed) {
+                let mut args = [Expr::Column(left.clone()), Expr::Column(right.clone())];
+                let common = crate::overload::common(catalog, &mut args, "JOIN/USING")?;
+                let input = if self.kind == JoinKind::Right { &right } else { &left };
+                let cast = input.descriptor().sql_type != common.sql_type
+                    && (self.kind != JoinKind::Inner || right.descriptor().sql_type != common.sql_type);
+                let width = left.width().widest(right.width(), &common.sql_type);
+                (cast || self.kind == JoinKind::Full).then_some((common, width))
+            } else {
+                None
+            };
+            let coalesced = if self.kind == JoinKind::Full || converted.is_some() {
                 let Some((column_type, width)) =
-                    coalesced_column_type(&left, &right, context)
+                    converted.or_else(|| coalesced_column_type(&left, &right, context))
                 else {
                     return Ok(None);
                 };
@@ -1281,10 +1461,14 @@ impl<'sql> JoinInput<'sql> {
             } else {
                 None
             };
-            let left_expr = Expr::Column(left);
-            let right_expr = Expr::Column(right);
+            let mut left_expr = Expr::Column(left);
+            let mut right_expr = Expr::Column(right);
             let comparison_type = crate::type_rules::comparison_type(&left_expr, &right_expr);
-            let operator = crate::comparison::resolve(parameters, Comparison::Eq, &left_expr, &right_expr)?;
+            let operator = if let Some(catalog) = parameters.builtins().filter(|_| mixed) {
+                crate::overload::comparison(catalog, Comparison::Eq, &mut left_expr, &mut right_expr)?
+            } else {
+                crate::comparison::resolve(parameters, Comparison::Eq, &left_expr, &right_expr)?
+            };
             conditions.push(Predicate::Compare {
                 operator, comparison_type, left: left_expr, right: right_expr,
             });
@@ -1344,35 +1528,175 @@ fn merge_columns(
     kind: JoinKind,
     keys: &[JoinKey],
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
-) -> Vec<RowColumn> {
+) -> Option<Vec<RowColumn>> {
     if keys.is_empty() {
         left.append(&mut right);
-        return left;
+        return Some(left);
     }
-    if kind == JoinKind::Right {
-        std::mem::swap(&mut left, &mut right);
-    }
-    let mut common = Vec::with_capacity(keys.len());
-    let mut rest = Vec::new();
-    for mut column in left {
-        let key = keys
-            .iter()
-            .find(|key| names_equal(&key.name, &column.name));
-        match key {
-            Some(key) => {
-                if let Some(merged) = &key.coalesced {
-                    column.value = merged.value();
-                }
-                common.push(column);
+    // The preserved input supplies a right join's key, but never
+    // changes the left-to-right order of the remaining output columns.
+    let mut common = Vec::with_capacity(keys.len() + left.len() + right.len());
+    for key in keys {
+        let take = |columns: &mut Vec<RowColumn>| {
+            let i = columns.iter().position(|column| names_equal(&key.name, &column.name))?;
+            Some(columns.remove(i))
+        };
+        let mut column = take(&mut left)?;
+        let other = take(&mut right)?;
+        if let Some(merged) = &key.coalesced {
+            column.value = merged.value();
+            column.star_value = merged.value();
+        } else {
+            let lhs = &column.value.descriptor().sql_type;
+            let rhs = &other.value.descriptor().sql_type;
+            if kind == JoinKind::Right || (kind == JoinKind::Inner && lhs != rhs
+                && lhs.is_numeric() && rhs.is_numeric()
+                && query::common_result_type(Some(lhs.clone()), Some(rhs.clone())).as_ref() == Some(rhs)) {
+                column = other;
             }
-            None => rest.push(column),
+        }
+        common.push(column);
+    }
+    common.append(&mut left);
+    common.append(&mut right);
+    Some(common)
+}
+
+fn bind_function_columns(
+    argument: &mut query::Expr,
+    columns: &[parser::Node],
+    catalog: &dyn crate::catalog::Builtins,
+) -> error::Result<()> {
+    use sql_error::{Diagnostic, SqlState};
+    use sql_types::postgres::routines::{Implementation, SessionFunction};
+    use sql_types::SqlType;
+    let typed = columns
+        .first()
+        .is_some_and(|c| c.function_column_type().is_some());
+    let query::Expr::Call {
+        function,
+        return_type,
+        ..
+    } = argument
+    else {
+        return if typed {
+            Err(sql_error::unsupported())
+        } else {
+            Ok(())
+        };
+    };
+    if !matches!(
+        function.implementation(),
+        Some(Implementation::Session(
+            SessionFunction::JsonPopulate { .. }
+        ))
+    ) {
+        return if typed {
+            Err(sql_error::unsupported())
+        } else {
+            Ok(())
+        };
+    }
+    if return_type.base_type().is_composite() {
+        if typed {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "a column definition list is redundant for a function returning a named composite type").into());
+        }
+        let fields = catalog.composite_fields(return_type.base_type().oid())?;
+        *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+        return Ok(());
+    }
+    if !typed {
+        return Ok(());
+    }
+    let mut fields = Vec::new();
+    for column in columns {
+        let (schema, name, modifiers) = column
+            .function_column_type()
+            .ok_or_else(sql_error::syntax)?;
+        let oid = crate::overload::cast_type_oid(catalog, schema, name)?;
+        let ty = if oid.is_builtin() {
+            let sizes = modifiers
+                .iter()
+                .map(|m| {
+                    std::str::from_utf8(m.as_text())
+                        .ok()
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .ok_or_else(sql_error::syntax)
+                })
+                .collect::<error::Result<Vec<_>>>()?;
+            crate::overload::builtin_declaration(oid, name, &sizes)?
+        } else if let Some(domain) = catalog.domain_type(oid)? {
+            domain
+        } else if let Some(element) = catalog.record_element(oid)? {
+            SqlType::record_array(oid, element).ok_or_else(sql_error::unsupported)?
+        } else {
+            catalog.composite_fields(oid)?;
+            SqlType::composite(oid).ok_or_else(sql_error::unsupported)?
+        };
+        let label = std::str::from_utf8(column.as_text())?.to_owned();
+        if fields.iter().any(|(name, _)| name == &label) {
+            return Err(Diagnostic::error(
+                SqlState::DUPLICATE_COLUMN,
+                format!(r#"column name "{label}" specified more than once"#),
+            )
+            .into());
+        }
+        fields.push((label, ty));
+    }
+    if let Some(actual) = return_type.record_fields().filter(|f| !f.is_empty()) {
+        let mismatch = |detail: String| {
+            let mut error = Diagnostic::error(
+                SqlState::DATATYPE_MISMATCH,
+                "function return row and query-specified return row do not match",
+            );
+            error.detail = Some(detail);
+            error
+        };
+        if actual.len() != fields.len() {
+            return Err(mismatch(format!(
+                "Returned row contains {} attribute{}, but query expects {}.",
+                actual.len(),
+                if actual.len() == 1 { "" } else { "s" },
+                fields.len()
+            ))
+            .into());
+        }
+        for (i, ((_, source), (_, target))) in actual.iter().zip(&fields).enumerate() {
+            if source.oid() != target.oid() {
+                return Err(mismatch(format!(
+                    "Returned type {} at ordinal position {}, but query expects {}.",
+                    catalog.type_label(source.oid())?,
+                    i + 1,
+                    catalog.type_label(target.oid())?
+                ))
+                .into());
+            }
         }
     }
-    common.append(&mut rest);
-    common.extend(right.into_iter().filter(|column| {
-        !keys
-            .iter()
-            .any(|key| names_equal(&key.name, &column.name))
-    }));
-    common
+    *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+    Ok(())
+}
+
+fn bind_table_sample<'sql>(
+    syntax: &'sql Node, frame: QueryScope<'_, 'sql>, context: BindingContext<'_>,
+    catalog: &impl crate::BindingCatalog,
+) -> error::Result<query::SampleClause> {
+    use sql_types::postgres::{Oid, routines::Coercion};
+    let sample = parser::query::sampling_clause(syntax);
+    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(&[]) };
+    let bind = |node, ty: Oid| {
+        let value = OperandInput::read(node,context).ok_or_else(sql_error::unsupported)?
+            .bind(&namespace,context,ColumnScope::From,catalog)?.ok_or_else(sql_error::unsupported)?;
+        if value.contains_aggregate() || value.contains_window() || value.contains_set_returning_call() {
+            return Err(sql_error::unsupported());
+        }
+        let catalog = catalog.builtins().ok_or_else(sql_error::unsupported)?;
+        crate::overload::coerce(catalog,value,ty.sql_type(),Coercion::Implicit).map(Box::new)
+    };
+    Ok(query::SampleClause::Table {
+        block: sample.method == parser::SampleMethod::Block,
+        percent: bind(sample.percent,Oid::FLOAT4)?,
+        seed: sample.seed.map(|arg| bind(arg,Oid::FLOAT8)).transpose()?,
+    })
 }

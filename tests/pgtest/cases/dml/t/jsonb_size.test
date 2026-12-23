@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT json_typeof('  true'::json) AS bool_kind, jsonb_typeof('null'::jsonb) AS nil_kind, jsonb_typeof(NULL::jsonb) AS absent;
+SELECT jsonb_typeof('"x"'::jsonb) AS string_kind, jsonb_typeof('2.5'::jsonb) AS number_kind, jsonb_typeof('[]'::jsonb) AS array_kind;
+SELECT pg_column_size('42'::int) AS int_bytes,pg_column_size('null'::jsonb) AS scalar_bytes,pg_column_size('{}'::jsonb) AS object_bytes;
+SELECT pg_column_size('{"a":"b","x":[true,null,1,2.30,0,{}],"z":{"ab":"你好"}}'::jsonb) AS mixed;
+SELECT pg_column_size('[10000,0.001,1000000000.0010000,1.0000001,1e300,-0.000000000000000000001]'::jsonb) AS nums;
+CREATE TABLE object_width(id int PRIMARY KEY, doc jsonb NOT NULL DEFAULT '{}'::jsonb);
+ALTER TABLE object_width ADD CONSTRAINT object_kind CHECK (jsonb_typeof(doc)='object');
+ALTER TABLE object_width ADD CONSTRAINT object_limit CHECK (pg_column_size(doc)<=28);
+INSERT INTO object_width VALUES (1,'{"a":1}');
+--error 23514
+INSERT INTO object_width VALUES (2,'[]');
+UPDATE object_width SET doc='{"a":1.01}';
+--error 23514
+UPDATE object_width SET doc='{"a":1.00001}';
+SELECT id,doc,pg_column_size(doc) AS stored_size FROM object_width;
+DROP TABLE object_width;

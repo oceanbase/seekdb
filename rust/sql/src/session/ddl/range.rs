@@ -24,9 +24,11 @@ pub(super) fn bind<'a>(
     options: &'a [Node],
 ) -> error::Result<RangeSpec<'a>> {
     let (mut base, mut class, mut collation, mut multirange) = (None, None, None, None);
+    let mut diff = None;
     for node in options {
         let duplicate = match node.range_option().ok_or_else(sql_error::syntax)? {
             RangeOption::Subtype(ty) => base.replace(ty).is_some(),
+            RangeOption::SubtypeDiff(name) => diff.replace(object_name(&name)?).is_some(),
             RangeOption::OperatorClass(name) => class.replace(object_name(&name)?).is_some(),
             RangeOption::Collation(name) => collation.replace(object_name(&name)?).is_some(),
             RangeOption::Multirange(name) => multirange
@@ -61,7 +63,7 @@ pub(super) fn bind<'a>(
         .into());
     }
     let input = if row.typtype == "d" {
-        row.typbasetype
+        resolver.domain_type(subtype)?.ok_or(catalog::Error::InvalidCatalog)?.base_type().oid()
     } else {
         subtype
     };
@@ -88,10 +90,52 @@ pub(super) fn bind<'a>(
     } else {
         row.typcollation
     };
+    let subdiff = match diff {
+        Some(name) => bind_subdiff(resolver, name, subtype)?,
+        None => Oid::INVALID,
+    };
     Ok(RangeSpec {
         subtype,
+        subdiff,
         opclass,
         collation,
         multirange,
     })
+}
+
+fn bind_subdiff(
+    resolver: Resolver<'_, '_>,
+    name: catalog::TableName<'_>,
+    subtype: Oid,
+) -> error::Result<Oid> {
+    let schema = (!name.schema.is_empty()).then_some(name.schema);
+    let ty = resolver.format_type(subtype, None)?;
+    let qualified = schema.map_or_else(
+        || name.table.to_owned(),
+        |ns| format!("{ns}.{}", name.table),
+    );
+    let signature = format!("{qualified}({ty}, {ty})");
+    let function = resolver
+        .function_oid(schema, name.table, &[subtype, subtype])?
+        .ok_or_else(|| {
+            Diagnostic::error(
+                SqlState::UNDEFINED_FUNCTION,
+                format!("function {signature} does not exist"),
+            )
+        })?;
+    let (result, volatility) = resolver.routine_result_and_volatility(function)?;
+    let invalid = |reason: &str| {
+        Diagnostic::error(
+            SqlState::INVALID_OBJECT_DEFINITION,
+            format!("range subtype diff function {signature} must {reason}"),
+        )
+    };
+    if result != Oid::FLOAT8 {
+        return Err(invalid("return type double precision").into());
+    }
+    if volatility != sql_types::postgres::routines::Volatility::Immutable {
+        return Err(invalid("be immutable").into());
+    }
+    resolver.require_execute(function)?;
+    Ok(function)
 }

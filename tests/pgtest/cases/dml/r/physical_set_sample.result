@@ -1,0 +1,291 @@
+generate_series	generate_series
+1	2
+2	3
+3	NULL
+QUERY PLAN
+ProjectSet
+  Output: generate_series(1, 3), generate_series(2, 3)
+  ->  Result
+QUERY PLAN
+ProjectSet (actual rows=3.00 loops=1)
+  Output: generate_series(1, 3), generate_series(2, 3)
+  ->  Result (actual rows=1.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"ProjectSet","Output":["generate_series(1, 3)","generate_series(2, 3)"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"Outer"}]}}]
+k	generate_series
+1	1
+2	1
+2	2
+3	1
+3	2
+3	3
+QUERY PLAN
+Sort
+  Output: draws.k, generate_series(1, draws.k)
+  Sort Key: draws.k, (generate_series(1, draws.k))
+  ->  ProjectSet
+        Output: draws.k, generate_series(1, draws.k)
+        ->  Seq Scan on pg_temp.draws
+              Output: k, rate
+QUERY PLAN
+Sort (actual rows=6.00 loops=1)
+  Output: draws.k, generate_series(1, draws.k)
+  Sort Key: draws.k, (generate_series(1, draws.k))
+  Sort Method: heapsort  Memory: 1kB
+  ->  ProjectSet (actual rows=6.00 loops=1)
+        Output: draws.k, generate_series(1, draws.k)
+        ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=1)
+              Output: k, rate
+generate_series
+1
+1
+2
+1
+2
+3
+QUERY PLAN
+ProjectSet
+  Output: generate_series(1, generate_series(1, 3))
+  ->  ProjectSet
+        Output: generate_series(1, 3)
+        ->  Result
+QUERY PLAN
+ProjectSet (actual rows=6.00 loops=1)
+  Output: generate_series(1, generate_series(1, 3))
+  ->  ProjectSet (actual rows=3.00 loops=1)
+        Output: generate_series(1, 3)
+        ->  Result (actual rows=1.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"ProjectSet","Output":["generate_series(1, generate_series(1, 3))"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"ProjectSet","Output":["generate_series(1, 3)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"Outer"}]}]}}]
+k	generate_series
+1	1
+1	2
+QUERY PLAN
+Limit
+  Output: draws.k, generate_series(1, 10)
+  ->  ProjectSet
+        Output: draws.k, generate_series(1, 10)
+        ->  Sort
+              Output: draws.k, NULL::integer
+              Sort Key: draws.k
+              ->  Seq Scan on pg_temp.draws
+                    Output: draws.k, NULL::integer
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  Output: draws.k, generate_series(1, 10)
+  ->  ProjectSet (actual rows=2.00 loops=1)
+        Output: draws.k, generate_series(1, 10)
+        ->  Sort (actual rows=1.00 loops=1)
+              Output: draws.k, NULL::integer
+              Sort Key: draws.k
+              Sort Method: heapsort  Memory: 1kB
+              ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=1)
+                    Output: draws.k, NULL::integer
+k	?column?
+1	2
+2	2
+2	4
+3	2
+3	4
+3	6
+QUERY PLAN
+Sort
+  Output: draws.k, (generate_series(1, draws.k) * 2)
+  Sort Key: draws.k, (generate_series(1, draws.k) * 2)
+  ->  Result
+        Output: draws.k, (generate_series(1, draws.k) * 2)
+        ->  ProjectSet
+              Output: generate_series(1, draws.k), draws.k
+              ->  Seq Scan on pg_temp.draws
+                    Output: k, rate
+QUERY PLAN
+Sort (actual rows=6.00 loops=1)
+  Output: draws.k, (generate_series(1, draws.k) * 2)
+  Sort Key: draws.k, (generate_series(1, draws.k) * 2)
+  Sort Method: heapsort  Memory: 1kB
+  ->  Result (actual rows=6.00 loops=1)
+        Output: draws.k, (generate_series(1, draws.k) * 2)
+        ->  ProjectSet (actual rows=6.00 loops=1)
+              Output: generate_series(1, draws.k), draws.k
+              ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=1)
+                    Output: k, rate
+unnest	generate_series
+1	4
+2	5
+3	NULL
+QUERY PLAN
+ProjectSet
+  Output: unnest(ARRAY[1, 2, 3]), generate_series(4, 5)
+  ->  Result
+QUERY PLAN
+ProjectSet (actual rows=3.00 loops=1)
+  Output: unnest(ARRAY[1, 2, 3]), generate_series(4, 5)
+  ->  Result (actual rows=1.00 loops=1)
+count
+0
+QUERY PLAN
+Aggregate
+  Output: count(*)
+  ->  Sample Scan
+        Output: k, rate
+        Sampling: system ('0'::real)
+        ->  Seq Scan on pg_temp.draws
+              Output: k, rate
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: count(*)
+  ->  Sample Scan (actual rows=0.00 loops=1)
+        Output: k, rate
+        Sampling: system ('0'::real)
+        ->  Seq Scan on pg_temp.draws (never executed)
+              Output: k, rate
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Sample Scan","Output":["k","rate"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"draws","Node Type":"Seq Scan","Output":["k","rate"],"Parent Relationship":"Outer","Relation Name":"draws","Schema":"pg_temp"}],"Sampling Method":"system","Sampling Parameters":["'0'::real"]}],"Strategy":"Plain"}}]
+k
+2
+3
+QUERY PLAN
+Sort
+  Output: draws.k
+  Sort Key: draws.k
+  ->  Sample Scan
+        Output: draws.k
+        Sampling: bernoulli ('100'::real) REPEATABLE (float8('42.5'::numeric))
+        Filter: (draws.k > 1)
+        ->  Seq Scan on pg_temp.draws
+              Output: k, rate
+QUERY PLAN
+Sort (actual rows=2.00 loops=1)
+  Output: draws.k
+  Sort Key: draws.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Sample Scan (actual rows=2.00 loops=1)
+        Output: draws.k
+        Sampling: bernoulli ('100'::real) REPEATABLE (float8('42.5'::numeric))
+        Filter: (draws.k > 1)
+        Rows Removed by Filter: 1
+        ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=1)
+              Output: k, rate
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["draws.k"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Filter":"(draws.k > 1)","Node Type":"Sample Scan","Output":["draws.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"draws","Node Type":"Seq Scan","Output":["k","rate"],"Parent Relationship":"Outer","Relation Name":"draws","Schema":"pg_temp"}],"Repeatable Seed":"float8('42.5'::numeric)","Rows Removed by Filter":1.0,"Sampling Method":"bernoulli","Sampling Parameters":["'100'::real"]}],"Sort Key":["draws.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+count
+3
+QUERY PLAN
+Aggregate
+  Output: count(*)
+  ->  Sample Scan
+        Output: k, rate
+        Sampling: system ('100'::real) REPEATABLE ('1'::double precision)
+        ->  Seq Scan on pg_temp.draws
+              Output: k, rate
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: count(*)
+  ->  Sample Scan (actual rows=3.00 loops=1)
+        Output: k, rate
+        Sampling: system ('100'::real) REPEATABLE ('1'::double precision)
+        ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=1)
+              Output: k, rate
+k	rate	k	rate
+1	100	1	100
+3	100	3	100
+QUERY PLAN
+Nested Loop
+  Output: d.k, d.rate, draws.k, draws.rate
+  ->  Seq Scan on pg_temp.draws d
+        Output: d.k, d.rate
+  ->  Sample Scan
+        Output: draws.k, draws.rate
+        Sampling: system ((d.rate)::real)
+        Filter: (d.k = draws.k)
+        ->  Seq Scan on pg_temp.draws
+              Output: draws.k, draws.rate
+QUERY PLAN
+Nested Loop (actual rows=2.00 loops=1)
+  Output: d.k, d.rate, draws.k, draws.rate
+  ->  Seq Scan on pg_temp.draws d (actual rows=3.00 loops=1)
+        Output: d.k, d.rate
+  ->  Sample Scan (actual rows=0.67 loops=3)
+        Output: draws.k, draws.rate
+        Sampling: system ((d.rate)::real)
+        Filter: (d.k = draws.k)
+        Rows Removed by Filter: 1
+        ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=2)
+              Output: draws.k, draws.rate
+k	rate	k	rate
+1	100	1	100
+2	100	2	0
+1	100	1	100
+QUERY PLAN
+Nested Loop
+  Output: c.k, c.rate, draws.k, draws.rate
+  ->  Seq Scan on pg_temp.controls c
+        Output: c.k, c.rate
+  ->  Memoize
+        Output: draws.k, draws.rate
+        Cache Key: c.k, c.rate
+        Cache Mode: binary
+        ->  Sample Scan
+              Output: draws.k, draws.rate
+              Sampling: system ((c.rate)::real)
+              Filter: (c.k = draws.k)
+              ->  Seq Scan on pg_temp.draws
+                    Output: draws.k, draws.rate
+QUERY PLAN
+Nested Loop (actual rows=3.00 loops=1)
+  Output: c.k, c.rate, draws.k, draws.rate
+  ->  Seq Scan on pg_temp.controls c (actual rows=5.00 loops=1)
+        Output: c.k, c.rate
+  ->  Memoize (actual rows=0.60 loops=5)
+        Output: draws.k, draws.rate
+        Cache Key: c.k, c.rate
+        Cache Mode: binary
+        Hits: 1  Misses: 4  Overflows: 0
+        ->  Sample Scan (actual rows=0.50 loops=4)
+              Output: draws.k, draws.rate
+              Sampling: system ((c.rate)::real)
+              Filter: (c.k = draws.k)
+              Rows Removed by Filter: 2
+              ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=3)
+                    Output: draws.k, draws.rate
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["c.k","c.rate","draws.k","draws.rate"],"Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Alias":"c","Node Type":"Seq Scan","Output":["c.k","c.rate"],"Parent Relationship":"Outer","Relation Name":"controls","Schema":"pg_temp"},{"Actual Loops":5,"Actual Rows":0.6,"Cache Hits":1,"Cache Key":"c.k, c.rate","Cache Misses":4,"Cache Mode":"binary","Cache Overflows":0,"Node Type":"Memoize","Output":["draws.k","draws.rate"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":0.5,"Filter":"(c.k = draws.k)","Node Type":"Sample Scan","Output":["draws.k","draws.rate"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":3.0,"Alias":"draws","Node Type":"Seq Scan","Output":["draws.k","draws.rate"],"Parent Relationship":"Outer","Relation Name":"draws","Schema":"pg_temp"}],"Rows Removed by Filter":1.75,"Sampling Method":"system","Sampling Parameters":["(c.rate)::real"]}]}]}}]
+k	rate	k	rate
+1	100	1	100
+3	100	3	100
+QUERY PLAN
+Nested Loop
+  Output: d.k, d.rate, draws.k, draws.rate
+  Inner Unique: true
+  Join Filter: (d.k = draws.k)
+  ->  Seq Scan on pg_temp.draws d
+        Output: d.k, d.rate
+  ->  Sample Scan
+        Output: draws.k, draws.rate
+        Sampling: bernoulli ((d.rate)::real) REPEATABLE ('1'::double precision)
+        ->  Seq Scan on pg_temp.draws
+              Output: draws.k, draws.rate
+QUERY PLAN
+Nested Loop (actual rows=2.00 loops=1)
+  Output: d.k, d.rate, draws.k, draws.rate
+  Inner Unique: true
+  Join Filter: (d.k = draws.k)
+  Rows Removed by Join Filter: 4
+  ->  Seq Scan on pg_temp.draws d (actual rows=3.00 loops=1)
+        Output: d.k, d.rate
+  ->  Sample Scan (actual rows=2.00 loops=3)
+        Output: draws.k, draws.rate
+        Sampling: bernoulli ((d.rate)::real) REPEATABLE ('1'::double precision)
+        ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=2)
+              Output: draws.k, draws.rate
+k	generate_series
+QUERY PLAN
+ProjectSet
+  Output: draws.k, generate_series(1, 0)
+  ->  Seq Scan on pg_temp.draws
+        Output: k, rate
+QUERY PLAN
+ProjectSet (actual rows=0.00 loops=1)
+  Output: draws.k, generate_series(1, 0)
+  ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=1)
+        Output: k, rate

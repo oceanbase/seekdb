@@ -1,0 +1,32 @@
+QUERY PLAN
+Nested Loop
+  Output: (b.v)
+  ->  Seq Scan on pg_temp.mapping b
+        Output: b.id, b.v
+        Filter: (b.id IS NOT NULL)
+  ->  Result
+        Output: b.v
+v
+12
+13
+v
+12
+13
+v
+12
+300
+13
+12
+300
+13
+v
+v
+12
+13
+v
+12
+12
+13
+13
+300
+300

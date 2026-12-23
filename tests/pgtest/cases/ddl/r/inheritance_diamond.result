@@ -1,0 +1,7 @@
+Warnings:
+NOTICE	00000	merging multiple inherited definitions of column "v"
+Warnings:
+NOTICE	00000	merging definition of column "note" for child "shared_tab"
+member	attinhcount	attislocal
+shared_leaf	1	f
+shared_tab	2	f

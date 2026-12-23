@@ -1,0 +1,15 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE aw_left(id int,k int);
+CREATE TEMP TABLE aw_right(id int NOT NULL,k int,v int);
+CREATE TEMP TABLE aw_tail(id int NOT NULL,k int);
+INSERT INTO aw_left VALUES (1,3),(2,3),(3,2),(4,NULL),(5,6),(6,5);
+INSERT INTO aw_right VALUES (1,3,4),(2,3,NULL),(3,5,6),(4,NULL,8);
+INSERT INTO aw_tail VALUES (1,4),(2,4),(3,3);
+ANALYZE aw_left;
+SELECT a.id,a.k,b.id,b.k,b.v FROM aw_left a LEFT JOIN aw_right b ON b.k=a.k WHERE b.id IS NULL ORDER BY 1;
+SELECT a.id,b.id,c.id FROM aw_left a LEFT JOIN (aw_right b LEFT JOIN aw_tail c ON c.k=b.v) ON a.k=b.k WHERE b.id IS NULL ORDER BY 1;
+SELECT a.id,b.id,c.id FROM aw_left a LEFT JOIN (aw_right b LEFT JOIN aw_tail c ON c.k=b.v) ON a.k=b.k WHERE c.id IS NULL ORDER BY 1,2;
+SELECT a.id,b.id,c.id FROM aw_left a LEFT JOIN (aw_right b RIGHT JOIN aw_tail c ON c.k=b.v) ON a.k=c.k WHERE b.id IS NULL ORDER BY 1,3;
+SELECT a.id,b.id,b.v FROM aw_left a LEFT JOIN aw_right b ON a.k=b.k WHERE b.v IS NULL ORDER BY 1;
+ROLLBACK;

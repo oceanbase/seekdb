@@ -1,0 +1,9 @@
+s
+5
+n	s
+2	2
+3	8
+3	8
+NULL	8
+replace
+ SELECT v_total(DISTINCT n ORDER BY n) AS s    FROM v_data;

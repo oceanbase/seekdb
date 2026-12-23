@@ -54,10 +54,13 @@ impl Resolver<'_, '_> {
         let registered = || {
             CASTS.iter().any(|cast| {
                 cast.source == from && cast.target == to && cast.function == row.castfunc
+                    && CastMethod::builtin(cast) == row.castmethod
             })
         };
         match (row.castmethod, row.castfunc) {
-            (CastMethod::Binary, Oid::INVALID) if registered() => {}
+            (CastMethod::Binary, Oid::INVALID) if row.oid >= Oid(FIRST) && row.compatible_binary(self.reader)? => {}
+            (CastMethod::InputOutput, Oid::INVALID) if row.oid >= Oid(FIRST) && row.compatible_io(self.reader)? => {}
+            (CastMethod::Binary | CastMethod::InputOutput, Oid::INVALID) if registered() => {}
             (CastMethod::Function, function) if function >= Oid(FIRST) && row.oid >= Oid(FIRST) => {
                 row.validate_function(&self.reader.require::<Proc>(function)?)
                     .map_err(|_| Error::InvalidCatalog)?;
@@ -74,7 +77,13 @@ impl Resolver<'_, '_> {
             }
             _ => return Err(Error::InvalidCatalog),
         }
+        use ::sql_types::postgres::routines::CastMethod as Method;
         Ok(Some(ResolvedCast {
+            method: match row.castmethod {
+                CastMethod::Binary => Method::Binary,
+                CastMethod::InputOutput => Method::InputOutput,
+                CastMethod::Function => Method::Function,
+            },
             oid: row.oid,
             source: from,
             target: to,

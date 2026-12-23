@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE dest(k int PRIMARY KEY, v int);
+INSERT INTO dest VALUES(1,1),(2,2),(3,3);
+WITH src AS MATERIALIZED (SELECT i AS k, i*10 AS amount FROM generate_series(1,4) AS i)
+MERGE INTO dest USING (SELECT * FROM src) s ON dest.k=s.k
+WHEN MATCHED THEN UPDATE SET v=(SELECT amount FROM src WHERE src.k=dest.k LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES (s.k,s.amount);
+SELECT * FROM dest ORDER BY k;
+WITH src AS MATERIALIZED (SELECT i AS k, i*11 AS amount FROM generate_series(1,4) AS i)
+MERGE INTO dest USING (SELECT * FROM src) s ON dest.k=s.k
+WHEN MATCHED THEN UPDATE SET v=(SELECT amount FROM src WHERE src.k=3)
+WHEN NOT MATCHED THEN INSERT VALUES (s.k,(SELECT amount FROM src));
+SELECT * FROM dest ORDER BY k;
+--error 21000
+WITH src AS MATERIALIZED (SELECT i AS k, i*12 AS amount FROM generate_series(1,4) AS i)
+MERGE INTO dest USING (SELECT * FROM src) s ON dest.k=s.k
+WHEN MATCHED THEN UPDATE SET v=(SELECT amount FROM src)
+WHEN NOT MATCHED THEN INSERT VALUES (s.k,s.amount);
+SELECT * FROM dest ORDER BY k;

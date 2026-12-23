@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TEMP TABLE k_left(k int);
+CREATE TEMP TABLE k_right(k int);
+INSERT INTO k_left VALUES (1),(2);
+INSERT INTO k_right VALUES (2),(3);
+SELECT a.k,b.k,s.v FROM (k_left a FULL JOIN k_right b USING(k)) LEFT JOIN LATERAL (SELECT k AS v) s ON true ORDER BY 3;
+SELECT k,(SELECT (SELECT k)) FROM k_left a FULL JOIN k_right b USING(k) ORDER BY 1;
+SELECT k,s.v FROM (k_left a FULL JOIN k_right b USING(k)) LEFT JOIN LATERAL (SELECT k AS v WHERE k<>2) s ON true ORDER BY 1;
+SELECT k,s.v FROM (k_left a FULL JOIN k_right b USING(k)) CROSS JOIN (SELECT k AS v FROM k_right c FULL JOIN k_left d USING(k) WHERE k=3) s ORDER BY 1;
+SELECT ARRAY(SELECT k FROM k_left a FULL JOIN k_right b USING(k) ORDER BY k);

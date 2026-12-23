@@ -32,6 +32,8 @@ pub enum Expr {
     Null,
     Literal(Box<Literal>),
     StatementTimestamp {
+        keyword: bool,
+        explicit_precision: bool,
         utc: bool,
         with_zone: bool,
         precision: sql_types::FractionalSecondsPrecision,
@@ -39,7 +41,6 @@ pub enum Expr {
     #[serde(skip)]
     UserVariable(Vec<u8>),
     Boolean(bool),
-    #[serde(skip)]
     Parameter(BoundParameter),
     Column(ColumnRef),
     #[serde(skip)]
@@ -135,7 +136,7 @@ pub enum Expr {
     },
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
     /// Resolved before rewrites. Preserve it even if the projection is folded.
     pub sql_type: Option<SqlType>,
@@ -169,7 +170,13 @@ impl TargetEntry<'_> {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aggregate {
-    pub function: super::ProcedureRef,
+    /// User aggregate owning the ordered-set implementation, when distinct
+    /// from the built-in function that implements its transition and final.
+    pub ordered_alias: Option<sql_types::Oid>,
+    pub filter: Option<Expr>,
+    /// GROUPING is SQL syntax and has no pg_proc entry.
+    #[serde(deserialize_with = "crate::function::decode_aggregate")]
+    pub function: Option<super::ProcedureRef>,
     pub distinct: bool,
     pub arguments: Vec<Expr>,
     pub order: Vec<SortKey>,
@@ -191,7 +198,7 @@ pub struct CaseExpr {
     pub display_width: catalog_types::ColumnWidth,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BoundParameter {
     Prepare {
         index: usize,
@@ -203,6 +210,7 @@ pub enum BoundParameter {
     },
 }
 
+#[derive(Clone)]
 pub struct ProjectionTemplate {
     pub name: Vec<u8>,
     pub questions: Vec<usize>,
@@ -255,7 +263,7 @@ pub enum Predicate {
         left: Expr,
         right: Expr,
     },
-    Like([Expr; 3]),
+    Like { operands: [Expr; 3], insensitive: bool },
     Logical {
         operator: LogicalOperator,
         operands: Vec<Expr>,
@@ -287,6 +295,8 @@ pub enum Predicate {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SortKey {
+    #[serde(default)]
+    pub comparison: ::sql_types::query::SortComparison,
     pub expression: Expr,
     pub descending: bool,
     pub nulls_first: bool,
@@ -294,6 +304,7 @@ pub struct SortKey {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Limit {
+    pub with_ties: bool,
     pub count: Option<LimitValue>,
     pub offset: Option<LimitValue>,
 }
@@ -306,6 +317,14 @@ pub struct LimitValue {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
+    /// OVER can invoke either an aggregate or a dedicated window function.
+    pub aggregate: bool,
+    /// An internal WINDOW alias retains its own catalog dependencies.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub alias: Option<sql_types::Oid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Box<Expr>>,
+    #[serde(deserialize_with = "crate::function::decode_window")]
     pub function: super::ProcedureRef,
     pub arguments: Vec<Expr>,
     pub return_type: Option<SqlType>,
@@ -315,6 +334,9 @@ pub struct Window {
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
     pub frame_written: bool,
+    /// Direct OVER name references retain their spelling for stored views.
+    pub reference: Option<Vec<u8>>,
+    pub ignore_nulls: bool,
 }
 
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -326,6 +348,7 @@ pub struct WindowSpec {
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
+    pub exclusion: ::sql_types::query::FrameExclusion,
     pub unit: FrameUnit,
     pub start: FrameBound,
     pub end: FrameBound,
@@ -333,6 +356,7 @@ pub struct Frame {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoundFrameOffset {
+    pub implicit_cast: bool,
     pub value: Expr,
     pub interval_unit: Option<Box<BoundIntervalUnit>>,
 }
@@ -435,6 +459,8 @@ impl Expr {
                     (Some(Oid::TIMESTAMPTZ), Some(Oid::TIMESTAMP)) |
                     (Some(Oid::REGCLASS), Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) | (Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR), Some(Oid::REGCLASS))) =>
                 Volatility::Stable,
+            Self::Call { function: crate::Function::Procedure(proc), operands, .. }
+                if immutable_concat(proc.oid, operands) => Volatility::Immutable,
             Self::Call { sql: Some(f), operands, .. } => {
                 if let Some(inlined) = f.inline(operands) {
                     return inlined.exceeds_volatility(limit);
@@ -446,6 +472,10 @@ impl Expr {
             _ => Volatility::Immutable,
         };
         local > limit || self.any_child(|operand| operand.exceeds_volatility(limit))
+    }
+
+    pub fn is_volatile(&self) -> bool {
+        self.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable)
     }
 
     /// Return the declaration of an already resolved scalar. Use
@@ -589,7 +619,7 @@ impl Predicate {
     }
 
     pub fn nullable(&self) -> bool {
-        if let Self::Like([subject, pattern, _]) = self {
+        if let Self::Like { operands: [subject, pattern, _], .. } = self {
             return subject.nullable() || pattern.nullable();
         }
         !matches!(
@@ -609,8 +639,51 @@ impl Predicate {
 }
 
 impl Expr {
+    /// Visit only local columns that must be supplied by a functional dependency.
+    /// Aggregate arguments and whole grouping expressions are evaluated before grouping.
+    pub fn try_for_each_ungrouped<E>(
+        &self,
+        keys: &[&Expr],
+        check: &mut impl FnMut(&Var) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::Aggregate(a) if a.function.and_then(|f| sql_types::postgres::builtins::procedure::ordered_set(f.oid)).is_some() =>
+                a.arguments.iter().try_for_each(|arg| arg.try_for_each_ungrouped(keys, check)),
+            Self::Aggregate(_) | Self::Subquery { .. } | Self::OutputRef { .. } => Ok(()),
+            _ if keys.contains(&self) => Ok(()),
+            Self::Column(ColumnRef::Column(column)) => check(column),
+            _ => self.try_for_each_child(|child| child.try_for_each_ungrouped(keys, check)),
+        }
+    }
+
+    /// Visit the values consumed by an expression above aggregation. Stop
+    /// at an aggregate or grouping key: its operands use the pre-group row.
+    pub fn visit_group_inputs(&self, keys: &[Expr], visit: &mut impl FnMut(&Expr)) {
+        if matches!(self, Self::Aggregate(_) | Self::Subquery { .. }) || keys.contains(self) {
+            visit(self);
+        } else {
+            self.any_child(|child| {
+                child.visit_group_inputs(keys, visit);
+                false
+            });
+        }
+    }
+
     pub fn contains_window(&self) -> bool {
         matches!(self, Self::Window(_)) || self.any_child(Self::contains_window)
+    }
+
+    /// A window reads ordinary row values. Scalar expressions around the
+    /// window run after the partition results have been filled in.
+    pub fn visit_window_inputs(&self, visit: &mut impl FnMut(&Expr)) {
+        if matches!(self, Self::Window(_)) || !self.contains_window() {
+            visit(self);
+        } else {
+            self.any_child(|child| {
+                child.visit_window_inputs(visit);
+                false
+            });
+        }
     }
 
     pub fn contains_aggregate(&self) -> bool {
@@ -633,7 +706,22 @@ impl Expr {
     }
 
     pub fn references_outer(&self) -> bool {
-        matches!(self, Self::OuterColumn { .. }) || self.any_child(Self::references_outer)
+        self.references_beyond(0)
+    }
+
+    pub fn references_beyond(&self, depth: usize) -> bool {
+        matches!(self, Self::OuterColumn { levels, .. } | Self::OuterOutput { levels, .. } if *levels > depth)
+            || self.any_child(|child| child.references_beyond(depth))
+    }
+
+    /// Whole-row references depend on the relation's row type. Only an
+    /// explicit reference to a virtual attribute disallows an index.
+    pub fn explicitly_references_column(&self, id: super::CatalogColumnId) -> bool {
+        match self {
+            Self::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(id),
+            Self::Call { function: crate::Function::WholeRow(..), .. } => false,
+            _ => self.any_child(|operand| operand.explicitly_references_column(id)),
+        }
     }
 
     pub fn references_column(&self, id: super::CatalogColumnId) -> bool {
@@ -663,4 +751,20 @@ impl Predicate {
     pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
         self.for_each_child_mut(|operand| operand.substitute_columns(f));
     }
+}
+
+// The polymorphic concatenation operators convert one operand to text.
+// Integer output is independent of session settings, unlike date output.
+// The enclosing walk still checks both input expressions for volatility.
+fn immutable_concat(oid: Oid, operands: &[Expr]) -> bool {
+    use sql_types::postgres::builtins::procedure;
+    let value = match (oid, operands) {
+        (procedure::TEXTANYCAT, [_, value]) | (procedure::ANYTEXTCAT, [value, _]) => value,
+        _ => return false,
+    };
+    let Expr::Call { function: crate::Function::AssignmentCast, operands, .. } = value else {
+        return false;
+    };
+    matches!(operands.first().and_then(Expr::try_return_type).and_then(|ty| ty.builtin()),
+        Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
 }

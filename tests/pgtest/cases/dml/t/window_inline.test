@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE FUNCTION pg_temp.neighborhood(n bigint, upto integer) RETURNS SETOF integer[] AS $$
+ SELECT array_agg(i) OVER near_rows FROM generate_series(2,upto) i
+ WINDOW near_rows AS (ORDER BY i ROWS BETWEEN n PRECEDING AND n FOLLOWING)
+$$ LANGUAGE SQL STABLE;
+EXPLAIN (COSTS OFF) SELECT * FROM pg_temp.neighborhood(1,5) AS neighbors;
+SELECT * FROM pg_temp.neighborhood(1,5) AS neighbors;
+SELECT * FROM pg_temp.neighborhood(0,4);
+CREATE FUNCTION pg_temp.strict_series(integer) RETURNS SETOF integer LANGUAGE SQL STRICT STABLE AS $$
+ SELECT i FROM generate_series(1,3) i
+$$;
+SELECT * FROM pg_temp.strict_series(NULL);
+ROLLBACK;

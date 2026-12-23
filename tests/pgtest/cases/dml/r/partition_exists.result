@@ -1,0 +1,58 @@
+a	k
+1	NULL
+2	x
+11	x
+12	NULL
+21	NULL
+22	y
+QUERY PLAN
+Delete on del_target t
+  Delete on del_lo t_1
+  Delete on del_null t_2
+  Delete on del_last t_3
+  ->  Nested Loop Semi Join
+        ->  Append
+              ->  Seq Scan on del_lo t_1
+                    Filter: (k IS NULL)
+              ->  Seq Scan on del_null t_2
+                    Filter: (k IS NULL)
+              ->  Seq Scan on del_last t_3
+                    Filter: (k IS NULL)
+        ->  Materialize
+              ->  Nested Loop
+                    ->  Seq Scan on del_probe p
+                    ->  Limit
+                          ->  Seq Scan on del_gate g
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Join Type":"Semi","Node Type":"Nested Loop","Output":["t.ctid","t.tableoid"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Alias":"t_1","Filter":"(t_1.k IS NULL)","Node Type":"Seq Scan","Output":["t_1.a","t_1.k"],"Parent Relationship":"Member","Relation Name":"del_lo","Schema":"public"},{"Alias":"t_2","Filter":"(t_2.k IS NULL)","Node Type":"Seq Scan","Output":["t_2.a","t_2.k"],"Parent Relationship":"Member","Relation Name":"del_null","Schema":"public"},{"Alias":"t_3","Filter":"(t_3.k IS NULL)","Node Type":"Seq Scan","Output":["t_3.a","t_3.k"],"Parent Relationship":"Member","Relation Name":"del_last","Schema":"public"}]},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Alias":"p","Node Type":"Seq Scan","Output":["p.b"],"Parent Relationship":"Outer","Relation Name":"del_probe","Schema":"public"},{"Node Type":"Limit","Output":["g.c"],"Parent Relationship":"Inner","Plans":[{"Alias":"g","Node Type":"Seq Scan","Output":["g.c"],"Parent Relationship":"Outer","Relation Name":"del_gate","Schema":"public"}]}]}]}]}],"Relation Name":"del_target","Schema":"public","Target Tables":[{"Alias":"t_1","Relation Name":"del_lo","Schema":"public"},{"Alias":"t_2","Relation Name":"del_null","Schema":"public"},{"Alias":"t_3","Relation Name":"del_last","Schema":"public"}]}}]
+a
+1
+2
+11
+12
+21
+22
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Join Type":"Semi","Node Type":"Nested Loop","Output":["t.ctid","t.tableoid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"t_1","Filter":"(t_1.k IS NULL)","Node Type":"Seq Scan","Output":["t_1.a","t_1.k"],"Parent Relationship":"Member","Relation Name":"del_lo","Rows Removed by Filter":1.0,"Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"t_2","Filter":"(t_2.k IS NULL)","Node Type":"Seq Scan","Output":["t_2.a","t_2.k"],"Parent Relationship":"Member","Relation Name":"del_null","Rows Removed by Filter":0.0,"Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"t_3","Filter":"(t_3.k IS NULL)","Node Type":"Seq Scan","Output":["t_3.a","t_3.k"],"Parent Relationship":"Member","Relation Name":"del_last","Rows Removed by Filter":1.0,"Schema":"public"}]},{"Actual Loops":3,"Actual Rows":10.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":10.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Alias":"p","Node Type":"Seq Scan","Output":["p.b"],"Parent Relationship":"Outer","Relation Name":"del_probe","Schema":"public"},{"Actual Loops":5,"Actual Rows":2.0,"Node Type":"Limit","Output":["g.c"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":5,"Actual Rows":2.0,"Alias":"g","Node Type":"Seq Scan","Output":["g.c"],"Parent Relationship":"Outer","Relation Name":"del_gate","Schema":"public"}]}]}]}]}],"Relation Name":"del_target","Schema":"public","Target Tables":[{"Alias":"t_1","Relation Name":"del_lo","Schema":"public"},{"Alias":"t_2","Relation Name":"del_null","Schema":"public"},{"Alias":"t_3","Relation Name":"del_last","Schema":"public"}]}}]
+a
+2
+11
+22
+a
+1
+2
+11
+12
+21
+22
+a	k
+1	NULL
+2	x
+11	x
+12	NULL
+21	NULL
+22	y
+a	k
+2	x
+11	x
+22	y

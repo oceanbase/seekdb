@@ -1,0 +1,59 @@
+QUERY PLAN
+Unique
+  ->  Index Only Scan using pairs_xy on pairs
+QUERY PLAN
+Sort
+  Sort Key: y
+  ->  Unique
+        ->  Index Only Scan using pairs_xy on pairs
+x	y
+0	0
+1	0
+2	0
+3	0
+4	0
+5	0
+6	0
+0	1
+1	1
+2	1
+3	1
+4	1
+5	1
+6	1
+0	2
+1	2
+2	2
+3	2
+4	2
+5	2
+6	2
+x	y
+0	0
+0	1
+0	2
+1	0
+1	1
+1	2
+2	0
+2	1
+2	2
+3	0
+3	1
+3	2
+4	0
+4	1
+4	2
+4	NULL
+5	0
+5	1
+5	2
+6	0
+6	1
+6	2
+NULL	1
+NULL	NULL
+x	y	z
+3	0	0
+3	1	0
+3	2	0

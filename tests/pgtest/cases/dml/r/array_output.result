@@ -1,0 +1,6 @@
+id	words	nums
+1	[-2:3]={NULL,"NULL","","a,b","{x}",中}	[0:2]={1,NULL,-2}
+2	{}	{}
+3	NULL	NULL
+quoted_null	element_null	first
+f	t	1

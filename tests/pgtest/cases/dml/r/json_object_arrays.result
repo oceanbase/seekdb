@@ -1,0 +1,8 @@
+empty_doc	empty_binary
+{}	{}
+raw	normalized
+{"a" : "1", "q\"b" : null, "a" : "3"}	{"a": "3", "q\"b": null}
+nested	split
+{"b" : "1", "a" : null}	{"a": null, "b": "1"}
+empty_key	null_input
+{"" : "x", "a" : "t"}	NULL

@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE result(i int, txt text);
+CREATE TYPE same_row AS (v int, t text);
+CREATE TYPE long_row AS (v int, t text, c int);
+CREATE TYPE short_row AS (v int);
+CREATE TYPE wrong_row AS (v int, t int);
+--delimiter //
+CREATE FUNCTION rt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.i=1 THEN RETURN ROW(NEW.i+1,NEW.txt)::same_row;
+  ELSIF NEW.i=2 THEN RETURN ROW(NEW.i+2,NEW.txt);
+  ELSIF NEW.i=3 THEN RETURN ROW(NEW.i,9)::wrong_row;
+  ELSIF NEW.i=4 THEN RETURN ROW(NEW.i,NEW.txt,2)::long_row;
+  ELSIF NEW.i=5 THEN RETURN ROW(NEW.i)::short_row;
+  ELSIF NEW.i=6 THEN RETURN 1;
+  END IF;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER t BEFORE INSERT ON result FOR EACH ROW EXECUTE FUNCTION rt();
+INSERT INTO result VALUES(1,'a'),(2,'b') RETURNING *;
+--error 42804
+INSERT INTO result VALUES(3,'c');
+--error 42804
+INSERT INTO result VALUES(4,'d');
+--error 42804
+INSERT INTO result VALUES(5,'e');
+--error 42804
+INSERT INTO result VALUES(6,'f');
+--error 2F005
+INSERT INTO result VALUES(7,'g');
+DROP TRIGGER t ON result;
+CREATE TRIGGER t AFTER INSERT ON result FOR EACH ROW EXECUTE FUNCTION rt();
+--error 42804
+INSERT INTO result VALUES(3,'c');
+--error 2F005
+INSERT INTO result VALUES(7,'g');
+INSERT INTO result VALUES(1,'h') RETURNING *;
+SELECT * FROM result ORDER BY i;
+DROP TABLE result;
+DROP FUNCTION rt();
+DROP TYPE same_row,long_row,short_row,wrong_row;

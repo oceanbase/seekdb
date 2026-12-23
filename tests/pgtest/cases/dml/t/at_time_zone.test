@@ -1,0 +1,14 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+SELECT '2024-03-01 23:45:12.123456+00'::timestamptz AT TIME ZONE 'Asia/Shanghai' AS wall_time;
+SELECT timezone('asia/shanghai', '2024-03-02 07:45:12.123456'::timestamp) AS utc_time;
+SELECT '2024-03-10 02:30'::timestamp AT TIME ZONE 'America/New_York' AS gap;
+SELECT '2024-11-03 01:30'::timestamp AT TIME ZONE 'America/New_York' AS fold;
+SELECT '2024-07-01 03:59+00'::timestamptz AT TIME ZONE 'America/New_York' AT TIME ZONE 'UTC' AS shifted;
+CREATE TABLE local_dates(id int PRIMARY KEY, ts timestamptz, zone_name text);
+INSERT INTO local_dates VALUES (1,'2024-03-02 00:10+00','America/Los_Angeles'),(2,'2024-03-02 00:10+00','UTC'),(3,'2024-03-02 00:10+00',NULL),(4,NULL,'UTC');
+SELECT id, DATE(ts AT TIME ZONE zone_name) AS day_local FROM local_dates ORDER BY id;
+--error 22023
+SELECT now() AT TIME ZONE 'Unknown/Central';
+DROP TABLE local_dates;
+RESET TIME ZONE;

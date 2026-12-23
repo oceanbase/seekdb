@@ -1,0 +1,41 @@
+QUERY PLAN
+Bitmap Heap Scan on part tree
+  Recheck Cond: (b = 'abcd'::text)
+  ->  Bitmap Index Scan on part_b_idx
+        Index Cond: (b = 'abcd'::text)
+total	lo	hi
+35	4	140
+a
+QUERY PLAN
+Bitmap Heap Scan on part tree
+  Recheck Cond: (b = 'abcd'::text)
+  ->  Bitmap Index Scan on part_b_idx
+        Index Cond: (b = 'abcd'::text)
+total	lo	hi
+35	4	140
+QUERY PLAN
+Bitmap Heap Scan on part tree (actual rows=47.00 loops=1)
+  Recheck Cond: (tags @> ARRAY[42, 1])
+  Rows Removed by Index Recheck: 94
+  ->  Bitmap Index Scan on part_tags_idx (actual rows=141.00 loops=1)
+        Index Cond: (tags @> ARRAY[42, 1])
+QUERY PLAN
+Bitmap Heap Scan on part tree
+  Recheck Cond: (tags @> ARRAY[42])
+  ->  Bitmap Index Scan on part_tags_idx
+        Index Cond: (tags @> ARRAY[42])
+total
+141
+total
+47
+total
+47
+total
+35
+relname	relam	indclass	atttypid
+part_b_idx	4000	10088	25
+part_tags_idx	2742	10066	23
+total
+94
+total
+141

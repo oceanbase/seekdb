@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT to_tsvector('english','{"key":"foo","a":"the an","c":"bar"}'::json);
+SELECT to_tsvector('simple','{"a":"a-b tesT foo.bar 3.14 Bar1"}'::json);
+SELECT to_tsvector('english','the quick brown fox jumped over billion-to-one fools text123 12.5');
+SELECT json_to_tsvector('simple','{"a":10,"a":20}'::json,'"all"');
+SELECT json_to_tsvector('simple','{"a":10,"a":20}'::json,'"ALL"');
+SELECT ts_headline('simple','{"a": "hello","a": "a world", "n": 1234, "d":true}'::json, 'world'::tsquery);
+SELECT ts_headline('english','{"a":"Hello testing tests"}'::json, 'test'::tsquery);
+SELECT ts_headline('english','Testing tests rerun rerunning', 'test | rer:*'::tsquery);
+SELECT jsonb_to_tsvector('english','{"msg":"The running dogs","size":13,"ok":false}', '["boolean","numeric","string"]');
+SELECT ts_headline('simple','{"tag":"tag","s":["abc abc",null]}'::jsonb,'tag | abc'::tsquery,'StartSel=<i>, StopSel=</i>');
+--error 22023
+SELECT json_to_tsvector('simple','{"x":"abc"}','["missing"]');
+--error 22023
+SELECT jsonb_to_tsvector('english','{"x":"abc"}','[42]');
+--error 22023
+SELECT json_to_tsvector('simple','{"x":"abc"}','{}');

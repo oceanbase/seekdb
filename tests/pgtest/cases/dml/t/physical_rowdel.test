@@ -1,0 +1,25 @@
+--disable_query_log
+create temp table main(k int primary key,b int);
+create temp table side(k int,v int);
+insert into main values(1,12),(2,22),(3,22);
+insert into side values(1,10),(1,11),(2,20),(8,80);
+create rule cleanup as on delete to main do also delete from side where side.k=old.k;
+explain(costs off) delete from main where k=1;
+explain(costs off,verbose,format json) delete from main where k=1;
+select * from main order by k;
+select * from side order by k,v;
+begin;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) delete from main where k=1;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) delete from main where k=1;
+select * from main order by k;
+select * from side order by k,v;
+rollback;
+explain(analyze,buffers off,timing off,summary off,costs off) delete from main where k=1;
+select * from main order by k;
+select * from side order by k,v;
+drop rule cleanup on main;
+insert into side values(22,111),(22,112);
+create rule clean_group as on delete to main do also delete from side where side.k=old.b;
+explain(analyze,buffers off,timing off,summary off,costs off,format json) delete from main;
+select * from main order by k;
+select * from side order by k,v;

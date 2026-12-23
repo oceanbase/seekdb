@@ -1,0 +1,18 @@
+--disable_query_log
+SELECT oid,typname,typelem FROM pg_type WHERE oid IN (1016,2951) ORDER BY oid;
+CREATE TABLE groups_array (k int PRIMARY KEY, user_id uuid, nums bigint[] NOT NULL DEFAULT '{}');
+INSERT INTO groups_array VALUES(1,'12345678-1234-ABCD-abcd-000000000001','{-9223372036854775808,0,NULL,9223372036854775807}');
+ALTER TABLE groups_array ADD COLUMN IF NOT EXISTS ids UUID[] NOT NULL DEFAULT '{}';
+INSERT INTO groups_array(k) VALUES(2);
+SELECT k,ids,nums FROM groups_array ORDER BY k;
+UPDATE groups_array SET ids=ARRAY[user_id] WHERE user_id IS NOT NULL;
+INSERT INTO groups_array(k,ids,nums) VALUES(3,'[0:1]={123456781234ABCDABCD000000000001,NULL}','{12,3}');
+--kill
+--start
+SELECT k,ids,ids[1] AS at_one,nums[1] AS big FROM groups_array ORDER BY k;
+SELECT k,user_id=ANY(ids) AS member,ids @> '{12345678-1234-abcd-abcd-000000000001}' AS present FROM groups_array ORDER BY k;
+SELECT unnest('{123456781234ABCDABCD000000000001,NULL}'::uuid[]) AS element;
+SELECT unnest('{9223372036854775807,-1}'::bigint[]) AS big;
+--error 22P02
+INSERT INTO groups_array(k,ids) VALUES(4,'{bad}');
+DROP TABLE groups_array;

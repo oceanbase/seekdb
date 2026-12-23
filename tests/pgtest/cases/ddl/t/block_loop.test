@@ -1,0 +1,61 @@
+--disable_query_log
+CREATE TABLE loop_items (id int PRIMARY KEY, tag text NOT NULL);
+INSERT INTO loop_items VALUES (1,'a'),(2,'a'),(3,'a-1'),(4,'b'),(5,'c');
+--delimiter //
+DO $$
+DECLARE
+  r RECORD;
+  n int;
+BEGIN
+  FOR r IN SELECT id,tag FROM loop_items WHERE tag IN ('a','b') ORDER BY id LOOP
+    n := 1;
+    WHILE EXISTS (SELECT 1 FROM loop_items WHERE tag = r.tag || '-' || n) LOOP
+      n := n + 1;
+    END LOOP;
+    UPDATE loop_items SET tag = r.tag || '-' || n WHERE id = r.id;
+    RAISE NOTICE 'id % changed % to %', r.id, r.tag, r.tag || '-' || n;
+  END LOOP;
+END $$//
+--delimiter ;
+SELECT * FROM loop_items ORDER BY id;
+--delimiter //
+--error P0001
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN SELECT id, tag FROM loop_items ORDER BY id LOOP
+    UPDATE loop_items SET tag = 'bad' WHERE id = r.id;
+    IF r.id = 2 THEN
+      RAISE EXCEPTION 'stop %', r.id;
+    END IF;
+  END LOOP;
+END $$//
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT id FROM loop_items WHERE id=99 LOOP
+    RAISE EXCEPTION 'unexpected %',r.id;
+  END LOOP;
+  WHILE NULL LOOP
+    RAISE EXCEPTION 'unexpected';
+  END LOOP;
+END $$//
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT id FROM loop_items WHERE id=0 LOOP
+    RAISE EXCEPTION 'unexpected record';
+  END LOOP;
+  IF r.id IS NOT NULL THEN
+    RAISE EXCEPTION 'expected null record';
+  END IF;
+  FOR r IN SELECT id FROM loop_items LOOP
+    IF r.id IS NULL THEN
+      RAISE EXCEPTION 'unexpected null key';
+    END IF;
+  END LOOP;
+END $$//
+--delimiter ;
+SELECT * FROM loop_items ORDER BY id;
+DROP TABLE loop_items;

@@ -1,0 +1,59 @@
+a	c	e	f
+2	x	2	x
+10	x	10	x
+10	x	10	z
+10	y	10	x
+10	y	10	z
+13	z	13	z
+21	z	21	y
+21	z	21	z
+24	NULL	24	NULL
+a	c	e	f
+2	x	2	x
+10	x	10	x
+a	c	e	f
+2	x	2	x
+10	x	10	x
+10	y	NULL	NULL
+13	z	13	z
+21	z	21	z
+24	NULL	NULL	NULL
+a	c	e	f
+13	z	13	z
+21	y	21	y
+NULL	NULL	10	z
+NULL	NULL	24	NULL
+a	c	e	f
+2	x	NULL	NULL
+10	x	NULL	NULL
+10	y	NULL	NULL
+13	z	13	z
+21	z	NULL	NULL
+24	NULL	NULL	NULL
+NULL	NULL	10	z
+NULL	NULL	21	y
+NULL	NULL	24	NULL
+a	c	e	f
+NULL	NULL	2	x
+NULL	NULL	10	x
+NULL	NULL	10	z
+NULL	NULL	13	z
+NULL	NULL	21	y
+NULL	NULL	21	z
+NULL	NULL	24	NULL
+a	c	ym	zt	lowest
+2	x	0	2	2
+10	x	0	10	10
+10	y	NULL	NULL	NULL
+13	z	0	0	13
+21	z	0	8	21
+24	NULL	NULL	NULL	NULL
+count
+1
+a	b	c	a	b	c
+2	0	x	2	0	x
+10	0	x	10	0	x
+10	0	y	10	0	y
+13	0	z	13	0	z
+21	0	z	21	0	z
+21	7	y	21	7	y

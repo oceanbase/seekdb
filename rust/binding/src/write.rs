@@ -31,6 +31,7 @@ pub struct WriteTarget<'sql> {
     pub source: NamedTable<'sql>,
     pub kind: WriteKind,
     has_filter: bool,
+    on_conflict_do_nothing: bool,
 }
 
 pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
@@ -73,15 +74,16 @@ pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
         source,
         kind,
         has_filter,
+        on_conflict_do_nothing: node.on_conflict_do_nothing(),
     })
 }
 
-// One assignment per subscripted column. Preserve the order of edits and
+// One assignment per partially written column. Preserve the order of edits and
 // leave whole-column duplicates to the command's own diagnostic.
 fn append_assignment(row: &mut Vec<Assignment>, mut item: Assignment) {
-    if let AssignmentValue::ArrayElements(edits) = &mut item.value {
+    if let AssignmentValue::Partial(edits) = &mut item.value {
         if let Some(prior) = row.iter_mut().find(|a| a.column == item.column) {
-            if let AssignmentValue::ArrayElements(previous) = &mut prior.value {
+            if let AssignmentValue::Partial(previous) = &mut prior.value {
                 previous.append(edits);
                 return;
             }
@@ -141,7 +143,7 @@ impl WriteTarget<'_> {
                     }
                     rows.push(row);
                 }
-                BoundWrite::Insert(rows)
+                BoundWrite::Insert { rows, on_conflict_do_nothing: self.on_conflict_do_nothing }
             }
             BoundStatement::Update(update) => {
                 let Some(filter) = filter(update.filter?) else {

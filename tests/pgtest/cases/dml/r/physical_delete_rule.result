@@ -1,0 +1,83 @@
+QUERY PLAN
+Update on pg_temp.units units_1
+  Output: units_1.k, units_1.v
+  ->  Nested Loop
+        Output: (units_1.k + 10), (units_1.v + 1), units_1.ctid, units.ctid
+        ->  Index Scan using units_k_key on pg_temp.units units_1
+              Output: units_1.k, units_1.v, units_1.ctid
+              Index Cond: (units_1.k = 1)
+        ->  Index Scan using units_k_key on pg_temp.units
+              Output: units.ctid, units.k
+              Index Cond: (units.k = 1)
+QUERY PLAN
+[{"Plan":{"Alias":"units_1","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["units_1.k","units_1.v"],"Parallel Aware":false,"Plans":[{"Join Type":"Inner","Node Type":"Nested Loop","Output":["(units_1.k + 10)","(units_1.v + 1)","units_1.ctid","units.ctid"],"Parent Relationship":"Outer","Plans":[{"Alias":"units_1","Index Cond":"(units_1.k = 1)","Index Name":"units_k_key","Node Type":"Index Scan","Output":["units_1.k","units_1.v","units_1.ctid"],"Parent Relationship":"Outer","Relation Name":"units","Scan Direction":"Forward","Schema":"pg_temp"},{"Alias":"units","Index Cond":"(units.k = 1)","Index Name":"units_k_key","Node Type":"Index Scan","Output":["units.ctid","units.k"],"Parent Relationship":"Inner","Relation Name":"units","Scan Direction":"Forward","Schema":"pg_temp"}]}],"Relation Name":"units","Schema":"pg_temp"}}]
+k	v
+1	10
+2	20
+4	40
+NULL	17
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"units_1","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["units_1.k","units_1.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["(units_1.k + 10)","(units_1.v + 1)","units_1.ctid","units.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"units_1","Index Cond":"(units_1.k = 1)","Index Name":"units_k_key","Node Type":"Index Scan","Output":["units_1.k","units_1.v","units_1.ctid"],"Parent Relationship":"Outer","Relation Name":"units","Scan Direction":"Forward","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"units","Index Cond":"(units.k = 1)","Index Name":"units_k_key","Node Type":"Index Scan","Output":["units.ctid","units.k"],"Parent Relationship":"Inner","Relation Name":"units","Scan Direction":"Forward","Schema":"pg_temp"}]}],"Relation Name":"units","Schema":"pg_temp"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"units_1","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["units_1.k","units_1.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["(units_1.k + 10)","(units_1.v + 1)","units_1.ctid","units.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"units_1","Index Cond":"(units_1.k = 1)","Index Name":"units_k_key","Node Type":"Index Scan","Output":["units_1.k","units_1.v","units_1.ctid"],"Parent Relationship":"Outer","Relation Name":"units","Scan Direction":"Forward","Schema":"pg_temp"},{"Actual Loops":0,"Actual Rows":0,"Alias":"units","Index Cond":"(units.k = 1)","Index Name":"units_k_key","Node Type":"Index Scan","Output":["units.ctid","units.k"],"Parent Relationship":"Inner","Relation Name":"units","Scan Direction":"Forward","Schema":"pg_temp"}]}],"Relation Name":"units","Schema":"pg_temp"}}]
+k	v
+2	20
+4	40
+11	11
+NULL	17
+QUERY PLAN
+[{"Plan":{"Alias":"units_1","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Join Filter":"(units.k = units_1.k)","Join Type":"Inner","Node Type":"Nested Loop","Output":["(units_1.k + 10)","(units_1.v + 1)","units_1.ctid","units.ctid"],"Parent Relationship":"Outer","Plans":[{"Alias":"units_1","Node Type":"Seq Scan","Output":["units_1.k","units_1.v","units_1.ctid"],"Parent Relationship":"Outer","Relation Name":"units","Schema":"pg_temp"},{"Node Type":"Materialize","Output":["units.ctid","units.k"],"Parent Relationship":"Inner","Plans":[{"Alias":"units","Node Type":"Seq Scan","Output":["units.ctid","units.k"],"Parent Relationship":"Outer","Relation Name":"units","Schema":"pg_temp"}]}]}],"Relation Name":"units","Schema":"pg_temp"}}]
+QUERY PLAN
+Update on pg_temp.units units_1 (actual rows=3.00 loops=1)
+  Output: units_1.k, units_1.v
+  ->  Nested Loop (actual rows=3.00 loops=1)
+        Output: (units_1.k + 10), (units_1.v + 1), units_1.ctid, units.ctid
+        Join Filter: (units.k = units_1.k)
+        ->  Seq Scan on pg_temp.units units_1 (actual rows=4.00 loops=1)
+              Output: units_1.k, units_1.v, units_1.ctid
+        ->  Materialize (actual rows=1.00 loops=3)
+              Output: units.ctid, units.k
+              ->  Seq Scan on pg_temp.units (actual rows=4.00 loops=1)
+                    Output: units.ctid, units.k
+k	v
+11	11
+12	21
+14	41
+NULL	17
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3,"Alias":"units_1","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["units_1.k","units_1.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"(units.k = units_1.k)","Join Type":"Inner","Node Type":"Nested Loop","Output":["(units_1.k + 10)","(units_1.v + 1)","units_1.ctid","units.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"units_1","Node Type":"Seq Scan","Output":["units_1.k","units_1.v","units_1.ctid"],"Parent Relationship":"Outer","Relation Name":"units","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Materialize","Output":["units.ctid","units.k"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"units","Node Type":"Seq Scan","Output":["units.ctid","units.k"],"Parent Relationship":"Outer","Relation Name":"units","Schema":"pg_temp"}]}]}],"Relation Name":"units","Schema":"pg_temp"}}]
+k	v
+11	11
+12	21
+14	41
+NULL	17
+k	v
+11	11
+12	21
+14	41
+NULL	17
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"item_1","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["item_1.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["(item_1.v + 1)","item_1.ctid","item.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"item_1","Index Cond":"(item_1.id = 1)","Index Name":"item_pkey","Node Type":"Index Scan","Output":["item_1.v","item_1.ctid","item_1.id"],"Parent Relationship":"Outer","Relation Name":"item","Scan Direction":"Forward","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"item","Filter":"(item.v < 5)","Index Cond":"(item.id = 1)","Index Name":"item_pkey","Node Type":"Index Scan","Output":["item.ctid","item.id"],"Parent Relationship":"Inner","Relation Name":"item","Rows Removed by Filter":1.0,"Scan Direction":"Forward","Schema":"pg_temp"}]}],"Relation Name":"item","Schema":"pg_temp"}}]
+id	v
+1	10
+2	20
+4	40
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"item","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["item_2.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["(item_2.v + 1)","item_1.ctid","item_1.tableoid","item_2.tableoid","item_2.ctid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"item_2","Filter":"(item_2.id = 2)","Node Type":"Seq Scan","Output":["item_2.v","item_2.id","item_2.tableoid","item_2.ctid"],"Parent Relationship":"Outer","Relation Name":"item","Rows Removed by Filter":2.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"item_1","Filter":"(item_1.id = 2)","Node Type":"Seq Scan","Output":["item_1.ctid","item_1.id","item_1.tableoid"],"Parent Relationship":"Inner","Relation Name":"item","Rows Removed by Filter":1.0,"Schema":"pg_temp"}]}],"Relation Name":"item","Schema":"pg_temp","Target Tables":[{"Alias":"item_2","Relation Name":"item","Schema":"pg_temp"}]}}]
+QUERY PLAN
+Update on pg_temp.item (actual rows=0.00 loops=1)
+  Output: item_2.v
+  Update on pg_temp.item item_2
+  ->  Nested Loop (actual rows=0.00 loops=1)
+        Output: (item_2.v + 1), item_1.ctid, item_1.tableoid, item_2.tableoid, item_2.ctid
+        ->  Seq Scan on pg_temp.item item_2 (actual rows=0.00 loops=1)
+              Output: item_2.v, item_2.id, item_2.tableoid, item_2.ctid
+              Filter: (item_2.id = 7)
+              Rows Removed by Filter: 3
+        ->  Seq Scan on pg_temp.item item_1 (never executed)
+              Output: item_1.ctid, item_1.id, item_1.tableoid
+              Filter: (item_1.id = 7)
+id	v
+1	10
+2	21
+4	40

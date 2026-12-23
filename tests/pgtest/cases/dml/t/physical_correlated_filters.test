@@ -1,0 +1,23 @@
+--disable_query_log
+begin;
+create table driver(k int, v int);
+create table dimension(k int);
+create table links(k int,v int);
+insert into driver values(1,2),(1,3),(2,2),(3,null),(null,1);
+insert into dimension values (1),(2),(4),(null);
+insert into links values(1,2),(1,2),(1,1),(2,2),(3,null),(null,1);
+select d.k,count(*) from driver d group by d.k having exists (select 1 from links r where r.k=d.k) order by 1;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select d.k,count(*) from driver d group by d.k having exists (select 1 from links r where r.k=d.k) order by 1;
+select d.k,d.v from driver d where case when d.v in (select k from dimension) then d.k else null end in (select k from links) order by 1,2;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) select d.k,d.v from driver d where case when d.v in (select k from dimension) then d.k else null end in (select k from links) order by 1,2;
+select d.k,b.k from driver d,dimension b where d.k=1 and exists(select 1 from links r where r.k=d.k and r.v=b.k) order by 1,2;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select d.k,b.k from driver d,dimension b where d.k=1 and exists(select 1 from links r where r.k=d.k and r.v=b.k) order by 1,2;
+create index dkey on driver(k);
+create index bkey on links(k);
+create index vkey on dimension(k);
+set local enable_seqscan=off;
+set local enable_hashjoin=off;
+set local enable_mergejoin=off;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select d.k,d.v,r.k,b.k from driver d left join (links r join dimension b on r.v=b.k) on d.k=r.k where d.k=1;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) select d.k,d.v,r.k,b.k from driver d left join (links r join dimension b on r.v=b.k) on r.k=d.k and b.k<>d.v where d.k=1;
+rollback;

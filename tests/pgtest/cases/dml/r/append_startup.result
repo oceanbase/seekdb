@@ -1,0 +1,15 @@
+QUERY PLAN
+Limit
+  ->  Append
+        ->  Nested Loop
+              ->  Seq Scan on data_right r
+                    Filter: (flag = 0)
+              ->  Index Scan using buckets_by_k on data_left l
+                    Index Cond: (k = r.k)
+        ->  Result
+id
+1000
+id
+1
+id
+10001

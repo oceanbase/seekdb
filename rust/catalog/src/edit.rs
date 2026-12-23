@@ -35,6 +35,8 @@ pub use attributes::RevisionDependencies;
 pub use attribute_edit::{AttributeEdit, AttributeOperation};
 mod checks;
 mod generation;
+mod foreign;
+pub use foreign::ForeignObject;
 mod foreign_key;
 mod acl;
 pub use acl::{PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};
@@ -58,13 +60,20 @@ pub use range::RangeSpec;
 mod attribute_settings;
 pub use attribute_settings::{AttributeSetting, AttributeChange, AttributeColumn};
 mod type_name;
+mod extension;
+pub use extension::{NativeExtension, NATIVE_EXTENSIONS};
 mod routine;
+mod aggregate;
+pub use aggregate::{AggregateSpec, TransitionSpec};
 mod trigger;
 mod cast;
 mod opclass;
+mod policy;
+mod base_type;
 mod operator;
-pub use opclass::OperatorClassDefinition;
-pub use routine::FunctionDefinition;
+pub use operator::OperatorOptions;
+pub use opclass::{FamilyChange, OperatorClassDefinition};
+pub use routine::{FunctionChange, FunctionDefinition};
 pub use composite::{RecordChange, RecordIndexes};
 mod create;
 mod options;
@@ -86,7 +95,7 @@ mod ordinary;
 mod ordinary_membership;
 pub use ordinary::Parents;
 pub use like::{CopiedCheck, LikeOptions, TableCopy};
-pub use index_tree::{IndexBuild, PartitionKeyRebuild};
+pub use index_tree::{unique_index_name, IndexBuild, PartitionKeyRebuild};
 mod inheritance;
 mod publication;
 mod partition;
@@ -120,7 +129,7 @@ pub enum ValidationTarget {
     ForeignKey { id: Oid, parent: Oid },
 }
 pub use publication::{PersistenceChange, TableChange};
-pub use table::TableEdit;
+pub use table::{MaintenanceTarget, TableEdit};
 
 impl<'storage> DatabaseCatalog<'storage> {
     /// Stage catalog mutations in the caller's DDL transaction.
@@ -230,6 +239,15 @@ impl CatalogEdit<'_> {
             tx: self.tx,
         }
     }
+    /// Direct catalog DELETE uses the same secondary index keys and
+    /// cache invalidations as DROP. Internal ownership edges stay protected.
+    pub fn delete_dependency(&self, key: i64) -> Result<(), Error> {
+        let writer = self.writer();
+        let row = writer.read.require::<Dependency>(key)?;
+        if row.deptype != "n" { return Err(Error::UnsupportedConstraint); }
+        writer.remove(&row)
+    }
+
     pub fn new_relations(&self, count: usize) -> Result<Vec<NewRelation>, Error> {
         self.writer().ids(count)?.map(|id| {
             let oid = Oid(id.try_into()?);

@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE ret_items (id int PRIMARY KEY, n int DEFAULT 7, note text);
+INSERT INTO ret_items(id) VALUES (1) RETURNING *;
+INSERT INTO ret_items VALUES (2,10,'a') RETURNING id AS key_id,n + 1 AS successor;
+UPDATE ret_items SET note='changed',n=n+1 WHERE id=1 RETURNING id,n,note;
+UPDATE ret_items SET n=n WHERE id=1 RETURNING n;
+UPDATE ret_items SET n=8 WHERE id=99 RETURNING id;
+INSERT INTO ret_items(id) VALUES(2) ON CONFLICT DO NOTHING RETURNING id;
+INSERT INTO ret_items VALUES (2,8,'b') ON CONFLICT(id) DO UPDATE SET n=excluded.n RETURNING *;
+BEGIN;
+DELETE FROM ret_items WHERE id = 2 RETURNING note,n;
+ROLLBACK;
+--error 42703
+DELETE FROM ret_items WHERE id = 1 RETURNING absent_col;
+SELECT * FROM ret_items ORDER BY id;
+DROP TABLE ret_items;

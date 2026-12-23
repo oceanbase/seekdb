@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE tasks(id int PRIMARY KEY);
+INSERT INTO tasks VALUES(1),(2),(3);
+WITH q(n) AS NOT MATERIALIZED (SELECT id FROM tasks WHERE id>1) SELECT n FROM q ORDER BY n;
+WITH q AS NOT MATERIALIZED (SELECT id FROM tasks WHERE id>1), chosen AS (SELECT id FROM q WHERE id=2) SELECT q.id FROM q JOIN chosen c ON c.id=q.id;
+WITH q AS NOT MATERIALIZED (SELECT gen_random_uuid() AS token) SELECT a.token=b.token AS once FROM q a CROSS JOIN q b;
+WITH changed AS NOT MATERIALIZED (DELETE FROM tasks WHERE id=2 RETURNING id) SELECT id FROM changed;
+SELECT id FROM tasks ORDER BY id;
+DROP TABLE tasks;

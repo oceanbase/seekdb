@@ -17,7 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
-pub use edit::{RangeSpec, RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};
+pub use edit::{NativeExtension, NATIVE_EXTENSIONS, unique_index_name, RangeSpec, RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};
 mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;
@@ -37,24 +37,25 @@ pub use settings::LoginDefaults;
 pub use directory::{AdmissionGuard, Connection, Directory};
 pub mod partition;
 mod descriptor;
-pub use descriptor::{is_system_column, TABLE_OID_COLUMN, TABLE_OID_NAME};
+pub use descriptor::{is_system_column, CMIN_COLUMN, CMAX_COLUMN, CTID_COLUMN, CTID_NAME, TABLE_OID_COLUMN, TABLE_OID_NAME, XMAX_COLUMN, XMIN_COLUMN, XMIN_NAME};
 mod edit;
 mod records;
-pub use records::TypeDefinition;
+pub use records::{AggregateFinalModify, TypeDefinition};
+pub const RELATION_CATALOG: Oid = <records::Class as records::Record>::DEF.oid;
 mod opclass;
-pub use opclass::{IndexAccess, IndexMethod};
+pub use opclass::{IndexAccess, IndexMethod, RECORD_IMAGE_OPS, TEXT_PATTERN_OPS};
 mod resolve;
-pub use resolve::{Resolver, SearchPath, ResolvedRelation};
+pub use resolve::{ILiteralOutput, Resolver, SearchPath, ResolvedRelation, ScanDefinition, ScanSource};
 mod storage;
 use records::*;
 use storage::*;
 
 pub use edit::{
-    DomainCheck, DomainValidation, SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
-    AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, OperatorClassDefinition, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
+    ForeignObject, DomainCheck, DomainValidation, SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
+    AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, FamilyChange, OperatorClassDefinition, OperatorOptions, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
     ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
-    FunctionDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
-    PersistenceChange, RecordChange, RecordIndexes, SequenceReplacement, TruncateTargets, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
+    FunctionChange, FunctionDefinition, AggregateSpec, TransitionSpec, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
+    PersistenceChange, RecordChange, RecordIndexes, SequenceReplacement, TruncateTargets, MaintenanceTarget, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
 };
 mod relation;
@@ -62,14 +63,14 @@ mod sequence;
 pub use sequence::{SequenceCounter, SequenceSession, SEQUENCE_FIELDS};
 mod index_keys;
 mod foreign_key;
-pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction, ReferenceFailure};
-pub use index_keys::{IndexExpression, IndexPart, compile_index_predicate, compile_parts};
+pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction, ReferenceEvents, ReferenceFailure};
+pub use index_keys::{ColumnKey, InferenceKey, IndexExpression, IndexPart, compile_index_predicate, compile_parts};
 mod rule;
-pub use rule::{InsertField, InsertProjection};
+pub use rule::{StatementAction, StatementRule, ViewRule, RuleOutput, ImageExpression, InsertField, InsertProjection, RowRule, RuleTarget, RuleStep, RuleInsert, RuleUpdate, RulePath};
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
-pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, StatementTrigger, TriggerEvent, TriggerProgram};
+pub use relation::{PolicyCheck, PolicyDecision, Index, IndexDescriptor, Relation, RelationDescriptor, TriggerChange, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 mod expression;
 pub use expression::{Check, CheckState, RowExpressionCompiler};
 
@@ -111,6 +112,21 @@ pub enum Error {
     RemoveFunctionDefaults,
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
     TriggerExists(String, String),
+    #[error(r#"trigger "{trigger}" prevents table "{table}" from becoming {kind}"#,
+        kind = if *.partition { "a partition" } else { "an inheritance child" })]
+    TransitionTriggerOnChild { trigger: String, table: String, partition: bool },
+    #[error(r#"trigger "{0}" for table "{1}" does not exist"#)]
+    MissingTrigger(String, String),
+    #[error(r#"trigger "{0}" for relation "{1}" is an internal or a child trigger"#)]
+    InheritedTrigger(String, String),
+    #[error(r#"trigger "{0}" for relation "{1}" is a constraint trigger"#)]
+    ReplaceConstraintTrigger(String, String),
+    #[error(r#"cannot rename trigger "{0}" on table "{1}""#)]
+    RenameChildTrigger(String, String, String),
+    #[error("cannot drop trigger {0} on table {1} because trigger {0} on table {2} requires it")]
+    DropChildTrigger(String, String, String),
+    #[error(r#"permission denied: "{0}" is a system trigger"#)]
+    SystemTrigger(String),
     #[error("function {0} must return type trigger")]
     InvalidTriggerFunction(String),
     #[error(r#"cannot {0} "{1}" because it is being used by active queries in this session"#)]
@@ -119,12 +135,18 @@ pub enum Error {
     PendingTriggers(&'static str, String),
     #[error("operator class \"{0}\" for access method \"{1}\" already exists")]
     OperatorClassExists(String, &'static str),
+    #[error(r#"data type {0} has no default operator class for access method "{1}""#)]
+    NoOperatorClass(&'static str, &'static str),
     #[error("type \"{0}\" does not exist")]
     TypeNotFound(String),
     #[error(r#"enum label "{0}" used more than once"#)]
     DuplicateEnumLabel(String),
     #[error(r#"invalid enum label "{0}""#)]
     InvalidEnumLabel(String),
+    #[error(r#"enum label "{0}" already exists"#)]
+    EnumLabelExists(String),
+    #[error(r#""{0}" is not an existing enum label"#)]
+    MissingEnumLabel(String),
     #[error("cannot drop {0} because other objects depend on it")]
     ObjectInUse(String, Vec<Dependent>),
     #[error("invalid catalog")]
@@ -143,12 +165,22 @@ pub enum Error {
     NotParent(String, String),
     #[error("{0}")]
     InheritanceMismatch(String),
+    #[error(r#"constraint "{constraint}" conflicts with {kind} constraint on child table "{table}""#)]
+    InheritanceConflict { constraint: String, kind: &'static str, table: String },
+    #[error("constraint must be validated on child tables too")]
+    OnlyConstraintValidation,
+    #[error(r#"cannot create not-null constraint "{name}" on column "{column}" of table "{table}""#)]
+    NotNullNameConflict { name: String, column: String, table: String, existing: String },
     #[error("{0}")]
     TypedTable(String),
     #[error("cannot alter type \"{0}\" because it is the type of a typed table")]
     TypedDependents(String),
     #[error("inherited column definitions are incompatible")]
     InvalidColumnDefinition,
+    #[error(r#"column "{0}" inherits from generated column of different kind"#)]
+    GenerationKind(String, bool),
+    #[error(r#"column "{0}" inherits conflicting generation expressions"#)]
+    GenerationConflict(String),
     #[error("cannot drop inherited column \"{0}\"")]
     InheritedColumn(String),
     #[error(r#"cannot rename inherited column "{0}""#)]
@@ -213,7 +245,7 @@ pub enum Error {
     #[error("row violates partition constraint")]
     PartitionViolation,
     #[error("no partition of relation \"{table}\" found for row")]
-    NoPartition { table: String, key: String, values: String },
+    NoPartition { relation: Oid, table: String, key: String, values: String },
     #[error("catalog identifier space exhausted")]
     IdExhausted,
     #[error("schema already exists")]
@@ -244,6 +276,10 @@ pub enum Error {
     ChangeViewColumnCollation(String, String, String),
     #[error(r#""{0}" is not a {1}"#)]
     WrongRelationKind(String, &'static str),
+    #[error(r#""{name}" is not an index"#)]
+    NotAnIndex { name: String, child: bool },
+    #[error(r#"cannot attach index "{child}" as a partition of index "{parent}""#)]
+    IndexAttachment { parent: String, child: String, detail: String, definition: bool },
     #[error("composite type {0} cannot be made a member of itself")]
     RecursiveType(String),
     #[error("column does not exist")]
@@ -252,12 +288,17 @@ pub enum Error {
     UndefinedColumn(String),
     #[error(r#"column "{0}" named in key does not exist"#)]
     MissingKeyColumn(String),
-    #[error(r#"column "{0}" of relation "{1}" contains null values"#)]
-    ExistingNull(String, String),
+    #[error(r#"column "{column}" of relation "{table}" contains null values"#)]
+    ExistingNull { schema: String, table: String, column: String },
     #[error(r#"could not create exclusion constraint "{name}""#)]
-    ExclusionBuildConflict { name: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
+    GistBuildConflict {
+        name: String, schema: String, table: String, columns: Vec<String>,
+        first: Vec<String>, second: Vec<String>,
+    },
+    #[error(r#"could not create exclusion constraint "{name}""#)]
+    ExclusionBuildConflict { name: String, schema: String, table: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
     #[error(r#"could not create unique index "{name}""#)]
-    IndexBuildConflict { name: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
+    IndexBuildConflict { name: String, schema: String, table: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
     #[error(r#"column "{0}" of relation "{1}" does not exist"#)]
     UnknownAttribute(String, String),
     #[error(r#"column number {0} of relation "{1}" does not exist"#)]
@@ -270,14 +311,26 @@ pub enum Error {
     IncludedColumnStatistics(String, String),
     #[error(r#"column "{0}" referenced in foreign key constraint does not exist"#)]
     MissingForeignColumn(String),
+    #[error("system columns cannot be used in foreign keys")]
+    ForeignSystemColumn,
+    #[error(r#"constraint "{0}" of relation "{1}" is not a not-null constraint"#)]
+    NotNullRequired(String, String),
+    #[error(r#"column "{0}" referenced in ON DELETE SET action must be part of foreign key"#)]
+    ForeignActionColumn(String),
     #[error(r#"there is no unique constraint matching given keys for referenced table "{0}""#)]
     InvalidForeignKey(String),
+    #[error(r#"cannot use a deferrable {0} for referenced table "{1}""#)]
+    DeferredReference(&'static str, String),
     #[error(r#"there is no primary key for referenced table "{0}""#)]
     MissingPrimaryKey(String),
     #[error("number of referencing and referenced columns for foreign key disagree")]
     ForeignKeyArity,
+    #[error("invalid ON {0} action for foreign key constraint containing generated column")]
+    GeneratedAction(&'static str),
+    #[error("foreign key constraints on virtual generated columns are not supported")]
+    VirtualForeignKey,
     #[error(r#"foreign key constraint "{constraint}" cannot be implemented"#)]
-    IncompatibleForeignKey { constraint: String, columns: Box<(String, String, Oid, Oid)> },
+    IncompatibleForeignKey { constraint: String, columns: Box<(String, String, String, String)> },
     #[error(r#"insert or update on table "{table}" violates foreign key constraint "{constraint}""#)]
     MissingReference {
         schema: std::sync::Arc<str>,
@@ -289,10 +342,8 @@ pub enum Error {
     TooManyColumns(usize),
     #[error("cannot use generated column \"{0}\" in column generation expression")]
     GeneratedReference(String),
-    #[error("cannot use generated column in partition key")]
-    GeneratedPartitionKey,
     #[error("cannot alter type of a column used by a generated column")]
-    GeneratedDependency,
+    GeneratedDependency(String, String),
     #[error(r#"setval: value {value} is out of bounds for sequence "{name}" ({min}..{max})"#)]
     SequenceValue { name: String, value: i64, min: i64, max: i64 },
     #[error("nextval: reached {bound} value of sequence \"{name}\" ({limit})")]
@@ -320,15 +371,21 @@ pub enum Error {
     #[error("column already exists")]
     DuplicateColumn,
     #[error("cannot alter type of a column used by a view or rule")]
-    ColumnUsedByView,
+    ColumnUsedByView(String, String),
     #[error("cannot alter table \"{0}\" because {1} uses its row type")]
     RowTypeInUse(String, String),
+    #[error("unexpected object depending on column: table {0}")]
+    UnexpectedColumnDependent(String),
     #[error("cannot alter type \"{0}\" because {1} uses it")]
     CompositeTypeInUse(String, String),
     #[error("dependent objects still exist")]
     DependentObjects,
     #[error("cannot drop index {index} because constraint {constraint} on table {table} requires it")]
     ConstraintIndex { index: String, constraint: String, table: String },
+    #[error("cannot drop index {0} because index {1} requires it")]
+    DependentIndex(String, String),
+    #[error(r#"cannot drop partitioned index "{0}" concurrently"#)]
+    ConcurrentPartitionIndexDrop(String),
     #[error("database already exists")]
     DatabaseExists,
     #[error("database does not exist")]
@@ -355,6 +412,8 @@ pub enum Error {
     InvalidRolePrivilege(String),
     #[error(r#"must be able to SET ROLE "{0}""#)]
     CannotSetRole(String),
+    #[error(r#"foreign-data wrapper "{0}" has no handler"#)]
+    MissingForeignHandler(String),
     #[error(r#"publication "{0}" already exists"#)]
     PublicationExists(String),
     #[error(r#"publication "{0}" does not exist"#)]
@@ -373,6 +432,8 @@ pub enum Error {
     SequencePermission(String),
     #[error("permission denied for {0} {1}")]
     RelationPermission(&'static str, String),
+    #[error("permission denied for function {0}")]
+    ReferencePermission(String, String),
     #[error("invalid privilege type {0} for {1}")]
     InvalidRelationPrivilege(&'static str, &'static str),
     #[error("cannot use IN SCHEMA clause when using GRANT/REVOKE ON SCHEMAS")]
@@ -391,6 +452,8 @@ pub enum Error {
     IndexExists,
     #[error(r#"relation "{0}" already exists"#)]
     DuplicateRelation(String),
+    #[error(r#"column "{1}" of relation "{0}" already exists"#)]
+    ColumnNameCollision(String, String),
     #[error("index does not exist")]
     IndexNotFound,
     #[error(r#"index "{0}" is already associated with a constraint"#)]
@@ -417,6 +480,8 @@ pub enum Error {
     DomainConstraintNotFound(String, String),
     #[error(r#"column "{0}" of table "{1}" contains values that violate the new constraint"#)]
     InvalidDomainData(String, String),
+    #[error(r#"column "{0}" of table "{1}" contains null values"#)]
+    NullDomainData(String, String),
     #[error(r#"constraint "{0}" for {1} {2} does not exist"#)]
     MissingCommentConstraint(String, &'static str, String),
     #[error(r#"constraint "{0}" of relation "{1}" does not exist"#)]
@@ -435,14 +500,20 @@ pub enum Error {
     ConstraintNotFound,
     #[error("row for relation \"{table}\" violates check constraint \"{constraint}\"")]
     CheckViolation { table: String, constraint: String },
+    #[error("domain {domain} does not allow null values")]
+    DomainNull { domain: String, schema: String },
     #[error(r#"value for domain {domain} violates check constraint "{constraint}""#)]
     DomainCheckViolation { domain: String, constraint: String },
     #[error(r#"check constraint "{constraint}" of relation "{table}" is violated by some row"#)]
     InvalidCheckData { schema: String, table: String, constraint: String },
     #[error("cannot validate NOT ENFORCED constraint")]
     CheckNotEnforced,
+    #[error(r#"cannot alter constraint "{name}" on relation "{table}""#)]
+    DerivedForeignKey { name: String, table: String, root: Box<(String, String)> },
     #[error("multiple primary keys are not allowed")]
     MultiplePrimaryKeys,
+    #[error(r#"multiple primary keys for table "{0}" are not allowed"#)]
+    PartitionPrimaryConflict(String),
     #[error("primary key column must be not null")]
     RequiredByPrimaryKey,
     #[error(r#"column "{0}" is in a primary key"#)]
@@ -465,6 +536,12 @@ pub enum Error {
     NotDomain(String),
     #[error("relation has the wrong type")]
     WrongObjectType,
+    #[error(r#"cannot match partition key to index on column "{0}" using non-equal operator "{1}""#)]
+    PartitionKeyOperator(String, &'static str),
+    #[error("unsupported {0} constraint with partition key definition")]
+    PartitionKeyExpression(&'static str),
+    #[error("{0} constraint on partitioned table must include all partitioning columns")]
+    PartitionKeyMissing(&'static str, String, String),
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
     #[error("cannot truncate a table referenced in a foreign key constraint")]
@@ -517,6 +594,21 @@ const PG_CATALOG: Oid = Oid(11);
 
 pub use catalog_types::change::TableName;
 
+/// The physical layout of a PostgreSQL base type. Fixed external values
+/// are stored as bytes and converted only by their declared I/O routines.
+pub enum BaseLayout {
+    Like { storage: Oid, collatable: bool },
+    Fixed { size: i16, alignment: char, modifiers: Option<(Oid, Oid)> },
+}
+
+#[derive(Clone)]
+pub struct TypeIo {
+    pub library: String,
+    pub symbol: String,
+    pub input: bool,
+    pub size: i16,
+}
+
 fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || name.as_bytes().contains(&0) {
         return Err(Error::InvalidCatalog);
@@ -549,6 +641,10 @@ impl Table {
     pub fn schema(&self) -> &VersionedColumns {
         &self.schema
     }
+    pub fn has_clustered_primary(&self) -> bool {
+        self.primary_name.is_some()
+    }
+
     pub fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
         std::iter::once(self.tablet).chain(self.indexes.iter().map(|i| i.tablet))
     }
@@ -625,6 +721,15 @@ impl<'a> DatabaseCatalog<'a> {
     /// Resolve DDL against the selected database, without the session read cache.
     pub fn for_ddl(database: Oid) -> Self {
         Self { db: DatabaseId(database.0), cache: None, compiler: None }
+    }
+
+    /// Read-only lookups may share published entries. A transaction with
+    /// private catalog writes opts out via the snapshot's cache generation.
+    fn reader<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
+    where
+        'a: 's,
+    {
+        Reader { cache: self.cache, ..self.local(snapshot) }
     }
 
     fn local<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>

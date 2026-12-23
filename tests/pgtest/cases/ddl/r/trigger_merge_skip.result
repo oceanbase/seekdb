@@ -1,0 +1,18 @@
+k	n
+1	7
+k	operation
+1	UPDATE
+1	UPDATE
+k	operation
+1	DELETE
+1	DELETE
+k	n
+1	7
+k	operation
+1	DELETE
+1	UPDATE
+k	n
+1	2
+2	4
+count
+0

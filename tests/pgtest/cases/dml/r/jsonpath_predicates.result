@@ -1,0 +1,24 @@
+jsonpath	jsonpath	jsonpath
+($."x" == 1)	$."x"?(@ == 1)	strict $."x"[*]?(@."k" != null)
+jsonpath	jsonpath	jsonpath
+(exists ($."z") && !($."x" == false))	!(!($."bad" == false) && $."coauthors" == 98)	($."age" == "25".double())
+jsonpath	jsonpath
+$?(@."wait" == "CC" && true == @."public")	exists ($?(@."array"[*] == "bar"))
+?column?	?column?	?column?	?column?
+f	NULL	NULL	NULL
+?column?	?column?	?column?	?column?	?column?
+NULL	NULL	f	t	f
+?column?	?column?	?column?	?column?
+t	t	t	NULL
+?column?	?column?	?column?
+t	NULL	t
+?column?	?column?	?column?
+NULL	t	f
+?column?	?column?	?column?
+t	t	t
+jsonpath	jsonpath	jsonpath
+(($."x" == 1 || $."y" == true) && $."z" == null)	$."a"[last - 1,0 to last]	(exists ($."foo") || exists ($."bar"))
+jsonpath	jsonpath
+$[*]?(@ == "a" || @ == "b")	strict $?(@."x" == 1)
+?column?	?column?	?column?	?column?
+t	f	t	t

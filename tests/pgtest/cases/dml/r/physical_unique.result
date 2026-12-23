@@ -1,0 +1,22 @@
+count
+21
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":21.0,"Node Type":"Unique","Plans":[{"Actual Loops":1,"Actual Rows":1000.0,"Alias":"sort_input","Index Name":"sort_input_xy","Node Type":"Index Only Scan","Parent Relationship":"Outer","Relation Name":"sort_input","Scan Direction":"Forward"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"sort_input","Index Name":"sort_input_xy","Node Type":"Index Scan","Parent Relationship":"Outer","Relation Name":"sort_input","Scan Direction":"Forward"}]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Unique","Plans":[{"Node Type":"Incremental Sort","Parent Relationship":"Outer","Plans":[{"Alias":"s","Node Type":"Subquery Scan","Parent Relationship":"Outer","Plans":[{"Alias":"sort_input","Index Name":"sort_input_xy","Node Type":"Index Only Scan","Parent Relationship":"Outer","Relation Name":"sort_input","Scan Direction":"Forward"}]}],"Presorted Key":["s.a"],"Sort Key":["s.a","s.b"]}]}}]
+QUERY PLAN
+Unique
+  ->  Incremental Sort
+        Sort Key: s.a, s.b
+        Presorted Key: s.a
+        ->  Subquery Scan on s
+              ->  Index Only Scan using sort_input_xy on sort_input
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Unique","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Incremental Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"s","Node Type":"Subquery Scan","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"sort_input","Index Name":"sort_input_xy","Node Type":"Index Only Scan","Parent Relationship":"Outer","Relation Name":"sort_input","Scan Direction":"Forward"}]}],"Presorted Key":["s.x"],"Sort Key":["s.x","s.y"]}]}]}}]
+b	a
+0	0
+0	1
+0	2
+0	3

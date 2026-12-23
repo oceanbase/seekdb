@@ -1,0 +1,11 @@
+is_trigger_insertable_into	is_trigger_updatable	is_trigger_deletable
+YES	YES	YES
+k	label	status
+1	NULL	sent
+k	label	status	k	label	status
+1	NULL	stored	1	second	changed
+k	label
+-2	NULL
+1	second
+k	label	status
+1	second	stored

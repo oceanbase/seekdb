@@ -82,11 +82,11 @@ fn simple_case_infers_one_selector_type_across_multiple_when_arms() {
             b"SELECT CASE $1 WHEN 'one' THEN 1 WHEN 'two' THEN 2 END",
             &[],
         )
-        .unwrap();
+        .unwrap().unwrap();
     assert_eq!(inferred.parameters, [Some(Oid::TEXT.sql_type())]);
     let prepared = session
         .describe_prepared(sql, &[Some(Oid::INT4.sql_type())])
-        .unwrap();
+        .unwrap().unwrap();
     assert_eq!(prepared.parameters, [Some(Oid::INT4.sql_type())]);
     for (input, expected) in [(1, 10), (2, 20), (3, 30)] {
         let mut rows = Vec::new();

@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TEMP TABLE items(k int, v int, payload text);
+CREATE TEMP TABLE tags(id int, a int, b int);
+INSERT INTO items VALUES (1,4,'both'),(1,4,'both'),(2,4,'right'),(1,NULL,'left'),(3,3,'none'),(NULL,NULL,'empty');
+INSERT INTO tags VALUES (1,10,14),(2,10,NULL),(3,NULL,14),(4,0,0),(5,NULL,NULL);
+CREATE INDEX item_k ON items(k);
+CREATE INDEX item_v ON items(v);
+CREATE INDEX tag_a ON tags(a);
+CREATE INDEX tag_b ON tags(b);
+SELECT i.payload,t.id FROM items i JOIN tags t ON (i.k=1 AND t.a=10) OR (i.v=4 AND t.b=14) ORDER BY 1,2;
+SELECT i.payload,t.id FROM items i JOIN tags t ON (i.k<2 AND t.a=10) OR ((i.v=4 OR i.v=3) AND t.b=14) ORDER BY 1,2;
+SELECT count(*) FROM items i JOIN tags t ON i.k=1 OR (i.v=4 AND t.b=14);
+SELECT count(*) FROM items i JOIN tags t ON (i.k=1 AND t.a=10) OR (i.v=4 AND t.b=14);
+SET enable_bitmapscan=off;
+SELECT count(*) FROM items i JOIN tags t ON (i.k=1 AND t.a=10) OR (i.v=4 AND t.b=14);
+RESET enable_bitmapscan;
+DROP INDEX tag_b;
+SELECT count(*) FROM items i JOIN tags t ON (i.k=1 AND t.a=10) OR (i.v=4 AND t.b=14);

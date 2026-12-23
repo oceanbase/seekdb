@@ -56,6 +56,7 @@ default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
 [workspace.dependencies]
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 thiserror = "2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
@@ -101,7 +102,16 @@ wal = { path = "rust/wal" }
 
 [profile.release]
 opt-level = 3
-debug = true
+debug = "line-tables-only"
+incremental = true
+lto = "off"
 # Abort instead of unwinding: a Rust panic must never unwind into C++.
-# Only set on named profiles so the default `cargo test` harness still works.
 panic = "abort"
+
+# Official packages ship a stripped binary and separate debug symbols.
+[profile.dist]
+inherits = "release"
+incremental = false
+codegen-units = 1
+lto = "fat"
+debug = true

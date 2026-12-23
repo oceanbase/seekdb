@@ -175,7 +175,7 @@ impl CatalogEdit<'_> {
                 let new =
                     Attribute::new(idx.indexrelid, 1, column)?.into_index(idx.indexrelid, 1)?;
                 if old != new {
-                    w.refresh_index_classes(&idx, std::slice::from_ref(&new))?;
+                    w.refresh_index_classes(&idx, std::slice::from_ref(&new), &[])?;
                     w.change(Some(&old), Some(&new))?;
                 }
             }
@@ -199,6 +199,9 @@ impl CatalogEdit<'_> {
                 return Err(Error::IndexExists);
             }
             if !index.parts.is_empty() && !unique_constraint {
+                if let crate::IndexAccess::GinTrigram(id) = index.access {
+                    self.lock_operator_class(id, catalog_storage::ObjectLockMode::AccessShare)?;
+                }
                 let references = w.insert_tuple_index(&class, index, name)?;
                 self.lock_references(&references)?;
                 continue;
@@ -215,6 +218,9 @@ impl CatalogEdit<'_> {
             self.alter_attributes(&class, &table.schema, not_null, edit.inherited)?;
         }
         class.relhasindex = (declared || !table.indexes.is_empty()).into();
+        if table.indexes.iter().any(|i| i.timing != crate::ConstraintTiming::Immediate) {
+            class.relhastriggers = 1;
+        }
         let rewrite = class.relfilenode != before.relfilenode;
         if rewrite || matches!(change, TableChange::Columns { .. }) {
             w.reconcile_toast(&mut class, &table.schema, rewrite)?;

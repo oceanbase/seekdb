@@ -19,7 +19,7 @@ REGISTRY_PACKAGE = re.compile(r"registry\+.+#([a-zA-Z0-9_-]+)@([a-zA-Z0-9.+-]+)"
 LICENSE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 
 
-def build_artifacts(messages):
+def build_artifacts(messages, *, require_dist=False):
     binary = None
     packages = {}
     succeeded = False
@@ -41,9 +41,13 @@ def build_artifacts(messages):
             elif ROOT / "rust" not in manifest.parents or manifest.parent.name == "seekdb-rust":
                 raise ValueError("unexpected package in the native server build: " + package_id)
             if manifest == SERVER and record["target"]["name"] == "seekdb" and record["executable"]:
-                if record["profile"]["opt_level"] == "0" or record["profile"]["test"]:
-                    raise ValueError("a release build of the seekdb executable is required")
+                profile = record["profile"]
+                if profile["opt_level"] == "0" or profile["test"]:
+                    raise ValueError("an optimized build of the seekdb executable is required")
                 binary = Path(record["executable"]).resolve(strict=True)
+                # Cargo reports the settings but omits the profile name from its JSON.
+                if require_dist and (binary.parent.name != "dist" or profile["debuginfo"] != 2):
+                    raise ValueError("build with --profile dist and full debug information before packaging")
                 server_version = package_id.rsplit("#", 1)[-1].rsplit("@", 1)[-1]
     if not succeeded or binary is None or not packages:
         raise ValueError("the Cargo log must record a successful seekdb build")
@@ -88,7 +92,7 @@ def export(messages, output, version, release, source_commit):
     layout = {"Linux": "linux", "Darwin": "macos"}.get(platform.system())
     if layout is None:
         raise ValueError("native server archives are built on Linux or macOS")
-    original, packages, server_version = build_artifacts(messages)
+    original, packages, server_version = build_artifacts(messages, require_dist=True)
     version = version or server_version
     if not re.fullmatch(r"[0-9a-zA-Z.+~_]+", version):
         raise ValueError("invalid release version")
@@ -108,17 +112,17 @@ def export(messages, output, version, release, source_commit):
         debug = work / "debug"
         records = debug_symbols.separate(prefix, debug, layout, original, primary)
         built_at = datetime.now(timezone.utc).replace(microsecond=0)
-        debug_info = {}
-        if records:
-            archive = binary_distribution.write(
-                debug, staging, version, release, source_commit, metadata,
-                kind="seekdb-debug-info", built_at=built_at, announce=False, binaries=records,
-            )
-            debug_info = {"archive": archive.name, "sha256": binary_distribution.digest(archive)}
+        if primary.as_posix() not in records:
+            raise ValueError("missing debug symbols for the seekdb executable")
+        symbols = binary_distribution.write(
+            debug, staging, version, release, source_commit, metadata,
+            kind="seekdb-debug-info", built_at=built_at, announce=False, binaries=records,
+        )
         archive = binary_distribution.write(
             prefix, staging, version, release, source_commit, metadata,
             built_at=built_at, announce=False, engine="rust",
-            build_config="cargo-release-locked", debug_info=debug_info,
+            build_config="cargo-dist-locked",
+            debug_info={"archive": symbols.name, "sha256": binary_distribution.digest(symbols)},
         )
         binary_distribution.load(archive, work / "verify", version)
         for file in sorted(staging.iterdir()):

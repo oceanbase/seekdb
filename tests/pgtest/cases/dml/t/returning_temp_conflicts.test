@@ -1,0 +1,16 @@
+--disable_query_log
+begin;
+create temp table arb(k int,v int,unique(k,v));
+insert into arb values(1,1),(1,2),(NULL,1);
+insert into arb values(1,1),(1,3),(NULL,1) on conflict(k,v) do nothing returning ctid,*;
+insert into arb values(1,1),(2,4) on conflict(k,v) do update set k = excluded.k+10 returning old.ctid,new.ctid,old.*,new.*;
+select ctid,* from arb order by ctid;
+rollback;
+begin;
+create temp table keyed(k int unique, v text);
+insert into keyed values (1,'before');
+insert into keyed values (1,'after'),(2,'new') on conflict(k) do update set v = excluded.v
+returning with (old as orig,new as final) orig.tableoid::regclass, orig.ctid, orig.*, final.ctid, final.*, *;
+update keyed set v='x' where k=1 returning with(old as "before update",new as "after update") "before update".*, "after update".*;
+delete from keyed where k=1 returning with(old as new,new as old) new.k, new.v, old.v;
+rollback;

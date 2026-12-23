@@ -1,0 +1,12 @@
+bool_kind	nil_kind	absent
+boolean	null	NULL
+string_kind	number_kind	array_kind
+string	number	array
+int_bytes	scalar_bytes	object_bytes
+4	12	8
+mixed
+116
+nums
+96
+id	doc	stored_size
+1	{"a": 1.01}	27

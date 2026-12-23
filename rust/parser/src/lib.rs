@@ -32,6 +32,7 @@ mod grammar;
 mod inspect;
 pub use inspect::embedded_sql_references;
 mod lex;
+mod unicode;
 mod node;
 pub mod numeric;
 mod parser;
@@ -69,15 +70,15 @@ pub use command::{
     GlobalAssignmentScope, GlobalVariableSyntax, RelationLock, RelationLockMode, RoleTransition,
     RoleTransitionSyntax, SessionKillSyntax, TableLockInput, TableLockSyntax, TableLocks, TracepointOption,
 };
-pub use ddl::{AlterTableOptionSyntax, RangeOption};
+pub use ddl::{AlterTableOptionSyntax, RangeOption, StatementRuleSyntax, ViewRuleSyntax};
 pub use ddl::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
     AlterPartitionSyntax, AlterTableSyntax, CheckConstraintSyntax, ConstraintTiming, CreateTableQuery,
-    CreateTableSyntax, ForeignKeySyntax, IdentityChange, PartitionElementSyntax, PartitionSyntax,
+    CreateTableSyntax, OnCommit, ForeignKeySyntax, IdentityChange, PartitionElementSyntax, PartitionSyntax,
     PartitionValueSyntax, ReferenceAction, ReferenceEvent,
 };
 pub use ddl::{
-    CommentTarget, RoleSpec, RoleDefinition, RoleMembership, FunctionTargets, FunctionReference, GrantTarget, RelationPrivileges, CopyDirection, CopySyntax, CreateIndexSyntax, DatabaseDefinitionSyntax, DatabaseOption,
+    CommentTarget, RoleSpec, RoleDefinition, RoleMembership, FunctionTargets, FunctionReference, GrantTarget, RelationPrivileges, CopyDirection, CopyQuerySyntax, CopySyntax, CreateIndexSyntax, DatabaseDefinitionSyntax, DatabaseOption,
     DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, IndexColumnSyntax,
     IndexKind, IndexMethod, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableCopyKind,
     TableCopySyntax, TableIndexSource, TableIndexSyntax, TableMergeStrategy, TableMutationSyntax,
@@ -85,7 +86,7 @@ pub use ddl::{
 };
 pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
 pub use ddl::{
-    PartitionAction, PartitionBoundSyntax, PartitionDatumSyntax, StatementTrigger, SupportCommand,
+    PartitionAction, PartitionBoundSyntax, PartitionDatumSyntax, ConstraintTrigger, StatementTrigger, TriggerBody, TransitionName, SupportCommand,
     SupportSyntax,
 };
 pub use diagnostic::ParseFailure;
@@ -95,8 +96,8 @@ pub use embedded_sql::{
     ParameterDefaultExpression, PlSqlExpression,
 };
 pub use grammar::{
-    anonymous_block, postgres_object_name, record_body, row_trigger_inserts, scalar_body, transition_loop,
-    trigger_program, BlockStatement, RecordBody, ScalarBody, TransitionLoop,
+    anonymous_block, block_row_query, postgres_object_name, postgres_type_name, record_body, scalar_body,
+    BlockStatement, BlockTarget, PostgresTypeName, RaiseLevel, RecordBody, ScalarBody,
 };
 pub use inspect::{
     expression_root_function, generated_column_metadata, inspect_expression, syntax_literals,
@@ -107,9 +108,9 @@ pub use lex::{
 };
 pub use literal_context::{literal_contexts, LiteralContext, LiteralContextError};
 pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};
-pub use node::Node;
+pub use node::{ConflictImage, Node};
 pub use numeric::{UnaryOperand, UnaryResolution};
-pub use parser::{parse, Parsed};
+pub use parser::{parse, LocalName, MissingRecordField, Parsed};
 pub use prefix::{
     classify_statement, explain_body_offset, fast_parameterization_allowed, insert_outline_hint,
     is_single_statement, kill_query_target, normalized_sql_length, split_sql, transaction_command,
@@ -129,8 +130,8 @@ pub use select_into::{
 pub use command::{ShowWarnings, set_names, setting_assignments, setting_scope, setting_target_value};
 pub use ddl::{StatisticsCommand, LikeClause, TablePrimaryKey, TableRenameSyntax};
 pub use ddl::{CastAction, CastSyntax};
-pub use ddl::{OperatorSyntax, OperatorAction, OperatorClassSyntax, OperatorClassAction, MemberSyntax, MemberObject};
-pub use ddl::{FunctionSyntax, SqlBodySyntax, FunctionVolatility};
+pub use ddl::{PolicyAction, OperatorSyntax, OperatorAction, OperatorClassSyntax, OperatorClassAction, MemberSyntax, MemberObject};
+pub use ddl::{RoutineTarget, FunctionAlter, FunctionSyntax, SqlBodySyntax, FunctionVolatility};
 pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};
 pub use expression::{AstExpr, CollectionChildren};

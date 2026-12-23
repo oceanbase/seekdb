@@ -1,0 +1,67 @@
+QUERY PLAN
+Query rewrites to nothing
+QUERY PLAN
+[]
+QUERY PLAN
+[]
+?column?	count
+src	0
+QUERY PLAN
+Insert on public.rule_src
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1
+
+Insert on public.rule_log
+  ->  Result
+        Output: 42
+QUERY PLAN
+[{"Plan":{"Alias":"rule_src","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"rule_src","Schema":"public"}},{"Plan":{"Alias":"rule_log","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["42"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"rule_log","Schema":"public"}}]
+?column?	count
+plain	0
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"rule_src","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"rule_src","Schema":"public"}},{"Plan":{"Actual Loops":2,"Actual Rows":0,"Alias":"rule_log","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["42"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"rule_log","Schema":"public"}}]
+?column?	count	sum
+log	2	84
+?column?	i
+src	1
+src	2
+QUERY PLAN
+Delete on public.rule_log
+  ->  Seq Scan on public.rule_log
+        Output: ctid
+
+Insert on public.rule_log
+  ->  Result
+        Output: 42
+
+Insert on public.rule_log
+  ->  Result
+        Output: 42
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"rule_log","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"rule_log","Node Type":"Seq Scan","Output":["ctid"],"Parent Relationship":"Outer","Relation Name":"rule_log","Schema":"public"}],"Relation Name":"rule_log","Schema":"public"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"rule_log","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["42"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"rule_log","Schema":"public"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"rule_log","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["42"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"rule_log","Schema":"public"}}]
+?column?	count	sum
+log	2	84
+?column?	i
+src	1
+src	2
+QUERY PLAN
+Insert on public.rule_src
+  Filter: ((new.i < 0) IS NOT TRUE)
+  ->  Result
+        Output: 3
+
+Delete on public.rule_log
+  ->  Seq Scan on public.rule_log
+        Output: ctid
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"rule_src","Async Capable":false,"Disabled":false,"Filter":"((new.i < 0) IS NOT TRUE)","Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["3"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"rule_src","Rows Removed by Filter":0,"Schema":"public"}},{"Plan":{"Actual Loops":0,"Actual Rows":0,"Alias":"rule_log","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"rule_log","Node Type":"Seq Scan","Output":["ctid"],"Parent Relationship":"Outer","Relation Name":"rule_log","Schema":"public"}],"Relation Name":"rule_log","Schema":"public"}}]
+?column?	count
+log	2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"rule_src","Async Capable":false,"Disabled":false,"Filter":"((new.i < 0) IS NOT TRUE)","Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["'-3'::integer"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"rule_src","Rows Removed by Filter":1,"Schema":"public"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"rule_log","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"rule_log","Node Type":"Seq Scan","Output":["ctid"],"Parent Relationship":"Outer","Relation Name":"rule_log","Schema":"public"}],"Relation Name":"rule_log","Schema":"public"}}]
+?column?	count
+log	0
+?column?	i
+src	1
+src	2
+src	3

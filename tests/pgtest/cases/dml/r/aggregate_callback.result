@@ -1,0 +1,14 @@
+g	u_sum	u_plus	u_end_sum
+1	4	28	8
+2	NULL	20	-2
+3	8	36	16
+u_sum	u_plus	u_end_sum
+NULL	20	-2
+u_sum	u_plus
+1	36
+i	u_sum	u_plus
+1	1	22
+2	1	22
+3	4	28
+4	4	20
+5	12	36

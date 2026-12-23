@@ -1,0 +1,17 @@
+--disable_query_log
+explain (verbose, costs off)
+select a, b, total from generate_series(2,4) a,
+lateral (select b,sum(a*b) total from generate_series(1,2) b group by b) r
+order by a,b;
+select a, b, total from generate_series(2,4) a,
+lateral (select b,sum(a*b) total from generate_series(1,2) b group by b) r
+order by a,b;
+explain (verbose, costs off)
+select array(select sum(i-j) v from generate_series(1,2) j group by j order by v desc)
+from generate_series(4,5) i;
+select array(select sum(i-j) v from generate_series(1,2) j group by j order by v desc) as totals
+from generate_series(4,5) i;
+select array(select count(*) from generate_series(1,6) r group by r%2 having sum(r)>10) as counts;
+select (select min(j) from generate_series(1,3) j group by j having j=2) as middle;
+--error 21000
+select (select min(j) from generate_series(1,3) j group by j);

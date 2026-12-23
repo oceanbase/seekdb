@@ -1,0 +1,24 @@
+--disable_query_log
+SELECT encode(decode('Y Q=='::text,'base64'),'hex') AS pad, encode(decode(E'00 7F\t80 ff','HeX'),'hex') AS bytes;
+SELECT encode(decode(E'a\\000\\\\\\377','escape'),'hex') AS escaped, encode(decode('AB==','base64'),'hex') AS tail;
+SELECT get_byte(decode('AAH/','base64'),2) AS last_byte, get_byte(decode('0001','hex'),0) AS first_byte;
+SELECT get_byte(NULL::bytea,-1) AS absent, decode(NULL,'unknown') AS ignored, length(decode('','hex')) AS empty_size;
+SELECT encode(decode(encode('abc'::bytea,'base64'),'base64'),'hex') AS roundtrip;
+--error 2202E
+SELECT get_byte('abc'::bytea,3);
+--error 2202E
+SELECT get_byte('abc'::bytea,-1);
+--error 22023
+SELECT decode('a','hex');
+--error 22023
+SELECT decode('0 1','hex');
+--error 22023
+SELECT decode('!abc','base64');
+--error 22023
+SELECT decode('ab','base64');
+--error 22023
+SELECT decode('=abc','base64');
+--error 22P02
+SELECT decode(E'\\00','escape');
+--error 22023
+SELECT decode('abc','bad');

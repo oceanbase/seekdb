@@ -115,6 +115,28 @@ impl StorageEngine {
         Ok(())
     }
 
+    /// Allow the deferred worker to group row-only commits. This engine
+    /// publishes a decision only after WAL flush, so even a caller permitting
+    /// asynchronous durability must wait for publication before acknowledging.
+    pub fn commit_grouped(&self, tx: &Transaction) -> Result<u64, Error> {
+        let (send, recv) = std::sync::mpsc::sync_channel(1);
+        let submitted = self.engine.submit_row_commit(&tx.0, move |outcome| {
+            let _ = send.send(outcome);
+        }).map_err(Error::transaction)?;
+        if !submitted {
+            // No ownership transfer for DDL, read-only transactions, large
+            // batches or a full queue. Use normal admission exactly once.
+            return self.commit(tx);
+        }
+        match recv.recv() {
+            Ok(Ok(transaction::Outcome::Committed { version })) => Ok(version),
+            Ok(Err(error)) => Err(Error::transaction(error)),
+            _ => Err(Error::transaction(transaction::Error::Outcome(
+                error::transaction::Failure::CommitUnknown,
+            ))),
+        }
+    }
+
     /// Commit a transaction and install its durable storage effects before visibility.
     pub fn commit(&self, tx: &Transaction) -> Result<u64, Error> {
         match self.engine.commit_with_storage(&tx.0).map_err(Error::transaction)? {
@@ -145,7 +167,17 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
     lsn: u64,
     mut source_rows: impl FnMut(TabletId, u64, u64) -> transaction::Result<transaction::FrozenRows>,
 ) -> Result<(), Error> {
-    for effect in effects {
+    // Install adjacent heap redirects in one metadata commit while preserving
+    // their order relative to tablet creation and other storage effects.
+    let mut pending = effects;
+    while let Some((effect, rest)) = pending.split_first() {
+        if effect.kind == crate::tablet::effects::HEAP_LINK {
+            let count = 1 + rest.iter().take_while(|next| next.kind == effect.kind).count();
+            tablets.apply_heap_links(&pending[..count], version).map_err(Error::Tablet)?;
+            pending = &pending[count..];
+            continue;
+        }
+        pending = rest;
         match effect.kind {
             EffectKind::CreateTablets => {
                 let ids = effect

@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE probe_values(k bigint, seed int);
+CREATE TEMP TABLE number_pairs(id int, a int, b int);
+INSERT INTO probe_values VALUES (1,1),(2,2),(3,3),(NULL,4),(4294967297,5),(-4294967295,6);
+INSERT INTO number_pairs SELECT n,n,n FROM generate_series(1,500) n;
+INSERT INTO number_pairs VALUES (2,NULL,3),(3,NULL,NULL);
+CREATE INDEX pair_id ON number_pairs(id);
+ANALYZE probe_values;
+ANALYZE number_pairs;
+SELECT p.k,n.id FROM probe_values p LEFT JOIN number_pairs n ON p.k=n.id
+ WHERE coalesce(n.a,3)=p.k AND p.k=coalesce(n.b,3) ORDER BY 1;
+SELECT * FROM (SELECT p.seed,n.id,coalesce(n.a,-1)+p.seed AS result
+ FROM probe_values p LEFT JOIN number_pairs n ON p.k=n.id) q
+ WHERE result=4 ORDER BY result,seed;
+SELECT * FROM (SELECT p.seed,n.id,coalesce(n.a,-1)+p.seed AS result
+ FROM probe_values p LEFT JOIN number_pairs n ON p.k=n.id) q
+ WHERE result=5 ORDER BY result;
+SELECT p.seed,n.id FROM probe_values p LEFT JOIN number_pairs n ON p.seed=n.id
+ WHERE (CASE WHEN n.id IS NULL THEN p.seed ELSE 0 END)=0 ORDER BY p.seed;

@@ -1,0 +1,37 @@
+--disable_query_log
+create table shelf(i int primary key) partition by list(i);
+create table red partition of shelf for values in (1);
+create table blue partition of shelf for values in (2);
+--delimiter //
+create function no_move() returns trigger language plpgsql as $$
+begin
+  raise exception 'moved from %: % -> %', tg_relname, old, new;
+end;
+$$//
+--delimiter ;
+create constraint trigger guard after delete on shelf initially deferred for each row execute function no_move();
+--kill
+--start
+insert into shelf values(1);
+begin;
+update shelf set i=2;
+select tableoid::regclass,i from shelf;
+--error P0001
+set constraints guard immediate;
+rollback;
+begin;
+savepoint s;
+update shelf set i=2;
+rollback to s;
+commit;
+select tableoid::regclass,i from shelf;
+begin;
+update shelf set i=2;
+--error P0001
+commit;
+select tableoid::regclass,i from shelf;
+drop trigger guard on shelf;
+update shelf set i=2;
+select tableoid::regclass,i from shelf;
+drop table shelf;
+drop function no_move();

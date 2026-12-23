@@ -1,0 +1,60 @@
+--disable_query_log
+-- Migrations 732-734 and ClaimCommentIdempotencyReceipt. The receipt
+-- belongs to a workspace and author, not just to the supplied key.
+CREATE TABLE IF NOT EXISTS comment_idempotency_receipt (
+    workspace_id uuid NOT NULL, actor_type text NOT NULL, actor_id uuid NOT NULL,
+    idempotency_key text NOT NULL CHECK (char_length(idempotency_key) BETWEEN 1 AND 255),
+    issue_id uuid NOT NULL, comment_id uuid NOT NULL, request_fingerprint bytea NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_comment_idempotency_receipt_key
+    ON comment_idempotency_receipt (workspace_id, actor_type, actor_id, idempotency_key);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_comment_idempotency_receipt_created
+    ON comment_idempotency_receipt (created_at);
+--source include/ddl_sessions.inc
+--switch waiter
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+--switch default
+BEGIN;
+INSERT INTO comment_idempotency_receipt VALUES (
+    '00000000-0000-0000-0000-000000000001', 'user', '00000000-0000-0000-0000-000000000002',
+    'post', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000004', 'original', DEFAULT);
+--switch waiter
+PREPARE claim(text, text, uuid, bytea) AS
+INSERT INTO comment_idempotency_receipt VALUES (
+    '00000000-0000-0000-0000-000000000001', $1, '00000000-0000-0000-0000-000000000002',
+    $2, '00000000-0000-0000-0000-000000000003', $3, $4, DEFAULT)
+ON CONFLICT (workspace_id, actor_type, actor_id, idempotency_key) DO NOTHING;
+--send
+EXECUTE claim('user', 'post', '00000000-0000-0000-0000-000000000005', 'duplicate');
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+SELECT comment_id, request_fingerprint = 'original'::bytea AS replay
+FROM comment_idempotency_receipt WHERE idempotency_key = 'post';
+--switch default
+BEGIN;
+INSERT INTO comment_idempotency_receipt
+SELECT workspace_id, actor_type, actor_id, 'retry', issue_id, comment_id, request_fingerprint, created_at
+FROM comment_idempotency_receipt;
+--switch waiter
+--send
+EXECUTE claim('user', 'retry', '00000000-0000-0000-0000-000000000006', 'retried');
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+--enable_command_tag ONCE
+EXECUTE claim('agent', 'post', '00000000-0000-0000-0000-000000000007', 'other');
+--error 23514
+EXECUTE claim('user', '', '00000000-0000-0000-0000-000000000008', 'invalid');
+DEALLOCATE claim;
+--switch default
+--disconnect waiter
+--disconnect observer
+SELECT actor_type, idempotency_key, comment_id FROM comment_idempotency_receipt
+ORDER BY actor_type, idempotency_key;
+DROP TABLE comment_idempotency_receipt;

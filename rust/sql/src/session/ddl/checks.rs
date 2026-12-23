@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::Session;
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::Binder;
 use catalog::{Resolver, TableName};
 use ddl::CheckChange;
 
@@ -34,55 +34,34 @@ impl Session {
         })
     }
 
-    fn prepare_generation<'a>(
+    pub(super) fn prepare_generation<'a>(
         &'a self,
         owner: TableName<'a>,
         resolver: Resolver<'a, 'a>,
         declarations: Vec<(&'a [u8], &'a parser::Node)>,
     ) -> Vec<ddl::GeneratedColumn<'a>> {
+        let generated = std::sync::Arc::new(
+            declarations.iter().map(|(name, _)| *name).collect::<std::collections::BTreeSet<_>>(),
+        );
         declarations
             .into_iter()
-            .map(|(name, expression)| ddl::GeneratedColumn {
-                name,
-                bind: Box::new(move |table, slot| {
-                    let ty = table.codec().columns()[slot].column_type.sql_type.clone();
-                    let value = self.bind_row_expression(
-                        owner,
-                        resolver,
-                        table.metadata(),
-                        expression,
-                        ddl::ExpressionUse::Assignment(ty),
-                    )?;
-                    if value
-                        .exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
-                    {
-                        return Err(sql_error::Diagnostic::error(
-                            sql_error::SqlState::INVALID_OBJECT_DEFINITION,
-                            "generation expression is not immutable",
-                        )
-                        .into());
-                    }
-                    if table.codec().is_virtual(slot) {
-                        if let Some(dependency) = value.virtual_dependency() {
-                            let kind = match dependency {
-                                query::VirtualDependency::Function => "function",
-                                query::VirtualDependency::Type => "type",
-                            };
-                            let mut error = sql_error::Diagnostic::error(
-                                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                                format!("generation expression uses user-defined {kind}"),
-                            );
-                            error.detail = Some(format!(
-                                "Virtual generated columns that make use of user-defined {kind}s are not yet supported."
-                            ));
-                            if expression.span().start > 0 {
-                                return Err(error.at_offset(expression.span().start).into());
-                            }
-                            return Err(error.into());
+            .map(|(name, expression)| {
+                let generated = generated.clone();
+                ddl::GeneratedColumn {
+                    name,
+                    bind: Box::new(move |table, slot| {
+                        let ty = table.codec().columns()[slot].column_type.sql_type.clone();
+                        let mut metadata = table.metadata();
+                        // A sibling declared in this statement is not in pg_attrdef yet.
+                        for column in &mut metadata.columns {
+                            column.generated |= generated.contains(column.name.as_slice());
                         }
-                    }
-                    Ok(value)
-                }),
+                        self.bind_row_expression(
+                            owner, resolver, metadata, expression,
+                            ddl::ExpressionUse::Generated { ty, virtual_column: table.codec().is_virtual(slot) },
+                        )
+                    }),
+                }
             })
             .collect()
     }
@@ -126,7 +105,7 @@ impl Session {
         })
     }
 
-    pub(super) fn bind_row_expression(
+    pub(in crate::session) fn bind_row_expression(
         &self,
         name: TableName<'_>,
         resolver: Resolver<'_, '_>,
@@ -134,56 +113,21 @@ impl Session {
         expression: &parser::Node,
         usage: ddl::ExpressionUse,
     ) -> error::Result<query::Expr> {
-        let lookup = Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            Parameters::Simple,
-            resolver,
-        );
+        // Self-referencing regclass literals must see the class just staged
+        // by CREATE TABLE, including its namespace and search path.
+        let snapshot;
+        let resolver = if let (Some(tx), ddl::ExpressionUse::Generated { .. } | ddl::ExpressionUse::Check | ddl::ExpressionUse::Policy | ddl::ExpressionUse::Filter | ddl::ExpressionUse::CopyWhere)
+            = (&self.active, &usage)
+        {
+            snapshot = self.instance.engine().catalog_snapshot(tx)?;
+            self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path())
+        } else {
+            resolver
+        };
+        let lookup = Binder::simple(resolver);
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);
-        let value = binding::bind_row_expression(
-            expression,
-            table,
-            name.table.as_bytes(),
-            context,
-            &lookup,
-        )?;
-        if value.contains_set_returning_call() {
-            let location = match usage {
-                ddl::ExpressionUse::Check => "check constraints",
-                ddl::ExpressionUse::Index => "index expressions",
-                ddl::ExpressionUse::Statistics => "statistics expressions",
-                ddl::ExpressionUse::Assignment(_) => "column expressions",
-            };
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                format!("set-returning functions are not allowed in {location}"),
-            ).into());
-        }
-        if let ddl::ExpressionUse::Assignment(ty) = usage {
-            return binding::assignment_expression(&lookup, value, ty);
-        }
-        if matches!(usage, ddl::ExpressionUse::Index)
-            && value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
-        {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::INVALID_OBJECT_DEFINITION,
-                "functions in index expression must be marked IMMUTABLE",
-            )
-            .into());
-        }
-        if matches!(usage, ddl::ExpressionUse::Check)
-            && !matches!(value, query::Expr::Null)
-            && value.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type())
-        {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::DATATYPE_MISMATCH,
-                "argument of CHECK must be type boolean",
-            )
-            .into());
-        }
-
-        Ok(value)
+        binding::bind_row_expression(expression, table, name.table.as_bytes(), context, &lookup, usage)
     }
 }

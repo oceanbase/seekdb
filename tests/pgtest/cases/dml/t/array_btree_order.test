@@ -1,0 +1,28 @@
+--disable_query_log
+create temp table indexed_arrays(a integer[] unique, b int);
+insert into indexed_arrays values ('{1,10}',1), ('{1,2}',2), ('{1,NULL}',3), ('{1}',4), ('{1,-9}',5), (null,6), ('[0:1]={1,2}',7), ('{{1,2}}',8), ('{}',9), ('{1,-33}',10);
+set enable_seqscan=off;
+set enable_bitmapscan=off;
+select a,b from indexed_arrays where a >= '{}';
+select a,b from indexed_arrays where a > '{1}' and a <= '{1,10}';
+select a,b from indexed_arrays where a < '{1,2}';
+select a,b from indexed_arrays where a = '{1,2}';
+select a,b from indexed_arrays where a >= '{1,NULL}';
+select a,b from indexed_arrays order by a limit 6;
+update indexed_arrays set a = '{1,3}' where b=1;
+select a,b from indexed_arrays where a >= '{1,2}';
+drop table indexed_arrays;
+reset enable_seqscan;
+reset enable_bitmapscan;
+create temp table a_keys(k bigint[] primary key);
+insert into a_keys values ('{100}'), ('{-3}'), ('{9}'), ('{-23}');
+create temp table a_refs(k bigint[] references a_keys);
+insert into a_refs values ('{-23}'), ('{9}');
+select * from a_refs order by k;
+set enable_seqscan=off;
+set enable_bitmapscan=off;
+select * from a_keys where '{-25}'::bigint[] <= k;
+reset enable_bitmapscan;
+reset enable_seqscan;
+drop table a_refs;
+drop table a_keys;

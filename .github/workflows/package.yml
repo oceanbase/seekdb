@@ -76,7 +76,7 @@ jobs:
         run: cargo test --locked -p engine -p sql --lib --test lifecycle
       - name: Build the Rust service
         run: |
-          ./build.py build --release --message-format=json-render-diagnostics \
+          ./build.py build --profile dist --message-format=json-render-diagnostics \
             > "$RUNNER_TEMP/seekdb.cargo.jsonl"
       - name: Export the release and debug archives
         run: |

@@ -1,0 +1,28 @@
+--disable_query_log
+create temp table tickets(batch int,id int,primary key(batch,id));
+create temp table checks(batch int,id int,primary key(batch,id));
+insert into tickets values(1,7),(1,8);
+insert into checks values(1,7);
+analyze tickets;
+analyze checks;
+explain (verbose,costs off) select * from tickets t join checks c on t.batch=c.batch;
+explain (verbose,costs off) select * from tickets t join checks c on t.batch=c.batch and t.id=c.id;
+explain (verbose,costs off) select * from tickets t left join checks c on t.batch=c.batch where t.id=7;
+select * from tickets t join checks c on t.batch=c.batch order by 1,2,3,4;
+select * from tickets t join checks c on t.batch=c.batch and t.id=c.id order by 1,2,3,4;
+select * from tickets t left join checks c on t.batch=c.batch where t.id=7;
+create unique index open_tickets on tickets(id) where id>0;
+explain (verbose,costs off) select * from tickets t join checks c on t.id=c.id;
+select * from tickets t join checks c on t.id=c.id;
+create temp table products(id int primary key);
+create temp table orders(pid int);
+insert into products values(1),(2),(3);
+insert into orders values(1),(1);
+analyze products;
+analyze orders;
+explain (verbose,costs off) select * from products p join orders o on p.id=o.pid;
+explain (verbose,costs off) select * from products p right join orders o on p.id=o.pid;
+explain (verbose,costs off) select * from products p join (select distinct pid from orders) o on p.id=o.pid;
+select * from products p join orders o on p.id=o.pid order by 1,2;
+select * from products p right join orders o on p.id=o.pid order by 1,2;
+select * from products p join (select distinct pid from orders) o on p.id=o.pid;

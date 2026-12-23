@@ -1,0 +1,36 @@
+abs
+1
+2
+NULL
+3
+pg_typeof
+int2vector
+pg_typeof
+smallint
+smallint
+smallint
+pg_typeof
+oidvector
+pg_typeof
+oid
+oid
+oid
+i	n	v
+1	2	8
+1	3	9
+1	NULL	10
+2	4	8
+2	5	9
+2	NULL	10
+n
+1
+2
+3
+generate_series	generate_series
+1	1
+2	1
+2	2
+?column?
+4
+4
+NULL

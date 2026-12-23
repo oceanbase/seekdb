@@ -1,0 +1,36 @@
+table_name	is_updatable	is_insertable_into
+nested	YES	YES
+writable	YES	YES
+a	b	a	b
+NULL	NULL	2	y
+a	b	a	b
+2	z	2	z
+a	b	a	b
+2	z	NULL	NULL
+a	b
+-1	hidden
+1	x
+pg_get_ruledef
+CREATE RULE ur AS
+    ON UPDATE TO writable DO INSTEAD  UPDATE facts SET b = new.b
+  WHERE facts.a = old.a
+  RETURNING new.a,
+    new.b;
+a	b
+1	none
+2	hi
+a	b
+1	none
+2	hi
+?column?	a	b
+t	1	NULL
+t	2	hi
+a	b
+2	hi
+n	note	tag
+1	base	via view
+1	NULL	via view
+2	base	copy
+2	base	via view
+3	base	copy
+3	base	via view

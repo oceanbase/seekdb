@@ -1,0 +1,77 @@
+QUERY PLAN
+Nested Loop
+  ->  Hash Left Join
+        Hash Cond: (x.n = y.k)
+        ->  Seq Scan on coords x
+        ->  Hash
+              ->  Seq Scan on coords y
+  ->  Append
+        ->  Result
+              Filter: (x.n = x.k)
+        ->  Result
+              ->  Result
+                    Filter: (x.n = (x.k + y.n))
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on coords x
+  ->  Materialize
+        ->  Nested Loop Left Join
+              Join Filter: (y.k = 1)
+              ->  Seq Scan on coords y
+              ->  Nested Loop
+                    ->  Seq Scan on coords z
+                    ->  Append
+                          ->  Result
+                                Filter: (z.n = z.k)
+                          ->  Result
+                                ->  Result
+                                      Filter: (z.n = (y.k + z.k))
+k	n	k	n	a
+1	1	1	1	1
+1	1	1	2	1
+k	n	k	n	k	n	a
+1	1	1	1	1	1	1
+1	1	1	1	1	2	2
+1	1	1	2	1	1	1
+1	1	1	2	1	2	2
+1	1	NULL	NULL	NULL	NULL	NULL
+1	2	1	1	1	1	1
+1	2	1	1	1	2	2
+1	2	1	2	1	1	1
+1	2	1	2	1	2	2
+1	2	NULL	NULL	NULL	NULL	NULL
+NULL	NULL	1	1	1	1	1
+NULL	NULL	1	1	1	2	2
+NULL	NULL	1	2	1	1	1
+NULL	NULL	1	2	1	2	2
+NULL	NULL	NULL	NULL	NULL	NULL	NULL
+QUERY PLAN
+Nested Loop
+  Join Filter: (x.k = (s.a + x.k))
+  ->  Seq Scan on coords x
+  ->  Nested Loop
+        ->  Seq Scan on coords y
+        ->  Materialize
+              ->  Append
+                    ->  Seq Scan on coords
+                          Filter: (coords.k < x.k)
+                    ->  Seq Scan on coords coords_1
+                          Filter: (coords_1.k < x.k)
+k	n	k	n	a
+k	n	k	n	a
+1	1	0	0	0
+1	1	0	0	0
+1	1	1	1	0
+1	1	1	1	0
+1	1	1	2	0
+1	1	1	2	0
+1	1	NULL	NULL	0
+1	1	NULL	NULL	0
+1	2	0	0	0
+1	2	0	0	0
+1	2	1	1	0
+1	2	1	1	0
+1	2	1	2	0
+1	2	1	2	0
+1	2	NULL	NULL	0
+1	2	NULL	NULL	0

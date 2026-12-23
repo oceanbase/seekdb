@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE top_rel(i int) PARTITION BY RANGE(i);
+CREATE TABLE middle_rel PARTITION OF top_rel FOR VALUES FROM (0) TO (10) PARTITION BY LIST(i);
+CREATE TABLE lower_rel PARTITION OF middle_rel DEFAULT;
+--delimiter //
+CREATE FUNCTION pass_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$//
+--delimiter ;
+CREATE TRIGGER old_name AFTER INSERT ON top_rel FOR EACH ROW EXECUTE FUNCTION pass_row();
+ALTER TRIGGER old_name ON top_rel RENAME TO changed;
+CREATE TRIGGER local_row AFTER INSERT ON middle_rel FOR EACH ROW EXECUTE FUNCTION pass_row();
+CREATE TRIGGER stmt AFTER INSERT ON top_rel FOR EACH STATEMENT EXECUTE FUNCTION pass_row();
+SELECT tgrelid::regclass,tgname,
+       (SELECT tgname FROM pg_trigger tr WHERE tr.oid=pg_trigger.tgparentid) AS parent_name
+FROM pg_trigger WHERE tgrelid IN (SELECT relid FROM pg_partition_tree('top_rel'))
+ORDER BY tgname,tgrelid::regclass::text COLLATE "C";
+SELECT relid, (SELECT count(*) FROM pg_trigger WHERE tgrelid=relid) AS n
+FROM pg_partition_tree('top_rel')
+WHERE relid IN (SELECT tgrelid FROM pg_trigger WHERE tgname='local_row')
+ORDER BY relid::text;
+SELECT tgname, (SELECT 1) AS marker
+FROM pg_trigger WHERE tgrelid NOT IN (SELECT parentrelid FROM pg_partition_tree('top_rel'));
+DROP TABLE top_rel;
+DROP FUNCTION pass_row();

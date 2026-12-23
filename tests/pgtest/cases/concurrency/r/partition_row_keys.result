@@ -4,4 +4,4 @@ x	y	z
 1	2	NULL
 QUERY PLAN
 Seq Scan on rest coords
-  Filter: ((coords.*)::coords = '(3,4,)'::coords)
+  Filter: (ROW(x, y, z)::coords = ROW('3'::integer, '4'::integer, NULL::integer)::coords)

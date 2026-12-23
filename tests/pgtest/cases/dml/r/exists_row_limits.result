@@ -1,0 +1,46 @@
+QUERY PLAN
+Result
+  SubPlan Filter: (b.v = a.k)
+  Filter: EXISTS(SubPlan exists_1)
+  ->  Seq Scan on items a
+  SubPlan exists_1
+    ->  Hash
+          ->  Seq Scan on seen b
+QUERY PLAN
+Result
+  SubPlan Filter: (b.v = a.k)
+  Filter: (NOT EXISTS(SubPlan exists_1))
+  ->  Seq Scan on items a
+  SubPlan exists_1
+    ->  Hash
+          ->  Seq Scan on seen b
+QUERY PLAN
+Result
+  Filter: EXISTS(SubPlan exists_1)
+  ->  Seq Scan on items a
+  SubPlan exists_1
+    ->  Limit
+          ->  Seq Scan on seen b
+                Filter: (b.v = a.k)
+QUERY PLAN
+Result
+  Filter: (NOT EXISTS(SubPlan exists_1))
+  ->  Seq Scan on items a
+  SubPlan exists_1
+    ->  Limit
+          ->  Seq Scan on seen b
+                Filter: (a.k = b.v)
+k
+1
+3
+k
+2
+NULL
+k
+k
+1
+2
+3
+NULL
+k
+1

@@ -1,0 +1,39 @@
+--disable_query_log
+show max_prepared_transactions;
+set search_path=pg_temp,public;
+begin;
+select current_schema() like 'pg_temp_%' as created;
+--error 0A000
+prepare transaction 'new_schema';
+begin;
+select current_schema() like 'pg_temp_%' as recreated;
+commit;
+begin;
+select current_schema() like 'pg_temp_%' as existing;
+--error 55000
+prepare transaction 'idle_schema';
+reset search_path;
+create temp table prepared_tmp(id int);
+begin;
+insert into prepared_tmp values (10);
+--error 0A000
+prepare transaction 'write';
+begin;
+select count(*) as rolled_back from prepared_tmp;
+--error 0A000
+prepare transaction 'read';
+begin;
+savepoint s;
+drop table prepared_tmp;
+rollback to s;
+--error 0A000
+prepare transaction 'savepoint';
+begin;
+select 1 as permanent;
+--error 55000
+prepare transaction 'ordinary';
+begin;
+--error 22012
+select 1/0;
+prepare transaction 'failed';
+drop table prepared_tmp;

@@ -1,0 +1,23 @@
+--disable_query_log
+create temp table peers (id int unique, grp int);
+insert into peers values (1,10),(2,10),(3,20),(4,30),(null,10);
+explain (verbose,costs off)
+select a.id from peers a left join peers spare on a.id=spare.id join peers b on true
+where exists (select 1 from peers x join peers y on x.grp=y.grp join peers z on y.grp=z.grp
+              where a.id=x.id and b.id=y.id and x.id=1);
+select a.id from peers a left join peers spare on a.id=spare.id join peers b on true
+where exists (select 1 from peers x join peers y on x.grp=y.grp join peers z on y.grp=z.grp
+              where a.id=x.id and b.id=y.id and x.id=1);
+select a.id from peers a left join peers spare on a.id=spare.id join peers b on true
+where exists (select 1 from peers x join peers y on x.grp=y.grp join peers z on y.grp=z.grp
+              where a.id=x.id and b.id=y.id and x.id=5);
+create temp table subset(id int unique, ref int);
+insert into subset values (1,3);
+select a.id from peers a left join subset spare on a.id=spare.id join peers b on true
+where exists (select 1 from peers x join peers y on x.grp=y.grp
+              where spare.ref=x.id and b.id=y.id and x.id=3);
+create temp table copies (id int);
+insert into copies values (1),(1),(2),(null);
+select a.id from peers a join copies b on true
+where exists (select 1 from peers x join peers y on x.grp=y.grp
+              where a.id=x.id and b.id=y.id and x.id=1);

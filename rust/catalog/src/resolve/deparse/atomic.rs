@@ -1,0 +1,109 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Restore both the callable SQL statement and pg_get_functiondef from
+//! the bound ranges. Re-evaluate visibility and names on every load.
+use super::{Definition, Error, RangeTableEntry, Resolver, Result, display_name, utf8};
+use query::AtomicUpdate;
+use sql_types::postgres::identifier::{quote, unique};
+
+impl Resolver<'_, '_> {
+    pub(in crate::resolve) fn atomic_statement(self, updates: &[AtomicUpdate]) -> Result<String> {
+        let (statement, ctes) = updates.split_last().ok_or(Error::InvalidCatalog)?;
+        let main = query::codec::decode(statement.query.as_bytes(), &self).map_err(|_| Error::InvalidCatalog)?;
+        let mut prefix = Vec::new();
+        let reserved = main
+            .relations
+            .iter()
+            .map(|r| utf8(r.visible_name()).map(str::to_owned))
+            .collect::<Result<std::collections::BTreeSet<_>>>()?;
+        for update in ctes {
+            let name = quote(update.cte.clone().ok_or(Error::InvalidCatalog)?);
+            let mut tree = query::codec::decode(update.query.as_bytes(), &self).map_err(|_| Error::InvalidCatalog)?;
+            let Some(RangeTableEntry::Table(target)) = tree.relations.first_mut() else {
+                return Err(Error::InvalidCatalog);
+            };
+            let base = utf8(target.alias.as_deref().unwrap_or(&target.name))?;
+            let alias = unique(base, &mut reserved.clone());
+            if alias != base {
+                target.alias = Some(alias.into_bytes().into());
+            }
+            let body = self.atomic_update(update, &tree)?.replace('\n', "\n        ");
+            prefix.push(format!("{name} AS (\n         {body}\n         )"));
+        }
+        let body = self.atomic_update(statement, &main)?;
+        if prefix.is_empty() {
+            Ok(body)
+        } else {
+            Ok(format!(" WITH {}\n {body}", prefix.join(", ")))
+        }
+    }
+
+    fn atomic_update(self, update: &AtomicUpdate, tree: &query::Query<'_>) -> Result<String> {
+        let Some(RangeTableEntry::Table(target)) = tree.relations.first() else {
+            return Err(Error::InvalidCatalog);
+        };
+        let label = self.relation_label(target.id)?.ok_or(Error::InvalidCatalog)?;
+        let only = if target.only { "ONLY " } else { "" };
+        let mut text = format!(" UPDATE {only}{label}");
+        let alias = display_name(target.alias.as_deref().unwrap_or(&target.name), true)?;
+        if target.alias.is_some() {
+            text.push_str(&format!(" AS {alias}"));
+        }
+        let attrs = self.reader.attributes(target.id)?;
+        let mut sql = Definition::new(self, None);
+        sql.pretty = true;
+        sql.keep_predicate_parens = true;
+        sql.push_query(tree)?;
+        sql.target_member = Some(&alias);
+        let mut assignments = Vec::new();
+        for (&num, value) in update.columns.iter().zip(&tree.projection) {
+            let col = attrs
+                .iter()
+                .find(|a| a.attnum == i64::from(num) && a.attisdropped == 0)
+                .ok_or(Error::InvalidCatalog)?;
+            assignments.push(format!(
+                "{} = {}",
+                quote(col.attname.clone()),
+                sql.expr(&value.expression)?
+            ));
+        }
+        text.push_str(&format!(" SET {}", assignments.join(", ")));
+        if !tree.filter.is_empty() {
+            text.push_str(&format!("\n   WHERE {}", sql.conditions(&tree.filter)?));
+        }
+        if tree.projection.len() > update.columns.len() {
+            text.push_str("\n   RETURNING ");
+            if !update.aliases.is_empty() {
+                let aliases = update
+                    .aliases
+                    .iter()
+                    .map(|(new, name)| format!("{} AS {}", if *new { "NEW" } else { "OLD" }, quote(name.clone())))
+                    .collect::<Vec<_>>();
+                text.push_str(&format!("WITH ({}) ", aliases.join(", ")));
+            }
+            let mut list = Vec::new();
+            for entry in &tree.projection[update.columns.len()..] {
+                let mut value = sql.row_field(&entry.expression)?.replace('\n', "\n ");
+                let label = display_name(&entry.display_name, true)?;
+                if label != "\"?column?\"" && value.rsplit('.').next() != Some(&label) {
+                    value.push_str(&format!(" AS {label}"));
+                }
+                list.push(value);
+            }
+            text.push_str(&list.join(",\n     "));
+        }
+        Ok(text)
+    }
+}

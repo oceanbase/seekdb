@@ -35,6 +35,7 @@ CRASH_PATTERNS = (
     re.compile(r"server closed the connection unexpectedly", re.IGNORECASE),
     re.compile(r"connection to server .* was lost", re.IGNORECASE),
     re.compile(r"could not connect to server", re.IGNORECASE),
+    re.compile(r"psql: error: connection to server .* failed:", re.IGNORECASE),
     re.compile(r"terminating connection because of crash", re.IGNORECASE),
     re.compile(r"the database system is in recovery mode", re.IGNORECASE),
     re.compile(r"the database system is not accepting connections", re.IGNORECASE),
@@ -445,6 +446,8 @@ def main() -> int:
     parser.add_argument("--pg-bin-dir", default=os.environ.get("PG_BIN_DIR", ""))
     parser.add_argument("--dlpath", default="", help="Dynamic library path for regress.so (native PG 19)")
     parser.add_argument("--encoding", default="UTF8")
+    parser.add_argument("--use-server-timezone", action="store_true",
+                        help="Let psql use the server default instead of pg_regress's America/Los_Angeles")
     parser.add_argument("--max-connections", type=int, default=0)
     parser.add_argument("--recreate-db", action="store_true", help="Drop and recreate target database before running")
     parser.add_argument("--output-dir", default="")
@@ -453,6 +456,8 @@ def main() -> int:
 
     schedule_path = resolve_schedule(script_dir, args.suite, args.schedule)
     local_psql = schedule_path == script_dir / "schedules" / "psql.schedule"
+    if args.use_server_timezone and args.suite != "regress":
+        parser.error("--use-server-timezone requires --suite regress")
     if local_psql and args.suite != "regress":
         parser.error("--schedule psql requires --suite regress")
     has_db = bool(args.database or os.environ.get("DATABASE") or (os.environ.get("DB_HOST") and os.environ.get("DB_PORT")))
@@ -557,6 +562,9 @@ def main() -> int:
             f"--schedule={schedule_path}",
         ]
         if args.suite == "regress":
+            if args.use_server_timezone:
+                # pg_regress overrides PGTZ after startup, before invoking psql.
+                cmd.append("--launcher=env -u PGTZ")
             if args.dlpath:
                 cmd.append(f"--dlpath={Path(args.dlpath).resolve()}")
             if args.encoding:
@@ -644,6 +652,7 @@ def main() -> int:
     summary: Dict[str, object] = {
         "suite": args.suite,
         "schedule": str(schedule_path),
+        "use_server_timezone": args.use_server_timezone,
         "target": f"{host}:{port}/{dbname}",
         "duration_sec": duration_sec,
         "pg_regress_exit_code": runner_proc.returncode,

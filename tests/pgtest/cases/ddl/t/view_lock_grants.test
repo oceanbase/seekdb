@@ -1,0 +1,31 @@
+--disable_query_log
+create role noaccess;
+create table restricted(i int, v text);
+insert into restricted values(1,'old');
+set session authorization noaccess;
+create view proj as select * from restricted;
+--error 42501
+select * from proj;
+--error 42501
+select * from proj for update;
+reset session authorization;
+grant select on restricted to noaccess;
+set session authorization noaccess;
+select * from proj;
+--error 42501
+select * from proj for update;
+reset session authorization;
+grant update(v) on restricted to noaccess;
+set session authorization noaccess;
+select * from proj for update;
+update proj set v='new';
+select * from proj;
+reset session authorization;
+revoke select on restricted from noaccess;
+set session authorization noaccess;
+--error 42501
+select * from proj;
+reset session authorization;
+drop view proj;
+drop table restricted;
+drop role noaccess;

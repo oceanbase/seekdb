@@ -1,0 +1,8 @@
+op	before_val	after_val
+i	NULL	2
+u	2	20
+u	20	40
+k	doubled
+20	40
+k	doubled
+3	6

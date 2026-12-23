@@ -1,0 +1,3 @@
+--disable_query_log
+SELECT oid, proisstrict FROM pg_proc WHERE oid BETWEEN 3105 AND 3114 ORDER BY oid;
+SELECT k,v,lag(v) OVER (ORDER BY k),lead(v) OVER (ORDER BY k) FROM (VALUES (1,11),(2,NULL),(3,33)) x(k,v) ORDER BY k;

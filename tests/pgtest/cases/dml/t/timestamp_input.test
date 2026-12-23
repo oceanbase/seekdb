@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+SET TIME ZONE 'America/Los_Angeles';
+SELECT timestamp(2) without time zone 'now' = localtimestamp(2) AS wall, timestamp(2) with time zone 'now' = current_timestamp(2) AS instant;
+SELECT timestamp 'tomorrow EST' = timestamp 'tomorrow zulu' AS local_day, timestamp with time zone 'tomorrow EST' - timestamptz 'tomorrow zulu' AS apart;
+SELECT timestamp '1999-01-01 00:00:00.995'::timestamp(2) AS down, timestamp '2000-01-01 00:00:00.995'::timestamp(2) AS up;
+SELECT timestamp '19970210 173201 -0800' AS wall, timestamptz '19970210 173201 -0800' AS instant, timestamptz '19990710 173201 America/New_York' AS named;
+SELECT timestamp '0055-01-02 24:00:00 BC' AS midnight, timestamp 'J0' AS first, timestamp '1997-01-01T23:59:60' AS rollover;
+SELECT timestamp '294276-12-31 23:59:59.999999' AS last, timestamp '4714-11-24 BC' AS first;
+SELECT message, sql_error_code FROM pg_input_error_info('Feb 16 17:32:01 -0097','timestamp');
+SET DateStyle TO 'ISO, YMD';
+SELECT timestamp '97FEB10 5:32:01PM UTC' AS compact, timestamp '1997.041 17:32:01' AS ordinal, timestamp 'Feb 10 5:32PM 1997' AS month;
+SELECT timestamptz '4714-11-23 16:00:00-08 BC' AS earliest_local, timestamptz '4714-11-24 00:00:00+00 BC' AS earliest_utc;
+ROLLBACK;
+--error 22008
+SELECT timestamp '294277-01-01';
+--error 22009
+SELECT timestamptz '1999-01-01 23:59:45+22';

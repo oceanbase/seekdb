@@ -1,0 +1,10 @@
+parameter_types
+{path}
+id	eq	lt	le	gt	ge
+1	t	f	t	f	t
+2	f	f	f	t	t
+3	NULL	NULL	NULL	NULL	NULL
+id	eq	lt	le	gt	ge
+1	f	t	t	f	f
+2	t	f	t	f	t
+3	NULL	NULL	NULL	NULL	NULL

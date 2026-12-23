@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create temp table rv(id int, n int);
+create temp table look(k int);
+insert into look values(1),(2);
+savepoint s;
+insert into rv values(1,2),(2,3) returning id,(select max(old.n+k) from look) as before,(select max(new.n+k) from look) as after;
+savepoint u;
+update rv set n=n+2 returning with (old as prev,new as curr) prev.n,curr.n,(select max(prev.n+k) from look) as before,(select max(curr.n+k) from look) as after;
+rollback to u;
+update rv set n=n+1 returning (select max(new.n+k) from look) as peak;
+rollback to u;
+delete from rv returning old.n,(select max(old.n+k) from look) as before,(select max(new.n+k) from look) as after;
+rollback;

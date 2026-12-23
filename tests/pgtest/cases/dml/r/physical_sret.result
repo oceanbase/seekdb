@@ -1,0 +1,24 @@
+QUERY PLAN
+[{"Plan":{"Alias":"ledger","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["ledger.k"],"Parallel Aware":false,"Plans":[{"Alias":"ledger","Filter":"(ledger.k < 3)","Node Type":"Seq Scan","Output":["12"],"Parent Relationship":"Outer","Relation Name":"ledger","Schema":"pg_temp"}],"Relation Name":"ledger","Schema":"pg_temp"}}]
+?column?	k
+before	1
+before	2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"ledger","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["ledger.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"ledger","Filter":"(ledger.k < 3)","Node Type":"Seq Scan","Output":["12"],"Parent Relationship":"Outer","Relation Name":"ledger","Rows Removed by Filter":0.0,"Schema":"pg_temp"}],"Relation Name":"ledger","Schema":"pg_temp"}}]
+?column?	k
+after	1
+after	2
+after	12
+after	12
+QUERY PLAN
+Insert on pg_temp.ledger (actual rows=0.00 loops=1)
+  Output: ledger.k
+  ->  Seq Scan on pg_temp.ledger (actual rows=0.00 loops=1)
+        Output: 12
+        Filter: (ledger.k = 0)
+        Rows Removed by Filter: 4
+?column?	k
+empty	1
+empty	2
+empty	12
+empty	12

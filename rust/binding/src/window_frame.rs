@@ -24,6 +24,7 @@ pub use query::Frame;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExplicitFrame {
+    pub exclusion: sql_types::query::FrameExclusion,
     pub unit: FrameUnit,
     pub start: FrameBound,
     pub end: Option<FrameBound>,
@@ -40,6 +41,8 @@ pub use query::BoundFrameOffset;
 pub use query::BoundIntervalUnit;
 
 pub(crate) struct FrameInput<'sql> {
+    pub position: usize,
+    pub locations: [usize; 2],
     pub shape: ExplicitFrame,
     pub offsets: [Option<Box<OperandInput<'sql>>>; 2],
     pub interval_units: [Option<&'sql Node>; 2],
@@ -52,6 +55,7 @@ impl<'sql> FrameInput<'sql> {
         depth: usize,
         allow_placeholder: bool,
     ) -> Option<Self> {
+        let locations = [frame.start.position,frame.end.as_ref().map_or(frame.position,|end| end.position)];
         let interval_units = [
             frame.start.interval_unit,
             frame.end.as_ref().and_then(|end| end.interval_unit),
@@ -65,9 +69,8 @@ impl<'sql> FrameInput<'sql> {
                     let value = OperandInput::read_operand(node, context, depth)?;
                     return value.is_constant().then(|| Some(Box::new(value)));
                 }
-                let value = node.as_literal()?;
-                if matches!(value.kind, LiteralKind::Integer | LiteralKind::Unsigned)
-                    || (allow_placeholder && value.kind == LiteralKind::Placeholder)
+                if context.catalog_types || node.as_literal().is_some_and(|value|
+                    matches!(value.kind, LiteralKind::Integer | LiteralKind::Unsigned) || (allow_placeholder && value.kind == LiteralKind::Placeholder))
                 {
                     Some(Some(Box::new(OperandInput::read_operand(
                         node, context, depth,
@@ -79,6 +82,7 @@ impl<'sql> FrameInput<'sql> {
             None => Some(None),
         };
         let shape = ExplicitFrame {
+            exclusion: frame.exclusion,
             unit: frame.unit,
             start: frame.start.kind,
             end: frame.end.as_ref().map(|end| end.kind),
@@ -89,6 +93,8 @@ impl<'sql> FrameInput<'sql> {
             None => None,
         };
         Some(Self {
+            position: frame.position,
+            locations,
             shape,
             offsets: [start, end],
             interval_units,
@@ -139,6 +145,7 @@ pub(crate) fn normalize(
                 return Err(FrameError::InvalidUse);
             }
             return Ok(Frame {
+                exclusion: frame.exclusion,
                 unit: frame.unit,
                 start: frame.start,
                 end,
@@ -147,6 +154,7 @@ pub(crate) fn normalize(
     }
 
     Ok(Frame {
+        exclusion: Default::default(),
         unit: FrameUnit::Range,
         start: FrameBound::UnboundedPreceding,
         end: if order_keys == 0 || ignores_frame {

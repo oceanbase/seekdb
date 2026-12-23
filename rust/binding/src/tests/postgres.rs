@@ -25,7 +25,7 @@ use ::sql_types::SqlType;
 #[derive(Default)]
 pub(super) struct Catalog {
     inference: ParameterInference,
-    executable_operators_only: bool,
+    numeric_operators_only: bool,
     cast_lookups: std::cell::RefCell<Vec<(Oid, Oid)>>,
 }
 
@@ -100,7 +100,7 @@ impl Builtins for Catalog {
         _: &str,
         _: Oid,
         _: Oid,
-    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+    ) -> error::Result<Option<query::Candidate>> {
         Ok(None)
     }
 
@@ -176,7 +176,7 @@ impl FunctionCatalog for Catalog {
                         operator: Some(entry.oid),
                         ..routine(entry.procedure.oid).unwrap()
                     })
-                    .filter(|proc| !self.executable_operators_only || proc.executable)
+                    .filter(|proc| !self.numeric_operators_only || proc.executable && proc.args.iter().all(|oid| oid.category() == "N"))
                     .collect();
                 // Match the catalog's exact lookup for a single unknown operand.
                 if let [Some(known), None] | [None, Some(known)] = args {
@@ -284,7 +284,7 @@ fn write_filters_check_unconstrained_parameters_after_binding() {
     let sql = "DELETE FROM db.tab WHERE concat($1) = 'x'";
     let parsed = parse_postgres(sql);
     let target = write_target(parsed.root()).unwrap();
-    let context = StatementContext { query: BindingContext::default(), safe_updates: false };
+    let context = StatementContext { target: None, query: BindingContext::default(), safe_updates: false };
     let error = target
         .bind(parsed.root(), sql.as_bytes(), context, &Catalog::default())
         .err()
@@ -407,10 +407,13 @@ fn union_of_collated_literals_retains_the_shared_varchar_length() {
 }
 
 #[test]
-fn record_values_are_unsupported() {
+fn row_constructor_keeps_the_type_of_a_null_field() {
+    let types = declarations("SELECT ROW(1, NULL::int4)").unwrap();
+    assert_eq!(types.len(), 1);
+    assert_eq!(types[0].oid(), Oid::RECORD);
     assert_eq!(
-        diagnostic(&declarations("SELECT ROW(1, NULL::int4)").unwrap_err()).state,
-        SqlState::FEATURE_NOT_SUPPORTED
+        types[0].record_fields().unwrap(),
+        &[("f1".to_owned(), Oid::INT4.sql_type()), ("f2".to_owned(), Oid::INT4.sql_type())]
     );
 }
 
@@ -573,14 +576,16 @@ fn unknown_operands_use_the_visible_overloads_before_checking_execution_support(
         );
     }
     for (sql, expected) in [
-        ("SELECT NULL - 'key'::text", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT interval_um(NULL)", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT jsonb_delete(NULL, 'key'::text)", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT jsonb_delete(NULL, 'a'::text, 'b'::text)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT point_sub(NULL, NULL)", SqlState::FEATURE_NOT_SUPPORTED),
         ("SELECT true + true", SqlState::UNDEFINED_FUNCTION),
     ] {
         assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, expected, "{sql}");
     }
+    assert_eq!(declarations("SELECT interval_um(NULL)").unwrap(), [Oid::INTERVAL.sql_type()]);
+    assert_eq!(declarations("SELECT jsonb_delete(NULL, 'a'::text, 'b'::text)").unwrap(),
+        [Oid::JSONB.sql_type()]);
+    assert_eq!(declarations("SELECT NULL - 'key'::text, jsonb_delete(NULL, 'key'::text)").unwrap(),
+        [Oid::JSONB.sql_type(), Oid::JSONB.sql_type()]);
     assert_eq!(declarations("SELECT +NULL, 1 + NULL, NULL * 1").unwrap(),
         [Oid::FLOAT8, Oid::INT4, Oid::INT4].map(Oid::sql_type));
 }
@@ -589,7 +594,7 @@ fn unknown_operands_use_the_visible_overloads_before_checking_execution_support(
 fn unknown_arithmetic_follows_the_visible_operator_set() {
     // With only numeric overloads the preferred type wins. Restoring the
     // other categories makes the very same calls ambiguous.
-    let numeric = Catalog { executable_operators_only: true, ..Catalog::default() };
+    let numeric = Catalog { numeric_operators_only: true, ..Catalog::default() };
     let full = Catalog::default();
     for symbol in ["+", "-", "*", "/"] {
         let bind = |catalog: &Catalog| crate::overload::operator(catalog, symbol, Expr::Null, Expr::Null);
@@ -648,7 +653,11 @@ fn window_calls_bind_partition_and_order_in_the_input_scope() {
 
     let error = declarations("SELECT row_number() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab")
         .unwrap_err();
-    assert_eq!(diagnostic(&error).state, SqlState::WINDOWING_ERROR);
+    assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
+
+    let nested = declarations("SELECT row_number() OVER (PARTITION BY row_number() OVER () ORDER BY 1) FROM db.tab")
+        .unwrap_err();
+    assert_eq!(diagnostic(&nested).state, SqlState::WINDOWING_ERROR);
 }
 
 #[test]
@@ -706,15 +715,32 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
 
 #[test]
 fn aggregate_and_window_names_need_a_visible_signature() {
+    for expression in ["var_pop(secret)", "stddev_samp(secret) OVER ()"] {
+        let sql = format!("SELECT {expression} FROM db.tab");
+        assert_eq!(declarations(&sql).unwrap(), [Oid::NUMERIC.sql_type()], "{sql}");
+    }
+    for (expression, result) in [
+        ("bit_or(secret)", Oid::INT8),
+        ("bit_and(secret)", Oid::INT8),
+        ("bit_xor(secret) OVER (ORDER BY secret)", Oid::INT8),
+        ("dense_rank() OVER ()", Oid::INT8),
+        ("ntile(2) OVER (ORDER BY secret)", Oid::INT4),
+        ("nth_value(secret, 2) OVER (ORDER BY secret)", Oid::INT8),
+    ] {
+        let sql = format!("SELECT {expression} FROM db.tab");
+        assert_eq!(declarations(&sql).unwrap(), [result.sql_type()], "{sql}");
+    }
     for expression in [
-        "bit_or(secret)", "bit_and(secret)", "bit_xor(secret) OVER (ORDER BY secret)",
-        "var_pop(secret)", "stddev_samp(secret) OVER ()", "dense_rank() OVER ()",
-        "ntile(2) OVER (ORDER BY secret)", "nth_value(secret, 2) OVER (ORDER BY secret)",
+        "bit_or(secret::text)", "bit_and(secret::text)", "bit_xor(secret::text) OVER (ORDER BY secret)",
+        "var_pop(secret::text)", "stddev_samp(secret::text) OVER ()",
+        "ntile(secret::text) OVER (ORDER BY secret)", "nth_value(secret, secret::text) OVER (ORDER BY secret)",
     ] {
         let sql = format!("SELECT {expression} FROM db.tab");
         let error = declarations(&sql).unwrap_err();
         assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_FUNCTION, "{sql}");
     }
+    let ordered = declarations("SELECT dense_rank(secret) OVER () FROM db.tab").unwrap_err();
+    assert_eq!(diagnostic(&ordered).state, SqlState::WRONG_OBJECT_TYPE);
     // Bind arguments before deciding whether a call is an aggregate.
     for expression in [
         "stddev(DISTINCT absent)", "variance(DISTINCT absent) OVER ()",
@@ -753,6 +779,9 @@ fn aggregate_and_window_modifiers_follow_the_resolved_kind() {
 fn binds_group_conflicts_and_having_in_clause_order() {
     let sql = r#"SELECT secret AS "Id", count(*) AS n FROM db.tab
                  GROUP BY "Id" HAVING "Id" > 0 AND n >= $1"#;
+    assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, SqlState::UNDEFINED_COLUMN);
+    let sql = r#"SELECT "Id" + 1 AS "Id", count(*) AS n FROM db.tab
+                 GROUP BY "Id" HAVING "Id" > 0 AND count(*) >= $1"#;
     inspect_query(sql, |query| {
         let grouping = query.grouping.unwrap();
         assert!(matches!(
@@ -773,19 +802,16 @@ fn binds_group_conflicts_and_having_in_clause_order() {
         assert!(matches!(
             &query.having[1],
             Predicate::Compare {
-                left: Expr::OutputRef { index: OutputOrdinal(1), .. },
+                left: Expr::Aggregate(aggregate),
                 right: Expr::Parameter(BoundParameter::Prepare { sql_type: Some(ty), index: 0 }),
                 ..
-            } if ty.oid() == Oid::INT8
+            } if ty.oid() == Oid::INT8 && aggregate.function == Some(routine(procedure::COUNT_STAR).unwrap().into())
         ));
-        assert_eq!(query.warnings.len(), 2);
-        assert_eq!(query.warnings[0].location, ColumnScope::Group);
-        assert_eq!(query.warnings[1].location, ColumnScope::Having);
-        assert_eq!(query.warnings[0].column, b"Id");
+        assert!(query.warnings.is_empty());
         let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
             panic!("expected an aggregate call");
         };
-        assert_eq!(aggregate.function, routine(procedure::COUNT_STAR).unwrap().into());
+        assert_eq!(aggregate.function, Some(routine(procedure::COUNT_STAR).unwrap().into()));
         assert!(aggregate.arguments.is_empty());
     })
     .unwrap();
@@ -795,23 +821,26 @@ fn binds_group_conflicts_and_having_in_clause_order() {
 fn having_uses_the_resolved_aggregate_and_comparison() {
     let sql = r#"SELECT "Id" AS bucket, sum(secret) AS total FROM db.tab
                  GROUP BY bucket HAVING total > 1"#;
+    assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, SqlState::UNDEFINED_COLUMN);
+    let sql = r#"SELECT "Id" AS bucket, sum(secret) AS total FROM db.tab
+                 GROUP BY bucket HAVING sum(secret) > 1"#;
     inspect_query(sql, |query| {
         let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
             panic!("expected an aggregate call");
         };
-        assert_eq!(aggregate.function, routine(procedure::SUM_INT8).unwrap().into());
+        assert_eq!(aggregate.function, Some(routine(procedure::SUM_INT8).unwrap().into()));
         let Predicate::Compare { operator, left, .. } = &query.having[0] else {
             panic!("expected a comparison");
         };
         assert!(matches!(operator, query::ComparisonOperator::Catalog(_)));
         assert_eq!(operator.operation(), Some(Comparison::Gt));
-        assert!(matches!(left, Expr::OutputRef { index: OutputOrdinal(1), nullable: true, .. }));
+        assert!(matches!(left, Expr::Aggregate(call) if call.function == aggregate.function));
         assert_eq!(left.sql_type(), Some(Oid::NUMERIC.sql_type()));
     })
     .unwrap();
     let error = declarations(r#"SELECT count(*) FROM db.tab GROUP BY "Id" HAVING secret > 0"#)
         .unwrap_err();
-    assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
+    assert_eq!(diagnostic(&error).state, SqlState::GROUPING_ERROR);
 }
 
 #[test]
@@ -831,7 +860,8 @@ fn named_window_collects_columns_nested_in_calls_and_casts() {
 fn numeric_calls_use_catalog_signatures_and_report_missing_functions() {
     let result = declarations("SELECT round(1::numeric/(1+2),8), round(1e0::float8)").unwrap();
     assert_eq!(result, [Oid::NUMERIC.sql_type(), Oid::FLOAT8.sql_type()]);
-    for expression in ["power(2,3)", "round(1::float8,2)", "json_extract('{}', '$')"] {
+    assert_eq!(declarations("SELECT power(2,3)").unwrap(), [Oid::FLOAT8.sql_type()]);
+    for expression in ["round(1::float8,2)", "json_extract('{}', '$')"] {
         let error = declarations(&format!("SELECT {expression}")).unwrap_err();
         assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_FUNCTION, "{expression}");
     }
@@ -851,7 +881,7 @@ fn ordered_array_aggregate_uses_the_element_type_and_preserves_sort_direction() 
         let Expr::Aggregate(aggregate) = &query.projection[0].expression else {
             panic!("expected a bound aggregate")
         };
-        assert_eq!(aggregate.function.oid, procedure::ARRAY_AGG);
+        assert_eq!(aggregate.function.unwrap().oid, procedure::ARRAY_AGG);
         assert_eq!(aggregate.return_type, Some(Oid::INT4_ARRAY.sql_type()));
         let [key] = aggregate.order.as_slice() else {
             panic!("expected a single ordering key")

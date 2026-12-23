@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE targets(k int PRIMARY KEY, sid uuid, flag int);
+CREATE TABLE sessions(id uuid, owner_id int);
+CREATE TABLE owners(id int, team text);
+INSERT INTO targets VALUES
+(1,'00000000-0000-0000-0000-000000000001',0),
+(2,'00000000-0000-0000-0000-000000000002',0),
+(3,'00000000-0000-0000-0000-000000000003',0),(4,NULL,0);
+INSERT INTO sessions SELECT sid,k FROM targets;
+INSERT INTO owners VALUES(1,'a'),(1,'a'),(2,'b'),(4,'a');
+SELECT k FROM targets WHERE sid IN (SELECT s.id FROM sessions s JOIN owners o ON o.id=s.owner_id WHERE o.team='a') ORDER BY k;
+SELECT k FROM targets WHERE sid NOT IN (SELECT s.id FROM sessions s JOIN owners o ON o.id=s.owner_id WHERE o.team='a') ORDER BY k;
+SELECT k FROM targets WHERE sid NOT IN (SELECT s.id FROM sessions s JOIN owners o ON o.id=s.owner_id WHERE o.team='c') ORDER BY k;
+UPDATE targets a SET flag=flag+1 WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.id=a.sid AND (EXISTS(SELECT 1 FROM owners o WHERE o.id=s.owner_id AND o.team='a') OR EXISTS(SELECT 1 FROM owners o WHERE o.id=s.owner_id AND o.team='b')));
+SELECT k,flag FROM targets ORDER BY k;
+BEGIN;
+DELETE FROM targets WHERE sid IN (SELECT s.id FROM sessions s JOIN owners o ON o.id=s.owner_id WHERE o.team='a') RETURNING k;
+SELECT k FROM targets ORDER BY k;
+ROLLBACK;
+SELECT k FROM targets WHERE k IN (SELECT owner_id + 1 FROM sessions ORDER BY owner_id DESC LIMIT 2) ORDER BY k;
+SELECT k FROM targets WHERE k IN (SELECT owner_id FROM sessions ORDER BY owner_id LIMIT 0) ORDER BY k;
+DROP TABLE targets,sessions,owners;

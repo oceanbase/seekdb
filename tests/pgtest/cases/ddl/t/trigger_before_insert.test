@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE insert_log(k int PRIMARY KEY, original int);
+CREATE TABLE proposals(k int PRIMARY KEY, n int CHECK(n>0));
+--delimiter //
+CREATE FUNCTION prepare_proposal() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    next_k int;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN RAISE EXCEPTION 'wrong event'; END IF;
+    IF NEW.n = 0 THEN RETURN NULL; END IF;
+    INSERT INTO insert_log VALUES(NEW.k,NEW.n) RETURNING k INTO next_k;
+    NEW.k := next_k+10;
+    NEW.n := NEW.n+1;
+    RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER adjust BEFORE INSERT ON proposals FOR EACH ROW WHEN (NEW.k<10) EXECUTE FUNCTION prepare_proposal();
+INSERT INTO proposals VALUES (1,2),(2,0),(25,10) RETURNING k,n;
+SELECT * FROM insert_log ORDER BY k;
+--error 23514
+INSERT INTO proposals VALUES (3,3),(4,-2);
+SELECT * FROM insert_log ORDER BY k;
+INSERT INTO proposals VALUES(15,20);
+INSERT INTO proposals VALUES(5,7) ON CONFLICT (k) DO UPDATE SET n=excluded.n RETURNING k,n;
+BEGIN;
+INSERT INTO proposals VALUES(6,2) RETURNING k,n;
+ROLLBACK;
+SELECT * FROM insert_log ORDER BY k;
+SELECT * FROM proposals ORDER BY k;
+DROP TABLE proposals;
+DROP FUNCTION prepare_proposal();
+DROP TABLE insert_log;

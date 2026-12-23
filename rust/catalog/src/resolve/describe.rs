@@ -22,7 +22,164 @@ fn mapped_node(class: &Class) -> Option<Oid> {
     (class.relfilenode.0 == 0 && matches!(class.relkind.as_str(), "i" | "t")).then_some(class.oid)
 }
 
+impl Trigger {
+    pub(super) fn timing_label(&self) -> &'static str {
+        if self.tgtype & 64 != 0 { "INSTEAD OF" } else if self.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" }
+    }
+
+    pub(super) fn orientation_label(&self) -> &'static str {
+        if self.tgtype & 1 != 0 { "ROW" } else { "STATEMENT" }
+    }
+}
+
 impl Resolver<'_, '_> {
+    /// Unqualified VACUUM and ANALYZE include tables outside search_path,
+    /// but never a different backend's temporary schema.
+    pub fn maintenance_tables(self, actor: Oid) -> Result<Vec<(String, String)>> {
+        use sql_types::postgres::acl::Privileges;
+        let mut tables = Vec::new();
+        for class in self.reader.all::<Class>()? {
+            if class.oid < Oid(FIRST) || class.relfilenode.0 == 0
+                || !matches!(class.relkind.as_str(), "r" | "m") || class.relispopulated == 0 {
+                continue;
+            }
+            let schema = self.reader.require::<Namespace>(class.relnamespace)?.nspname;
+            if self.path.can_access(&schema)
+                && self.reader.has_acl(&class, actor, Privileges::MAINTAIN, Default::default())? {
+                tables.push((schema, class.relname));
+            }
+        }
+        Ok(tables)
+    }
+
+    pub fn check_dependencies(self) -> Result<()> {
+        self.reader.verify_dependencies()
+    }
+
+    /// Estimate groups for a simple column, including one group for NULLs.
+    pub fn estimated_groups(self, relation: Oid, column: u64) -> Result<Option<f32>> {
+        self.estimate_distinct(relation, column, true)
+    }
+
+    /// A strict join never matches a NULL key. Use only the estimated
+    /// number of distinct non-null values when costing repeated lookups.
+    pub fn estimated_join_keys(self, relation: Oid, column: u64) -> Result<Option<f32>> {
+        self.estimate_distinct(relation, column, false)
+    }
+
+    fn estimate_distinct(self, relation: Oid, column: u64, count_null: bool) -> Result<Option<f32>> {
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
+        let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(None) };
+        let Some(rows) = self.estimated_rows(relation)? else { return Ok(None) };
+        let distinct = stats.stadistinct.value();
+        let groups = if distinct < 0.0 { -distinct * rows } else { distinct };
+        let null_group = if count_null && stats.stanullfrac.value() > 0.0 { 1.0 } else { 0.0 };
+        Ok(Some((groups + null_group).min(rows).round()))
+    }
+
+    /// Exact frequency estimates are usable for a low-cardinality join
+    /// when the common-value list covers all non-null sample keys.
+    pub fn integer_frequencies(self, relation: Oid, column: u64) -> Result<Vec<(i64, f32)>> {
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(vec![]) };
+        let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(vec![]) };
+        if stats.stakind1 != 1 { return Ok(vec![]) }
+        let Some(keys) = stats.stavalues1.as_deref().and_then(|raw|
+            sql_types::postgres::Array::parse(raw, Oid::INT8_ARRAY)) else { return Ok(vec![]) };
+        let Some(freq) = stats.stanumbers1.as_deref().and_then(|raw|
+            sql_types::postgres::Array::parse(raw, Oid::FLOAT4_ARRAY)) else { return Ok(vec![]) };
+        let mut pairs = Vec::new();
+        for (key, probability) in keys.elements.iter().zip(&freq.elements) {
+            let Some(k) = key.as_ref().and_then(|s| s.parse().ok()) else { return Ok(vec![]) };
+            let Some(p) = probability.as_ref().and_then(|s| s.parse::<f32>().ok()) else { return Ok(vec![]) };
+            pairs.push((k,p));
+        }
+        if (pairs.iter().map(|(_,p)|p).sum::<f32>() + stats.stanullfrac.value() - 1.0).abs() > 0.0001 {
+            pairs.clear();
+        }
+        Ok(pairs)
+    }
+
+    /// Selectivity of IS NOT NULL on an analyzed base column.
+    pub fn nonnull_fraction(self, relation: Oid, column: u64) -> Result<Option<f32>> {
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
+        Ok(self.reader.get::<Statistic>(attr._key)?.map(|s| 1.0 - s.stanullfrac.value()))
+    }
+
+    /// Estimated payload in bytes per heap row, excluding the row header.
+    pub fn estimated_payload(self, relation: Oid) -> Result<i64> {
+        let mut width = 0;
+        for attr in self.reader.attributes(relation)? {
+            if attr.attisdropped == 0 {
+                if let Some(stats) = self.reader.get::<Statistic>(attr._key)? {
+                    width += stats.stawidth;
+                }
+            }
+        }
+        Ok(width)
+    }
+
+    /// Split a signed index at distinct sample keys. The first and last
+    /// ranges stay open so subsequent writes cannot escape the scan.
+    pub fn integer_partitions(self, relation: Oid, column: u64, count: usize) -> Result<Vec<i64>> {
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(Vec::new()) };
+        let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(Vec::new()) };
+        if !matches!(stats.stakind1, 1 | 2) { return Ok(Vec::new()); }
+        let Some(array) = stats.stavalues1.as_deref().and_then(|raw|
+            sql_types::postgres::Array::parse(raw, Oid::INT8_ARRAY)) else { return Ok(Vec::new()) };
+        let mut values = array.elements.iter().flatten().filter_map(|v|v.parse::<i64>().ok()).collect::<Vec<_>>();
+        values.sort_unstable();
+        values.dedup();
+        if count == 0 || values.len() < count { return Ok(Vec::new()); }
+        Ok((1..count).map(|i| values[i * values.len() / count - 1]).collect())
+    }
+
+    /// Estimate the fraction covered by a signed range using equal-population
+    /// histogram bins. Without a histogram, or when common values have
+    /// separate frequencies, leave the decision to the other access paths.
+    pub fn integer_range_fraction(
+        self, relation: Oid, column: u64, bound: i64, op: sql_types::postgres::Comparison,
+    ) -> Result<Option<f64>> {
+        use sql_types::postgres::{Array, Comparison};
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
+        let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(None) };
+        if stats.stakind1 != 2 { return Ok(None); }
+        let Some(raw) = stats.stavalues1 else { return Ok(None) };
+        let Some(bins) = Array::parse(&raw, Oid::INT8_ARRAY).and_then(|a| {
+            a.elements.iter().map(|v| v.as_ref()?.parse::<i64>().ok()).collect::<Option<Vec<_>>>()
+        }) else { return Ok(None) };
+        if bins.len() < 2 { return Ok(None); }
+        let inclusive = matches!(op, Comparison::Le | Comparison::Gt);
+        let split = bins.partition_point(|n| *n < bound || (inclusive && *n == bound));
+        let below = if split == 0 { 0.0 } else if split == bins.len() { 1.0 } else {
+            let start = i128::from(bins[split - 1]);
+            let span = i128::from(bins[split]) - start;
+            let part = (i128::from(bound) - start + i128::from(inclusive)) as f64 / span as f64;
+            (split as f64 - 1.0 + part) / (bins.len() - 1) as f64
+        };
+        let fraction = match op {
+            Comparison::Le | Comparison::Lt => below,
+            Comparison::Gt | Comparison::Ge => 1.0 - below,
+            _ => return Ok(None),
+        };
+        Ok(Some(fraction * (1.0 - f64::from(stats.stanullfrac.value()))))
+    }
+
+    pub fn parallel_workers(self, relation: Oid) -> Result<Option<usize>> {
+        let class = self.reader.require::<Class>(relation)?;
+        Ok(class.reloptions.as_deref().and_then(|options|
+            options.trim_matches(['{', '}']).split(',').find_map(|item|
+                item.strip_prefix("parallel_workers=")?.parse().ok())))
+    }
+
+    pub fn estimated_rows(self, relation: Oid) -> Result<Option<f32>> {
+        Ok(self.reader.get::<Class>(relation)?.map(|c| c.reltuples.value()).filter(|n| *n >= 0.0))
+    }
+
     pub fn namespace_oid(self, name: &str) -> Result<Option<Oid>> {
         self.reader.namespace(name)
     }
@@ -110,6 +267,11 @@ impl Resolver<'_, '_> {
         self.reader.role_id(name)
     }
 
+    pub fn execution_identity(self, oid: Oid) -> Result<(String, bool)> {
+        let role = self.reader.require::<Role>(oid)?;
+        Ok((role.rolname, role.rolsuper != 0))
+    }
+
     pub fn user_name(self, oid: Oid) -> Result<String> {
         Ok(self
             .reader
@@ -187,25 +349,46 @@ impl Resolver<'_, '_> {
             Volatility::Stable => " STABLE",
             Volatility::Volatile => "",
         };
+        let parallel = match p.proparallel.as_str() {
+            "s" => " PARALLEL SAFE",
+            "r" => " PARALLEL RESTRICTED",
+            _ => "",
+        };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
+        let options = if volatility.is_empty() && parallel.is_empty() && strict.is_empty() {
+            String::new()
+        } else {
+            format!("\n{volatility}{parallel}{strict}")
+        };
+        let security = if p.prosecdef != 0 { "\n SECURITY DEFINER" } else { "" };
         let body = if p.prosqlbody.is_some() {
             let function = self.load_function(p.clone())?;
-            let query::FunctionBody::Expression(expr) = &function.body else {
-                return Err(Error::InvalidCatalog);
-            };
-            let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
-            if function.atomic {
-                format!("BEGIN ATOMIC\n SELECT {value};\nEND")
-            } else {
-                format!("RETURN {value}")
+            match &function.body {
+                query::FunctionBody::Expression(expr) => {
+                    let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
+                    if function.atomic { format!("BEGIN ATOMIC\n SELECT {value};\nEND") }
+                    else { format!("RETURN {value}") }
+                }
+                query::FunctionBody::SqlQuery { select: Some(select), .. } =>
+                    format!("BEGIN ATOMIC\n {};\nEND", self.atomic_select(select, &function.args)?),
+                query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() =>
+                    format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates)?),
+                _ => return Err(Error::InvalidCatalog),
             }
+        } else if let Some(library) = p.probin {
+            let mut delimiter = String::from("$function");
+            while p.prosrc.contains(&delimiter) {
+                delimiter.push('x');
+            }
+            delimiter.push('$');
+            format!("AS '{}', {delimiter}{}{delimiter}", library.replace('\'', "''"), p.prosrc)
         } else if p.prosrc.contains("$$") || p.prosrc.ends_with('$') {
             format!("AS '{}'", p.prosrc.replace('\'', "''"))
         } else {
             format!("AS $${0}$$", p.prosrc)
         };
         Ok(Some(format!(
-            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}\n{body}\n",
+            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{options}{security}\n{body}\n",
             identifier::quote(ns.nspname), identifier::quote(p.proname),
             identifier::quote(lang.lanname),
         )))
@@ -218,6 +401,14 @@ impl Resolver<'_, '_> {
     }
 
     pub fn function_arguments(self, oid: Oid) -> Result<Option<String>> {
+        self.describe_arguments(oid, true)
+    }
+
+    pub fn function_identity_arguments(self, oid: Oid) -> Result<Option<String>> {
+        self.describe_arguments(oid, false)
+    }
+
+    fn describe_arguments(self, oid: Oid, include_defaults: bool) -> Result<Option<String>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
         let names = p.argument_names()?;
         let fields = match sql_types::postgres::routines::routine(oid).map(|r| r.implementation) {
@@ -236,10 +427,28 @@ impl Resolver<'_, '_> {
         if p.provariadic != Oid::INVALID {
             args.last_mut().ok_or(Error::InvalidCatalog)?.insert_str(0, "VARIADIC ");
         }
-        let (defaults, _) = self.parameter_defaults(&p)?;
-        for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
-            arg.push_str(" DEFAULT ");
-            arg.push_str(&self.render_function_expression(value, &[], 0)?);
+        if p.prokind == ProcedureKind::Aggregate {
+            let agg = self.reader.require::<Aggregate>(oid)?;
+            if agg.aggkind != AggregateKind::Normal {
+                let direct = usize::try_from(agg.aggnumdirectargs).map_err(|_| Error::InvalidCatalog)?;
+                if direct == args.len() && p.provariadic != Oid::INVALID {
+                    // A merged variadic declaration appears on both sides.
+                    args.push(args.last().ok_or(Error::InvalidCatalog)?.clone());
+                }
+                if direct >= args.len() { return Err(Error::InvalidCatalog); }
+                let mut label = args[..direct].join(", ");
+                if !label.is_empty() { label.push(' '); }
+                label.push_str("ORDER BY ");
+                label.push_str(&args[direct..].join(", "));
+                return Ok(Some(label));
+            }
+        }
+        if include_defaults {
+            let (defaults, _) = self.parameter_defaults(&p)?;
+            for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
+                arg.push_str(" DEFAULT ");
+                arg.push_str(&self.render_function_expression(value, &[], 0)?);
+            }
         }
         for (name, ty) in fields {
             args.push(format!("OUT {name} {}", ty.display_name()));
@@ -289,8 +498,13 @@ impl Resolver<'_, '_> {
     }
 
     pub fn tablespace_location(self, oid: Oid) -> Result<Option<String>> {
-        // Both built-in tablespaces live under the instance data directory.
-        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| String::new()))
+        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| {
+            if oid < Oid(crate::FIRST) {
+                String::new()
+            } else {
+                format!("pg_tblspc/{oid}")
+            }
+        }))
     }
 
     fn stored_bytes(self, shared: bool) -> Result<u64> {
@@ -348,6 +562,9 @@ impl Resolver<'_, '_> {
 
     pub fn table_size(self, oid: Oid) -> Result<Option<u64>> {
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        if class.relkind == "t" {
+            return self.toast_size(&class);
+        }
         if class.relfilenode.0 == 0 { return Ok(Some(0)); }
         let db = if class.relisshared != 0 { GLOBAL } else { self.reader.db };
         Ok(Some(self.reader.snapshot.sstable_bytes(class.root(db)?)?))
@@ -364,6 +581,8 @@ impl Resolver<'_, '_> {
         if let Some(ty) = Oid::as_builtin(oid) {
             let m = typmod.unwrap_or(-1);
             return Ok(match ty {
+                Oid::BIT if typmod == Some(-1) => "\"bit\"".into(),
+                Oid::BIT | Oid::VARBIT if m >= 1 => format!("{}({m})", oid.display_name()),
                 Oid::BPCHAR if typmod == Some(-1) => "bpchar".into(),
                 Oid::VARCHAR | Oid::BPCHAR if m >= 4 => {
                     format!("{}({})", ty.display_name(), m - 4)
@@ -373,6 +592,9 @@ impl Resolver<'_, '_> {
                     let scale = (((m - 4) & 2047) ^ 1024) - 1024;
                     format!("numeric({precision},{scale})")
                 }
+                Oid::TIME if m >= 0 => format!("time({m}) without time zone"),
+                Oid::INTERVAL if m >= 0 => sql_types::postgres::interval::Range::declaration(m).ok_or(Error::InvalidCatalog)?,
+                Oid::TIME_WITH_TIME_ZONE if m >= 0 => format!("time({m}) with time zone"),
                 Oid::TIMESTAMP if m >= 0 => format!("timestamp({m}) without time zone"),
                 Oid::TIMESTAMPTZ if m >= 0 => format!("timestamp({m}) with time zone"),
                 _ => ty.display_name().into(),
@@ -480,9 +702,13 @@ impl Resolver<'_, '_> {
             identifier(&schema.nspname), identifier(&stats.stxname), self.statistics_items(&stats)?)))
     }
 
-    fn render_expression(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {
+    pub(super) fn render_expression(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {
         let text = self.render_row(owner, std::slice::from_ref(expr), pretty)?
             .pop().ok_or(Error::InvalidCatalog)?;
+        Self::format_expression(expr, text, pretty)
+    }
+
+    pub(super) fn format_expression(expr: &query::Expr, text: String, pretty: bool) -> Result<String> {
         let operator = matches!(expr, query::Expr::Call {
             function: query::Function::Procedure(proc), ..
         } if proc.operator.is_some());
@@ -492,6 +718,15 @@ impl Resolver<'_, '_> {
             }
         }
         Ok(text)
+    }
+
+    pub(crate) fn index_expression_label(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {
+        let sql = self.render_expression(owner, expr, pretty)?;
+        Ok(match expr {
+            query::Expr::Call { function: query::Function::Sql { .. }, .. } => sql,
+            query::Expr::Call { function: query::Function::Procedure(p), .. } if p.operator.is_none() => sql,
+            _ => format!("({sql})"),
+        })
     }
 
     fn index_keys(self, index: &IndexEntry, pretty: bool) -> Result<Vec<String>> {
@@ -504,7 +739,7 @@ impl Resolver<'_, '_> {
         index.indkey.split_ascii_whitespace().map(|key| {
             if key == "0" {
                 let expr = expressions.next().ok_or(Error::InvalidCatalog)?;
-                self.render_expression(index.indrelid, expr, pretty).map(|sql| format!("({sql})"))
+                self.index_expression_label(index.indrelid, expr, pretty)
             } else {
                 self.key_names(index.indrelid, key)?.pop().ok_or(Error::InvalidCatalog)
             }
@@ -521,11 +756,290 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    /// Infer uniqueness on the named relation, then map only attached
+    /// descendants of the matching indexes to storage-level arbiters.
+    pub fn partition_arbiters(
+        self, table: &crate::Relation, fields: &[u64], options: &[(crate::InferenceKey, crate::ColumnKey)],
+    ) -> Result<(Vec<storage_row::TabletId>, bool)> {
+        let mut targets = Vec::new();
+        let mut nulls_not_distinct = false;
+        for index in self.reader.children::<IndexEntry>(Oid(2678), table.oid())? {
+            if index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
+                || index.indpred.is_some() || !self.infer_index(table, index.indexrelid, fields, &[], options)? {
+                continue;
+            }
+            nulls_not_distinct |= index.indnullsnotdistinct != 0;
+            let children = self.partition_tree(index.indexrelid)?.into_iter()
+                .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
+            for leaf in table.leaves() {
+                let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
+                    .ok_or(Error::InvalidCatalog)?;
+                targets.push(leaf.index_target(child.oid)?.tablet);
+            }
+        }
+        Ok((targets, nulls_not_distinct))
+    }
+
+    /// Base columns of candidate join indexes in planner traversal order.
+    /// Predicate implication runs before parameterized paths are considered.
+    pub fn join_index_columns(self, table: Oid) -> Result<(bool, Vec<Vec<u64>>)> {
+        let mut indexes = self.reader.index_entries(table)?;
+        indexes.sort_by_key(|i| std::cmp::Reverse(i.indexrelid));
+        let mut partial = false;
+        let mut columns = Vec::new();
+        for index in indexes.iter().filter(|i| i.indisvalid != 0) {
+            partial |= index.indpred.is_some();
+            let keys = index.indkey.split_whitespace().take(usize::try_from(index.indnkeyatts)?)
+                .filter_map(|s| s.parse::<u16>().ok().filter(|n| *n > 0))
+                .map(|n| -> Result<u64> {
+                    let field = self.reader.require::<Attribute>((i64::from(table) << 16) | i64::from(n))?;
+                    Ok(u64::try_from(field._id)?)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if !keys.is_empty() { columns.push(keys); }
+        }
+        Ok((partial, columns))
+    }
+
+    /// Return a smallest immediate unique key among the grouping columns.
+    /// Equality must agree with GROUP BY and nulls must identify one row.
+    pub fn grouping_key(
+        self, table: Oid, only: bool, available: &[u64],
+    ) -> Result<Option<Vec<u64>>> {
+        self.unique_key(table, only, available, true)
+    }
+
+    /// A strict equality never matches a NULL key. Multiple NULLs in a
+    /// unique index therefore cannot multiply the outer tuple.
+    pub fn strict_join_key(self, table: Oid, only: bool, available: &[u64]) -> Result<bool> {
+        Ok(self.unique_key(table, only, available, false)?.is_some())
+    }
+
+    /// Match the complete referencing-to-referenced column mapping.
+    /// A partial set of equalities cannot use referential selectivity.
+    pub fn foreign_join(self, child: Oid, parent: Oid, pairs: &[(u64, u64)]) -> Result<bool> {
+        for c in self.reader.constraints(child)? {
+            if c.contype != "f" || c.confrelid != parent || c.convalidated == 0
+                || c.conenforced == 0 || c.condeferrable != 0 {
+                continue;
+            }
+            let key = self.reader.foreign_key(&c)?;
+            if key.columns.len() == pairs.len() && key.casts.is_empty()
+                && key.columns.into_iter().zip(key.referenced).all(|p| pairs.contains(&p)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Read the base constraint after an outer join that previously
+    /// made its output nullable has been reduced.
+    pub fn required_attributes(self, table: Oid) -> Result<Vec<u64>> {
+        self.reader.attributes(table)?.iter()
+            .filter(|a| a.attnum > 0 && a.attisdropped == 0 && a.attnotnull != 0)
+            .map(|a| Ok(u64::try_from(a._id)?)).collect()
+    }
+
+    /// Row security can make the visible set differ between scans even
+    /// for identical relation IDs. Never merge such scans.
+    pub fn self_join_key(
+        self, table: Oid, only: bool, columns: &[u64], expressions: &[query::Expr],
+    ) -> Result<bool> {
+        let Some(class) = self.reader.get::<Class>(table)? else { return Ok(false) };
+        if class.relrowsecurity != 0 || class.relkind != "r" { return Ok(false); }
+        if !columns.is_empty() && self.strict_join_key(table, only, columns)? { return Ok(true); }
+        if expressions.is_empty() || (!only && class.relhassubclass != 0
+            && !self.reader.children::<Inheritance>(Oid(2187), table)?.is_empty())
+        {
+            return Ok(false);
+        }
+        // Expression identity includes the resolved operator, operands and
+        // result type. Only default comparison semantics imply row identity.
+        for index in self.reader.index_entries(table)? {
+            if index.indnkeyatts != 1 || index.indisunique == 0 || index.indisvalid == 0
+                || index.indimmediate == 0 || index.indpred.is_some() || index.indexprs.is_none()
+            {
+                continue;
+            }
+            for expr in expressions {
+                if self.single_index_key_matches(index.indexrelid, expr)? { return Ok(true); }
+            }
+        }
+        Ok(false)
+    }
+
+    fn unique_key(
+        self, table: Oid, only: bool, available: &[u64], nulls_match: bool,
+    ) -> Result<Option<Vec<u64>>> {
+        let Some(class) = self.reader.get::<Class>(table)? else { return Ok(None) };
+        if !matches!(class.relkind.as_str(), "r" | "p")
+            || (!only && class.relkind == "r" && class.relhassubclass != 0
+                && !self.reader.children::<Inheritance>(Oid(2187), table)?.is_empty())
+        {
+            return Ok(None);
+        }
+        let mut best: Option<Vec<u64>> = None;
+        'index: for index in self.reader.index_entries(table)? {
+            let count = usize::try_from(index.indnkeyatts)?;
+            if count == 0 || count > available.len() || best.as_ref().is_some_and(|key| count >= key.len())
+                || index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
+                || index.indpred.is_some() || index.indexprs.is_some()
+            {
+                continue;
+            }
+            let mut key = Vec::with_capacity(count);
+            let parts = index.indkey.split_whitespace().zip(index.indclass.split_whitespace())
+                .zip(index.indcollation.split_whitespace());
+            for ((attr, op), collation) in parts.take(count) {
+                let Ok(number) = attr.parse::<u16>() else { continue 'index };
+                if number == 0 { continue 'index; }
+                let field = self.reader.require::<Attribute>((i64::from(table) << 16) | i64::from(number))?;
+                let id = u64::try_from(field._id)?;
+                if !available.contains(&id) || field.attisdropped != 0
+                    || (nulls_match && field.attnotnull == 0 && index.indnullsnotdistinct == 0)
+                    || collation.parse::<u32>().ok() != Some(field.attcollation.0)
+                {
+                    continue 'index;
+                }
+                let op = Oid(op.parse().map_err(|_| Error::InvalidCatalog)?);
+                if self.reader.require::<OperatorClass>(op)?.opcdefault == 0 { continue 'index; }
+                key.push(id);
+            }
+            if key.len() == count {
+                best = Some(key);
+            }
+        }
+        Ok(best)
+    }
+
+    pub fn single_index_key_matches(self, oid: Oid, value: &query::Expr) -> Result<bool> {
+        use crate::IndexPart;
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let parts = self.reader.index_parts(&index)?.parts;
+        Ok(match parts.as_slice() {
+            [IndexPart::Expression(expr, options)] => *options == Default::default() && &expr.value == value,
+            [IndexPart::Column(id, order)] => *order == Default::default()
+                && matches!(value, query::Expr::Column(query::ColumnRef::Column(var))
+                    if var.catalog_id() == Some(query::CatalogColumnId(*id))),
+            _ => false,
+        })
+    }
+
+    /// Normalize both sides of inference without changing the stored index
+    /// definition. COALESCE cannot reach its fallback after a proven NOT NULL
+    /// column of the same type. Keep the original per-key catalog options.
+    pub fn infer_index(
+        self, table: &crate::Relation, oid: Oid, fields: &[u64], expressions: &[query::Expr],
+        required: &[(crate::InferenceKey, crate::ColumnKey)],
+    ) -> Result<bool> {
+        use crate::{IndexPart, InferenceKey};
+        use query::{ColumnRef, Expr};
+        #[derive(PartialEq)]
+        enum Key<'a> { Column(u64), Expression(&'a Expr) }
+        fn normalize<'a>(table: &crate::Relation, expr: &'a Expr) -> Key<'a> {
+            if let Expr::Coalesce { operands, return_type, .. } = expr {
+                if let Some(Expr::Column(ColumnRef::Column(var))) = operands.first() {
+                    if let Some(id) = var.catalog_id() {
+                        if table.codec().columns().iter().any(|c| c.id == id.0
+                            && c.not_null_for_read && &c.column_type.sql_type == return_type)
+                        {
+                            return Key::Column(id.0);
+                        }
+                    }
+                }
+            }
+            Key::Expression(expr)
+        }
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let parts = if index.is_tuple() {
+            self.reader.index_parts(&index)?.parts
+        } else {
+            // Compact unique indexes store only the attribute numbers.
+            index.indkey.split_ascii_whitespace().take(usize::try_from(index.indnkeyatts)?)
+                .map(|key| {
+                    let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
+                    let attr = self.reader.require::<Attribute>((i64::from(index.indrelid) << 16) | i64::from(n))?;
+                    Ok(IndexPart::Column(attr._id.try_into()?, Default::default()))
+                }).collect::<Result<Vec<_>>>()?
+        };
+        let actual = parts.iter().filter_map(|part| match part {
+            IndexPart::Column(id, _) => Some(Key::Column(*id)),
+            IndexPart::Expression(expr, _) => Some(normalize(table, &expr.value)),
+            IndexPart::Included(_) => None,
+        }).collect::<Vec<_>>();
+        let requested = fields.iter().copied().map(Key::Column)
+            .chain(expressions.iter().map(|expr| normalize(table, expr))).collect::<Vec<_>>();
+        if actual.iter().any(|key| !requested.contains(key))
+            || requested.iter().any(|key| !actual.contains(key)) {
+            return Ok(false);
+        }
+        for (key, options) in required {
+            let key = match key {
+                InferenceKey::Column(id) => Key::Column(*id),
+                InferenceKey::Expression(expr) => normalize(table, expr),
+            };
+            let mut found = false;
+            for ((part, collation), class) in actual.iter().zip(index.indcollation.split_whitespace())
+                .zip(index.indclass.split_whitespace()) {
+                if *part != key { continue; }
+                let parse = |value: &str| value.parse().map(Oid).map_err(|_| Error::InvalidCatalog);
+                if let Some(oid) = options.collation {
+                    if oid != parse(collation)? { continue; }
+                }
+                if let Some(oid) = options.opclass {
+                    let expected = self.reader.require::<OperatorClass>(oid)?;
+                    let actual = self.reader.require::<OperatorClass>(parse(class)?)?;
+                    if actual.opcfamily != expected.opcfamily || actual.opcintype != expected.opcintype {
+                        continue;
+                    }
+                }
+                found = true;
+                break;
+            }
+            if !found { return Ok(false); }
+        }
+        Ok(true)
+    }
+
+    /// ON CONFLICT infers an index by the set of key attributes and bound
+    /// expressions. Sort directions, repetitions and included columns do not
+    /// identify a different set of uniqueness keys.
+    pub fn index_keys_match(self, oid: Oid, fields: &[u64], expressions: &[query::Expr]) -> Result<bool> {
+        use crate::IndexPart;
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let parts = self.reader.index_parts(&index)?.parts;
+        for part in &parts {
+            match part {
+                IndexPart::Column(id, _) if !fields.contains(id) => return Ok(false),
+                IndexPart::Expression(expr, _) if !expressions.contains(&expr.value) => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(fields.iter().all(|field| parts.iter().any(|part|
+            matches!(part, IndexPart::Column(id, _) if id == field)))
+            && expressions.iter().all(|expr| parts.iter().any(|part|
+                matches!(part, IndexPart::Expression(value, _) if &value.value == expr))))
+    }
+
+    pub(crate) fn opclass_label(self, op: &OperatorClass) -> Result<String> {
+        let name = identifier(&op.opcname);
+        if self.catalog_visible(OperatorClass::DEF.oid, op.oid)? == Some(true) {
+            return Ok(name);
+        }
+        let schema = self.reader.require::<Namespace>(op.opcnamespace)?;
+        Ok(format!("{}.{name}", identifier(&schema.nspname)))
+    }
+
+    pub fn index_predicate(self, oid: Oid) -> Result<Option<query::Expr>> {
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        index.indpred.as_deref().map(|data| self.generation_expression(index.indrelid, data.as_bytes())).transpose()
+    }
+
     pub fn index_definition(self, oid: Oid, column: i64, pretty: bool) -> Result<Option<String>> {
         let Some(index) = self.reader.get::<IndexEntry>(oid)? else {
             return Ok(None);
         };
-        let keys = self.index_keys(&index, pretty)?;
+        let mut keys = self.index_keys(&index, pretty)?;
         if column != 0 {
             let key = usize::try_from(column)
                 .ok()
@@ -534,9 +1048,39 @@ impl Resolver<'_, '_> {
             return Ok(Some(key.cloned().unwrap_or_default()));
         }
         let class = self.reader.require::<Class>(oid)?;
+        for (key, part) in keys.iter_mut().zip(self.reader.index_parts(&index)?.parts) {
+            if let Some(options) = part.options() {
+                if let Some(oid) = options.collation {
+                    key.push_str(" COLLATE ");
+                    key.push_str(&identifier(&self.collation_name(oid)?));
+                }
+                // GIN uses its single catalog class below for both column
+                // and expression keys, including extension operator classes.
+                if let Some(oid) = options.opclass.filter(|_| class.relam != crate::opclass::GIN) {
+                    key.push(' ');
+                    key.push_str(&self.opclass_label(&self.reader.require::<OperatorClass>(oid)?)?);
+                }
+            }
+        }
+        for (key, order) in keys.iter_mut().zip(index.key_orders()?) {
+            if order.descending {
+                key.push_str(" DESC");
+            }
+            if order.nulls_first != order.descending {
+                key.push_str(if order.nulls_first { " NULLS FIRST" } else { " NULLS LAST" });
+            }
+        }
         let base = self.reader.require::<Class>(index.indrelid)?;
         let ns = self.reader.require::<Namespace>(base.relnamespace)?;
         let method = self.reader.require::<AccessMethod>(class.relam)?;
+        if class.relam == crate::opclass::GIN {
+            let op = self.reader.require::<OperatorClass>(index.single_class()?)?;
+            let key = keys.first_mut().ok_or(Error::InvalidCatalog)?;
+            if op.opcdefault == 0 {
+                key.push(' ');
+                key.push_str(&self.opclass_label(&op)?);
+            }
+        }
         let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
         let unique = if index.indisunique != 0 {
             "UNIQUE "
@@ -566,6 +1110,17 @@ impl Resolver<'_, '_> {
         )))
     }
 
+    pub(super) fn trigger_action(self, t: &Trigger) -> Result<String> {
+        let args = std::str::from_utf8(&t.tgargs).map_err(|_| Error::InvalidCatalog)?
+            .split_terminator('\0').map(|s| format!("'{}'", s.replace('\'', "''")))
+            .collect::<Vec<_>>().join(", ");
+        Ok(format!("EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?))
+    }
+
+    pub(super) fn trigger_condition_sql(self, t: &Trigger, pretty: bool) -> Result<Option<String>> {
+        t.qualification(self.reader)?.map(|(expr, _)| self.render_trigger(t.tgrelid, &expr, pretty)).transpose()
+    }
+
     pub fn trigger_definition(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
         use super::identifier::quote;
         let Some(t) = self.reader.get::<Trigger>(oid)? else { return Ok(None) };
@@ -577,10 +1132,17 @@ impl Resolver<'_, '_> {
             let ns = self.reader.require::<Namespace>(class.relnamespace)?;
             format!("{}.{}", quote(ns.nspname), quote(class.relname))
         };
+        let condition = self.trigger_condition_sql(&t, pretty)?;
+        let action = self.trigger_action(&t)?;
         let constraint = t.tgconstraint != Oid::INVALID;
         let kind = if constraint { "CONSTRAINT " } else { "" };
-        let timing = if t.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" };
-        let event = [(4, "INSERT"), (8, "DELETE"), (16, "UPDATE"), (32, "TRUNCATE")].into_iter()
+        let timing = t.timing_label();
+        let each = t.orientation_label();
+        let attrs = t.update_attributes(self.reader)?;
+        let update = if attrs.is_empty() { "UPDATE".to_string() } else {
+            format!("UPDATE OF {}", attrs.into_iter().map(|a| quote(a.attname)).collect::<Vec<_>>().join(", "))
+        };
+        let event = [(4, "INSERT"), (8, "DELETE"), (16, update.as_str()), (32, "TRUNCATE")].into_iter()
             .filter_map(|(bit, label)| (t.tgtype & bit != 0).then_some(label))
             .collect::<Vec<_>>().join(" OR ");
         if event.is_empty() { return Err(Error::InvalidCatalog); }
@@ -593,15 +1155,59 @@ impl Resolver<'_, '_> {
             sql.push_str(" DEFERRABLE INITIALLY ");
             sql.push_str(if t.tginitdeferred != 0 { "DEFERRED" } else { "IMMEDIATE" });
         }
-        if let Some(alias) = t.tgoldtable {
-            sql.push_str(&format!(" REFERENCING OLD TABLE AS {}", quote(alias)));
+        if t.tgoldtable.is_some() || t.tgnewtable.is_some() {
+            sql.push_str(" REFERENCING");
+            if let Some(alias) = t.tgoldtable {
+                sql.push_str(&format!(" OLD TABLE AS {}", quote(alias)));
+            }
+            if let Some(alias) = t.tgnewtable {
+                sql.push_str(&format!(" NEW TABLE AS {}", quote(alias)));
+            }
         }
-        let each = if t.tgtype & 1 != 0 { "ROW" } else { "STATEMENT" };
-        let args = std::str::from_utf8(&t.tgargs).map_err(|_| Error::InvalidCatalog)?
-            .split_terminator('\0').map(|s| format!("'{}'", s.replace('\'', "''")))
-            .collect::<Vec<_>>().join(", ");
-        sql.push_str(&format!(" FOR EACH {each} EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?));
+        sql.push_str(&format!(" FOR EACH {each}"));
+        if let Some(condition) = condition {
+            sql.push_str(&format!(" WHEN ({condition})"));
+        }
+        sql.push(' ');
+        sql.push_str(&action);
         Ok(Some(sql))
+    }
+
+    pub fn describe_object(self, class: Oid, oid: Oid, sub: i64) -> Result<Option<String>> {
+        use sql_types::postgres::identifier::quote;
+        if oid == Oid::INVALID { return Ok(None); }
+        Ok(Some(match class {
+            Oid(2618) => {
+                let Some(rule) = self.reader.get::<Rewrite>(oid)? else { return Ok(None) };
+                let target = self.describe_object(Class::DEF.oid, rule.ev_class, 0)?.ok_or(Error::InvalidCatalog)?;
+                format!("rule {} on {target}", rule.rulename)
+            }
+            Oid(2606) => {
+                let Some(c) = self.reader.get::<Constraint>(oid)? else { return Ok(None) };
+                let name = quote(c.conname);
+                if c.conrelid != Oid::INVALID {
+                    let table = self.relation_label(c.conrelid)?.ok_or(Error::InvalidCatalog)?;
+                    format!("constraint {name} on table {table}")
+                } else {
+                    format!("constraint {name} on type {}", self.format_type(c.contypid, None)?)
+                }
+            }
+            Oid(1259) => {
+                let Some(c) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+                let label = self.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
+                let kind = match c.relkind.as_str() {
+                    "m"=>"materialized view", "v"=>"view", "i"|"I"=>"index", "S"=>"sequence",
+                    "f"=>"foreign table", _=>"table",
+                };
+                if sub == 0 { format!("{kind} {label}") } else {
+                    let Some(a) = self.reader.attributes(oid)?.into_iter().find(|a|a.attnum == sub) else {return Ok(None)};
+                    format!("column {} of {kind} {label}", quote(a.attname))
+                }
+            }
+            Oid(1255) => format!("function {}", self.object_name(Oid::REGPROCEDURE, oid)?),
+            Oid(1247) => format!("type {}", self.format_type(oid, None)?),
+            _ => return Err(Error::UnsupportedView),
+        }))
     }
 
     pub fn constraint_definition(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
@@ -613,8 +1219,13 @@ impl Resolver<'_, '_> {
                 let index = self.reader.require::<IndexEntry>(c.conindid)?;
                 let columns = self.index_keys(&index, pretty)?;
                 let (keys, included) = columns.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
-                let keys = keys.iter().map(|s| format!("{s} WITH =")).collect::<Vec<_>>().join(", ");
-                let mut text = format!("EXCLUDE USING btree ({keys})");
+                let method = self.reader.require::<Class>(c.conindid)?.relam;
+                let (method, keys) = match self.reader.index_access(method, &index)? {
+                    crate::IndexAccess::GistExclusion(ops) => ("gist", keys.iter().zip(ops.operators())
+                        .map(|(s, op)| format!("{s} WITH {}", op.symbol())).collect::<Vec<_>>()),
+                    _ => ("btree", keys.iter().map(|s| format!("{s} WITH =")).collect()),
+                };
+                let mut text = format!("EXCLUDE USING {method} ({})", keys.join(", "));
                 if !included.is_empty() {
                     text.push_str(&format!(" INCLUDE ({})", included.join(", ")));
                 }
@@ -625,10 +1236,11 @@ impl Resolver<'_, '_> {
                 }
                 text
             }
+            "n" if c.contypid != Oid::INVALID => "NOT NULL".into(),
             "c" if c.contypid != Oid::INVALID => {
                 let expr = self.reader.domain_check(&c)?;
                 let suffix = if c.convalidated == 0 { " NOT VALID" } else { "" };
-                format!("CHECK ({}){suffix}", self.render_domain_check(&expr)?)
+                format!("CHECK ({}){suffix}", self.render_domain_check(&expr, pretty)?)
             }
             "c" => {
                 let (expr, _) = self.reader.check_expression(&c)?;
@@ -655,6 +1267,9 @@ impl Resolver<'_, '_> {
                         _ => return Err(Error::InvalidCatalog),
                     };
                     sql.push_str(&format!(" ON {event} {action}"));
+                    if let ("DELETE", Some(columns)) = (event, &c.confdelsetcols) {
+                        sql.push_str(&format!(" ({})", names(c.conrelid, columns)?));
+                    }
                 }
                 if c.condeferrable != 0 {
                     sql.push_str(" DEFERRABLE");
@@ -693,6 +1308,11 @@ impl Resolver<'_, '_> {
             }
             _ => return Err(Error::InvalidCatalog),
         };
+        let mut definition = definition;
+        if matches!(c.contype.as_str(), "p" | "u" | "x") && c.condeferrable != 0 {
+            definition.push_str(" DEFERRABLE");
+            if c.condeferred != 0 { definition.push_str(" INITIALLY DEFERRED"); }
+        }
         Ok(Some(definition))
     }
 }

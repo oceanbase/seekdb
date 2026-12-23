@@ -1,0 +1,25 @@
+--disable_query_log
+create type severity as enum ('low','high');
+create table issues(s severity, n int);
+insert into issues values ('low',1),('high',2);
+create unique index issue_severity on issues(s);
+create index issue_hash on issues using hash(s);
+alter type severity add value 'medium' before 'high';
+alter type severity add value 'unrated' before 'low';
+insert into issues values ('medium',3),('unrated',4);
+alter type severity rename value 'low' to 'minor';
+--error 23505
+insert into issues values ('minor',5);
+set enable_seqscan=off;
+select s,n from issues where s < 'high' order by s;
+select s,n from issues where s >= 'medium' order by s desc;
+select s,n from issues where s = 'minor';
+--kill
+--start
+select s,n from issues order by s;
+select s,n from issues where s = 'medium';
+delete from issues where s='minor';
+insert into issues values ('minor',6);
+select s,n from issues order by s;
+drop table issues;
+drop type severity;

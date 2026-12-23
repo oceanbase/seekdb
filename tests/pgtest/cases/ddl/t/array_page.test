@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE page_events(id int PRIMARY KEY, grp int);
+INSERT INTO page_events VALUES (1,1),(2,2),(3,1),(4,1);
+CREATE FUNCTION event_page(int,bigint,bigint) RETURNS int[] LANGUAGE sql STABLE AS 'SELECT ARRAY(SELECT id FROM page_events WHERE grp=$1 ORDER BY id LIMIT $2 OFFSET $3)';
+SELECT event_page(1,2,0) AS first_page, event_page(1,NULL,2) AS rest, event_page(2,0,NULL) AS empty_page;
+--error 2201W
+SELECT event_page(1,-1,0);
+--error 2201X
+SELECT event_page(1,1,-1);
+SELECT s.grp,ARRAY(SELECT e.id FROM page_events e WHERE e.grp=s.grp ORDER BY e.id LIMIT 2 OFFSET 1) AS page FROM page_events s WHERE id<=2 ORDER BY s.grp;
+DROP FUNCTION event_page(int,bigint,bigint);
+CREATE FUNCTION expired_page(int) RETURNS int[] LANGUAGE sql STABLE AS 'SELECT ARRAY(SELECT id FROM page_events ORDER BY id LIMIT $1::int)';
+SELECT expired_page(2) AS oldest;
+DROP FUNCTION expired_page(int);
+DROP TABLE page_events;

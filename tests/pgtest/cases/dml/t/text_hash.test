@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT hashtext('') AS empty_hash, hashtext('abc') AS negative_hash, hashtext('你好') AS utf8_hash, hashtext(NULL) AS null_hash;
+SELECT hashtext('12345678901') AS eleven, hashtext('123456789012') AS twelve, hashtext('1234567890123') AS thirteen;
+SELECT pg_typeof(hashtext('queue')) AS type_name;
+BEGIN;
+SELECT pg_try_advisory_xact_lock(hashtext('scope'),hashtext('record')) AS acquired;
+ROLLBACK;

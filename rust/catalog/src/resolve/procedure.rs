@@ -42,7 +42,7 @@ impl Resolver<'_, '_> {
             .into_iter()
             .filter(|row| {
                 row.pronamespace == PG_CATALOG
-                    && (row.pronargs == args.len() as i64
+                    && ((row.pronargs - row.pronargdefaults..=row.pronargs).contains(&(args.len() as i64))
                     || (row.provariadic != Oid::INVALID && row.pronargs < args.len() as i64))
                     && procedure::signature(row.oid).is_none_or(|entry| !entry.support_only)
             })
@@ -85,6 +85,7 @@ impl Resolver<'_, '_> {
             variadic,
             ..
         } = *signature;
+        let defaults = sql_types::postgres::routines::trailing_defaults(row.oid);
         if row.prokind != kind
             || row.provariadic != variadic
             || row.proisstrict != i64::from(signature.null_behavior.is_strict())
@@ -92,8 +93,8 @@ impl Resolver<'_, '_> {
             || row.prorettype != result
             || row.proargtypes != argument_vector(args)
             || row.pronargs != args.len() as i64
-            || row.pronargdefaults != 0
-            || row.proargdefaults.is_some()
+            || row.pronargdefaults != defaults.len() as i64
+            || row.proargdefaults != (!defaults.is_empty()).then(|| query::codec::encode_builtin_defaults(defaults))
             || row.prosqlbody.is_some()
             || row.prolang != Oid(12)
             || row.proretset != i64::from(routine(row.oid).is_some_and(Routine::returns_set))
@@ -135,11 +136,11 @@ impl Resolver<'_, '_> {
 
     /// Internal support procedures and ordinary functions used as transitions
     /// share the same signature checks, independent of the execution protocol.
-    pub(super) fn aggregate_support_signature(self, oid: Oid) -> Result<&'static ProcedureSignature> {
+    pub fn aggregate_support_signature(self, oid: Oid) -> Result<&'static ProcedureSignature> {
         let signature = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
         let row = self.reader.require::<Proc>(oid)?;
         self.check_signature(&row, signature)?;
-        if row.prokind != ProcedureKind::Function || row.provariadic != Oid::INVALID {
+        if row.prokind != ProcedureKind::Function || row.provariadic != signature.variadic {
             return Err(Error::InvalidCatalog);
         }
         Ok(signature)

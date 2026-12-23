@@ -1,0 +1,20 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Result
+  ->  Materialize
+        ->  Hash Full Join
+              Hash Cond: (d.k = 2)
+              Filter: (2 = COALESCE((2), (2)))
+              ->  Seq Scan on detail d
+              ->  Hash
+                    ->  Result
+id	k	note	id
+2	2	first	2
+2	2	second	2
+id	k	note	id
+7	NULL	NULL	7
+id	k	note	id
+7	NULL	NULL	NULL
+id	k	note	id
+7	NULL	unknown	NULL
+7	9	unmatched	NULL

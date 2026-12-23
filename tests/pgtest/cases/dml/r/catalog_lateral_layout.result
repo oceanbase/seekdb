@@ -1,0 +1,14 @@
+relname	cnt
+branch_hi	1
+branch_lab	3
+relname	nspname	cnt
+branch_lab	public	3
+branch_lo	public	1
+attname	n
+id	1
+relname
+branch_lab
+n	has_tid	has_table
+7	t	t
+n
+7

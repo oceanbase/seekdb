@@ -1,0 +1,23 @@
+--disable_query_log
+create table items(k int primary key, v text default 'empty');
+insert into items values(1,'a'),(2,null),(4,'d');
+create view onlypos as select k as id,v,upper(v) as first from items where k>0;
+create view rollup_v as select k, count(*) from items group by k;
+merge into rollup_v t using (values(1)) s(x) on t.k=s.x when matched then do nothing when not matched then do nothing;
+merge into onlypos t using (values(1,'A'),(2,'B'),(3,'C')) s(x,y) on t.id=s.x
+ when matched and t.v='a' then update set v=s.y
+ when matched then delete
+ when not matched by source then update set v='unmatched'
+ when not matched and x>0 then insert (id) values (s.x)
+ returning merge_action(),s.*,old,new,t.*;
+select * from items order by k;
+drop view onlypos,rollup_v;
+drop table items;
+create table t(a int primary key,b int);
+insert into t values(1,0);
+--error 21000
+merge into t using (values(1,1),(1,2)) s(x,y) on t.a=x
+when matched and y=1 then update set b=y
+when matched then delete returning merge_action(),t.*;
+select * from t;
+drop table t;

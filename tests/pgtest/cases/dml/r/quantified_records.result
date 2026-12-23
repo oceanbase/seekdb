@@ -1,0 +1,16 @@
+one_field	mismatch	nested	different
+t	f	t	t
+empty_result
+f
+x	matches	correlated
+2	t	t
+3	f	t
+NULL	f	t
+absent	present	unknown_result
+f	t	NULL
+lt	ge	ne	gt
+t	t	f	f
+v	rebound
+a	t
+b	f
+NULL	NULL

@@ -217,6 +217,10 @@ impl Reader<'_> {
                 member.rolname, role.rolname
             ));
         }
+        if edge.classid == Tablespace::DEF.oid {
+            let space = self.require::<Tablespace>(edge.objid)?;
+            return Ok(format!("owner of tablespace {}", space.spcname));
+        }
         if edge.classid == Database::DEF.oid {
             return Ok(format!(
                 "privileges for database {}",
@@ -225,6 +229,11 @@ impl Reader<'_> {
         }
         let db = self.require::<Database>(edge.dbid)?;
         let local = self.database(&db.datname)?;
+        if edge.classid == Policy::DEF.oid {
+            let policy = local.require::<Policy>(edge.objid)?;
+            let table = local.require::<Class>(policy.polrelid)?;
+            return Ok(format!("target of policy {} on table {}", policy.polname, table.relname));
+        }
         let object = if edge.classid == DefaultAcl::DEF.oid {
             let acl = local.require::<DefaultAcl>(edge.objid)?;
             let kind = acl.kind()?.plural();

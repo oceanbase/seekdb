@@ -1,0 +1,32 @@
+payload	id
+both	1
+both	1
+both	2
+both	2
+both	3
+both	3
+left	1
+left	2
+right	1
+right	3
+payload	id
+both	1
+both	1
+both	2
+both	2
+both	3
+both	3
+left	1
+left	2
+none	1
+none	3
+right	1
+right	3
+count
+17
+count
+10
+count
+10
+count
+10

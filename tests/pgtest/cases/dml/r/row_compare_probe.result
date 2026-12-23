@@ -1,0 +1,68 @@
+QUERY PLAN
+Result
+  Output: ((1 = (SubPlan rowcompare_1).col1) AND (2 = (SubPlan rowcompare_1).col2)), ((1 <> (InitPlan rowcompare_2).col1) OR (2 <> (InitPlan rowcompare_2).col2)), (ROW(1, 2) < ROW((InitPlan rowcompare_3).col1, (InitPlan rowcompare_3).col2))
+  InitPlan rowcompare_2
+    ->  Result
+          Output: 2, 1
+  InitPlan rowcompare_3
+    ->  Result
+          Output: 2, 1
+  ->  Seq Scan on pg_temp.pairs p
+        Output: x, y, z
+  SubPlan rowcompare_1
+    ->  Result
+          Output: p.x, p.y
+QUERY PLAN
+Result
+  Output: ((p.x = (InitPlan rowcompare_1).col1) AND (p.y = (InitPlan rowcompare_1).col2))
+  InitPlan rowcompare_1
+    ->  Result
+          Output: 1, 2
+  ->  Seq Scan on pg_temp.pairs p
+        Output: x, y, z
+QUERY PLAN
+Result
+  ->  Seq Scan on pairs p
+  SubPlan rowcompare_1
+    ->  Result
+QUERY PLAN
+Result
+  Output: ((1 = (InitPlan rowcompare_1).col1) AND (2 = (InitPlan rowcompare_1).col2))
+  InitPlan rowcompare_1
+    ->  Result
+          Output: 3, 4
+QUERY PLAN
+Result
+  Output: ((1 = (InitPlan rowcompare_1).col1) AND (2 = (InitPlan rowcompare_1).col2))
+  InitPlan rowcompare_1
+    ->  Seq Scan on pg_temp.pairs
+          Output: pairs.x, pairs.y
+          Filter: (pairs.z = 3)
+QUERY PLAN
+Result
+  Output: p.z
+  Filter: ((p.x = (InitPlan rowcompare_1).col1) AND (p.y = (InitPlan rowcompare_1).col2))
+  InitPlan rowcompare_1
+    ->  Result
+          Output: 1, 2
+  ->  Seq Scan on pg_temp.pairs p
+        Output: x, y, z
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Output":["((1 = (SubPlan rowcompare_1).col1) AND (2 = (SubPlan rowcompare_1).col2))","((1 <> (InitPlan rowcompare_2).col1) OR (2 <> (InitPlan rowcompare_2).col2))","(ROW(1, 2) < ROW((InitPlan rowcompare_3).col1, (InitPlan rowcompare_3).col2))"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["2","1"],"Parent Relationship":"InitPlan","Subplan Name":"InitPlan rowcompare_2"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["2","1"],"Parent Relationship":"InitPlan","Subplan Name":"InitPlan rowcompare_3"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"p","Node Type":"Seq Scan","Output":["x","y","z"],"Parent Relationship":"Outer","Relation Name":"pairs","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["p.x","p.y"],"Parent Relationship":"SubPlan","Subplan Name":"SubPlan rowcompare_1"}]}}]
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Filter: ((x = (InitPlan rowcompare_1).col1) AND (y = (InitPlan rowcompare_1).col2))
+  Rows Removed by Filter: 2
+  InitPlan rowcompare_1
+    ->  Result (actual rows=1.00 loops=1)
+  ->  Seq Scan on pairs p (actual rows=3.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["((1 = (InitPlan rowcompare_1).col1) AND (2 = (InitPlan rowcompare_1).col2))","((1 = (InitPlan rowcompare_2).col1) AND (2 = (InitPlan rowcompare_2).col2))","((1 = (InitPlan rowcompare_3).col1) AND (2 = (InitPlan rowcompare_3).col2))"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["0","NULL::integer"],"Parent Relationship":"InitPlan","Subplan Name":"InitPlan rowcompare_1"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","NULL::integer"],"Parent Relationship":"InitPlan","Subplan Name":"InitPlan rowcompare_2"},{"Actual Loops":1,"Actual Rows":0.0,"Filter":"false","Node Type":"Result","Output":["1","2"],"Parent Relationship":"InitPlan","Rows Removed by Filter":1.0,"Subplan Name":"InitPlan rowcompare_3"}]}}]
+?column?	?column?	?column?
+t	f	t
+f	t	f
+f	t	NULL
+array	sample	array
+3	6	{1,2}
+miss	unknown	empty
+f	NULL	NULL

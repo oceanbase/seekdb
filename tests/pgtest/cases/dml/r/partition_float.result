@@ -1,0 +1,26 @@
+k	v
+-Infinity	1
+-2.5	2
+k	v
+-0	3
+0	4
+Infinity	5
+NaN	6
+v	v
+1	10
+2	NULL
+3	20
+4	20
+5	40
+6	30
+relname	pg_get_expr
+flt_l1	FOR VALUES FROM ('-Infinity') TO ('0')
+flt_l2	FOR VALUES FROM ('0') TO (MAXVALUE)
+k
+-0
+0.1
+NaN
+k
+0.2
+Infinity
+NULL

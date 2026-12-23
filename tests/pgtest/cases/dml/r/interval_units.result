@@ -1,0 +1,6 @@
+zero	negative	fractional
+00:00:00	-00:00:02	00:00:00.5
+mixed	partial_units	spaced
+01:02:03	01:00:02	00:00:02
+expanded	minute_unit	month_unit
+01:02:03.004	00:01:00	1 mon

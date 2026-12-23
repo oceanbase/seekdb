@@ -1,0 +1,20 @@
+QUERY PLAN
+Seq Scan on refs r
+  Filter: (n IS NOT NULL)
+n	tag	outer_tag	n	tag
+1	1	1	1	1
+2	NULL	NULL	2	NULL
+n	n	outer_tag
+1	1	1
+1	2	1
+1	NULL	1
+QUERY PLAN
+Result
+  Replaces: Scan on refs
+  One-Time Filter: false
+n	n
+QUERY PLAN
+Seq Scan on compound
+  Filter: ((v IS NOT NULL) AND (a IS NOT NULL) AND (b IS NOT NULL))
+a	b	v
+1	1	42

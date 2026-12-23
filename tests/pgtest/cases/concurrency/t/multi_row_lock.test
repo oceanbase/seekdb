@@ -1,0 +1,72 @@
+--disable_query_log
+CREATE TABLE lock_parent(id int PRIMARY KEY);
+CREATE TABLE lock_child(id int PRIMARY KEY, parent_id int);
+INSERT INTO lock_parent VALUES (1),(2),(3),(4);
+INSERT INTO lock_child VALUES (11,1),(12,2),(13,3),(14,4);
+--connect other
+--switch default
+BEGIN;
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id WHERE a.id=1 FOR SHARE OF a,b NOWAIT;
+--switch other
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id WHERE a.id=1 FOR SHARE OF b,a NOWAIT;
+--error 55P03
+SELECT id FROM lock_parent WHERE id=1 FOR UPDATE NOWAIT;
+--error 55P03
+SELECT id FROM lock_child WHERE id=11 FOR NO KEY UPDATE NOWAIT;
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id ORDER BY a.id LIMIT 1 FOR UPDATE SKIP LOCKED;
+--switch default
+COMMIT;
+--switch other
+BEGIN;
+SELECT id FROM lock_child WHERE id=11 FOR UPDATE;
+--switch default
+--error 55P03
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id WHERE a.id=1 FOR SHARE OF a,b NOWAIT;
+BEGIN;
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id ORDER BY a.id LIMIT 1 FOR UPDATE OF b,a SKIP LOCKED;
+--switch other
+SELECT id FROM lock_parent ORDER BY id FOR UPDATE SKIP LOCKED;
+SELECT id FROM lock_child ORDER BY id FOR UPDATE SKIP LOCKED;
+ROLLBACK;
+--switch default
+ROLLBACK;
+--switch other
+BEGIN;
+SELECT id FROM lock_child WHERE id=11 FOR UPDATE;
+--switch default
+BEGIN;
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id ORDER BY a.id LIMIT 1 FOR UPDATE OF a,b SKIP LOCKED;
+--switch other
+SELECT id FROM lock_parent ORDER BY id FOR UPDATE SKIP LOCKED;
+SELECT id FROM lock_child ORDER BY id FOR UPDATE SKIP LOCKED;
+ROLLBACK;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id JOIN lock_parent c ON c.id=a.id+1 ORDER BY b.id DESC LIMIT 1 FOR UPDATE OF c,a,c;
+--switch other
+SELECT id FROM lock_parent ORDER BY id FOR UPDATE SKIP LOCKED;
+SELECT id FROM lock_child ORDER BY id FOR UPDATE SKIP LOCKED;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id WHERE a.id=3 FOR UPDATE;
+--switch other
+--error 55P03
+SELECT id FROM lock_parent WHERE id=3 FOR UPDATE NOWAIT;
+--error 55P03
+SELECT id FROM lock_child WHERE id=13 FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id LIMIT 0 FOR UPDATE OF a,b;
+--switch other
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id ORDER BY a.id FOR UPDATE OF a,b NOWAIT;
+--switch default
+ROLLBACK;
+--disconnect other
+--error 0A000
+SELECT a.id FROM lock_parent a LEFT JOIN lock_child b ON b.parent_id=a.id FOR UPDATE OF a,b;
+--error 42P01
+SELECT a.id FROM lock_parent a JOIN lock_child b ON b.parent_id=a.id FOR SHARE OF a,z;
+DROP TABLE lock_child,lock_parent;

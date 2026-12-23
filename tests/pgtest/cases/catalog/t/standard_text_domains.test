@@ -1,0 +1,11 @@
+--disable_query_log
+select typname, typtype,typbasetype::regtype,typcollation from pg_type where typname in ('sql_identifier','character_data') order by typname;
+select 'prefix'::information_schema.sql_identifier, pg_typeof('word'::information_schema.sql_identifier);
+select 'txt'::information_schema.character_data,pg_typeof('word'::information_schema.character_data);
+create temp table tab_domain(id information_schema.sql_identifier, body information_schema.character_data);
+insert into tab_domain values ('alpha','a'),('beta','b'),(null,null);
+select * from tab_domain order by id;
+select pg_typeof(id),pg_typeof(body) from tab_domain limit 1;
+select id from tab_domain where id = 'alpha';
+select 'foo'::information_schema.sql_identifier::text;
+select array['alpha'::information_schema.sql_identifier,'beta'::information_schema.sql_identifier];

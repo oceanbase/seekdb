@@ -1,0 +1,16 @@
+--disable_query_log
+create domain word as text;
+create function word_eq(integer,word) returns boolean language sql as 'select $1::text = $2::text';
+create function word_ne(integer,word) returns boolean language sql as 'select $1::text <> $2::text';
+create operator = (procedure=word_eq,leftarg=integer,rightarg=word);
+create operator <> (procedure=word_ne,leftarg=integer,rightarg=word);
+select 2 in (1,'2'::word) as found, 2 not in (1,'3'::word) as absent;
+select 2 in (null::int,'3'::word) as unknown, 2 not in (null::int,'3'::word) as negated;
+select 2 in (1,3,2.0) as promoted, 2 not in (1,3,null) as missing;
+--error 42883
+select point(0,0) in ('(0,0,0,0)'::box,point(0,0));
+drop operator <> (integer,word);
+drop operator = (integer,word);
+drop function word_eq(integer,word);
+drop function word_ne(integer,word);
+drop domain word;

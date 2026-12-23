@@ -1,0 +1,39 @@
+--disable_query_log
+create table deliveries(k int primary key, label text default 'fallback');
+create view outgoing as select *, 'stored' as status from deliveries where k > 0 offset 0;
+create view current_outgoing as select * from outgoing where k < 10 with cascaded check option;
+--delimiter //
+create function send_item() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'INSERT' then
+    insert into deliveries values (new.k, new.label);
+    new.status := 'sent';
+    return new;
+  elsif tg_op = 'UPDATE' then
+    update deliveries set label=new.label where k=old.k;
+    new.status := 'changed';
+    return new;
+  elsif tg_op = 'DELETE' then
+    delete from deliveries where k=old.k;
+    return old;
+  end if;
+end
+$$//
+--delimiter ;
+create trigger dispatch instead of insert or update or delete on outgoing for each row execute function send_item();
+--kill
+--start
+select is_trigger_insertable_into,is_trigger_updatable,is_trigger_deletable from information_schema.views where table_name='outgoing';
+insert into current_outgoing(k) values(1) returning *;
+--error 44000
+insert into current_outgoing(k) values(2),(11);
+insert into current_outgoing(k) values(-2);
+update current_outgoing set label='second' returning old.*,new.*;
+select * from deliveries order by k;
+delete from current_outgoing returning *;
+drop trigger dispatch on outgoing;
+--error 55000
+insert into outgoing(k) values(3);
+drop view current_outgoing,outgoing;
+drop table deliveries;
+drop function send_item();

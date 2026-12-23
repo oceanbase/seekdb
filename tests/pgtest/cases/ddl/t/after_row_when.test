@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE SEQUENCE timing_seq;
+CREATE TABLE watched(id int PRIMARY KEY, v int);
+CREATE TABLE seen(op text, id int, tick bigint);
+--delimiter //
+CREATE FUNCTION save_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO seen VALUES(TG_OP,NEW.id,nextval('timing_seq'));
+    RETURN NULL;
+END $$//
+--delimiter ;
+CREATE TRIGGER watch_insert AFTER INSERT ON watched FOR EACH ROW WHEN (NEW.v IS NOT NULL AND nextval('timing_seq') > 0) EXECUTE FUNCTION save_change();
+CREATE TRIGGER watch_update AFTER UPDATE OF v ON watched FOR EACH ROW WHEN (NEW.v IS DISTINCT FROM OLD.v) EXECUTE FUNCTION save_change();
+INSERT INTO watched VALUES(1,10),(2,20),(3,NULL);
+SELECT * FROM seen ORDER BY tick;
+UPDATE watched SET v=20 WHERE id IN (1,2);
+BEGIN;
+UPDATE watched SET v=0 WHERE id=3;
+ROLLBACK;
+SELECT * FROM seen ORDER BY tick;
+DROP TABLE watched,seen;
+DROP FUNCTION save_change();
+DROP SEQUENCE timing_seq;

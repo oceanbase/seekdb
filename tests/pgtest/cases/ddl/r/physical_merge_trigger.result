@@ -1,0 +1,88 @@
+QUERY PLAN
+Merge on public.endpoint t
+  ->  Nested Loop Anti Join
+        Output: 99, "*VALUES*".column2
+        Join Filter: ("*VALUES*".column1 = 1)
+        ->  Values Scan on "*VALUES*"
+              Output: "*VALUES*".column1, "*VALUES*".column2
+              ->  Result
+                    Output: 1, 7
+              ->  Result
+                    Output: 1, -1
+              ->  Result
+                    Output: 1, 8
+              ->  Result
+                    Output: 2, 9
+        ->  Materialize
+              Output: 1, 10
+              ->  Result
+                    Output: 1, 10
+QUERY PLAN
+Merge on public.endpoint t
+  ->  Nested Loop Anti Join
+        Output: "*VALUES*".column2, "*VALUES*".column1
+        Join Filter: ("*VALUES*".column1 = 1)
+        ->  Values Scan on "*VALUES*"
+              Output: "*VALUES*".column1, "*VALUES*".column2
+              ->  Result
+                    Output: 1, 7
+              ->  Result
+                    Output: 1, -1
+              ->  Result
+                    Output: 1, 8
+              ->  Result
+                    Output: 2, 9
+        ->  Materialize
+              Output: 1, 10
+              ->  Result
+                    Output: 1, 10
+QUERY PLAN
+Merge on public.endpoint t
+  Output: MERGE_ACTION(), s.d, old.n, new.n
+  ->  Result
+        Output: 1, CASE WHEN ("*VALUES*".column2 < 0) THEN 1 ELSE 2 END, "*VALUES*".column2, 10, 1, 10
+        ->  Nested Loop
+              Output: 1, 10, "*VALUES*".column1, "*VALUES*".column2
+              Filter: ("*VALUES*".column1 = 1)
+              ->  Result
+                    Output: 1, 10
+              ->  Materialize
+                    Output: "*VALUES*".column1, "*VALUES*".column2
+                    ->  Values Scan on "*VALUES*"
+                          Output: "*VALUES*".column1, "*VALUES*".column2
+                          ->  Result
+                                Output: 1, 7
+                          ->  Result
+                                Output: 1, -1
+                          ->  Result
+                                Output: 1, 8
+                          ->  Result
+                                Output: 2, 9
+  ->  Nested Loop Anti Join
+        Output: "*VALUES*".column1, "*VALUES*".column2, "*VALUES*".column2
+        Join Filter: ("*VALUES*".column1 = 1)
+        ->  Values Scan on "*VALUES*"
+              Output: "*VALUES*".column1, "*VALUES*".column2
+              ->  Result
+                    Output: 1, 7
+              ->  Result
+                    Output: 1, -1
+              ->  Result
+                    Output: 1, 8
+              ->  Result
+                    Output: 2, 9
+        ->  Materialize
+              Output: 1, 10
+              ->  Result
+                    Output: 1, 10
+kind	k	n
+QUERY PLAN
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Output":["MERGE_ACTION()","s.d","old.n","new.n"],"Parallel Aware":false,"Plans":[{"Node Type":"Result","Output":["1","CASE WHEN (\"*VALUES*\".column2 < 0) THEN 1 ELSE 2 END","\"*VALUES*\".column2","10","1","10"],"Parent Relationship":"Member","Plans":[{"Filter":"(\"*VALUES*\".column1 = 1)","Join Type":"Inner","Node Type":"Nested Loop","Output":["1","10","\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Result","Output":["1","10"],"Parent Relationship":"Outer"},{"Node Type":"Materialize","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Inner","Plans":[{"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Result","Output":["1","7"],"Parent Relationship":"Member"},{"Node Type":"Result","Output":["1","-1"],"Parent Relationship":"Member"},{"Node Type":"Result","Output":["1","8"],"Parent Relationship":"Member"},{"Node Type":"Result","Output":["2","9"],"Parent Relationship":"Member"}]}]}]}]},{"Join Filter":"(\"*VALUES*\".column1 = 1)","Join Type":"Anti","Node Type":"Nested Loop","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2","\"*VALUES*\".column2"],"Parent Relationship":"Member","Plans":[{"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Result","Output":["1","7"],"Parent Relationship":"Member"},{"Node Type":"Result","Output":["1","-1"],"Parent Relationship":"Member"},{"Node Type":"Result","Output":["1","8"],"Parent Relationship":"Member"},{"Node Type":"Result","Output":["2","9"],"Parent Relationship":"Member"}]},{"Node Type":"Materialize","Output":["1","10"],"Parent Relationship":"Inner","Plans":[{"Node Type":"Result","Output":["1","10"],"Parent Relationship":"Outer"}]}]}],"Relation Name":"endpoint","Schema":"public"}}]
+kind	k	n
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Output":["MERGE_ACTION()","s.d","old.n","new.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Output":["1","CASE WHEN (\"*VALUES*\".column2 < 0) THEN 1 ELSE 2 END","\"*VALUES*\".column2","10","1","10"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Filter":"(\"*VALUES*\".column1 = 1)","Join Type":"Inner","Node Type":"Nested Loop","Output":["1","10","\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","10"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Materialize","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","7"],"Parent Relationship":"Member"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","-1"],"Parent Relationship":"Member"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","8"],"Parent Relationship":"Member"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["2","9"],"Parent Relationship":"Member"}]}]}],"Rows Removed by Filter":1.0}]},{"Actual Loops":1,"Actual Rows":1.0,"Join Filter":"(\"*VALUES*\".column1 = 1)","Join Type":"Anti","Node Type":"Nested Loop","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2","\"*VALUES*\".column2"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","7"],"Parent Relationship":"Member"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","-1"],"Parent Relationship":"Member"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","8"],"Parent Relationship":"Member"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["2","9"],"Parent Relationship":"Member"}]},{"Actual Loops":4,"Actual Rows":1.0,"Node Type":"Materialize","Output":["1","10"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1","10"],"Parent Relationship":"Outer"}]}],"Rows Removed by Join Filter":1.0}],"Relation Name":"endpoint","Schema":"public","Tuples Deleted":1,"Tuples Inserted":1,"Tuples Skipped":0,"Tuples Updated":2}}]
+kind	k	n
+UPDATE	1	17
+DELETE	1	10
+UPDATE	1	18
+INSERT	2	9

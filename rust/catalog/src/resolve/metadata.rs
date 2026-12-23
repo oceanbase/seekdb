@@ -16,6 +16,9 @@
 use super::*;
 use values::ScalarValue;
 
+mod domains;
+mod column_usage;
+
 fn text(input: impl AsRef<[u8]>) -> ScalarValue {
     ScalarValue::binary(input.as_ref().into())
 }
@@ -193,14 +196,97 @@ impl Resolver<'_, '_> {
         })
     }
 
+    /// information_schema exposes one row per SQL-standard trigger event.
+    /// A SELECT grant alone is insufficient. Only the table owner and
+    /// roles with its privileges may inspect the WHEN predicate.
+    fn trigger_rows(
+        self, class: &Class, role: Oid, database: &ScalarValue, schema: &ScalarValue,
+        rows: &mut Vec<Vec<ScalarValue>>,
+    ) -> Result<()> {
+        use sql_types::postgres::acl::Privileges;
+        let owner = self.has_role_id(role, class.relowner, "USAGE")?;
+        if !owner {
+            let columns = Privileges::INSERT.union(Privileges::UPDATE).union(Privileges::REFERENCES);
+            let table = columns.union(Privileges::DELETE).union(Privileges::TRUNCATE).union(Privileges::TRIGGER);
+            if self.reader.relation_rights(class, role)?.intersection(table).is_empty()
+                && self.reader.has_column_grant(class, None, role, columns, Privileges::default())? != Some(true)
+            {
+                return Ok(());
+            }
+        }
+        let mut triggers = self.reader.children::<Trigger>(Oid(2701), class.oid)?;
+        triggers.sort_unstable_by(|a, b| a.tgname.cmp(&b.tgname));
+        let mut ranks = std::collections::BTreeMap::<_, i64>::new();
+        for t in triggers {
+            if t.tgisinternal != 0 || t.tgtype & (4 | 8 | 16) == 0 { continue; }
+            let condition = if owner {
+                self.trigger_condition_sql(&t, false)?.map_or(ScalarValue::NULL, text)
+            } else { ScalarValue::NULL };
+            let action = text(self.trigger_action(&t)?);
+            let orientation = t.orientation_label();
+            let timing = t.timing_label();
+            for (bit, event) in [(4, "INSERT"), (8, "DELETE"), (16, "UPDATE")] {
+                if t.tgtype & bit == 0 { continue; }
+                let rank = ranks.entry((bit, orientation, timing)).or_default();
+                *rank += 1;
+                rows.push(vec![
+                    database.clone(), schema.clone(), text(&t.tgname), text(event),
+                    database.clone(), schema.clone(), text(&class.relname), ScalarValue::bigint(*rank),
+                    condition.clone(), action.clone(), text(orientation), text(timing),
+                    t.tgoldtable.as_ref().map_or(ScalarValue::NULL, text),
+                    t.tgnewtable.as_ref().map_or(ScalarValue::NULL, text),
+                    ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                ]);
+            }
+        }
+        Ok(())
+    }
+
     fn lock_rows(self) -> Result<Vec<Vec<ScalarValue>>> {
         use catalog_storage::ObjectLockMode::*;
         let mut rows = Vec::new();
         let snapshot = self.reader.snapshot.lock_activity()?;
-        for (id, pid) in snapshot.owners {
+        let wait_start = |since: Option<std::time::SystemTime>| {
+            since.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_micros()).ok())
+                .and_then(sql_types::postgres::timestamp::from_unix)
+                .map(ScalarValue::bigint)
+                .unwrap_or(ScalarValue::NULL)
+        };
+        if !snapshot.advisory.is_empty() {
+            let owners: std::collections::BTreeMap<_, _> =
+                snapshot.owners.iter().map(|owner| (owner.client_id, owner.id)).collect();
+            for lock in snapshot.advisory {
+                let pid = lock.client_id;
+                // A session-level lock can outlive the active transaction.
+                let id = owners.get(&pid).copied().unwrap_or(0);
+                rows.push(vec![
+                    text("advisory"), ScalarValue::bigint(lock.database.into()),
+                    ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                    ScalarValue::bigint(lock.class_id.into()), ScalarValue::bigint(lock.object_id.into()),
+                    ScalarValue::bigint(lock.sub_id.into()), text(format!("{pid}/{id}")),
+                    ScalarValue::bigint(i64::from(pid as i32)),
+                    text(if lock.shared { "ShareLock" } else { "ExclusiveLock" }),
+                    ScalarValue::bigint(lock.waiting_since.is_none().into()), ScalarValue::bigint(0),
+                    wait_start(lock.waiting_since),
+                ]);
+            }
+        }
+        for catalog_storage::LockOwner { id, client_id: pid, waiting_for } in snapshot.owners {
             // SeekDB reserves a full transaction ID when it registers a
             // transaction. PG's xid is the low 32 bits of that identifier.
             let virtual_id = text(format!("{pid}/{}", id));
+            // The waiting backend requests ShareLock on the writer's XID.
+            // Its virtualtransaction still identifies the waiting transaction.
+            if let Some((holder, since)) = waiting_for {
+                rows.push(vec![
+                    text("transactionid"), ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                    ScalarValue::NULL, ScalarValue::NULL, ScalarValue::bigint(i64::from(holder as u32)),
+                    ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, virtual_id.clone(),
+                    ScalarValue::bigint(i64::from(pid as i32)), text("ShareLock"),
+                    ScalarValue::bigint(0), ScalarValue::bigint(0), wait_start(Some(since)),
+                ]);
+            }
             for (kind, vxid, xid, fast) in [
                 ("virtualxid", virtual_id.clone(), ScalarValue::NULL, 1),
                 ("transactionid", ScalarValue::NULL, ScalarValue::bigint(i64::from(id as u32)), 0),
@@ -224,11 +310,7 @@ impl Resolver<'_, '_> {
                 Exclusive => "ExclusiveLock",
                 AccessExclusive => "AccessExclusiveLock",
             };
-            let start = lock.waiting_since
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .and_then(|d| i64::try_from(d.as_micros()).ok())
-                .map(|us| ScalarValue::bigint(us))
-                .unwrap_or(ScalarValue::NULL);
+            let start = wait_start(lock.waiting_since);
             rows.push(vec![
                 text("relation"), ScalarValue::bigint(database.0.into()), ScalarValue::bigint(relation.into()),
                 ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
@@ -244,11 +326,57 @@ impl Resolver<'_, '_> {
         use SystemView::*;
         let reader = self.reader;
         let mut rows = Vec::new();
+        if view == AvailableExtensions {
+            for module in crate::NATIVE_EXTENSIONS {
+                let installed = reader.lookup::<Extension>(Oid(3081), module.name.as_bytes())?;
+                rows.push(vec![
+                    text(module.name), text(module.version),
+                    installed.map_or(ScalarValue::NULL, |row| text(row.extversion)),
+                    text(module.description),
+                ]);
+            }
+            return Ok(rows);
+        }
         if view == Locks {
             return self.lock_rows();
         }
-        // No column histograms are published to the catalog yet.
-        if view == Stats { return Ok(rows); }
+        if view == Stats {
+            use sql_types::postgres::acl::Privileges;
+            for stats in reader.all::<Statistic>()? {
+                let class = reader.require::<Class>(stats.starelid)?;
+                let attr = reader.require::<Attribute>(stats._key)?;
+                if attr.attisdropped != 0 || self.has_column_privilege(class.oid,
+                    Some(crate::AttributeColumn::Number(attr.attnum as i16)), role,
+                    Privileges::SELECT, Default::default())? != Some(true) {
+                    continue;
+                }
+                if class.relrowsecurity != 0 && !reader.superuser(role)?
+                    && (class.relforcerowsecurity != 0 || !reader.role_privilege(role, class.relowner, "USAGE")?) {
+                    continue;
+                }
+                let namespace = reader.require::<Namespace>(class.relnamespace)?;
+                // pg_stats exposes anyarray. Its actual element type is the
+                // analyzed attribute type for both MCVs and histogram bounds.
+                let array = |raw: String| match attr.atttypid.array_type() {
+                    Some(oid) => ScalarValue::polymorphic_array(raw.into_bytes().into(), oid),
+                    None => text(raw),
+                };
+                let (common, frequencies, histogram) = match stats.stakind1 {
+                    1 => (stats.stavalues1, stats.stanumbers1, stats.stavalues2),
+                    2 => (None, None, stats.stavalues1),
+                    _ => (None, None, None),
+                };
+                rows.push(vec![
+                    text(namespace.nspname), text(class.relname), text(attr.attname),
+                    ScalarValue::boolean(stats.stainherit != 0), ScalarValue::float(stats.stanullfrac.value()),
+                    ScalarValue::bigint(stats.stawidth), ScalarValue::float(stats.stadistinct.value()),
+                    common.map_or(ScalarValue::NULL, array), frequencies.map_or(ScalarValue::NULL, text),
+                    histogram.map_or(ScalarValue::NULL, array), ScalarValue::NULL, ScalarValue::NULL,
+                    ScalarValue::NULL, ScalarValue::NULL,
+                ]);
+            }
+            return Ok(rows);
+        }
         if view == UserMappings {
             for mapping in reader.all::<UserMapping>()? {
                 let server = reader.require::<ForeignServer>(mapping.umserver)?;
@@ -283,6 +411,12 @@ impl Resolver<'_, '_> {
             return Ok(rows);
         }
         let database = text(reader.require::<Database>(Oid(reader.db.0))?.datname);
+        if view == InfoColumnUdtUsage {
+            return self.column_udt_usage(role, database);
+        }
+        if matches!(view, InfoDomains | InfoDomainConstraints | InfoCheckConstraints | InfoColumnDomainUsage) {
+            return self.domain_metadata(view, role, database);
+        }
         let schemas = reader.all::<Namespace>()?;
         if view == InfoSchemata {
             for schema in schemas {
@@ -364,6 +498,9 @@ impl Resolver<'_, '_> {
                         yes_no(capabilities.events.inserts()),
                     ]);
                 }
+                (InfoTriggers, "r" | "p" | "v") if c.relhastriggers != 0 && self.path.can_access(&schema.nspname) => {
+                    self.trigger_rows(&c, role, &database, &ns, &mut rows)?;
+                }
                 (InfoViews, "v") => {
                     let capabilities = writes.get(reader, &c)?;
                     rows.push(vec![
@@ -381,6 +518,33 @@ impl Resolver<'_, '_> {
                         yes_no(capabilities.triggers.deletes()),
                         yes_no(capabilities.triggers.inserts()),
                     ]);
+                }
+                (InfoColumnColumnUsage, "r" | "p") => {
+                    if c.oid < Oid(FIRST) || !self.has_role_id(role, c.relowner, "USAGE")? {
+                        continue;
+                    }
+                    let attrs = reader.attributes(c.oid)?;
+                    for generated in attrs.iter().filter(|a| a.attisdropped == 0 && !a.attgenerated.is_empty()) {
+                        let default = reader.attribute_default(c.oid, generated.attnum)?;
+                        // The default also depends on its own target. Only other
+                        // columns referenced by the generation expression count.
+                        let sources: std::collections::BTreeSet<_> = reader
+                            .outgoing(ObjectAddress::default_expr(default.oid))?
+                            .into_iter()
+                            .filter(|d| d.refclassid == Class::DEF.oid && d.refobjid == c.oid)
+                            .map(|d| d.refobjsubid)
+                            .collect();
+                        for source in &attrs {
+                            if source.attisdropped == 0 && source.attnum != generated.attnum
+                                && sources.contains(&source.attnum)
+                            {
+                                rows.push(vec![
+                                    database.clone(), ns.clone(), name.clone(),
+                                    text(&source.attname), text(&generated.attname),
+                                ]);
+                            }
+                        }
+                    }
                 }
                 (InfoColumns, "r" | "p" | "v") => {
                     let capabilities = writes.get(reader, &c)?;

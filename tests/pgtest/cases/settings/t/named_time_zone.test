@@ -1,0 +1,22 @@
+--disable_query_log
+SET TIME ZONE "Asia/Shanghai";
+SHOW TIME ZONE;
+SELECT '2025-01-01 00:00+00'::timestamptz AS local_time;
+BEGIN;
+SET LOCAL TIME ZONE 'America/New_York';
+SHOW TIME ZONE;
+SELECT ts AS instant, ts::timestamp AS wall_time, ts::text AS rendered FROM (VALUES
+  ('2024-01-01 12:00+00'::timestamptz), ('2024-07-01 12:00+00'::timestamptz)) v(ts) ORDER BY ts;
+SELECT '2024-03-10 02:30'::timestamptz AS gap, '2024-11-03 01:30'::timestamptz AS fold;
+SELECT '2024-03-10 02:30'::timestamp::timestamptz AS gap, '2024-11-03 01:30'::timestamp::timestamptz AS fold;
+SELECT '2024-03-09 12:00-05'::timestamptz + interval '1 day' AS tomorrow;
+SELECT now()::timestamp = localtimestamp AS same_local, current_date = localtimestamp::date AS same_date;
+SELECT 'infinity'::timestamptz AS forever;
+ROLLBACK;
+SHOW TIME ZONE;
+SET TIME ZONE 'Asia/Kathmandu';
+SELECT '2025-01-01 00:00+00'::timestamptz AS offset_time;
+--error 22023
+SET TIME ZONE 'Unknown/Central';
+SHOW TIME ZONE;
+RESET TIME ZONE;

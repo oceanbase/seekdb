@@ -1,0 +1,19 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table things(k int unique, v int);
+create temp table notes(k bigint, body text);
+insert into things values(1,10),(null,20),(2,30);
+insert into notes values(1,'a'),(1,'b'),(null,'c'),(3,'d');
+analyze things;
+analyze notes;
+explain (costs off)
+select * from things a join things b on a.k=b.k left join notes n on a.k=n.k;
+select * from things a join things b on a.k=b.k left join notes n on a.k=n.k;
+explain (costs off)
+select * from things a join things b on a.k=b.k left join notes n on b.k=n.k;
+select a.v,b.k,n.body from things a join things b on a.k=b.k left join notes n on b.k=n.k;
+select a.v,b.k,n.body from things a join things b on a.k=b.k and b.v>10 left join notes n on a.k=n.k;
+select a.v,b.k,n.body from things a left join things b on a.k=b.k left join notes n on a.k=n.k;
+reset enable_hashjoin;
+reset enable_mergejoin;

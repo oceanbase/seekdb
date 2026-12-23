@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT avg(x), var_pop(x), stddev_samp(x) FROM (VALUES(7000000000005::float8),(7000000000007::float8)) v(x);
+SELECT avg(x), stddev(x), var_samp(x), var_pop(x) FROM (VALUES (2::float4),(4::float4),(NULL)) v(x);
+SELECT var_pop('Infinity'::float8), var_samp('Infinity'::float4), stddev_pop('NaN'::float4);
+SELECT any_value(x), any_value(y), regr_count(y,x), regr_slope(y,x), regr_intercept(y,x), corr(y,x)
+FROM (VALUES (NULL,10::float8), (1::float8,2), (2,4), (3,NULL)) p(x,y);
+SELECT regr_count(x,y), regr_sxx(x,y), regr_avgx(x,y), covar_samp(x,y), regr_slope(x,y) FILTER (WHERE x>1)
+FROM (VALUES (1::float8, 20::float8),(2,4),(3,6)) v(x,y);
+SELECT corr(0.09, i), regr_r2(0.09, i), corr(i,0.09), regr_r2(i,0.09) FROM generate_series(1,30) i;
+SELECT float8_accum('{2,3,0.5}', 3), float8_combine('{1,1,0}','{1,2,0}');
+SELECT float8_regr_combine('{1,5,0,10,0,0,5,10}', '{1,7,0,14,0,0,7,14}');
+SELECT float8_regr_combine('{1,Infinity,NaN,1,0,NaN,Infinity,1}', '{1,1,0,1,0,0,1,1}');
+--error 22003
+SELECT float8_regr_combine('{1,1e308,0,1,0,0,1e308,1}', '{1,-1e308,0,1,0,0,-1e308,1}');

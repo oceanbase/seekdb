@@ -1,0 +1,20 @@
+--disable_query_log
+select 3.789 ^ 35.0000000000000000, power(1.2,345), pow(0.12,-20), numeric_power(32.1,9.8);
+select 1.000000000123 ^ (-2147483648), (-1.0)^1000000000000001, 0.0^0.0;
+select round(((1 - 1.500012345678e-1000) ^ 1.45e1003) * 1e1000);
+select exp(1.0::numeric(71,70)), ln(0.99949452), log(3.4634998359873254962349856073435545);
+select numeric_exp(0.123), numeric_ln(123.45), log10(100.0), log(0.99923, 4.58934e34), numeric_log(2.0,8.0);
+select numeric_inc(1.2300), trim_scale((0.1 - 2e-16383) * (0.1 - 3e-16383));
+select 'NaN'::numeric ^ 0, 1 ^ 'NaN'::numeric, exp('-inf'::numeric), '-inf'::numeric ^ 3;
+--error 2201F
+select 0.0 ^ (-12.34);
+--error 2201F
+select (-12.34) ^ 1.2;
+--error 2201E
+select log(-12.34);
+--error 2201E
+select ln(0.0);
+--error 22012
+select log(1.0,1.2);
+--error 22003
+select 10.0 ^ 2147483647;

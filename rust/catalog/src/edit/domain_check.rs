@@ -20,16 +20,53 @@ use std::collections::BTreeSet;
 
 pub struct DomainCheck {
     pub name: Option<String>,
-    pub expression: query::Expr,
+    /// None denotes a domain NOT NULL constraint, which has no conbin.
+    pub expression: Option<query::Expr>,
     pub validated: bool,
 }
 
 pub struct DomainValidation {
     pub scans: Vec<(crate::Relation, Vec<usize>)>,
-    pub check: crate::Check,
+    /// As in DomainCheck, a NOT NULL validation has no expression.
+    pub check: Option<crate::Check>,
 }
 
 impl CatalogEdit<'_> {
+    /// Capture the predicate before the old attribute types disappear.
+    pub fn domain_checks_for_fields(
+        &self, relation: Oid, fields: impl Iterator<Item = i64>,
+    ) -> Result<Vec<(StoredCheck, sql_types::SqlType)>, Error> {
+        let read = self.writer().read;
+        let mut checks = Vec::new();
+        let mut seen = BTreeSet::new();
+        for field in fields {
+            for dep in read.incoming(ObjectAddress::column(relation, field)?)? {
+                if dep.classid != Constraint::DEF.oid || !seen.insert(dep.objid) { continue; }
+                let row = read.require::<Constraint>(dep.objid)?;
+                if row.contypid == Oid::INVALID || row.contype != "c" { continue; }
+                let (expr, refs) = read.domain_check_definition(&row)?;
+                let resolver = read.resolver();
+                let sql = resolver.render_domain_check(&expr, false)?;
+                let ty = resolver.domain_type(row.contypid)?.ok_or(Error::InvalidCatalog)?;
+                checks.push((StoredCheck { row, refs, sql }, ty));
+            }
+        }
+        Ok(checks)
+    }
+
+    pub fn replace_domain_check(&self, stored: StoredCheck, expression: query::Expr) -> Result<(), Error> {
+        let w = self.writer();
+        let mut next = stored.row.clone();
+        let resolver = w.read.resolver();
+        let ty = resolver.domain_type(next.contypid)?.ok_or(Error::InvalidCatalog)?;
+        let (bytes, refs) = query::codec::encode_domain_check(expression, ty.base_type().clone(), &resolver)
+            .map_err(|_| Error::UnsupportedConstraint)?;
+        if refs != stored.refs { return Err(Error::UnsupportedConstraint); }
+        next.conbin = Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?);
+        w.change(Some(&stored.row), Some(&next))?;
+        w.invalidate_domain_users(next.contypid)
+    }
+
     pub(super) fn insert_domain_check(
         &self,
         domain: &TypeDefinition,
@@ -37,7 +74,8 @@ impl CatalogEdit<'_> {
         check: DomainCheck,
     ) -> Result<Constraint, Error> {
         let w = self.writer();
-        let generated = format!("{}_check", domain.typname);
+        let suffix = if check.expression.is_some() { "check" } else { "not_null" };
+        let generated = format!("{}_{suffix}", domain.typname);
         let conname = w.available_name(
             domain.typnamespace,
             domain.oid,
@@ -47,16 +85,20 @@ impl CatalogEdit<'_> {
             None,
         )?;
         let oid = w.oid()?;
-        let (bytes, refs) =
-            query::codec::encode_domain_check(check.expression, base.clone(), &w.read.resolver())
+        let (conbin, refs) = if let Some(expr) = check.expression {
+            let (bytes, refs) = query::codec::encode_domain_check(expr, base.clone(), &w.read.resolver())
                 .map_err(|_| Error::UnsupportedConstraint)?;
-        self.lock_references(&refs)?;
+            self.lock_references(&refs)?;
+            (Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?), refs)
+        } else {
+            (None, query::codec::References::default())
+        };
         check_name(&conname)?;
         let row = Constraint {
             oid,
             conname,
             connamespace: domain.typnamespace,
-            contype: "c".into(),
+            contype: if conbin.is_some() { "c" } else { "n" }.into(),
             contypid: domain.oid,
             conrelid: Oid::INVALID,
             conindid: Oid::INVALID,
@@ -67,7 +109,7 @@ impl CatalogEdit<'_> {
             confrelid: Oid::INVALID,
             confkey: None,
             confupdtype: String::new(),
-            confdeltype: String::new(),
+            confdeltype: String::new(), confdelsetcols: None,
             confmatchtype: String::new(),
             connoinherit: 0,
             conexclop: None,
@@ -76,7 +118,7 @@ impl CatalogEdit<'_> {
             coninhcount: 0,
             conenforced: 1,
             convalidated: check.validated.into(),
-            conbin: Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?),
+            conbin,
         };
         w.insert(&row)?;
         let owner = ObjectAddress::constraint(oid);
@@ -109,10 +151,29 @@ impl CatalogEdit<'_> {
     ) -> Result<Option<ObjectAddress>, Error> {
         let domain = self.owned_scalar_type(oid, true)?;
         match self.domain_constraint(&domain, name) {
-            Ok(row) => Ok(Some(ObjectAddress::constraint(row.oid))),
+            Ok(row) => {
+                let w = self.writer();
+                if row.contype == "n" {
+                    let mut next = domain.clone();
+                    next.typnotnull = 0;
+                    w.change(Some(&domain), Some(&next))?;
+                }
+                w.invalidate_domain_users(oid)?;
+                Ok(Some(ObjectAddress::constraint(row.oid)))
+            }
             Err(Error::DomainConstraintNotFound(..)) if if_exists => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub fn domain_not_null_for_drop(&self, oid: Oid) -> Result<Option<ObjectAddress>, Error> {
+        let domain = self.owned_scalar_type(oid, true)?;
+        if domain.typnotnull == 0 {
+            return Ok(None);
+        }
+        let row = self.writer().read.children::<Constraint>(Oid(2666), oid)?
+            .into_iter().find(|c| c.contype == "n").ok_or(Error::InvalidCatalog)?;
+        self.domain_check_for_drop(oid, &row.conname, false)
     }
 
     pub fn stage_domain_check(
@@ -127,6 +188,14 @@ impl CatalogEdit<'_> {
             .resolver()
             .domain_type(oid)?
             .ok_or(Error::InvalidCatalog)?;
+        if check.expression.is_none() {
+            if domain.typnotnull != 0 {
+                return Ok(None);
+            }
+            let mut next = domain.clone();
+            next.typnotnull = 1;
+            w.change(Some(&domain), Some(&next))?;
+        }
         let row = self.insert_domain_check(&domain, ty.base_type(), check)?;
         let validation = self.domain_validation(&domain, &row, true)?;
         w.invalidate_domain_users(oid)?;
@@ -171,6 +240,21 @@ impl CatalogEdit<'_> {
         }
         let mut tables = std::collections::BTreeMap::<Oid, BTreeSet<Oid>>::new();
         for dep in users {
+            if row.convalidated != 0 && dep.classid == TypeDefinition::DEF.oid {
+                let ty = read.require::<TypeDefinition>(dep.objid)?;
+                if ty.typelem == dep.refobjid
+                    || (ty.typtype == "r" && read.require::<RangeDefinition>(ty.oid)?.rngsubtype == dep.refobjid)
+                {
+                    // An enclosing array or range does not expose the domain
+                    // as a column slot for heap validation.
+                    let subtype = read.require::<TypeDefinition>(dep.refobjid)?;
+                    for user in read.type_references(ty.oid)? {
+                        if user.classid == Class::DEF.oid && user.objsubid > 0 {
+                            read.reject_stored_domain_field(&subtype, &user)?;
+                        }
+                    }
+                }
+            }
             if dep.classid == Class::DEF.oid && dep.objsubid > 0 {
                 tables.entry(dep.objid).or_default().insert(dep.refobjid);
             }
@@ -213,12 +297,27 @@ impl CatalogEdit<'_> {
         if scans.is_empty() {
             return Ok(None);
         }
-        let check = read.compile_domain_check(row, 0, &domain.typname)?;
+        let check = (row.contype != "n")
+            .then(|| read.compile_domain_check(row, 0, &domain.typname)).transpose()?;
         Ok(Some(DomainValidation { scans, check }))
     }
 }
 
 impl Reader<'_> {
+    fn reject_stored_domain_field(self, domain: &TypeDefinition, dep: &Dependency) -> Result<Class, Error> {
+        let outer = self.require::<Class>(dep.objid)?;
+        if outer.relkind == "r" {
+            let attr = self.require::<Attribute>(
+                (i64::from(outer.oid) << 16) | i64::from(dep.objsubid),
+            )?;
+            return Err(Error::CompositeTypeInUse(
+                domain.typname.clone(),
+                format!(r#"column "{}.{}""#, outer.relname, attr.attname),
+            ));
+        }
+        Ok(outer)
+    }
+
     // A field embedded in a stored record has no independent column slot.
     // An unused descriptor or a view alone does not require a heap scan.
     fn check_enclosing_types(
@@ -240,16 +339,7 @@ impl Reader<'_> {
                 if dep.classid != Class::DEF.oid || dep.objsubid == 0 {
                     continue;
                 }
-                let outer = self.require::<Class>(dep.objid)?;
-                if outer.relkind == "r" {
-                    let attr = self.require::<Attribute>(
-                        (i64::from(outer.oid) << 16) | i64::from(dep.objsubid),
-                    )?;
-                    return Err(Error::CompositeTypeInUse(
-                        domain.typname.clone(),
-                        format!(r#"column "{}.{}""#, outer.relname, attr.attname),
-                    ));
-                }
+                let outer = self.reject_stored_domain_field(domain, &dep)?;
                 pending.push(outer.oid);
             }
         }

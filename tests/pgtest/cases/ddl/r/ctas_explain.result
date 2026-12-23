@@ -1,0 +1,24 @@
+QUERY PLAN
+ProjectSet
+  ->  Result
+skipped
+t
+QUERY PLAN
+ProjectSet (actual rows=4.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+count	sum
+4	14
+QUERY PLAN
+ProjectSet (never executed)
+  ->  Result (never executed)
+count
+0
+QUERY PLAN
+ProjectSet (actual rows=5.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+count
+5
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+id
+1

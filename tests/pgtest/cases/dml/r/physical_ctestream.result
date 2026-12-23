@@ -1,0 +1,22 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3,"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["sink.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3,"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["side.k"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"side","Schema":"pg_temp","Subplan Name":"CTE ins"},{"Actual Loops":3,"Actual Rows":1.0,"Alias":"ins","CTE Name":"ins","Node Type":"CTE Scan","Output":["ins.k"],"Parent Relationship":"Outer"}],"Relation Name":"sink","Schema":"pg_temp"}}]
+k
+1
+2
+3
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["sink.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2,"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["side.k"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"s","Node Type":"Values Scan","Output":["s.k"],"Parent Relationship":"Outer"}],"Relation Name":"side","Schema":"pg_temp","Subplan Name":"CTE ins"},{"Actual Loops":2,"Actual Rows":1.0,"Alias":"ins","CTE Name":"ins","Node Type":"CTE Scan","Output":["ins.k"],"Parent Relationship":"Outer"}],"Relation Name":"sink","Schema":"pg_temp"}}]
+k
+1
+2
+3
+4
+5
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["sink.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0,"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["k"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"side","Index Cond":"(side.k = 99)","Index Name":"side_pkey","Node Type":"Index Scan","Output":["side.ctid"],"Parent Relationship":"Outer","Relation Name":"side","Scan Direction":"Forward","Schema":"pg_temp"}],"Relation Name":"side","Schema":"pg_temp","Subplan Name":"CTE del"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"del","CTE Name":"del","Node Type":"CTE Scan","Output":["del.k"],"Parent Relationship":"Outer"}],"Relation Name":"sink","Schema":"pg_temp"}}]
+k
+1
+2
+3
+4
+5

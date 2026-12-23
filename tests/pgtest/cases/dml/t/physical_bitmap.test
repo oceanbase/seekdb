@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create table locators(k int,v int);
+insert into locators select (i*73)%10000,(i*67)%10000 from generate_series(0,9999) i;
+create index locators_k on locators(k);
+analyze locators;
+explain (costs off) select k,v from locators where k<3;
+explain (format json) select k,v from locators where k<3;
+explain (analyze,format json) select k,v from locators where k<3;
+explain (analyze,format json) select k,v from locators where k<3 limit 1;
+explain (analyze,format json) select k,v from locators where k<3 and v>0;
+explain (analyze, timing off, costs off, buffers off, summary off) select k,v from locators where k<3 limit 1;
+select k,v from locators where k<3 order by 1;
+rollback;

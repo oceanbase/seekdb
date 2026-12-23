@@ -1,0 +1,32 @@
+--disable_query_log
+begin;
+create temp table demo(k int);
+insert into demo values(1),(2);
+explain (analyze, verbose, timing off, costs off, summary off, buffers off) select sum(k),max(k) from demo;
+--delimiter //
+create function report_totals() returns setof text language plpgsql as $$
+declare plan_line text;
+begin
+  for plan_line in
+    explain (analyze, verbose, timing off, costs off, summary off, buffers off)
+    select sum(k),max(k) from demo
+  loop
+    return next plan_line;
+  end loop;
+end;
+$$//
+--delimiter ;
+select * from report_totals();
+--delimiter //
+create function report_dynamic() returns setof text language plpgsql as $$
+declare plan_line text;
+begin
+  for plan_line in execute 'explain (analyze, verbose, timing off, costs off, summary off, buffers off) select sum(k),max(k) from demo'
+  loop
+    return next plan_line;
+  end loop;
+end;
+$$//
+--delimiter ;
+select * from report_dynamic();
+rollback;

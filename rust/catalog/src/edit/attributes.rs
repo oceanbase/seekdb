@@ -26,6 +26,10 @@ pub struct RevisionDependencies {
 }
 
 impl RevisionDependencies {
+    pub fn affects_indexes(&self, table: &Table) -> bool {
+        table.indexes.iter().any(|index| self.indexes.contains(&index.oid))
+    }
+
     pub fn has_statistics_changes(&self) -> bool {
         !self.statistics.is_empty()
     }
@@ -50,6 +54,7 @@ impl CatalogEdit<'_> {
         edit: ColumnTarget<'_>,
         schema: &VersionedColumns,
         cascade: &std::collections::BTreeSet<u64>,
+        dropped_requirements: &BTreeSet<u64>,
         changes_value: impl Fn(u64) -> bool,
     ) -> Result<RevisionDependencies, Error> {
         let read = self.writer().read;
@@ -87,12 +92,16 @@ impl CatalogEdit<'_> {
                     if dep.classid == Class::DEF.oid {
                         impact.indexes.insert(dep.objid);
                     } else if dep.classid == Statistics::DEF.oid {
-                        impact.statistics.insert(dep.objid);
+                        // A field selection on another table's composite column
+                        // also depends on this attribute, but is bound to that table.
+                        if read.require::<Statistics>(dep.objid)?.stxrelid == oid {
+                            impact.statistics.insert(dep.objid);
+                        }
                     } else if dep.classid == Constraint::DEF.oid {
                         let row = read.require::<Constraint>(dep.objid)?;
                         match row.contype.as_str() {
                             "f" => impact.foreign_keys.insert(row.oid),
-                            "c" => impact.checks.insert(row.oid),
+                            "c" if row.conrelid == oid => impact.checks.insert(row.oid),
                             "x" => impact.indexes.insert(row.conindid),
                             _ => false,
                         };
@@ -109,9 +118,9 @@ impl CatalogEdit<'_> {
                     DropBehavior::Restrict,
                 ));
             }
-            if !old.definition.nullable && new.definition.nullable {
+            if !old.definition.nullable && (new.definition.nullable || (!edit.inherited() && dropped_requirements.contains(&old.definition.storage.id))) {
                 for index in read.children::<IndexEntry>(Oid(2678), oid)? {
-                    if index.indisreplident != 0 && super::adopt_index::attributes(&index)?
+                    if new.definition.nullable && index.indisreplident != 0 && super::adopt_index::attributes(&index)?
                         .into_iter().take(index.indnkeyatts as usize).any(|key| i64::from(key) == num)
                     {
                         return Err(Error::ReplicaColumnRequired(
@@ -168,6 +177,9 @@ impl CatalogEdit<'_> {
             let owner = reader.require::<Class>(oid)?;
             self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessShare)?;
         }
+        for &oid in &refs.operators {
+            self.lock_operator(oid, catalog_storage::ObjectLockMode::AccessShare)?;
+        }
         for &oid in &refs.procedures {
             self.lock_procedure(oid, catalog_storage::ObjectLockMode::AccessShare)?;
         }
@@ -212,6 +224,12 @@ impl CatalogEdit<'_> {
         for (index, (old, column)) in previous.iter().zip(columns).enumerate() {
             let mut next = Attribute::table_column(class, index + 1, column, Some(old))?;
             next.attnotnull = old.attnotnull;
+            // A new generation expression is bound after this layout is
+            // staged. Its pg_attrdef row is temporarily absent.
+            if !old.attgenerated.is_empty() && next.atthasdef == 0 {
+                next.attgenerated.clone_from(&old.attgenerated);
+                next.atthasdef = old.atthasdef;
+            }
             if &next != old {
                 return Err(Error::UnsupportedConstraint);
             }
@@ -248,6 +266,14 @@ impl CatalogEdit<'_> {
         } else {
             writer.read.attributes(class.oid)?
         };
+        // Deletions are already visible here. A replacement may leave
+        // attnotnull unchanged even though its old pg_constraint row is gone.
+        let retained: BTreeSet<_> = if previous.iter().any(|a| a.attnotnull != 0) {
+            writer.read.children::<Constraint>(Oid(2665), class.oid)?.into_iter()
+                .filter(|c| c.contype == "n").map(|c| c.conkey).collect()
+        } else {
+            BTreeSet::new()
+        };
         for (i, column) in schema
             .columns
             .iter()
@@ -256,18 +282,24 @@ impl CatalogEdit<'_> {
         {
             let old = previous.get(i);
             let a = Attribute::table_column(class, i + 1, column, old)?;
+            if old.is_some_and(|prev| prev.attisdropped == 0 && (a.attisdropped != 0
+                || (prev.atttypid, prev.atttypmod, prev.attcollation)
+                    != (a.atttypid, a.atttypmod, a.attcollation))) {
+                if let Some(stats) = writer.read.get::<Statistic>(a._key)? {
+                    writer.remove(&stats)?;
+                }
+            }
             if a.attisdropped == 0
                 && old.is_some_and(|prev| {
                     (prev.atttypid, prev.atttypmod, prev.attcollation)
                         != (a.atttypid, a.atttypmod, a.attcollation)
                 })
-                && writer
-                    .read
-                    .incoming(ObjectAddress::column(class.oid, a.attnum)?)?
-                    .iter()
-                    .any(|dep| dep.classid == Rewrite::DEF.oid)
             {
-                return Err(Error::ColumnUsedByView);
+                let dependencies = writer.read.incoming(ObjectAddress::column(class.oid, a.attnum)?)?;
+                if let Some(dep) = dependencies.iter().find(|dep| dep.classid == Rewrite::DEF.oid) {
+                    let rule = self.resolver().describe_object(dep.classid, dep.objid, 0)?.ok_or(Error::InvalidCatalog)?;
+                    return Err(Error::ColumnUsedByView(rule, a.attname));
+                }
             }
             if a.attisdropped == 0 && old.is_none_or(|old| old.atttypid != a.atttypid) {
                 if let Some(builtin) = sql_types::postgres::Oid::as_builtin(a.atttypid) {
@@ -299,7 +331,8 @@ impl CatalogEdit<'_> {
             if a.attisdropped != 0 {
                 continue;
             }
-            let was_required = old.is_some_and(|o| o.attisdropped == 0 && o.attnotnull != 0);
+            let was_required = old.is_some_and(|o| o.attisdropped == 0 && o.attnotnull != 0
+                && retained.contains(&format!("{{{}}}", o.attnum)));
             let required = a.attnotnull != 0 && a.attisdropped == 0;
             if required && !was_required {
                 let local = names.iter().find(|n| n.column == a.attname.as_bytes());
@@ -327,7 +360,9 @@ impl CatalogEdit<'_> {
                 writer.insert(&Constraint {
                     conislocal: (!inherited || (parent_names.is_some() && local.is_some())).into(),
                     coninhcount: inherited.into(),
-                    convalidated: local.or(parent).is_none_or(|n| n.validated).into(),
+                    // CREATE starts with no historical rows, even if LIKE or
+                    // an ancestor supplied an unvalidated constraint.
+                    convalidated: (class._revision == 1 || local.or(parent).is_none_or(|n| n.validated)).into(),
                     conbin: None,
                     oid,
                     conname,
@@ -336,7 +371,7 @@ impl CatalogEdit<'_> {
                     conrelid: class.oid,
                     condeferrable: 0, condeferred: 0, conperiod: 0, conenforced: 1,
                     conparentid: Oid::INVALID, confrelid: Oid::INVALID,
-                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confdelsetcols: None, confmatchtype: String::new(),
                     contypid: Oid::INVALID, conexclop: None, conkey: format!("{{{}}}", a.attnum), connoinherit: no_inherit.into(),
                 conindid: Oid::INVALID,
                 })?;

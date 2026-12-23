@@ -5,6 +5,8 @@ a	id	other
 1	10	12
 2	15	17
 3	20	22
+Warnings:
+NOTICE	00000	drop cascades to column other of table items
 a
 1
 2

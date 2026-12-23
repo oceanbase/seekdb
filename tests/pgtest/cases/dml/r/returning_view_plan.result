@@ -1,0 +1,15 @@
+QUERY PLAN
+Update on public.plan_dest
+  Output: plan_dest.a, plan_dest.b
+  ->  Seq Scan on public.plan_dest
+        Output: (plan_dest.b + 1), plan_dest.ctid
+QUERY PLAN
+Delete on public.plan_dest
+  Output: plan_dest.a, (plan_dest.b + 1)
+  ->  Seq Scan on public.plan_dest
+        Output: plan_dest.ctid
+QUERY PLAN
+Insert on public.plan_dest
+  Output: plan_dest.a, plan_dest.b
+  ->  Result
+        Output: 1, 3

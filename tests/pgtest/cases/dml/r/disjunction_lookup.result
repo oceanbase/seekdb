@@ -15,3 +15,13 @@ count
 4
 count
 2
+QUERY PLAN
+Sort
+  Sort Key: l.id, r.id
+  ->  Hash Left Join
+        Hash Cond: ((r.k = l.x) OR (r.k = l.y))
+        ->  Seq Scan on l_keys l
+        ->  Hash
+              ->  Seq Scan on r_keys r
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":5.0,"Node Type":"Sort","Output":["l.id","r.id"],"Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Hash Cond":"((r.k = l.x) OR (r.k = l.y))","Join Type":"Left","Node Type":"Hash Join","Output":["l.id","r.id"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"l","Node Type":"Seq Scan","Output":["l.id","l.x","l.y","l.z"],"Parent Relationship":"Outer","Relation Name":"l_keys","Schema":"public"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Output":["r.id","r.k"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"r","Node Type":"Seq Scan","Output":["r.id","r.k"],"Parent Relationship":"Outer","Relation Name":"r_keys","Schema":"public"}]}]}],"Sort Key":["l.id","r.id"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]

@@ -1,0 +1,66 @@
+installed
+0
+relname	amname	opcname	opcintype	opckeytype	atttypid
+test_gin	gin	gin_trgm_ops	25	23	23
+test_gin_body	gin	gin_trgm_ops	25	23	23
+test_gin_plain	gin	gin_trgm_ops	25	23	23
+definition
+CREATE INDEX test_gin ON public.text_items USING gin (lower(title) trig.gin_trgm_ops)
+QUERY PLAN
+Bitmap Heap Scan on text_items
+  Recheck Cond: (lower(title) ~~ '%abc%'::text)
+  ->  Bitmap Index Scan on test_gin
+        Index Cond: (lower(title) ~~ '%abc%'::text)
+QUERY PLAN
+Bitmap Heap Scan on text_items
+  Recheck Cond: (title ~~* '%ABC%'::text)
+  ->  Bitmap Index Scan on test_gin_plain
+        Index Cond: (title ~~* '%ABC%'::text)
+QUERY PLAN
+Bitmap Heap Scan on text_items
+  Recheck Cond: (lower(COALESCE(body, ''::text)) ~~ '%abc%'::text)
+  ->  Bitmap Index Scan on test_gin_body
+        Index Cond: (lower(COALESCE(body, ''::text)) ~~ '%abc%'::text)
+id
+2
+4
+6
+id
+2
+4
+6
+id
+1
+3
+7
+id
+4
+id
+6
+id
+7
+id
+7
+id
+4
+6
+id
+1
+6
+8
+id
+4
+6
+id
+2
+3
+id
+3
+Warnings:
+NOTICE	00000	drop cascades to index test_gin_plain
+remaining
+0
+id
+2
+3
+9

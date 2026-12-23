@@ -21,6 +21,7 @@ use std::{cell::RefCell, sync::Arc};
 
 #[derive(Default)]
 pub struct ExpressionState {
+    pub(super) array_membership: crate::postgres::ArrayMembership,
     arguments: RefCell<Vec<Vec<ScalarValue>>>,
 }
 

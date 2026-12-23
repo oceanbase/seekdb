@@ -1,0 +1,23 @@
+--disable_query_log
+begin;
+explain (verbose,costs off) select array(select 3),array(select true),array(select 1::smallint);
+explain (analyze,verbose,format json) select (select true),(select true),(select false),(select null::int);
+explain (analyze,verbose,buffers off,timing off,summary off,costs off) select '003' union all select 4;
+explain (verbose,format json) select 7 <> all(select (select 4));
+create temp table args(k int);
+insert into args values (1),(3),(null);
+create function scale_value(n int) returns int language sql immutable strict as 'select $1 * 3';
+select scale_value(k) from args order by 1;
+explain (verbose,costs off) select scale_value(k) from args;
+explain (verbose,analyze,buffers off,costs off,timing off,summary off) select scale_value(k) from args;
+explain (verbose,analyze,format json) select scale_value(k) from args;
+create function sql_failure(n int) returns int language sql as 'select 6 / $1';
+create function pl_failure(n int) returns int language plpgsql as 'begin return 6 / n; end';
+explain (verbose,costs off) select sql_failure(k-1) from args;
+savepoint check_error;
+--error 22012
+explain (analyze,format json) select sql_failure(k-1) from args;
+rollback to check_error;
+--error 22012
+explain (analyze,format json) select pl_failure(k-1) from args;
+rollback;

@@ -1,0 +1,13 @@
+zoned	wall
+t	t
+Warnings:
+WARNING	22023	TIME(8) WITH TIME ZONE precision reduced to maximum allowed, 6
+WARNING	22023	TIMESTAMP(9) precision reduced to maximum allowed, 6
+same
+t
+t
+Warnings:
+WARNING	22023	TIME(12) precision reduced to maximum allowed, 6
+missing
+Warnings:
+WARNING	22023	TIMESTAMP(10) WITH TIME ZONE precision reduced to maximum allowed, 6

@@ -12,25 +12,73 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One-dimensional PostgreSQL arrays. Rows store canonical text. Element
+//! PostgreSQL arrays in row-major order. Rows store canonical text. Element
 //! nullability and the lower bound survive SQL evaluation and wire encoding.
+mod input;
+pub use input::ArrayInputError;
 use super::Oid;
 use std::fmt::{self, Write};
 
 impl Oid {
+    /// Fixed-width types such as point support subscripting without being
+    /// arrays for polymorphic type resolution or storage.
+    pub fn subscript_element(self) -> Option<Self> {
+        match self {
+            Self::POINT => Some(Self::FLOAT8),
+            _ => self.array_element(),
+        }
+    }
+
+    pub fn is_true_array(self) -> bool {
+        self.array_element().is_some() && !matches!(self, Self::INT2_VECTOR | Self::OID_VECTOR)
+    }
+
+    /// pg_proc.provariadic holds an element type, even when the
+    /// declared array belongs to a polymorphic family.
+    pub fn variadic_element(self) -> Option<Self> {
+        match self {
+            Self::ANYARRAY => Some(Self::ANYELEMENT),
+            Self::ANYCOMPATIBLEARRAY => Some(Self::ANYCOMPATIBLE),
+            Self::ANY => Some(Self::ANY),
+            _ => self.array_element(),
+        }
+    }
+
     pub fn array_element(self) -> Option<Self> {
         Some(match self {
+            Self::BIT_ARRAY => Self::BIT,
+            Self::VARBIT_ARRAY => Self::VARBIT,
+            Self::BOOL_ARRAY => Self::BOOL,
+            Self::BYTEA_ARRAY => Self::BYTEA,
+            Self::RECORD_ARRAY => Self::RECORD,
+            Self::JSON_ARRAY => Self::JSON,
+            Self::JSONB_ARRAY => Self::JSONB,
+            Self::JSONPATH_ARRAY => Self::JSONPATH,
+            Self::NUMERIC_ARRAY => Self::NUMERIC,
+            Self::INT2_VECTOR_ARRAY => Self::INT2_VECTOR,
+            Self::XID_ARRAY => Self::XID,
+            Self::OID_VECTOR_ARRAY => Self::OID_VECTOR,
+            Self::INTERVAL_ARRAY => Self::INTERVAL,
+            Self::TIMESTAMPTZ_ARRAY => Self::TIMESTAMPTZ,
+            Self::TIMESTAMP_ARRAY => Self::TIMESTAMP,
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
+            Self::INT4_RANGE_ARRAY => Self::INT4_RANGE,
+            Self::INT4_MULTIRANGE_ARRAY => Self::INT4_MULTIRANGE,
             Self::INT8_ARRAY => Self::INT8,
+            Self::TID_ARRAY => Self::TID,
+            Self::UUID_ARRAY => Self::UUID,
             Self::INET_ARRAY => Self::INET,
             Self::CIDR_ARRAY => Self::CIDR,
             Self::FLOAT4_ARRAY => Self::FLOAT4,
             Self::FLOAT8_ARRAY => Self::FLOAT8,
             Self::OID_ARRAY | Self::OID_VECTOR => Self::OID,
             Self::REGCLASS_ARRAY => Self::REGCLASS,
+            Self::REGTYPE_ARRAY => Self::REGTYPE,
             Self::CHAR_ARRAY => Self::CHAR,
             Self::TEXT_ARRAY => Self::TEXT,
+            Self::BPCHAR_ARRAY => Self::BPCHAR,
+            Self::VARCHAR_ARRAY => Self::VARCHAR,
             Self::NAME_ARRAY => Self::NAME,
             Self::ACLITEM_ARRAY => Self::ACLITEM,
             _ => return None,
@@ -38,14 +86,40 @@ impl Oid {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArrayDimension {
+    pub lower: i32,
+    pub len: i32,
+}
+
 #[derive(Debug)]
 pub struct Array {
-    pub lower: i32,
+    pub dimensions: Vec<ArrayDimension>,
     pub elements: Vec<Option<String>>,
 }
 
 impl Array {
-    /// Compare one-dimensional arrays element by element. A NULL element
+    pub const MAX_DIMENSIONS: usize = 6;
+
+    pub fn vector(lower: i32, elements: Vec<Option<String>>) -> Self {
+        let mut dimensions = Vec::new();
+        if !elements.is_empty() {
+            dimensions.push(ArrayDimension { lower, len: elements.len() as i32 });
+        }
+        Self { dimensions, elements }
+    }
+
+    pub fn lower(&self) -> i32 {
+        self.dimensions.first().map_or(1, |d| d.lower)
+    }
+
+    pub fn supports_order(ty: Oid) -> bool {
+        matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY
+            | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::BYTEA_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY
+            | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY | Oid::BOOL_ARRAY)
+    }
+
+    /// Compare arrays element by element. A NULL element
     /// sorts last. Dimensions and lower bounds break ties between equal prefixes.
     pub fn compare(&self, other: &Self, ty: Oid) -> Option<std::cmp::Ordering> {
         use std::cmp::Ordering;
@@ -56,13 +130,15 @@ impl Array {
                 (None, _) => Ordering::Greater,
                 (_, None) => Ordering::Less,
                 (Some(a), Some(b)) => match element {
-                    Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS =>
+                    Oid::BOOL => super::parse_boolean(a)?.cmp(&super::parse_boolean(b)?),
+                    Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS | Oid::REGTYPE =>
                         a.parse::<i64>().ok()?.cmp(&b.parse::<i64>().ok()?),
                     Oid::FLOAT4 | Oid::FLOAT8 => {
                         let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
                         a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
                     }
-                    Oid::TEXT => a.cmp(b),
+                    Oid::TID => super::TupleId::parse(a)?.packed().cmp(&super::TupleId::parse(b)?.packed()),
+                    Oid::TEXT | Oid::BYTEA | Oid::UUID | Oid::BIT | Oid::VARBIT => a.cmp(b),
                     _ => return None,
                 },
             };
@@ -70,102 +146,81 @@ impl Array {
                 return Some(order);
             }
         }
-        Some(self.elements.len().cmp(&other.elements.len()).then(self.lower.cmp(&other.lower)))
+        Some(self.elements.len().cmp(&other.elements.len())
+            .then(self.dimensions.len().cmp(&other.dimensions.len()))
+            .then_with(|| self.dimensions.iter().map(|d| d.len).cmp(other.dimensions.iter().map(|d| d.len)))
+            .then_with(|| self.dimensions.iter().map(|d| d.lower).cmp(other.dimensions.iter().map(|d| d.lower))))
     }
 
     pub fn parse(input: &str, ty: Oid) -> Option<Self> {
-        let element = ty.array_element()?;
-        let mut input = input.trim();
-        if matches!(ty, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-            let elements = input
-                .split_ascii_whitespace()
-                .map(|s| normalize(s, element).map(Some))
-                .collect::<Option<_>>()?;
-            return Some(Self { lower: 0, elements });
-        }
-        let bounds = if let Some(rest) = input.strip_prefix('[') {
-            let (bounds, body) = rest.split_once("]=")?;
-            let (lo, hi) = bounds.split_once(':')?;
-            input = body;
-            Some((lo.parse::<i32>().ok()?, hi.parse::<i32>().ok()?))
-        } else {
-            None
-        };
-        let mut chars = input
-            .strip_prefix('{')?
-            .strip_suffix('}')?
-            .trim()
-            .chars()
-            .peekable();
+        Self::try_parse(input, ty).ok()
+    }
+
+    pub fn try_parse(input:&str, ty:Oid) -> Result<Self, ArrayInputError> {
+        let element = ty.array_element().ok_or(ArrayInputError::Element)?;
         let mut elements = Vec::new();
-        while chars.peek().is_some() {
-            while chars.next_if(|c| c.is_whitespace()).is_some() {}
-            let quoted = chars.next_if_eq(&'"').is_some();
-            let mut escaped = false;
-            let mut value = String::new();
-            let mut end = 0;
-            while let Some(&c) = chars.peek() {
-                if quoted && c == '"' || !quoted && c == ',' {
-                    break;
+        let dimensions = Self::try_visit(input, ty, |item| {
+            elements.push(match item {
+                Some(value) => Some(normalize(value, element)?),
+                None => None,
+            });
+            Some(())
+        })?;
+        Ok(Self { dimensions, elements })
+    }
+
+    /// Visit unescaped elements with a single scratch buffer. The caller
+    /// converts each non-null value to the declared element type. Discard
+    /// partial output if the syntax, dimensions or visitor are invalid.
+    pub fn visit(
+        input: &str,
+        ty: Oid,
+        accept: impl FnMut(Option<&str>) -> Option<()>,
+    ) -> Option<Vec<ArrayDimension>> {
+        Self::try_visit(input, ty, accept).ok()
+    }
+
+    /// Write one element using the same quoting rules as the stored array.
+    pub fn write_element(f: &mut impl Write, value: Option<&str>) -> fmt::Result {
+        let Some(s) = value else {
+            f.write_str("NULL")?;
+            return Ok(());
+        };
+        if s.is_empty()
+            || s.eq_ignore_ascii_case("NULL")
+            || s.contains([',', '{', '}', '"', '\\'])
+            || s.contains(char::is_whitespace)
+        {
+            f.write_char('"')?;
+            for c in s.chars() {
+                if matches!(c, '"' | '\\') {
+                    f.write_char('\\')?;
                 }
-                chars.next();
-                if c == '\\' {
-                    escaped = true;
-                    value.push(chars.next()?);
-                } else {
-                    if !quoted && matches!(c, '"' | '{' | '}') {
-                        return None;
-                    }
-                    value.push(c);
-                    if !quoted && c.is_whitespace() {
-                        continue;
-                    }
-                }
-                end = value.len();
+                f.write_char(c)?;
             }
-            if quoted {
-                chars.next_if_eq(&'"')?;
-                while chars.next_if(|c| c.is_whitespace()).is_some() {}
-            } else {
-                value.truncate(end);
-                if value.is_empty() {
-                    return None;
-                }
-            }
-            elements.push(
-                if !quoted && !escaped && value.eq_ignore_ascii_case("NULL") {
-                    None
-                } else {
-                    Some(normalize(&value, element)?)
-                },
-            );
-            if let Some(next) = chars.next() {
-                if next != ',' || chars.peek().is_none() {
-                    return None;
-                }
-            }
+            f.write_char('"')?;
+        } else {
+            f.write_str(s)?;
         }
-        if let Some((lo, hi)) = bounds {
-            if hi < lo || i64::from(hi) - i64::from(lo) + 1 != elements.len() as i64 {
-                return None;
-            }
-        }
-        Some(Self {
-            lower: bounds.map_or(1, |b| b.0),
-            elements,
-        })
+        Ok(())
     }
 }
 
 fn normalize(s: &str, element: Oid) -> Option<String> {
     Some(match element {
+        Oid::INT2_VECTOR | Oid::OID_VECTOR => super::integer::vector(s, element.array_element()?).ok()?,
         Oid::INET | Oid::CIDR => super::Network::parse(s, element == Oid::CIDR)?.to_string(),
         Oid::FLOAT4 => super::FloatText(s.trim().parse::<f32>().ok()?).to_string(),
         Oid::FLOAT8 => super::FloatText(s.trim().parse::<f64>().ok()?).to_string(),
-        Oid::INT2 => s.trim().parse::<i16>().ok()?.to_string(),
-        Oid::INT4 => s.trim().parse::<i32>().ok()?.to_string(),
-        Oid::INT8 => s.trim().parse::<i64>().ok()?.to_string(),
-        Oid::OID | Oid::REGCLASS => s.trim().parse::<u32>().ok()?.to_string(),
+        Oid::BIT | Oid::VARBIT if !s.bytes().all(|b| matches!(b, b'0' | b'1')) => return None,
+        Oid::BOOL => if super::parse_boolean(s)? { "t" } else { "f" }.to_owned(),
+        Oid::INT2 => i16::try_from(super::integer::signed(s).ok()?).ok()?.to_string(),
+        Oid::INT4 => i32::try_from(super::integer::signed(s).ok()?).ok()?.to_string(),
+        Oid::INT8 => i64::try_from(super::integer::signed(s).ok()?).ok()?.to_string(),
+        Oid::TID => super::TupleId::parse(s)?.to_string(),
+        Oid::UUID => super::parse_uuid(s.as_bytes())?.to_string(),
+        Oid::OID | Oid::REGCLASS | Oid::REGTYPE => super::integer::oid(s).ok()?.to_string(),
+        Oid::NAME => s[..s.floor_char_boundary(63)].to_owned(),
         Oid::CHAR if s.len() > 1 => return None,
         _ => s.to_owned(),
     })
@@ -173,50 +228,32 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
 
 impl fmt::Display for Array {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.lower != 1 && !self.elements.is_empty() {
-            write!(
-                f,
-                "[{}:{}]=",
-                self.lower,
-                i64::from(self.lower) + self.elements.len() as i64 - 1
-            )?;
-        }
-        f.write_char('{')?;
-        for (index, element) in self.elements.iter().enumerate() {
-            if index != 0 {
-                f.write_char(',')?;
+        if self.dimensions.iter().any(|dim| dim.lower != 1) {
+            for dim in &self.dimensions {
+                write!(f, "[{}:{}]", dim.lower, i64::from(dim.lower) + i64::from(dim.len) - 1)?;
             }
-            let Some(s) = element else {
-                f.write_str("NULL")?;
-                continue;
-            };
-            if s.is_empty()
-                || s.eq_ignore_ascii_case("NULL")
-                || s.contains([',', '{', '}', '"', '\\'])
-                || s.contains(char::is_whitespace)
-            {
-                f.write_char('"')?;
-                for c in s.chars() {
-                    if matches!(c, '"' | '\\') {
-                        f.write_char('\\')?;
+            f.write_char('=')?;
+        }
+        fn level(f: &mut fmt::Formatter<'_>, dims: &[ArrayDimension], items: &mut std::slice::Iter<'_, Option<String>>) -> fmt::Result {
+            f.write_char('{')?;
+            if let Some((dim, rest)) = dims.split_first() {
+                for i in 0..dim.len {
+                    if i != 0 { f.write_char(',')?; }
+                    if rest.is_empty() {
+                        Array::write_element(f, items.next().ok_or(fmt::Error)?.as_deref())?;
+                    } else {
+                        level(f, rest, items)?;
                     }
-                    f.write_char(c)?;
                 }
-                f.write_char('"')?;
-            } else {
-                f.write_str(s)?;
             }
+            f.write_char('}')
         }
-        f.write_char('}')
+        level(f, &self.dimensions, &mut self.elements.iter())
     }
 }
 
 pub fn encode_text_array(values: impl IntoIterator<Item = String>) -> String {
-    Array {
-        lower: 1,
-        elements: values.into_iter().map(Some).collect(),
-    }
-    .to_string()
+    Array::vector(1, values.into_iter().map(Some).collect()).to_string()
 }
 
 pub fn decode_text_array(text: &str) -> Option<Vec<String>> {

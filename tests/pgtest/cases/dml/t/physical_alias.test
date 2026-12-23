@@ -1,0 +1,10 @@
+--disable_query_log
+begin;
+create temp table items(k int, cost int);
+insert into items values (1,10),(2,15),(3,20);
+analyze items;
+explain (verbose, costs off) select l."Price", r.cost from items l(id,"Price") join items r(fk) on r.fk=l.id where l."Price">10;
+explain (verbose, format json) select l."Price", r.cost from items l(id,"Price") join items r(fk) on r.fk=l.id where l."Price">10;
+explain (analyze, format json) select l."Price", r.cost from items l(id,"Price") join items r(fk) on r.fk=l.id where l."Price">10;
+select l."Price", r.cost from items l(id,"Price") join items r(fk) on r.fk=l.id where l."Price">10 order by 1;
+rollback;

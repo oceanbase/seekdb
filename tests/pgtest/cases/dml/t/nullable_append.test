@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TEMP TABLE base(i int);
+INSERT INTO base VALUES(4),(8),(9);
+ANALYZE base;
+EXPLAIN (VERBOSE,COSTS OFF) SELECT * FROM base b LEFT JOIN (SELECT text 'abc' UNION ALL SELECT text 'xyz') s(v) ON true WHERE s.v IS NULL;
+SELECT * FROM base b LEFT JOIN (SELECT text 'abc' UNION ALL SELECT text 'xyz') s(v) ON true WHERE s.v IS NULL;
+SELECT * FROM base b LEFT JOIN (SELECT text 'abc' UNION ALL SELECT NULL::text) s(v) ON b.i <> 8 WHERE s.v IS NULL ORDER BY 1;
+EXPLAIN (VERBOSE,COSTS OFF) SELECT 4 FROM base a LEFT JOIN (SELECT 7 AS x UNION ALL SELECT 8) s ON true LEFT JOIN LATERAL (SELECT s.x AS y FROM base b) ss ON true LEFT JOIN base c ON ss.y IS NULL;
+SELECT a.i,s.x,ss.y,c.i FROM base a LEFT JOIN (SELECT 7 AS x UNION ALL SELECT 8) s ON true LEFT JOIN LATERAL (SELECT s.x AS y FROM base b) ss ON true LEFT JOIN base c ON ss.y IS NULL ORDER BY 1,2,3,4;
+SELECT a.i,s.x,ss.y,c.i FROM base a LEFT JOIN (SELECT 7 AS x UNION ALL SELECT 8) s ON true LEFT JOIN LATERAL (SELECT s.x AS y FROM base b) ss ON a.i<>8 LEFT JOIN base c ON ss.y IS NULL ORDER BY 1,2,3,4;
+SET enable_memoize TO off;
+SELECT a.i,s.x,ss.y,c.i FROM base a LEFT JOIN (SELECT 7 AS x UNION ALL SELECT 8) s ON true LEFT JOIN LATERAL (SELECT s.x AS y FROM base b) ss ON a.i<>8 LEFT JOIN base c ON ss.y IS NULL ORDER BY 1,2,3,4;
+RESET enable_memoize;

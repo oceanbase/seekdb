@@ -1,0 +1,13 @@
+--disable_query_log
+BEGIN;
+CREATE FUNCTION v_add(s bigint,v bigint) RETURNS bigint LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1 + $2';
+CREATE AGGREGATE v_total(bigint) (sfunc=v_add,stype=bigint,initcond='0');
+CREATE TEMP TABLE v_data(n bigint);
+INSERT INTO v_data VALUES (2),(3),(3),(NULL);
+CREATE TEMP VIEW v1 AS SELECT v_total(DISTINCT n ORDER BY n) AS s FROM v_data;
+CREATE TEMP VIEW v2 AS SELECT n,v_total(n) OVER (ORDER BY n) AS s FROM v_data;
+SELECT * FROM v1;
+SELECT * FROM v2 ORDER BY n;
+SELECT replace(pg_get_viewdef('v1'::regclass),chr(10),' ');
+DROP VIEW v1,v2;
+ROLLBACK;

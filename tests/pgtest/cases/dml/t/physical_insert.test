@@ -1,0 +1,31 @@
+--disable_query_log
+create table dst(k int primary key, n int);
+create sequence inputs;
+select nextval('inputs');
+explain (verbose,costs off) insert into dst values (1, nextval('inputs')) returning k;
+explain (verbose,costs off,format json) insert into dst values (1, nextval('inputs')) returning k;
+select count(*),currval('inputs') from dst;
+begin;
+explain (analyze, verbose,costs off, timing off, buffers off, summary off) insert into dst values (1,nextval('inputs')) returning k;
+select * from dst;
+explain (analyze, verbose,costs off, timing off, buffers off, summary off,format json) insert into dst values (1,nextval('inputs')),(2,nextval('inputs')) on conflict do nothing returning k;
+select * from dst order by k;
+explain (analyze,costs off, timing off,buffers off,summary off) insert into dst values (1,5),(3,6) on conflict (k) do update set n=excluded.n;
+explain (analyze,costs off, timing off,buffers off,summary off,format json) insert into dst values (1,7),(2,8),(4,9) on conflict (k) do update set n=excluded.n where dst.n=5 returning k;
+select * from dst order by k;
+rollback;
+select count(*),currval('inputs') from dst;
+--error 23505
+explain (analyze,costs off, timing off,buffers off,summary off,format json) insert into dst values (1,11),(1,12);
+select count(*) from dst;
+explain (analyze,costs off, timing off,buffers off,summary off,format json) insert into dst values (2,22),(3,33);
+select * from dst order by k;
+--delimiter //
+create function skip_one() returns trigger language plpgsql as $$begin if new.k = 8 then return null; end if; return new; end$$//
+--delimiter ;
+create trigger skip before insert on dst for each row execute function skip_one();
+explain (analyze,costs off,timing off,buffers off,summary off) insert into dst values (8,88),(2,20),(9,90) on conflict do nothing returning k;
+select * from dst order by k;
+drop table dst;
+drop function skip_one();
+drop sequence inputs;

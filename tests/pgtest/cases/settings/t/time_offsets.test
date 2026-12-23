@@ -1,0 +1,6 @@
+--disable_query_log
+select '11:22-03'::timetz as western, '11:22:03.004+05:30'::timetz as eastern;
+select '23:59:59.9999999 PDT'::timetz as midnight, '23:59:60 UTC'::timetz as leap;
+--error 22008
+select '24:00:00.001 UTC'::timetz;
+select '11:22:00.12-03:30:15'::timetz as fractional;

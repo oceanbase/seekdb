@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE wf(id int PRIMARY KEY, g int, v int, big bigint, amount numeric);
+INSERT INTO wf VALUES (1,1,4,9223372036854775807,1.25),(2,1,NULL,2,0.25),(3,2,NULL,NULL,NULL),(4,NULL,-3,-20,9.50);
+SELECT id, SUM(v) OVER (PARTITION BY g) AS subtotal, COUNT(v) OVER (PARTITION BY g) AS filled, SUM(big) OVER (PARTITION BY g) AS exact_total FROM wf ORDER BY id;
+SELECT id, SUM(v) OVER () AS total, SUM(amount) OVER (PARTITION BY g) AS paid FROM wf ORDER BY id;
+SELECT id, SUM(v) FILTER (WHERE v>0) OVER () AS positive, SUM(10/v) FILTER (WHERE false) OVER () AS skipped FROM wf ORDER BY id LIMIT 1;
+SELECT SUM(v) OVER () + 1 AS adjusted, COUNT(*) OVER () AS n FROM wf ORDER BY id DESC LIMIT 1;
+WITH grouped AS (SELECT g, count(*)::bigint AS n FROM wf GROUP BY 1), ranked AS (SELECT g,n,SUM(n) OVER ()::bigint AS total FROM grouped) SELECT g,n,total FROM ranked ORDER BY g NULLS LAST;
+SELECT SUM(i) OVER () AS total FROM generate_series(1,1100) AS i LIMIT 1 OFFSET 1024;
+SELECT SUM(v) OVER () AS empty_result FROM wf WHERE false;
+DROP TABLE wf;

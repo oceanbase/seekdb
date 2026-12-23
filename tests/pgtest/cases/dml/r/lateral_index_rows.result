@@ -1,0 +1,22 @@
+QUERY PLAN
+Limit
+  ->  Nested Loop Left Join
+        ->  Seq Scan on page_owners o
+        ->  Append
+              ->  Index Only Scan using member_id on members m
+              ->  Result
+k	x	count
+1	1	1
+1	11	516
+2	1	1
+2	22	516
+k	x	x
+1	11	11
+k	x	id
+1	11	-1
+1	11	1
+1	11	1
+1	11	2
+k	x	x
+1	11	1
+2	22	1

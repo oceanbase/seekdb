@@ -33,6 +33,7 @@ fn description(oid: Oid) -> CallDescription {
     CallDescription {
         function_oid: oid,
         operator_oid: None,
+        variadic_array: false,
         argument_types: signature.args.iter().map(|oid| oid.sql_type()).collect(),
         return_type: signature.result.sql_type(),
         input_collation: None,
@@ -54,14 +55,146 @@ fn text(value: &str) -> ScalarValue {
 }
 
 #[test]
+fn jsonpath_preserves_cardinality_and_strict_errors_under_a_small_budget() {
+    struct Control;
+    impl ExecutionControl for Control {
+        fn memory_budget_bytes(&self) -> usize {
+            512
+        }
+        fn check(&self) -> Result<(), FunctionError> {
+            Ok(())
+        }
+    }
+    let exists = prepare(procedure::JSONB_PATH_EXISTS_OPR);
+    let matches = prepare(procedure::JSONB_PATH_MATCH_OPR);
+    with_context(|context| {
+        let context = FunctionContext { control: &Control, ..context };
+        let repeated = [text("true"), text(&format!("${}", "[0,0]".repeat(10)))];
+        assert_eq!(exists.invoke(&repeated, &context), Ok(ScalarValue::boolean(true)));
+        assert_eq!(matches.invoke(&repeated, &context), Ok(ScalarValue::NULL));
+        let singleton = [text("[true]"), text("$[*]")];
+        assert_eq!(matches.invoke(&singleton, &context), Ok(ScalarValue::boolean(true)));
+        let missing = [text(r#"[{"key":true},{}]"#), text("strict $[*].key")];
+        assert_eq!(exists.invoke(&missing, &context), Ok(ScalarValue::NULL));
+
+        // A terminal wildcard only observes cardinality. A nested comparison
+        // must retain its input and propagate limits through the filter.
+        let numbers = format!("[{}]", vec!["1"; 64].join(","));
+        assert_eq!(
+            exists.invoke(&[text(&numbers), text("$[*]")], &context),
+            Ok(ScalarValue::boolean(true))
+        );
+        assert!(matches!(
+            exists.invoke(&[text(&numbers), text("$[0] ? ($[*] == 1)")], &context),
+            Err(FunctionError::Function(error)) if error.state == sql_error::SqlState::OUT_OF_MEMORY
+        ));
+    });
+}
+
+#[test]
+fn jsonpath_comparison_propagates_cancellation_during_pair_search() {
+    use std::cell::Cell;
+    struct Control(Cell<usize>);
+    impl ExecutionControl for Control {
+        fn check(&self) -> Result<(), FunctionError> {
+            self.0.set(self.0.get() + 1);
+            if self.0.get() > 4 {
+                return Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled));
+            }
+            Ok(())
+        }
+    }
+    let document = format!(
+        r#"{{"a":[{}],"b":[{}]}}"#,
+        vec!["1"; 32].join(","),
+        vec!["2"; 32].join(",")
+    );
+    let args = [text(&document), text("$.a[*] == $.b[*]")];
+    let matches = prepare(procedure::JSONB_PATH_MATCH_OPR);
+    with_context(|context| {
+        assert_eq!(matches.invoke(&args, &context), Ok(ScalarValue::boolean(false)));
+        let control = Control(Cell::new(0));
+        let interrupted = FunctionContext { control: &control, ..context };
+        assert_eq!(
+            matches.invoke(&args, &interrupted),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+        );
+    });
+}
+
+#[test]
+fn jsonb_path_operators_take_an_array_and_named_calls_take_text_keys() {
+    for oid in [
+        procedure::JSONB_EXTRACT_PATH,
+        procedure::JSONB_EXTRACT_PATH_TEXT,
+    ] {
+        let mut call = description(oid);
+        let mut operator = call.clone();
+        operator.operator_oid = Some(
+            sql_types::postgres::builtins::OPERATORS
+                .iter()
+                .find(|entry| entry.procedure.oid == oid)
+                .unwrap()
+                .oid,
+        );
+        FunctionManager::prepare(operator.clone()).unwrap();
+        operator.argument_types[1] = Oid::TEXT.sql_type();
+        assert_eq!(
+            FunctionManager::prepare(operator),
+            Err(PrepareError::ArgumentType(1))
+        );
+        assert_eq!(
+            FunctionManager::prepare(call.clone()),
+            Err(PrepareError::ArgumentType(1))
+        );
+        call.argument_types = Box::new([
+            Oid::JSONB.sql_type(),
+            Oid::TEXT.sql_type(),
+            Oid::TEXT.sql_type(),
+        ]);
+        let function = FunctionManager::prepare(call).unwrap();
+        let input = ScalarValue::from_bytes(&Oid::JSONB.sql_type(), br#"{"x":{"y":5}}"#).unwrap();
+        let result =
+            with_context(|context| function.invoke(&[input, text("x"), text("y")], &context));
+        assert_eq!(result.unwrap(), text("5"));
+    }
+}
+
+#[test]
 fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
     for signature in PROCEDURES {
         let expected = signature.kind == ProcedureKind::Function
             && signature.executable
             && !signature.support_only;
-        let actual = FunctionManager::prepare(description(signature.oid));
+        // pg_proc declares the array, but ordinary calls are prepared
+        // after expanding the variadic tail into individual arguments.
+        let mut call = description(signature.oid);
+        if signature.variadic != Oid::INVALID {
+            *call.argument_types.last_mut().unwrap() = signature.variadic.sql_type();
+        }
+        if signature.args.contains(&Oid::ANYENUM) {
+            // A polymorphic call is executable only after type resolution.
+            let concrete = SqlType::named_enum(Oid(20001), [(Oid(20002), "ready".into())]).unwrap();
+            for (arg, ty) in call.argument_types.iter_mut().zip(signature.args) {
+                if *ty == Oid::ANYENUM {
+                    *arg = concrete.clone();
+                }
+            }
+            if signature.result == Oid::ANYENUM {
+                call.return_type = concrete;
+            } else if signature.result == Oid::ANYARRAY {
+                call.return_type = SqlType::enum_array(Oid(20003), concrete).unwrap();
+            }
+        }
+        let actual = FunctionManager::prepare(call);
         assert_eq!(actual.is_ok(), expected, "{signature:?} -> {actual:?}");
     }
+    let mut mixed = description(procedure::ENUM_EQ);
+    mixed.argument_types = Box::new([
+        SqlType::named_enum(Oid(20001), [(Oid(20002), "ready".into())]).unwrap(),
+        SqlType::named_enum(Oid(20003), [(Oid(20004), "ready".into())]).unwrap(),
+    ]);
+    assert_eq!(FunctionManager::prepare(mixed), Err(PrepareError::ArgumentType(1)));
     let mut call = description(procedure::LOWER);
     call.function_oid = Oid::INVALID;
     assert_eq!(
@@ -97,7 +230,7 @@ fn aggregate_support_requires_the_correct_calling_convention() {
     // These procedures all have signature (int8) -> int8.
     let rows = count(procedure::INT8INC, Oid::INVALID);
     let aggregate = FunctionManager::prepare_aggregate(rows, false).unwrap();
-    let state = aggregate.advance(aggregate.initial, None).unwrap();
+    let state = aggregate.advance(aggregate.initial.clone(), None).unwrap();
     assert_eq!(aggregate.finish(state), Ok(ScalarValue::bigint(1)));
 
     for invalid in ["{0,0}", "9223372036854775808"] {
@@ -317,8 +450,12 @@ fn text_decoding_rejects_invalid_input_and_keeps_binary_output_intact() {
             )
         };
         assert_eq!(bytea(r"\x00Ff"), Ok(ScalarValue::binary([0, 255].into())));
-        assert_eq!(bytea(r"\xF"), Err(FunctionError::InvalidText));
-        assert_eq!(bytea(r"\x中"), Err(FunctionError::InvalidText));
+        for input in [r"\xF", r"\x中"] {
+            let Err(FunctionError::Function(diagnostic)) = bytea(input) else {
+                panic!("expected invalid hexadecimal input for {input}");
+            };
+            assert_eq!(diagnostic.state, sql_error::SqlState::INVALID_PARAMETER_VALUE);
+        }
     });
 }
 
@@ -379,11 +516,11 @@ fn comparisons_keep_integer_precision_bytes_and_fixed_character_padding() {
             compare.invoke(&arguments, &context),
             Ok(ScalarValue::boolean(true))
         );
+        // The binder must coerce varchar before calling bpchareq.
         description.argument_types[1] = Oid::VARCHAR.sql_type();
-        let compare = FunctionManager::prepare(description).unwrap();
         assert_eq!(
-            compare.invoke(&arguments, &context),
-            Ok(ScalarValue::boolean(false))
+            FunctionManager::prepare(description),
+            Err(PrepareError::ArgumentType(1))
         );
     });
 }
@@ -429,6 +566,7 @@ fn new_functions_use_the_same_interface_regardless_of_session_access() {
         FunctionManager::prepare(CallDescription {
             function_oid: signature.oid,
             operator_oid: None,
+            variadic_array: false,
             argument_types: signature
                 .args
                 .iter()

@@ -1,0 +1,36 @@
+QUERY PLAN
+Unique
+  ->  Incremental Sort
+        Sort Key: s.x, s.y
+        Presorted Key: s.x
+        ->  Subquery Scan on s
+              ->  Index Only Scan using pairs_xy on pairs
+QUERY PLAN
+Sort
+  Sort Key: s.y, s.x, s.z
+  ->  Unique
+        ->  Incremental Sort
+              Sort Key: s.x, s.y, s.z
+              Presorted Key: s.x
+              ->  Subquery Scan on s
+                    ->  Sort
+                          Sort Key: pairs.x, pairs.z, pairs.y
+                          ->  Seq Scan on pairs
+x	y	z
+0	0	0
+1	0	0
+2	0	0
+3	0	0
+x	y	z
+NULL	1	4
+NULL	3	9
+NULL	NULL	1
+6	0	0
+6	1	0
+x	y	z
+0	1	10
+0	2	10
+1	0	10
+1	1	10
+1	2	10
+2	0	10

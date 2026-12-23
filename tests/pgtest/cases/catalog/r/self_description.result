@@ -31,6 +31,7 @@ oid	relkind	relispartition	relisshared	relfilenode
 2616	r	f	f	2616
 2617	r	f	f	2617
 2618	r	f	f	2618
+2619	r	f	f	2619
 2620	r	f	f	2620
 2753	r	f	f	2753
 2964	r	f	t	2964
@@ -64,6 +65,8 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 112	2328	t	t	1
 113	1417	t	t	1
 174	1418	t	t	1
+548	2328	f	t	2
+549	1417	f	t	2
 827	826	f	t	2 3 4
 828	826	t	t	1
 2187	2611	f	f	2
@@ -85,7 +88,7 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 2663	1259	f	t	2 3
 2664	2606	f	f	2 3
 2665	2606	f	f	5
-2666	2606	f	f	24
+2666	2606	f	f	25
 2667	2606	t	t	1
 2668	2607	f	t	3 5 6 1
 2669	2607	f	t	2 3
@@ -114,6 +117,7 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 2693	2618	f	t	3 2
 2694	1261	f	t	2 3 4
 2695	1261	f	t	3 2 4
+2696	2619	t	t	1 2 3
 2697	1213	t	t	1
 2698	1213	f	t	2
 2699	2620	f	f	11

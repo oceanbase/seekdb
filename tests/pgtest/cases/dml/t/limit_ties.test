@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create table key_groups(id int, k int, s text);
+insert into key_groups values (1,10,'a'),(2,10,'b'),(3,10,'b'),(4,20,'a'),(5,null,'x'),(6,null,'x');
+select k,s from key_groups order by k,s fetch first 2 rows with ties;
+select k,s from key_groups order by k,s offset 1 row fetch next row with ties;
+select k,s from key_groups order by k nulls first,s fetch first row with ties;
+select count(*) as hidden_keys from (select id from key_groups order by k,s fetch first 2 rows with ties) g;
+select k from key_groups order by k fetch next 0 rows with ties;
+select k from key_groups order by k fetch first (null+1) rows with ties;
+select k from key_groups order by k fetch first 2 rows only offset 1;
+create view ties_v as select k from key_groups order by k fetch first (2::bigint) rows with ties;
+select * from ties_v;
+select count(*) as peers from (select i%3 as k from generate_series(1,3000) i order by 1 fetch first 10 rows with ties) s;
+rollback;
+--error 42601
+select 1 fetch first row with ties;
+--error 2201W
+select 1 order by 1 fetch first null rows with ties;

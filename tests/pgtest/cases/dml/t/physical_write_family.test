@@ -1,0 +1,17 @@
+--disable_query_log
+create temp table accounts(k int, v int);
+create temp table older(v int,k int,extra text);
+alter table older inherit accounts;
+create temp table changes(id int, d int);
+insert into accounts values(1,10),(2,3);
+insert into older values(6,3,'old'),(7,4,'stay');
+insert into changes values(1,5),(3,4),(5,8);
+explain(costs off,verbose) update accounts t set v=t.v+s.d from changes s where t.k=s.id returning t.k,t.v;
+explain(costs off,verbose,format json) update accounts t set v=t.v+s.d from changes s where t.k=s.id returning t.k,t.v;
+explain(costs off,verbose,analyze,timing off,buffers off,summary off,format json) update accounts t set v=t.v+s.d from changes s where t.k=s.id returning t.k,t.v;
+select tableoid::regclass,k,v from accounts order by k;
+explain(costs off,verbose) delete from accounts t using changes s where t.k=s.id returning t.k,t.v;
+explain(costs off,verbose,format json) delete from accounts t using changes s where t.k=s.id returning t.k,t.v;
+explain(costs off,verbose,analyze,timing off,buffers off,summary off,format json) delete from accounts t using changes s where t.k=s.id returning t.k,t.v;
+select tableoid::regclass,k,v from accounts order by k;
+drop table changes,older,accounts;

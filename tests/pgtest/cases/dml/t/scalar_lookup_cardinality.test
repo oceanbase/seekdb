@@ -1,0 +1,14 @@
+--disable_query_log
+create table source_keys (id int primary key);
+create table mapping (n int primary key,k int,v int);
+insert into source_keys values (1),(2),(3);
+insert into mapping values (1,1,10),(2,2,NULL),(3,2,5),(4,5,99),(5,5,100),(6,NULL,11);
+select (select v from mapping b where b.k=a.id) as value from source_keys a where id=1;
+--error 21000
+select (select v from mapping b where b.k=a.id) as value from source_keys a where id=2;
+--error 21000
+select (select v from mapping b where b.k=a.id) as value from source_keys a order by id;
+select id,(select v from mapping b where b.k=a.id limit 1) as value from source_keys a order by id;
+delete from mapping where n=3;
+select id,(select v from mapping b where b.k=a.id) as value from source_keys a order by id;
+drop table source_keys, mapping;

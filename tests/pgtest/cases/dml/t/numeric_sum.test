@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE measures (id int PRIMARY KEY, k int, v numeric, t1 timestamptz, t2 timestamptz);
+INSERT INTO measures VALUES
+ (1,1,9007199254740993.12,'2026-01-01 10:00:00+00','2026-01-01 10:00:01.125001+00'),
+ (2,1,-9007199254740993.119,'2026-01-01 10:00:02+00','2026-01-01 10:00:01.999999+00'),
+ (3,1,NULL,NULL,NULL),
+ (4,2,-0.5000,'2026-01-01 10:00:02+00','2026-01-01 10:00:04.500000+00'),
+ (5,3,NULL,NULL,NULL);
+SELECT k, sum(v) AS total, sum(v) FILTER (WHERE id<>1) AS subset, count(v) AS n FROM measures GROUP BY k ORDER BY k;
+SELECT sum(v) AS total, sum(v::numeric(22,5)) AS fixed FROM measures;
+SELECT sum(v) AS none, coalesce(sum(v),0)::bigint AS fallback FROM measures WHERE k>3;
+SELECT k, sum(extract(epoch FROM (t2-t1)))::bigint AS seconds,
+       coalesce(sum(extract(epoch FROM (t2-t1))*1000) FILTER (WHERE t2>t1),0)::float8 AS ms
+FROM measures GROUP BY k ORDER BY k;
+SELECT sum(v) AS total FROM measures HAVING sum(v)<0;
+DROP TABLE measures;

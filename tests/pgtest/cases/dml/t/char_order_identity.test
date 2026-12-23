@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TABLE code_orders(tenant int, code char(5), note varchar(5));
+CREATE UNIQUE INDEX order_by_code ON code_orders(tenant,code DESC NULLS LAST,note);
+INSERT INTO code_orders VALUES(7,'吴','a'),(7,'吴  ','a '),(8,'吴 ','a'),(7,NULL,'a');
+--error 23505
+INSERT INTO code_orders VALUES(7,'吴   ','a');
+SELECT tenant,octet_length(code) AS physical,octet_length(note) AS suffix FROM code_orders WHERE code='吴 ' ORDER BY tenant,suffix;
+UPDATE code_orders SET code='q' WHERE tenant=8;
+--kill
+--start
+SELECT tenant,octet_length(code) AS physical,octet_length(note) AS suffix FROM code_orders WHERE code='吴' ORDER BY tenant,suffix;
+--error 23505
+INSERT INTO code_orders VALUES(8,'q  ','a');
+DROP TABLE code_orders;

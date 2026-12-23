@@ -1,0 +1,56 @@
+id	k	n
+2	(1.0)	2
+id	k	n
+4	()	2
+6	()	2
+id	k	n
+1	(1.00)	2
+2	(1.0)	2
+k	n
+(1.00)	2
+id	k
+id	k
+1	(1.00)
+id	k
+id
+4
+id	r	n
+1	1	2
+2	1	2
+3	3	3
+4	4	5
+5	6	6
+6	4	5
+QUERY PLAN
+Subquery Scan on t
+  Filter: (t.k *= '(1.0)'::partition_key)
+  ->  Unique
+        ->  Sort
+              Sort Key: items.k, items.id
+              ->  Seq Scan on items
+QUERY PLAN
+Subquery Scan on t
+  Filter: (t.k *= '(1.0)'::partition_key)
+  ->  WindowAgg
+        Window: w1 AS (PARTITION BY items.k)
+        ->  Sort
+              Sort Key: items.k
+              ->  Seq Scan on items
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: items.id
+        ->  Seq Scan on items
+              Filter: (k = '(1.0)'::partition_key)
+QUERY PLAN
+Subquery Scan on t
+  Filter: (CASE (t.id)::oid WHEN '4'::oid THEN 10 ELSE 0 END = 10)
+  ->  HashAggregate
+        Group Key: items.id
+        ->  Seq Scan on items
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: items.id
+        ->  Seq Scan on items
+              Filter: (CASE id WHEN 4 THEN 10 ELSE 0 END = 10)

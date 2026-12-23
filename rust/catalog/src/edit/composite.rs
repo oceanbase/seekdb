@@ -209,7 +209,17 @@ impl CatalogEdit<'_> {
                     }
                     // Existing composite values retain stored fields. Replacing their
                     // generation expression requires more than an identity projection.
-                    requires_value |= a.attgenerated == "s" && generated(&c.definition.name);
+                    if !a.attgenerated.is_empty() && generated(&c.definition.name) {
+                        for dep in r.incoming(ObjectAddress::column(class.oid, a.attnum)?)? {
+                            if dep.classid == Class::DEF.oid && dep.objsubid == 0 && dep.objid != class.oid {
+                                let owner = r.require::<Class>(dep.objid)?;
+                                if owner.relkind == "p" {
+                                    return Err(Error::UnexpectedColumnDependent(owner.relname));
+                                }
+                            }
+                        }
+                        requires_value |= a.attgenerated == "s";
+                    }
                     projection.push(Some(width));
                 } else {
                     requires_value |= generated(&c.definition.name)
@@ -255,6 +265,15 @@ impl CatalogEdit<'_> {
                 return Err(Error::DependentObjects);
             }
             for dep in r.record_dependents(ty)? {
+                // Local checks and expression indexes are rebound and
+                // validated by this table's own ALTER plan.
+                if dep.classid == Constraint::DEF.oid && r.require::<Constraint>(dep.objid)?.conrelid == class.oid {
+                    continue;
+                }
+                if dep.classid == Class::DEF.oid && dep.objsubid == 0
+                    && r.get::<IndexEntry>(dep.objid)?.is_some_and(|i| i.indrelid == class.oid) {
+                    continue;
+                }
                 if class.relkind == "p"
                     && dep.classid == Class::DEF.oid
                     && dep.objid == class.oid
@@ -280,11 +299,7 @@ impl CatalogEdit<'_> {
                 if dep.classid == Rewrite::DEF.oid {
                     if requires_value {
                         let rule = r.require::<Rewrite>(dep.objid)?;
-                        let view = r.require::<Class>(rule.ev_class)?;
-                        return Err(record_in_use(
-                            class,
-                            format!("rule {} on view {}", rule.rulename, view.relname),
-                        ));
+                        return Err(record_in_use(class, rule.description(r)?));
                     }
                     continue;
                 }
@@ -384,8 +399,7 @@ impl Reader<'_> {
             id if id == Statistics::DEF.oid => format!("statistics object {}", self.require::<Statistics>(dep.objid)?.stxname),
             id if id == Rewrite::DEF.oid => {
                 let rule = self.require::<Rewrite>(dep.objid)?;
-                let view = self.require::<Class>(rule.ev_class)?;
-                format!("rule {} on view {}", rule.rulename, view.relname)
+                rule.description(self)?
             }
             id if id == Constraint::DEF.oid => {
                 let key = self.require::<Constraint>(dep.objid)?;
@@ -431,6 +445,17 @@ impl Reader<'_> {
         }))
     }
 
+    fn add_domain_dependents(self, oid: Oid, records: &mut Vec<Dependency>) -> Result<(), Error> {
+        for dep in self.domain_users(oid)? {
+            if dep.classid == TypeDefinition::DEF.oid && dep.deptype == "i" {
+                records.extend(self.incoming(ObjectAddress::row_type(dep.objid))?);
+            } else {
+                records.push(dep);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
         let mut records = Vec::new();
         for dep in self.incoming(ObjectAddress::row_type(ty))? {
@@ -443,7 +468,7 @@ impl Reader<'_> {
                         if user.classid == TypeDefinition::DEF.oid {
                             let domain = self.require::<TypeDefinition>(user.objid)?;
                             if domain.typtype == "d" && domain.typbasetype == dep.objid {
-                                records.extend(self.domain_users(domain.oid)?);
+                                self.add_domain_dependents(domain.oid, &mut records)?;
                                 continue;
                             }
                         }
@@ -456,7 +481,7 @@ impl Reader<'_> {
                     // The domain itself follows its base OID. Walk through
                     // it to concrete columns, and retain the domain only
                     // when its analyzed default pins this descriptor.
-                    records.extend(self.domain_users(domain.oid)?);
+                    self.add_domain_dependents(domain.oid, &mut records)?;
                     let Some(node) = domain.typdefaultbin else { continue };
                     let (_, refs) = query::codec::decode_default_definition(node.as_bytes(), &self.resolver())
                         .map_err(|_| Error::InvalidCatalog)?;

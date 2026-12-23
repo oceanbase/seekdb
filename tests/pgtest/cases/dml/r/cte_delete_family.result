@@ -1,0 +1,31 @@
+QUERY PLAN
+Delete on pg_temp.inventory
+  Delete on pg_temp.inventory inventory_1
+  Delete on pg_temp.remote_stock inventory_2
+  CTE sold
+    ->  Insert on pg_temp.orders
+          Output: orders.ref
+          ->  Result
+                Output: '3'::bigint
+  ->  Hash Join
+        Output: inventory.ctid, inventory.tableoid
+        Hash Cond: (inventory.item = sold.ref)
+        Filter: (inventory.item = sold.ref)
+        ->  Append
+              Output: inventory.item
+              ->  Seq Scan on pg_temp.inventory inventory_1
+                    Output: item
+              ->  Seq Scan on pg_temp.remote_stock inventory_2
+                    Output: item
+        ->  Hash
+              Output: sold.ref
+              ->  CTE Scan on sold
+                    Output: sold.ref
+item
+2
+4
+NULL
+count
+4
+count
+0

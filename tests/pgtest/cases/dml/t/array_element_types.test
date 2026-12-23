@@ -1,0 +1,8 @@
+--disable_query_log
+create temp table arr_more (i integer ARRAY[4], f float8[], n numeric[], t text[], d timestamp[]);
+insert into arr_more values(array[[1,2],[3,4]],'{3.4}',array[3.21],array['abc'],array['19620326','19931223']::timestamp[]) returning *;
+select pg_typeof(array['11 22 33'::int2vector]),array['11 22 33'::int2vector],array['1 2'::oidvector];
+select unnest(array['11 22 33'::int2vector]);
+select array(select '11 22 33'::int2vector from generate_series(1,2));
+select '{1,2,3}'::xid[], '{1,2}'::integer array[2], '{1,2}'::integer array;
+drop table arr_more;

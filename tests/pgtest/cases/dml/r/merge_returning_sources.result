@@ -1,0 +1,10 @@
+event	id	id	?column?	id	total	amount	line
+up	1	1	5	1	15	5	change 5
+del	2	NULL	NULL	2	20	-1	del (2,20)
+add	NULL	4	NULL	4	8	8	new (4,8)
+id	total
+1	15
+4	8
+event	amt	k	total
+up	10	1	20
+up	16	4	16

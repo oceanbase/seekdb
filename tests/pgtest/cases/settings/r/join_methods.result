@@ -1,0 +1,44 @@
+enable_nestloop
+on
+enable_hashjoin
+on
+enable_mergejoin
+on
+enable_nestloop
+off
+label	n
+a	7
+a	8
+b	NULL
+c	NULL
+d	7
+d	8
+e	NULL
+enable_hashjoin
+off
+label	n
+a	7
+a	8
+b	NULL
+c	NULL
+d	7
+d	8
+e	NULL
+enable_hashjoin
+on
+enable_mergejoin
+off
+label	n
+a	7
+a	8
+b	NULL
+c	NULL
+d	7
+d	8
+e	NULL
+enable_nestloop
+on
+enable_hashjoin
+on
+enable_mergejoin
+on

@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE samples(id int PRIMARY KEY, n int);
+INSERT INTO samples VALUES (1,1);
+--delimiter //
+DO $$
+DECLARE
+    extra int := 7;
+    active boolean := true;
+    input_n int := 10;
+BEGIN
+    INSERT INTO samples VALUES(1,input_n)
+    ON CONFLICT(id) DO UPDATE SET n=excluded.n + CASE WHEN active THEN extra ELSE 0 END;
+    INSERT INTO samples SELECT 1,input_n
+    ON CONFLICT(id) DO UPDATE SET n=samples.n + excluded.n + extra;
+END;
+$$//
+--delimiter ;
+SELECT * FROM samples;
+DROP TABLE samples;

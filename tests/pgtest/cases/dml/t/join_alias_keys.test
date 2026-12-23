@@ -1,0 +1,40 @@
+--disable_query_log
+create temp table alias_keys(k int);
+insert into alias_keys values (1),(2),(3),(null);
+create temp table alias_wide(id int, payload text, code int);
+insert into alias_wide select g,'sample',g from generate_series(1,1000) g;
+insert into alias_wide values (5,'duplicate',2);
+create index alias_probe on alias_wide(code);
+vacuum alias_keys;
+vacuum analyze alias_wide;
+explain (verbose,costs off)
+select a.k,b.k,b.extra from (values (2),(4)) a(k)
+left join (select k,extra from
+  (select key_alias.k,key_alias.extra from
+    (select k,42 as extra from alias_keys l) key_alias) lifted
+  left join (select code as k from alias_wide r) key_set using (k)
+) b using(k);
+select a.k,b.k,b.extra from (values (2),(4)) a(k)
+left join (select k,extra from
+  (select key_alias.k,key_alias.extra from
+    (select k,42 as extra from alias_keys l) key_alias) lifted
+  left join (select code as k from alias_wide r) key_set using (k)
+) b using(k);
+create temp table alias_outer(k int);
+create temp table alias_input(k int);
+create temp table alias_right(x bigint, y bigint);
+insert into alias_outer values (1),(2),(3),(null);
+insert into alias_input values (1),(2),(2);
+insert into alias_right values (50,7),(60,7),(70,9);
+vacuum alias_outer;
+vacuum alias_input;
+vacuum alias_right;
+explain (verbose,costs off)
+select * from alias_outer a left join
+ ((select *, 7 as tag from alias_input b) p
+   left join (select *,y as tag from alias_right c) r using(tag)) d
+ on (a.k=d.k) order by a.k,tag;
+select * from alias_outer a left join
+ ((select *, 7 as tag from alias_input b) p
+   left join (select *,y as tag from alias_right c) r using(tag)) d
+ on (a.k=d.k) order by a.k,tag,x;

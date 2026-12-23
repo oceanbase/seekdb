@@ -1,0 +1,41 @@
+--disable_query_log
+SHOW allow_in_place_tablespaces;
+--error 42P17
+CREATE TABLESPACE in_place_space LOCATION '';
+SET allow_in_place_tablespaces = true;
+--error 42P17
+CREATE TABLESPACE bad_space LOCATION 'relative';
+--error 42939
+CREATE TABLESPACE pg_forbidden LOCATION '';
+BEGIN;
+--error 25001
+CREATE TABLESPACE transaction_space LOCATION '';
+ROLLBACK;
+CREATE TABLESPACE in_place_space LOCATION '';
+--error 42710
+CREATE TABLESPACE in_place_space LOCATION '';
+--kill
+--start
+SHOW allow_in_place_tablespaces;
+SELECT spcname, pg_tablespace_location(oid) = 'pg_tblspc/' || oid::text AS located,
+       pg_get_userbyid(spcowner) = current_user AS owned
+FROM pg_tablespace WHERE spcname = 'in_place_space';
+BEGIN;
+--error 25001
+DROP TABLESPACE in_place_space;
+ROLLBACK;
+DROP TABLESPACE in_place_space;
+--error 42704
+DROP TABLESPACE in_place_space;
+DROP TABLESPACE IF EXISTS in_place_space;
+SELECT count(*) AS remaining FROM pg_tablespace WHERE spcname='in_place_space';
+CREATE ROLE space_reader;
+SET ROLE space_reader;
+--error 42501
+SET allow_in_place_tablespaces = true;
+--error 42501
+CREATE TABLESPACE denied_space LOCATION '';
+RESET ROLE;
+DROP ROLE space_reader;
+--error 42501
+DROP TABLESPACE pg_default;

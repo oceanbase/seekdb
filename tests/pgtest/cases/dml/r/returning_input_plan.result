@@ -1,0 +1,39 @@
+QUERY PLAN
+Insert on pg_temp.rp
+  Output: rp.a, rp.b, rp.c, rp.d
+  ->  Result
+        Output: 1, NULL::text, 12, '42'::bigint
+QUERY PLAN
+Insert on pg_temp.rp
+  Output: rp.a, rp.b, rp.c, rp.d
+  ->  Result
+        Output: 1, 'txt'::text, 2, '5'::bigint
+QUERY PLAN
+Insert on pg_temp.rp
+  Output: rp.a, rp.b, rp.c, rp.d
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1, "*VALUES*".column2, 12, '42'::bigint
+QUERY PLAN
+Update on pg_temp.rp
+  Output: old.a, new.d, a, b, c, d
+  ->  Seq Scan on pg_temp.rp
+        Output: '11'::bigint, ctid
+        Filter: (rp.a = 1)
+QUERY PLAN
+Delete on pg_temp.rp
+  Output: old.ctid, new.ctid, a, b, c, d
+  ->  Seq Scan on pg_temp.rp
+        Output: ctid
+        Filter: (rp.a = 1)
+QUERY PLAN
+Update on pg_temp.rp
+  Output: old.a, new.d, a, b, c, d
+  ->  Seq Scan on pg_temp.rp
+        Output: '11'::bigint, ctid
+        Filter: (rp.a = 1)
+QUERY PLAN
+Delete on pg_temp.rp
+  Output: old.ctid, new.ctid, a, b, c, d
+  ->  Seq Scan on pg_temp.rp
+        Output: ctid
+        Filter: (rp.a = 1)

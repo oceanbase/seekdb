@@ -1,0 +1,31 @@
+QUERY PLAN
+Index Only Scan using duration_idx on interval_sample x
+d
+-infinity
+-04:00:00
+2 days
+12 days
+1 mon
+30 days
+infinity
+NULL
+d
+-infinity
+-04:00:00
+2 days
+12 days
+720:00:00
+720:00:00
+infinity
+NULL
+d
+NULL
+infinity
+720:00:00
+720:00:00
+12 days
+2 days
+-04:00:00
+-infinity
+d
+1 mon

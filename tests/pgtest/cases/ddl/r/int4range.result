@@ -1,0 +1,9 @@
+part	a	i
+early	[2,3)	1
+late	[11,15)	2
+late	[10,11)	3
+early	empty	4
+early	(,0)	5
+late	[10,)	6
+part	a	b
+shapes1	[0,1)	[2,10)

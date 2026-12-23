@@ -30,6 +30,7 @@ pub mod statistics;
 pub mod tmp_file;
 
 pub use block_file::{
+    thread_block_reads,
     IndexCharge, BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
     BlockSnapshot, SpaceBudget, UnmarkedBlockFile,
 };

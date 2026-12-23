@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TEMP TABLE master (i int PRIMARY KEY, v int);
+CREATE TEMP TABLE detail (k int UNIQUE, n int);
+CREATE TEMP TABLE extras (j int, v int);
+INSERT INTO master VALUES (1,7),(2,9),(3,NULL);
+INSERT INTO detail VALUES (7,100),(NULL,101),(NULL,102);
+INSERT INTO extras VALUES (1,41),(1,42),(2,51),(3,61),(4,100);
+EXPLAIN (COSTS OFF) SELECT m.* FROM master m LEFT JOIN detail d ON m.v=d.k;
+EXPLAIN (COSTS OFF) SELECT m.* FROM master m LEFT JOIN detail d ON m.v=d.k WHERE m.i=1 AND m.i=2;
+EXPLAIN (COSTS OFF) SELECT m.* FROM (master m LEFT JOIN detail d ON m.v=d.k) JOIN master x ON m.i=x.i WHERE m.i=1 AND m.i=2;
+SELECT m.i,e.v+1 AS next_v FROM master m LEFT JOIN detail d ON m.v=d.k JOIN extras e ON m.i=e.j WHERE e.v>41 ORDER BY e.v,m.i;
+SELECT m.i,e.v FROM master m LEFT JOIN detail d ON m.v=d.k LEFT JOIN extras e ON d.n=e.v ORDER BY 1,2;
+SELECT m.i,d.n FROM master m LEFT JOIN detail d ON m.v=d.k WHERE d.n IS NULL OR d.n<0 ORDER BY 1;
+SELECT k,count(*) FROM detail GROUP BY k ORDER BY k;
+SELECT count(*) FROM master m LEFT JOIN detail d ON m.v=d.k WHERE m.i=1 AND m.i=2;

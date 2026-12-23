@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE p(i int PRIMARY KEY);
+CREATE TABLE child(k int, i int REFERENCES p) PARTITION BY LIST(k);
+CREATE TABLE c1 PARTITION OF child FOR VALUES IN(1);
+CREATE TABLE c2 PARTITION OF child FOR VALUES IN(2);
+--delimiter //
+CREATE FUNCTION repair_moved() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO p VALUES(NEW.i);
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER "A" AFTER INSERT ON c2 FOR EACH ROW EXECUTE FUNCTION repair_moved();
+INSERT INTO p VALUES(1);
+INSERT INTO child VALUES(1,1);
+UPDATE child SET k=2,i=30;
+SELECT tableoid::regclass,* FROM child;
+SELECT * FROM p ORDER BY i;
+--error 23503
+UPDATE child SET k=1,i=40;
+SELECT tableoid::regclass,* FROM child;
+DROP TABLE child,p;
+DROP FUNCTION repair_moved();

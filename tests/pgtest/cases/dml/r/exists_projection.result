@@ -1,0 +1,20 @@
+present
+f
+present
+t
+absent
+f
+one_row	no_rows
+t	f
+value
+10
+value
+QUERY PLAN
+Result
+  Output: 10
+  Filter: EXISTS(InitPlan exists_1)
+  InitPlan exists_1
+    ->  Seq Scan on public.registered
+          Output: true
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Filter":"(NOT EXISTS(InitPlan exists_1))","Node Type":"Result","Output":["11"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"registered","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"registered","Schema":"public","Subplan Name":"InitPlan exists_1"}],"Rows Removed by Filter":1.0}}]

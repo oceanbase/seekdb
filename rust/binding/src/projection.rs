@@ -58,7 +58,18 @@ pub(crate) fn names<'a>(
 
 /// Resolve before set-operation output slots replace the original expressions.
 pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [u8] {
+    if let (Some((base, _)), query::Expr::Call { operands, .. }) = (node.array_subscripts(), expr) {
+        if let Some(source) = operands.first() { return target_name(base, source); }
+    }
+    if let query::Expr::Call { function: query::Function::ArrayElement, operands, .. } = expr {
+        if let (Some((_, [array, _])), Some(source)) = (node.unqualified_function(), operands.first()) {
+            if source.try_return_type().is_some_and(|t| t.enum_element().is_some()) {
+                return target_name(array, source);
+            }
+        }
+    }
     let mut input = node;
+    let array_label = input.array_cast_label();
     let mut cast_name = None;
     loop {
         if let Some((operand, _)) = input.explicit_collation() {
@@ -74,19 +85,44 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
             break;
         }
     }
+    if input.json_array().is_some() { return b"json_array"; }
+    if input.array_constructor_elements().is_some() || input.array_literal_elements().is_some() {
+        return b"array";
+    }
+    if input.row_expression().is_some() {
+        return b"row";
+    }
+    if input.exists_query().is_some() {
+        return b"exists";
+    }
     if let Some((_, name)) = input.record_field() {
         return name.as_bytes();
     }
-    if let Some(name) = input.column_path().and_then(|path| path.last()) {
+    if let Some(name) = input.column_path().or_else(|| input.wildcard_path()).and_then(|path| path.last()) {
         return name.as_text();
     }
     if let Some(call) = input.function_syntax() {
         return call.name.as_bytes();
     }
-    if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_) | query::Function::DomainCast(_), .. }) {
-        if let Some(name) = cast_name { return name.as_bytes(); }
+    if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_) | query::Function::DomainCast(..), .. })
+        || matches!(expr, query::Expr::Literal(lit) if matches!(lit.form, query::LiteralForm::EnumMember(_) | query::LiteralForm::EnumArray))
+    {
+        if let Some(name) = cast_name {
+            if expr.try_return_type().is_some_and(|ty| ty.enum_element().is_some()) {
+                return name.strip_prefix('_').unwrap_or(name).as_bytes();
+            }
+            return name.as_bytes();
+        }
     }
-    implicit_name(expr).as_bytes()
+    if let Some(name) = array_label {
+        return name.as_bytes();
+    }
+    // A conversion to the expression's own type can disappear during binding.
+    // Keep its weak name when the operand supplies no stronger label.
+    match (implicit_name(expr), cast_name) {
+        ("?column?", Some(name)) => name.as_bytes(),
+        (label, _) => label.as_bytes(),
+    }
 }
 
 /// Anonymous SELECT expressions need stable attribute names. Never turn

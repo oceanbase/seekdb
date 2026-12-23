@@ -1,0 +1,17 @@
+--disable_query_log
+begin;
+create temp table products (id int primary key, note text, quantity int);
+create rule mark as on delete to products do instead update products set quantity = -1 where id=old.id returning *;
+savepoint s;
+--error 2BP01
+alter table products drop column quantity;
+rollback to s;
+--error 2BP01
+alter table products drop column note;
+rollback to s;
+alter table products drop column note cascade;
+select count(*) as active_rules from pg_rewrite where ev_class='products'::regclass;
+insert into products values (1,2);
+delete from products where id=1 returning old.*,new.*;
+select count(*) as remaining from products;
+rollback;

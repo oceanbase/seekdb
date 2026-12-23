@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! PostgreSQL session services and polymorphic scalar procedures.
-use super::cast::{append_output, postgres_text as render, text};
+use super::cast::{append_output, text};
 use crate::{FunctionCall, FunctionError as Error};
 use sql_types::{
     postgres::{
@@ -31,6 +31,36 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let function = match function {
         SessionFunction::ToJson(_) => {
             SessionFunction::ToJson(Some(call.argument_type(0)?.base_type().oid()))
+        }
+        SessionFunction::ToJsonb(_) => SessionFunction::ToJsonb(Some(call.argument_type(0)?.base_type().oid())),
+        SessionFunction::EnumRange(_) => SessionFunction::EnumRange(call.argument_type(0)?.base_type().oid()),
+        SessionFunction::EnumEndpoint { last, .. } => SessionFunction::EnumEndpoint {
+            ty: call.argument_type(0)?.base_type().oid(), last,
+        },
+        SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(call.argument_type(0)?.base_type().oid()),
+        SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(call.argument_type(0)?.base_type().oid()),
+        SessionFunction::JsonBuild { object, binary } => {
+            // Report an unmatched key before attempting any key conversion.
+            if object && !call.arguments().len().is_multiple_of(2) {
+                return call.context().services.call(function, call.arguments());
+            }
+            let mut values = Vec::with_capacity(call.arguments().len());
+            for (i, value) in call.arguments().iter().enumerate() {
+                if value.is_null() {
+                    values.push(ScalarValue::NULL);
+                    continue;
+                }
+                let ty = Some(call.argument_type(i)?.base_type().oid());
+                let conversion = if object && i % 2 == 0 {
+                    SessionFunction::JsonKey(call.argument_type(i)?.base_type().oid())
+                } else if binary {
+                    SessionFunction::ToJsonb(ty)
+                } else {
+                    SessionFunction::ToJson(ty)
+                };
+                values.push(call.context().services.call(conversion, std::slice::from_ref(value))?);
+            }
+            return call.context().services.call(function, &values);
         }
         _ => function,
     };
@@ -90,12 +120,55 @@ fn integer(call: &FunctionCall<'_>, index: usize) -> Result<i64, Error> {
     call.value(index)?.as_i64()?.ok_or(Error::TypeMismatch)
 }
 
+pub(crate) fn boolean_combine(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    use sql_types::postgres::builtins::procedure::{BOOLAND_STATEFUNC, BOOLOR_STATEFUNC};
+    let left = integer(call, 0)? != 0;
+    let right = integer(call, 1)? != 0;
+    Ok(ScalarValue::boolean(match call.info.description.function_oid {
+        BOOLAND_STATEFUNC => left && right,
+        BOOLOR_STATEFUNC => left || right,
+        _ => return Err(Error::InvalidProgram),
+    }))
+}
+
 pub(crate) fn bit_and(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(integer(call, 0)? & integer(call, 1)?))
 }
 
 pub(crate) fn bit_or(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(integer(call, 0)? | integer(call, 1)?))
+}
+
+pub(crate) fn bit_xor(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::bigint(integer(call, 0)? ^ integer(call, 1)?))
+}
+
+fn tuple_id(call: &FunctionCall<'_>) -> Result<sql_types::postgres::TupleId, Error> {
+    sql_types::postgres::TupleId::unpack(integer(call, 0)?).ok_or(Error::TypeMismatch)
+}
+
+pub(crate) fn tid_block(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::bigint(i64::from(tuple_id(call)?.block())))
+}
+
+pub(crate) fn tid_offset(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::integer(i32::from(tuple_id(call)?.offset())))
+}
+
+pub(crate) fn bit_not(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::bigint(!integer(call, 0)?))
+}
+
+pub(crate) fn bit_shift_right(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let value = integer(call, 0)?;
+    let shift = call.int4(1)? as u32;
+    // int2 is promoted to a signed int in PostgreSQL before the shift.
+    let result = match call.return_type().oid() {
+        Oid::INT2 | Oid::INT4 => i64::from((value as i32).wrapping_shr(shift)),
+        Oid::INT8 => value.wrapping_shr(shift),
+        _ => return Err(Error::TypeMismatch),
+    };
+    Ok(ScalarValue::bigint(result))
 }
 
 pub(crate) fn random(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -121,18 +194,15 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let pattern = call.text(1)?;
     let cache = &call.info.pattern;
     let compiled;
-    let regex = if let Some(re) = cache.get().filter(|re| re.as_str() == pattern) {
+    let error = |e| Error::Function(Box::new(e));
+    let regex = if let Some(re) = cache.get().filter(|re| re.source == pattern) {
         re
     } else {
-        compiled = regex::RegexBuilder::new(&pattern)
-            .case_insensitive(insensitive)
-            .dot_matches_new_line(true)
-            .build()
-            .map_err(|_| Error::InvalidRegularExpression)?;
+        compiled = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
         cache.get_or_init(|| compiled.clone());
         &compiled
     };
-    Ok(ScalarValue::boolean(regex.is_match(&input) != negate))
+    Ok(ScalarValue::boolean(regex.is_match(&input).map_err(error)? != negate))
 }
 
 pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -147,21 +217,30 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     }
     let ty = call.argument_type(0)?.base_type().oid();
     let literal = call.text(0)?;
-    let mut array = Array::parse(&literal, ty).ok_or(Error::InvalidText)?;
-    if matches!(op, ArrayRemove) {
-        let element = ty.array_element().ok_or(Error::InvalidProgram)?;
-        let needle = (!right.is_null())
-            .then(|| render(right, element))
-            .transpose()?;
-        // The array parser and scalar renderer normalize element values.
-        // Floating point equality additionally treats both zeros as equal.
-        array.elements.retain(|value| match (value, &needle) {
-            (Some(a), Some(b)) if matches!(element, Oid::FLOAT4 | Oid::FLOAT8) => {
-                a != b && a.parse::<f64>().ok() != b.parse::<f64>().ok()
-            }
-            _ => *value != needle,
-        });
-        return Ok(text(array.to_string()));
+    let array = Array::parse(&literal, ty).ok_or(Error::InvalidText)?;
+    if matches!(op, ArrayLength | ArrayUpper) {
+        let dim = right.as_i64()?.and_then(|n| n.checked_sub(1))
+            .and_then(|n| array.dimensions.get(n as usize));
+        return Ok(dim.map_or(ScalarValue::NULL, |d| {
+            let n = i64::from(d.len);
+            ScalarValue::bigint(if matches!(op, ArrayUpper) { i64::from(d.lower) + n - 1 } else { n })
+        }));
+    }
+    if matches!(op, ArrayRemove | ArrayReplace) {
+        return super::arrays::edit_elements(call, array, ty, matches!(op, ArrayRemove));
+    }
+    if matches!(op, ArrayConcat) {
+        let rhs = Array::parse(&call.text(1)?, ty).ok_or(Error::InvalidText)?;
+        return super::arrays::concatenate(array, rhs);
+    }
+    if matches!(op, ArrayToString) {
+        if right.is_null() { return Ok(ScalarValue::NULL); }
+        let separator = call.text(1)?;
+        let marker = if call.arguments().len() > 2 && !call.is_null(2)? {
+            Some(call.text(2)?)
+        } else { None };
+        let parts = array.elements.iter().filter_map(|item| item.as_deref().or(marker.as_deref()));
+        return Ok(text(parts.collect::<Vec<_>>().join(&separator)));
     }
     let values = array.elements;
     match (
@@ -187,87 +266,6 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             };
             Ok(ScalarValue::bigint(found.into()))
         }
-        (ArrayConcat, _, Some(_)) => {
-            let rhs = call.text(1)?;
-            let mut result = Array::parse(&rhs, ty).ok_or(Error::InvalidText)?;
-            if !values.is_empty() {
-                result.lower = array.lower;
-                result.elements.splice(0..0, values);
-            }
-            Ok(text(result.to_string()))
-        }
-        (ArrayUpper, Some(1), _) if !values.is_empty() => Ok(ScalarValue::bigint(
-            i64::from(array.lower) + values.len() as i64 - 1,
-        )),
-        (ArrayLength, Some(1), _) if !values.is_empty() => {
-            Ok(ScalarValue::bigint(values.len() as i64))
-        }
-        (ArrayLength | ArrayUpper, _, _) => Ok(ScalarValue::NULL),
-        (ArrayToString, _, Some(_)) => {
-            let separator = call.text(1)?;
-            Ok(text(
-                values
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(&separator),
-            ))
-        }
         _ => Err(Error::TypeMismatch),
     }
-}
-
-/// Integer numeric templates: optional digit (9), forced digit (0), commas
-/// and fill mode. Leave other templates unsupported until they can be evaluated.
-pub(crate) fn format_integer(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let n = integer(call, 0)?;
-    let pattern = call.text(1)?;
-    let fill = pattern
-        .get(..2)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("FM"));
-    let pattern = if fill { &pattern[2..] } else { &pattern };
-    let slots = pattern
-        .bytes()
-        .filter(|ch| matches!(ch, b'0' | b'9'))
-        .count();
-    if slots == 0 || !pattern.bytes().all(|ch| matches!(ch, b'0' | b'9' | b',')) {
-        return Err(Error::InvalidText);
-    }
-    let digits = n.unsigned_abs().to_string();
-    let overflow = digits.len() > slots;
-    let mut remaining = slots;
-    let mut result = String::with_capacity(pattern.len() + 1);
-    let mut started = false;
-    for ch in pattern.bytes() {
-        if ch == b',' {
-            if started {
-                result.push(',');
-            } else if !fill {
-                result.push(' ');
-            }
-            continue;
-        }
-        if !started && (remaining <= digits.len() || ch == b'0') {
-            started = true;
-            if n < 0 {
-                result.push('-');
-            } else if !fill {
-                result.push(' ');
-            }
-        }
-        if started {
-            let digit = if overflow {
-                '#'
-            } else if remaining > digits.len() {
-                '0'
-            } else {
-                digits.as_bytes()[digits.len() - remaining] as char
-            };
-            result.push(digit);
-        } else if !fill {
-            result.push(' ');
-        }
-        remaining -= 1;
-    }
-    Ok(text(result))
 }

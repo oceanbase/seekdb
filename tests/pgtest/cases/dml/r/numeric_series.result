@@ -1,0 +1,21 @@
+generate_series
+0.125
+0.6250
+1.1250
+generate_series
+2.0
+1.3
+0.6
+-0.1
+i	j
+1	1
+1	2
+1	3
+2	2
+2	3
+3	3
+generate_series
+generate_series
+?column?
+8.0000000000000000
+9.0000000000000000

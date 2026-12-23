@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TEMP TABLE products(id int, label text);
+CREATE UNIQUE INDEX id_unique ON products(id);
+--error 42601
+INSERT INTO products VALUES(1,'a') ON CONFLICT DO UPDATE SET label=excluded.label;
+--error 42601
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO SELECT;
+--error 42P01
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded.label RETURNING excluded.label;
+--error 42703
+INSERT INTO products VALUES(1,'a') ON CONFLICT(idd) DO UPDATE SET label=excluded.label;
+--error 42703
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded.labell;
+--error 42703
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded.ctid::text;
+--error 42703
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET products.label=excluded.label;
+--error 42P09
+INSERT INTO products AS excluded VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded.label;
+INSERT INTO products VALUES(1,'b');
+EXPLAIN (COSTS OFF) INSERT INTO products AS p VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded.label WHERE excluded.* IS NULL;
+EXPLAIN (COSTS OFF) INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO SELECT FOR KEY SHARE RETURNING *;
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO SELECT FOR SHARE RETURNING *;
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO SELECT FOR NO KEY UPDATE RETURNING *;
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO SELECT FOR UPDATE RETURNING *;
+SELECT * FROM products;
+EXPLAIN (COSTS OFF) INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded.label WHERE ROW(excluded.id, excluded.label) IS NULL;
+INSERT INTO products VALUES(1,'c') ON CONFLICT(id) DO UPDATE SET (id,label)=ROW(excluded.*) WHERE products=(1,text 'b') AND excluded=(1,text 'c') RETURNING *;
+SELECT * FROM products;

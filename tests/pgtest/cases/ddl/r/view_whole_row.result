@@ -1,12 +1,18 @@
 QUERY PLAN
-Seq Scan on public.readings r
-  Output: r.i, r.s, to_json(ROW(r.i, r.s))
+Result
+  Output: r.i, r.s, to_json(ROW(r.i, r.s)::source_rows)
+  ->  Seq Scan on public.readings r
+        Output: r.i, r.s
 i	s	doc
 23	a"b	{"i":23,"s":"a\"b"}
 27	NULL	{"i":27,"s":null}
 QUERY PLAN
-Seq Scan on public.readings r
-  Output: r.i, r.s, to_json(ROW(r.i, r.s, 4))
+Result
+  Output: r.i, r.s, to_json(ROW(r.i, r.s, (2 + 2))::source_rows)
+  ->  Result
+        Output: r.i, r.s, (2 + 2)
+        ->  Seq Scan on public.readings r
+              Output: i, s
 i	s	doc
 23	a"b	{"i":23,"s":"a\"b","extra":4}
 27	NULL	{"i":27,"s":null,"extra":4}

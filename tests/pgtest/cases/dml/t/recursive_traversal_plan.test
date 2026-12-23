@@ -1,0 +1,34 @@
+--disable_query_log
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH RECURSIVE steps(n) AS (
+ SELECT 9 UNION ALL SELECT n+1 FROM steps
+) SEARCH BREADTH FIRST BY n SET level_order
+SELECT * FROM steps LIMIT 4;
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH RECURSIVE steps(n) AS (
+ SELECT 4 UNION ALL SELECT (n+1)%7 FROM steps
+) CYCLE n SET visited USING trail
+SELECT * FROM steps;
+CREATE TEMP TABLE edges(src int,dst int,tag text);
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH RECURSIVE links(src,dst,tag) AS (
+ SELECT * FROM edges e UNION ALL
+ SELECT e.* FROM edges e, links prior WHERE e.src=prior.dst
+) SEARCH DEPTH FIRST BY dst SET seq
+SELECT * FROM links ORDER BY seq;
+insert into edges values(1,2,'a'),(2,3,'b'),(3,4,'c');
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) WITH RECURSIVE steps(n) AS (
+ SELECT 9 UNION ALL SELECT n+1 FROM steps
+) SEARCH BREADTH FIRST BY n SET level_order
+SELECT * FROM steps LIMIT 4;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) WITH RECURSIVE steps(n) AS (
+ SELECT 4 UNION ALL SELECT (n+1)%7 FROM steps
+) CYCLE n SET visited USING trail
+SELECT * FROM steps;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) WITH RECURSIVE links(src,dst,tag) AS (
+ SELECT * FROM edges e UNION ALL
+ SELECT e.* FROM edges e, links prior WHERE e.src=prior.dst
+) SEARCH DEPTH FIRST BY dst SET seq
+SELECT src,dst,tag FROM links ORDER BY seq;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) with recursive r(n) as (select 1 union all select (n+1)%3 from r) cycle n set cyc to 'yes' default 'no' using trail select n,cyc from r;
+DROP TABLE edges;

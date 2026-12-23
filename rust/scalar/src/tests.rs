@@ -26,6 +26,28 @@ const TEXT: SqlType = Oid::TEXT.sql_type();
 const BYTEA: SqlType = Oid::BYTEA.sql_type();
 
 #[test]
+fn array_membership_observes_rebound_values_in_nested_evaluations() {
+    with_test_context(|context| {
+        let array = PhysicalExpr::try_new(
+            PhysicalExprKind::Parameter { slot: 0 }, Oid::TEXT_ARRAY.sql_type(),
+        ).unwrap();
+        let expression = PhysicalExpr::try_new(PhysicalExprKind::ArrayAccess {
+            array, key: PhysicalExpr::input(InputSlot(0), TEXT), ty: Oid::TEXT_ARRAY, membership: true,
+        }, BOOLEAN).unwrap();
+        let text = |s: &str| postgres::text(s.to_owned());
+        let eval = |v: ScalarValue, a: ScalarValue| expression.evaluate_with_values(&[v], &[a], context);
+        let first = text("{blue,blue,NULL}");
+        assert_eq!(eval(text("blue"), first.clone()), Ok(ScalarValue::boolean(true)));
+        assert_eq!(eval(text("red"), first.clone()), Ok(ScalarValue::NULL));
+        assert_eq!(eval(text("blue"), text("{red}")), Ok(ScalarValue::boolean(false)));
+        assert_eq!(eval(text("blue"), first), Ok(ScalarValue::boolean(true)));
+        assert_eq!(eval(ScalarValue::NULL, text("{}")), Ok(ScalarValue::boolean(false)));
+        assert_eq!(eval(ScalarValue::NULL, text("{red}")), Ok(ScalarValue::NULL));
+        assert_eq!(eval(text("blue"), ScalarValue::NULL), Ok(ScalarValue::NULL));
+    });
+}
+
+#[test]
 fn membership_stops_on_cancellation_and_disconnect() {
     with_test_context(|context| {
         use std::cell::Cell;
@@ -35,7 +57,7 @@ fn membership_stops_on_cancellation_and_disconnect() {
         let member = PhysicalExpr::input(InputSlot(1), BIGINT);
         let expression = PhysicalExpr::try_new(PhysicalExprKind::In {
             input: PhysicalExpr::input(InputSlot(0), BIGINT), members: vec![member; 200],
-            operator: PreparedComparison::Native(Comparison::Eq, None), all: false,
+            index: None, operator: PreparedComparison::Native(Comparison::Eq, None), all: false,
         }, BOOLEAN).unwrap();
         let cancelled = AtomicBool::new(false);
         let disconnected = AtomicBool::new(false);
@@ -108,7 +130,15 @@ fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
     }
     let factor = PhysicalExpr::constant(number("0.0000000000000001"), NUMERIC);
     let product = PhysicalExpr::try_new(test_call(procedure::NUMERIC_MUL, [factor.clone(), factor]), NUMERIC).unwrap();
-    assert_eq!(product.evaluate(&[]), Err(Error::Decimal(DecimalError::OutOfRange)));
+    assert_eq!(product.evaluate(&[]), Ok(number("0.00000000000000000000000000000001")));
+    let factor = PhysicalExpr::constant(number("0.000000000000000000000000000000001"), NUMERIC);
+    let product = PhysicalExpr::try_new(test_call(procedure::NUMERIC_MUL, [factor.clone(), factor]), NUMERIC).unwrap();
+    assert_eq!(product.evaluate(&[]), Ok(number(&format!("0.{}1", "0".repeat(65)))));
+    let large = number(&format!("1{}", "0".repeat(Decimal::MAX_INTEGER_DIGITS / 2)));
+    let factor = PhysicalExpr::constant(large, NUMERIC);
+    let product = PhysicalExpr::try_new(test_call(procedure::NUMERIC_MUL, [factor.clone(), factor]), NUMERIC).unwrap();
+    assert!(matches!(product.evaluate(&[]), Err(Error::Function(d))
+        if d.state == sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE));
 }
 
 #[test]
@@ -156,7 +186,9 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
         (ScalarValue::integer(i32::MIN), Oid::INT4.sql_type()),
         (ScalarValue::bigint(i64::MIN), BIGINT),
     ] {
-        assert_eq!(absolute(input, ty.clone(), ty), Err(Error::NumericFunctionOverflow));
+        let width = ty.integer_width().unwrap();
+        let value = i128::from(input.as_i64().unwrap().unwrap()).abs();
+        assert_eq!(absolute(input, ty.clone(), ty), Err(Error::SignedOutOfRange { width, value }));
     }
     for target in [Oid::BOOL.sql_type(), Oid::OID.sql_type()] {
         assert_eq!(
@@ -706,6 +738,7 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
         signed(2),
         signed(0),
         Node::In {
+            index: None,
             input: 0,
             members: vec![1, 2],
             operator: PreparedComparison::Native(Comparison::Eq, None),
@@ -827,45 +860,19 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
 }
 
 #[test]
-fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
+fn fixed_character_assignment_pads_to_character_width() {
     let target = SqlType::char(2, TextCollation::C);
     let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
-        Node::AssignCharacter {
-            input: 0,
-            target: target.clone(),
-            overflow: OverflowPolicy::Error,
-            assignment: CharacterAssignment::Fixed { pad: true },
-        },
-    ], [TEXT, target.clone(), target.clone()])
-    .unwrap();
+    ], [TEXT, target.clone()]).unwrap();
     let value =
         |source: &str| ScalarValue::text(Arc::from(source.as_bytes()), target.collation().unwrap()).unwrap();
-    assert_eq!(
-        program[1].evaluate(&[value("中")]),
-        Ok(value("中"))
-    );
-    assert_eq!(
-        program[2].evaluate(&[value("中")]),
-        Ok(value("中 "))
-    );
-    assert_eq!(
-        program[1].evaluate(&[value("a  ")]),
-        Ok(value("a"))
-    );
-    assert_eq!(
-        program[2].evaluate(&[value("a  ")]),
-        Ok(value("a "))
-    );
-    assert_eq!(
-        program[1].evaluate(&[value("中😀a")]),
-        Err(Error::ValueTooLong)
-    );
-    assert_eq!(
-        program[2].evaluate(&[ScalarValue::NULL]),
-        Ok(ScalarValue::NULL)
-    );
+    for (input, expected) in [("", "  "), ("中", "中 "), ("a  ", "a "), ("中😀 ", "中😀")] {
+        assert_eq!(program[1].evaluate(&[value(input)]), Ok(value(expected)));
+    }
+    assert_eq!(program[1].evaluate(&[value("中😀a")]), Err(Error::ValueTooLong));
+    assert_eq!(program[1].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::NULL));
 }
 
 mod rows {

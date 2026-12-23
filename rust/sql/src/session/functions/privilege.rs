@@ -57,7 +57,7 @@ impl Calls<'_> {
         let privileges = text_arg(modes)?;
         let by_column = matches!(function, ColumnPrivilege | AnyColumnPrivilege);
         let role = match roles {
-            [] => Oid(self.session.settings.current_role()),
+            [] => Oid(self.session.execution_settings().current_role()),
             [arg] if arg.as_i64().is_ok() => oid_arg(arg)?,
             [arg] if text_arg(arg)? == "public" => Oid::INVALID,
             [arg] => resolver.role_id(text_arg(arg)?)?,
@@ -66,11 +66,7 @@ impl Calls<'_> {
         let id = if relation.as_i64().is_ok() {
             oid_arg(relation)?
         } else if matches!(kind, catalog::AclKind::Function | catalog::AclKind::Type) {
-            let snapshot = crate::catalog::Snapshot::new(
-                (),
-                crate::catalog::Parameters::Simple,
-                resolver,
-            );
+            let snapshot = binding::state::Binder::simple(resolver);
             let raw = text_arg(relation)?;
             if kind == catalog::AclKind::Function {
                 binding::procedure_input(&snapshot, raw)?

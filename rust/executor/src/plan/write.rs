@@ -17,15 +17,14 @@ use std::sync::Arc;
 
 use super::PrimaryKeySelection;
 
+#[derive(Clone)]
 pub enum WriteValue {
     Expression(Arc<PhysicalExpr>),
-    ArrayElements {
-        ty: sql_types::Oid,
-        changes: Vec<[Arc<PhysicalExpr>; 2]>,
-    },
+    Partial(Vec<sql_types::postgres::PartialAssignment<Arc<PhysicalExpr>>>),
     NextValue,
 }
 
+#[derive(Clone)]
 pub struct Assignment {
     pub slot: InputSlot,
     pub value: WriteValue,
@@ -37,7 +36,10 @@ pub struct WriteRows {
 }
 
 pub enum WriteOperation {
-    Insert(Vec<Vec<Assignment>>),
+    Insert {
+        rows: Vec<Vec<Assignment>>,
+        on_conflict_do_nothing: bool,
+    },
     Update {
         rows: WriteRows,
         assignments: Vec<Assignment>,

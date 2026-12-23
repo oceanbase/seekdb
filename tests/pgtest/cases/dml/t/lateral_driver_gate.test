@@ -1,0 +1,22 @@
+--disable_query_log
+create temp table seed(k int);
+create temp table tile(n int);
+create temp table optional(m int);
+insert into seed values (1),(2),(null);
+insert into tile values (4),(5);
+vacuum seed;
+vacuum tile;
+select * from seed s, lateral
+ (select a.n as p,b.n as q,c.n as r,d.m from tile a inner join tile b on s.k=2
+  inner join (tile c left join optional d on true) on true) t
+ order by s.k,p,q,r,m;
+insert into optional values (7),(8);
+select * from seed s, lateral
+ (select a.n as p,b.n as q,c.n as r,d.m from tile a inner join tile b on s.k=2
+  inner join (tile c left join optional d on true) on true) t
+ order by s.k,p,q,r,m;
+select * from seed s, lateral
+ (select a.n as p,b.n as q from tile a left join tile b on s.k=2) t
+ order by s.k,p,q;
+select * from seed s, lateral
+ (select a.n as p,b.n as q from tile a join tile b on s.k=3) t;

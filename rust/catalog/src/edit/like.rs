@@ -62,7 +62,7 @@ impl CatalogEdit<'_> {
         let read = self.writer().read;
         let class = self.lock_checked(
             source,
-            &["r", "p", "c", "v"],
+            &["r", "p", "f", "c", "v"],
             catalog_storage::ObjectLockMode::AccessShare,
             |class| {
                 if class.relkind == "c" {

@@ -1,0 +1,31 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+create table reservations(r int unique deferrable);
+begin;
+insert into reservations values (1);
+--switch waiter
+set lock_timeout='8s';
+--send
+insert into reservations values (1);
+--source include/wait_for_ddl_lock.inc
+commit;
+--switch waiter
+--error 23505
+--reap
+--switch default
+begin;
+insert into reservations values (2);
+--switch waiter
+--send
+insert into reservations values (2);
+--source include/wait_for_ddl_lock.inc
+rollback;
+--switch waiter
+--reap
+--switch default
+--disconnect observer
+--disconnect waiter
+--kill
+--start
+select r from reservations order by r::text;
+drop table reservations;

@@ -1,0 +1,34 @@
+--disable_query_log
+create function sql_is_distinct_from(anyelement, anyelement)
+returns boolean language sql
+as 'select $1 is distinct from $2 limit 1';
+create domain inotnull int
+  check (sql_is_distinct_from(value, null));
+select 1::inotnull;
+--error 23514
+select null::inotnull;
+create table dom_table (x inotnull);
+insert into dom_table values ('1');
+insert into dom_table values (1);
+--error 23514
+insert into dom_table values (null);
+drop table dom_table;
+drop domain inotnull;
+drop function sql_is_distinct_from(anyelement, anyelement);
+create function different(anyelement, anyelement) returns boolean language sql as 'select $1 is distinct from $2 limit 1';
+create domain nonempty as integer check (different(value,null));
+create table items (a nonempty);
+insert into items values (1);
+--error 23514
+update items set a=null;
+select * from items;
+--error 2BP01
+drop function different(anyelement,anyelement);
+create or replace function different(anyelement, anyelement) returns boolean language sql as 'select $1 is not distinct from $2 limit 1';
+--error 23514
+insert into items values (2);
+update items set a=null;
+select a is null from items;
+drop table items;
+drop domain nonempty;
+drop function different(anyelement,anyelement);

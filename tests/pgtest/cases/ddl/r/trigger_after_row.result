@@ -1,0 +1,7 @@
+op	id	value_n	visible_n
+DELETE	1	11	1
+INSERT	1	11	2
+INSERT	2	22	2
+UPDATE	2	27	2
+id	n	label
+2	27	z

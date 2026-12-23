@@ -1,0 +1,26 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table items(id int primary key, g int);
+create unique index on items ((id*id));
+insert into items values (1,1),(2,1),(4,2);
+explain (costs off)
+select count(*) from items a, items b, items c where a.id=b.id and a.id*b.id=c.id*c.id;
+select count(*) from items a, items b, items c where a.id=b.id and a.id*b.id=c.id*c.id;
+explain (costs off)
+select count(*) from items a, items b, items c where a.id=c.id and a.id*c.id=b.id*b.id;
+select count(*) from items a, items b, items c where a.id=c.id and a.id*c.id=b.id*b.id;
+explain (costs off)
+select count(*) from items a, items b, items c where c.id=b.id and b.id*c.id=a.id*a.id;
+select count(*) from items a, items b, items c where c.id=b.id and b.id*c.id=a.id*a.id;
+select count(*) from items a, items b, items c where a.g=b.g and b.id=c.id;
+select a.g,sum(b.id) from items a join items b on a.id=b.id group by a.g having sum(a.id)=3;
+select a.id from items a where exists (select count(*) from items b where b.id=a.id and b.id=99);
+create temp table readings(k int unique, g int);
+insert into readings values (1,3),(2,3),(null,3);
+analyze readings;
+explain (costs off)
+select a.g from readings a join readings b on a.k=b.k group by a.g having sum(a.k)=3;
+select a.g from readings a join readings b on a.k=b.k group by a.g having sum(a.k)=3;
+reset enable_hashjoin;
+reset enable_mergejoin;

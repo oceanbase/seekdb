@@ -1,0 +1,11 @@
+--disable_query_log
+create type weather as enum ('sun','ice,rain','NULL');
+select enum_range(null::weather)::text[] as labels;
+select case when true then array['start'] || enum_range(null::weather)::text[] end as combined;
+create view labels as select '{sun,NULL,"ice,rain","NULL"}'::weather[]::text[] as names;
+alter type weather rename value 'sun' to 'sunny';
+--kill
+--start
+select names from labels;
+drop view labels;
+drop type weather;

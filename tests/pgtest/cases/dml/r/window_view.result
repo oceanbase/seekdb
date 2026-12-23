@@ -1,0 +1,7 @@
+i	neighbor_sum	prev
+1	2	NULL
+2	4	1
+3	6	2
+4	3	3
+replace
+ SELECT i,     sum(i) OVER (ORDER BY i GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) AS neighbor_sum,     lag(i) IGNORE NULLS OVER w AS prev    FROM generate_series(1, 4) i(i)   WINDOW w AS (ORDER BY i);

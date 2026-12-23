@@ -1,0 +1,41 @@
+--disable_query_log
+-- SetTaskDeliveredCommentIDs. A receipt is valid only for this generation
+-- and must be a subset of the task's trigger and coalesced comments.
+CREATE TABLE agent_task_queue (
+    id int PRIMARY KEY, runtime_id int NOT NULL, status text NOT NULL,
+    dispatched_at timestamptz, started_at timestamptz, trigger_comment_id uuid,
+    coalesced_comment_ids uuid[] NOT NULL, delivered_comment_ids uuid[] NOT NULL DEFAULT '{}'
+);
+INSERT INTO agent_task_queue VALUES
+    (1, 10, 'dispatched', '2026-01-01 00:00:00+00', NULL, '10000000-0000-0000-0000-000000000001',
+     '{20000000-0000-0000-0000-000000000002}', DEFAULT);
+PREPARE receipt(timestamptz, uuid, uuid[]) AS
+UPDATE agent_task_queue SET delivered_comment_ids = $3
+WHERE id = 1 AND runtime_id = 10 AND status = 'dispatched' AND started_at IS NULL
+  AND dispatched_at = $1 AND trigger_comment_id IS NOT DISTINCT FROM $2
+  AND NOT EXISTS (
+      SELECT 1 FROM unnest($3) AS delivered(id)
+      WHERE delivered.id IS NULL OR (delivered.id IS DISTINCT FROM trigger_comment_id
+          AND NOT (delivered.id = ANY(coalesced_comment_ids)))
+  );
+--enable_command_tag
+EXECUTE receipt('2026-01-01 00:00:00+00', NULL, '{}');
+EXECUTE receipt('2026-01-01 00:00:00+00', '10000000-0000-0000-0000-000000000001',
+    '{10000000-0000-0000-0000-000000000001,20000000-0000-0000-0000-000000000002}');
+EXECUTE receipt('2026-01-01 00:00:00+00', '10000000-0000-0000-0000-000000000001', '{NULL}');
+EXECUTE receipt('2026-01-01 00:00:00+00', '10000000-0000-0000-0000-000000000001',
+    '{30000000-0000-0000-0000-000000000003}');
+--disable_command_tag
+SELECT delivered_comment_ids FROM agent_task_queue;
+UPDATE agent_task_queue SET dispatched_at = '2026-01-01 00:05:00+00' WHERE id = 1;
+--enable_command_tag
+EXECUTE receipt('2026-01-01 00:00:00+00', '10000000-0000-0000-0000-000000000001', '{}');
+EXECUTE receipt('2026-01-01 00:05:00+00', '10000000-0000-0000-0000-000000000001',
+    '{20000000-0000-0000-0000-000000000002}');
+--disable_command_tag
+UPDATE agent_task_queue SET started_at = now() WHERE id = 1;
+--enable_command_tag ONCE
+EXECUTE receipt('2026-01-01 00:05:00+00', '10000000-0000-0000-0000-000000000001', '{}');
+SELECT delivered_comment_ids FROM agent_task_queue;
+DEALLOCATE receipt;
+DROP TABLE agent_task_queue;

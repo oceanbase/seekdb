@@ -1,0 +1,30 @@
+QUERY PLAN
+Seq Scan on entity q
+  Filter: ((id IS NOT NULL) AND (qty = (id - 1)))
+id	qty	alt
+2	1	2
+QUERY PLAN
+Seq Scan on entity q
+  Filter: ((id IS NOT NULL) AND (qty < 4))
+id	qty	alt
+2	1	2
+QUERY PLAN
+Seq Scan on entity c
+  Filter: ((id IS NOT NULL) AND (qty IS NOT NULL) AND ((qty + 1) IS NOT NULL))
+id	qty	alt	id	qty	alt	id	qty	alt
+2	1	2	2	1	2	2	1	2
+id	id
+1	NULL
+2	2
+id	id
+NULL	NULL
+NULL	NULL
+NULL	NULL
+NULL	NULL
+data	data
+5	5
+7	7
+data	data
+5	7
+data	data
+7	7

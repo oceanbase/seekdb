@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table candidates(x int, y int);
+insert into candidates values (1,2),(1,2),(1,9),(4,2),(null,2),(1,null);
+explain (costs off)
+select a.x,b.y from candidates a,candidates b where exists
+(select 1 from candidates w where a.x=w.x and b.y=w.y and w.x=1 and w.y=2);
+select a.x,b.y from candidates a,candidates b where exists
+(select 1 from candidates w where a.x=w.x and b.y=w.y and w.x=1 and w.y=2);
+select a.x,b.y from candidates a,candidates b where exists
+(select 1 from candidates w where a.x=w.x and b.y=w.y and w.x=4 and w.y=9);
+select a.x,a.y from candidates a where exists
+(select 1 from candidates w where a.x=w.x and w.y=a.y and a.x=1) order by a.y;
+create temp table spans(k int) partition by range(k);
+create temp table span_a partition of spans for values from (0) to (10);
+create temp table span_b partition of spans for values from (10) to (20);
+insert into spans values (1),(12),(12);
+explain (costs off)
+select a.k from spans a where exists(select 1 from spans b where a.k=b.k and a.k=12);
+select a.k from spans a where exists(select 1 from spans b where a.k=b.k and a.k=12);

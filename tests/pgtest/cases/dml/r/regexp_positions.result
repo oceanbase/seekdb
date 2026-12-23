@@ -1,0 +1,17 @@
+count_after	anchored
+1	0
+pos	after_pos
+7	9
+part	absent
+BC	NULL
+second	both
+ab ax ab	ébb
+multiline	literal
+t	t
+empty_hits	past_end	no_group
+3	0	0
+chars	empty_fields
+{a,日}	{"",x,"",""}
+token	length
+é	1
+日	1

@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TEMP TABLE pairs (k int, v int);
+INSERT INTO pairs VALUES (1,2),(2,3),(1,NULL);
+SELECT k,v,ROW(1,2) = (SELECT k,v) AS eq FROM pairs ORDER BY k,v;
+SELECT k,v,(1,2) <> (SELECT 1,2) AS ne FROM pairs ORDER BY k,v;
+SELECT ROW(1,2) = (SELECT k,v FROM pairs WHERE false) AS empty_result;
+SELECT ROW(1,2) = (SELECT 2,NULL::integer) AS unequal;
+SELECT ROW(1,2) < (SELECT 1,3) AS before;
+SELECT ROW(1,2) = (SELECT k,v FROM pairs ORDER BY k,v LIMIT 1) AS first_pair;
+SELECT ROW(1,2) = (SELECT 1,2 UNION SELECT 1,2) AS only_pair;
+SELECT k FROM pairs WHERE (k,v) = (SELECT 1,2) ORDER BY k;
+--error 21000
+SELECT ROW(1,2) = (SELECT k,v FROM pairs);
+--error 42601
+SELECT ROW(1,2) = (SELECT 1);
+--error 42601
+SELECT ROW(1,2) = (SELECT 1,2,3);

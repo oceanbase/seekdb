@@ -1,0 +1,19 @@
+--disable_query_log
+SET enable_partitionwise_join = on;
+CREATE TABLE pc_l (k text, i int) PARTITION BY LIST(k);
+CREATE TABLE pc_l1 PARTITION OF pc_l FOR VALUES IN ('a');
+CREATE TABLE pc_l2 PARTITION OF pc_l FOR VALUES IN ('b');
+CREATE TABLE pc_r (k text, i int) PARTITION BY LIST(k);
+CREATE TABLE pc_r1 PARTITION OF pc_r FOR VALUES IN ('a');
+CREATE TABLE pc_r2 PARTITION OF pc_r FOR VALUES IN ('b');
+INSERT INTO pc_l VALUES ('a',2), ('b',19);
+INSERT INTO pc_r VALUES ('a',2);
+INSERT INTO pc_r SELECT 'b',i FROM generate_series(1,72) i;
+ANALYZE pc_l;
+ANALYZE pc_r;
+explain (analyze,timing off,summary off,buffers off,verbose,costs off) SELECT l.i,r.k FROM pc_l l JOIN pc_r r ON l.k=r.k AND l.i=r.i;
+explain (format json,analyze,timing off,summary off,buffers off,verbose,costs off) SELECT l.i,r.k FROM pc_l l JOIN pc_r r ON l.k=r.k AND l.i=r.i;
+EXPLAIN (COSTS OFF) SELECT l.i,r.k FROM pc_l l JOIN pc_r r ON l.k=r.k AND l.i=r.i;
+SELECT l.i,r.k FROM pc_l l JOIN pc_r r ON l.k=r.k AND l.i=r.i ORDER BY l.i;
+DROP TABLE pc_l,pc_r;
+RESET enable_partitionwise_join;

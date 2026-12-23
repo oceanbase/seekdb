@@ -1,0 +1,28 @@
+QUERY PLAN
+Result
+  Filter: (ALL (COALESCE(s.k, '-1'::integer) <> s.other))
+  ->  Seq Scan on subjects s
+  SubPlan all_1
+    ->  Seq Scan on witnesses w
+k	other
+3	4
+NULL	7
+QUERY PLAN
+Result
+  SubPlan Filter: (w.opt IS NOT NULL)
+  Filter: (ALL (s.k <> s.other))
+  ->  Seq Scan on subjects s
+  SubPlan all_1
+    ->  Seq Scan on witnesses w
+k	other
+1	NULL
+2	2
+3	4
+NULL	7
+NULL	NULL
+k	other
+3	4
+k	other
+1	NULL
+3	4
+NULL	NULL

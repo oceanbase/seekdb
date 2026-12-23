@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create table hits(id int primary key,k int,v int);
+insert into hits select i,i%5000,i%19 from generate_series(1,10000) i;
+create index hits_key on hits(k);
+analyze hits;
+set enable_seqscan=off;
+explain (costs off) select k,v from hits h where k=3 and v=3;
+explain (analyze,format json) select k,v from hits h where k=3 and v=3;
+explain (analyze,format json) select k,v from hits h where k>=4999 and v=1;
+explain (analyze,format json) select k,v from hits where 4997<k and k<=4998;
+select k,v from hits where k=3 and v=3;
+select k,v from hits where 4997<k and k<=4998 order by v;
+create table edges(k bigint,v int);
+insert into edges values (9223372036854775807,1),(-9223372036854775808,2);
+create index edges_k on edges(k);
+explain (analyze,format json) select v from edges where k>9223372036854775807;
+select v from edges where k>9223372036854775807;
+rollback;

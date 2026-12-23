@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, TryLockError},
 };
 
-use transaction::{DecisionBoundary, Engine, FrozenRowVersion, Outcome, Reader, TabletId};
+use transaction::{DecisionBoundary, Engine, FrozenRowVersion, Outcome, TabletId};
 
 use super::{PinnedTable, Error, TabletStore, metadata::Key, sstable_manifest::Change};
 
@@ -133,12 +133,12 @@ impl TabletStore {
         tablet: TabletId,
     ) -> Result<usize, Error> {
         match self.plan_history(engine, tablet, false)? {
-            Some(plan) => self.execute_history(engine.reader(), plan),
+            Some(plan) => self.execute_history(engine, plan),
             None => Ok(0),
         }
     }
 
-    pub fn execute_history(&self, reader: &Reader, plan: HistoryPlan) -> Result<usize, Error> {
+    pub fn execute_history(&self, engine: &Engine, plan: HistoryPlan) -> Result<usize, Error> {
         let tablet = plan.tablet();
         let guard = match self.publisher(tablet)?.try_lock() {
             Ok(guard) => guard,
@@ -151,7 +151,7 @@ impl TabletStore {
             // Encoding and block I/O may take seconds. The view pins all
             // sources while unrelated publishers on this stripe make progress.
             drop(guard);
-            self.rewrite_history(reader, view, boundary, None, Some(inputs))
+            self.rewrite_history(engine, view, boundary, None, Some(inputs))
         };
         match work() {
             // Tablet GC may have completed between root selection and locking.
@@ -191,17 +191,19 @@ impl TabletStore {
         let mut remaining = budget.get();
         let mut keys = Vec::new();
         let mut finished = Vec::new();
-        for id in cleanup {
+        'tablet: for id in cleanup {
             if snapshot.get(&Key::Retired.for_tablet(id))?.is_some() {
-                let range = crate::kv::Range::prefix(&Key::MajorSum.for_tablet(id));
-                let mut records = snapshot.scan_keys(range)?;
-                for _ in 0..remaining.min(256) {
-                    let Some(key) = records.next().transpose()? else { break };
-                    keys.push(key);
-                    remaining -= 1;
-                }
-                if records.next().transpose()?.is_some() {
-                    continue;
+                for family in [Key::MajorSum, Key::HeapLink] {
+                    let range = crate::kv::Range::prefix(&family.for_tablet(id));
+                    let mut records = snapshot.scan_keys(range)?;
+                    for _ in 0..remaining.min(256) {
+                        let Some(key) = records.next().transpose()? else { break };
+                        keys.push(key);
+                        remaining -= 1;
+                    }
+                    if records.next().transpose()?.is_some() {
+                        continue 'tablet;
+                    }
                 }
                 for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
                     keys.push(key.for_tablet(id).to_vec());
@@ -235,12 +237,12 @@ impl TabletStore {
     fn rewrite_all(&self, engine: &Engine, tablet: TabletId, baseline: Option<u64>) -> Result<usize, Error> {
         let view = self.tables.pin(tablet)?;
         let boundary = engine.decision_boundary().map_err(Error::transaction)?;
-        self.rewrite_history(engine.reader(), view, boundary, baseline, None)
+        self.rewrite_history(engine, view, boundary, baseline, None)
     }
 
     fn rewrite_history(
         &self,
-        reader: &Reader,
+        engine: &Engine,
         physical: Arc<super::TabletView>,
         boundary: DecisionBoundary,
         baseline: Option<u64>,
@@ -256,7 +258,7 @@ impl TabletStore {
         if physical.coverage.is_none() {
             return Ok(0);
         }
-        let floor = reader.oldest_readable_version().map_err(Error::transaction)?
+        let floor = engine.reader().oldest_readable_version().map_err(Error::transaction)?
             .min(physical.flushed_through())
             .max(physical.history_floor);
         let background = inputs.is_some();
@@ -281,9 +283,15 @@ impl TabletStore {
 
         let tablet = physical.tablet;
         let major_baseline = baseline.unwrap_or(installed);
-        let layout = selected.tables.iter().filter_map(|t| t.layout())
-            .max_by_key(|schema| schema.generation()).cloned();
-        let mut writer = self.row_writer(tablet)?.with_layout(layout.clone()).map_err(Error::sstable)?;
+        // A newly resolved row may belong to a generation absent from every
+        // selected SSTable. Its DDL is visible after the decision boundary.
+        let layout = if selected.tables.iter().any(|table| table.layout().is_none()) {
+            self.committed_layout(engine, tablet)?
+        } else {
+            selected.tables.iter().filter_map(|t| t.layout())
+                .max_by_key(|schema| schema.generation()).cloned()
+        };
+        let mut writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
         let mut removed = 0;
         writer.merge_ranges::<MergeError>(
             &selected.tables,
@@ -321,7 +329,7 @@ impl TabletStore {
         ).map_err(|err| err.0)?;
         let mut replacement = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect::<Vec<_>>();
         if outcomes.values().any(|&outcome| outcome == Outcome::Active) {
-            let mut pending_writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
+            let mut pending_writer = self.row_writer(tablet)?;
             let mut streams: Vec<_> = selected.tables.iter().filter(|table| table.has_pending()).map(|table|
                 table.pending_rows().filter_map(|row| match row {
                     Ok(row) => match row.version {

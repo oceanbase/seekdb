@@ -1,0 +1,68 @@
+QUERY PLAN
+Result
+  Output: inventory.sku, CURRENT_TIMESTAMP(6)
+  Filter: (inventory.sku = 2)
+  ->  Result
+        Output: inventory.sku, CURRENT_TIMESTAMP(6)
+        ->  Seq Scan on pg_temp.inventory
+              Output: sku, quantity
+QUERY PLAN
+CTE Scan on c
+  Output: c.sku
+  Filter: (c.sku = 3)
+  CTE c
+    ->  Seq Scan on pg_temp.inventory
+          Output: inventory.sku
+QUERY PLAN
+CTE Scan on c
+  Output: c.sku, c.random
+  Filter: (c.sku = 3)
+  CTE c
+    ->  Result
+          Output: inventory.sku, random()
+          ->  Seq Scan on pg_temp.inventory
+                Output: inventory.sku, inventory.quantity
+QUERY PLAN
+CTE Scan on c
+  Output: c.sku
+  Filter: (c.sku = 3)
+  CTE c
+    ->  LockRows
+          Output: inventory.sku
+          Row Marks: inventory
+          Lock Mode: Share
+          Wait Policy: Wait
+          ->  Seq Scan on pg_temp.inventory
+                Output: inventory.sku
+QUERY PLAN
+Result
+  Output: 18
+QUERY PLAN
+Seq Scan on pg_temp.inventory
+  Output: inventory.sku, inventory.quantity
+QUERY PLAN
+Merge Join
+  Output: x.id, y.id
+  Merge Cond: (x.t = y.t)
+  Filter: (x.t = y.t)
+  CTE s
+    ->  Seq Scan on pg_temp.logs
+          Output: logs.id, logs.t
+  ->  Sort
+        Output: x.id, x.t
+        Sort Mode: If Needed
+        Sort Key: x.t
+        ->  CTE Scan on s x
+              Output: x.id, x.t
+  ->  Sort
+        Output: y.id, y.t
+        Sort Mode: If Needed
+        Sort Key: y.t
+        ->  CTE Scan on s y
+              Output: y.id, y.t
+id	id
+1	1
+1	3
+3	1
+3	3
+4	4

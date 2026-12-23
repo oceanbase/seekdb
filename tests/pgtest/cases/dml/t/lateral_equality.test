@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table events(k int, payload int);
+create temp table samples(id int);
+insert into events select g,g*10 from generate_series(1,4096) g;
+insert into samples values (1),(2),(3),(5000),(4);
+create index events_k on events(k);
+analyze samples;
+analyze events;
+explain (costs off) select payload,s.* from events e, lateral(select * from samples where id=e.k) s;
+select payload,s.* from events e, lateral(select * from samples where id=e.k) s;
+explain (costs off) select payload,s.* from samples s left join lateral(select payload from events where s.id=k) e on true;
+select payload,s.* from samples s left join lateral(select payload from events where s.id=k) e on true;
+insert into samples values (3),(null);
+select payload,s.* from samples s left join lateral(select payload from events where s.id=k) e on payload<25 order by id;
+select payload,s.* from samples s left join lateral(select payload from events where s.id=k limit 0) e on true order by id;

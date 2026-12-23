@@ -44,24 +44,24 @@ mod view;
 
 pub use catalog::DropBehavior;
 pub use relation::CreateTable;
-pub use columns::{ConstraintDrop, ExpressionUse, Alteration, AlterMode, LockedTable};
+pub use columns::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterNotices, AlterMode, LockedTable};
 pub use constraint::{CheckChange, GeneratedColumn, TableExpressions};
 pub use index::IndexKind;
 pub use partition::{PartitionKey, PartitionOptions};
 
-/// Only the transaction owner tracks deferred events and savepoint rollback.
-pub trait PendingTriggers {
+/// Session-local uses are invisible to the transaction's own lock requests.
+pub trait RelationUse {
+    fn is_active(&self, relation: catalog::Oid) -> bool;
     fn has_pending(&self, relation: catalog::Oid) -> bool;
 }
 
 pub struct Ddl<'a, S> {
-    pending: Option<&'a dyn PendingTriggers>,
+    usage: Option<&'a dyn RelationUse>,
     notice: Option<&'a dyn Fn(String)>,
     storage: S,
     catalog: DatabaseCatalog<'a>,
     actor: catalog::Oid,
     path: catalog::SearchPath<'a>,
-    active: Option<catalog::Oid>,
 }
 
 impl<'a, S: SchemaChange> Ddl<'a, S> {
@@ -69,26 +69,26 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         Self {
             storage,
             catalog,
-            active: None,
-            pending: None,
+            usage: None,
             notice: None,
             actor: catalog::Oid(10),
             path: catalog::SearchPath::new(&[], ""),
         }
     }
 
-    pub fn with_pending_triggers(mut self, pending: &'a dyn PendingTriggers) -> Self {
-        self.pending = Some(pending);
+    pub fn with_relation_use(mut self, usage: &'a dyn RelationUse) -> Self {
+        self.usage = Some(usage);
         self
     }
 
-    pub fn check_pending_triggers(
+    pub fn check_relation_use(
         &self,
         id: catalog::Oid,
         name: &str,
         operation: &'static str,
     ) -> error::Result<()> {
-        if self.pending.is_some_and(|events| events.has_pending(id)) {
+        self.check_inactive(id, name, operation)?;
+        if self.usage.is_some_and(|usage| usage.has_pending(id)) {
             return Err(catalog::Error::PendingTriggers(operation, name.into()).into());
         }
         Ok(())
@@ -109,17 +109,12 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         self
     }
 
-    pub fn within_statement(mut self, relation: catalog::Oid) -> Self {
-        self.active = Some(relation);
-        self
-    }
-
     pub fn storage(&self) -> &S {
         &self.storage
     }
 
     fn check_inactive(&self, id: catalog::Oid, name: &str, operation: &'static str) -> error::Result<()> {
-        if self.active == Some(id) {
+        if self.usage.is_some_and(|usage| usage.is_active(id)) {
             return Err(catalog::Error::ActiveRelation(operation, name.into()).into());
         }
         Ok(())

@@ -1,0 +1,53 @@
+--disable_query_log
+create table mailbox(i int);
+create table events(id serial,src text,v int);
+--delimiter //
+create function record_message() returns trigger language plpgsql as $$
+begin
+  insert into events(src,v) values(tg_name,new.i);
+  if new.i=1 then
+    set constraints c immediate;
+  end if;
+  return null;
+end; $$//
+create function flush_messages() returns trigger language plpgsql as $$
+begin
+  insert into events(src,v) values('enter',new.i);
+  if new.i=2 then
+    execute 'set constraints c immediate';
+  else
+    begin
+      set constraints all immediate;
+      raise exception 'undo mode and drain';
+    exception when raise_exception then
+      insert into events(src,v) values('caught',new.i);
+    end;
+  end if;
+  insert into events(src,v) values('exit',new.i);
+  return null;
+end; $$//
+--delimiter ;
+create constraint trigger c after insert on mailbox deferrable initially deferred for each row execute function record_message();
+create trigger z after insert on mailbox for each row when (new.i=2 or new.i=4) execute function flush_messages();
+begin;
+insert into mailbox values(1);
+savepoint s;
+insert into mailbox values(2),(3);
+select src,v from events order by id;
+rollback to s;
+insert into mailbox values(4);
+insert into mailbox values(5);
+select src,v from events order by id;
+set constraints c immediate;
+select src,v from events order by id;
+--delimiter //
+do $$begin
+  set constraints c deferred;
+  insert into mailbox values(6);
+end; $$//
+--delimiter ;
+select src,v from events order by id;
+commit;
+select src,v from events order by id;
+drop table mailbox,events;
+drop function record_message(),flush_messages();

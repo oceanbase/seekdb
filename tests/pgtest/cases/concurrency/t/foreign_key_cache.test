@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE ledger_a(k int PRIMARY KEY);
+CREATE TABLE ledger_b(k int PRIMARY KEY);
+CREATE TABLE invoices(k int PRIMARY KEY, code int, CONSTRAINT account_ref FOREIGN KEY(code) REFERENCES ledger_a(k));
+INSERT INTO ledger_a VALUES (1);
+INSERT INTO ledger_b VALUES (2);
+--connect writer
+INSERT INTO invoices VALUES (1,1);
+DELETE FROM invoices;
+--error 23503
+INSERT INTO invoices VALUES (2,2);
+--switch default
+BEGIN;
+ALTER TABLE invoices DROP CONSTRAINT account_ref;
+ALTER TABLE invoices ADD CONSTRAINT account_ref FOREIGN KEY(code) REFERENCES ledger_b(k);
+INSERT INTO invoices VALUES (3,2);
+ROLLBACK;
+--switch writer
+--error 23503
+INSERT INTO invoices VALUES (4,2);
+INSERT INTO invoices VALUES (5,1);
+DELETE FROM invoices;
+--switch default
+BEGIN;
+ALTER TABLE invoices DROP CONSTRAINT account_ref;
+ALTER TABLE invoices ADD CONSTRAINT account_ref FOREIGN KEY(code) REFERENCES ledger_b(k);
+COMMIT;
+--switch writer
+--error 23503
+INSERT INTO invoices VALUES (6,1);
+INSERT INTO invoices VALUES (7,2);
+--switch default
+DELETE FROM ledger_a;
+--error 23503
+DELETE FROM ledger_b;
+SELECT * FROM invoices ORDER BY k;
+--disconnect writer
+DROP TABLE invoices;
+DROP TABLE ledger_a;
+DROP TABLE ledger_b;

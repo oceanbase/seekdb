@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TEMP TABLE first_side (i integer, k integer);
+CREATE TEMP TABLE last_side (id integer PRIMARY KEY, label integer);
+INSERT INTO first_side VALUES (1,7),(2,9),(3,NULL);
+INSERT INTO last_side VALUES (7,77);
+EXPLAIN (VERBOSE, COSTS OFF) SELECT j.k,(SELECT j.k) FROM (first_side f LEFT JOIN last_side l ON f.k=l.id) j;
+SELECT * FROM (SELECT j.k,(SELECT j.k) FROM (first_side f LEFT JOIN last_side l ON f.k=l.id) j) v ORDER BY 1;
+SELECT * FROM (SELECT j.kk,(SELECT j.ii) FROM (first_side f LEFT JOIN last_side l ON f.k=l.id) j(ii,kk,jj,ll)) v ORDER BY 2;
+SELECT * FROM (SELECT j.i,(SELECT j.label) FROM (first_side f LEFT JOIN last_side l ON f.k=l.id) j) v ORDER BY 1;
+SELECT * FROM (SELECT j.label,(SELECT j.i) FROM (first_side f LEFT JOIN last_side l ON f.k=l.id) j) v ORDER BY 2;

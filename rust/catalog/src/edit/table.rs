@@ -60,6 +60,7 @@ impl TableEdit {
         ids.iter().zip(roots).map(|(&oid, &root)| {
             let index = self.table.indexes.iter_mut().find(|index| index.oid == oid)
                 .ok_or(Error::IndexNotFound)?;
+            index.ready = true;
             Ok(std::mem::replace(&mut index.tablet, root))
         }).collect()
     }
@@ -109,11 +110,11 @@ impl TableEdit {
         {
             let id = column.definition.storage.id;
             if index.column == id
-                || index.predicate.as_ref().is_some_and(|expr| expr.references_column(query::CatalogColumnId(id)))
+                || index.predicate.as_ref().is_some_and(|expr| expr.explicitly_references_column(query::CatalogColumnId(id)))
                 || index.parts.iter().any(|part| match part {
-                    crate::IndexPart::Column(key) | crate::IndexPart::Included(key) => *key == id,
-                    crate::IndexPart::Expression(expr) => {
-                        expr.value.references_column(query::CatalogColumnId(id))
+                    crate::IndexPart::Column(key, _) | crate::IndexPart::Included(key) => *key == id,
+                    crate::IndexPart::Expression(expr, _) => {
+                        expr.value.explicitly_references_column(query::CatalogColumnId(id))
                     }
                 })
             {
@@ -130,15 +131,75 @@ impl TableEdit {
     }
 }
 
+/// Parents precede their children so scans can feed all ancestor samples
+/// and a reverse traversal can publish cardinalities bottom-up.
+pub struct MaintenanceTarget {
+    pub(super) class: Class,
+    pub(super) heap: Option<Table>,
+    pub parent: Option<usize>,
+    pub count: u64,
+    pub sample: Option<StatisticsSample>,
+}
+
+impl MaintenanceTarget {
+    pub fn heap(&self) -> Option<&Table> {
+        self.heap.as_ref()
+    }
+}
+
 impl CatalogEdit<'_> {
-    /// Resolve the requested columns before starting any physical maintenance.
     pub fn lock_maintenance(
         &self,
         name: TableName<'_>,
         columns: &[&str],
+        analyze: bool,
+    ) -> Result<Vec<MaintenanceTarget>, Error> {
+        let mode = catalog_storage::ObjectLockMode::ShareUpdateExclusive;
+        let root = self.lock_with_privilege(name, &["r", "m", "p"], mode, Privileges::MAINTAIN)?;
+        let read = self.writer().read;
+        if root.oid < Oid(crate::FIRST) {
+            return Err(Error::WrongObjectType);
+        }
+        if !columns.is_empty() {
+            let attrs = read.attributes(root.oid)?;
+            for column in columns {
+                if !attrs.iter().any(|a| a.attisdropped == 0 && a.attname == *column) {
+                    return Err(Error::UnknownAttribute((*column).into(), name.table.into()));
+                }
+            }
+        }
+        let mut targets = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![(root, None)];
+        while let Some((class, parent)) = pending.pop() {
+            if !seen.insert(class.oid) {
+                return Err(Error::InvalidCatalog);
+            }
+            let heap = if class.relkind == "p" {
+                for link in read.children::<Inheritance>(Oid(2187), class.oid)? {
+                    if link.inhdetachpending == 0 {
+                        let child = self.lock_child(link.inhrelid, mode)?;
+                        pending.push((child, Some(targets.len())));
+                    }
+                }
+                None
+            } else {
+                Some(read.open(&class)?)
+            };
+            let mut target = MaintenanceTarget { class, heap, parent, count: 0, sample: None };
+            if analyze {
+                target.sample = self.statistics_sample(&target, columns)?;
+            }
+            targets.push(target);
+        }
+        Ok(targets)
+    }
+
+    pub fn lock_for_maintenance(
+        &self, name: TableName<'_>, columns: &[&str], mode: catalog_storage::ObjectLockMode,
     ) -> Result<TableEdit, Error> {
         let class = self.lock_with_privilege(
-            name, &["r"], catalog_storage::ObjectLockMode::ShareUpdateExclusive, Privileges::MAINTAIN,
+            name, &["r", "m"], mode, Privileges::MAINTAIN,
         )?;
         let edit = self.open_locked(class, name.schema)?;
         if edit.before.oid < Oid(crate::FIRST) {
@@ -156,10 +217,24 @@ impl CatalogEdit<'_> {
         Ok(edit)
     }
 
-    pub fn publish_cardinality(&self, edit: TableEdit, count: u64) -> Result<(), Error> {
-        let old = edit.before;
+    pub fn publish_cardinality(&self, target: MaintenanceTarget) -> Result<(), Error> {
+        self.set_cardinality(target.class, target.count as f32)
+    }
+
+    /// A direct update of pg_class must follow the same invalidation path
+    /// as ANALYZE, including for relations that are themselves catalogs.
+    pub fn update_cardinality(&self, oid: Oid, before: f32, after: f32) -> Result<(), Error> {
+        let old = self.writer().read.require::<Class>(oid)?;
+        let locked = self.lock_resolved(old, catalog_storage::ObjectLockMode::ShareUpdateExclusive, None)?;
+        if locked.reltuples.value().to_bits() != before.to_bits() {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
+        self.set_cardinality(locked, after)
+    }
+
+    fn set_cardinality(&self, old: Class, estimate: f32) -> Result<(), Error> {
         let mut new = old.clone();
-        new.reltuples = (count as f32).into();
+        new.reltuples = estimate.into();
         if old != new {
             let writer = self.writer();
             writer.change(Some(&old), Some(&new))?;
@@ -170,6 +245,13 @@ impl CatalogEdit<'_> {
 
     pub fn table(&self, name: TableName<'_>) -> Result<TableEdit, Error> {
         self.lock_table(name, catalog_storage::ObjectLockMode::AccessExclusive)
+    }
+
+    pub fn lock_index_owner(
+        &self, name: TableName<'_>, mode: catalog_storage::ObjectLockMode,
+    ) -> Result<TableEdit, Error> {
+        let before = self.lock_definition(name, &["r", "m"], mode)?;
+        self.open_locked(before, name.schema)
     }
 
     pub fn lock_table(

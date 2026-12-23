@@ -15,6 +15,8 @@
 //! Choose storage access for bound predicates and join keys.
 
 mod fulltext;
+mod intervals;
+pub use intervals::integer_intervals;
 pub(super) use fulltext::{fulltext_search, match_predicate};
 
 use catalog_types::FulltextIndex;
@@ -64,21 +66,69 @@ pub(super) fn read_access<I, E>(
     })
 }
 
+/// Select a single cross-input integer key from a conjunction above a
+/// joined prefix. Any other tests must be rechecked before marking a hit.
+pub fn full_hash_clause(conditions: &[Predicate], right_range: usize) -> Option<(usize, &Expr, &Expr)> {
+    if conditions.len() < 2 || right_range < 2 {
+        return None;
+    }
+    let mut candidates = conditions.iter().enumerate().filter_map(|(i, p)| {
+        let Predicate::Compare { left, right, operator, .. } = p else { return None };
+        let (Expr::Column(ColumnRef::Column(x)), Expr::Column(ColumnRef::Column(y))) = (left, right)
+            else { return None };
+        if key_comparison(*operator) != Some(Comparison::Eq)
+            || !left.sql_type()?.is_signed_integer() || !right.sql_type()?.is_signed_integer() {
+            return None;
+        }
+        if x.relation.0 < right_range && y.relation.0 == right_range {
+            Some((i, left, right))
+        } else if y.relation.0 < right_range && x.relation.0 == right_range {
+            Some((i, right, left))
+        } else {
+            None
+        }
+    });
+    let key = candidates.next()?;
+    candidates.next().is_none().then_some(key)
+}
+
 pub(super) struct SearchKey<'a> {
     column: &'a Var,
     strategy: Comparison,
     value: &'a Expr,
 }
 
+// Dates count days, timestamps count microseconds and crossing the time
+// zone boundary requires the session zone. A residual SQL comparison
+// cannot recover a matching pair discarded by a raw hash or range probe.
+fn needs_calendar_conversion(a: sql_types::Oid, b: sql_types::Oid) -> bool {
+    use sql_types::Oid;
+    let calendar = |ty| matches!(ty, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ);
+    a != b && (calendar(a) || calendar(b))
+}
+
+pub(super) fn signed_key_pair(a: &sql_types::SqlType, b: &sql_types::SqlType) -> bool {
+    a.is_signed_integer() && b.is_signed_integer() && !needs_calendar_conversion(a.oid(), b.oid())
+}
+
 /// Native key probes rely on the comparison's original ordering. A remapped
 /// operator must still execute as a filter, even if its SQL spelling is unchanged.
 pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
     match operator {
+        ComparisonOperator::UserComparison(_) | ComparisonOperator::NamedComparison { .. } | ComparisonOperator::HashedMembership { .. } => None,
         ComparisonOperator::Native(comparison) => Some(comparison),
         ComparisonOperator::Catalog(procedure) => {
             use sql_types::postgres::builtins::{operator, OperatorName};
             let original = operator(procedure.operator?)?;
             let OperatorName::Comparison(operation) = original.name else { return None };
+            if matches!(original.procedure.args, [a, b] if needs_calendar_conversion(*a, *b)) {
+                return None;
+            }
+            // Enum equality keys use stable member identities, which need
+            // not follow the declared order after ALTER TYPE ADD VALUE.
+            if original.procedure.args.contains(&sql_types::Oid::ANYENUM) && operation != Comparison::Eq {
+                return None;
+            }
             (original.procedure.oid == procedure.oid).then_some(operation)
         }
     }
@@ -204,18 +254,65 @@ fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue>
     })
 }
 
+pub(super) fn selective_outer(filters: &[Predicate], columns: &[u64], key: usize) -> bool {
+    let mut selective = false;
+    for predicate in filters {
+        if matches!(predicate, Predicate::Exists { negated: false, .. }) { continue; }
+        let Predicate::Compare { operator, left: Expr::Column(ColumnRef::Column(var)), right, .. } = predicate
+            else { return false };
+        let literal = match right {
+            Expr::SignedInteger { .. } => true,
+            Expr::Call { function: query::Function::Cast | query::Function::CatalogCast { .. },
+                operands, return_type, .. } if return_type.is_floating() =>
+                matches!(operands.as_ref(), [Expr::SignedInteger { .. }]),
+            _ => false,
+        };
+        let Some(op) = key_comparison(*operator) else { return false };
+        if !literal || var.relation.0 != 0 { return false; }
+        if op == Comparison::Eq {
+            if var.catalog_id().is_none_or(|id| Some(&id.0) == columns.get(key)) { return false; }
+            selective = true;
+        }
+    }
+    selective
+}
+
 pub(super) fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
     fn available(expr: &Expr, width: usize) -> bool {
         match expr {
             Expr::Column(ColumnRef::Column(var)) => var.relation.0 < width,
             Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Parameter(_) => true,
-            Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast, operands, .. } =>
-                operands.iter().all(|v| available(v, width)),
+            Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast, operands, .. }
+            | Expr::Coalesce { operands, .. } => operands.iter().all(|v| available(v, width)),
             _ => false,
         }
     }
     matches!(predicate, Predicate::Compare { left, right, .. }
         if available(left, width) && available(right, width))
+}
+
+/// An integer attribute of an anonymous result row can use the same
+/// equality semantics as a signed table key. Keep the full ON test too.
+pub(super) fn record_keys(
+    condition: &Predicate, inner: RelationIndex, slots: &[Vec<u64>],
+) -> Option<(executor::plan::RecordKey, executor::plan::RecordKey)> {
+    let Predicate::Compare { operator, left, right, .. } = condition else { return None };
+    if key_comparison(*operator) != Some(Comparison::Eq) { return None; }
+    let field = |expr: &Expr| {
+        let Expr::Call { function: query::Function::Field(index), operands, return_type, .. } = expr else { return None };
+        let [Expr::Column(ColumnRef::Column(var))] = operands.as_ref() else { return None };
+        let query::ColumnIdentity::Output(column) = var.identity else { return None };
+        let (_, ty) = var.column_type.sql_type.record_fields()?.get(*index)?;
+        if ty != return_type || !ty.is_signed_integer() { return None; }
+        Some((var.relation, executor::plan::RecordKey {
+            input: scalar::InputSlot(column.0), field: *index, ty: ty.oid(),
+        }))
+    };
+    let (a,b) = (field(left)?, field(right)?);
+    let ((rel, mut lhs), (rhs_rel, rhs)) = if a.0 == inner { (b, a) } else { (a, b) };
+    if rhs_rel != inner || rel.0 >= inner.0 || lhs.input.0 >= slots.get(rel.0)?.len() { return None; }
+    lhs.input.0 += slots[..rel.0].iter().map(Vec::len).sum::<usize>();
+    Some((lhs, rhs))
 }
 
 pub(super) fn join_keys(condition: &Predicate, inner: RelationIndex) -> Option<(Vec<Var>, u64)> {
@@ -245,7 +342,17 @@ pub(super) fn join_keys(condition: &Predicate, inner: RelationIndex) -> Option<(
     Some((keys, id))
 }
 
-fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+pub(super) fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+    equality_keys(condition, inner, false)
+}
+
+// Hash keys are normalized to signed i64 on both sides. An index probe
+// would instead have to check the storage type's bounds before narrowing.
+pub(super) fn hash_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+    equality_keys(condition, inner, true)
+}
+
+fn equality_keys(condition: &Predicate, inner: RelationIndex, widen: bool) -> Option<(Var, u64)> {
     let Predicate::Compare {
         operator,
         left: Expr::Column(ColumnRef::Column(left)),
@@ -271,6 +378,7 @@ fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u6
     if outer_key.relation.0 >= inner.0
         || inner_key.relation != inner
         || (outer_key.column_type.sql_type != inner_key.column_type.sql_type
+            && !(widen && signed_key_pair(&outer_key.column_type.sql_type, &inner_key.column_type.sql_type))
             && !(oid_key(outer_key) && oid_key(inner_key)))
     {
         return None;
