@@ -6119,6 +6119,7 @@ peg::parser! {
             }
             / action:(kw("set") local:kw("local")? { (false, local.is_some()) } / kw("reset") { (true, false) })
                 kind:(kw("session")? kw("role") { Kind::PgSetRole } / kw("session") kw("authorization") { Kind::PgSetAuthorization })
+                (enabled(!action.0 && kind == Kind::PgSetRole) (kw("to") / "=" _))?
                 role:(enabled(action.0) { Node::missing() }
                     / kw("default") { Node::missing() }
                     / enabled(kind == Kind::PgSetRole) kw("none") { Node::missing() }
