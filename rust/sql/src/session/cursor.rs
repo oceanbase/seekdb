@@ -34,6 +34,7 @@ struct Position {
 // resolves names and takes relation locks without evaluating projections.
 struct PendingRead {
     plan: super::ReadPlan,
+    arguments: Vec<ScalarValue>,
     bindings: Vec<crate::rows::Binding>,
     snapshot: engine::Snapshot,
 }
@@ -500,7 +501,7 @@ impl Session {
             let read = self.with_read_access(
                 |access, _| super::compile_read(access, query, super::Parameters::Simple),
                 |_, access, plan| Ok(Box::new(PendingRead {
-                    plan, bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
+                    plan, arguments: Vec::new(), bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
                 })),
             )?;
             columns.extend_from_slice(read.plan.columns());
@@ -599,30 +600,41 @@ impl Session {
         }
     }
 
+    // SQL routine arguments belong to the invocation. Keep owned values
+    // beside the plan until a later FETCH starts the cursor.
+    pub(in crate::session) fn declare_nested_cursor(
+        &self, command: &Node, source: &[u8], access: &super::Access<'_>,
+        parameters: super::Parameters<'_>, arguments: &[ScalarValue],
+    ) -> error::Result<()> {
+        let name = std::str::from_utf8(command.as_text())?;
+        let node = command.cursor_query().ok_or_else(sql_error::unsupported)?;
+        if command.cursor_hold() || node.contains_query_lock() { return Err(sql_error::unsupported()); }
+        self.activity.cursors.borrow_mut().begin(name, source)?;
+        let result = (|| {
+            let tracked = Self::track_heap(access, node);
+            let query = crate::QuerySource {
+                node: tracked.as_ref().map_or(node, |scan| &scan.query), source, settings: self.compile_settings(),
+            };
+            let view = access.with_common(&[]);
+            let plan = super::compile_read(&view, query, parameters)?;
+            let columns = plan.columns().to_vec();
+            let read = PendingRead { plan, arguments: arguments.to_vec(), bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
+            let mut cursor = self.ready_cursor(node, command.cursor_scroll(), tracked,
+                Some(Box::new(read)), columns, Vec::new());
+            cursor.binary = command.cursor_binary();
+            Ok(cursor)
+        })();
+        self.activity.cursors.borrow_mut().finish(name, result)
+    }
+
     pub(super) fn nested_cursor(
         &self, command: &Node, source: &[u8], access: &super::Access<'_>, control: executor::ExecContext<'_>,
         checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<u64> {
         let name = std::str::from_utf8(command.as_text())?;
-        if let Some(node) = command.cursor_query() {
-            if command.cursor_hold() || node.contains_query_lock() { return Err(sql_error::unsupported()); }
-            self.activity.cursors.borrow_mut().begin(name, source)?;
-            let result = (|| {
-                let tracked = Self::track_heap(access, node);
-                let query = crate::QuerySource {
-                    node: tracked.as_ref().map_or(node, |scan| &scan.query), source, settings: self.compile_settings(),
-                };
-                let view = access.with_common(&[]);
-                let plan = super::compile_read(&view, query, super::Parameters::Simple)?;
-                let columns = plan.columns().to_vec();
-                let read = PendingRead { plan, bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
-                let mut cursor = self.ready_cursor(node, command.cursor_scroll(), tracked,
-                    Some(Box::new(read)), columns, Vec::new());
-                cursor.binary = command.cursor_binary();
-                Ok(cursor)
-            })();
-            self.activity.cursors.borrow_mut().finish(name, result)?;
+        if command.cursor_query().is_some() {
+            self.declare_nested_cursor(command, source, access, super::Parameters::Simple, &[])?;
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
             if !matches!(motion, parser::CursorMotion::Traverse(0)) {
                 if let Some(changed) = self.start_cursor(name, access, control, checks)? {
@@ -668,7 +680,7 @@ impl Session {
             if let Some(checks) = checks { functions = functions.with_checks(checks); }
             let limit = super::output_batch_size(&read.plan, &view)?;
             functions.evaluate(|eval| {
-                read.plan.execute(&[], &view, control, eval, |mut batches| {
+                read.plan.execute(&read.arguments, &view, control, eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(limit)? {
                         cursor.rows.extend(batch);
                     }

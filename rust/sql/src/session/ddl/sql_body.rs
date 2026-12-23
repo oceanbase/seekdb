@@ -168,6 +168,9 @@ impl Session {
                     RoleMembership(_) | CreateDomain(..) | CreateRange(..) | CreateEnum(..),
                 ) if !last || result == Oid::VOID => {}
                 crate::Statement::Write(_) if !last || result == Oid::VOID => {}
+                crate::Statement::Session(crate::SessionCommand::Cursor(node))
+                    if (!last || result == Oid::VOID) && node.cursor_query().is_some()
+                        && !node.cursor_hold() && !node.contains_query_lock() => {}
                 _ => return Err(sql_error::unsupported()),
             }
         }
@@ -262,6 +265,15 @@ impl Session {
                     )?;
                     Ok(first.unwrap_or(ScalarValue::NULL))
                 })
+            }
+            crate::Statement::Session(crate::SessionCommand::Cursor(node)) => {
+                if self.active.is_none() {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
+                        "DECLARE CURSOR can only be used in transaction blocks").into());
+                }
+                let types = function.args.iter().cloned().map(Some).collect::<Vec<_>>();
+                self.declare_nested_cursor(node, source, access, Parameters::Prepared(&types), args)?;
+                Ok(ScalarValue::binary(Default::default()))
             }
             crate::Statement::Write(write) => {
                 let types = function.args.iter().cloned().map(Some).collect::<Vec<_>>();
