@@ -58,15 +58,6 @@ Run the isolation suite (defaults to `upstream/isolation/isolation_schedule`):
 
 Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and `build/pg19-client/bin`.
 
-### Session time zone
-
-PostgreSQL 19 pg_regress sets `PGTZ=America/Los_Angeles` before starting
-psql. For servers that accept only fixed session offsets, pass
-`--use-server-timezone` to the regression runner. It uses the pg_regress
-launcher to unset PGTZ for each psql process. The option is recorded in
-`summary.json`. This leaves SQL and expected output unchanged. Results
-that depend on regional time zone rules may differ.
-
 ### Against a self-started seekdb binary
 
 ```bash
@@ -85,7 +76,7 @@ The expected output uses the default database `test` and role `root`.
 ```bash
 ./tests/pg_regress/run.sh --schedule psql \
   --seekdb target/release/seekdb --run-dir "$(mktemp -d)" \
-  --pg-bin-dir build/pg19-client/bin --use-server-timezone
+  --pg-bin-dir build/pg19-client/bin
 ```
 
 The case compares catalog listings, function and view definitions, CSV data,

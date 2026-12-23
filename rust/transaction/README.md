@@ -136,32 +136,6 @@ When `ASYNC_GATHER_FULL_TABLE_SIZE` is zero, the monitor skips placeholder
 statistics for tables with no collected statistics. It retains the DML counts
 so a later collection can use them after the preference changes.
 
-## Serializable transactions
-
-Use `Isolation::Serializable` for every transaction participating in a
-serializable invariant. The first statement pins a transaction snapshot.
-Even a single autocommit SELECT at this isolation level needs an owner,
-since it may observe one of two dependent writes. Nested SQL, trigger
-queries and parallel readers share the transaction's predicate tracking.
-
-The engine records point reads (including misses), scan bounds and written
-keys by tablet. Rolling back a savepoint removes later writes and retains
-read dependencies. Large sets can become whole-tablet predicates. An old
-snapshot can also cause published history to be summarized by tablet and
-commit order. Both mechanisms trade additional retries for bounded detail.
-
-At commit, the engine checks for two consecutive read-write dependencies
-whose commit order permits a serialization cycle. Writers do this before
-WAL admission. Read-only transactions check under the publication lock.
-A failure can surface at COMMIT even if every statement succeeded. On
-SQLSTATE `40001`, retry the complete transaction with a fresh snapshot.
-Recovery replays the accepted writes and decisions. Predicate history is
-process-local because overlapping client transactions end on restart.
-
-The `concurrency.serializable*` and `recovery.serializable_trigger` pgtest
-cases cover write skew, predicates, read-only participants, savepoints and
-recovery after trigger writes.
-
 ## Tablet root crash recovery test
 
 Run `python3 tests/recovery/pending_tablet_root.py /path/to/seekdb` on Linux with
