@@ -22,7 +22,7 @@ use std::thread;
 use cargo_metadata::{
     CargoOpt, DependencyKind, Metadata, MetadataCommand, Node, Package, Resolve, Target,
 };
-use refpact::{any_of, rule, ItemKind, Kind, Rule, Visibility, Workspace};
+use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
 
 const NIGHTLY: &str = "nightly-2026-03-20";
 const MAX_API_WORKERS: usize = 8;
@@ -137,27 +137,6 @@ const CRATES: &[Crate] = &[
     member("vector_kernels"),
     member("xml_parser").used_by(&["sql_function"]),
 ];
-
-// Source-level restrictions within the crate permissions declared above.
-fn module_rules() -> [Rule; 2] {
-    [
-        rule("only server startup may link the PL/pgSQL interpreter")
-            .modules(any_of(["plpgsql", "plpgsql::**"]))
-            .must_only_be_used_by(any_of(["plpgsql", "plpgsql::**", "server::instance"])),
-        rule("procedural compilation and execution consume SQL through SPI")
-            .modules(any_of([
-                "plpgsql",
-                "plpgsql::compile",
-                "plpgsql::compile::**",
-                "plpgsql::exec",
-                "plpgsql::exec::**",
-                "plpgsql::params",
-                "plpgsql::datum",
-                "plpgsql::trigger",
-            ]))
-            .must_not_use(any_of(["parser", "parser::**"])),
-    ]
-}
 
 struct Crate {
     name: Name,
@@ -301,16 +280,22 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
         return Err(format!("register {remaining:?} in tools/arch/check_arch.rs").into());
     }
 
-    for rule in module_rules() {
-        rule.ignoring_kinds([
-            Kind::Dependency,
-            Kind::BuildDependency,
-            Kind::DevDependency,
-            Kind::TransitiveDependency,
-        ])
+    rule("only server startup may link the PL/pgSQL interpreter")
+        .modules(any_of(["plpgsql", "plpgsql::**"]))
+        .must_only_be_used_by(any_of(["plpgsql", "plpgsql::**", "server::instance"]))
+        .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::DevDependency, Kind::TransitiveDependency])
         .except_in_test_code()
         .verify(workspace)?;
-    }
+
+    rule("procedural compilation and execution consume SQL through SPI")
+        .modules(any_of([
+            "plpgsql", "plpgsql::compile", "plpgsql::compile::**", "plpgsql::exec",
+            "plpgsql::exec::**", "plpgsql::params", "plpgsql::datum", "plpgsql::trigger",
+        ]))
+        .must_not_use(any_of(["parser", "parser::**"]))
+        .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::DevDependency, Kind::TransitiveDependency])
+        .except_in_test_code()
+        .verify(workspace)?;
 
     for provider in members() {
         let name = provider.name;
