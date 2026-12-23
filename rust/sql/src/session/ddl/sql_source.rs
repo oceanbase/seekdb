@@ -134,12 +134,16 @@ impl Session {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let resolver = access.resolver()?;
             let block = resolver.block_function(oid)?;
-            if let Some(commands) = parser::routine_commands(block.source.as_bytes(), super::language::stack_bounds())
-                .filter(|commands| block.definer || block.errors_only || commands.len() > 1
-                    || (block.definition.result.oid() == Oid::VOID
-                        && self.validate_sql_body(commands, Oid::VOID).is_ok()))
-            {
-                return self.run_sql_body(access, &block, args, &commands, pending);
+            // BEGIN ATOMIC has an analyzed body. Its reconstructed statement
+            // follows the existing SQL utility path, including VOID results.
+            if !block.definition.atomic || block.definer || block.errors_only {
+                if let Some(commands) = parser::routine_commands(block.source.as_bytes(), super::language::stack_bounds())
+                    .filter(|commands| block.definer || block.errors_only || commands.len() > 1
+                        || (block.definition.result.oid() == Oid::VOID
+                            && self.validate_sql_body(commands, Oid::VOID).is_ok()))
+                {
+                    return self.run_sql_body(access, &block, args, &commands, pending);
+                }
             }
             let catalog::BlockFunction { source, names, definition: mut def, .. } = block;
             if types != Default::default() {

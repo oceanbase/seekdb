@@ -101,8 +101,8 @@ fn format_values(pattern: &ScalarValue, values: &[ScalarValue]) -> error::Result
     Ok(system_view::text(format::format_sql(text_arg(pattern)?, &args)?))
 }
 
-// Stored index expressions have no caller session. Expose the relation owner
-// and pure formatting only, never the caller's mutable execution services.
+// Stored index expressions have no caller session. Only the effective role,
+// fixed maintenance settings and pure formatting are available here.
 pub(crate) struct StoredCalls<'a>(pub Option<&'a str>);
 
 impl ExecutionServices for StoredCalls<'_> {
@@ -114,6 +114,9 @@ impl ExecutionServices for StoredCalls<'_> {
     fn call(&self, function: SessionFunction, args: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
         match (function, args) {
             (SessionFunction::User, []) => self.0.map(system_view::text).ok_or(FunctionError::MissingInput),
+            (SessionFunction::CurrentSetting, [name])
+                if name.as_bytes()?.is_some_and(|key| key.eq_ignore_ascii_case(b"search_path")) =>
+                Ok(system_view::text(sql_types::postgres::MAINTENANCE_SEARCH_PATH)),
             (SessionFunction::Format, [pattern, values @ ..]) =>
                 format_values(pattern, values).map_err(|_| FunctionError::InvalidText),
             _ => Err(FunctionError::MissingInput),
