@@ -836,6 +836,8 @@ impl<C: Catalog> Context<'_, C> {
                 let valid = match op {
                     SqlJson::Path(spec) => spec.function != PathFunction::Exists || result.oid() == TypeOid::BOOL,
                     SqlJson::Is { .. } => result.oid() == TypeOid::BOOL,
+                    SqlJson::Table(sql_types::postgres::sql_json::TableOp::Root { .. }) => result.record_fields().is_some(),
+                    SqlJson::Table(_) => true,
                     _ => result.oid() != TypeOid::BOOL,
                 };
                 if !op.accepts_arity(operands.len()) || !valid {

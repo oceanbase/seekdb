@@ -721,7 +721,13 @@ impl<'sql> SourceInput<'sql> {
                     };
                     let fields = argument.output_fields();
                     let width = fields.len().max(1) + usize::from(table.ordinality);
-                    if table.columns.len() > width { return Err(sql_error::unsupported()); }
+                    if table.columns.len() > width {
+                        if matches!(&argument, query::Expr::Call {function:query::Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)),..}) {
+                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+                                format!("JSON_TABLE function has {width} columns available but {} columns specified",table.columns.len())).into());
+                        }
+                        return Err(sql_error::unsupported());
+                    }
                     let mut columns = Vec::with_capacity(width);
                     for i in 0..width {
                         let default = if table.function_source { alias.as_ref() } else { b"COLUMN_VALUE" };

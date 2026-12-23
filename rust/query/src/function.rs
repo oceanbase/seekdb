@@ -368,7 +368,7 @@ impl crate::Expr {
         }
         if let Self::Call { function, sql, return_type, .. } = self {
             if let Some(Implementation::Session(f)) = function.implementation() {
-                if matches!(f, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. } | sql_types::postgres::routines::SessionFunction::Unnest(_)) {
+                if matches!(f, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. } | sql_types::postgres::routines::SessionFunction::Unnest(_) | sql_types::postgres::routines::SessionFunction::SqlJson(..)) {
                     return return_type.record_fields().unwrap_or_default().iter()
                         .map(|(name, ty)| (name.as_str(), ty.oid())).collect();
                 }
@@ -397,6 +397,8 @@ impl Function {
         use sql_types::postgres::routines::SessionFunction;
         Some(match self {
             Self::Procedure(p) => routine(p.oid)?.implementation,
+            Self::SqlJson(op @ sql_types::postgres::sql_json::SqlJson::Table(sql_types::postgres::sql_json::TableOp::Root { .. })) =>
+                Implementation::Session(SessionFunction::SqlJson(op,Oid::RECORD)),
             Self::RangeConstructor(oid) => Implementation::Session(SessionFunction::RangeConstructor(oid)),
             Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
             Self::DomainCast(oid, position) => Implementation::Session(SessionFunction::DomainInput(oid, position)),

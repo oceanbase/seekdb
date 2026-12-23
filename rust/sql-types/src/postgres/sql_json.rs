@@ -104,11 +104,36 @@ pub enum SqlJson {
         negated: bool,
     },
     Path(PathSpec),
+    Table(TableOp),
+}
+
+/// JSON_TABLE is a tree of row patterns and output expressions.
+/// The root has a name, path, document, PASSING pairs and columns.
+/// A nested row pattern has a name, path and columns. A value column
+/// has a name, path and optional lazy default expressions.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum TableOp {
+    Root { passing: u16, error: Behavior },
+    Nested,
+    Column(PathSpec),
+    Ordinality,
+}
+
+impl TableOp {
+    pub fn inputs(self) -> usize {
+        match self {
+            Self::Root { passing, .. } => 3 + 2 * usize::from(passing),
+            Self::Nested => 2,
+            Self::Column(spec) => spec.arity(),
+            Self::Ordinality => 1,
+        }
+    }
 }
 
 impl SqlJson {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Table(_) => "json_table",
             Self::Path(spec) => match spec.function {
                 PathFunction::Exists => "json_exists",
                 PathFunction::Value => "json_value",
@@ -130,6 +155,8 @@ impl SqlJson {
             Self::Object { .. } => count.is_multiple_of(2),
             Self::Array { .. } => true,
             Self::ArrayQuery { .. } => count == 2,
+            Self::Table(op @ (TableOp::Root { .. } | TableOp::Nested)) => count > op.inputs(),
+            Self::Table(op) => count == op.inputs(),
             Self::Path(spec) => spec.arity() == count,
             _ => count == 1,
         }
@@ -289,6 +316,7 @@ impl SqlJson {
             }
             Self::Aggregate { .. } => return Some(fields[0].clone()),
             Self::ArrayQuery { .. } => return None,
+            Self::Table(_) => return None,
             Self::Scalar => parts.extend_from_slice(fields),
         }
         let mut inner = parts.join(", ");

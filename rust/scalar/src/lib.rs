@@ -39,6 +39,7 @@ pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, Assi
 pub use diagnostics::overflow_details;
 
 mod filter_constants;
+mod json_table;
 pub use filter_constants::{bind_filter_constants, startup_test};
 pub use sql_function::{interval, regexp_replace, make_interval};
 
@@ -1369,6 +1370,9 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
     ) -> Result<SetRows, Error> {
+        if let Some((op,arguments)) = json_table::plan(self) {
+            return json_table::evaluate(op,arguments,self.result_type(),inputs,parameters,context,reserve);
+        }
         let fields: &[(String, sql_types::Oid)] = match self.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields,
             _ => &[],

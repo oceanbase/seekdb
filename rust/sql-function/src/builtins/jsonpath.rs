@@ -553,6 +553,17 @@ fn execute(
     }
 }
 
+/// The JSON_TABLE row pattern produces one context item per match.
+/// An empty path result and a row pattern suppressed by EMPTY ON ERROR
+/// both produce no rows at this level.
+pub fn json_table_items(doc:&ScalarValue,path:&ScalarValue,passing:&[(ScalarValue,Oid)],
+    ctx:crate::FunctionContext<'_>,raise:bool) -> Result<Vec<ScalarValue>> {
+    if doc.is_null() {return Ok(Vec::new());}
+    let inputs=[doc.clone(),path.clone(),output("{}")?,ScalarValue::boolean(!raise)];
+    let items=execute(&inputs,true,ctx.control,ctx.services,&|_|{},false,false,passing)?.0.unwrap_or_default();
+    items.values.iter().map(|item|output(item)).collect()
+}
+
 pub fn jsonb_path_rows(
     args: &[ScalarValue],
     tz: bool,

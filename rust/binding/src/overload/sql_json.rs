@@ -77,6 +77,7 @@ fn returning_type(
 }
 
 mod path;
+mod table;
 
 pub(crate) fn bind(
     catalog: &dyn Builtins,
@@ -85,6 +86,9 @@ pub(crate) fn bind(
     mut values: Vec<Expr>,
 ) -> error::Result<Expr> {
     let (op, args) = node.sql_json().ok_or_else(sql_error::invalid_row)?;
+    if let SqlJson::Table(table) = op {
+        return table::bind(catalog,node,table,args,values);
+    }
     if let SqlJson::Path(spec) = op {
         return path::bind_path(catalog, node, spec, args, values);
     }

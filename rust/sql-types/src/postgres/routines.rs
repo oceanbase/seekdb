@@ -413,13 +413,13 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Stored(RoutineCall { returns_set: true, .. }) | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
+        matches!(self, Self::SqlJson(super::sql_json::SqlJson::Table(super::sql_json::TableOp::Root { .. }), _) | Self::Stored(RoutineCall { returns_set: true, .. }) | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
             | Self::JsonbPathQuery | Self::JsonbPathQueryTz
             | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::SqlJson(super::sql_json::SqlJson::Object { .. } | super::sql_json::SqlJson::Array { .. } | super::sql_json::SqlJson::Path(_), _) | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Native { strict: false, .. })
+        !matches!(self, Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::SqlJson(super::sql_json::SqlJson::Object { .. } | super::sql_json::SqlJson::Array { .. } | super::sql_json::SqlJson::Path(_) | super::sql_json::SqlJson::Table(_), _) | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Native { strict: false, .. })
     }
 }
 

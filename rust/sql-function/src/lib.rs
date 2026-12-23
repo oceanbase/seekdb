@@ -54,7 +54,7 @@ pub mod test_support;
 mod tests;
 
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
-pub use builtins::jsonpath::{jsonb_path_rows, path_is_mutable, sql_path_item};
+pub use builtins::jsonpath::{jsonb_path_rows, json_table_items, path_is_mutable, sql_path_item};
 pub use builtins::numeric::numeric_series;
 pub use builtins::range_bound::RangeBound;
 pub use builtins::timestamp_ops::timestamp_series;

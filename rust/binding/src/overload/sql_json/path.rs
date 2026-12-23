@@ -16,7 +16,12 @@
 use super::*;
 use sql_types::postgres::sql_json::{Behavior, PathFunction, PathSpec, Wrapper};
 
-fn check_behavior(node: &Node, spec: PathSpec, empty: bool) -> error::Result<()> {
+pub(super) fn check_behavior(
+    node: &Node,
+    spec: PathSpec,
+    empty: bool,
+    column: Option<&str>,
+) -> error::Result<()> {
     use Behavior::*;
     let Some(offset) = node.json_behavior_offset(empty) else {
         return Ok(());
@@ -40,14 +45,26 @@ fn check_behavior(node: &Node, spec: PathSpec, empty: bool) -> error::Result<()>
         return Ok(());
     }
     let clause = if empty { "EMPTY" } else { "ERROR" };
+    let suffix = column
+        .map(|name| format!(" for column \"{name}\""))
+        .unwrap_or_default();
     let mut d = Diagnostic::error(
         SqlState::SYNTAX_ERROR,
-        format!("invalid ON {clause} behavior"),
+        format!("invalid ON {clause} behavior{suffix}"),
     )
     .at_offset(offset);
-    let name = SqlJson::Path(spec).name().to_ascii_uppercase();
+    let name = if column.is_some() {
+        match spec.function {
+            PathFunction::Value => "scalar columns",
+            PathFunction::Query => "formatted columns",
+            PathFunction::Exists => "EXISTS columns",
+        }
+        .to_owned()
+    } else {
+        format!("{}()", SqlJson::Path(spec).name().to_ascii_uppercase())
+    };
     d.diagnostic.detail = Some(format!(
-        "Only {allowed} is allowed in ON {clause} for {name}()."
+        "Only {allowed} is allowed in ON {clause} for {name}."
     ));
     Err(d.into())
 }
@@ -84,8 +101,8 @@ pub(super) fn bind_path(
     if values.len() != spec.arity() || values.len() != args.len() {
         return Err(sql_error::invalid_row());
     }
-    check_behavior(node, spec, true)?;
-    check_behavior(node, spec, false)?;
+    check_behavior(node, spec, true, None)?;
+    check_behavior(node, spec, false, None)?;
     for (value, source) in values.iter().zip(args).skip(spec.inputs()) {
         check_default(value, source)?;
     }
@@ -227,7 +244,7 @@ pub(super) fn bind_path(
                 literal.bytes = bytes.into();
                 // Quoted member names and JSON punctuation can grow beyond
                 // the source literal width during normalization.
-                literal.return_type=Oid::TEXT.sql_type();
+                literal.return_type = Oid::TEXT.sql_type();
             }
         }
     }

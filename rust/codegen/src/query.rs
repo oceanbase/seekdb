@@ -400,15 +400,24 @@ fn project_arguments<T, I>(
                 (arguments.clone(), Some(*function)),
         _ => (vec![function.clone()], None),
     };
+    // Project the document and PASSING expressions (which can contain
+    // sublinks). Column paths and defaults run later for each row pattern.
+    let mut arguments = arguments;
+    let deferred = match call {
+        Some(sql_types::postgres::routines::SessionFunction::SqlJson(
+            sql_types::postgres::sql_json::SqlJson::Table(op),_)) => arguments.split_off(op.inputs()),
+        _ => Vec::new(),
+    };
     let columns: Vec<_> = arguments.iter().map(|arg| sql_types::ColumnDesc {
         sql_type: arg.result_type().clone(), nullable: true,
     }).collect();
     let expressions = executor::plan::Projection::bind(arguments, &columns, 0)?;
     let slot = |i: usize| PhysicalExprKind::Input(InputSlot(i));
     let kind = if let Some(call) = call {
-        let arguments = columns.into_iter().enumerate()
+        let mut arguments = columns.into_iter().enumerate()
             .map(|(i, column)| PhysicalExpr::try_new(slot(i), column.sql_type))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        arguments.extend(deferred);
         let fields = match function.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields.clone(),
             _ => Box::default(),

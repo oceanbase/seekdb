@@ -15,7 +15,7 @@
 use crate::{access, ddl, load_data, select_into, lex::{decode_string as decode, reserved}, node::*, SqlMode};
 use std::borrow::Cow;
 use crate::budget::Budget;
-use sql_types::postgres::sql_json::{Behavior as JsonBehavior, JsonKind, PathFunction, PathSpec, SqlJson, Wrapper as JsonWrap};
+use sql_types::postgres::sql_json::{Behavior as JsonBehavior, JsonKind, PathFunction, PathSpec, SqlJson, TableOp, Wrapper as JsonWrap};
 use sql_types::postgres::interval::Range as IntervalRange;
 use crate::diagnostic::Diagnostics;
 use crate::query::explain::Setting as ExplainSetting;
@@ -771,6 +771,74 @@ peg::parser! {
                 / kw("null") { (JsonBehavior::Null,None) }
                 / kw("error") { (JsonBehavior::Error,None) }
             ) { (choice.0,choice.1,at) }
+        rule pg_table_name() -> Node = name:ident() {?
+            Node::new(Kind::String,vec![]).bytes(name.text.into_bytes()).expression(name.start,name.end)
+        }
+        rule pg_table_alias() -> Node
+            = kw("as") name:pg_table_name() { name }
+            / at:position!() {? Node::new(Kind::String,vec![]).expression(at,at) }
+        rule pg_table_columns(level:usize) -> Vec<Node>
+            = depth(level) kw("columns") "(" _ cols:(pg_table_column(level+1) ++ ("," _)) ")" _ {cols}
+        rule pg_table_column(level:usize) -> Node
+            = start:position!() kw("nested") kw("path")? path:string() name:pg_table_alias()
+              columns:pg_table_columns(level) end:position!() {?
+                let mut args=vec![name,path];
+                args.extend(columns);
+                Node::callable(Kind::SqlJson(SqlJson::Table(TableOp::Nested)),args).expression(start,end)
+            }
+            / start:position!() name:pg_table_name() kw("for") kw("ordinality") end:position!() {?
+                Node::callable(Kind::SqlJson(SqlJson::Table(TableOp::Ordinality)),vec![name]).expression(start,end)
+            }
+            / start:position!() name:pg_table_name() ty:pg_cast_type() fmt:pg_json_format()? exists:kw("exists")?
+              path:(kw("path") p:string() {p})?
+              wrapper:(kw("without") kw("array")? kw("wrapper") {JsonWrap::None}
+                / kw("with") kw("conditional") kw("array")? kw("wrapper") {JsonWrap::Conditional}
+                / kw("with") kw("unconditional")? kw("array")? kw("wrapper") {JsonWrap::Always})?
+              quotes:(q:(kw("omit") {true} / kw("keep") {false}) kw("quotes") (kw("on") kw("scalar") kw("string"))? {q})?
+              empty:(enabled(exists.is_none()) e:pg_json_behavior(level) kw("on") kw("empty") {e})?
+              error:(e:pg_json_behavior(level) kw("on") kw("error") {e})? end:position!() {?
+                let function=if exists.is_some() {PathFunction::Exists}
+                    else if fmt.is_some() || wrapper.is_some() || quotes.is_some() {PathFunction::Query}
+                    else {PathFunction::Value};
+                let spec=PathSpec{function,mutable:true,passing:0,wrapper:wrapper.unwrap_or(JsonWrap::None),omit_quotes:quotes.unwrap_or(false),
+                    empty:empty.as_ref().map_or(JsonBehavior::Null,|e|e.0),
+                    error:error.as_ref().map_or(if exists.is_some(){JsonBehavior::False}else{JsonBehavior::Null},|e|e.0)};
+                let path=match path {
+                    Some(path)=>path,
+                    None=>{
+                        let label=std::str::from_utf8(name.as_text()).map_err(|_|"column name")?;
+                        let label=label.replace('\\',"\\\\").replace('"',"\\\"");
+                        Node::new(Kind::String,vec![]).bytes(format!("$.\"{label}\"").into_bytes()).expression(start,start)?
+                    }
+                };
+                let mut args=vec![name,path];
+                let mut options=vec![ty];
+                options.extend(fmt);
+                for (is_empty,choice) in [(true,empty),(false,error)] {
+                    if let Some((_,value,at))=choice {
+                        args.extend(value);
+                        options.push(Node::new(Kind::JsonBehavior(is_empty),vec![]).at(at,at));
+                    }
+                }
+                let mut node=Node::callable(Kind::SqlJson(SqlJson::Table(TableOp::Column(spec))),args);
+                node.children.extend(options);
+                node.expression(start,end)
+            }
+        rule pg_json_table(level:usize) -> Node
+            = start:position!() kw("json_table") "(" _ doc:pg_json_value(level) "," _ path:expr(level) name:pg_table_alias()
+              pairs:(kw("passing") pairs:((v:pg_json_value(level) kw("as") key:pg_table_name() { (key,v) }) ++ ("," _)) {pairs})?
+              columns:pg_table_columns(level) error:(e:pg_json_behavior(level) kw("on") kw("error") {e})?
+              ")" end:position!() _ {?
+                let pairs=pairs.unwrap_or_default();
+                let passing=u16::try_from(pairs.len()).map_err(|_|"too many PASSING arguments")?;
+                let mut args=vec![name,path,doc];
+                for (key,value) in pairs {args.push(key);args.push(value);}
+                args.extend(columns);
+                let op=TableOp::Root{passing,error:error.as_ref().map_or(JsonBehavior::Array,|e|e.0)};
+                let mut node=Node::callable(Kind::SqlJson(SqlJson::Table(op)),args);
+                if let Some((_,_,at))=error {node.children.push(Node::new(Kind::JsonBehavior(false),vec![]).at(at,at));}
+                node.expression(start,end)
+            }
         rule pg_json_path_function(level: usize) -> Node
             = start:position!() function:(kw("json_exists") { PathFunction::Exists }
                 / kw("json_value") { PathFunction::Value } / kw("json_query") { PathFunction::Query })
@@ -1577,12 +1645,14 @@ peg::parser! {
                 data_type.end=end;
                 Node::new(Kind::JsonColumn,vec![Node::name(name),data_type,Node::new(Kind::HiddenInt,vec![]),path,options]).value(if exists.is_some() { 2 } else { 4 })
             }
-        rule json_table(level: usize) -> Node = kw("json_table") "(" _ document:expr(level+1) "," _ path:string() kw("columns") "(" _ columns:(json_column(level+1) ++ ("," _)) ")" _ ")" _ alias:table_alias()? {
+        rule json_table(level: usize) -> Node = enabled(!mode.postgres) kw("json_table") "(" _ document:expr(level+1) "," _ path:string() kw("columns") "(" _ columns:(json_column(level+1) ++ ("," _)) ")" _ ")" _ alias:table_alias()? {
             let mut children=vec![document,path,Node::new(Kind::Link,vec![Node::new(Kind::HiddenInt,vec![]).value(3),Node::new(Kind::HiddenInt,vec![]).value(3)]),Node::new(Kind::ExprList,columns)];
             if let Some(alias)=alias { children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
             Node::new(Kind::JsonTable,children)
         }
         rule table_collection(level: usize) -> Node = source:(
+            enabled(mode.postgres) kw("lateral")? t:pg_json_table(level+1) { (t,true) }
+            /
             kw("table") "(" _ value:expr(level+1) ")" _ { (value,false) }
             / enabled(mode.postgres) kw("lateral")? &(
                 qualified_ident() ("." _ qualified_ident())? "(" / kw("collation") kw("for")

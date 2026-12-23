@@ -693,6 +693,9 @@ impl<'a> Lowering<'a> {
                     let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
                     let raw = self.expression(field)?;
                     let function = match op {
+                        SqlJson::Table(op @ sql_types::postgres::sql_json::TableOp::Root { .. })
+                            if (3..op.inputs()).contains(&i) && i % 2 == 0 && ty != Oid::TIMESTAMPTZ =>
+                            SessionFunction::ToJson(Some(ty)),
                         SqlJson::Path(spec) if (2..spec.inputs()).contains(&i) && i % 2 == 1 && ty != Oid::TIMESTAMPTZ =>
                             SessionFunction::ToJson(Some(ty)),
                         SqlJson::Object { .. } if i % 2 == 0 => SessionFunction::JsonKey(ty),

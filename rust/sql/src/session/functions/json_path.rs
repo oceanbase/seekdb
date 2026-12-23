@@ -66,6 +66,9 @@ impl Calls<'_> {
     fn path_result(&self, spec: PathSpec, raw: &str, ty: &SqlType) -> error::Result<ScalarValue> {
         let base = ty.base_type();
         let oid = base.oid();
+        if spec.function == PathFunction::Exists && oid == Oid::INT4 {
+            return self.checked_json_result(ScalarValue::integer(i32::from(raw == "true")), ty);
+        }
         let value = spec.function == PathFunction::Value;
         if raw == "null" && value {
             return self.checked_json_result(ScalarValue::NULL, ty);
@@ -144,7 +147,7 @@ impl Calls<'_> {
                 .into())
             }
             Behavior::True | Behavior::False => {
-                Ok(ScalarValue::boolean(behavior == Behavior::True))
+                self.path_result(spec,if behavior==Behavior::True {"true"}else{"false"},ty)
             }
             Behavior::Array | Behavior::Object => self.path_result(
                 spec,
@@ -160,6 +163,8 @@ impl Calls<'_> {
         match value {
             Err(err) => {
                 let label = match behavior {
+                    Behavior::False => "FALSE",
+                    Behavior::True => "TRUE",
                     Behavior::Array => "EMPTY ARRAY",
                     Behavior::Object => "EMPTY OBJECT",
                     _ => "NULL",
