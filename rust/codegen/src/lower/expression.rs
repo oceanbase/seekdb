@@ -526,7 +526,39 @@ impl<'a> Lowering<'a> {
                         .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.oid());
                     Some(SessionFunction::Native { oid: def.oid, strict: def.strict, element })
                 } else {
-                    def.routine_call().filter(|_| !self.standalone).map(SessionFunction::Stored)
+                    // CHECK expressions can call SQL bodies through RowCall.
+                    // Procedural expression bodies still need their standalone form.
+                    def.routine_call()
+                        .filter(|call| !self.standalone || !call.language.is_procedural())
+                        .map(|mut call| {
+                            // Stored expressions and aggregate support functions load
+                            // the catalog declaration. Their operands already carry
+                            // the concrete types selected by the caller.
+                            for (ty, operand) in def.args.iter().zip(operands.iter()) {
+                                use sql_types::postgres::polymorphic::Family;
+                                let family = match ty.oid().family() {
+                                    Some(Family::Exact) => &mut call.types.exact,
+                                    Some(Family::Compatible) => &mut call.types.compatible,
+                                    None => continue,
+                                };
+                                let Some(actual) = operand.sql_type() else { continue };
+                                let oid = actual.base_type().oid();
+                                if oid == Oid::UNKNOWN || oid.family().is_some() {
+                                    continue;
+                                }
+                                match ty.oid() {
+                                    Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY => {
+                                        family.array = oid;
+                                        if let Some(element) = oid.array_element() {
+                                            family.element = element;
+                                        }
+                                    }
+                                    Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE => family.range = oid,
+                                    _ => family.element = oid,
+                                }
+                            }
+                            SessionFunction::Stored(call)
+                        })
                 };
                 if let Some(function) = call {
                     return Self::build(

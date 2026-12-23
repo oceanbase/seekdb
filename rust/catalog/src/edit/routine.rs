@@ -212,11 +212,21 @@ impl CatalogEdit<'_> {
             }
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
-            if needs_session && w.read.incoming(ObjectAddress::procedure(oid))?.iter().any(|dep| {
-                [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
-                    .contains(&dep.classid)
-            }) {
-                return Err(Error::UnsupportedConstraint);
+            if needs_session {
+                for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
+                    // Domain CHECKs rebind SQL functions through the row-call
+                    // service. Other stored expressions can run without it.
+                    if dep.classid == Constraint::DEF.oid && row.prolang == Proc::SQL
+                        && w.read.require::<Constraint>(dep.objid)?.contypid != Oid::INVALID
+                    {
+                        continue;
+                    }
+                    if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
+                        .contains(&dep.classid)
+                    {
+                        return Err(Error::UnsupportedConstraint);
+                    }
+                }
             }
             // Calls stored with omitted arguments load the new defaults.
             // Refresh physical keys before publishing that change. Views

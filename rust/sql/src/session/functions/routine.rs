@@ -28,9 +28,10 @@ impl Calls<'_> {
             RoutineLanguage::Sql => self.session.call_sql_source(
                 self.access,
                 call.oid,
+                call.types,
                 args,
+                None,
                 pending.as_deref_mut(),
-                self.attempt(),
             ),
             language => self.session.invoke_language(
                 language,
@@ -53,6 +54,17 @@ impl Calls<'_> {
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
         let mut pending = self.checks.map(|queue| queue.borrow_mut());
         let mut rows = Vec::new();
+        if call.language == RoutineLanguage::Sql {
+            self.session.call_sql_source(
+                self.access,
+                call.oid,
+                call.types,
+                args,
+                Some((set, &mut rows)),
+                pending.as_deref_mut(),
+            )?;
+            return Ok(rows);
+        }
         self.session.invoke_language(
             call.language,
             self.access,

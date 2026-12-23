@@ -542,7 +542,7 @@ impl Session {
             referenced_column_type(resolver, body.result, false, notices)?
         };
         let result = match declared {
-            _ if handler.is_some() && (implicit_output || body.result.kind() == parser::NodeKind::Missing) => {
+            _ if !procedure && handler.is_some() && (implicit_output || body.result.kind() == parser::NodeKind::Missing) => {
                 match outputs.as_slice() {
                     [(_, ty)] => ty.sql_type(),
                     _ => Oid::RECORD.sql_type(),

@@ -14,7 +14,7 @@
 
 //! LANGUAGE SQL functions use the same statement services as nested queries.
 use super::{Notices, Session};
-use crate::session::{functions, nested::NestedSql, parse, Access, Parameters};
+use crate::session::{nested::NestedSql, parse, Access, Parameters};
 
 use sql_error::{Diagnostic, SqlState};
 use sql_types::Oid;
@@ -54,7 +54,7 @@ impl Session {
         let settings = Default::default();
         match def.language {
             sql_types::postgres::routines::RoutineLanguage::Sql => {
-                self.call_sql_source(&access, oid, args, Some(pending), &settings)
+                self.call_sql_source(&access, oid, Default::default(), args, None, Some(pending))
             }
             language => self.invoke_language(
                 language,
@@ -125,14 +125,19 @@ impl Session {
         &self,
         access: &Access<'_>,
         oid: Oid,
+        types: sql_types::postgres::polymorphic::PolymorphicTypes,
         args: &[ScalarValue],
+        mut set: Option<(sql_function::SetContext<'_>, &mut Vec<Vec<ScalarValue>>)>,
         pending: Option<&mut crate::rows::DeferredChecks>,
-        _settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
         Self::with_routine_depth(&self.sql_source_depth, || {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let resolver = access.resolver()?;
-            let (source, names, def) = resolver.block_function(oid)?;
+            let (source, names, mut def) = resolver.block_function(oid)?;
+            if types != Default::default() {
+                std::sync::Arc::make_mut(&mut def)
+                    .specialize(types, |oid| resolver.function_type(oid))?;
+            }
             let probe = self.cancellation_probe();
             let control = self.nested_control(owner, &probe)?;
             // SQL and PL use the same visibility rule. Only volatile functions
@@ -152,7 +157,30 @@ impl Session {
                     crate::Statement::Ddl(_) | crate::Statement::Write(_)
                 );
 
-            let result = if utility {
+            let query::FunctionBody::SqlQuery { outputs, .. } = &def.body else {
+                return Err(sql_error::invalid_row());
+            };
+            let result = if let Some((_, rows)) = set
+                .as_mut()
+                .filter(|_| def.result.oid() == Oid::RECORD && !outputs.is_empty())
+            {
+                **rows = self.record_query(
+                    access,
+                    source.as_bytes(),
+                    &names,
+                    &def.args,
+                    outputs,
+                    def.volatility,
+                    Some((args, pending)),
+                )?;
+                if !def.returns_set {
+                    rows.truncate(1);
+                    if rows.is_empty() {
+                        rows.push(vec![ScalarValue::NULL; outputs.len()]);
+                    }
+                }
+                Ok(Some(ScalarValue::NULL))
+            } else if utility {
                 self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending)
                     .map(Some)
             } else {
@@ -163,7 +191,9 @@ impl Session {
                     &def.args,
                     &def.result,
                     Some((args, control)),
-                    None,
+                    set.as_mut()
+                        .filter(|_| def.returns_set)
+                        .map(|(_, rows)| &mut **rows),
                 )
             };
 
@@ -179,7 +209,61 @@ impl Session {
                     return Err(report.into());
                 }
             }
-            result?.ok_or_else(sql_error::invalid_row)
+            let value = result?.ok_or_else(sql_error::invalid_row)?;
+            let Some((context, rows)) = set else {
+                return Ok(value);
+            };
+            if !def.returns_set && def.result.oid() != Oid::RECORD {
+                let ty = def.result.base_type();
+                rows.push(if ty.is_composite() {
+                    let fields = resolver.composite_fields(ty.oid())?;
+                    scalar::record::expand(&value, fields.into_iter().map(|(_, t)| t).collect())?
+                } else {
+                    vec![value]
+                });
+            }
+            // A projection has one output slot per call. A range function
+            // exposes the individual fields to its scan instead.
+            if context.fields.is_empty()
+                && (def.result.is_composite() || def.result.oid() == Oid::RECORD)
+            {
+                let fields = if def.result.oid() == Oid::RECORD {
+                    outputs
+                        .iter()
+                        .map(|(_, oid)| resolver.function_type(*oid))
+                        .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    resolver
+                        .composite_fields(def.result.oid())?
+                        .into_iter()
+                        .map(|(_, ty)| ty)
+                        .collect()
+                };
+                for row in rows.iter_mut() {
+                    *row = vec![scalar::record::construct(std::mem::take(row), &fields)?];
+                }
+            }
+            let bytes = rows.iter().fold(
+                rows.capacity()
+                    .saturating_mul(std::mem::size_of::<Vec<ScalarValue>>()),
+                |bytes, row| {
+                    row.iter().fold(
+                        bytes.saturating_add(
+                            row.capacity()
+                                .saturating_mul(std::mem::size_of::<ScalarValue>()),
+                        ),
+                        |bytes, value| bytes.saturating_add(value.retained_payload_bytes()),
+                    )
+                },
+            );
+            if !(context.reserve)(bytes) {
+                return Err(Diagnostic::error(
+                    SqlState::OUT_OF_MEMORY,
+                    "query memory limit exceeded",
+                )
+                .into());
+            }
+            Ok(ScalarValue::NULL)
         })
     }
     pub(super) fn with_routine_depth<T>(
