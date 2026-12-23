@@ -6132,7 +6132,7 @@ peg::parser! {
         pub rule routine_commands() -> Vec<RoutineCommand>
             = _ commands:(routine_command() ++ (";" _)) (";" _)? { commands }
         rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain_creation() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
-        rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
+        rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / enabled(!mode.postgres) call:pl_call() { call } / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]
         pub rule statement_end() -> usize = (statement() / _) (";" / ![_]) end:position!() { end }

@@ -251,8 +251,11 @@ impl Table {
         };
         let mut codec = RowCodec::new(self.schema)
             .map_err(|_| Error::InvalidCatalog)?;
+        let mut materialized_scan = false;
         if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
-            if let Some(options) = reader.require::<Class>(self.oid)?.reloptions {
+            let class = reader.require::<Class>(self.oid)?;
+            materialized_scan = class.relkind == "m";
+            if let Some(options) = class.reloptions {
                 if let Some(target) = options.trim_matches(['{', '}']).split(',')
                     .find_map(|option| option.strip_prefix("toast_tuple_target="))
                 {
@@ -324,8 +327,23 @@ impl Table {
                 name: index.name,
                 column: if brin { 0 } else { index.column },
             });
+            let predicate = match crate::compile_index_predicate(
+                index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref(), &virtuals,
+            ) {
+                // A scan cannot invoke a language handler to fold a constant
+                // predicate. Keep the index partial and reject any attempt to
+                // maintain it through this read-only descriptor. REFRESH builds
+                // a separate descriptor after evaluating the predicate as owner.
+                Err(Error::UnsupportedConstraint) if materialized_scan && index.predicate.as_deref()
+                    .is_some_and(|expr| !expr.depends_on_row() && !expr.uses_parameter()
+                        && !expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)) =>
+                {
+                    Some(row_store::RowExpression::new(0, |_, _, _, _, _| Err(Error::UnsupportedConstraint.into())))
+                }
+                result => result?,
+            };
             targets.push(IndexTarget {
-                predicate: crate::compile_index_predicate(index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref(), &virtuals)?,
+                predicate,
                 parts,
                 tablet: index.tablet,
                 column: index.column,
