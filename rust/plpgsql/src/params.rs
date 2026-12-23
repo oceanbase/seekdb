@@ -154,10 +154,7 @@ impl Locals<'_, '_> {
                 return Some((slot, None));
             }
             return (ns.types[slot].as_builtin().is_some_and(|ty| !ty.pseudo())
-                || ns
-                    .declared
-                    .get(&slot)
-                    .is_some_and(|ty| ty.range_subtype().is_some()))
+                || ns.declared.contains_key(&slot))
             .then_some((slot, None));
         }
         let slot = ns.lookup(scope, None, label?)?;

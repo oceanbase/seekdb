@@ -339,6 +339,10 @@ impl Program {
             } else if oid.as_builtin().is_none() && !ns.layouts.contains_key(&oid) {
                 if resolver.is_composite(oid)? {
                     ns.layouts.insert(oid, resolver.composite_slots(oid)?);
+                } else if let Some(input) = types.get(slot) {
+                    // SPI needs the concrete argument type for domains, enums
+                    // and user-defined scalars, even for unnamed arguments.
+                    ns.declared.insert(slot, input.clone());
                 }
             }
         }
