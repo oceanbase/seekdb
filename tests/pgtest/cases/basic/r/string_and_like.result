@@ -1,0 +1,80 @@
+oid	proname	proisstrict	provolatile	prorettype	proargtypes
+849	position	t	i	23	25 25
+850	textlike	t	i	16	25 25
+851	textnlike	t	i	16	25 25
+868	strpos	t	i	23	25 25
+1367	character_length	t	i	23	1042
+1369	character_length	t	i	23	25
+1631	bpcharlike	t	i	16	1042 25
+1632	bpcharnlike	t	i	16	1042 25
+1633	texticlike	t	i	16	25 25
+1634	texticnlike	t	i	16	25 25
+1637	like_escape	t	i	25	25 25
+2014	position	t	i	23	17 17
+oid	oprname	oprleft	oprright	oprresult	oprcode
+1207	~~	19	25	16	namelike
+1208	!~~	19	25	16	namenlike
+1209	~~	25	25	16	textlike
+1210	!~~	25	25	16	textnlike
+1211	~~	1042	25	16	bpcharlike
+1212	!~~	1042	25	16	bpcharnlike
+1625	~~*	19	25	16	nameiclike
+1626	!~~*	19	25	16	nameicnlike
+1627	~~*	25	25	16	texticlike
+1628	!~~*	25	25	16	texticnlike
+1629	~~*	1042	25	16	bpchariclike
+1630	!~~*	1042	25	16	bpcharicnlike
+clen	chlen	llen	olen	lo	up	strict_cat	var_cat
+4	4	4	5	tom	TOM	t	ab
+emoji_chars	emoji_bytes	emoji_pos	emoji_sub
+5	12	3	海星
+sub_mid	sub_tail	sub_neg_clip	sub_zero	sub_past_end	past_end_length
+hom	omas	ab			0
+pos_a	pos_miss	pos_empty	pos_both_empty	pos_null1	pos_null2	sp	pos_bin	pos_bin_empty
+3	0	1	1	NULL	NULL	2	2	1
+t1	t2	t3	t4	t5	t6	t7	t_utf8	t_null
+hi	hi	hi	Tom	Tomxx	xxTom	Tom	内核	NULL
+lk1	lk2	ilk1	ilk2	op1	op2	op3	op4	qual_op
+t	t	t	t	t	t	t	t	t
+backtrack_ok	backtrack_fail	empty_pct	empty_under
+t	f	t	f
+esc_hash	esc_emoji	esc_disabled	esc_disabled_wild	esc_short_1	esc_short_2
+t	t	t	t	f	f
+null_pat	null_in	null_esc	strict_null_before_bad_esc	strict_null_before_trail_esc
+t	t	t	t	t
+attname	atttypid	atttypmod	decl
+id	23	-1	integer
+c4	1042	8	character(4)
+vc4	1043	8	character varying(4)
+tag	25	-1	text
+id	c4	oct_c4	len_c4	oct_vc4	eq_bp	text_cast_eq	cat_strip	sp_pos	lk_short	lk_pad
+1	ok  	4	2	4	t	f	ok!	0	f	t
+2	ok  	4	2	2	t	t	ok!	0	f	t
+3	    	4	0	0	f	t	!	0	f	f
+trimmed_chars	c4	padded_bytes
+0	    	4
+2	ok  	4
+eq_ok_cnt
+2
+trimmed_chars	c4	grp_cnt
+0	    	1
+2	ok  	2
+id
+1
+2
+id	pos	tr	is_locked
+1	1	k	t
+2	1	k	f
+3	0		NULL
+id	c6	oct6	len6
+1	hi    	6	2
+2	hi    	6	2
+3	hi    	6	2
+excl_def
+EXCLUDE USING btree ((tag ~~ 'lock%'::text) WITH =)
+pos	sub	matched
+3	海星	f
+pos	sub	matched
+NULL	Th	NULL
+pos	sub	matched
+3	hom	t

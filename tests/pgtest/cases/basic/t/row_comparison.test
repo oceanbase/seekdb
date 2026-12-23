@@ -8,3 +8,9 @@ select a,b from pairs where ((a,b)=(1,1)) is null order by a,b;
 --error 42601
 select * from pairs where (a,b) < (1,2,3);
 drop table pairs;
+SELECT ROW(1,2) IN ((1,2),(2,3)) AS hit, (2,3) NOT IN ((1,2),(2,3)) AS miss, (1,NULL) IN ((1,2),(2,3)) AS unknown_hit;
+SELECT ROW(NULL,NULL) IS NULL AS all_null, ROW(NULL,2) IS NOT NULL AS mixed, ROW(1,2) IS NOT NULL AS present, NULL IS UNKNOWN AS unknown_null;
+--error 42804
+SELECT 1 IS UNKNOWN;
+--error 42601
+SELECT ROW(1,2) IN ((1,2),(2,3,4));

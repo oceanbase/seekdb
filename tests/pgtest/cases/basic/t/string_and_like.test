@@ -1,0 +1,53 @@
+--disable_query_log
+SELECT oid, proname, proisstrict, provolatile, prorettype, proargtypes FROM pg_proc WHERE oid IN (849, 850, 851, 868, 1367, 1369, 1631, 1632, 1633, 1634, 1637, 2014) ORDER BY oid;
+SELECT oid, oprname, oprleft, oprright, oprresult, oprcode FROM pg_operator WHERE oid IN (1207, 1208, 1209, 1210, 1211, 1212, 1625, 1626, 1627, 1628, 1629, 1630) ORDER BY oid;
+SELECT character_length('josé') AS clen, char_length('josé') AS chlen, length('josé') AS llen, octet_length('josé') AS olen, lower('TOM') AS lo, upper('tom') AS up, ('a' || NULL::text) IS NULL AS strict_cat, concat('a', NULL, 'b') AS var_cat;
+SELECT character_length('😀海星db') AS emoji_chars, octet_length('😀海星db') AS emoji_bytes, POSITION('星' IN '😀海星db') AS emoji_pos, SUBSTRING('😀海星db' FROM 2 FOR 2) AS emoji_sub;
+SELECT SUBSTRING('Thomas' FROM 2 FOR 3) AS sub_mid, SUBSTRING('Thomas' FROM 3) AS sub_tail, SUBSTRING('abcdef' FROM -1 FOR 4) AS sub_neg_clip, SUBSTRING('abcdef' FROM 2 FOR 0) AS sub_zero, SUBSTRING('abcdef' FROM 10 FOR 2) AS sub_past_end, length(SUBSTRING('abcdef' FROM 10 FOR 2)) AS past_end_length;
+--error 22011
+SELECT SUBSTRING('Thomas' FROM 2 FOR -1);
+SELECT POSITION('om' IN 'Thomas') AS pos_a, POSITION('zz' IN 'Thomas') AS pos_miss, POSITION('' IN 'Thomas') AS pos_empty, POSITION('' IN '') AS pos_both_empty, POSITION(NULL IN 'Thomas') AS pos_null1, POSITION('om' IN NULL) AS pos_null2, strpos('high', 'ig') AS sp, POSITION('\x3456'::bytea IN '\x12345678'::bytea) AS pos_bin, POSITION(''::bytea IN '\x12'::bytea) AS pos_bin_empty;
+SELECT TRIM('  hi  ') AS t1, TRIM(FROM '  hi  ') AS t2, TRIM(BOTH FROM '  hi  ') AS t3, TRIM(BOTH 'xyz' FROM 'yxTomxx') AS t4, TRIM(LEADING 'x' FROM 'xxTomxx') AS t5, TRIM(TRAILING 'x' FROM 'xxTomxx') AS t6, TRIM(BOTH FROM 'yxTomxx', 'xyz') AS t7, TRIM(BOTH '★☆' FROM '★☆内核☆★') AS t_utf8, TRIM(BOTH NULL FROM 'abc') AS t_null;
+SELECT 'abc' LIKE 'a%' AS lk1, 'abc' NOT LIKE 'b%' AS lk2, 'AbC' ILIKE 'a_c' AS ilk1, 'AbC' NOT ILIKE 'b%' AS ilk2, 'abc' ~~ 'a_c' AS op1, 'abc' !~~ 'b%' AS op2, 'AbC' ~~* 'a_c' AS op3, 'AbC' !~~* 'b%' AS op4, 'abc' OPERATOR(pg_catalog.~~) 'a_c' AS qual_op;
+SELECT 'abcbcd' LIKE '%b_d' AS backtrack_ok, 'abcbcx' LIKE '%b_d' AS backtrack_fail, '' LIKE '%' AS empty_pct, '' LIKE '_' AS empty_under;
+SELECT 'a_c%d' LIKE 'a#_c#%d' ESCAPE '#' AS esc_hash, 'a_b' LIKE 'a🔑_b' ESCAPE '🔑' AS esc_emoji, 'a\b' LIKE 'a\b' ESCAPE '' AS esc_disabled, 'a%b' LIKE 'a%b' ESCAPE '' AS esc_disabled_wild, 'abc' LIKE E'abc\\' AS esc_short_1, 'xyz' LIKE E'a%\\' AS esc_short_2;
+SELECT ('abc' LIKE NULL) IS NULL AS null_pat, (NULL::text LIKE 'a%') IS NULL AS null_in, ('abc' LIKE 'a%' ESCAPE NULL) IS NULL AS null_esc, ('abc' LIKE NULL ESCAPE 'xy') IS NULL AS strict_null_before_bad_esc, (NULL::text LIKE E'abc\\') IS NULL AS strict_null_before_trail_esc;
+--error 22025
+SELECT 'abcd' LIKE E'abc\\';
+--error 22025
+SELECT 'axyz' LIKE E'a%\\';
+--error 22025
+SELECT 'abc' LIKE 'abc' ESCAPE 'xy';
+CREATE TABLE bpchar_expr (id int PRIMARY KEY, c4 character(4) NOT NULL, vc4 varchar(4) NOT NULL, tag text, CONSTRAINT tag_like_excl EXCLUDE ((tag LIKE 'lock%') WITH =));
+CREATE INDEX idx_bpchar_c4 ON bpchar_expr(c4);
+SELECT a.attname, a.atttypid, a.atttypmod, format_type(a.atttypid, a.atttypmod) AS decl FROM pg_attribute a JOIN pg_class c ON a.attrelid = c.oid WHERE c.relname = 'bpchar_expr' AND a.attnum > 0 ORDER BY a.attnum;
+INSERT INTO bpchar_expr VALUES (1, 'ok', 'ok  ', 'lock_1'), (2, 'ok    ', 'ok', 'open_2'), (3, '', '', NULL);
+--error 22001
+INSERT INTO bpchar_expr VALUES (4, 'abcde', 'ok', 'open_4');
+--error 22001
+INSERT INTO bpchar_expr VALUES (4, 'ok', 'abcde', 'open_4');
+--error 23P01
+INSERT INTO bpchar_expr VALUES (4, 'no', 'no', 'lock_dup');
+SELECT id, c4, octet_length(c4) AS oct_c4, character_length(c4) AS len_c4, octet_length(vc4) AS oct_vc4, c4 = 'ok'::bpchar AS eq_bp, c4::text = vc4 AS text_cast_eq, c4 || '!' AS cat_strip, POSITION(' ' IN c4) AS sp_pos, c4 LIKE 'ok' AS lk_short, c4 LIKE 'ok  ' AS lk_pad FROM bpchar_expr ORDER BY id;
+SELECT DISTINCT length(c4) AS trimmed_chars, c4, octet_length(c4) AS padded_bytes FROM bpchar_expr ORDER BY c4;
+SELECT sum(CASE WHEN c4 = 'ok' THEN 1 ELSE 0 END) AS eq_ok_cnt FROM bpchar_expr;
+SELECT length(c4) AS trimmed_chars, c4, count(*) AS grp_cnt FROM bpchar_expr GROUP BY c4 ORDER BY c4;
+SELECT id FROM bpchar_expr WHERE c4 = 'ok      ' ORDER BY id;
+CREATE VIEW v_str_ops AS SELECT id, POSITION('ok' IN c4) AS pos, TRIM(BOTH 'o' FROM c4) AS tr, tag LIKE 'lock#_%' ESCAPE '#' AS is_locked FROM bpchar_expr;
+ALTER TABLE bpchar_expr ADD COLUMN c6 character(6) DEFAULT 'hi';
+--kill
+--start
+SELECT id, pos, tr, is_locked FROM v_str_ops ORDER BY id;
+SELECT id, c6, octet_length(c6) AS oct6, character_length(c6) AS len6 FROM bpchar_expr ORDER BY id;
+SELECT pg_get_constraintdef(oid, true) AS excl_def FROM pg_constraint WHERE conname = 'tag_like_excl';
+PREPARE p_str AS SELECT POSITION($1 IN $2) AS pos, SUBSTRING($2 FROM $3::int4 FOR $4::int4) AS sub, $2 LIKE $5 ESCAPE $6 AS matched;
+EXECUTE p_str('星', '😀海星db', 2, 2, '%#_%', '#');
+--error 22011
+EXECUTE p_str('a', 'Thomas', 2, -1, 'T%', '#');
+--error 22025
+EXECUTE p_str('a', 'Thomas', 1, 2, 'T%', 'xy');
+EXECUTE p_str(NULL, 'Thomas', 1, 2, NULL, 'xy');
+EXECUTE p_str('om', 'Thomas', 2, 3, 'T_o%s', '#');
+DEALLOCATE PREPARE p_str;
+DROP VIEW v_str_ops;
+DROP TABLE bpchar_expr;

@@ -1,0 +1,35 @@
+sci_a	sci_b	sci_c	sci_d	sci_z1	sci_z2	sci_neg	sci_pos	sci_lead_dot	sci_trail_dot
+350	150	150.0	0.001925	0	0.0000	-0.025	500	25	40
+i4_max	i8_promote	i4_min	i8_neg_promote	i8_min	num_promote	num_neg_promote	dec_ty	sci_ty
+integer	bigint	integer	bigint	bigint	numeric	numeric	numeric	numeric
+exact_sci_eq	exact_sci_gt	float8_loses_lsb
+t	t	t
+add_24	mul_48	add_8n	add_nf4	int_div	neg_div	neg_mod	num_div	unary_pm
+integer	bigint	numeric	double precision	3	-3	-1	3.5000000000000000	-35
+int_u	sci_u	dot_u	hex_u	bin_u	oct_u
+1500000	123.4	5.0	4351	165	493
+lit_i2	lit_int	lit_integer	lit_i8	lit_num	lit_num41	lit_dec_sci	lit_f4	lit_f8	flt_def	flt_24	flt_25	flt_53	lit_bool	lit_qual
+-32768	42	-42	9000000000	12.340	12.4	12.4	1.5	2.5	double precision	real	double precision	double precision	t	99
+ch_eq	ch4	character4	vc3	cv3
+t	ok  	ok  	abc	abc
+joined	doubled_q	dollar_q	raw_dollar	esc_str
+helloworld	Dianne's horse	quote 'inside' dollar	raw \n backslash	a	b\c
+nan_eq	nan_gt_inf	ninf_lt	uplus_wide_ok	arith_wide_ok	signed_zero_eq	zero_mantissa_ok
+t	t	t	t	t	t	0
+attname	decl
+id	integer
+amount	numeric(8,2)
+ratio	double precision
+f_short	real
+f_long	double precision
+id	amount	ratio
+1	123.40	12.5
+3	150.00	Infinity
+id	amount	ratio
+1	123.400	12.5
+2	-25.000	-0.5
+3	150.000	Infinity
+total	f4
+27.35	2.5
+total	f4
+NULL	-3.25

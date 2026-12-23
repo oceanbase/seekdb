@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE fold_input (i integer);
+INSERT INTO fold_input VALUES (1),(2);
+--error 22012
+SELECT CASE i WHEN 100 THEN 1/0 ELSE 0 END FROM fold_input;
+--error 22012
+SELECT CASE WHEN i > 100 THEN 1/0 ELSE 0 END FROM fold_input;
+--error 22012
+SELECT COALESCE(i, 1/0) FROM fold_input;
+--error 22012
+SELECT i > 100 AND 1/0=1 FROM fold_input;
+--error 22012
+SELECT i IN (i, 1/0) FROM fold_input;
+SELECT CASE WHEN false THEN 1/0 ELSE i END AS known, CASE WHEN i < 0 THEN 1/(i-i) ELSE i END AS per_row, COALESCE(1, 1/0) AS first_value FROM fold_input ORDER BY i;
+SELECT i FROM fold_input WHERE NULLIF(1, 1) IS NOT NULL;
+DROP TABLE fold_input;
+--error 42883
+SELECT '(0,0)'::point IN ('(0,0,0,0)'::box, point(0,0));
+BEGIN;
+CREATE DOMAIN inverse_num AS int;
+CREATE FUNCTION inv_eq(inverse_num, inverse_num) RETURNS boolean AS 'SELECT $1::int <> $2::int' LANGUAGE sql IMMUTABLE STRICT;
+CREATE OPERATOR = (procedure = inv_eq, leftarg = inverse_num, rightarg = inverse_num);
+SELECT CASE 1::inverse_num WHEN 1::inverse_num THEN 1 WHEN 2::inverse_num THEN 2 ELSE 0 END AS chosen, NULLIF(1::inverse_num,2::inverse_num)::int AS erased, 1::inverse_num IN (2::inverse_num,2::inverse_num) AS member;
+ROLLBACK;
+BEGIN;
+CREATE TYPE shade AS ENUM ('blue', 'green', 'red');
+SELECT CASE WHEN true THEN enum_range('green'::shade, NULL)::text[] ELSE ARRAY['other'] END;
+SELECT enum_range('red'::shade, 'blue'::shade)::text[] AS reversed;
+ROLLBACK;

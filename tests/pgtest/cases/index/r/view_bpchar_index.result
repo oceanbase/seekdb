@@ -1,0 +1,13 @@
+QUERY PLAN
+Index Scan using code_list_code_key on public.code_list
+  Output: code_list.id, code_list.code, (code_list.code)::bpchar
+  Index Cond: ((code_list.code)::bpchar = 'abc'::bpchar)
+id
+3
+id
+4
+id
+1
+2
+id
+id

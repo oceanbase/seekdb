@@ -1,0 +1,52 @@
+--disable_query_log
+SET DateStyle = 'ISO, MDY';
+CREATE TABLE calendar_input (id integer PRIMARY KEY, d date, ts timestamp(3));
+INSERT INTO calendar_input VALUES (1, DATE '4714-11-24 BC', TIMESTAMP '0001-12-31 23:59:59.9999 BC'), (2, DATE '5874897-12-31', TIMESTAMP '10000-01-01 12:30:00'), (3, DATE '0001-02-29 BC', TIMESTAMP 'Feb 16 17:32:01 0097 BC');
+CREATE TABLE epoch_limits (ts timestamp PRIMARY KEY, value int);
+INSERT INTO epoch_limits VALUES ('294276-12-31 23:59:59.999999',6), ('2000-01-01',4), ('4714-11-24 BC',1), ('epoch',2), ('1999-12-31 23:59:59.999999',3), ('294270-01-01',5);
+--kill
+--start
+SET DateStyle = 'ISO, MDY';
+SELECT ts, value, ts::date AS d, extract(epoch FROM ts) AS seconds FROM epoch_limits ORDER BY ts;
+SELECT value FROM epoch_limits WHERE ts = timestamp '294276-12-31 23:59:59.999999';
+SELECT date '5874897-12-31' < timestamp 'infinity' AS finite_date, date '294276-12-31'::timestamp AS last_day;
+--error 22008
+SELECT date '5874897-12-31'::timestamp;
+DROP TABLE epoch_limits;
+SELECT id, d, ts, d < ts AS earlier FROM calendar_input ORDER BY id;
+SELECT date '0001-01-01' - date '0001-12-31 BC' AS gap, date '0001-01-01' - 1 AS prev_day, 1 + date '0001-12-31 BC' AS next_day;
+SELECT date 'J0' AS lo, date 'J2451545' AS y2k, date 'January 8, 1999' AS named, date '2000.060' AS leap;
+SET DateStyle = 'ISO, YMD';
+SELECT date '01/02/03' AS short_year, timestamp '97FEB10 5:32:01PM UTC' AS legacy;
+SELECT extract(isoyear FROM date '2000-01-01') AS iso_year, extract(week FROM date '2000-01-01') AS iso_week, extract(century FROM date '0101-01-01 BC') AS century_bc;
+SELECT extract(julian FROM timestamp '1997-02-10 17:32:01.999999') AS julian, date_trunc('week', timestamp '2004-02-29 15:44:17.71393') AS monday;
+SELECT make_date(-44,3,15) AS ides, make_time(21,59,60) AS rounded;
+BEGIN;
+SELECT date 'today'=CURRENT_DATE AS is_today, date 'tomorrow'-date 'yesterday' AS delta, timestamp 'now'=LOCALTIMESTAMP AS same_clock;
+COMMIT;
+--error 22008
+SELECT date '4714-11-23 BC';
+--error 22008
+SELECT date '5874897-12-31' + 1;
+--error 22008
+SELECT date 'infinity' - date '2024-01-01';
+--error 22009
+SELECT timestamp 'Feb 16 17:32:01 -0097';
+--error 22023
+SELECT timestamp '19970710 173201 America/Does_not_exist';
+DROP TABLE calendar_input;
+SET DateStyle = 'ISO, MDY';
+SET IntervalStyle = 'postgres';
+SELECT age(timestamp '2020-04-30 20:00:00.12', timestamp '2019-01-01') AS age, timestamp '2000-01-01' - timestamp '2016-04-30 14:48:15.12' AS span;
+SELECT t FROM generate_series(timestamp '2024-01-31', timestamp '2024-04-30', interval '1 month') AS t;
+SELECT generate_series(timestamp '2024-03-31', timestamp '2023-12-25', interval '-1 month') AS descending;
+SELECT generate_series(timestamp '2020-01-01', timestamp 'infinity', interval '1 month') AS bounded LIMIT 3;
+--error 22023
+SELECT generate_series(timestamp '2020-01-01', timestamp '2020-01-01', interval '0 days');
+--error 22023
+SELECT generate_series(timestamp '2020-01-01', timestamp '2020-01-01', interval 'infinity');
+CREATE TABLE series_events (g int, n numeric, d timestamp);
+INSERT INTO series_events VALUES (1,1.0,'2020-01-31'), (1,1.00,'2020-01-31'), (1,2,'2020-01-31'), (1,NULL,NULL), (2,NULL,NULL), (2,NULL,NULL), (3,2,'1999-12-31');
+SELECT g, count(*), count(n), count(DISTINCT n), count(DISTINCT d), sum(DISTINCT n) FROM series_events GROUP BY g ORDER BY g;
+SELECT count(DISTINCT n), count(DISTINCT d), sum(DISTINCT n) FROM series_events WHERE g=9;
+DROP TABLE series_events;
