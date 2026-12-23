@@ -3,5 +3,6 @@ test: pg_lsn
 test: insert_conflict
 test: transactions portals update
 test: merge
+test: psql
 test: write_parallel
 test: temp

@@ -107,7 +107,7 @@ python3 tests/pg_regress/sync_from_pg.py --pg-repo /path/to/postgres
 ## Focused Core compatibility run
 
 Use PostgreSQL 19 clients and a fresh instance. The schedule runs `test_setup`
-and the eight cases below in Core order. It does not cover the full Core suite.
+and the nine cases below in Core order. It does not cover the full Core suite.
 
 ```bash
 work=$(mktemp -d)
@@ -133,6 +133,7 @@ unchanged strict suite.
 | pg_lsn | The distinct query may use the specified hash aggregation and sort plan. |
 | write_parallel | The three grouped writes may use the specified serial plan. Run pgtest `dml.grouped_write_results` to check all three destination tables. |
 | update | The correlated update may use the specified subplan. Eight unordered outputs may vary in order. Either of two offending rows can be diagnosed. See pgtest `dml.partition_update_atomic`. |
+| psql | Compare full internal definitions for three routines, allow two absent operator comments, and compare all three unordered COPY rows. Signatures, return types, ACLs, other results and errors remain checked. See pgtest `catalog.information_helpers`, `ddl.acl_vectors` and `dml.search_debug`. |
 | temp | The empty operator transaction may produce the disabled PREPARE error and hint. See pgtest `transaction.disabled_prepare_rollback`. This provides no coverage of enabled two-phase commit. |
 
 Review the line ranges and plan snapshots in `seekdb_expected.py` when
