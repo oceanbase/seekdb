@@ -265,7 +265,9 @@ impl SqlFunction {
         if self.language.is_procedural() && !(args.len() == 1 && matches!(expr.as_ref(), Expr::Column(_))) {
             return None;
         }
-        if self.uses_block() || !self.assertions.is_empty() || self.strict || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
+        if !self.assertions.is_empty() || self.strict || !self.notices.is_empty() || self.returns_set
+            || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len()
+        {
             return None;
         }
         let mut used = vec![false; args.len()];
