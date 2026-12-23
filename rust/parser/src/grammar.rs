@@ -3705,7 +3705,7 @@ peg::parser! {
 
         // Parse the statement separately so $n belongs to the routine.
         rule standard_sql_body() -> Node
-            = kw("begin") kw("atomic") start:position!() source:$(write_statement() / select(0)) end:position!() ";" _ kw("end") {
+            = kw("begin") kw("atomic") (";" _)* start:position!() source:$(write_statement() / select(0)) end:position!() (";" _)+ kw("end") {
                 Node::new(Kind::String, vec![]).bytes(source.to_vec()).value(2).at(start,end)
             }
             / kw("return") value:$(expr(0)) {
