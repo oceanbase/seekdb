@@ -353,27 +353,31 @@ fn createdb_pins_the_owner_until_the_dependency_commits() {
     let owner = database(&engine).resolver(&engine.snapshot(None).unwrap()).role_id("builder").unwrap();
     // SQL disallows CREATE DATABASE in a transaction block. Hold its DDL
     // transaction open here to test the interval before the commit.
-    let waiter = run_ddl(&engine, |ddl| {
-        ddl.as_role(owner).create_database("building")?;
-        query(&mut admin, "DROP ROLE unrelated").unwrap();
-        let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
-        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
+    // blocking_clients omits internal transactions (client 0).
+    const CREATOR: u32 = 3;
+    let tx = engine.begin_client_transaction(
+        engine::Isolation::ReadCommitted, false, Some(Instant::now() + Duration::from_secs(10)), CREATOR, false,
+    ).unwrap();
+    let ddl = ::ddl::Ddl::in_transaction(database(&engine), engine.catalog_transaction(&tx));
+    ddl.as_role(owner).create_database("building").unwrap();
+    query(&mut admin, "DROP ROLE unrelated").unwrap();
+    let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
 
-        // The waiting statement must see the dependency committed after its
-        // initial lookup. The internal run_ddl transaction has client ID 0.
-        let waiter = std::thread::spawn(move || {
-            let mut dropper = Session::new(instance.main, config, || false, 2);
-            query(&mut dropper, "SET lock_timeout='10s'").unwrap();
-            let err = query(&mut dropper, "DROP ROLE builder").unwrap_err();
-            crate::into_diagnostic(err).unwrap().state
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !engine.client_is_blocked_by(2, &[0]) {
-            assert!(Instant::now() < deadline, "DROP ROLE did not wait for CREATE DATABASE");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        Ok(waiter)
-    }).unwrap();
+    // The waiting statement must see the dependency committed after its
+    // initial lookup.
+    let waiter = std::thread::spawn(move || {
+        let mut dropper = Session::new(instance.main, config, || false, 2);
+        query(&mut dropper, "SET lock_timeout='10s'").unwrap();
+        let err = query(&mut dropper, "DROP ROLE builder").unwrap_err();
+        crate::into_diagnostic(err).unwrap().state
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine.blocking_clients(2).contains(&CREATOR) {
+        assert!(Instant::now() < deadline, "DROP ROLE did not wait for CREATE DATABASE");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.commit(&tx).unwrap();
     assert_eq!(waiter.join().unwrap(), sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
 }
 
@@ -410,7 +414,7 @@ fn with_role_waiter(
         state
     });
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !engine.client_is_blocked_by(2, &[1]) {
+    while !engine.blocking_clients(2).contains(&1) {
         assert!(Instant::now() < deadline, "{waiting:?} did not block");
         std::thread::sleep(Duration::from_millis(5));
     }
