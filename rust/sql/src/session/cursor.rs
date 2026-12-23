@@ -490,11 +490,18 @@ impl Session {
         self.mode_fixed = true;
         let mut columns = Vec::new();
         let mut rows = Vec::new();
+        let mut locked_relations = Vec::new();
         let pending = if node.contains_query_lock() {
-            self.read(query, None, None, &mut |fields, batch, _| {
+            self.locking_read(&mut |fields, batch, _| {
                 if columns.is_empty() { columns.extend_from_slice(fields); }
                 rows.extend(batch);
                 Ok(())
+            }, |access, _| {
+                let plan = super::compile_read(access, query, super::Parameters::Simple)?;
+                // An eager locking read has no PendingRead to retain its
+                // bindings. Replace them on every statement retry.
+                locked_relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
+                Ok(super::ReadExecution::Ordinary(plan, Vec::new()))
             })?;
             None
         } else {
@@ -508,6 +515,7 @@ impl Session {
             Some(read)
         };
         let mut cursor = self.ready_cursor(node, scroll, tracked, pending, columns, rows);
+        cursor.relations.extend(locked_relations);
         let columns = &cursor.columns;
         if cursor.position.is_none() && node.contains_query_lock() {
             let select = node.as_query().ok_or_else(sql_error::unsupported)?;

@@ -1376,7 +1376,7 @@ impl Session {
     fn locking_read(
         &mut self,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none() && self.autocommit();
