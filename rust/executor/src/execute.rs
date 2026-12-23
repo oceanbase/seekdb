@@ -470,7 +470,12 @@ fn instantiate<R: StatementReader>(
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 let storage = inner::prepare(inner, params, reader, control, eval, memory)?;
                 let storage = if let Some((outer_slots, inner_slot)) = &condition.lookup {
-                    storage.with_lookup(reader, outer_slots, *inner_slot, control, memory)?
+                    if condition.hash_filter.is_empty() {
+                        storage.with_lookup(reader, outer_slots, *inner_slot, control, memory)?
+                    } else {
+                        let [outer] = outer_slots.as_slice() else { return Err(R::invalid_row()) };
+                        storage.build_hash(reader, (*outer, *inner_slot), &condition.hash_filter, eval, control, memory)?
+                    }
                 } else {
                     storage
                 };

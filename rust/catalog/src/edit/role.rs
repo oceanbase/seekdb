@@ -35,12 +35,15 @@ impl Role {
         }
     }
 
+    pub(crate) const DATABASE_OWNER: Oid = Oid(6171);
     pub(crate) const READ_ALL_DATA: Oid = Oid(6181);
     pub(crate) const WRITE_ALL_DATA: Oid = Oid(6182);
     pub(crate) const MAINTAIN: Oid = Oid(6337);
     pub(crate) const BUILTINS: &'static [(Oid, &'static str)] = &[
         (Oid(3374), "pg_read_all_settings"),
         (Oid(3375), "pg_read_all_stats"),
+        (Oid(4200), "pg_signal_backend"),
+        (Self::DATABASE_OWNER, "pg_database_owner"),
         (Self::READ_ALL_DATA, "pg_read_all_data"),
         (Self::WRITE_ALL_DATA, "pg_write_all_data"),
         (Self::MAINTAIN, "pg_maintain"),
@@ -78,6 +81,8 @@ pub struct RoleOptions {
     pub createdb: Option<bool>,
     pub replication: Option<bool>,
     pub bypassrls: Option<bool>,
+    /// Some(false) clears the credential. Never retain plaintext in the catalog command.
+    pub password: Option<bool>,
 }
 
 pub struct RoleDefinition<'a> {
@@ -116,13 +121,56 @@ impl ClusterEdit<'_> {
         w.initial_members(&role, &admins, &members, &parents)
     }
 
+    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<(), Error> {
+        use catalog_storage::RowLockResult;
+        check_name(dest)?;
+        let writer = self.shared();
+        let before = writer.read.require::<Role>(writer.read.role_id(name)?)?;
+        if before.oid == session || before.oid == actor || before.oid < Oid(FIRST)
+            || dest.starts_with("pg_") || matches!(dest, "public" | "none") || !writer.read.superuser(actor)?
+        {
+            return Err(Error::PermissionDenied("rename role"));
+        }
+        if writer.read.lookup::<Role>(Oid(2676), dest.as_bytes())?.is_some() {
+            return Err(Error::RoleExists(dest.into()));
+        }
+        let key = row_store::key(i64::from(before.oid));
+        match self.tx.lock_row(Role::DEF.tablet(GLOBAL), &key, self.snapshot.version())? {
+            RowLockResult::Locked => {}
+            RowLockResult::Updated => return Err(Error::TupleUpdated),
+            RowLockResult::Deleted => return Err(Error::TupleDeleted),
+        }
+        let after = Role { rolname: dest.into(), ..before.clone() };
+        writer.change(Some(&before), Some(&after))
+    }
+
     pub fn alter_role(&self, actor: Oid, name: &str, options: RoleOptions) -> Result<(), Error> {
         let w = self.shared();
         let before = w.read.require::<Role>(w.read.role_id(name)?)?;
-        if before.oid < Oid(FIRST) || !w.read.superuser(actor)? {
+        let superuser = w.read.superuser(actor)?;
+        if options.password.is_some() && !superuser {
+            if before.rolsuper != 0 {
+                return Err(Error::RolePermission("alter role".into(),
+                    "Only roles with the SUPERUSER attribute may alter roles with the SUPERUSER attribute.".into()));
+            }
+            if actor != before.oid && (w.read.require::<Role>(actor)?.rolcreaterole == 0
+                || !w.read.role_privilege(actor, before.oid, "MEMBER WITH ADMIN OPTION")?)
+            {
+                return Err(Error::RolePermission("alter role".into(),
+                    "To change another role's password, the current user must have the CREATEROLE attribute and the ADMIN option on the role.".into()));
+            }
+        }
+        let attributes = [options.login, options.inherit, options.superuser, options.createdb,
+            options.createrole, options.replication, options.bypassrls];
+        if before.oid < Oid(FIRST) || (!superuser && attributes.iter().any(Option::is_some)) {
             return Err(Error::PermissionDenied("alter role"));
         }
         let mut after = before.clone();
+        match options.password {
+            Some(true) => return Err(Error::RolePasswordUnsupported),
+            Some(false) => after.rolpassword = None,
+            None => {}
+        }
         if let Some(value) = options.login {
             after.rolcanlogin = value.into();
         }
@@ -324,6 +372,10 @@ impl Reader<'_> {
                 label.push_str(&format!(" in schema {}", ns.nspname));
             }
             label
+        } else if edge.classid == Language::DEF.oid {
+            format!("language {}", local.require::<Language>(edge.objid)?.lanname)
+        } else if edge.classid == LargeObject::DEF.oid {
+            format!("large object {}", edge.objid.0)
         } else if edge.classid == Namespace::DEF.oid {
             format!("schema {}", local.require::<Namespace>(edge.objid)?.nspname)
         } else if edge.classid == Proc::DEF.oid {
@@ -338,6 +390,8 @@ impl Reader<'_> {
                 .with_search_path(path)
                 .format_type(edge.objid, None)?;
             format!("type {name}")
+        } else if edge.classid == Operator::DEF.oid {
+            local.resolver().with_search_path(path).operator_label(edge.objid)?
         } else if edge.classid == Statistics::DEF.oid {
             format!("statistics object {}", local.require::<Statistics>(edge.objid)?.stxname)
         } else if edge.classid == Publication::DEF.oid {

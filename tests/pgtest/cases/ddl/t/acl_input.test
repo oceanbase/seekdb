@@ -1,9 +1,12 @@
 --disable_query_log
-CREATE ROLE "role_""quoted";
-SELECT '"role_""quoted"=r*/"role_""quoted"'::aclitem AS quoted_acl;
-SELECT '=wr*/root'::aclitem AS public_acl;
---error 22P02
-SELECT '""=r*/""'::aclitem;
---error 22P02
-SELECT 'root=z/root'::aclitem;
-DROP ROLE "role_""quoted";
+CREATE ROLE acl_actor;
+CREATE ROLE "acl_""target";
+SELECT makeaclitem('acl_"target'::regrole, 'acl_actor'::regrole, 'SELECT,UPDATE', true) AS item;
+SELECT pg_input_is_valid('acl_actor=r/acl_actor', 'aclitem') AS valid;
+SELECT * FROM pg_input_error_info('acl_actor=r/acl_missing', 'aclitem');
+SELECT * FROM pg_input_error_info('acl_actor=r/', 'aclitem');
+SET ROLE acl_actor;
+--error 42501
+ALTER USER "acl_""target" PASSWORD 'unusable';
+RESET ROLE;
+DROP ROLE "acl_""target", acl_actor;

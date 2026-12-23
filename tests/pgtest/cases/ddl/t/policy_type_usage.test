@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TYPE policy_pair AS (x int, y int);
+CREATE ROLE policy_owner;
+GRANT CREATE ON SCHEMA public TO policy_owner;
+CREATE TABLE policy_items(id int);
+ALTER TABLE policy_items OWNER TO policy_owner;
+REVOKE ALL ON TYPE policy_pair FROM PUBLIC;
+SET ROLE policy_owner;
+--error 42501
+CREATE POLICY visible_items ON policy_items USING (id > ('(2,3)'::policy_pair).x);
+RESET ROLE;
+GRANT USAGE ON TYPE policy_pair TO policy_owner;
+SET ROLE policy_owner;
+BEGIN;
+CREATE POLICY visible_items ON policy_items USING (id > 0);
+ROLLBACK;
+CREATE POLICY visible_items ON policy_items USING (id > ('(2,3)'::policy_pair).x);
+SELECT polname, polcmd, polpermissive FROM pg_policy WHERE polname='visible_items';
+RESET ROLE;
+--error 2BP01
+DROP TYPE policy_pair;
+--error 2BP01
+ALTER TABLE policy_items DROP COLUMN id;
+DROP TABLE policy_items;
+SELECT count(*) AS remaining FROM pg_policy WHERE polname='visible_items';
+DROP TYPE policy_pair;
+REVOKE CREATE ON SCHEMA public FROM policy_owner;
+DROP ROLE policy_owner;

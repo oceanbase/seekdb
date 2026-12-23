@@ -1,0 +1,35 @@
+lo_create
+2301
+lo_open
+0
+lowrite
+4
+lo_close
+0
+lo_put
+
+lo_get
+\x006566
+can_read	can_write
+t	f
+loread
+\x61626364
+pageno
+0
+1
+lo_create
+2302
+inherited
+t
+lo_truncate
+0
+lo_get
+\x6162
+lo_unlink
+1
+oid	lomacl
+2301	{blob_owner=rw/blob_owner,blob_reader=r/blob_owner}
+lo_get
+\x006566
+lo_unlink
+1

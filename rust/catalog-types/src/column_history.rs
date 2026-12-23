@@ -77,7 +77,7 @@ impl ColumnKind {
             Oid::PG_LSN => 17,
             Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::REGTYPE | Oid::XID | Oid::CID => 10,
             Oid::TID => 18,
-            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSON | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY => u16::MAX.into(),
+            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSON | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY => u16::MAX.into(),
             _ => return None,
         };
         Some((Self::CatalogScalar(ty), width))

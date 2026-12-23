@@ -19,6 +19,7 @@ use super::*;
 pub(crate) const BTREE: Oid = Oid(403);
 const HASH: Oid = Oid(405);
 const GIST: Oid = Oid(783);
+const BRIN: Oid = Oid(3580);
 const SPGIST: Oid = Oid(4000);
 
 /// Access methods that can own a stored index. All use native tablet
@@ -28,6 +29,7 @@ pub enum IndexAccess {
     Btree,
     Gist,
     Spgist,
+    Brin,
 }
 
 impl IndexAccess {
@@ -36,6 +38,7 @@ impl IndexAccess {
             Self::Btree => BTREE,
             Self::Gist => GIST,
             Self::Spgist => SPGIST,
+            Self::Brin => BRIN,
         }
     }
 
@@ -44,6 +47,7 @@ impl IndexAccess {
             BTREE => Ok(Self::Btree),
             GIST => Ok(Self::Gist),
             SPGIST => Ok(Self::Spgist),
+            BRIN => Ok(Self::Brin),
             _ => Err(Error::InvalidCatalog),
         }
     }
@@ -51,6 +55,7 @@ impl IndexAccess {
 
 const FAMILIES: &[(u32, Oid, &str)] = &[
     (2593, GIST, "box_ops"),
+    (4054, BRIN, "integer_minmax_ops"),
     (5000, SPGIST, "box_ops"),
     (397, BTREE, "array_ops"),
     (2099, BTREE, "money_ops"),
@@ -84,6 +89,9 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
 
 const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (10062, GIST, "box_ops", 2593, Oid::BOX, true),
+    (10100, BRIN, "int8_minmax_ops", 4054, Oid::INT8, true),
+    (10103, BRIN, "int2_minmax_ops", 4054, Oid::INT2, true),
+    (10106, BRIN, "int4_minmax_ops", 4054, Oid::INT4, true),
     (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
     (10047, BTREE, "money_ops", 2099, Oid::MONEY, true),
     (1978, BTREE, "int4_ops", 1976, Oid::INT4, true),

@@ -17,7 +17,7 @@
 use super::*;
 use ::sql_types::postgres::builtins::procedure::*;
 
-fn ordinary(function: Oid, transition: Oid, combine: Oid, state: Oid) -> Aggregate {
+pub(crate) fn ordinary(function: Oid, transition: Oid, combine: Oid, state: Oid) -> Aggregate {
     Aggregate {
         aggfnoid: function,
         aggkind: AggregateKind::Normal,

@@ -77,6 +77,13 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         }
     }
 
+    pub fn create_policy(
+        &self, table: catalog::TableName<'_>, version: catalog::RelationVersion,
+        name: &str, condition: query::Expr,
+    ) -> error::Result<()> {
+        self.execute(|edit| Ok(edit.create_policy(table, version, name, condition)?))
+    }
+
     pub fn with_pending_triggers(mut self, pending: &'a dyn PendingTriggers) -> Self {
         self.pending = Some(pending);
         self

@@ -90,6 +90,13 @@ impl Reader<'_> {
         path: Path,
         mut visit: impl FnMut(&Membership) -> bool,
     ) -> Result<(Vec<Oid>, Option<Oid>), Error> {
+        // The database owner has one implicit membership in this database
+        // only. It never supplies ADMIN and has no pg_auth_members row.
+        let owner = if self.db != GLOBAL {
+            self.get::<Database>(Oid(self.db.0))?.map(|db| db.datdba)
+        } else {
+            None
+        };
         let mut queue = vec![start];
         let mut seen = BTreeSet::from([start]);
         let mut cursor = 0;
@@ -104,18 +111,21 @@ impl Reader<'_> {
                     queue.push(edge.roleid);
                 }
             }
+            if owner == Some(member) && seen.insert(Role::DATABASE_OWNER) {
+                queue.push(Role::DATABASE_OWNER);
+            }
         }
         Ok((queue, None))
     }
 
     fn reaches(self, member: Oid, role: Oid, path: Path) -> Result<bool, Error> {
-        Ok(member == role
-            || self
-                .walk_roles(member, path, |edge| {
-                    edge.roleid == role && path.follows(edge)
-                })?
-                .1
-                .is_some())
+        if member == role {
+            return Ok(true);
+        }
+        let (visited, found) = self.walk_roles(member, path, |edge| {
+            edge.roleid == role && path.follows(edge)
+        })?;
+        Ok(found.is_some() || (role == Role::DATABASE_OWNER && visited.contains(&role)))
     }
 
     pub(crate) fn inherits(self, member: Oid, role: Oid) -> Result<bool, Error> {
@@ -178,7 +188,8 @@ impl Reader<'_> {
             for id in [row.roleid, row.member, row.grantor] {
                 self.require::<Role>(id)?;
             }
-            if self.reaches(row.roleid, row.member, Path::Member)? {
+            if row.roleid == Role::DATABASE_OWNER || row.member == Role::DATABASE_OWNER
+                || self.reaches(row.roleid, row.member, Path::Member)? {
                 return Err(Error::InvalidCatalog);
             }
             if let Some(edge) = row.grant_dependency() {
@@ -231,6 +242,9 @@ impl Writer<'_> {
         let mut rows = Grants::new();
         for &name in admins.iter().chain(members) {
             let member = self.read.role_id(name)?;
+            if member == Role::DATABASE_OWNER {
+                return Err(Error::DatabaseOwnerMember);
+            }
             if let std::collections::btree_map::Entry::Vacant(slot) =
                 rows.entry((member, SUPERUSER))
             {
@@ -250,6 +264,9 @@ impl Writer<'_> {
         let mut seen = BTreeSet::new();
         for &name in parents {
             let parent = self.read.role_id(name)?;
+            if parent == Role::DATABASE_OWNER {
+                return Err(Error::DatabaseOwnerTarget);
+            }
             if !seen.insert(parent) {
                 continue;
             }
@@ -490,10 +507,16 @@ impl<'a> MembershipRequest<'a> {
         for &name in self.roles {
             let id = read.role_id(name)?;
             if target_ids.insert(id) {
+                if granting && id == Role::DATABASE_OWNER {
+                    return Err(Error::DatabaseOwnerTarget);
+                }
                 let role = read.require::<Role>(id)?;
                 let grantor = read.grantor(actor, &role, self.grantor, granting, self.group)?;
                 targets.push((role, grantor));
             }
+        }
+        if granting && members.iter().any(|(_, id)| *id == Role::DATABASE_OWNER) {
+            return Err(Error::DatabaseOwnerMember);
         }
         Ok(BoundMemberships { targets, members, target_ids, change: self.change })
     }

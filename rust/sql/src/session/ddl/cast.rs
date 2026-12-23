@@ -63,12 +63,20 @@ pub(super) fn execute(
                 resolver,
                 object_name(&function)?,
                 &args,
+                sql_types::postgres::routines::RoutineTarget::Function,
                 signature.is_none(),
                 false,
                 notices,
             )?
             .ok_or_else(sql_error::unsupported)?;
             ddl.create_cast(source, target, function, context)?;
+            for (oid, side) in [(source, "source"), (target, "target")] {
+                if resolver.domain_type(oid)?.is_some() {
+                    notices.warning(SqlState::WARNING, format!(
+                        "cast will be ignored because the {side} data type is a domain"));
+                    break;
+                }
+            }
             Ok("CREATE CAST")
         }
         CastAction::Drop { if_exists } => {

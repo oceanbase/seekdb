@@ -336,7 +336,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     })?;
                     Some(ScalarValue::bigint(id))
                 }
-                Type::REGCLASS_ARRAY | Type::OID_ARRAY | Type::INT2_ARRAY | Type::INT4_ARRAY
+                Type::REGCLASS_ARRAY | Type::OID_ARRAY | Type::INT2_ARRAY | Type::INT4_ARRAY | Type::INT8_ARRAY
                 | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::TEXT_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
                     let kind = ty.oid();
                     let array = if portal.parameter_format.format_for(i) == FieldFormat::Binary {

@@ -44,6 +44,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.rename_type(oid, domain, dest)?))
     }
 
+    pub fn change_schema_owner(&self, name: &str, owner: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.change_schema_owner(name, owner)?))
+    }
+
     pub fn rename_schema(&self, name: &str, dest: &str) -> error::Result<()> {
         self.execute(|catalog| {
             catalog
@@ -116,6 +120,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
         self.catalog.lock_role_creation(&self.storage, self.actor, &definition)?;
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))
+    }
+
+    pub fn rename_role(&self, session: catalog::Oid, name: &str, dest: &str) -> error::Result<()> {
+        self.execute_cluster(|catalog| Ok(catalog.rename_role(self.actor, session, name, dest)?))
     }
 
     pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {
@@ -207,12 +215,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn change_function_privileges(
-        &self, grantees: &[&str], modes: Option<sql_types::postgres::acl::Privileges>,
+        &self, kind: &'static str, grantees: &[&str], modes: Option<sql_types::postgres::acl::Privileges>,
         change: catalog::PrivilegeChange,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
     ) -> error::Result<Vec<String>> {
         self.with_grant_targets(resolve, |catalog, ids| {
-            Ok(catalog.change_function_privileges(ids, grantees, modes, change)?)
+            Ok(catalog.change_function_privileges(kind, ids, grantees, modes, change)?)
         })
     }
 
@@ -220,7 +228,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, domain: bool, grantees: &[&str], modes: Option<sql_types::postgres::acl::Privileges>,
         change: catalog::PrivilegeChange,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
-    ) -> error::Result<()> {
+    ) -> error::Result<Vec<String>> {
         self.with_grant_targets(resolve, |catalog, ids| {
             Ok(catalog.change_type_privileges(ids, domain, grantees, modes, change)?)
         })
@@ -229,7 +237,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn change_scope_privileges(
         &self, kind: catalog::AclKind, names: &[&str], grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
-    ) -> error::Result<()> {
+    ) -> error::Result<Vec<String>> {
         self.execute_with_role_dependencies(|edit| {
             Ok(edit.change_scope_privileges(kind, names, grantees, modes, change)?)
         })
@@ -258,6 +266,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {
         self.execute_with_role_dependencies(|catalog| Ok(catalog.change_owner(name, expected, to)?))
+    }
+
+    pub fn change_database_owner(&self, name: &str, owner: &str) -> error::Result<()> {
+        self.execute_with_role_dependencies(|edit| Ok(edit.change_database_owner(name, owner)?))
     }
 
     pub fn create_database(&self, name: &str) -> error::Result<()> {

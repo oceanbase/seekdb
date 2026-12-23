@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE ROLE v_author;
+CREATE ROLE v_reader;
+GRANT CREATE ON SCHEMA public TO v_author;
+CREATE TABLE private_source(a int,b int);
+INSERT INTO private_source VALUES(4,5);
+GRANT SELECT ON private_source TO v_reader;
+SET ROLE v_author;
+CREATE VIEW delayed_access AS SELECT a FROM private_source;
+GRANT SELECT ON delayed_access TO v_reader;
+--disable_result_log
+--error 42501
+SELECT a FROM delayed_access;
+RESET ROLE;
+SET ROLE v_reader;
+--error 42501
+SELECT a FROM delayed_access;
+RESET ROLE;
+--enable_result_log
+GRANT SELECT(a) ON private_source TO v_author;
+SET ROLE v_reader;
+SELECT a FROM delayed_access;
+RESET ROLE;
+REVOKE SELECT(a) ON private_source FROM v_author;
+SET ROLE v_reader;
+--disable_result_log
+--error 42501
+SELECT a FROM delayed_access;
+--enable_result_log
+RESET ROLE;
+DROP VIEW delayed_access;
+DROP TABLE private_source;
+REVOKE CREATE ON SCHEMA public FROM v_author;
+DROP ROLE v_reader, v_author;

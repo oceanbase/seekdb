@@ -54,10 +54,16 @@ pub struct RowCursor<'a, I> {
 
 impl<'a, I: Iterator<Item = error::Result<storage_row::ScannedRow>>> RowCursor<'a, I> {
     pub fn advance(&mut self) -> Result<Option<Row>, Error> {
+        Ok(self.advance_keyed()?.map(|(_, row)| row))
+    }
+
+    /// Preserve the physical locator, including hidden keys, for locking reads.
+    pub fn advance_keyed(&mut self) -> Result<Option<(Vec<u8>, Row)>, Error> {
         let Some((key, row)) = self.rows.next().transpose().map_err(Error::Engine)? else {
             return Ok(None);
         };
-        self.codec.decode(&key, &row, self.columns).map(Some)
+        let row = self.codec.decode(&key, &row, self.columns)?;
+        Ok(Some((key, row)))
     }
 }
 
@@ -92,6 +98,7 @@ pub fn lookup<R: RowRead>(
     // A packed clustered index carries its locator in the key itself.
     let signed = || value.as_i64().ok().flatten().ok_or(Error::Unsupported);
     let rows = match encoding {
+        IndexEncoding::Brin => return Err(Error::Unsupported),
         IndexEncoding::BigEndianPrefix => {
             let n = signed()?;
             let prefix = n.to_be_bytes();
@@ -113,9 +120,10 @@ pub fn lookup<R: RowRead>(
             tuple_range(read, Some(values), Some(values))?
         }
         IndexEncoding::Signed => {let n=signed()?; return signed_range(read,n,n)},
-        IndexEncoding::PackedColumn => {let n=signed()?;
-            let prefix = n << 16;
-            range(&key(prefix), &key(prefix | 0xffff)).map_err(Error::Engine)?
+        IndexEncoding::PackedColumn | IndexEncoding::PackedOid => {
+            let bits = if encoding == IndexEncoding::PackedOid { 32 } else { 16 };
+            let prefix = signed()? << bits;
+            range(&key(prefix), &key(prefix | ((1_i64 << bits) - 1))).map_err(Error::Engine)?
         }
         IndexEncoding::NamePrefix => {
             let text = value.as_bytes().ok().flatten().ok_or(Error::Unsupported)?;
@@ -141,7 +149,7 @@ impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> Iterator for In
     fn next(&mut self) -> Option<Self::Item> {
         self.rows.next().map(|row| {
             let (key, row) = row.map_err(Error::Engine)?;
-            let locator: &[u8] = if self.encoding == IndexEncoding::PackedColumn {
+            let locator: &[u8] = if matches!(self.encoding, IndexEncoding::PackedColumn | IndexEncoding::PackedOid) {
                 key.as_ref()
             } else if self.encoding == IndexEncoding::Tuple {
                 row.as_ref().get(..8).ok_or(Error::InvalidRow)?

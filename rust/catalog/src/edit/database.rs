@@ -58,6 +58,26 @@ impl Writer<'_> {
     }
 }
 
+impl CatalogEdit<'_> {
+    pub fn change_database_owner(&self, name: &str, to: &str) -> Result<(), Error> {
+        let writer = self.writer();
+        let read = writer.read;
+        let owner = read.role_id(to)?;
+        let db = read.database_by_name(name)?
+            .ok_or_else(|| Error::MissingMember("database", name.into()))?;
+        if owner == db.datdba {
+            return Ok(());
+        }
+        if !read.role_privilege(self.actor, db.datdba, "USAGE")? {
+            return Err(Error::NotOwner("database", name.into()));
+        }
+        if !read.role_privilege(self.actor, owner, "SET")? {
+            return Err(Error::CannotSetRole(to.into()));
+        }
+        writer.transfer_database(self.actor, db, owner)
+    }
+}
+
 impl ClusterEdit<'_> {
     pub fn stage_create_database(&self, actor: Oid, name: &str) -> Result<(), Error> {
         let w = self.shared();

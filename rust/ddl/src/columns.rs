@@ -24,8 +24,10 @@ use std::collections::BTreeSet;
 #[derive(Clone)]
 pub enum ExpressionUse {
     Check,
+    Policy,
     Index,
     Statistics,
+    Routine,
     Assignment(sql_types::SqlType),
 }
 

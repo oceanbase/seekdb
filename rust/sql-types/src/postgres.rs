@@ -161,7 +161,7 @@ types! {
     INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
     TEXT_ARRAY = 1009, "_text", -1;
-    INT8_ARRAY = 1016, "_int8", -1, catalog_only;
+    INT8_ARRAY = 1016, "_int8", -1;
     FLOAT4_ARRAY = 1021, "_float4", -1;
     FLOAT8_ARRAY = 1022, "_float8", -1;
     OID_ARRAY = 1028, "_oid", -1;
@@ -194,7 +194,7 @@ types! {
     ANYNONARRAY = 2776, "anynonarray", 4;
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
-    JSONB = 3802, "jsonb", -1, catalog_only;
+    JSONB = 3802, "jsonb", -1;
     ANY_RANGE = 3831, "anyrange", -1, catalog_only;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGROLE = 4096, "regrole", 4;

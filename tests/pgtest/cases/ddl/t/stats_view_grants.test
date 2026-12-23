@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE ROLE stats_view_reader;
+SELECT has_table_privilege('stats_view_reader','pg_aios','SELECT') AS can_read;
+SET ROLE stats_view_reader;
+--disable_result_log
+--error 42501
+SELECT count(*) FROM pg_backend_memory_contexts;
+--enable_result_log
+RESET ROLE;
+GRANT pg_read_all_stats TO stats_view_reader;
+SET ROLE stats_view_reader;
+SELECT count(*) >= 0 AS accessible FROM pg_backend_memory_contexts;
+SELECT count(*) >= 0 AS accessible FROM pg_aios;
+RESET ROLE;
+REVOKE pg_read_all_stats FROM stats_view_reader;
+SELECT has_table_privilege('stats_view_reader','pg_shmem_allocations','SELECT') AS can_read;
+DROP ROLE stats_view_reader;

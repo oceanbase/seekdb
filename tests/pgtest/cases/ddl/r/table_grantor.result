@@ -1,0 +1,18 @@
+Warnings:
+WARNING	01007	not all privileges were granted for "delegated"
+Warnings:
+WARNING	01007	not all privileges were granted for "delegated"
+grantor	grantee	privilege_type	is_grantable	with_hierarchy
+delegate_b	recipient	SELECT	NO	YES
+delegate_c	recipient	UPDATE	NO	NO
+Warnings:
+WARNING	01006	not all privileges could be revoked for "delegated"
+WARNING	01006	not all privileges could be revoked for column "tableoid" of relation "delegated"
+WARNING	01006	not all privileges could be revoked for column "cmax" of relation "delegated"
+WARNING	01006	not all privileges could be revoked for column "xmax" of relation "delegated"
+WARNING	01006	not all privileges could be revoked for column "cmin" of relation "delegated"
+WARNING	01006	not all privileges could be revoked for column "xmin" of relation "delegated"
+WARNING	01006	not all privileges could be revoked for column "ctid" of relation "delegated"
+WARNING	01006	not all privileges could be revoked for column "k" of relation "delegated"
+grantor	privilege_type
+delegate_c	UPDATE

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::postgres::routines::RoutineTarget;
 use crate::{
     ast::{ViewCheck, ViewDefinition},
     node::Node,
@@ -275,8 +276,9 @@ impl Node {
         (self.kind == Kind::PgReplicaIdentity).then(|| (self.as_text(), self.children.first().map(Node::as_text)))
     }
 
-    pub fn reindex_index(&self) -> Option<TableNameSyntax<'_>> {
-        (self.kind == Kind::ReindexIndex).then(|| TableNameSyntax::from_relation(&self.children[0]))
+    pub fn reindex_relation(&self) -> Option<(TableNameSyntax<'_>, bool)> {
+        matches!(self.kind, Kind::ReindexIndex | Kind::ReindexTable)
+            .then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
     }
 
     pub fn prepared_types(&self) -> Option<&[Node]> {
@@ -428,6 +430,17 @@ pub enum StatisticsCommand<'a> {
 }
 
 impl Node {
+    pub fn materialized_view(&self) -> Option<(&[Node], bool, bool)> {
+        matches!(self.kind, Kind::PgCreateMaterializedView | Kind::PgRefreshMaterializedView
+            | Kind::PgDropMaterializedView).then_some((&self.children, self.value & 1 != 0, self.value & 2 != 0))
+    }
+
+    pub fn create_policy(&self) -> Option<(&[u8], TableNameSyntax<'_>, &Node)> {
+        (self.kind == Kind::PgCreatePolicy).then(|| (
+            self.children[0].as_text(), TableNameSyntax::from_relation(&self.children[1]), &self.children[2]
+        ))
+    }
+
     pub fn statistics_command(&self) -> Option<StatisticsCommand<'_>> {
         let name = |index: usize| TableNameSyntax::from_relation(&self.children[index]);
         Some(match self.kind {
@@ -1551,7 +1564,7 @@ impl Node {
     }
 
     pub fn schema_change(&self) -> Option<(&[u8], Option<&[u8]>, bool)> {
-        matches!(self.kind,Kind::CreateSchema|Kind::RenameSchema)
+        matches!(self.kind,Kind::CreateSchema|Kind::RenameSchema|Kind::PgSchemaOwner|Kind::PgRenameRole)
             .then(|| (self.children[0].as_text(),self.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), self.value & 1 != 0))
     }
 
@@ -2389,13 +2402,13 @@ pub enum CastAction<'a> {
 
 pub struct OperatorSyntax<'a> {
     pub name: TableNameSyntax<'a>,
-    pub left: &'a Node,
+    pub left: Option<&'a Node>,
     pub right: &'a Node,
     pub action: OperatorAction<'a>,
 }
 
 pub enum OperatorAction<'a> {
-    Create(TableNameSyntax<'a>),
+    Create(TableNameSyntax<'a>, Option<TableNameSyntax<'a>>),
     Transfer(&'a [u8]),
     Drop,
 }
@@ -2439,6 +2452,7 @@ pub struct RoleDefinition<'a> {
     pub createdb: Option<bool>,
     pub replication: Option<bool>,
     pub bypassrls: Option<bool>,
+    pub password: Option<bool>,
     pub admins: Vec<&'a str>,
     pub members: Vec<&'a str>,
     pub parents: Vec<&'a str>,
@@ -2466,6 +2480,11 @@ impl Node {
         }
     }
 
+    pub fn database_owner(&self) -> Option<(&str, RoleSpec<'_>)> {
+        let [name, owner] = self.children.as_slice() else { return None };
+        (self.kind == Kind::PgDatabaseOwner).then_some((name.text.as_str(), owner.role_spec()?))
+    }
+
     pub fn owned_roles(&self) -> Option<(Vec<RoleSpec<'_>>, Option<RoleSpec<'_>>)> {
         let (roles, to) = match self.kind {
             Kind::PgDropOwned => (self, None),
@@ -2486,6 +2505,9 @@ impl Node {
         let mut syntax = RoleDefinition::default();
         for item in &self.children {
             match item.kind {
+                Kind::Password => {
+                    if syntax.password.replace(item.value != 0).is_some() { return None; }
+                }
                 Kind::Roles => syntax.admins.extend(item.role_names()),
                 Kind::Users => syntax.members.extend(item.role_names()),
                 Kind::ListedRoles => syntax.parents.extend(item.role_names()),
@@ -2553,9 +2575,9 @@ pub enum FunctionTargets<'a> {
 }
 
 pub enum GrantTarget<'a> {
-    Functions(FunctionTargets<'a>),
+    Functions(RoutineTarget, FunctionTargets<'a>),
     Types { domain: bool, names: Vec<TableNameSyntax<'a>> },
-    Relations { sequence: bool, names: Vec<TableNameSyntax<'a>> },
+    Relations { sequence: bool, schemas: Vec<&'a str>, names: Vec<TableNameSyntax<'a>> },
     Scope { kind: &'a str, names: Vec<&'a str> },
     Defaults { kind: &'a str, owners: Vec<RoleSpec<'a>>, schemas: Vec<&'a str> },
 }
@@ -2565,6 +2587,7 @@ pub struct RelationPrivileges<'a> {
     pub grant_option: bool,
     pub cascade: bool,
     pub target: GrantTarget<'a>,
+    pub grantor: Option<RoleSpec<'a>>,
     pub privileges: Vec<&'a str>,
     pub column_privileges: Vec<(&'a str, Vec<&'a str>)>,
     pub grantees: Vec<&'a str>,
@@ -2573,7 +2596,7 @@ pub struct RelationPrivileges<'a> {
 impl Node {
     pub fn relation_privileges(&self) -> Option<RelationPrivileges<'_>> {
         if !matches!(self.kind, Kind::PgGrant | Kind::PgRevoke) { return None; }
-        let [rights, objects, users] = self.children.as_slice() else { return None };
+        let [rights, objects, users, by] = self.children.as_slice() else { return None };
         let kind = objects.text.as_str();
         let target = if objects.kind == Kind::PgDefaultPrivileges {
             let mut owners = Vec::new();
@@ -2588,27 +2611,40 @@ impl Node {
                 }
             }
             GrantTarget::Defaults { kind, owners, schemas }
-        } else if kind == "function" {
-            GrantTarget::Functions(FunctionTargets::Named(objects.children.iter().map(|target| {
-                let args = &target.children[1];
-                FunctionReference {
-                    name: TableNameSyntax::from_relation(&target.children[0]),
-                    args: (args.kind != Kind::Missing).then(||
-                        args.children.iter().map(|arg| &arg.children[0]).collect()),
-                }
-            }).collect()))
-        } else if kind == "functions" {
-            GrantTarget::Functions(FunctionTargets::InSchemas(objects.role_names()))
-        } else if matches!(kind, "schema" | "database") {
+        } else if matches!(kind, "function" | "routine" | "procedure" | "functions" | "procedures" | "routines") {
+            let label = match kind {
+                "procedure" | "procedures" => RoutineTarget::Procedure,
+                "routine" | "routines" => RoutineTarget::Routine,
+                _ => RoutineTarget::Function,
+            };
+            if kind.ends_with('s') {
+                GrantTarget::Functions(label, FunctionTargets::InSchemas(objects.role_names()))
+            } else {
+                let names = objects.children.iter().map(|target| {
+                    let args = &target.children[1];
+                    FunctionReference {
+                        name: TableNameSyntax::from_relation(&target.children[0]),
+                        args: (args.kind != Kind::Missing).then(||
+                            args.children.iter().map(|arg| &arg.children[0]).collect()),
+                    }
+                }).collect();
+                GrantTarget::Functions(label, FunctionTargets::Named(names))
+            }
+        } else if matches!(kind, "schema" | "database" | "large object" | "language") {
             GrantTarget::Scope { kind, names: objects.role_names() }
         } else if matches!(kind, "type" | "domain") {
             GrantTarget::Types {
                 domain: kind == "domain",
                 names: objects.children.iter().map(TableNameSyntax::from_relation).collect(),
             }
+        } else if matches!(kind, "tables" | "sequences") {
+            GrantTarget::Relations {
+                sequence: kind == "sequences", schemas: objects.role_names(), names: Vec::new(),
+            }
         } else {
             GrantTarget::Relations {
-                sequence: kind == "sequence",
+                schemas: Vec::new(),
+                sequence: matches!(kind, "sequence" | "sequences"),
                 names: objects.children.iter().map(TableNameSyntax::from_relation).collect(),
             }
         };
@@ -2616,6 +2652,7 @@ impl Node {
             grant: self.kind == Kind::PgGrant,
             grant_option: users.value & 1 != 0,
             cascade: users.value & 2 != 0,
+            grantor: by.role_spec(),
             target,
             privileges: rights.children.iter().filter(|n| n.children.is_empty()).map(|n| n.text.as_str()).collect(),
             column_privileges: rights.children.iter().filter(|n| !n.children.is_empty())
@@ -2675,13 +2712,16 @@ impl Node {
 
     pub fn binary_operator_ddl(&self) -> Option<OperatorSyntax<'_>> {
         let action = match self.kind {
-            Kind::CreateOperator => OperatorAction::Create(TableNameSyntax::from_relation(&self.children[3])),
+            Kind::CreateOperator => OperatorAction::Create(
+                TableNameSyntax::from_relation(&self.children[3]),
+                self.children.get(4).map(TableNameSyntax::from_relation),
+            ),
             Kind::TransferOperator => OperatorAction::Transfer(self.children[3].as_text()),
             Kind::DropOperator => OperatorAction::Drop,
             _ => return None,
         };
         Some(OperatorSyntax { name: TableNameSyntax::from_relation(&self.children[0]),
-            left: &self.children[1], right: &self.children[2], action })
+            left: (self.children[1].kind != Kind::Missing).then_some(&self.children[1]), right: &self.children[2], action })
     }
 
     pub fn operator_class(&self) -> Option<OperatorClassSyntax<'_>> {
@@ -2727,7 +2767,7 @@ pub enum PartitionAction<'a> {
 
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, old_table: Option<&'a [u8]>, arguments: &'a [Node] },
+    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, deferred: bool, old_table: Option<&'a [u8]>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
@@ -2739,7 +2779,7 @@ impl Node {
                 name: relation(0), source: self.children[1].as_text(), replace: self.value != 0,
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
-                name: self.children[0].as_text(), table: relation(1), function: relation(2), event: self.value as i64,
+                name: self.children[0].as_text(), table: relation(1), function: relation(2), event: (self.value & 63) as i64, deferred: self.value & 64 != 0,
                 old_table: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
                 arguments: &self.children[4..],
             },
@@ -2752,8 +2792,10 @@ impl Node {
 }
 
 pub struct FunctionSyntax<'a> {
+    pub kind: RoutineTarget,
     pub omitted_signature: bool,
     pub alter_strict: Option<bool>,
+    pub set_owner: Option<&'a [u8]>,
     pub set_schema: Option<&'a [u8]>,
     pub name: TableNameSyntax<'a>,
     pub args: Vec<(Option<&'a [u8]>, &'a Node)>,
@@ -2762,6 +2804,9 @@ pub struct FunctionSyntax<'a> {
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub security_definer: bool,
+    pub errors_only: bool,
+    pub internal: bool,
     pub defaults: Vec<Option<&'a Node>>,
     pub standard: bool,
     pub atomic: bool,
@@ -2782,6 +2827,17 @@ pub enum FunctionVolatility {
 }
 
 impl Node {
+    pub fn pg_aggregate(&self) -> Option<(TableNameSyntax<'_>, &Node, TableNameSyntax<'_>, &Node)> {
+        (self.kind == Kind::PgCreateAggregate).then(|| (
+            TableNameSyntax::from_relation(&self.children[0]), &self.children[1],
+            TableNameSyntax::from_relation(&self.children[2]), &self.children[3],
+        ))
+    }
+
+    pub fn pg_call(&self) -> Option<(TableNameSyntax<'_>, &[Node])> {
+        (self.kind == Kind::PgCall).then(|| (TableNameSyntax::from_relation(&self.children[0]), self.children[1].children.as_slice()))
+    }
+
     pub fn sql_functions(&self) -> Option<Vec<FunctionSyntax<'_>>> {
         if self.kind == Kind::DropSqlFunction {
             self.children.iter().map(Self::sql_function).collect()
@@ -2795,14 +2851,25 @@ impl Node {
             return None;
         }
         Some(FunctionSyntax {
+            kind: match self.text.as_str() {
+                "aggregate" => RoutineTarget::Aggregate,
+                "procedure" => RoutineTarget::Procedure,
+                _ if self.value & 256 != 0 => RoutineTarget::Procedure,
+                _ => RoutineTarget::Function,
+            },
             omitted_signature: self.children[1].kind == Kind::Missing,
             alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
-            set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3).then(|| self.children[2].as_text()),
+            set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3
+                && self.children[2].kind != Kind::PgOwner).then(|| self.children[2].as_text()),
+            set_owner: self.children.get(2).filter(|n| n.kind == Kind::PgOwner).map(Node::as_text),
             name: TableNameSyntax::from_relation(&self.children[0]),
             args: self.children[1].children.iter().filter(|arg| arg.value == 0).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
+                security_definer: self.value & 512 != 0,
+                errors_only: self.value & 1024 != 0,
+                internal: self.value & 128 != 0,
                 defaults: self.children[1].children.iter().filter(|arg| arg.value == 0)
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,

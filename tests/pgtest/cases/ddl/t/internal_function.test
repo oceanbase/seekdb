@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE alias_owner;
+GRANT CREATE ON SCHEMA public TO alias_owner;
+CREATE FUNCTION alias_less(integer, integer) RETURNS boolean
+  AS 'int4lt' LANGUAGE internal IMMUTABLE STRICT;
+SELECT alias_less(1,2) AS lt, alias_less(4,3) AS gt, alias_less(NULL,1) AS unknown_value;
+BEGIN;
+ALTER FUNCTION alias_less(integer, integer) OWNER TO alias_owner;
+SELECT pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE proname='alias_less';
+ROLLBACK;
+SELECT pg_get_userbyid(proowner)=current_user AS restored FROM pg_proc WHERE proname='alias_less';
+ALTER FUNCTION alias_less OWNER TO alias_owner;
+SET ROLE alias_owner;
+--error 42501
+CREATE FUNCTION cannot_alias(integer, integer) RETURNS boolean AS 'int4lt' LANGUAGE internal;
+DROP FUNCTION alias_less(integer, integer);
+RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM alias_owner;
+DROP ROLE alias_owner;

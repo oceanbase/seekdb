@@ -176,6 +176,22 @@ impl Session {
         Ok((sequence, transform))
     }
 
+    pub(super) fn simplify_predicate(
+        &self, access: &crate::rows::Access<'_>, predicate: &mut Option<Box<query::Expr>>,
+    ) -> error::Result<()> {
+        let Some(expr) = predicate.as_deref() else { return Ok(()) };
+        if expr.depends_on_row() || expr.uses_parameter()
+            || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
+            return Ok(());
+        }
+        let program = codegen::row_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
+        let value = super::super::functions::Calls::new(self, access)
+            .evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
+        *predicate = (value.as_i64().map_err(scalar::Error::from)? != Some(1))
+            .then(|| Box::new(query::Expr::Boolean(false)));
+        Ok(())
+    }
+
     pub(super) fn create_index(
         &self,
         ddl: &Ddl<'_>,
@@ -211,6 +227,10 @@ impl Session {
         use parser::IndexMethod;
         let method = match index.method {
             IndexMethod::Default => catalog::IndexAccess::Btree,
+            IndexMethod::Brin if index.include.is_empty() && !index.unique && !table.is_partitioned()
+                && index.keys.len() == 1 && index.predicate.is_none()
+                && table.codec().columns()[table.codec().primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden
+                => catalog::IndexAccess::Brin,
             IndexMethod::Hash | IndexMethod::Gin | IndexMethod::Brin => {
                 let method = match index.method {
                     IndexMethod::Hash => "hash",
@@ -266,11 +286,19 @@ impl Session {
             for key in &index.keys {
                 if let Some(name) = key.plain_name {
                     let def = column(name, key.expression)?;
+                    if method == catalog::IndexAccess::Brin && !matches!(def.column_type.sql_type.builtin(),
+                        Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)) {
+                        return Err(sql_error::unsupported());
+                    }
                     parts.push(catalog::IndexPart::Column(def.id));
                 } else {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
+                    if method == catalog::IndexAccess::Brin && !matches!(expr.sql_type().and_then(|ty| ty.builtin()),
+                        Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)) {
+                        return Err(sql_error::unsupported());
+                    }
                     parts.push(resolver.index_expression(expr)?);
                 }
             }
@@ -297,9 +325,19 @@ impl Session {
             if table.is_partitioned() {
                 ddl.create_index_tree(name, table.version(), index_name, index.unique, index.nulls_not_distinct, parts, predicate)
             } else {
+                let owner = resolver.index_owner(table.oid())?;
+                let mut physical_predicate = predicate.clone();
+                if physical_predicate.as_deref().is_some_and(|expr| !expr.depends_on_row()) {
+                    let settings = self.routine_settings(&access, resolver.role_id(&owner)?)?;
+                    let restricted = crate::rows::Access {
+                        path: catalog::SearchPath::new(settings.search_path(), settings.current_user()),
+                        settings: Some((self.config.as_ref(), &settings)), ..self.read_access()?
+                    };
+                    self.restricted_operation(|| self.simplify_predicate(&restricted, &mut physical_predicate))?;
+                }
                 let target = row_store::IndexTarget {
                     predicate: catalog::compile_index_predicate(
-                        predicate.as_deref(), Some(crate::compile_row_expression), table.codec(),
+                        physical_predicate.as_deref(), Some(crate::compile_row_expression), table.codec(), Some(&owner),
                     )?,
                     tablet: table.leaf()?.base.tablet,
                     column,
@@ -309,7 +347,7 @@ impl Session {
                     parts: catalog::compile_parts(
                         &parts,
                         Some(crate::compile_row_expression),
-                        table.codec(),
+                        table.codec(), Some(&owner),
                     )?,
                 };
                 ddl.create_projected_index(

@@ -59,25 +59,20 @@ impl CatalogEdit<'_> {
         w.invalidate_relation(table)
     }
 
-    fn cluster_index(&self, table: &Class, name: &str, mode: ObjectLockMode) -> Result<Oid, Error> {
+    fn cluster_index(&self, table: &Class, name: &str, mode: ObjectLockMode) -> Result<(Oid, bool), Error> {
         let (index, entry) = self.table_index(table, name, mode)?;
         if entry.indpred.is_some() {
             return Err(Error::PartialClusterIndex(name.into()));
         }
-        // Tablet iteration is in row-key order. Never claim to have
-        // physically reordered a table by a secondary key.
-        if mode == AccessExclusive && !entry.is_clustered_key(&index) {
-            return Err(Error::UnsupportedConstraint);
-        }
-        Ok(entry.indexrelid)
+        Ok((entry.indexrelid, entry.is_clustered_key(&index)))
     }
 
     pub fn lock_cluster_table(
         &self,
         name: TableName<'_>,
         index: Option<&str>,
-    ) -> Result<TableEdit, Error> {
-        let class = self.lock_class(name, "r", AccessExclusive)?;
+    ) -> Result<(TableEdit, Option<Oid>), Error> {
+        let class = self.lock_maintained_table(name)?;
         let previous;
         let index = match index {
             Some(index) => index,
@@ -92,10 +87,10 @@ impl CatalogEdit<'_> {
                 &previous.relname
             }
         };
-        let target = self.cluster_index(&class, index, AccessExclusive)?;
+        let (target, clustered_key) = self.cluster_index(&class, index, AccessExclusive)?;
         let edit = self.open_locked(class, name.schema)?;
         self.select_index(edit.table().oid, Some(target), |e| &mut e.indisclustered)?;
-        Ok(edit)
+        Ok((edit, (!clustered_key).then_some(target)))
     }
 
     pub fn set_cluster_index(
@@ -107,7 +102,7 @@ impl CatalogEdit<'_> {
         let class =
             self.lock_expected_relation(name, expected, ShareUpdateExclusive, &["r", "p"])?;
         let target = index
-            .map(|i| self.cluster_index(&class, i, ShareUpdateExclusive))
+            .map(|i| self.cluster_index(&class, i, ShareUpdateExclusive).map(|(oid, _)| oid))
             .transpose()?;
         self.select_index(class.oid, target, |e| &mut e.indisclustered)
     }

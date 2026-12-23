@@ -55,6 +55,13 @@ fn allowed_by(
     {
         return Ok(true);
     }
+    // Widen integer elements without changing array bounds or nulls.
+    // checked_call also checks EXECUTE on the element conversion.
+    if matches!((from, to), (Oid::INT2_ARRAY, Oid::INT4_ARRAY | Oid::INT8_ARRAY)
+        | (Oid::INT4_ARRAY, Oid::INT8_ARRAY))
+    {
+        return allowed(catalog, from.array_element().unwrap(), to.array_element().unwrap(), context);
+    }
     // PostgreSQL also permits assignment to strings and explicit conversion
     // from strings through the destination input function.
     Ok((context >= Coercion::Assignment && catalog.preference(to)?.0 == b'S')
@@ -301,7 +308,7 @@ fn sql_call(
     operands.extend_from_slice(defaults);
     let result = def.result.clone();
     Ok(Expr::Call {
-        function: Function::Sql { oid: def.oid, supplied },
+        function: Function::Sql { oid: def.oid, supplied, operator: None },
         return_type: result,
         operands: operands.into(),
         nullable: true,
@@ -456,6 +463,7 @@ pub(crate) fn explicit(
     schema: Option<&str>,
     name: &str,
     modifiers: &[parser::Node],
+    offset: usize,
 ) -> error::Result<Expr> {
     let canonical = match name {
         "char" if schema.is_none() => "bpchar",
@@ -465,6 +473,14 @@ pub(crate) fn explicit(
     let oid = catalog.type_oid(schema, canonical)?.ok_or_else(|| {
         Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!("type \"{name}\" does not exist"))
     })?;
+    if let Expr::Literal(literal) = &value {
+        if oid == Oid::ACLITEM && literal.form == LiteralForm::Text {
+            let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;
+            raw.parse::<sql_types::postgres::acl::AclItem>().map_err(|message| {
+                Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, message).at_offset(offset)
+            })?;
+        }
+    }
     let Some(builtin) = Oid::as_builtin(oid) else {
         if !modifiers.is_empty() {
             return Err(sql_error::unsupported());
@@ -780,8 +796,12 @@ pub(crate) fn qualified_operator(
 ) -> error::Result<Expr> {
     let schema = schema.filter(|name| !name.is_empty());
     if let (Some(lhs), Some(rhs)) = (left.sql_type(), right.sql_type()) {
-        if let Some(def) = catalog.operator_function(schema, symbol, lhs.oid(), rhs.oid())? {
-            return sql_call(catalog, def, vec![left, right]);
+        if let Some((oid, def)) = catalog.operator_function(schema, symbol, lhs.oid(), rhs.oid())? {
+            let mut call = sql_call(catalog, def, vec![left, right])?;
+            if let Expr::Call { function: Function::Sql { operator, .. }, .. } = &mut call {
+                *operator = Some(oid);
+            }
+            return Ok(call);
         }
     }
     if !catalog.builtin_namespace(schema)? {
@@ -856,7 +876,8 @@ pub(super) fn bind_function(
 ) -> error::Result<BoundCall> {
     let name = syntax.name;
     let inputs = values.iter().map(|value| {
-        input(value).or_else(|| value.sql_type().filter(|ty| ty.is_composite() || ty.is_named_enum()).map(|ty| ty.oid()))
+        value.sql_type().filter(|ty| ty.is_domain() || ty.is_composite() || ty.is_named_enum())
+            .map(|ty| ty.oid()).or_else(|| input(value))
     }).collect::<Vec<_>>();
     let candidates: Vec<_> = catalog.function_candidates(syntax.schema, name, &inputs)?
         .into_iter().filter(|candidate| {
@@ -871,6 +892,22 @@ pub(super) fn bind_function(
                 SqlState::TRIGGER_PROTOCOL_VIOLATED,
                 format!(r#"function "{}" was not called by trigger manager"#, proc.name),
             ).into());
+        }
+    }
+    // Preserve the exact domain signature first. For inexact matches PG
+    // resolves a domain argument as its base type (func_get_detail).
+    let exact = candidates.iter().any(|candidate| {
+        use resolve::Signature as _;
+        candidate.accepts(inputs.len()) && inputs.iter().enumerate().all(|(i, ty)| {
+            *ty == Some(candidate.input_type(i))
+        })
+    });
+    let mut inputs = inputs;
+    if !exact {
+        for (ty, value) in inputs.iter_mut().zip(&values) {
+            if let Some(domain) = value.sql_type().filter(SqlType::is_domain) {
+                *ty = Some(domain.base_type().oid());
+            }
         }
     }
     let allow_type_name = syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
@@ -893,6 +930,21 @@ pub(super) fn bind_function(
         return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is a procedure")).into());
     }
     catalog.require_execute(routine.oid)?;
+    // PostgreSQL's JSON categorization considers explicit casts to JSON
+    // for user types, including when the requested output is JSONB.
+    let mut values = values;
+    if matches!(routine.implementation, Implementation::Session(
+        sql_types::postgres::routines::SessionFunction::ToJson(_)
+    )) {
+        if let [value] = values.as_mut_slice() {
+            if let Some(ty) = value.sql_type().filter(|t| t.oid() >= Oid::FIRST_USER) {
+                if let Some(cast) = catalog.cast(ty.oid(), Oid::JSON)?.filter(|c| c.sql_function().is_some()) {
+                    let arg = std::mem::replace(value, Expr::Null);
+                    *value = sql_cast(catalog, cast, arg, Oid::JSON.sql_type(), Coercion::Explicit)?;
+                }
+            }
+        }
+    }
     apply_signature(catalog, ResolvedFunction { routine, conversions: selected.conversions }, values, &inputs, syntax.source)
 }
 
@@ -952,7 +1004,7 @@ fn apply_signature(
             ResultCollation::Default => result.sql_type(),
         }
     };
-    let arguments: Vec<_> = values.into_iter().enumerate()
+    let mut arguments: Vec<_> = values.into_iter().enumerate()
         .map(|(i, value)| {
             let target = &proc.argument_type(i);
             if *target == Oid::ANYCOMPATIBLE {
@@ -1003,6 +1055,10 @@ fn apply_signature(
             }
         })
         .collect::<error::Result<_>>()?;
+    if let Some(default) = proc.default_integer(arguments.len()) {
+        let value = Expr::SignedInteger { value: default, length: 1, precision: 1 };
+        arguments.push(coerce(catalog, value, proc.argument_type(arguments.len()).sql_type(), Coercion::Implicit)?);
+    }
     Ok(match proc.kind {
         ProcedureKind::Aggregate => BoundCall::Aggregate(proc, arguments, result_type),
         ProcedureKind::Window => BoundCall::Window(proc, arguments),

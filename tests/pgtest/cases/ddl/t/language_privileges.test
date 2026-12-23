@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE lang_author;
+CREATE ROLE lang_user;
+GRANT CREATE ON SCHEMA public TO lang_author, lang_user;
+REVOKE ALL ON LANGUAGE sql FROM PUBLIC;
+GRANT USAGE ON LANGUAGE sql TO lang_author;
+--error 42809
+GRANT USAGE ON LANGUAGE c TO PUBLIC;
+SET ROLE lang_author;
+GRANT USAGE ON LANGUAGE sql TO lang_user;
+CREATE FUNCTION lang_inc(int) RETURNS int AS 'SELECT $1 + 1' LANGUAGE sql;
+RESET ROLE;
+SET ROLE lang_user;
+SELECT has_language_privilege('sql','USAGE') AS allowed;
+--error 42501
+CREATE FUNCTION lang_denied(int) RETURNS int AS 'SELECT $1' LANGUAGE sql;
+SELECT lang_inc(2) AS n;
+RESET ROLE;
+DROP FUNCTION lang_inc(int);
+GRANT USAGE ON LANGUAGE sql TO PUBLIC;
+REVOKE USAGE ON LANGUAGE sql FROM lang_author;
+REVOKE CREATE ON SCHEMA public FROM lang_author, lang_user;
+DROP ROLE lang_author, lang_user;

@@ -108,7 +108,9 @@ settings! {
     ConstraintExclusion => constraint_exclusion: SessionDefault, Text(Cow::Borrowed("partition")), "exclude scans contradicted by validated constraints";
     DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store")), "data directory for the instance";
     DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
+    DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query debugging mode";
     DefaultCollationForUtf8mb4 => default_collation_for_utf8mb4: SessionDefault, Collation(TextCollation::DEFAULT), "default collation for utf8mb4";
+    DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, bytes: false }, "default target for ANALYZE statistics";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
@@ -117,6 +119,7 @@ settings! {
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
     IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
+    LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
@@ -201,6 +204,7 @@ impl Key {
     }
 
     pub fn context(self) -> &'static str {
+        if self == Self::LoCompatPrivileges { return "superuser"; }
         match self.definition().mode {
             Mode::ReadOnly => "internal",
             Mode::Bootstrap | Mode::Restart => "postmaster",
@@ -231,6 +235,7 @@ impl Key {
         match self {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
+            Self::DebugParallelQuery => Some(&["off", "on", "regress"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
@@ -292,6 +297,11 @@ impl Key {
         }
         if self == Self::StandardStrings && self.definition().kind.parse(text) == Some(Value::Bool(false)) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
+        }
+        if self == Self::DebugParallelQuery {
+            if let Some(Value::Bool(enabled)) = Kind::Bool.parse(text) {
+                return Ok(Value::Text(Cow::Borrowed(if enabled { "on" } else { "off" })));
+            }
         }
         if let (Kind::Text, Some(choices)) = (&self.definition().kind, self.choices()) {
             return choices

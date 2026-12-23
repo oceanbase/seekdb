@@ -26,11 +26,15 @@ pub(crate) trait OwnedRecord: Record<Key = Oid> {
         ObjectAddress::whole(Self::DEF.oid, self.key())
     }
 
+    fn dependency_key(&self) -> i64 {
+        i64::from(self.key())
+    }
+
     fn owner_dependency(&self, db: Oid) -> Option<SharedDependency> {
         let owner = self.owner().filter(|&id| id != role::SUPERUSER)?;
         let address = self.owner_address();
         Some(SharedDependency {
-            _key: (i64::from(db) << 32) | i64::from(address.object_id),
+            _key: (i64::from(db) << 32) | self.dependency_key(),
             dbid: db,
             classid: address.class_id,
             objid: address.object_id,
@@ -64,10 +68,21 @@ impl OwnedRecord for Namespace {
     }
 }
 
+impl OwnedRecord for LargeObjectMetadata {
+    fn owner(&self) -> Option<Oid> { Some(self.lomowner) }
+    fn owner_address(&self) -> ObjectAddress { self.acl_address() }
+    // An explicit lo_create OID is independent of the shared-dependency allocator.
+    fn dependency_key(&self) -> i64 { self._dependency }
+}
+
 impl OwnedRecord for Proc {
     fn owner(&self) -> Option<Oid> {
         Some(self.proowner)
     }
+}
+
+impl OwnedRecord for Operator {
+    fn owner(&self) -> Option<Oid> { Some(self.oprowner) }
 }
 
 impl OwnedRecord for Statistics {
@@ -288,6 +303,17 @@ impl CatalogEdit<'_> {
                     writer.transfer_type(id, owner)?;
                 }
             }
+            kind if kind == LargeObject::DEF.oid => {
+                let old = read.require::<LargeObjectMetadata>(id)?;
+                writer.lock_catalog_row(LargeObjectMetadata::DEF.tablet(read.db), id)?;
+                if let Some(owner) = target {
+                    let mut next = old.clone();
+                    writer.pin_owner(owner)?;
+                    next.lomowner = owner;
+                    writer.transfer_acl(&old, &mut next)?;
+                    writer.change_owned(Some(&old), Some(&next))?;
+                }
+            }
             kind if kind == Proc::DEF.oid => {
                 self.edit_record_owner::<Proc>(
                     id,
@@ -309,6 +335,14 @@ impl CatalogEdit<'_> {
             kind if kind == DefaultAcl::DEF.oid => {
                 if target.is_none() {
                     writer.lock_catalog_row(DefaultAcl::DEF.tablet(read.db), id)?;
+                }
+            }
+            kind if kind == Operator::DEF.oid => {
+                let old = self.lock_operator(id, AccessExclusive)?;
+                if let Some(owner) = target {
+                    writer.pin_owner(owner)?;
+                    let new = Operator { oprowner: owner, ..old.clone() };
+                    writer.change_owned(Some(&old), Some(&new))?;
                 }
             }
             kind if kind == Statistics::DEF.oid => {

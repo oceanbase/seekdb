@@ -27,7 +27,12 @@ use ::sql_types::postgres::{
 pub enum Function {
     Procedure(ProcedureRef),
     /// Store the supplied arity even though execution sees all arguments.
-    Sql { oid: Oid, supplied: usize },
+    Sql {
+        oid: Oid,
+        supplied: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operator: Option<Oid>,
+    },
     Field(usize),
     ArrayElement,
     ArrayMember,
@@ -61,6 +66,7 @@ pub enum Function {
 pub struct SqlFunction {
     pub atomic: bool,
     pub strict: bool,
+    pub assertions: Vec<FunctionAssertion>,
     pub notices: Vec<FunctionNotice>,
     pub oid: Oid,
     pub args: Vec<sql_types::SqlType>,
@@ -85,6 +91,12 @@ impl FunctionBody {
             Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
         }
     }
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FunctionAssertion {
+    pub condition: crate::Expr,
+    pub message: Option<crate::Expr>,
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -114,7 +126,7 @@ impl SqlFunction {
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
         let FunctionBody::Expression(expr) = &self.body else { return None };
-        if self.strict || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
+        if self.strict || !self.assertions.is_empty() || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
             return None;
         }
         let mut used = vec![false; args.len()];

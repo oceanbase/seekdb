@@ -35,10 +35,19 @@ impl Operator {
     }
 
     pub(crate) fn accepts(&self, p: &Proc) -> bool {
+        use sql_types::postgres::builtins::procedure;
         p.user_defined()
+            && (self.oprrest == Oid::INVALID || (self.oprresult == Oid::BOOL
+                && matches!(self.oprrest, procedure::SCALARLTSEL | procedure::SCALARGTSEL
+                    | procedure::SCALARLESEL | procedure::SCALARGESEL)))
             && p.proretset == 0
             && p.prorettype == self.oprresult
-            && p.proargtypes == format!("{} {}", self.oprleft, self.oprright)
+            && p.prokind == sql_types::postgres::routines::ProcedureKind::Function
+            && if self.oprleft == Oid::INVALID {
+                self.oprkind == "l" && p.proargtypes == self.oprright.to_string()
+            } else {
+                self.oprkind == "b" && p.proargtypes == format!("{} {}", self.oprleft, self.oprright)
+            }
     }
 
     fn ensure_free(&self, r: Reader<'_>) -> Result<(), Error> {
@@ -62,6 +71,7 @@ impl CatalogEdit<'_> {
         left: Oid,
         right: Oid,
         function: Oid,
+        restrict: Oid,
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
@@ -72,10 +82,12 @@ impl CatalogEdit<'_> {
             oid: w.oid()?,
             oprname: name.table.into(),
             oprnamespace: ns.oid,
+            oprowner: self.actor,
             oprkind: if left == Oid::INVALID { "l" } else { "b" }.into(),
             oprleft: left,
             oprright: right,
             oprcode: function,
+            oprrest: restrict,
             oprresult: p.prorettype,
         };
         if !op.accepts(&p) {
@@ -83,7 +95,8 @@ impl CatalogEdit<'_> {
         }
         self.lock_column_types(None, [left, right, p.prorettype].into_iter().collect())?;
         op.ensure_free(w.read)?;
-        w.insert(&op)?;
+        w.pin_owner(self.actor)?;
+        w.change_owned(None, Some(&op))?;
         for target in op.references() {
             w.record_dependency(op.address(), target, DependencyKind::Normal)?;
         }
@@ -100,9 +113,11 @@ impl CatalogEdit<'_> {
     }
 
     pub fn operator_for_drop(&self, oid: Oid) -> Result<ObjectAddress, Error> {
-        Ok(self
-            .lock_operator(oid, ObjectLockMode::AccessExclusive)?
-            .address())
+        let op = self.lock_operator(oid, ObjectLockMode::AccessExclusive)?;
+        if !self.writer().read.role_privilege(self.actor, op.oprowner, "USAGE")? {
+            return Err(Error::NotOwner("operator", op.oprname));
+        }
+        Ok(op.address())
     }
 
     pub(super) fn transfer_operator(&self, oid: Oid, ns: Oid) -> Result<(), Error> {

@@ -1,0 +1,27 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION guarded_identity() RETURNS name LANGUAGE plpgsql SECURITY DEFINER AS $$
+BEGIN RETURN current_user; EXCEPTION WHEN OTHERS THEN RETURN 'failed'::name; END$$//
+--delimiter ;
+ALTER FUNCTION guarded_identity() OWNER TO pg_signal_backend;
+SELECT guarded_identity() AS effective_name;
+--delimiter //
+CREATE FUNCTION safe_divide(int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN RETURN 42 / $1; EXCEPTION WHEN OTHERS THEN RETURN -1; END$$//
+--delimiter ;
+SELECT safe_divide(2) AS quotient, safe_divide(0) AS caught;
+--delimiter //
+CREATE FUNCTION guarded_setting() RETURNS text LANGUAGE plpgsql SET client_min_messages = error AS $$
+BEGIN RETURN current_setting('client_min_messages'); EXCEPTION WHEN OTHERS THEN RETURN 'failed'::text; END$$//
+--delimiter ;
+SET client_min_messages = warning;
+SELECT guarded_setting() AS inner_setting;
+SHOW client_min_messages;
+RESET client_min_messages;
+SET ROLE pg_signal_backend;
+--disable_result_log
+--error 42501
+SELECT pg_terminate_backend(pg_backend_pid());
+--enable_result_log
+RESET ROLE;
+DROP FUNCTION guarded_identity(), safe_divide(int), guarded_setting();

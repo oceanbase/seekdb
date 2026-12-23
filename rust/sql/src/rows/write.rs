@@ -23,7 +23,7 @@ pub(crate) struct Writer<'a> {
     pub date_style: sql_types::postgres::DateStyle,
     pub sequences: &'a std::cell::RefCell<catalog::SequenceSession>,
     pub notice: &'a dyn Fn(String),
-    pub rows: row_store::RowWriter<engine::StatementWrites<'a>>,
+    pub rows: row_store::RowWriter<'a, engine::StatementWrites<'a>>,
     pub engine: &'a engine::StorageEngine,
     pub tx: &'a engine::Transaction,
     pub(crate) references: super::references::References,
@@ -146,7 +146,13 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn normalize<'a>(
+    pub(crate) fn insert_checked(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<()> {
+        self.references.record(None, Some(&storage.parent_values(row)?))?;
+        self.rows.insert(storage.leaf()?, row)
+            .map_err(|error| crate::diagnostic::write_failure(&self.details, self.date_style, error, storage, row))
+    }
+
+    pub(crate) fn normalize<'a>(
         &mut self,
         values: &'a [ScalarValue],
         storage: &Relation,
@@ -265,10 +271,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let row = normalized.as_ref();
         storage.check_row(row, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
-        self.writer.references.record(None, Some(&storage.parent_values(row)?))?;
-        self.writer.rows
-            .insert(storage.leaf()?, row)
-            .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row))?;
+        self.writer.insert_checked(storage, row)?;
         self.check_view(storage, row)
     }
 

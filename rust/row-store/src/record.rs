@@ -15,7 +15,7 @@
 use super::{Error, LeafStorage, RowWriter};
 use values::ScalarValue;
 
-impl<W: storage_row::StatementWrite> RowWriter<W> {
+impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     pub fn project_records(
         &self,
         table: &LeafStorage,

@@ -18,6 +18,15 @@ use super::*;
 use sql_types::postgres::acl::Privileges;
 use catalog_storage::ObjectLockMode;
 
+pub struct TriggerDefinition<'a> {
+    pub name: &'a str,
+    pub function: Oid,
+    pub event: i64,
+    pub deferred: bool,
+    pub arguments: &'a [&'a str],
+    pub old_table: Option<&'a str>,
+}
+
 impl CatalogEdit<'_> {
     pub fn stage_trigger_function(
         &self,
@@ -29,6 +38,7 @@ impl CatalogEdit<'_> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
+        self.require_language(Proc::PLPGSQL)?;
         let key = procedure_key(name.table, "", ns.oid);
         let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
         let oid = if let Some(old) = &previous {
@@ -53,7 +63,7 @@ impl CatalogEdit<'_> {
             pronargs: 0,
             provariadic: Oid::INVALID,
             proargtypes: String::new(),
-            proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
+            proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None,
             proisstrict: 0,
             proretset: 0,
             provolatile: sql_types::postgres::routines::Volatility::Volatile,
@@ -90,12 +100,9 @@ impl CatalogEdit<'_> {
     pub fn stage_trigger(
         &self,
         table: TableName<'_>,
-        name: &str,
-        function: Oid,
-        event: i64,
-        arguments: &[&str],
-        old_table: Option<&str>,
+        definition: TriggerDefinition<'_>,
     ) -> Result<(), Error> {
+        let TriggerDefinition { name, function, event, deferred, arguments, old_table } = definition;
         check_name(name)?;
         if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
             return Err(Error::UnsupportedConstraint);
@@ -116,6 +123,8 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         match proc.trigger_program()? {
+            crate::TriggerProgram::Perform { .. } if deferred && event == 5 => {}
+            _ if deferred => return Err(Error::UnsupportedConstraint),
             crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
             crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
             crate::TriggerProgram::Statement(_) if event & 1 == 0 => {}
@@ -142,8 +151,8 @@ impl CatalogEdit<'_> {
             tgconstrrelid: Oid::INVALID,
             tgconstrindid: Oid::INVALID,
             tgconstraint: Oid::INVALID,
-            tgdeferrable: 0,
-            tginitdeferred: 0,
+            tgdeferrable: deferred.into(),
+            tginitdeferred: deferred.into(),
             tgnargs: arguments.len() as i64,
             tgattr: String::new(),
             tgargs: args,

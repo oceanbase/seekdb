@@ -25,7 +25,8 @@ impl AclKind {
             Self::Schema => "n",
             Self::Function => "f",
             Self::Type => "T",
-            Self::Database => return Err(Error::InvalidCatalog),
+            Self::LargeObject => "L",
+            Self::Database | Self::Language => return Err(Error::InvalidCatalog),
         })
     }
 
@@ -36,6 +37,7 @@ impl AclKind {
             "n" => Self::Schema,
             "f" => Self::Function,
             "T" => Self::Type,
+            "L" => Self::LargeObject,
             _ => return Err(Error::InvalidCatalog),
         })
     }
@@ -47,7 +49,9 @@ impl AclKind {
             Self::Schema => "schemas",
             Self::Function => "functions",
             Self::Type => "types",
+            Self::LargeObject => "large objects",
             Self::Database => "databases",
+            Self::Language => "languages",
         }
     }
 }
@@ -113,8 +117,8 @@ impl CatalogEdit<'_> {
             )?;
             namespaces.insert(ns);
         }
-        if kind == AclKind::Schema && !schemas.is_empty() {
-            return Err(Error::SchemaDefaultScope);
+        if matches!(kind, AclKind::Schema | AclKind::LargeObject) && !schemas.is_empty() {
+            return Err(Error::DefaultScope(kind.plural().to_ascii_uppercase()));
         }
         if namespaces.is_empty() {
             namespaces.insert(Oid::INVALID);
@@ -175,6 +179,7 @@ impl Writer<'_> {
             roles,
             kind.modes(),
             PrivilegeChange::Revoke {
+                grantor: None,
                 option_only: false,
                 cascade: true,
             },

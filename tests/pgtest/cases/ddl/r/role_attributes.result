@@ -4,3 +4,14 @@ rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
 t	t	t	t	f
 datname	owner
 attr_db	db_builder
+local_owner
+f
+role_name
+db_builder
+db_member
+pg_database_owner
+grantee	role_name	is_grantable
+db_member	db_builder	NO
+db_builder	pg_database_owner	NO
+member	admin
+t	f

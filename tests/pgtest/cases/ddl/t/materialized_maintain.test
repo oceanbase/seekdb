@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE ROLE mv_viewer;
+CREATE TABLE mv_input(i int);
+INSERT INTO mv_input VALUES (1);
+CREATE MATERIALIZED VIEW mv_values AS SELECT i FROM mv_input;
+SELECT relkind, relispopulated FROM pg_class WHERE relname='mv_values';
+CREATE UNIQUE INDEX ON mv_values(i);
+INSERT INTO mv_input VALUES (2);
+SET ROLE mv_viewer;
+--error 42501
+REFRESH MATERIALIZED VIEW mv_values;
+RESET ROLE;
+GRANT MAINTAIN ON mv_values TO mv_viewer;
+SELECT i FROM mv_values ORDER BY i;
+SET ROLE mv_viewer;
+REFRESH MATERIALIZED VIEW mv_values;
+RESET ROLE;
+SELECT i FROM mv_values ORDER BY i;
+SELECT i AS indexed FROM mv_values WHERE i=2;
+BEGIN;
+REFRESH MATERIALIZED VIEW mv_values WITH NO DATA;
+ROLLBACK;
+SELECT count(*) AS retained FROM mv_values;
+--error 2BP01
+DROP TABLE mv_input;
+DROP MATERIALIZED VIEW mv_values;
+CREATE MATERIALIZED VIEW empty_mv AS SELECT 1 AS i WITH NO DATA;
+--disable_result_log
+--error 55000
+SELECT i FROM empty_mv;
+--enable_result_log
+REFRESH MATERIALIZED VIEW empty_mv;
+SELECT i FROM empty_mv;
+DROP MATERIALIZED VIEW empty_mv;
+DROP TABLE mv_input;
+DROP ROLE mv_viewer;

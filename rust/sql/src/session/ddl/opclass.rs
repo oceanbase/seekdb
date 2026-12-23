@@ -90,26 +90,33 @@ pub(super) fn binary_operator(
 ) -> error::Result<&'static str> {
     use parser::OperatorAction;
     let name = object_name(&syntax.name)?;
-    let left = signature_type(resolver, syntax.left)?;
+    let left = syntax.left.map(|node| signature_type(resolver, node)).transpose()?;
+    let left_oid = left.as_ref().map_or(Oid::INVALID, |ty| ty.oid());
     let right = signature_type(resolver, syntax.right)?;
     let lookup = || -> error::Result<Oid> {
         resolver
             .operator_oid(
                 (!name.schema.is_empty()).then_some(name.schema),
                 name.table,
-                left.oid(),
+                left_oid,
                 right.oid(),
             )?
             .ok_or_else(|| catalog::Error::MissingMember("operator", name.table.into()).into())
     };
     match syntax.action {
-        OperatorAction::Create(function) => {
+        OperatorAction::Create(function, restrict) => {
             let f = object_name(&function)?;
+            let args = left.into_iter().chain([right.clone()]).collect::<Vec<_>>();
+            for ty in &args {
+                if !ty.oid().is_builtin() {
+                    resolver.require_type_usage(ty.oid())?;
+                }
+            }
             let proc = resolver
                 .typed_function_oid(
                     (!f.schema.is_empty()).then_some(f.schema),
                     f.table,
-                    &[left.clone(),right.clone()],
+                    &args,
                 )?
                 .ok_or_else(|| {
                     Diagnostic::error(
@@ -117,7 +124,19 @@ pub(super) fn binary_operator(
                         format!("function {} does not exist", f.table),
                     )
                 })?;
-            ddl.create_operator(resolver.creation_target(name)?, left.oid(), right.oid(), proc)?;
+            resolver.require_execute(proc)?;
+            let restrict = if let Some(restrict) = restrict {
+                let f = object_name(&restrict)?;
+                let args = [Oid::INTERNAL, Oid::OID, Oid::INTERNAL, Oid::INT4];
+                let oid = resolver.function_oid((!f.schema.is_empty()).then_some(f.schema), f.table, &args)?
+                    .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                        format!("function {}(internal, oid, internal, integer) does not exist", f.table)))?;
+                resolver.require_execute(oid)?;
+                oid
+            } else {
+                Oid::INVALID
+            };
+            ddl.create_operator(resolver.creation_target(name)?, left_oid, right.oid(), proc, restrict)?;
             Ok("CREATE OPERATOR")
         }
         OperatorAction::Transfer(dest) => {

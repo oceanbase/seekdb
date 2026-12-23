@@ -1,3 +1,7 @@
+during_transfer
+t
+after_rollback
+f
 table_owner
 db_old
 datname	db_owner

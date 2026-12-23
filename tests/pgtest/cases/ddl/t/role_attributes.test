@@ -28,5 +28,19 @@ CREATE DATABASE attr_db;
 --error 42501
 CREATE DATABASE denied_db;
 RESET SESSION AUTHORIZATION;
+--error 0A000
+GRANT pg_database_owner TO db_member;
+--error 0A000
+GRANT db_member TO pg_database_owner;
+SELECT pg_has_role('db_member', 'pg_database_owner', 'USAGE') AS local_owner;
+--connect (newdb,,,,attr_db)
+SET ROLE db_member;
+SELECT role_name FROM information_schema.enabled_roles ORDER BY role_name;
+SELECT grantee, role_name, is_grantable FROM information_schema.applicable_roles ORDER BY role_name;
+SELECT pg_has_role('pg_database_owner','MEMBER') AS member,
+       pg_has_role('pg_database_owner','MEMBER WITH ADMIN OPTION') AS admin;
+RESET ROLE;
+--switch default
+--disconnect newdb
 DROP DATABASE attr_db;
 DROP ROLE db_member, db_builder;

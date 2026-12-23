@@ -8,8 +8,17 @@ CREATE TABLE before_transfer(i int);
 CREATE DATABASE db_one;
 CREATE DATABASE db_two;
 RESET ROLE;
+BEGIN;
+--delimiter //
+DO $$BEGIN EXECUTE format('ALTER DATABASE %I OWNER TO db_old', current_catalog); END$$//
+--delimiter ;
+SELECT pg_has_role('db_old','pg_database_owner','MEMBER') AS during_transfer;
+ROLLBACK;
+SELECT pg_has_role('db_old','pg_database_owner','MEMBER') AS after_rollback;
 ALTER ROLE db_old NOCREATEDB;
 SET ROLE db_old;
+--error 42501
+ALTER DATABASE db_one OWNER TO db_dest;
 --error 42501
 REASSIGN OWNED BY db_old TO db_dest;
 RESET ROLE;

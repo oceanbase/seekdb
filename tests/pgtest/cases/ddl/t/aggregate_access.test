@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE total_reader;
+CREATE AGGREGATE total_i4(integer) (SFUNC = int4pl, STYPE = int4);
+REVOKE ALL ON FUNCTION total_i4(integer) FROM PUBLIC;
+SET ROLE total_reader;
+--disable_result_log
+--error 42501
+SELECT total_i4(i) FROM (VALUES(1),(2)) AS n(i);
+--enable_result_log
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION total_i4(integer) TO total_reader;
+SET ROLE total_reader;
+SELECT total_i4(i) AS total FROM (VALUES (2),(NULL),(4)) AS n(i);
+SELECT total_i4(i) IS NULL AS empty_result FROM (VALUES (1)) AS n(i) WHERE i=2;
+--error 42501
+DROP AGGREGATE total_i4(integer);
+RESET ROLE;
+DROP AGGREGATE total_i4(integer);
+DROP ROLE total_reader;

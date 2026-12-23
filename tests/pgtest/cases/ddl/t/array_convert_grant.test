@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE ROLE widen_reader;
+BEGIN;
+REVOKE EXECUTE ON FUNCTION int8(integer) FROM PUBLIC;
+SELECT '[2:4]={1,NULL,-2}'::int4[]::int8[];
+SET ROLE widen_reader;
+--disable_result_log
+--error 42501
+SELECT '{1}'::int4[]::int8[];
+--enable_result_log
+ROLLBACK;
+DROP ROLE widen_reader;

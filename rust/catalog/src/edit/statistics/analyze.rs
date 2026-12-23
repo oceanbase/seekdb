@@ -21,7 +21,7 @@ use values::ScalarValue;
 
 pub struct StatisticsSample {
     relation: crate::Relation,
-    definitions: Vec<Statistics>,
+    definitions: Vec<(Statistics, usize)>,
     capacity: usize,
     random: RandomState,
     count: u64,
@@ -66,6 +66,7 @@ impl CatalogEdit<'_> {
         &self,
         edit: &TableEdit,
         columns: &[&str],
+        default_target: i64,
     ) -> Result<Option<StatisticsSample>, Error> {
         let read = self.writer().read;
         let mut definitions = Vec::new();
@@ -85,14 +86,16 @@ impl CatalogEdit<'_> {
                 }
             }
             self.lock_statistics(row.oid)?;
-            target = target.max(row.stxstattarget.unwrap_or(100));
-            definitions.push(row);
+            let effective = row.stxstattarget.unwrap_or(default_target) as usize;
+            target = target.max(effective);
+            definitions.push((row, effective));
         }
-        if definitions.is_empty() {
+        if definitions.is_empty() && (!columns.is_empty() || default_target == 0) {
             return Ok(None);
         }
+        target = target.max(default_target.max(1) as usize);
         let relation = read.cached_relation(&edit.before, || read.open(&edit.before))?;
-        let capacity = 300 * target as usize;
+        let capacity = 300 * target;
         Ok(Some(StatisticsSample {
             relation,
             definitions,
@@ -105,21 +108,50 @@ impl CatalogEdit<'_> {
 
     pub fn publish_statistics(
         &self,
+        edit: TableEdit,
         sample: StatisticsSample,
         notice: Option<&dyn Fn(String)>,
-    ) -> error::Result<u64> {
+    ) -> error::Result<()> {
         if sample.rows.is_empty() {
-            return Ok(0);
+            return Ok(self.publish_cardinality(edit, 0, Some(Vec::new()))?);
         }
         let w = self.writer();
-        for definition in &sample.definitions {
-            let data = definition.analyze(w.read, &sample, notice)?;
+        for (definition, target) in &sample.definitions {
+            let data = definition.analyze(w.read, &sample, *target, notice)?;
             let prior = w.read.get::<StatisticsData>(data._key)?;
             if prior.as_ref() != Some(&data) {
                 w.change(prior.as_ref(), Some(&data))?;
             }
         }
-        Ok(sample.count)
+        self.publish_cardinality(edit, sample.count, Some(sample.integer_ranges()?))?;
+        Ok(())
+    }
+}
+
+impl StatisticsSample {
+    // Positive keys are storage column IDs. Negative keys identify expression
+    // indexes by OID, never by a column number or by their current name.
+    fn integer_ranges(&self) -> error::Result<Vec<u8>> {
+        let mut bounds = std::collections::BTreeMap::new();
+        let mut observe = |key: i64, value: &ScalarValue| {
+            if let Ok(Some(n)) = value.as_i64() {
+                let (min, max) = bounds.entry(key).or_insert((n, n));
+                *min = (*min).min(n);
+                *max = (*max).max(n);
+            }
+        };
+        for (slot, column) in self.relation.codec().columns().iter().enumerate() {
+            if column.column_type.sql_type.is_signed_integer() {
+                for row in &self.rows { observe(column.id as i64, &row[slot]); }
+            }
+        }
+        for index in self.relation.indexes().iter().filter(|i| !i.partial) {
+            let target = self.relation.index_target(index.oid)?;
+            if let [row_store::KeyPart::Expression(expr)] = target.parts.as_slice() {
+                for row in &self.rows { observe(-i64::from(index.oid), &expr.evaluate(row)?); }
+            }
+        }
+        serde_json::to_vec(&bounds).map_err(|_| Error::InvalidCatalog.into())
     }
 }
 
@@ -128,6 +160,7 @@ impl Statistics {
         &self,
         read: Reader<'_>,
         sample: &StatisticsSample,
+        target: usize,
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<StatisticsData> {
         let columns = sample.relation.codec().columns();
@@ -175,7 +208,7 @@ impl Statistics {
             summaries.push(dim.summary(
                 sample.count,
                 equality,
-                self.stxstattarget.unwrap_or(100) as usize,
+                target,
             ));
             dimensions.push(dim);
         }
@@ -184,6 +217,7 @@ impl Statistics {
             &dimensions,
             summaries,
             sample.count,
+            target,
         )?)
     }
 }

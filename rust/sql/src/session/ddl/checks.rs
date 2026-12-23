@@ -152,8 +152,10 @@ impl Session {
         if value.contains_set_returning_call() {
             let location = match usage {
                 ddl::ExpressionUse::Check => "check constraints",
+                ddl::ExpressionUse::Policy => "policy expressions",
                 ddl::ExpressionUse::Index => "index expressions",
                 ddl::ExpressionUse::Statistics => "statistics expressions",
+                ddl::ExpressionUse::Routine => "procedure expressions",
                 ddl::ExpressionUse::Assignment(_) => "column expressions",
             };
             return Err(sql_error::Diagnostic::error(
@@ -164,6 +166,11 @@ impl Session {
         if let ddl::ExpressionUse::Assignment(ty) = usage {
             return binding::assignment_expression(&lookup, value, ty);
         }
+        let value = if matches!(usage, ddl::ExpressionUse::Index) {
+            resolver.prepare_index_expression(value)?
+        } else {
+            value
+        };
         if matches!(usage, ddl::ExpressionUse::Index)
             && value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
         {
@@ -173,13 +180,17 @@ impl Session {
             )
             .into());
         }
-        if matches!(usage, ddl::ExpressionUse::Check)
+        if matches!(usage, ddl::ExpressionUse::Check | ddl::ExpressionUse::Policy)
             && !matches!(value, query::Expr::Null)
             && value.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type())
         {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::DATATYPE_MISMATCH,
-                "argument of CHECK must be type boolean",
+                if matches!(usage, ddl::ExpressionUse::Policy) {
+                    "argument of POLICY must be type boolean"
+                } else {
+                    "argument of CHECK must be type boolean"
+                },
             )
             .into());
         }

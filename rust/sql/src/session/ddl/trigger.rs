@@ -51,7 +51,8 @@ pub(super) fn execute(
                     fields: body.fields, table: body.table, info: body.info,
                 }
             } else {
-                parser::trigger_program(source).map(catalog::TriggerProgram::Statement)
+                parser::after_trigger(source).map(|(line, query)| catalog::TriggerProgram::Perform { line, query })
+                .or_else(|| parser::trigger_program(source).map(catalog::TriggerProgram::Statement))
                 .or_else(|| parser::row_trigger_inserts(source).map(catalog::TriggerProgram::UpdateRow))
                 .or_else(|| parser::anonymous_block(source.as_bytes(), parser::StackBounds {
                     low: 0, high: usize::MAX,
@@ -71,6 +72,7 @@ pub(super) fn execute(
             table,
             function,
             event,
+            deferred,
             old_table,
             arguments,
         } => {
@@ -89,7 +91,14 @@ pub(super) fn execute(
                 })?;
             resolver.require_execute(oid)?;
             let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
-            ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments, old_table.map(text).transpose()?)?;
+            ddl.create_trigger(target.name(), catalog::TriggerDefinition {
+                name: text(name)?,
+                function: oid,
+                event,
+                deferred,
+                arguments: &arguments,
+                old_table: old_table.map(text).transpose()?,
+            })?;
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Drop {
@@ -131,6 +140,7 @@ impl Session {
         use crate::rows::{InsertInput, RowInsert};
         let mut inserts_to_run = Vec::new();
         for trigger in source.row_triggers(event) {
+            if trigger.deferred { continue; }
             let catalog::TriggerProgram::UpdateRow(inserts) = &trigger.program else {
                 return Err(sql_error::unsupported());
             };

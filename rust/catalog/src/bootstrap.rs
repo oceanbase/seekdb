@@ -27,7 +27,7 @@ use storage_row::ScanRange;
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
-mod aggregate;
+pub(crate) mod aggregate;
 mod index;
 
 const FORMAT: &[u8] = b"pg-catalog-v30";
@@ -329,6 +329,11 @@ impl Seed for Reader<'_> {
         self.accept(&row)
     }
 
+    fn accept_language(self, mut row: Language) -> Result<()> {
+        row.lanacl = self.require::<Language>(row.oid)?.lanacl;
+        self.accept(&row)
+    }
+
     // GRANT can change proacl, but cannot change any part of the
     // builtin signature or the implementation selected by its OID.
     fn accept_procedure(self, mut row: Proc) -> Result<()> {
@@ -376,6 +381,7 @@ impl Reader<'_> {
             || self.all::<Proc>()?.iter().filter(|p| !p.user_defined()).count()
                 != builtin_procedures().count()
             || self.all::<Aggregate>()?.len() != aggregate::entries().len()
+                + self.all::<Proc>()?.iter().filter(|p| p.oid >= first && p.prokind == ProcedureKind::Aggregate).count()
             || self.all::<Collation>()?.len() != COLLATIONS.len()
             || self.all::<AccessMethod>()?.len() != METHODS.len()
             || self.all::<AccessOperator>()?.iter().filter(|row| row.oid < first).count() != index::members().count()
@@ -394,6 +400,10 @@ impl Reader<'_> {
 
 trait Seed: Copy {
     fn accept<T: Record + Eq>(self, row: &T) -> Result<()>;
+
+    fn accept_language(self, row: Language) -> Result<()> {
+        self.accept(&row)
+    }
 
     fn accept_procedure(self, row: Proc) -> Result<()> {
         self.accept(&row)
@@ -418,7 +428,7 @@ trait Seed: Copy {
             (Proc::SQL, "sql", true, 0),
             (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
         ] {
-            self.accept(&Language {
+            self.accept_language(Language {
                 oid, lanname: name.into(), lanowner: Oid(10), lanispl: (handler != 0).into(),
                 lanpltrusted: trusted.into(), lanplcallfoid: Oid(handler),
                 laninline: Oid::INVALID, lanvalidator: Oid::INVALID, lanacl: None,
@@ -473,11 +483,19 @@ trait Seed: Copy {
                 oid: operator.oid,
                 oprname: operator.name.symbol().into(),
                 oprnamespace: PG_CATALOG,
+                oprowner: Oid(10),
                 oprkind: if left == Oid::INVALID { "l" } else { "b" }.into(),
                 oprleft: left,
                 oprright: right,
                 oprresult: procedure.result,
                 oprcode: procedure.oid,
+                oprrest: match operator.name.symbol() {
+                    "<" => procedure::SCALARLTSEL,
+                    ">" => procedure::SCALARGTSEL,
+                    "<=" => procedure::SCALARLESEL,
+                    ">=" => procedure::SCALARGESEL,
+                    _ => Oid::INVALID,
+                },
             })?;
         }
         for aggregate in aggregate::entries() {
@@ -514,6 +532,15 @@ trait Seed: Copy {
             class.relreplident = "n".into();
             class.relisshared = d.shared.into();
             class.relhasindex = (!d.indexes.is_empty()).into();
+            if let Some(toast) = edit::toast::Toast::shared(&mut class) {
+                for relation in [&toast.table, &toast.index] {
+                    self.accept(relation)?;
+                    for attr in relation.system_attributes().chain(edit::toast::Toast::fields(relation)) {
+                        self.accept(&attr)?;
+                    }
+                }
+                self.accept(&toast.entry)?;
+            }
             self.accept(&class)?;
             self.accept(&class.row_type())?;
             for attr in class.system_attributes() {
@@ -593,10 +620,11 @@ fn procedure(p: &ProcedureSignature) -> Proc {
     Proc {
         oid: p.oid,
         proname: p.name.into(),
-        proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+        proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0,
+        proacl: matches!(p.name, "lo_import" | "lo_export").then(|| "{root=X/root}".into()),
         prolang: Oid(12),
         prosrc: p.name.into(),
-        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
+        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None,
         _body: Vec::new(),
         pronamespace: PG_CATALOG,
         prorettype: p.result,
@@ -626,7 +654,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
     ].into_iter().map(|(id, name, args, result, language)| Proc {
         proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
-        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
+        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
         proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,
         provolatile: if matches!(result, 269 | 325 | 2280) { Volatility::Volatile } else { Volatility::Immutable },

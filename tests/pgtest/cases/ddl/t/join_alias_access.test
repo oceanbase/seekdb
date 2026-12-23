@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE permissions_data(id int, hidden int);
+INSERT INTO permissions_data VALUES(1,NULL);
+CREATE ROLE join_reader;
+GRANT SELECT(id) ON permissions_data TO join_reader;
+SET ROLE join_reader;
+SELECT j.id FROM (permissions_data a JOIN permissions_data b(id,s) USING (id)) j;
+--disable_result_log
+--error 42501
+SELECT j.s FROM (permissions_data a JOIN permissions_data b(id,s) USING (id)) j;
+--error 42501
+SELECT b.s FROM (permissions_data a LEFT JOIN permissions_data b(id,s) USING (id));
+--error 42501
+SELECT j.* FROM (permissions_data a JOIN permissions_data b USING (id)) j;
+--error 42501
+SELECT (j.*) IS NULL FROM (permissions_data a JOIN permissions_data b USING (id)) j;
+--error 42501
+SELECT (a.*) IS NULL FROM (permissions_data a JOIN permissions_data b USING (id));
+--enable_result_log
+RESET ROLE;
+SELECT (j.*) IS NULL AS all_null, (j.*) IS NOT NULL AS all_set
+FROM (permissions_data a JOIN permissions_data b USING (id)) j;
+DROP TABLE permissions_data;
+DROP ROLE join_reader;

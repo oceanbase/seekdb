@@ -737,7 +737,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 format!("{sql} ELSE {} END", self.expr(&c.otherwise)?)
             }
             Expr::Call { function, operands, return_type: result, .. } => match function {
-                Function::Sql { oid, supplied } => format!("{}({})", self.resolver.function_label(*oid)?,
+                Function::Sql { operator: Some(oid), .. } => {
+                    let [left, right] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
+                    let op = self.resolver.reader.require::<Operator>(*oid)?.oprname;
+                    format!("({} {op} {})", self.expr(left)?, self.expr(right)?)
+                }
+                Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {

@@ -20,7 +20,8 @@ use values::ScalarValue;
 
 /// All base and index changes, including rewrites, share the caller's statement.
 #[derive(Clone, Copy)]
-pub struct RowWriter<W> {
+pub struct RowWriter<'a, W> {
+    actor: Option<&'a str>,
     writes: W,
 }
 
@@ -41,15 +42,26 @@ enum RowWrite<'a> {
 }
 
 struct IndexKeys {
+    brin: bool,
     tablet: TabletId,
     unique: bool,
     before: Option<storage_row::IndexRow>,
     after: Option<storage_row::IndexRow>,
 }
 
-impl<W: StatementWrite> RowWriter<W> {
+impl<'a, W: StatementWrite> RowWriter<'a, W> {
     pub fn new(writes: W) -> Self {
-        Self { writes }
+        Self { writes, actor: None }
+    }
+
+    // Normal DML runs as the invoking role. DDL backfills use the table owner.
+    pub fn as_role(mut self, actor: &'a str) -> Self {
+        self.actor = Some(actor);
+        self
+    }
+
+    pub fn statement(&self) -> &W {
+        &self.writes
     }
 
     /// Stage the base row and its index changes in one statement.
@@ -71,6 +83,12 @@ impl<W: StatementWrite> RowWriter<W> {
         for keys in indexes {
             let keys = keys?;
             if keys.before == keys.after {
+                continue;
+            }
+            if keys.brin {
+                // An absent summary forces a recheck of the entire range.
+                let key = row_format::brin::range_id(primary)?.to_be_bytes();
+                self.stage_row(keys.tablet.into(), Mutation::delete_storage_key(&key))?;
                 continue;
             }
             if let (Some(old), Some(new)) = (&keys.before, &keys.after) {
@@ -107,6 +125,7 @@ impl<W: StatementWrite> RowWriter<W> {
 }
 
 fn index_keys<'a>(
+    actor: Option<&'a str>,
     table: &'a LeafStorage,
     primary: &'a [u8],
     before: Option<&'a [ScalarValue]>,
@@ -114,9 +133,10 @@ fn index_keys<'a>(
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
     table.indexes.iter().map(move |index| {
         let encode = |row| {
-            index.entry(&table.codec, primary, row)
+            index.entry_as(&table.codec, primary, row, actor)
         };
         Ok(IndexKeys {
+            brin: index.encoding == row_format::IndexEncoding::Brin,
             tablet: index.tablet,
             unique: index.unique,
             before: before.map(encode).transpose()?.flatten(),
@@ -125,7 +145,7 @@ fn index_keys<'a>(
     })
 }
 
-impl<W: storage_row::StatementWrite> RowWriter<W> {
+impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     /// Populate only newly attached indexes without updating the base row.
     pub fn backfill_indexes(
         &self,
@@ -135,6 +155,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     ) -> Result<(), Error> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
+            if index.encoding == row_format::IndexEncoding::Brin { continue; }
             if let Some(entry) = index.entry(&table.codec, &primary, row)? {
                 let value = entry.value_or(&primary);
                 let mutation = if index.unique {
@@ -170,7 +191,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(table, &key, None, Some(row)),
+            index_keys(self.actor, table, &key, None, Some(row)),
         )
     }
 
@@ -183,7 +204,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(table, &key, Some(row), None),
+            index_keys(self.actor, table, &key, Some(row), None),
         )
     }
 
@@ -214,7 +235,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(table, &key, Some(before), Some(after)),
+            index_keys(self.actor, table, &key, Some(before), Some(after)),
         )
     }
 }

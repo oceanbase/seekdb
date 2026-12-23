@@ -64,10 +64,11 @@ pub fn compile_index_predicate(
     predicate: Option<&Expr>,
     compiler: Option<RowExpressionCompiler>,
     codec: &RowCodec,
+    owner: Option<&str>,
 ) -> Result<Option<row_store::RowExpression>> {
     predicate.map(|expr| {
         let ids: Vec<_> = codec.columns().iter().map(|c| c.id).collect();
-        compiler.ok_or(Error::UnsupportedConstraint)?(expr, &ids)
+        compiler.ok_or(Error::UnsupportedConstraint)?(expr, &ids).map(|eval| eval.with_owner(owner))
     }).transpose()
 }
 
@@ -75,6 +76,7 @@ pub fn compile_parts(
     parts: &[IndexPart],
     compiler: Option<RowExpressionCompiler>,
     codec: &RowCodec,
+    owner: Option<&str>,
 ) -> Result<Vec<KeyPart>> {
     if parts.is_empty() {
         return Ok(Vec::new());
@@ -91,7 +93,13 @@ pub fn compile_parts(
                     .ok_or(Error::InvalidCatalog)?,
             )),
             IndexPart::Expression(expr) => {
-                let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expr.value, &ids)?;
+                let physical = match &expr.value {
+                    Expr::Call { function: query::Function::Cast, return_type, operands, .. }
+                        if return_type.is_domain() && operands.len() == 1
+                            && operands[0].try_return_type() == Some(return_type.base_type()) => &operands[0],
+                    value => value,
+                };
+                let eval = compiler.ok_or(Error::UnsupportedConstraint)?(physical, &ids)?.with_owner(owner);
                 Ok(match &expr.record {
                     Some(key) => KeyPart::Record(eval, key.clone()),
                     None => KeyPart::Expression(eval),
@@ -150,6 +158,9 @@ impl Reader<'_> {
             // A computed attribute has no source column storage kind.
             if a._kind == 0 && oid >= Oid(FIRST) {
                 let ty = a.type_ref(self)?;
+                if ty.is_domain() {
+                    return Ok(ty.base_type().oid());
+                }
                 if ty.is_composite() {
                     return Ok(Oid::RECORD);
                 }
@@ -287,7 +298,9 @@ fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec
                     .clone(),
                 IndexPart::Expression(e) => {
                     let ty = e.value.sql_type().ok_or(Error::UnsupportedConstraint)?;
-                    if e.record.is_some() {
+                    if ty.is_domain() {
+                        Attribute::computed(id, slot, &e.name, ty.base_type().clone())?
+                    } else if e.record.is_some() {
                         let mut attr = Attribute::view_column(id, slot, &e.name, ty)?;
                         attr.attstorage = Oid::RECORD.storage().into();
                         attr

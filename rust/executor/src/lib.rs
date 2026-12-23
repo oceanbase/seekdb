@@ -107,4 +107,4 @@ mod tests {
 }
 
 mod write;
-pub use write::{execute_write, StatementWriter};
+pub use write::{execute_write, form_write_row, StatementWriter};

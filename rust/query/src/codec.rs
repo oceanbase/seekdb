@@ -53,6 +53,7 @@ pub trait Catalog {
     fn check_cast(&self, cast: ::sql_types::postgres::routines::Cast) -> Result<(), Self::Error>;
     /// Return the validated signature on the same snapshot as the stored definition.
     fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine, Self::Error>;
+    fn operator_procedure(&self, oid: Oid) -> Result<Oid, Self::Error>;
     fn user_procedure(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<SqlFunction>, Self::Error>;
     fn check_collation(&self, source: &SqlType, target: &SqlType) -> Result<(), Self::Error>;
@@ -84,6 +85,7 @@ const FORMAT: &[u8] = b"Q8\n";
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct References {
     pub relations: BTreeMap<Oid, BTreeSet<i16>>,
+    pub operators: BTreeSet<Oid>,
     pub procedures: BTreeSet<Oid>,
     pub row_types: BTreeSet<Oid>,
 }
@@ -91,6 +93,7 @@ pub struct References {
 impl References {
     pub fn merge(&mut self, extra: Self) {
         self.row_types.extend(extra.row_types);
+        self.operators.extend(extra.operators);
         self.procedures.extend(extra.procedures);
         for (rel, columns) in extra.relations {
             self.relations.entry(rel).or_default().extend(columns);
@@ -395,6 +398,30 @@ pub struct RoutineBody {
     pub atomic: bool,
     pub result: FunctionBody,
     pub notices: Vec<FunctionNotice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertions: Vec<FunctionAssertion>,
+}
+
+impl RoutineBody {
+    fn references<C: Catalog>(
+        &mut self, args: &[SqlType], catalog: &C, direction: Direction,
+    ) -> Result<References, Error<C::Error>> {
+        let mut refs = References::default();
+        let mut bind = |expr: &mut Expr| {
+            refs.merge(Context::new(catalog, direction).body(expr, args)?);
+            Ok(())
+        };
+        if let FunctionBody::Expression(expr) = &mut self.result {
+            bind(expr)?;
+        }
+        for assertion in &mut self.assertions {
+            bind(&mut assertion.condition)?;
+            if let Some(message) = &mut assertion.message {
+                bind(message)?;
+            }
+        }
+        Ok(refs)
+    }
 }
 
 pub fn encode_body<C: Catalog>(
@@ -402,10 +429,7 @@ pub fn encode_body<C: Catalog>(
     args: &[SqlType],
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
-    let mut refs = References::default();
-    if let FunctionBody::Expression(expr) = &mut value.result {
-        refs = Context::new(catalog, Direction::Store).body(expr, args)?;
-    }
+    let refs = value.references(args, catalog, Direction::Store)?;
     let mut bytes = BODY.to_vec();
     format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
     Ok((bytes, refs))
@@ -423,10 +447,7 @@ pub fn decode_body<C: Catalog>(
             return Err(Error::InvalidDefinition);
         }
     }
-    let mut refs = References::default();
-    if let FunctionBody::Expression(expr) = &mut value.result {
-        refs = Context::new(catalog, Direction::Load).body(expr, args)?;
-    }
+    let refs = value.references(args, catalog, Direction::Load)?;
     Ok((value, refs))
 }
 

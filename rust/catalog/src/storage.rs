@@ -160,6 +160,14 @@ impl<'a> Reader<'a> {
             .range(&[], None, |k, v| T::decode(primary(k)?, v))
     }
 
+    pub(crate) fn large_object_pages(self, oid: Oid) -> Result<Vec<LargeObject>> {
+        let base = i64::from(oid) << 32;
+        self.records(LargeObject::DEF.tablet(self.db)).range(
+            &key(base), Some(&key(base + (1_i64 << 31))),
+            |k, v| LargeObject::decode(primary(k)?, v),
+        )
+    }
+
     pub(crate) fn inheritance_links(self, rel: Oid) -> Result<Vec<Inheritance>> {
         let base = Inheritance::key(rel, 0);
         self.records(Inheritance::DEF.tablet(self.db)).range(

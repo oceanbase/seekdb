@@ -570,9 +570,14 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         }
         _ => scope.as_slice(),
     };
+    let join_alias = match query.sources() {
+        [root] => root.as_joined_table().and_then(|join| join.alias).map(Node::as_text),
+        _ => None,
+    };
     let namespace = Namespace {
         tables: visible,
-        hidden_tables: None,
+        join_alias,
+        hidden_tables: join_alias.map(|_| (0, visible.len())),
         rows: row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
         full_keys: row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
         output: None,
@@ -657,7 +662,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 if qualifiers.is_empty() && visible.is_empty() {
                     return Err(sql_error::unsupported());
                 }
-                if qualifiers.is_empty() {
+                if qualifiers.is_empty() || matches!((join_alias, qualifiers),
+                    (Some(alias), [q]) if catalog.identifier_names_equal(alias, q.as_text()))
+                {
                     if let Some(row) = &row {
                         projection.extend(
                             row.columns
@@ -668,6 +675,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         continue;
                     }
                 }
+                if join_alias.is_some() { return Err(sql_error::unsupported()); }
                 let mut matched = false;
                 for table in visible {
                     if !matches_qualifiers(qualifiers, &table.relation, context) {

@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE DOMAIN routine_i AS int;
+CREATE ROLE routine_user;
+CREATE SCHEMA routine_ns AUTHORIZATION routine_user;
+REVOKE ALL ON DOMAIN routine_i FROM PUBLIC;
+SET ROLE routine_user;
+--error 42501
+CREATE FUNCTION routine_ns.to_int(routine_i) RETURNS int LANGUAGE sql AS 'SELECT $1';
+--error 42501
+CREATE FUNCTION routine_ns.to_i(int) RETURNS routine_i LANGUAGE sql AS 'SELECT $1::routine_i';
+RESET ROLE;
+GRANT USAGE ON DOMAIN routine_i TO routine_user;
+SET ROLE routine_user;
+CREATE FUNCTION routine_ns.to_int(routine_i) RETURNS int LANGUAGE sql AS 'SELECT $1';
+CREATE FUNCTION routine_ns.to_i(int) RETURNS routine_i LANGUAGE sql AS 'SELECT $1::routine_i';
+SELECT routine_ns.to_int(42::routine_i) AS value_from_domain;
+DROP FUNCTION routine_ns.to_int(routine_i);
+DROP FUNCTION routine_ns.to_i(int);
+RESET ROLE;
+DROP SCHEMA routine_ns;
+DROP DOMAIN routine_i;
+DROP ROLE routine_user;

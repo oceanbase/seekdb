@@ -110,6 +110,19 @@ impl Resolver<'_, '_> {
         Ok((ids, owner))
     }
 
+    pub fn check_terminate_backend(self, target: Oid) -> Result<()> {
+        let actor = self.current_role()?;
+        if self.reader.superuser(actor)? { return Ok(()); }
+        let detail = if self.reader.superuser(target)? {
+            "Only roles with the SUPERUSER attribute may terminate processes of roles with the SUPERUSER attribute."
+        } else if self.has_role_id(actor, target, "USAGE")? || self.has_role_id(actor, Oid(4200), "USAGE")? {
+            return Ok(());
+        } else {
+            "Only roles with privileges of the role whose process is being terminated or with privileges of the \"pg_signal_backend\" role may terminate this process."
+        };
+        Err(Error::RolePermission("terminate process".into(), detail.into()))
+    }
+
     pub fn role_identity(self, name: &str) -> Result<(Oid, bool)> {
         let role = self.reader.lookup::<Role>(Oid(2676), name.as_bytes())?.ok_or_else(|| Error::MissingMember("role", name.into()))?;
         Ok((role.oid, role.rolsuper != 0))
@@ -615,6 +628,13 @@ impl Resolver<'_, '_> {
             .collect::<Vec<_>>().join(", ");
         sql.push_str(&format!(" FOR EACH {each} EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?));
         Ok(Some(sql))
+    }
+
+    pub fn unique_constraint_index(self, relation: Oid, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.children::<Constraint>(Oid(2665), relation)?.into_iter()
+            .find(|c| c.conname == name && matches!(c.contype.as_str(), "u" | "p")
+                && c.condeferrable == 0)
+            .map(|c| c.conindid))
     }
 
     pub fn constraint_definition(self, oid: Oid, pretty: bool) -> Result<Option<String>> {

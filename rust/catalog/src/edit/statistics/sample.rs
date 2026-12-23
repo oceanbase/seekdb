@@ -230,13 +230,13 @@ pub(super) fn summarize(
     dims: &[Dimension],
     summaries: Vec<String>,
     population: u64,
+    target: usize,
 ) -> Result<StatisticsData, Error> {
     let n = dims[0].codes.len();
     let all = (1 << dims.len()) - 1;
     let mut counts = Vec::new();
     let mut dependencies = Vec::new();
     let mut mcv = None;
-    let target = def.stxstattarget.unwrap_or(100) as usize;
     for mask in 1usize..=all {
         let joint = mask == all && def.stxkind.contains('m');
         if mask.count_ones() < 2

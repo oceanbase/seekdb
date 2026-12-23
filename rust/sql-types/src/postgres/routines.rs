@@ -165,6 +165,24 @@ pub enum SessionFunction {
     AnyColumnPrivilege,
     ObjectAcl,
     SequencePrivilege,
+    MakeAclItem,
+    InputIsValid,
+    InputErrorInfo,
+    LanguagePrivilege,
+    LargeObjectPrivilege,
+    LoOpen,
+    LoClose,
+    LoRead,
+    LoWrite,
+    LoTruncate,
+    LoGet,
+    LoPut,
+    LoImport,
+    LoExport,
+    BrinSummarize,
+    BrinDesummarize,
+    LoCreate,
+    LoUnlink,
     SequenceParameters,
     SequenceData,
     CurrentWalLsn,
@@ -190,6 +208,7 @@ pub enum SessionFunction {
     DomainInput(Oid),
     RecordInput(Oid),
     BackendPid,
+    TerminateBackend,
     CurrentSetting,
     SetConfig,
     IsBlocked,
@@ -207,6 +226,9 @@ impl SessionFunction {
     /// OUT columns of functions, independently of whether they return a set.
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
+            Self::InputErrorInfo => &[
+                ("message", Oid::TEXT), ("detail", Oid::TEXT), ("hint", Oid::TEXT), ("sql_error_code", Oid::TEXT),
+            ],
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
             Self::SequenceData => &[
                 ("last_value", Oid::INT8), ("is_called", Oid::BOOL), ("page_lsn", Oid::PG_LSN),
@@ -296,6 +318,50 @@ pub enum ProcedureKind {
     Procedure,
 }
 
+/// Object classes accepted by SQL routine commands. GRANT ON FUNCTION
+/// includes aggregates, while DROP FUNCTION requires a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineTarget {
+    Function,
+    Procedure,
+    Aggregate,
+    Routine,
+}
+
+impl RoutineTarget {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Procedure => "procedure",
+            Self::Aggregate => "aggregate",
+            Self::Routine => "routine",
+        }
+    }
+
+    pub fn accepts(self, actual: ProcedureKind) -> bool {
+        match self {
+            Self::Function => matches!(actual, ProcedureKind::Function | ProcedureKind::Window),
+            Self::Procedure => actual == ProcedureKind::Procedure,
+            Self::Aggregate => actual == ProcedureKind::Aggregate,
+            Self::Routine => true,
+        }
+    }
+
+    pub fn grants(self, actual: ProcedureKind) -> bool {
+        self.accepts(actual) || (self == Self::Function && actual == ProcedureKind::Aggregate)
+    }
+}
+
+impl ProcedureKind {
+    pub fn object_type(self) -> &'static str {
+        match self {
+            Self::Procedure => "procedure",
+            Self::Aggregate => "aggregate",
+            Self::Function | Self::Window => "function",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Routine {
     pub name: &'static str,
@@ -324,6 +390,16 @@ impl Routine {
 
     pub fn accepts_arity(self, count: usize) -> bool {
         count == self.args.len() || (self.expands_variadic() && count > self.args.len())
+            || self.default_integer(count).is_some()
+    }
+
+    /// Materialize the trailing default before expression lowering so that
+    /// the executor always sees the declared pg_proc signature.
+    pub fn default_integer(self, supplied: usize) -> Option<i64> {
+        match (self.implementation, supplied) {
+            (Implementation::Session(SessionFunction::TerminateBackend), 1) => Some(0),
+            _ => None,
+        }
     }
 
     /// An operator always takes the arguments declared by pg_operator, even

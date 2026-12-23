@@ -119,6 +119,14 @@ impl CatalogEdit<'_> {
     }
 
     pub fn stage_table(&self, edit: TableEdit, change: TableChange<'_>) -> Result<(), Error> {
+        self.stage_layout(edit, change, None)
+    }
+
+    pub fn stage_refresh(&self, edit: TableEdit, populated: bool) -> Result<(), Error> {
+        self.stage_layout(edit, TableChange::Storage, Some(populated))
+    }
+
+    fn stage_layout(&self, edit: TableEdit, change: TableChange<'_>, populated: Option<bool>) -> Result<(), Error> {
         let (unique_constraint, primary_name) = match change {
             TableChange::Storage => (false, None),
             TableChange::Columns { primary_name, .. } => (true, primary_name),
@@ -128,6 +136,10 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         let before = w.layout_base(&edit.before)?;
         let mut class = before.clone();
+        if let Some(value) = populated {
+            if class.relkind != "m" { return Err(Error::WrongObjectType); }
+            class.relispopulated = value.into();
+        }
         if matches!(change, TableChange::Columns { .. }) {
             self.validate_and_lock_columns(Some(&class), &table.schema)?;
         }

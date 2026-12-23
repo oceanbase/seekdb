@@ -102,15 +102,7 @@ impl CatalogEdit<'_> {
             .enumerate()
             .map(|(i, t)| Attribute::view_output(class.oid, i, t))
             .collect::<Result<Vec<_>, _>>()?;
-        // Catalog scans render every view in their snapshot. Reject an
-        // unsupported definition here, before it can break unrelated scans.
-        w.read.resolver().render_view(&query, false)?;
-        let (bytes, references) =
-            codec::encode_definition(query, &w.read.resolver()).map_err(|error| match error {
-                codec::Error::Catalog(e) => e,
-                _ => Error::UnsupportedView,
-            })?;
-        self.lock_references(&references)?;
+        let (bytes, references) = self.encode_view(query)?;
         let mut change = None;
         let old_rule = if let Some(old) = &previous {
             let columns = w.read.attributes(old.oid)?;
@@ -149,6 +141,59 @@ impl CatalogEdit<'_> {
             w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         }
         Ok(change)
+    }
+
+    fn encode_view(&self, query: Query<'_>) -> Result<(Vec<u8>, codec::References), Error> {
+        let w = self.writer();
+        // Catalog scans render every view in their snapshot. Reject an
+        // unsupported definition here, before it can break unrelated scans.
+        w.read.resolver().render_view(&query, false)?;
+        let (bytes, references) =
+            codec::encode_definition(query, &w.read.resolver()).map_err(|error| match error {
+                codec::Error::Catalog(e) => e,
+                _ => Error::UnsupportedView,
+            })?;
+        self.lock_references(&references)?;
+        Ok((bytes, references))
+    }
+
+    // CTAS has established the storage and column layout in this transaction.
+    // Attach the same OID-bound SELECT rule as an ordinary view before publication.
+    pub fn materialize_view(&self, name: TableName<'_>, query: Query<'_>, populated: bool) -> Result<(), Error> {
+        let class = self.lock_class(name, "r", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let w = self.writer();
+        let (bytes, refs) = self.encode_view(query)?;
+        let rule = Rewrite::select(w.oid()?, class.oid,
+            String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?);
+        let mut next = class.clone();
+        next.relkind = "m".into();
+        next.relhasrules = 1;
+        next.relispopulated = populated.into();
+        next.relreplident = "n".into();
+        w.change(Some(&class), Some(&next))?;
+        w.insert(&rule)?;
+        for edge in rule.dependencies(&refs)? {
+            w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
+        }
+        Ok(())
+    }
+
+    pub fn refresh_target(&self, name: TableName<'_>, concurrently: bool)
+        -> Result<(TableEdit, Oid, Query<'static>, bool), Error>
+    {
+        use catalog_storage::ObjectLockMode;
+        let mode = if concurrently { ObjectLockMode::Exclusive } else { ObjectLockMode::AccessExclusive };
+        let class = self.lock_with_privilege(name, &["m"], mode,
+            sql_types::postgres::acl::Privileges::MAINTAIN)?;
+        let owner = class.relowner;
+        let (definition, _) = self.writer().read.view_definition(&class)?;
+        let populated = class.relispopulated != 0;
+        Ok((self.open_locked(class, name.schema)?, owner, definition, populated))
+    }
+
+    pub fn lock_materialized_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
+        let class = self.lock_class(name, "m", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        Ok(ObjectAddress::relation(class.oid))
     }
 
     pub fn stage_alter_view(

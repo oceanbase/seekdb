@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE order_heap(i int);
+INSERT INTO order_heap VALUES (3),(1),(2);
+CREATE INDEX order_ix ON order_heap((i+1));
+REINDEX TABLE CONCURRENTLY order_heap;
+CLUSTER order_heap USING order_ix;
+SELECT i FROM order_heap;
+BEGIN;
+--error 25001
+REINDEX INDEX CONCURRENTLY order_ix;
+ROLLBACK;
+DROP TABLE order_heap;
+CREATE TABLE re_parent(i int) PARTITION BY RANGE(i);
+CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
+INSERT INTO re_parent VALUES (4),(5);
+CREATE INDEX re_ix ON re_parent((i+1)) WHERE i>1;
+REINDEX TABLE re_parent;
+REINDEX INDEX CONCURRENTLY re_ix;
+SELECT i FROM re_parent ORDER BY i;
+DROP TABLE re_parent;

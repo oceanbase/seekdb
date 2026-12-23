@@ -51,8 +51,28 @@ impl SequenceAccess {
 
 #[derive(Clone, Copy)]
 pub enum PrivilegeChange {
-    Grant { with_option: bool },
-    Revoke { option_only: bool, cascade: bool },
+    Grant { with_option: bool, grantor: Option<Oid> },
+    Revoke { option_only: bool, cascade: bool, grantor: Option<Oid> },
+}
+
+pub enum GrantWarning {
+    Sequence(String),
+    Restricted { relation: String, column: Option<String>, empty: bool },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum GrantScope {
+    Listed,
+    All,
+    DropOwned,
+}
+
+impl PrivilegeChange {
+    fn grantor(self) -> Option<Oid> {
+        match self {
+            Self::Grant { grantor, .. } | Self::Revoke { grantor, .. } => grantor,
+        }
+    }
 }
 
 impl Class {
@@ -68,7 +88,11 @@ impl Class {
         if self.relkind == "S" {
             return Error::SequencePermission(self.relname.clone());
         }
-        let kind = if self.relkind == "v" { "view" } else { "table" };
+        let kind = match self.relkind.as_str() {
+            "v" => "view",
+            "m" => "materialized view",
+            _ => "table",
+        };
         Error::RelationPermission(kind, self.relname.clone())
     }
 }
@@ -174,7 +198,7 @@ impl Acl {
             .iter()
             .position(|item| item.grantee == grantee && item.grantor == grantor);
         match change {
-            PrivilegeChange::Grant { with_option } => {
+            PrivilegeChange::Grant { with_option, .. } => {
                 if with_option && grantee.is_empty() {
                     return Err(Error::PublicGrantOption);
                 }
@@ -261,6 +285,10 @@ impl Acl {
 }
 
 impl Reader<'_> {
+    pub(crate) fn relation_grants(self, class: &Class) -> Result<Vec<AclItem>, Error> {
+        Ok(Acl::load(self, class)?.items)
+    }
+
     pub(crate) fn relation_rights(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
         if (class.relacl.is_none() && class.relowner == actor)
             || (actor != Oid::INVALID && self.superuser(actor)?)
@@ -268,8 +296,8 @@ impl Reader<'_> {
             return Ok(class.all_privileges());
         }
         // Extended statistics can contain values sampled from private tables.
-        let public = if class.oid < Oid(FIRST)
-            && ![Role::DEF.oid, StatisticsData::DEF.oid].contains(&class.oid) {
+        let public = if class.oid < Oid(FIRST) && class.relnamespace != super::toast::NAMESPACE
+            && ![Role::DEF.oid, StatisticsData::DEF.oid, LargeObject::DEF.oid].contains(&class.oid) {
             Privileges::SELECT
         } else {
             Privileges::default()
@@ -362,7 +390,7 @@ impl Reader<'_> {
         self,
         row: &T,
     ) -> Result<Vec<SharedDependency>, Error> {
-        self.acl_edges(Oid(T::DEF.scope(self.db).0), ObjectAddress::whole(T::DEF.oid, row.key()))
+        self.acl_edges(Oid(T::DEF.scope(self.db).0), row.acl_address())
     }
 
     fn acl_edges(self, db: Oid, object: ObjectAddress) -> Result<Vec<SharedDependency>, Error> {
@@ -389,7 +417,7 @@ impl CatalogEdit<'_> {
         columns: &[(&str, Privileges)],
         change: PrivilegeChange,
         explicit: bool,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Vec<GrantWarning>, Error> {
         let read = self.writer().read;
         let class = self
             .relation_target(read, name)?
@@ -397,9 +425,10 @@ impl CatalogEdit<'_> {
         if explicit && class.relkind != "S" {
             return Err(Error::NotSequence(class.relname));
         }
-        if !matches!(class.relkind.as_str(), "r" | "p" | "v" | "S") {
+        if !matches!(class.relkind.as_str(), "r" | "m" | "p" | "v" | "S") {
             return Err(Error::WrongObjectType);
         }
+        let scope = if requested.is_none() { GrantScope::All } else { GrantScope::Listed };
         let all = class.all_privileges();
         let requested = requested.unwrap_or(all);
         // ON [TABLE] can name a sequence. PostgreSQL warns and applies
@@ -420,10 +449,11 @@ impl CatalogEdit<'_> {
         if !columns.is_empty() && (class.relkind == "S" || class.oid < Oid(FIRST)) {
             return Err(Error::UnsupportedConstraint);
         }
-        if !self.edit_relation_grants(&class, grantees, requested, columns, change)? {
-            return Err(class.permission_denied());
+        let mut warnings = self.edit_relation_grants(&class, grantees, requested, columns, change, scope)?;
+        if let Some(name) = warning {
+            warnings.insert(0, GrantWarning::Sequence(name));
         }
-        Ok(warning)
+        Ok(warnings)
     }
 
     /// DROP OWNED issues REVOKE ALL as the invoker. In particular a role
@@ -438,7 +468,8 @@ impl CatalogEdit<'_> {
         let writer = self.writer();
         let read = writer.read;
         let mut acl = Acl::load(read, class)?;
-        if !self.edit_acl(&mut acl, None, grantees, requested, change)? {
+        let applied = self.edit_acl(&mut acl, None, grantees, requested, change)?;
+        if applied.is_empty() && !requested.is_empty() {
             return Ok(false);
         }
         if !requested.is_empty() {
@@ -452,35 +483,44 @@ impl CatalogEdit<'_> {
     fn edit_acl(
         &self, acl: &mut Acl, parent: Option<&Acl>, grantees: &[&str],
         requested: Privileges, change: PrivilegeChange,
-    ) -> Result<bool, Error> {
+    ) -> Result<Privileges, Error> {
         let read = self.writer().read;
-        let mut actor = acl.owner.clone();
-        let mut modes = requested;
-        if !self.superuser()? {
-            modes = Privileges::default();
+        let options = |name: &str| {
+            let table = parent.map(|p| p.options(name)).unwrap_or_default();
+            acl.options(name).union(table).intersection(requested)
+        };
+        // GRANTED BY names one grantor. Only implicit selection may search
+        // inherited roles for the largest set of direct grant options.
+        let (actor, modes) = if let Some(id) = change.grantor() {
+            let name = read.get::<Role>(id)?.ok_or(Error::ConcurrentRoleDrop(id))?.rolname;
+            if !self.superuser()? && !read.inherits(self.actor, id)? {
+                return Err(Error::CannotGrantAs(name));
+            }
+            let modes = options(&name);
+            (name, modes)
+        } else if self.superuser()? {
+            (acl.owner.clone(), requested)
+        } else {
+            let mut best = (String::new(), Privileges::default());
             for id in read.inherited_roles(self.actor)? {
                 let name = read.require::<Role>(id)?.rolname;
-                let inherited = parent.map(|p| p.options(&name)).unwrap_or_default();
-                let available = acl.options(&name).union(inherited).intersection(requested);
-                if available.count() > modes.count() {
-                    actor = name;
-                    modes = available;
+                let available = options(&name);
+                if available.count() > best.1.count() {
+                    best = (name, available);
                 }
-                if modes == requested {
+                if best.1 == requested {
                     break;
                 }
             }
-        }
+            best
+        };
         for &name in grantees {
             if !name.is_empty() {
                 read.role_id(name)?;
             }
         }
-        if requested.is_empty() {
-            return Ok(true);
-        }
         if modes.is_empty() {
-            return Ok(false);
+            return Ok(modes);
         }
         let parents = parent.map_or(&[][..], |p| p.items.as_slice());
         for &name in grantees {
@@ -489,7 +529,7 @@ impl CatalogEdit<'_> {
         if let PrivilegeChange::Revoke { cascade, .. } = change {
             acl.prune(cascade, parents)?;
         }
-        Ok(true)
+        Ok(modes)
     }
 }
 
@@ -543,7 +583,7 @@ impl Writer<'_> {
     }
 
     fn sync_acl_roles<T: AclRecord>(self, class: &T, acl: &Acl) -> Result<(), Error> {
-        self.sync_grant_edges(T::DEF.scope(self.read.db), ObjectAddress::whole(T::DEF.oid, class.key()),
+        self.sync_grant_edges(T::DEF.scope(self.read.db), class.acl_address(),
             class.acl().is_some(), acl)
     }
 

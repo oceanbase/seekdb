@@ -39,6 +39,7 @@ mod prepared;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
+pub(crate) use functions::StoredCalls;
 mod explain;
 mod write;
 mod copy;
@@ -174,6 +175,7 @@ pub struct Session {
     active: Option<Transaction>,
     deferred: crate::rows::DeferredChecks,
     sequences: std::cell::RefCell<catalog::SequenceSession>,
+    large_objects: RefCell<functions::Descriptors>,
     transaction_timestamp: i64,
     // A READ COMMITTED query need not leave an engine snapshot behind.
     mode_fixed: bool,
@@ -184,6 +186,7 @@ pub struct Session {
     statements: std::collections::HashMap<String, Option<Arc<PreparedStatement>>>,
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
+    security_restricted: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -216,6 +219,7 @@ impl Session {
             active: None,
             deferred: Default::default(),
             sequences: Default::default(),
+            large_objects: Default::default(),
             transaction_timestamp: 0,
             mode_fixed: false,
             settings: SessionSettings::inherit(snapshot),
@@ -225,6 +229,7 @@ impl Session {
             statements: Default::default(),
             notices: Default::default(),
             block_depth: Default::default(),
+            security_restricted: Default::default(),
         }
     }
 
@@ -384,12 +389,9 @@ impl Session {
             }
             Statement::Write(write) => {
                 let access = self.read_access()?;
-                (
-                    write::WritePlan::compile(&access, write, hints)
-                        .map_err(|err| parsed.locate(err))?
-                        .parameter_types(count),
-                    Vec::new(),
-                )
+                let plan = write::WritePlan::compile(&access, write, hints)
+                    .map_err(|err| parsed.locate(err))?;
+                (plan.parameter_types(count), plan.columns())
             }
             _ => return Err(sql_error::unsupported()),
         };
@@ -575,7 +577,7 @@ impl Session {
                     }
                     Statement::Write(write) => {
                         self.mode_fixed = true;
-                        self.write(write, Some((&statement.metadata, &values)))
+                        self.write(write, Some((&statement.metadata, &values)), &mut emit)
                             .map_err(|err| parsed.locate(err))
                     }
                     _ => Err(sql_error::unsupported()),
@@ -668,7 +670,7 @@ impl Session {
                 .map_err(|err| parsed.locate(err)),
             Statement::Write(write) => {
                 self.mode_fixed = true;
-                self.write(write, prepared)
+                self.write(write, prepared, &mut emit)
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),
@@ -859,7 +861,16 @@ impl Session {
         self.apply_setting(key, value, false)
     }
 
+    fn check_setting(&self, key: Key) -> error::Result<()> {
+        if key == Key::LoCompatPrivileges && !self.settings.superuser() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                r#"permission denied to set parameter "lo_compat_privileges""#).into());
+        }
+        Ok(())
+    }
+
     fn apply_setting(&mut self, key: Key, change: Option<Setting>, local: bool) -> error::Result<()> {
+        self.check_setting(key)?;
         if local && self.active.is_none() { return Ok(()); }
         let value = change.as_ref().unwrap_or_else(|| self.settings.reset_value(key)).clone();
         if key == Key::Autocommit && value == Setting::Bool(true) && !self.autocommit() {
@@ -1081,7 +1092,7 @@ impl Session {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(&self.instance, &tx, self.search_path()).and_then(|()| engine.commit(&tx).map(drop).map_err(error::Error::from))
+                self.validate_pending(&tx, &pending).and_then(|()| engine.commit(&tx).map(drop).map_err(error::Error::from))
             };
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {

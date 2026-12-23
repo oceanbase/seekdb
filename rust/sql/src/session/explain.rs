@@ -14,6 +14,7 @@
 
 //! Text plans use the same prepared scan and partition selection as execution.
 //! Only EXPLAIN retains SQL expressions for display.
+mod joins;
 use super::{Access, Oid, Parameters, QueryRows};
 use crate::{select, system_view};
 use query::{Expr, Function, Predicate};
@@ -37,12 +38,16 @@ pub(super) fn describe(
         || Ok(access),
     )?;
     let mut description = None;
-    let plan = select::plan_observing_rewrite(resolver, analyzed, |expanded| {
+    let mut join = None;
+    let plan = select::plan_observing_rewrite(resolver, analyzed, |expanded, inputs| {
+        join = inputs;
         description = describe_scan(expanded, verbose);
         Ok(())
     })?;
     let mut lines = Vec::new();
-    if let (Some((scan, index, key, limit)), Some(desc)) = (plan.tuple_scan(), &description) {
+    if let (Some(join), Some((index, hash))) = (join, plan.join_path()) {
+        lines = joins::render(access, &join, index.copied(), hash)?;
+    } else if let (Some((scan, index, key, limit)), Some(desc)) = (plan.tuple_scan(), &description) {
         let root = access.resolve(scan)?;
         let relation = sql_types::postgres::identifier::quote(root.name.clone());
         let index = root.indexes().iter().find(|i| i.oid == *index).ok_or_else(sql_error::invalid_row)?;

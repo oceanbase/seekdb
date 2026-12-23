@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE range_owner;
+CREATE ROLE range_guest;
+CREATE TABLE range_data(i int);
+ALTER TABLE range_data OWNER TO range_owner;
+INSERT INTO range_data VALUES (2),(-9),(NULL);
+CREATE INDEX range_ix ON range_data USING brin ((i+1));
+SELECT brin_summarize_range('range_ix', 0) AS already;
+SET ROLE range_guest;
+--disable_result_log
+--error 42501
+SELECT brin_desummarize_range('range_ix', 0);
+--enable_result_log
+RESET ROLE;
+SET ROLE range_owner;
+--disable_result_log
+SELECT brin_desummarize_range('range_ix', 0);
+--enable_result_log
+SELECT brin_summarize_range('range_ix', 0) AS rebuilt;
+SELECT brin_summarize_range('range_ix', 0) AS unchanged;
+REINDEX INDEX range_ix;
+SELECT brin_summarize_range('range_ix', 0) AS reindexed;
+RESET ROLE;
+DROP TABLE range_data;
+DROP ROLE range_owner, range_guest;

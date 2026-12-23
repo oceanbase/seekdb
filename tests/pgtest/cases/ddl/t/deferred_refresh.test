@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE refresh_queue ();
+CREATE TABLE event_log(n int);
+--delimiter //
+CREATE FUNCTION record_refresh() RETURNS void LANGUAGE sql AS 'INSERT INTO public.event_log VALUES (1)'//
+CREATE FUNCTION on_refresh() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM public.record_refresh(); RETURN NULL; END'//
+CREATE CONSTRAINT TRIGGER refresh_hook AFTER INSERT ON refresh_queue INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION on_refresh()//
+CREATE FUNCTION refresh_step() RETURNS bool LANGUAGE sql AS 'INSERT INTO public.refresh_queue DEFAULT VALUES; SELECT true'//
+--delimiter ;
+CREATE MATERIALIZED VIEW refresh_deferred AS SELECT refresh_step() AS flag WITH NO DATA;
+--error 42501
+REFRESH MATERIALIZED VIEW refresh_deferred;
+SELECT count(*) AS rejected FROM refresh_queue;
+BEGIN;
+SET CONSTRAINTS ALL IMMEDIATE;
+REFRESH MATERIALIZED VIEW refresh_deferred;
+COMMIT;
+SELECT count(*) AS immediate_count FROM event_log;
+BEGIN;
+INSERT INTO refresh_queue DEFAULT VALUES;
+SAVEPOINT before_insert;
+INSERT INTO refresh_queue DEFAULT VALUES;
+ROLLBACK TO before_insert;
+SELECT count(*) AS pending_count FROM event_log;
+COMMIT;
+SELECT count(*) AS committed_count FROM event_log;
+DROP MATERIALIZED VIEW refresh_deferred;
+DROP TABLE refresh_queue;
+DROP FUNCTION refresh_step(),on_refresh(),record_refresh();
+DROP TABLE event_log;

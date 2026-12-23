@@ -94,6 +94,169 @@ pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarVa
 }
 
 #[test]
+fn operator_statistics_honor_the_readers_acl_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        let mut session = Session::new(instance.main, config.clone(), || false, 1);
+        for sql in [
+            "CREATE ROLE column_reader",
+            "CREATE TABLE distances AS SELECT x AS a, 501 - x AS b FROM generate_series(1,500) x",
+            "CREATE INDEX ON distances(a)",
+            "CREATE INDEX ON distances(abs(a))",
+            "CREATE INDEX distance_range ON distances USING brin((a+1))",
+            "ANALYZE distances",
+            "CREATE FUNCTION closer(integer,integer) RETURNS boolean AS 'int4lt' LANGUAGE internal IMMUTABLE STRICT",
+            "CREATE OPERATOR <<< (procedure = closer, leftarg = integer, rightarg = integer, restrict = scalarltsel)",
+            "CREATE VIEW nearest AS SELECT * FROM distances WHERE b <<< 5",
+            "GRANT SELECT(a,b) ON distances TO column_reader",
+            "GRANT SELECT ON nearest TO column_reader",
+        ] {
+            query(&mut session, sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+        }
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let sql = "SELECT * FROM distances x, distances y WHERE x.a=y.b AND abs(y.a) <<< 5";
+    let explain = format!("EXPLAIN (COSTS OFF) {sql}");
+    let first = |session: &mut Session, stmt: &str| {
+        query(session, stmt).unwrap()[0][0].as_bytes().unwrap().unwrap().to_vec()
+    };
+    assert_eq!(first(&mut session, &explain), b"Nested Loop");
+    let mut expected = query(&mut session, sql).unwrap();
+    assert_eq!(expected.len(), 4);
+    expected.sort_by_key(|row| row[0].as_i64().unwrap());
+    query(&mut session, "SET ROLE column_reader").unwrap();
+    assert_eq!(first(&mut session, &explain), b"Hash Join");
+    let mut actual = query(&mut session, sql).unwrap();
+    actual.sort_by_key(|row| row[0].as_i64().unwrap());
+    assert_eq!(actual, expected);
+    assert_eq!(first(&mut session,
+        "EXPLAIN (COSTS OFF) SELECT * FROM nearest x, nearest y WHERE x.a=y.b"), b"Nested Loop");
+}
+
+#[test]
+fn materialized_view_refresh_replaces_rows_atomically_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        let mut session = Session::new(instance.main, config.clone(), || false, 1);
+        query(&mut session, "CREATE TABLE divisors(i int)").unwrap();
+        query(&mut session, "INSERT INTO divisors VALUES(2)").unwrap();
+        query(&mut session, "CREATE MATERIALIZED VIEW ratios AS SELECT 8/i AS n FROM divisors").unwrap();
+        query(&mut session, "UPDATE divisors SET i=0").unwrap();
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let refresh = "REFRESH MATERIALIZED VIEW ratios";
+    let read = "SELECT n FROM ratios";
+    let err = query(&mut session, refresh).unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state.code(), "22012");
+    assert_eq!(query(&mut session, read).unwrap(), [vec![ScalarValue::integer(4)]]);
+    query(&mut session, "UPDATE divisors SET i=4").unwrap();
+    query(&mut session, refresh).unwrap();
+    assert_eq!(query(&mut session, read).unwrap(), [vec![ScalarValue::integer(2)]]);
+}
+
+#[test]
+fn policy_dependencies_survive_reopen_and_follow_their_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        let mut s = Session::new(instance.main, config.clone(), || false, 1);
+        query(&mut s, "CREATE TABLE notes(id int)").unwrap();
+        query(&mut s, "CREATE POLICY visible ON notes USING (id > 0)").unwrap();
+        assert!(query(&mut s, "CREATE POLICY visible ON notes USING (id > 1)").is_err());
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let mut s = Session::new(instance.main, config, || false, 1);
+    let lookup = "SELECT 1 FROM pg_policy WHERE polname='visible'";
+    assert_eq!(query(&mut s, lookup).unwrap().len(), 1);
+    query(&mut s, "DROP TABLE notes").unwrap();
+    assert!(query(&mut s, lookup).unwrap().is_empty());
+}
+
+#[test]
+fn conflict_checks_and_merge_actions_are_statement_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    for sql in [
+        "CREATE TABLE stocks(k int UNIQUE, n int NOT NULL CHECK(n>0))",
+        "INSERT INTO stocks VALUES(1,7)",
+        "CREATE TABLE batches(k int, n int)",
+        "INSERT INTO batches VALUES(1,8),(2,-1)",
+    ] {
+        query(&mut s, sql).unwrap();
+    }
+    let merge = "MERGE INTO stocks t USING batches s ON t.k=s.k WHEN MATCHED THEN UPDATE SET n=s.n WHEN NOT MATCHED THEN INSERT VALUES(k,n)";
+    for sql in [
+        "INSERT INTO stocks VALUES(1,-1) ON CONFLICT(k) DO UPDATE SET n=9",
+        "INSERT INTO stocks(k) VALUES(1) ON CONFLICT(k) DO NOTHING",
+        merge,
+    ] {
+        assert!(query(&mut s, sql).is_err(), "{sql}");
+        assert_eq!(query(&mut s, "SELECT n FROM stocks").unwrap(), [vec![ScalarValue::integer(7)]]);
+    }
+    query(&mut s, "UPDATE batches SET n=6 WHERE k=2").unwrap();
+    query(&mut s, merge).unwrap();
+    assert_eq!(query(&mut s, "SELECT n FROM stocks ORDER BY k").unwrap(),
+        [vec![ScalarValue::integer(8)], vec![ScalarValue::integer(6)]]);
+}
+
+#[test]
+fn locking_select_reserves_hidden_keys_until_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut reader = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut writer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE TABLE items(id int)", "INSERT INTO items VALUES(1),(1)", "BEGIN"] {
+        query(&mut reader, sql).unwrap();
+    }
+    assert_eq!(query(&mut reader, "SELECT * FROM items FOR UPDATE").unwrap().len(), 2);
+    query(&mut writer, "SET lock_timeout='100ms'").unwrap();
+    let err = query(&mut writer, "UPDATE items SET id=2").unwrap_err();
+    assert!(matches!(engine::transaction_failure(&err), Some(TxFailure::Conflict)), "{err:?}");
+    query(&mut reader, "ROLLBACK").unwrap();
+    query(&mut writer, "UPDATE items SET id=2").unwrap();
+    assert_eq!(query(&mut reader, "SELECT * FROM items WHERE id=2").unwrap().len(), 2);
+}
+
+#[test]
+fn large_object_pages_and_grants_survive_restart_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        let mut s = Session::new(instance.main, config.clone(), || false, 1);
+        for sql in ["CREATE ROLE producer", "CREATE ROLE consumer", "SET ROLE producer",
+            "SELECT lo_create(2100)", "SELECT lo_put(2100,2047,'abc')",
+            "GRANT SELECT ON LARGE OBJECT 2100 TO consumer", "BEGIN",
+            "SELECT lo_unlink(2100)", "ROLLBACK"] {
+            query(&mut s, sql).unwrap();
+        }
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let mut s = Session::new(instance.main, config, || false, 2);
+    assert_eq!(query(&mut s, "SELECT pageno FROM pg_largeobject WHERE loid=2100 ORDER BY pageno")
+        .unwrap().len(), 2);
+    query(&mut s, "SET ROLE consumer").unwrap();
+    let data = query(&mut s, "SELECT lo_get(2100,2046,4)").unwrap();
+    assert_eq!(data[0][0].as_bytes().unwrap().unwrap(), b"\0abc");
+    let err = query(&mut s, "SELECT lo_unlink(2100)").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    query(&mut s, "RESET ROLE").unwrap();
+    query(&mut s, "DROP OWNED BY producer").unwrap();
+    assert!(query(&mut s, "SELECT loid FROM pg_largeobject").unwrap().is_empty());
+    query(&mut s, "DROP ROLE producer, consumer").unwrap();
+}
+
+#[test]
 fn createdb_pins_the_owner_until_the_dependency_commits() {
     use std::time::{Duration, Instant};
 
@@ -1368,7 +1531,7 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
 }
 
 #[test]
-fn sql_functions_execute_while_unsupported_procedures_only_parse() {
+fn sql_functions_and_procedures_resolve_before_execution() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let path = dir.path().join("etc/test.conf");
@@ -1380,15 +1543,18 @@ fn sql_functions_execute_while_unsupported_procedures_only_parse() {
     query(&mut session, function).unwrap();
     assert_eq!(query(&mut session, "SELECT f()").unwrap(), [vec![ScalarValue::integer(1)]]);
 
-    for source in [
-        "CREATE PROCEDURE p() BEGIN INSERT INTO sample VALUES (1); END",
-        "CALL p()",
+    for (source, state) in [
+        ("CREATE PROCEDURE p() BEGIN INSERT INTO sample VALUES (1); END", sql_error::SqlState::FEATURE_NOT_SUPPORTED),
+        ("CALL p()", sql_error::SqlState::UNDEFINED_FUNCTION),
     ] {
         crate::parse_statement(source.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, Default::default())
             .unwrap_or_else(|_| panic!("failed to parse {source}"));
         let error = crate::into_diagnostic(query(&mut session, source).unwrap_err()).unwrap();
-        assert_eq!(error.state, sql_error::SqlState::FEATURE_NOT_SUPPORTED, "{source}");
+        assert_eq!(error.state, state, "{source}");
     }
+    query(&mut session, "CREATE PROCEDURE p() AS 'SELECT 1' LANGUAGE SQL").unwrap();
+    query(&mut session, "CALL p()").unwrap();
+    query(&mut session, "DROP PROCEDURE p()").unwrap();
     for source in ["DO 1", "SIGNAL SQLSTATE '45000'"] {
         let invalid = query(&mut session, source).unwrap_err();
         assert_eq!(crate::into_diagnostic(invalid).unwrap().state, sql_error::SqlState::SYNTAX_ERROR);

@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE upd_sources (k int);
+CREATE TABLE upd_target (v int);
+INSERT INTO upd_sources VALUES(1),(1);
+INSERT INTO upd_target VALUES(4),(5);
+CREATE ROLE upd_writer;
+GRANT UPDATE(v) ON upd_target TO upd_writer;
+SET ROLE upd_writer;
+--error 42501
+UPDATE upd_target SET v=6 FROM upd_sources WHERE upd_sources.k=1;
+RESET ROLE;
+GRANT SELECT(k) ON upd_sources TO upd_writer;
+SET ROLE upd_writer;
+UPDATE upd_target SET v=7 FROM upd_sources WHERE upd_sources.k=8;
+RESET ROLE;
+SELECT v FROM upd_target ORDER BY v;
+SET ROLE upd_writer;
+UPDATE upd_target SET v=8 FROM upd_sources WHERE upd_sources.k=1;
+RESET ROLE;
+SELECT v FROM upd_target ORDER BY v;
+DROP TABLE upd_sources, upd_target;
+DROP ROLE upd_writer;

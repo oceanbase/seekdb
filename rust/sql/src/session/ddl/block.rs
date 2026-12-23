@@ -246,6 +246,20 @@ impl Session {
         Err(sql_error::unsupported())
     }
 
+    pub(super) fn perform(&self, access: &Access<'_>, source: &[u8]) -> error::Result<()> {
+        let parsed = parse(source, self.compile_settings())?;
+        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+            return Err(sql_error::unsupported());
+        };
+        let plan = compile_read(access, query, Parameters::Simple)?;
+        functions::Calls::new(self, access).evaluate(|eval| {
+            plan.execute(&[], access, Default::default(), eval, |mut batches| {
+                while batches.next_batch(NonZeroUsize::MIN)?.is_some() {}
+                Ok(())
+            })
+        })
+    }
+
     pub(in crate::session) fn call_block(
         &self,
         access: &Access<'_>,
@@ -266,7 +280,17 @@ impl Session {
             .into());
         }
         let resolver = access.resolver()?;
-        let (source, names, def) = resolver.block_function(oid)?;
+        let block = resolver.block_function(oid)?;
+        let guarded = if block.sql { None } else {
+            parser::guarded_return(block.source.as_bytes(), parser::StackBounds { low: 0, high: usize::MAX })
+        };
+        if block.sql || guarded.is_some() {
+            self.block_depth.set(depth + 1);
+            let result = self.run_sql_body(access, &block, args, guarded);
+            self.block_depth.set(depth);
+            return result;
+        }
+        let catalog::BlockFunction { source, names, definition: def, .. } = block;
         let variables = block_parameters(resolver, &names, &def.args, args)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(owner)?.with_notice(&notice);
@@ -300,7 +324,7 @@ impl Session {
             ).into());
         }
         let resolver = access.resolver()?;
-        let (source, names, def) = resolver.block_function(oid)?;
+        let catalog::BlockFunction { source, names, definition: def, .. } = resolver.block_function(oid)?;
         let query::FunctionBody::Block { outputs, .. } = &def.body else {
             return Err(sql_error::invalid_row());
         };
@@ -502,28 +526,30 @@ impl Session {
                     }
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, text));
                 }
+                BlockStatement::Perform(sql) => self.perform(&access, &sql)?,
                 BlockStatement::ReturnQuery(_) => return Err(sql_error::unsupported()),
                 BlockStatement::Return(sql) => {
                     return self.block_query(&access, &sql, false, &variables).map(Some);
                 }
                 command @ (BlockStatement::Utility(_) | BlockStatement::Execute(_)) => {
-                    let sql = match &command {
-                        BlockStatement::Utility(sql) => sql.as_slice(),
-                        BlockStatement::Execute(name) => {
-                            match &variables.get(name).ok_or_else(sql_error::syntax)?.value {
-                                Datum::Text(sql) => sql.as_bytes(),
-                                _ => return Err(sql_error::unsupported()),
-                            }
+                    let sql = match command {
+                        BlockStatement::Utility(sql) => sql,
+                        BlockStatement::Execute(query) => {
+                            let Datum::Text(sql) = self.block_query(&access, &query, false, &variables)? else {
+                                return Err(sql_error::unsupported());
+                            };
+                            sql.into_bytes()
                         }
                         _ => unreachable!(),
                     };
-                    let parsed = parse(sql, self.compile_settings())?;
-                    let crate::Statement::Ddl(super::DdlStatement::AlterTable { table, actions }) =
-                        parsed.classify()?
-                    else {
-                        return Err(sql_error::unsupported());
-                    };
-                    self.alter_table(ddl, table, actions, notices, settings)?;
+                    let parsed = parse(&sql, self.compile_settings())?;
+                    match parsed.classify()? {
+                        crate::Statement::Ddl(super::DdlStatement::AlterTable { table, actions }) =>
+                            self.alter_table(ddl, table, actions, notices, settings)?,
+                        crate::Statement::Ddl(super::DdlStatement::DatabaseOwner(name, owner)) =>
+                            ddl.change_database_owner(name, self.role_name(owner))?,
+                        _ => return Err(sql_error::unsupported()),
+                    }
                 }
             }
         }

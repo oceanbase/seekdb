@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE ROLE call_reader;
+CREATE SCHEMA call_ns;
+GRANT USAGE ON SCHEMA call_ns TO call_reader;
+CREATE PROCEDURE call_ns.consume(integer) AS 'SELECT 10 / $1' LANGUAGE SQL;
+SELECT prokind, prorettype::regtype AS result_type FROM pg_proc WHERE proname = 'consume';
+--error 42809
+REVOKE ALL ON FUNCTION call_ns.consume(integer) FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA call_ns FROM PUBLIC;
+SET ROLE call_reader;
+CALL call_ns.consume(2);
+RESET ROLE;
+REVOKE ALL ON ALL PROCEDURES IN SCHEMA call_ns FROM PUBLIC;
+SET ROLE call_reader;
+--error 42501
+CALL call_ns.consume(0);
+RESET ROLE;
+GRANT EXECUTE ON ROUTINE call_ns.consume(integer) TO call_reader;
+SET ROLE call_reader;
+CALL call_ns.consume(2);
+--disable_result_log
+--error 22012
+CALL call_ns.consume(0);
+--enable_result_log
+RESET ROLE;
+DROP PROCEDURE call_ns.consume(integer);
+DROP SCHEMA call_ns;
+CREATE PROCEDURE consume(integer) AS 'SELECT $1' LANGUAGE SQL;
+SET ROLE call_reader;
+CALL consume(1);
+RESET ROLE;
+DROP PROCEDURE consume(integer);
+DROP ROLE call_reader;

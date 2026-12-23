@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::{DependencyKind, ObjectAddress, TemporaryNamespace, temporary_schema};
+mod brin;
 mod dependencies;
 mod namespace;
 use super::records::*;
@@ -37,9 +38,10 @@ mod checks;
 mod generation;
 mod foreign_key;
 mod acl;
-pub use acl::{PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};
+pub use acl::{PrivilegeChange, GrantWarning, SequenceAccess, AclKind, ColumnAccess};
 pub(crate) use acl::AclRecord;
 mod sequence;
+mod large_object;
 mod truncate;
 pub use truncate::TruncateTargets;
 pub use sequence::SequenceReplacement;
@@ -65,6 +67,7 @@ mod opclass;
 mod operator;
 pub use opclass::OperatorClassDefinition;
 pub use routine::FunctionDefinition;
+pub use trigger::TriggerDefinition;
 pub use composite::{RecordChange, RecordIndexes};
 mod create;
 mod options;
@@ -80,6 +83,7 @@ mod membership;
 pub use membership::{MemberOptions, MembershipChange, MembershipNotice, MembershipRequest};
 mod index_tree;
 mod statistics;
+mod policy;
 pub use statistics::{StatisticsDefinition, StatisticsSample};
 mod like;
 mod ordinary;

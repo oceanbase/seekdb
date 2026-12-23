@@ -95,8 +95,8 @@ pub use embedded_sql::{
     ParameterDefaultExpression, PlSqlExpression,
 };
 pub use grammar::{
-    anonymous_block, postgres_object_name, record_body, row_trigger_inserts, scalar_body, transition_loop,
-    trigger_program, BlockStatement, RecordBody, ScalarBody, TransitionLoop,
+    anonymous_block, routine_commands, RoutineCommand, guarded_return, GuardedReturn, postgres_object_name, record_body, row_trigger_inserts, scalar_body, transition_loop,
+    after_trigger, trigger_program, BlockStatement, RecordBody, ScalarBody, TransitionLoop,
 };
 pub use inspect::{
     expression_root_function, generated_column_metadata, inspect_expression, syntax_literals,

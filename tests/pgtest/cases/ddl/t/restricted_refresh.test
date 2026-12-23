@@ -1,0 +1,22 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION refresh_action() RETURNS bool LANGUAGE sql AS $$DECLARE saved CURSOR WITH HOLD FOR SELECT 1; SELECT true$$//
+--delimiter ;
+CREATE MATERIALIZED VIEW guarded_mv AS SELECT refresh_action() AS b WITH NO DATA;
+--error 42501
+REFRESH MATERIALIZED VIEW guarded_mv;
+--delimiter //
+CREATE OR REPLACE FUNCTION refresh_action() RETURNS bool LANGUAGE sql AS $$CREATE DOMAIN pg_temp.guarded_d AS pg_catalog.int4; SELECT true$$//
+--delimiter ;
+--error 42501
+REFRESH MATERIALIZED VIEW guarded_mv;
+--delimiter //
+CREATE OR REPLACE FUNCTION refresh_action() RETURNS bool LANGUAGE sql AS $$CREATE TYPE public.guarded_r AS RANGE (SUBTYPE=pg_catalog.int4, MULTIRANGE_TYPE_NAME=pg_temp.guarded_m); SELECT true$$//
+--delimiter ;
+--error 42501
+REFRESH MATERIALIZED VIEW guarded_mv;
+CREATE OR REPLACE FUNCTION refresh_action() RETURNS bool LANGUAGE sql AS 'SELECT true';
+REFRESH MATERIALIZED VIEW guarded_mv;
+SELECT b FROM guarded_mv;
+DROP MATERIALIZED VIEW guarded_mv;
+DROP FUNCTION refresh_action();

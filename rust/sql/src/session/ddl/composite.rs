@@ -197,7 +197,7 @@ fn new_attribute(
             .attributes
             .iter()
             .any(|n| n.kind() == parser::NodeKind::ColumnDefault)
-        || column.sql_type.as_ref().is_some_and(|t| t.builtin().is_none())
+        || column.sql_type.as_ref().is_some_and(|t| t.base_type().builtin().is_none())
     {
         return Err(sql_error::unsupported());
     }

@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE event_reader;
+CREATE TYPE eventkind AS ENUM ('a');
+CREATE FUNCTION event_json(eventkind) RETURNS json LANGUAGE sql IMMUTABLE AS $$ SELECT to_json($1::text) $$;
+CREATE CAST (eventkind AS json) WITH FUNCTION event_json(eventkind);
+REVOKE ALL ON FUNCTION event_json(eventkind) FROM PUBLIC;
+SELECT to_json('a'::eventkind) AS value_as_json;
+SET ROLE event_reader;
+--disable_result_log
+--error 42501
+SELECT to_json('a'::eventkind);
+--error 42501
+SELECT to_jsonb('a'::eventkind);
+--enable_result_log
+RESET ROLE;
+DROP CAST (eventkind AS json);
+DROP FUNCTION event_json(eventkind);
+DROP TYPE eventkind;
+DROP ROLE event_reader;

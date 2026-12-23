@@ -56,7 +56,7 @@ pub(crate) struct CompiledWrite<T> {
     pub details: crate::diagnostic::RowDetails,
     pub table: T,
     pub kind: WriteKind,
-    operation: WriteOperation,
+    pub(crate) operation: WriteOperation,
     checks: Vec<ViewCheck>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }

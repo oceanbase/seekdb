@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE FUNCTION cmp_less(integer,integer) RETURNS boolean AS 'int4lt' LANGUAGE internal IMMUTABLE STRICT;
+CREATE OPERATOR <<< (FUNCTION = cmp_less, LEFTARG = integer, RIGHTARG = integer, RESTRICT = pg_catalog.scalarltsel);
+SELECT oprrest::oid AS estimator FROM pg_operator WHERE oprname='<<<';
+CREATE TABLE measurements(m integer);
+INSERT INTO measurements VALUES(1),(5);
+CREATE VIEW small_measurements AS SELECT m FROM measurements WHERE m <<< 3;
+CREATE ROLE measure_reader;
+SET ROLE measure_reader;
+--disable_result_log
+--error 42501
+SELECT * FROM small_measurements;
+--enable_result_log
+RESET ROLE;
+GRANT SELECT ON small_measurements TO measure_reader;
+SET ROLE measure_reader;
+SELECT * FROM small_measurements;
+RESET ROLE;
+DROP VIEW small_measurements;
+DROP TABLE measurements;
+DROP OPERATOR <<< (integer,integer);
+DROP FUNCTION cmp_less(integer,integer);
+DROP ROLE measure_reader;

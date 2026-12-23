@@ -47,6 +47,10 @@ impl Backends {
         });
     }
 
+    pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
+        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+    }
+
     pub(crate) fn remove(&self, pid: i32) {
         self.0.lock().unwrap().remove(&pid);
     }
