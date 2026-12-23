@@ -37,7 +37,7 @@ const SYSTEM_ATTRIBUTES: &[(i16, &str, Oid)] = &[
 ];
 
 pub fn is_system_column(name: &[u8]) -> bool {
-    name == ROWID_NAME.as_bytes() || SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
+    name == b"ctid" || name == ROWID_NAME.as_bytes() || SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
 }
 
 impl Database {
