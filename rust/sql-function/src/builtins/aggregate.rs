@@ -483,7 +483,7 @@ pub(crate) fn interval_accum(
     let Some(bytes) = input.ok_or(FunctionError::MissingInput)?.as_bytes()? else {
         return Ok(state);
     };
-    let v = std::str::from_utf8(bytes)
+    let v = charset::decode_utf8(bytes)
         .ok()
         .and_then(Interval::from_storage)
         .ok_or(FunctionError::InvalidTemporal)?;

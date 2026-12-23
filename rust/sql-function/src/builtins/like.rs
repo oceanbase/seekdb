@@ -19,7 +19,7 @@ pub fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Result<Strin
     let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
         return Err(Error::TypeMismatch);
     };
-    let mut escape = std::str::from_utf8(escape)
+    let mut escape = charset::decode_utf8(escape)
         .map_err(|_| Error::InvalidText)?
         .chars();
     let marker = escape.next();
@@ -32,7 +32,7 @@ pub fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Result<Strin
     if escape.next().is_some() {
         return Err(invalid());
     }
-    let mut chars = std::str::from_utf8(pattern)
+    let mut chars = charset::decode_utf8(pattern)
         .map_err(|_| Error::InvalidText)?
         .chars();
     let mut out = String::from(r"\A");

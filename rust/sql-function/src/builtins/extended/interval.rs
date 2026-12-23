@@ -82,7 +82,7 @@ pub(crate) fn scale(
     divide: bool,
 ) -> Result<ScalarValue, Error> {
     let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-    let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+    let input = charset::decode_utf8(bytes).map_err(|_| Error::InvalidText)?;
     scale_span(parse(input)?, factor, divide)
 }
 
@@ -207,7 +207,7 @@ fn add(a: Fields, b: Fields, sign: i128) -> Result<ScalarValue, Error> {
 /// Percentiles use the same overflow and rounding semantics as a + (b - a) * f.
 pub fn interpolate(a: &ScalarValue, b: &ScalarValue, fraction: f64) -> Result<ScalarValue, Error> {
     let decode = |v: &ScalarValue| {
-        v.as_bytes().ok().flatten().and_then(|raw| std::str::from_utf8(raw).ok())
+        v.as_bytes().ok().flatten().and_then(|raw| charset::decode_utf8(raw).ok())
             .and_then(Fields::from_storage).ok_or(Error::InvalidTemporal)
     };
     let a = decode(a)?;

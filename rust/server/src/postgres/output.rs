@@ -13,7 +13,6 @@
 // limitations under the License.
 use std::io::{self, Write};
 use std::net::{Shutdown, TcpStream};
-use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -210,23 +209,12 @@ pub(super) fn write_frame(mut socket: &TcpStream, mut frame: &[u8]) -> io::Resul
             Ok(written) => frame = &frame[written..],
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let mut fd = libc::pollfd {
-                    fd: socket.as_raw_fd(),
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                let millis = remaining.as_millis().clamp(1, 100) as libc::c_int;
-                // SAFETY: the socket and descriptor remain live throughout poll.
-                if unsafe { libc::poll(&mut fd, 1, millis) } < 0 {
-                    let error = io::Error::last_os_error();
-                    if error.kind() != io::ErrorKind::Interrupted {
-                        return Err(error);
-                    }
-                }
+                let millis = remaining.as_millis().clamp(1, 100) as i32;
+                crate::socket_wait::writable(socket, millis)?;
             }
             Err(error) => return Err(error),
         }

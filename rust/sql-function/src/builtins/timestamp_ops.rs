@@ -164,20 +164,13 @@ pub fn timestamp_series(
     let [start, end, step, rest @ ..] = arguments else {
         return Err(Error::InvalidProgram);
     };
-    let raw = |value: &ScalarValue| -> Result<String, Error> {
-        Ok(
-            std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-                .map_err(|_| Error::InvalidText)?
-                .to_owned(),
-        )
-    };
     let mut current = start.as_i64()?.ok_or(Error::TypeMismatch)?;
     let end = end.as_i64()?.ok_or(Error::TypeMismatch)?;
-    let span = interval::parse(&raw(step)?)?;
+    let span = interval::parse(super::extended::stored_text(step)?)?;
     if let [name] = rest {
-        zone = Some(Box::new(super::extended::time_zone::named_zone(&raw(
-            name,
-        )?)?));
+        zone = Some(Box::new(super::extended::time_zone::named_zone(
+            super::extended::stored_text(name)?,
+        )?));
     }
     let invalid = |message| {
         Error::Function(Box::new(Diagnostic::error(
