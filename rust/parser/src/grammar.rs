@@ -5810,7 +5810,8 @@ peg::parser! {
                     Node::new(Kind::String,vec![]).bytes(text).at(value.start,value.end)
                 } else { value }
             })?
-            value:(select(0) / write_statement() / enabled(format.as_ref().and_then(Node::pg_explain_format).is_some()) e:execute_named() { e }) {
+            value:(select(0) / write_statement()
+                / enabled(format.as_ref().and_then(Node::pg_explain_format).is_some()) command:(execute_named() / pg_declare_cursor()) { command }) {
                 let mut children=vec![];
                 children.extend(format);
                 children.extend(display.map(|kind| Node::new(kind,vec![])));
@@ -6133,7 +6134,7 @@ peg::parser! {
                     / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
-        rule pg_cursor() -> Node
+        rule pg_declare_cursor() -> Node
             = enabled(mode.postgres) kw("declare") name:ident() binary:kw("binary")? kw("insensitive")?
               scroll:(kw("scroll") { 1 } / kw("no") kw("scroll") { 2 })?
               kw("cursor") hold:(kw("with") kw("hold") { true } / kw("without") kw("hold") { false })?
@@ -6143,7 +6144,8 @@ peg::parser! {
                         | if binary.is_some() { Node::CURSOR_BINARY } else { 0 }
                         | if hold == Some(true) { Node::CURSOR_HOLD } else { 0 })
             }
-            / enabled(mode.postgres) command:pg_cursor_command() { command }
+        rule pg_cursor() -> Node
+            = pg_declare_cursor() / enabled(mode.postgres) command:pg_cursor_command() { command }
         rule routine_command() -> RoutineCommand
             = kw("declare") ident() kw("cursor") kw("with") kw("hold") kw("for") select(0) {
                 RoutineCommand::HoldCursor

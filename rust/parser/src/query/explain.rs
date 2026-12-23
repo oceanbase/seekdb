@@ -117,6 +117,10 @@ impl Node {
         };
         match (query.kind, mode) {
             (Kind::Select, _) => Some((query, mode)),
+            // Describe the cursor query without registering or fetching a portal.
+            (Kind::PgDeclareCursor, Postgres(options)) if !options.analyze => {
+                Some((query.cursor_query()?, mode))
+            }
             (
                 Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge,
                 Postgres(_),
