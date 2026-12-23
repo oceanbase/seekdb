@@ -2091,3 +2091,29 @@ func TestUnknownParameterNames(t *testing.T) {
 		}
 	}
 }
+
+func TestLockingDiagnostics(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "create temp table items(i int); insert into items values (1)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ query, strength, reason string }{
+		{"select min(i) from items", "UPDATE", "aggregate functions"},
+		{"select 1 from items order by max(i)", "KEY SHARE", "aggregate functions"},
+		{"select min(i) from items having min(i)>1", "NO KEY UPDATE", "HAVING clause"},
+		{"select distinct i from items", "SHARE", "DISTINCT clause"},
+		{"select row_number() over () from items", "SHARE", "window functions"},
+		{"select generate_series(1,i) from items", "UPDATE", "set-returning functions in the target list"},
+	} {
+		query := tc.query + " FOR " + tc.strength
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "0A000" || pg.Message != "FOR "+tc.strength+" is not allowed with "+tc.reason {
+			t.Errorf("%s got %v", query, err)
+		}
+	}
+	r, err := c.Exec(ctx, "select (select min(i) from items) from items for share").ReadAll()
+	if err != nil || len(r) != 1 || len(r[0].Rows) != 1 || string(r[0].Rows[0][0]) != "1" {
+		t.Fatalf("nested aggregate got %v, %v", r, err)
+	}
+}

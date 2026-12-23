@@ -53,6 +53,27 @@ pub(super) fn check_grouping(query: Query<'_>) -> error::Result<()> {
     Ok(())
 }
 
+pub(super) fn check_output<'a>(
+    query: Query<'_>, distinct: bool, mut expressions: impl Iterator<Item = &'a query::Expr> + Clone,
+) -> error::Result<()> {
+    if query.lock().is_none() { return Ok(()); }
+    let reason = if distinct {
+        "DISTINCT clause"
+    } else if query.having().is_some() {
+        "HAVING clause"
+    } else if expressions.clone().any(|expr| expr.contains_aggregate()) {
+        "aggregate functions"
+    } else if expressions.clone().any(|expr| expr.contains_window()) {
+        "window functions"
+    } else if expressions.any(|expr| expr.contains_set_returning_call()) {
+        "set-returning functions in the target list"
+    } else {
+        return Ok(());
+    };
+    Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+        format!("FOR {} is not allowed with {reason}", strength(query))).into())
+}
+
 pub(super) fn check_targets(
     query: Query<'_>, tables: &[super::ScopedTable<'_>], sources: &super::Sources,
     context: super::BindingContext<'_>,

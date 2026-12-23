@@ -915,6 +915,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         if let Some(group) = &grouping {
             set::check_group_keys("GROUP BY", group.keys.iter().filter_map(|key| set::group_key_type(output.target(&key.expression))))?;
         }
+        lock::check_output(query, options.distinct, projection.iter().map(|item| &item.expression)
+            .chain(order.iter().map(|key| &key.expression)))?;
         if options.distinct && options.distinct_on == 0 {
             set::check_group_keys("DISTINCT", projection.iter().filter_map(|item| set::group_key_type(&item.expression)))?;
         }
