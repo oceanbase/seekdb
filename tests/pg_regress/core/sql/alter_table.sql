@@ -1906,7 +1906,7 @@ create rule v1_upd_rule as on update to v1
 
 update v2 set q1 = q1 + 1 where q1 = 123;
 
-select * from t1;
+select * from t1 order by q1, q2;
 select * from log;
 rollback;
 
@@ -2420,6 +2420,8 @@ SELECT
 FROM pg_class,
     pg_filenode_relation(reltablespace, pg_relation_filenode(oid)) AS mapped_oid
 WHERE relkind IN ('r', 'i', 'S', 't', 'm')
+  -- Sequences without a physical file have no filenode to map.
+  AND NOT (relkind = 'S' AND relfilenode = 0)
   AND relpersistence != 't'
   AND mapped_oid IS DISTINCT FROM oid;
 SELECT m.* FROM filenode_mapping m LEFT JOIN pg_class c ON c.oid = m.oid
