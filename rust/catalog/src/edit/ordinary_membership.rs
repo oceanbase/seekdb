@@ -194,9 +194,12 @@ impl Writer<'_> {
             if !detach {
                 inheritance::check_membership(&child.relname, old, src.convalidated != 0)?;
             }
-            if !detach
-                && (old.conenforced < src.conenforced
-                    || (src.contype == "c" && !self.same_check(child, parent, old, &src)?))
+            if !detach && old.conenforced < src.conenforced {
+                return Err(Error::InheritanceConflict {
+                    constraint: old.conname.clone(), kind: "NOT ENFORCED", table: child.relname.clone(),
+                });
+            }
+            if !detach && src.contype == "c" && !self.same_check(child, parent, old, &src)?
             {
                 return Err(Error::InheritanceMismatch(format!(
                     r#"child table "{}" has different definition for check constraint "{}""#,

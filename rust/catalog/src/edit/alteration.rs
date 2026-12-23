@@ -280,6 +280,7 @@ impl CatalogEdit<'_> {
         check_inheritor: impl Fn(&Class) -> Result<(), Error>,
     ) -> Result<Vec<Class>, Error> {
         let mut seen = std::collections::BTreeSet::from([root.oid]);
+        let mut edges = std::collections::BTreeMap::<Oid, Vec<Oid>>::new();
         let mut queue = vec![root];
         let mut cursor = 0;
         while cursor < queue.len() {
@@ -299,6 +300,7 @@ impl CatalogEdit<'_> {
             children.sort_unstable_by_key(|link| link.inhrelid);
             for link in children {
                 if ordinary {
+                    edges.entry(link.inhparent).or_default().push(link.inhrelid);
                     if seen.insert(link.inhrelid) {
                         let r = self.writer().read;
                         let child = r.require::<Class>(link.inhrelid)?;
@@ -317,6 +319,26 @@ impl CatalogEdit<'_> {
                 }
                 queue.push(self.lock_child(link.inhrelid, mode)?);
             }
+        }
+        // Preserve breadth-first lock acquisition. A child may also be a
+        // direct child of its grandparent, so stage edits in dependency order.
+        if edges.values().map(Vec::len).sum::<usize>() >= queue.len() {
+            let mut pending = std::collections::BTreeMap::<Oid, usize>::new();
+            for child in edges.values().flatten() {
+                *pending.entry(*child).or_default() += 1;
+            }
+            let mut order = std::collections::BTreeMap::new();
+            let mut ready = std::collections::VecDeque::from([queue[0].oid]);
+            while let Some(parent) = ready.pop_front() {
+                order.insert(parent, order.len());
+                for child in edges.get(&parent).into_iter().flatten() {
+                    let count = pending.get_mut(child).ok_or(Error::InvalidCatalog)?;
+                    *count -= 1;
+                    if *count == 0 { ready.push_back(*child); }
+                }
+            }
+            if order.len() != queue.len() { return Err(Error::InvalidCatalog); }
+            queue.sort_by_key(|class| order[&class.oid]);
         }
         Ok(queue)
     }

@@ -147,7 +147,7 @@ impl CatalogEdit<'_> {
         } else {
             next.conislocal = 1;
             next.conenforced = (previous.enforced() || state.enforced()).into();
-            if state.validated() && !previous.validated() {
+            if !previous.validated() && (state.validated() || (state.enforced() && !previous.enforced())) {
                 scans.push(crate::Check::compile(
                     w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
                     table.oid(), table.codec(), table.virtual_columns(), name.into(), expression,
