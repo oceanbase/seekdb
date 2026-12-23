@@ -31,11 +31,7 @@ impl Session {
         let portals = &self.portals;
         match command {
             CursorCommand::Close(name) => {
-                if let Some(name) = name {
-                    portals.close(name, false)?;
-                } else {
-                    portals.rollback(0);
-                }
+                self.close_cursor(name.unwrap_or_default())?;
                 Ok(Reply::Command("CLOSE CURSOR", None))
             }
             CursorCommand::Fetch {

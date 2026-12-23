@@ -1,0 +1,28 @@
+--disable_query_log
+--delimiter //
+create function run_command(cmd text) returns int language plpgsql volatile as $$begin execute cmd; return 4; end$$//
+create function stable_run(cmd text) returns int language sql stable as $$select run_command(cmd)$$//
+begin//
+declare other_cursor cursor for select 42//
+do $$
+declare r refcursor := 'reader'; x int;
+begin
+ open r for select stable_run('CLOSE ALL');
+ fetch next from r into x;
+ if x is distinct from 4 then raise exception 'unexpected cursor result'; end if;
+end$$//
+select name from pg_cursors order by name//
+rollback//
+begin//
+--error 24000
+do $$
+declare r refcursor := 'reader'; x int;
+begin
+ open r for select stable_run('CLOSE reader');
+ fetch next from r into x;
+end$$//
+rollback//
+select count(*) from pg_cursors//
+drop function stable_run(text)//
+drop function run_command(text)//
+--delimiter ;

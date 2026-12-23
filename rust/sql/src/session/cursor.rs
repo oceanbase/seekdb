@@ -375,6 +375,15 @@ impl Session {
         })
     }
 
+    pub(in crate::session) fn close_cursor(&self, name: &str) -> error::Result<()> {
+        if !name.is_empty() && self.portals.contains(name) {
+            return self.portals.close(name, false);
+        }
+        self.activity.cursors.borrow_mut().close(name)?;
+        if name.is_empty() { self.portals.close_all(); }
+        Ok(())
+    }
+
     pub(super) fn cursor(
         &mut self, command: &Node, source: &[u8],
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
@@ -435,8 +444,7 @@ impl Session {
             emit(&cursor.columns, rows, ObjectNames { labels: None, binary_cursor: cursor.binary })?;
             Ok(Reply::Command("FETCH", Some(count)))
         } else {
-            self.activity.cursors.get_mut().close(name)?;
-            if name.is_empty() { self.portals.rollback(0); }
+            self.close_cursor(name)?;
             Ok(Reply::Command(if name.is_empty() { "CLOSE CURSOR ALL" } else { "CLOSE CURSOR" }, None))
         }
     }
@@ -624,8 +632,7 @@ impl Session {
             let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), self.buffer_limit()?, &self.commands.borrow())?;
             return Ok(rows.len() as u64);
         } else {
-            self.activity.cursors.borrow_mut().close(name)?;
-            if name.is_empty() { self.portals.rollback(0); }
+            self.close_cursor(name)?;
         }
         Ok(0)
     }

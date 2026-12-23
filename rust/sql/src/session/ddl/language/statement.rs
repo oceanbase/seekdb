@@ -584,6 +584,17 @@ impl Statements for Invocation<'_, '_> {
                 error
             }
         })?;
+        // Closing a portal needs no write queue. A volatile function may
+        // be called from a read plan that has no deferred checks to publish.
+        if let crate::Statement::Session(crate::SessionCommand::Cursor(node)) = &command {
+            if let Some(parser::CursorCommand::Close(name)) = node.cursor_command() {
+                self.session.close_cursor(name.unwrap_or_default())?;
+                return Ok(Executed {
+                    kind: CommandKind::Utility, columns: Vec::new(), row: None,
+                    arguments: args, processed: 0,
+                });
+            }
+        }
         let mut checks = self.pending.borrow_mut();
         let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
         if let crate::Statement::Write(write) = command {
