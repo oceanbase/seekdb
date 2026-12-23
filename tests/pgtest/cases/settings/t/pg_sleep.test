@@ -9,3 +9,15 @@ SELECT pg_sleep(2);
 SELECT 1;
 ROLLBACK;
 SELECT pg_sleep(0.001) IS NOT NULL AS awake;
+
+-- An explicit PG timeout takes precedence even when it disables the deadline.
+SET ob_query_timeout = 100000;
+--error 57014
+SELECT pg_sleep(2);
+SET statement_timeout = 0;
+SELECT pg_sleep(0.2) IS NOT NULL AS completed;
+RESET statement_timeout;
+--error 57014
+SELECT pg_sleep(2);
+RESET ob_query_timeout;
+SELECT 1 AS usable;

@@ -4,3 +4,7 @@ strict_null	negative_null	nan_null
 t	f	f
 awake
 t
+completed
+t
+usable
+1
