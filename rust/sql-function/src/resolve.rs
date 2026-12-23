@@ -36,6 +36,9 @@ pub trait FunctionCatalog {
     /// pg_type.typcategory and pg_type.typispreferred.
     fn preference(&self, oid: Oid) -> Result<(u8, bool), Self::Error>;
     fn lookup_type(&self, name: &str) -> Result<Option<Oid>, Self::Error>;
+    fn inherits_row_type(&self, _from: Oid, _to: Oid) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
         Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
     }

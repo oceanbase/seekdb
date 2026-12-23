@@ -576,7 +576,7 @@ fn walk_bounded(
                 };
                 let work = common.last_mut().ok_or_else(sql_error::invalid_row)?;
                 if work.columns.len() != columns.len() || work.columns.iter().zip(&columns)
-                    .any(|(a, b)| a.descriptor.sql_type.oid() != b.descriptor.sql_type.oid()) {
+                    .any(|(a, b)| !recursive_type_matches(a.descriptor.sql_type.oid(), b.descriptor.sql_type.oid())) {
                     return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                         "recursive query column types do not match the non-recursive term").into());
                 }
@@ -673,7 +673,7 @@ fn validate_step(
     for (i, (column, target)) in work.columns.iter().zip(&term.projection).enumerate() {
         let seed = &column.descriptor.sql_type;
         let Some(step) = target.sql_type.as_ref().or_else(|| target.expression.try_return_type()) else { continue };
-        if step.is_null() || (step.oid() == seed.oid()
+        if step.is_null() || (recursive_type_matches(seed.oid(), step.oid())
             && (seed.typmod() < 0 || seed.typmod() == step.typmod())) { continue; }
         let resolver = access.resolver()?;
         let mut error = Diagnostic::error(SqlState::DATATYPE_MISMATCH, format!(
@@ -690,4 +690,11 @@ fn validate_step(
         return Err(error.into());
     }
     Ok(())
+}
+
+// These aliases have mutually implicit binary casts and use the same
+// work-table representation. Preserve the anchor's declared type.
+fn recursive_type_matches(seed: sql_types::Oid, step: sql_types::Oid) -> bool {
+    use sql_types::Oid;
+    seed == step || matches!((seed, step), (Oid::REGCLASS, Oid::OID) | (Oid::OID, Oid::REGCLASS))
 }

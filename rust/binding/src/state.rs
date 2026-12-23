@@ -235,6 +235,10 @@ impl FunctionCatalog for Binder<'_> {
         Ok(self.resolver.builtin_type(name)?)
     }
 
+    fn inherits_row_type(&self, from: Oid, to: Oid) -> error::Result<bool> {
+        Ok(self.resolver.inherits_row_type(from, to)?)
+    }
+
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {
         Ok(self.resolver.cast(from, to)?)
     }
