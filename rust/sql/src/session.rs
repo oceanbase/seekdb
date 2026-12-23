@@ -744,7 +744,7 @@ impl Session {
             Statement::Copy(_) | Statement::CopyQuery(..) | Statement::Transaction(_) | Statement::Ddl(_) | Statement::Session(_) if count == 0 => {
                 (Vec::new(), Vec::new())
             }
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { .. }) } => {
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
                 let inputs = if query.node.requires_cte_materialization() {
                     self.describe_writable_query(query, hints, count)?.0
                 } else if let Some(node) = query.node.merge_read() {
@@ -754,30 +754,10 @@ impl Session {
                         node: query.node, source: query.source, settings: query.settings,
                     }, hints)?.parameter_types(count)
                 } else {
-                    plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)?.parameter_types(count)
+                    plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
+                        .map_err(|err| parsed.locate(err))?.parameter_types(count)
                 };
-                (inputs, explain::json_columns())
-            }
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. } | parser::query::ExplainFormat::AnalyzeCostsOff { .. }) }
-                if query.node.requires_cte_materialization() => {
-                (self.describe_writable_query(query, hints, count)?.0, explain::columns())
-            }
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. } | parser::query::ExplainFormat::AnalyzeCostsOff { .. }) }
-                if let Some(node) = query.node.merge_read() => {
-                let plan = plan_read(&self.read_access()?, crate::QuerySource { node, ..query }, hints, ScanParameters::Describe)?;
-                (plan.parameter_types(count), explain::columns())
-            }
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. } | parser::query::ExplainFormat::AnalyzeCostsOff { .. }) }
-                if query.node.as_query().is_none() => {
-                let plan = write::WritePlan::compile(&self.read_access()?, crate::WriteSource {
-                    node: query.node, source: query.source, settings: query.settings,
-                }, hints)?;
-                (plan.parameter_types(count), explain::columns())
-            }
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. } | parser::query::ExplainFormat::AnalyzeCostsOff { .. }) } => {
-                let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
-                    .map_err(|err| parsed.locate(err))?;
-                (plan.parameter_types(count), explain::columns())
+                (inputs, explain::plan_columns(options))
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.describe_writable_query(query, hints, count).map_err(|err| parsed.locate(err))?
@@ -1223,12 +1203,8 @@ impl Session {
                 Reply::Plan(rows) => self.emit_rows(rows, &mut emit),
                 reply => Ok(reply),
             },
-            Statement::Select { query, explain: Some(format @ (
-                parser::query::ExplainFormat::AnalyzeCostsOff { .. }
-                | parser::query::ExplainFormat::Json { analyze: true, .. }
-            )) } => {
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } if options.analyze => {
                 self.mode_fixed = true;
-                let options = explain::options(format)?;
                 if query.node.as_query().is_none() {
                     self.write(query.analyzed_write(options), prepared, &mut emit)
                         .map(|_| Reply::Rows).map_err(|err| parsed.locate(err))
@@ -1241,10 +1217,7 @@ impl Session {
                     self.emit_rows(rows, &mut emit)
                 }
             }
-            Statement::Select { query, explain: Some(format @ (
-                parser::query::ExplainFormat::Json { .. } | parser::query::ExplainFormat::CostsOff { .. }
-            )) } => {
-                let options = explain::options(format)?;
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
                 let (types, _) = execution_parameters(prepared);
                 let rows = self.with_read_access(
                     |access, _| explain::describe(access, query, types, options),

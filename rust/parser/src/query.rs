@@ -41,9 +41,7 @@ pub enum IdentityOverride {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExplainFormat {
-    AnalyzeCostsOff { verbose: bool },
-    CostsOff { verbose: bool },
-    Json { verbose: bool, analyze: bool, buffers: bool },
+    Postgres(PgExplainOptions),
     Access,
     Extended,
 }

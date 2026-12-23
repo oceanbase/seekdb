@@ -67,28 +67,19 @@ impl Node {
 
     pub(crate) fn pg_explain_format(&self) -> Option<ExplainFormat> {
         use Setting::*;
-        let super::PgExplainOptions { verbose, analyze, buffers, json } = self.pg_explain_options()?;
-        if json {
-            return Some(ExplainFormat::Json {
-                verbose,
-                analyze,
-                buffers,
-            });
-        }
-        if Costs.get(self) != Some(false) || buffers {
-            return None;
-        }
-        if analyze {
-            if Timing.get(self) != Some(false)
+        let options = self.pg_explain_options()?;
+        if !options.json {
+            if Costs.get(self) != Some(false) || options.buffers {
+                return None;
+            }
+            if options.analyze && (Timing.get(self) != Some(false)
                 || Summary.get(self) != Some(false)
-                || Buffers.get(self) != Some(false)
+                || Buffers.get(self) != Some(false))
             {
                 return None;
             }
-            Some(ExplainFormat::AnalyzeCostsOff { verbose })
-        } else {
-            Some(ExplainFormat::CostsOff { verbose })
         }
+        Some(ExplainFormat::Postgres(options))
     }
 
     pub fn explain_option_error(&self) -> Option<&'static str> {
@@ -121,7 +112,7 @@ impl Node {
             (Kind::Select, _) => Some((query, mode)),
             (
                 Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge,
-                AnalyzeCostsOff { .. } | CostsOff { .. } | Json { .. },
+                Postgres(_),
             ) if Setting::Costs.get(format) != Some(true) => Some((query, mode)),
             _ => None,
         }

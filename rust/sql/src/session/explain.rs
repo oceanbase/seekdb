@@ -27,13 +27,11 @@ pub(crate) use physical::ViewFilters;
 pub(super) use physical::{Origins, Plan};
 
 pub(super) fn options(format: parser::query::ExplainFormat) -> error::Result<parser::query::PgExplainOptions> {
-    use parser::query::{ExplainFormat, PgExplainOptions};
-    Ok(match format {
-        ExplainFormat::CostsOff { verbose } => PgExplainOptions { verbose, ..Default::default() },
-        ExplainFormat::AnalyzeCostsOff { verbose } => PgExplainOptions { analyze: true, verbose, ..Default::default() },
-        ExplainFormat::Json { verbose, analyze, buffers } => PgExplainOptions { verbose, analyze, buffers, json: true },
-        ExplainFormat::Access | ExplainFormat::Extended => return Err(sql_error::unsupported()),
-    })
+    use parser::query::ExplainFormat;
+    match format {
+        ExplainFormat::Postgres(options) => Ok(options),
+        ExplainFormat::Access | ExplainFormat::Extended => Err(sql_error::unsupported()),
+    }
 }
 
 pub(super) fn plan_columns(options: parser::query::PgExplainOptions) -> Vec<crate::SelectColumn> {
