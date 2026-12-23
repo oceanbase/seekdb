@@ -2830,7 +2830,7 @@ pub struct RelationPrivileges<'a> {
     pub grantor: Option<RoleSpec<'a>>,
     pub privileges: Vec<&'a str>,
     pub column_privileges: Vec<(&'a str, Vec<&'a str>)>,
-    pub grantees: Vec<&'a str>,
+    pub grantees: Vec<RoleSpec<'a>>,
 }
 
 impl Node {
@@ -2905,8 +2905,12 @@ impl Node {
             column_privileges: rights.children.iter().filter(|n| !n.children.is_empty())
                 .map(|n| (n.text.as_str(), n.role_names())).collect(),
             grantees: users.children.iter().map(|n| {
-                if n.value == 0 && n.text.as_str() == "public" { "" } else { n.text.as_str() }
-            }).collect(),
+                if n.kind == Kind::Ident && n.value == 0 && n.text.as_str() == "public" {
+                    Some(RoleSpec::Named(""))
+                } else {
+                    n.role_spec()
+                }
+            }).collect::<Option<_>>()?,
         })
     }
 }

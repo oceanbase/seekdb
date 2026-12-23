@@ -632,7 +632,7 @@ impl Session {
                     catalog::PrivilegeChange::Revoke { option_only: syntax.grant_option, cascade: syntax.cascade, grantor }
                 };
                 let tag = if syntax.grant { "GRANT" } else { "REVOKE" };
-                let grantees = &syntax.grantees;
+                let grantees = &syntax.grantees.into_iter().map(|role| self.role_name(role)).collect::<Vec<_>>();
                 match syntax.target {
                     parser::GrantTarget::Relations { sequence, schemas, names: targets } => {
                         let mut names = Vec::new();

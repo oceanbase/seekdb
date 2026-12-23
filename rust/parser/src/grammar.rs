@@ -5998,7 +5998,7 @@ peg::parser! {
 
         rule pg_grantees(op: (Kind, bool), allow_grantor: bool) -> (Node, Node)
             = (enabled(op.0 == Kind::PgGrant) kw("to") / enabled(op.0 == Kind::PgRevoke) kw("from"))
-            roles:((kw("group")? name:ident() { Node::name(name) }) ++ ("," _))
+            roles:((kw("group") name:ident() { Node::name(name) } / pg_role_spec()) ++ ("," _))
             option:(enabled(op.0 == Kind::PgGrant) kw("with") kw("grant") kw("option"))?
             by:(enabled(allow_grantor) role:pg_grantor() { role })?
             behavior:(enabled(op.0 == Kind::PgRevoke) value:drop_behavior() { value })? {
