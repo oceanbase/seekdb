@@ -125,6 +125,7 @@ macro_rules! builtin_procedures {
             HASHTEXTEXTENDED = 448: hashtextextended(TEXT, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(hash_text_extended);
             PG_SLEEP = 2626: pg_sleep(FLOAT8) -> VOID, null Strict, Volatile, Propagate, scalar(sleep);
             TIMEOFDAY = 274: timeofday() -> TEXT, null Strict, Volatile, Never, scalar(session), implementation Implementation::Session(SessionFunction::TimeOfDay);
+            NOW = 1299: now() -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(session), implementation Implementation::Session(SessionFunction::TransactionTimestamp);
             CLOCK_TIMESTAMP = 2649: clock_timestamp() -> TIMESTAMPTZ, null Strict, Volatile, Propagate, scalar(clock_timestamp);
             UUIDV4 = 6428: uuidv4() -> UUID, null Strict, Volatile, Never, scalar(random_uuid);
             UUIDV7 = 6429: uuidv7() -> UUID, null Strict, Volatile, Never, scalar(uuid_v7);
@@ -551,6 +552,10 @@ macro_rules! builtin_procedures {
             RANDOM = 1598: random() -> FLOAT8, null Strict, Volatile, Propagate, scalar(random);
             RANDOM_INT4_INT4 = 6339: random(INT4, INT4) -> INT4, null Strict, Volatile, Propagate, scalar(random);
             RANDOM_INT8_INT8 = 6340: random(INT8, INT8) -> INT8, null Strict, Volatile, Propagate, scalar(random);
+            TO_REGPROC = 3494: to_regproc(TEXT) -> REGPROC, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegproc);
+            TO_REGPROCEDURE = 3479: to_regprocedure(TEXT) -> REGPROCEDURE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegprocedure);
+            TO_REGTYPE = 3493: to_regtype(TEXT) -> REGTYPE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegtype);
+            TO_REGTYPEMOD = 6317: to_regtypemod(TEXT) -> INT4, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegtypemod);
             TO_REGCLASS = 3495: to_regclass(TEXT) -> REGCLASS, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegclass);
             TO_REGROLE = 4093: to_regrole(TEXT) -> REGROLE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegrole);
             TO_REGNAMESPACE = 4086: to_regnamespace(TEXT) -> REGNAMESPACE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegnamespace);

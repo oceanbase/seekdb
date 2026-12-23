@@ -395,6 +395,50 @@ impl<'a> Calls<'a> {
             (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             }
+            (TransactionTimestamp, []) => Ok(ScalarValue::bigint(
+                self.session.transaction_timestamp - sql_types::postgres::timestamp::UNIX_OFFSET,
+            )),
+            (ToRegtype | ToRegtypemod | ToRegprocedure | ToRegproc, [name]) => {
+                let raw = text_arg(name)?.trim();
+                let resolver = self.access.resolver()?;
+                let catalog = binding::state::Binder::simple(resolver);
+                let lookup = || -> error::Result<ScalarValue> {
+                    if !matches!(function, ToRegtypemod) {
+                        if raw == "-" { return Ok(ScalarValue::bigint(0)); }
+                        if let Ok(oid) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(oid.into())); }
+                    }
+                    let value = match function {
+                        ToRegproc => {
+                            let Some((schema, name)) = parser::postgres_object_name(raw) else {
+                                return Ok(ScalarValue::NULL);
+                            };
+                            match resolver.procedure_oids(schema.as_deref(), &name)?.as_slice() {
+                                [oid] => i64::from(*oid),
+                                _ => return Ok(ScalarValue::NULL),
+                            }
+                        }
+                        ToRegprocedure => binding::procedure_input(&catalog, raw)?.into(),
+                        _ => {
+                            let (oid, typmod) = binding::input_type(&catalog, raw)?;
+                            if matches!(function, ToRegtypemod) { typmod.into() } else { oid.into() }
+                        }
+                    };
+                    Ok(ScalarValue::bigint(value))
+                };
+                // A bad name or signature is a soft failure. Storage and
+                // permission errors must still abort the statement.
+                lookup().or_else(|error| {
+                    if matches!(error.downcast_ref::<catalog::Error>(), Some(catalog::Error::SchemaNotFound))
+                        || error.downcast_ref::<Diagnostic>().is_some_and(|d| matches!(d.state,
+                            SqlState::UNDEFINED_OBJECT | SqlState::UNDEFINED_FUNCTION | SqlState::INVALID_SCHEMA_NAME
+                            | SqlState::AMBIGUOUS_FUNCTION | SqlState::SYNTAX_ERROR | SqlState::INVALID_PARAMETER_VALUE))
+                    {
+                        Ok(ScalarValue::NULL)
+                    } else {
+                        Err(error)
+                    }
+                })
+            }
             (ObjectId(Oid::REGCLASS), [name]) => {
                 let oid = binding::catalog::regclass_input(self.access.resolver()?, text_arg(name)?)?;
                 Ok(ScalarValue::bigint(oid.into()))

@@ -879,7 +879,13 @@ pub fn input_type(catalog: &dyn Builtins, raw: &str) -> error::Result<(Oid, i32)
     })?;
     let schema = spec.schema.as_deref();
     let oid = cast_type_oid(catalog, schema, &spec.name)?;
-    let modifier = if let Some(builtin) = Oid::as_builtin(oid) {
+    // Only the SQL keyword BIT implies length one. A quoted or qualified
+    // catalog name denotes the underlying type without a length modifier.
+    let modifier = if oid == Oid::BIT && spec.modifiers.is_empty()
+        && (schema.is_some() || raw.trim_start().starts_with('"'))
+    {
+        -1
+    } else if let Some(builtin) = Oid::as_builtin(oid) {
         builtin_declaration(builtin, &spec.name, &spec.modifiers)?.typmod()
     } else if spec.modifiers.is_empty() {
         -1
