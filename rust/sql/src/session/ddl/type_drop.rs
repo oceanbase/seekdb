@@ -18,6 +18,36 @@ use super::{missing_object, Notices};
 use catalog::{Oid, Resolver, TableName};
 use sql_error::{Diagnostic, SqlState};
 
+pub(super) fn signature_exists(
+    resolver: Resolver<'_, '_>, mut node: &parser::Node, notices: &mut Notices,
+) -> error::Result<bool> {
+    while let Some(parser::CollectionChildren::Array(element)) = node.collection_children() {
+        node = element;
+    }
+    let Some((schema, table)) = parser::expression::declared_type_name(node) else { return Ok(true) };
+    let name = TableName { schema: schema.unwrap_or_default(), table };
+    Ok(lookup(resolver, name, true, notices)?.is_some())
+}
+
+/// IF EXISTS uses the parsed type spelling, including system schema
+/// qualification introduced by SQL aliases, before lookup normalizes it.
+pub(super) fn signature_label(
+    resolver: Resolver<'_, '_>, mut node: &parser::Node, oid: Oid,
+) -> Result<String, catalog::Error> {
+    let mut suffix = String::new();
+    while let Some(parser::CollectionChildren::Array(element)) = node.collection_children() {
+        node = element;
+        suffix.push_str("[]");
+    }
+    let Some((schema, name)) = parser::expression::declared_type_name(node) else {
+        return resolver.format_type(oid, None);
+    };
+    Ok(match (schema, node.as_text()) {
+        (None, _) | (Some("pg_catalog"), b"text" | b"bool" | b"date") => format!("{name}{suffix}"),
+        (Some(ns), _) => format!("{ns}.{name}{suffix}"),
+    })
+}
+
 pub(super) fn lookup(
     resolver: Resolver<'_, '_>,
     name: TableName<'_>,

@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE left_input(k int);
+CREATE TABLE right_input(k int);
+CREATE VIEW correlated AS SELECT * FROM left_input x WHERE EXISTS (SELECT 1 FROM right_input WHERE x.k=right_input.k);
+ALTER TABLE right_input RENAME TO x;
+SELECT pg_get_viewdef('correlated',true) LIKE '%FROM x x_1%WHERE x.k = x_1.k%' AS distinct_names;
+INSERT INTO left_input VALUES (1), (2);
+INSERT INTO x VALUES (1);
+SELECT * FROM correlated;
+CREATE VIEW inferred AS SELECT 'text'::unknown AS s, NULL AS n;
+SELECT s, n IS NULL AS missing FROM inferred;
+DROP VIEW inferred, correlated;
+DROP TABLE left_input, x;

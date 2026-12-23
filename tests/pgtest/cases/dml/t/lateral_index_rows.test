@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TEMP TABLE page_owners(k int, x int);
+CREATE TEMP TABLE members (id int, tag text);
+CREATE INDEX member_id ON members (id);
+INSERT INTO page_owners VALUES (1,11),(2,22);
+INSERT INTO members VALUES (10,'one'),(10,'two'),(NULL,'three'),(-1,'four');
+ANALYZE page_owners;
+INSERT INTO members SELECT g,repeat('x',400) FROM generate_series(1,512) g;
+VACUUM members;
+ANALYZE members;
+EXPLAIN (COSTS OFF) SELECT * FROM page_owners o LEFT JOIN LATERAL (SELECT o.x FROM members m UNION ALL (VALUES(1))) ON true LIMIT 1;
+SELECT o.k, s.x, count(*) FROM page_owners o LEFT JOIN LATERAL (SELECT o.x FROM members m UNION ALL (VALUES(1))) s ON true GROUP BY o.k,s.x ORDER BY o.k,s.x;
+SELECT * FROM page_owners o LEFT JOIN LATERAL (SELECT o.x FROM members m UNION ALL (VALUES(1))) ON true LIMIT 1;
+SELECT * FROM page_owners o LEFT JOIN LATERAL (SELECT m.id FROM members m UNION ALL (VALUES(1))) s ON true ORDER BY o.k,s.id LIMIT 4;
+TRUNCATE members;
+SELECT * FROM page_owners o LEFT JOIN LATERAL (SELECT o.x FROM members m UNION ALL (VALUES(1))) ON true ORDER BY o.k;

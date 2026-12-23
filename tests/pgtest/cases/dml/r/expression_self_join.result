@@ -1,0 +1,23 @@
+QUERY PLAN
+Seq Scan on measures r
+  Filter: ((g IS NOT NULL) AND ((k * k) = 1))
+k	g	k	g
+1	5	1	5
+QUERY PLAN
+Nested Loop
+  Join Filter: (l.g = r.g)
+  ->  Seq Scan on measures l
+        Filter: ((k * k) = 4)
+  ->  Materialize
+        ->  Seq Scan on measures r
+              Filter: ((k * k) = 1)
+k	g	k	g
+-2	5	1	5
+k	g	k	g
+1	5	1	5
+-2	5	-2	5
+k	g	k	g
+1	3	1	3
+1	3	-1	3
+-1	3	1	3
+-1	3	-1	3

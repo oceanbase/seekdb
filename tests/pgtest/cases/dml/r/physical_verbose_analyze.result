@@ -1,0 +1,15 @@
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: sum(demo.k), max(demo.k)
+  ->  Seq Scan on pg_temp.demo (actual rows=2.00 loops=1)
+        Output: demo.k, demo.k
+report_totals
+Aggregate (actual rows=1.00 loops=1)
+  Output: sum(demo.k), max(demo.k)
+  ->  Seq Scan on pg_temp.demo (actual rows=2.00 loops=1)
+        Output: demo.k, demo.k
+report_dynamic
+Aggregate (actual rows=1.00 loops=1)
+  Output: sum(demo.k), max(demo.k)
+  ->  Seq Scan on pg_temp.demo (actual rows=2.00 loops=1)
+        Output: demo.k, demo.k

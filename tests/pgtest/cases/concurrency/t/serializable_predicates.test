@@ -1,0 +1,49 @@
+--disable_query_log
+CREATE TABLE seats(id int PRIMARY KEY, occupied bool);
+CREATE TABLE ledger(id int PRIMARY KEY);
+--connect peer
+SET default_transaction_isolation = 'serializable';
+SHOW default_transaction_isolation;
+SET synchronous_commit = off;
+BEGIN;
+SELECT count(*) AS available FROM seats WHERE id BETWEEN 10 AND 20;
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT count(*) AS available FROM seats WHERE id BETWEEN 10 AND 20;
+INSERT INTO seats VALUES(11,true);
+--switch peer
+INSERT INTO seats VALUES(12,true);
+--switch default
+COMMIT;
+--switch peer
+--error 40001
+COMMIT;
+SELECT * FROM seats;
+BEGIN;
+SELECT occupied FROM seats WHERE id=11;
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+UPDATE seats SET occupied=false WHERE id=11;
+COMMIT;
+--switch peer
+SELECT occupied FROM seats WHERE id=11;
+INSERT INTO ledger VALUES (1);
+COMMIT;
+SELECT occupied FROM seats WHERE id=11;
+BEGIN;
+SELECT count(*) AS existing FROM seats;
+SAVEPOINT discard_change;
+INSERT INTO ledger VALUES (2);
+ROLLBACK TO discard_change;
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT count(*) AS existing FROM ledger;
+INSERT INTO seats VALUES(13,true);
+COMMIT;
+--switch peer
+COMMIT;
+SELECT * FROM seats ORDER BY id;
+SELECT * FROM ledger ORDER BY id;
+--disconnect peer
+--switch default
+DROP TABLE seats,ledger;

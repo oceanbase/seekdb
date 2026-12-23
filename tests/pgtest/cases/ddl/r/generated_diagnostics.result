@@ -1,0 +1,7 @@
+self [A generated column cannot reference another generated column.]
+sibling [A generated column cannot reference another generated column.]
+whole [This would cause the generated column to depend on its own value.]
+b
+2
+b	c
+12 sec	item 12

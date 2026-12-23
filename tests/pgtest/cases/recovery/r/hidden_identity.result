@@ -1,0 +1,10 @@
+reused_on_rewrite
+0
+reused_on_truncate
+0
+k	same_id
+1	t
+2	t
+3	t
+rows_after_restart	distinct_ids
+4	4

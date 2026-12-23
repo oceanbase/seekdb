@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE diag_parent (k int, label text);
+CREATE TABLE diag_child (flag int) INHERITS (diag_parent);
+--error 42P07
+ALTER TABLE diag_child RENAME TO diag_parent;
+--error 42701
+ALTER TABLE diag_parent RENAME COLUMN k TO flag;
+--error 42601
+ALTER TABLE diag_child;
+--error 42601
+SELECT DISTINCT FROM diag_child;
+--error 0A000
+SELECT k FROM diag_child GROUP BY k FOR SHARE;
+--error 0A000
+SELECT 1 FROM diag_child GROUP BY GROUPING SETS (()) FOR NO KEY UPDATE;
+--error 42601
+DROP OPERATOR + (integer);
+--error 42704
+DROP OPERATOR + (absent_type, integer);
+--error 42601
+DROP AGGREGATE missing_agg;
+--error 42704
+DROP AGGREGATE missing_agg (absent_type);
+SELECT count(*) FROM diag_child;
+DROP TABLE diag_child,diag_parent;
+COMMIT;
+ROLLBACK;
+--error 42P13
+CREATE AGGREGATE missing_input (sfunc=int4inc, stype=int4, initcond='0');
+--error 42883
+CREATE AGGREGATE mismatched_transition (sfunc=int4pl, basetype=bigint, stype=int4);
+--error 42804
+CREATE AGGREGATE mismatched_result (basetype=text, sfunc=texteq, stype=text);
+--error 42883
+CREATE AGGREGATE mismatched_final (basetype=int4, sfunc=int4pl, stype=int4, finalfunc=int2um);

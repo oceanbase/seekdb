@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create temp table item (id int primary key, enabled boolean);
+create temp table detail (id int primary key, parent_id int, ok boolean);
+create temp table request (id int primary key, item_id int);
+insert into item values (11,true),(12,false);
+insert into detail values (21,11,true),(22,12,false),(23,99,true),(24,11,null);
+insert into request values (31,21),(32,22),(33,23),(34,24),(35,null);
+explain (costs off) select r.id from request r left join (select d.*, d.ok and eligible.present as accepted from detail d left join (select i.*,i.id is not null as present from item i) eligible on d.parent_id=eligible.id) checked on r.item_id=checked.id where r.id=31 and checked.accepted;
+select r.id from request r left join (select d.*, d.ok and eligible.present as accepted from detail d left join (select i.*,i.id is not null as present from item i) eligible on d.parent_id=eligible.id) checked on r.item_id=checked.id where r.id=31 and checked.accepted;
+select r.id from request r left join (select d.*, d.ok and eligible.present as accepted from detail d left join (select i.*,i.id is not null as present from item i) eligible on d.parent_id=eligible.id) checked on r.item_id=checked.id where r.id=32 and checked.accepted;
+select r.id from request r left join (select d.*, d.ok and eligible.present as accepted from detail d left join (select i.*,i.id is not null as present from item i) eligible on d.parent_id=eligible.id) checked on r.item_id=checked.id where r.id=33 and checked.accepted;
+select r.id from request r left join (select d.*, d.ok and eligible.present as accepted from detail d left join (select i.*,i.id is not null as present from item i) eligible on d.parent_id=eligible.id) checked on r.item_id=checked.id where r.id=34 and checked.accepted;
+select r.id from request r left join (select d.*, d.ok and eligible.present as accepted from detail d left join (select i.*,i.id is not null as present from item i) eligible on d.parent_id=eligible.id) checked on r.item_id=checked.id where r.id=35 and checked.accepted;
+select r.id from request r left join (select d.*, d.ok or eligible.present as accepted from detail d left join (select i.*,i.id is not null as present from item i) eligible on d.parent_id=eligible.id) checked on r.item_id=checked.id where r.id=33 and checked.accepted;
+create temp table copies (id int);
+insert into copies values (11),(11),(12),(null);
+select r.id from request r left join (select d.*, d.ok and eligible.present as accepted from detail d left join (select i.*,i.id is not null as present from copies i) eligible on d.parent_id=eligible.id) checked on r.item_id=checked.id where r.id=31 and checked.accepted;
+rollback;

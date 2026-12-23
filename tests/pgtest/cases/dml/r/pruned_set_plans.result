@@ -1,0 +1,95 @@
+QUERY PLAN
+Unique
+  Output: t1.a
+  ->  Sort
+        Output: t1.a
+        Sort Key: t1.a
+        ->  HashSetOp Except
+              Output: t1.a
+              ->  Append
+                    ->  Seq Scan on pg_temp.buckets t2
+                          Output: t2.b
+                    ->  Seq Scan on pg_temp.buckets t1
+                          Output: t1.a
+QUERY PLAN
+HashAggregate
+  Output: t1.a
+  Group Key: t1.a
+  ->  HashSetOp Intersect All
+        Output: t1.a
+        ->  Append
+              ->  Seq Scan on pg_temp.buckets t1
+                    Output: t1.a
+                    Filter: (t1.a = 1)
+              ->  Seq Scan on pg_temp.buckets t2
+                    Output: t2.b
+                    Filter: (t2.b = 1)
+QUERY PLAN
+Unique
+  Output: t1.a
+  ->  Sort
+        Output: t1.a
+        Sort Key: t1.a
+        ->  SetOp Intersect All
+              Output: t1.a
+              ->  Merge Append
+                    Sort Key: t1.a
+                    ->  Sort
+                          Output: t1.a
+                          Sort Key: t1.a
+                          ->  Seq Scan on pg_temp.buckets t1
+                                Output: t1.a
+                                Filter: (t1.a = 1)
+                    ->  Sort
+                          Output: t2.b
+                          Sort Key: t2.b
+                          ->  Seq Scan on pg_temp.buckets t2
+                                Output: t2.b
+                                Filter: (t2.b = 1)
+QUERY PLAN
+Sort
+  Output: buckets.b
+  Sort Key: buckets.b
+  ->  HashAggregate
+        Output: buckets.b
+        Group Key: buckets.b
+        ->  Seq Scan on pg_temp.buckets
+              Output: buckets.b
+QUERY PLAN
+Sort
+  Output: a
+  Sort Key: a
+  ->  Result
+        Output: a
+        One-Time Filter: false
+QUERY PLAN
+Sort
+  Output: b
+  Sort Key: b
+  ->  Result
+        Output: b
+        One-Time Filter: false
+QUERY PLAN
+Sort
+  Output: buckets.a
+  Sort Key: buckets.a
+  ->  Seq Scan on pg_temp.buckets
+        Output: buckets.a
+QUERY PLAN
+HashSetOp Except
+  Output: (t1.a)::numeric
+  ->  Append
+        ->  Result
+              One-Time Filter: false
+        ->  Result
+              Output: (t1.a)::numeric
+              ->  Seq Scan on pg_temp.buckets t1
+                    Output: t1.a, t1.b, t1.c
+QUERY PLAN
+Sort (actual rows=0.00 loops=1)
+  Sort Key: a
+  Sort Method: heapsort  Memory: 0kB
+  ->  Result (actual rows=0.00 loops=1)
+        One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Command":"Except","Node Type":"SetOp","Output":["(t1.a)::numeric"],"Plans":[{"Actual Loops":1,"Actual Rows":10000.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Parent Relationship":"Member"},{"Actual Loops":1,"Actual Rows":10000.0,"Node Type":"Result","Output":["(t1.a)::numeric"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":10000.0,"Alias":"t1","Node Type":"Seq Scan","Output":["t1.a","t1.b","t1.c"],"Parent Relationship":"Outer","Relation Name":"buckets","Schema":"pg_temp"}]}]}],"Strategy":"Hashed"}}]

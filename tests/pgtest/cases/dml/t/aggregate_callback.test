@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE FUNCTION u_step(int,int) RETURNS int LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1 + $2';
+CREATE FUNCTION u_end(int) RETURNS int LANGUAGE SQL IMMUTABLE AS 'SELECT coalesce($1, -1) * 2';
+CREATE AGGREGATE u_sum(int) (stype=int,sfunc=u_step);
+CREATE AGGREGATE u_plus(int) (stype=int,sfunc=int4pl,initcond='10',finalfunc=u_end);
+CREATE AGGREGATE u_end_sum(int) (stype=int,sfunc=u_step,finalfunc=u_end);
+CREATE TEMP TABLE nums(g int, i int, v int);
+INSERT INTO nums VALUES (1,1,1),(1,2,NULL),(1,3,3),(2,4,NULL),(3,5,8);
+SELECT g,u_sum(v),u_plus(v),u_end_sum(v) FROM nums GROUP BY g ORDER BY g;
+SELECT u_sum(v),u_plus(v),u_end_sum(v) FROM nums WHERE false;
+SELECT u_sum(v) FILTER (WHERE i<3),u_plus(v) FILTER (WHERE i>3) FROM nums;
+SELECT i,u_sum(v) OVER (ORDER BY i),u_plus(v) OVER (PARTITION BY g ORDER BY i) FROM nums ORDER BY i;
+ROLLBACK;

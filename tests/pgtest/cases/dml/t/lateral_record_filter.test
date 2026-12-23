@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table lefts(k int);
+create temp table rhs(z int);
+insert into lefts values (1),(2),(3),(4),(5);
+insert into rhs values (null),(8);
+vacuum lefts;
+vacuum rhs;
+explain (verbose, costs off) select * from
+ (select v.k from lefts a left join (lefts b cross join lefts c) j on true
+  left join lateral (select j as k from lefts d) v on true where v.k::text is not null) s;
+select a.k, v.k from lefts a left join (rhs b cross join rhs c) j on a.k=1
+  left join lateral (select j as k from rhs d) v on true where v.k::text is not null order by v.k::text;
+truncate rhs;
+select count(*) from lefts a left join (lefts b cross join lefts c) j on true
+  left join lateral (select j as k from rhs d) v on true where v.k::text is not null;

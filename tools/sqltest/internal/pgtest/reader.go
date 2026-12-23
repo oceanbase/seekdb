@@ -38,7 +38,7 @@ type statement struct {
 
 func space(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 func comment(s string) bool {
-	return strings.HasPrefix(s, "#") || strings.HasPrefix(s, "--") && (len(s) == 2 || space(s[2]))
+	return strings.HasPrefix(s, "#") && !strings.HasPrefix(s, "#>") || strings.HasPrefix(s, "--") && (len(s) == 2 || space(s[2]))
 }
 
 func (r *reader) consume(n int) string {

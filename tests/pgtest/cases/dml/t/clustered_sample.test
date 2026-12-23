@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TABLE population(k text, n integer, PRIMARY KEY(k,n));
+INSERT INTO population SELECT 'group'||(i%7)::text,i FROM generate_series(1,1024) AS t(i);
+SELECT count(*) FROM population TABLESAMPLE SYSTEM(0);
+SELECT count(*) FROM population TABLESAMPLE SYSTEM(100);
+SELECT count(*) FROM population TABLESAMPLE BERNOULLI(100);
+CREATE TABLE chosen AS SELECT n FROM population TABLESAMPLE BERNOULLI(50) REPEATABLE(27);
+SELECT count(*) BETWEEN 300 AND 700 AS mixed FROM chosen;
+--kill
+--start
+SELECT count(*) AS differences FROM
+ (SELECT n FROM population TABLESAMPLE BERNOULLI(50) REPEATABLE(27)
+  EXCEPT SELECT n FROM chosen) AS missing;
+SELECT count(*) AS differences FROM
+ (SELECT n FROM chosen EXCEPT
+  SELECT n FROM population TABLESAMPLE BERNOULLI(50) REPEATABLE(27)) AS extra;
+DROP TABLE population,chosen;

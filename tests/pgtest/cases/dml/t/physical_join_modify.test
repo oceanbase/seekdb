@@ -1,0 +1,18 @@
+--disable_query_log
+create table jw_dst(k int primary key, n int, x int);
+create table jw_src(k int, v int);
+insert into jw_dst values(1,100,0),(2,200,0),(3,300,0);
+insert into jw_src values(1,7),(1,7),(2,3),(4,5);
+explain (verbose,costs off) update jw_dst d set n=d.n+s.v from jw_src s where d.k=s.k returning d.k,d.n;
+explain (verbose,costs off,format json) update jw_dst d set n=d.n+s.v from jw_src s where d.k=s.k returning d.k,d.n;
+select k,coalesce(n,-1) as n,coalesce(x,-1) as x from jw_dst order by k;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off,format json) update jw_dst d set n=d.n+s.v from jw_src s where d.k=s.k returning d.k,d.n;
+select k,coalesce(n,-1) as n,coalesce(x,-1) as x from jw_dst order by k;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) delete from jw_dst d using jw_src s where d.k=s.k and s.v=7 returning d.k;
+select k,coalesce(n,-1) as n,coalesce(x,-1) as x from jw_dst order by k;
+explain (verbose,costs off) update jw_dst d set (n,x)=(select v,k from jw_src s where s.k=d.k) where current_user=session_user;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) update jw_dst d set (n,x)=(select v,k from jw_src s where s.k=d.k) where current_user<>session_user;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) update jw_dst d set (n,x)=(select v,k from jw_src s where s.k=d.k) where current_user=session_user;
+select k,coalesce(n,-1) as n,coalesce(x,-1) as x from jw_dst order by k;
+drop table jw_dst;
+drop table jw_src;

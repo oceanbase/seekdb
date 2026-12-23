@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE branch_lab (id int) PARTITION BY RANGE (id);
+CREATE TABLE branch_lo PARTITION OF branch_lab FOR VALUES FROM (0) TO (10);
+CREATE TABLE branch_hi PARTITION OF branch_lab FOR VALUES FROM (10) TO (20);
+SELECT rel.relname, ext.cnt FROM pg_class rel CROSS JOIN LATERAL
+ (SELECT count(*) AS cnt FROM pg_partition_tree(rel.oid)) ext
+ WHERE rel.relname IN ('branch_hi', 'branch_lab') ORDER BY 1;
+SELECT rel.relname, ns.nspname, ext.cnt FROM pg_class rel JOIN pg_namespace ns ON ns.oid=rel.relnamespace CROSS JOIN LATERAL
+ (SELECT count(*) AS cnt FROM pg_partition_tree(rel.oid)) ext
+ WHERE rel.relname IN ('branch_lo', 'branch_lab') ORDER BY 1;
+SELECT a.attname,v.n FROM pg_attribute a CROSS JOIN LATERAL
+ (SELECT a.attnum AS n) v WHERE a.attrelid='branch_lab'::regclass AND a.attnum>0;
+SELECT relname FROM pg_class NATURAL JOIN (SELECT 'branch_lab'::name AS relname, 8 AS _revision) s;
+--error 42703
+SELECT _revision FROM pg_class LIMIT 1;
+--error 42703
+SELECT _generation FROM pg_class LIMIT 1;
+--error 42703
+SELECT _key FROM pg_attribute LIMIT 1;
+--error 42703
+SELECT _missing FROM pg_attribute LIMIT 1;
+CREATE TEMP TABLE leaf_probe (n int);
+INSERT INTO leaf_probe VALUES(7);
+SELECT n, _rowid IS NOT NULL AS has_rowid, tableoid IS NOT NULL AS has_table FROM leaf_probe;
+SELECT * FROM leaf_probe;
+DROP TABLE branch_lab;

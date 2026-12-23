@@ -1,0 +1,11 @@
+a	b	k
+1	12	1
+tableoid	a	b	k
+b2	2	12	1
+tableoid	a	b
+b2	2	12
+b2	3	33
+a	b	k
+1	11	1
+tableoid	a	b
+b2	3	33

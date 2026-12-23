@@ -1,0 +1,39 @@
+k	qty	stamp
+1	5	2
+2	9	0
+advance_counters
+NULL
+k	qty	stamp
+1	15	2
+2	7	0
+analyzed	parsed	definition
+t	t	CREATE OR REPLACE FUNCTION public.advance_counters()
+ RETURNS void
+ LANGUAGE sql
+BEGIN ATOMIC
+ WITH changed AS (
+          UPDATE totals AS totals_1 SET units = (totals_1.units + 10)
+           WHERE (totals_1.k = 1)
+           RETURNING old.k,
+             old.units AS qty,
+             old.stamp,
+             new.k,
+             new.units AS qty,
+             new.stamp
+         )
+  UPDATE totals SET units = (totals.units - 2)
+   WHERE (totals.k = 2)
+   RETURNING WITH (OLD AS before, NEW AS after) before.units AS qty,
+     after.units AS qty,
+     before.*::totals AS before,
+     (before.units <> after.units),
+     ( SELECT count(*) AS count
+            FROM totals totals_1
+           WHERE (totals_1.k = after.stamp)) AS count;
+END
+
+advance_counters
+NULL
+k	units	stamp
+1	25	2
+2	5	0

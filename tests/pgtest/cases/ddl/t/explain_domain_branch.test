@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE DOMAIN branch_key AS int;
+CREATE SEQUENCE branch_calls;
+--delimiter //
+CREATE FUNCTION branch_value(branch_key) RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+  IF $1::int < 0 THEN
+    RETURN -1;
+  ELSIF $1::int = 0 THEN
+    RETURN nextval('branch_calls');
+  ELSIF 1 / $1::int > 0 THEN
+    RETURN 10;
+  ELSE
+    RETURN 20;
+  END IF;
+END $$//
+--delimiter ;
+EXPLAIN (COSTS OFF) SELECT branch_value(0::branch_key);
+SELECT nextval('branch_calls') AS after_plain;
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT branch_value(0::branch_key);
+SELECT nextval('branch_calls') AS after_analyze;
+SELECT branch_value(-1::branch_key) AS negative, branch_value(1::branch_key) AS positive, branch_value(NULL::branch_key) AS fallback;
+DROP FUNCTION branch_value(branch_key);
+DROP SEQUENCE branch_calls;
+DROP DOMAIN branch_key;

@@ -1,0 +1,6 @@
+conname	obj_description
+c1	random commentary
+row
+(11)
+Warnings:
+NOTICE	00000	drop cascades to type dcomptype

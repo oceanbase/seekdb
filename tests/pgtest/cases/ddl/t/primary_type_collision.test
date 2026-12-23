@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE rekey (code text, payload int, tenant int, CONSTRAINT pk_rekey PRIMARY KEY (tenant,code) INCLUDE(payload));
+CREATE INDEX rekey_v ON rekey(payload);
+INSERT INTO rekey VALUES ('01',10,1),('1',11,1),('01',12,2);
+--error 23505
+ALTER TABLE rekey ALTER COLUMN code TYPE bigint USING code::bigint;
+SELECT tenant,code,payload FROM rekey ORDER BY tenant,code;
+DELETE FROM rekey WHERE payload=11;
+ALTER TABLE rekey ALTER COLUMN code TYPE bigint USING code::bigint;
+--error 23505
+INSERT INTO rekey VALUES (1,100,1);
+CREATE TABLE rekey_copy (LIKE rekey INCLUDING ALL);
+INSERT INTO rekey_copy SELECT * FROM rekey;
+--kill
+--start
+SELECT relname,relfilenode FROM pg_class WHERE relname IN ('pk_rekey','rekey_copy_pkey') ORDER BY relname;
+SELECT indkey,indnkeyatts FROM pg_index WHERE indexrelid='pk_rekey'::regclass;
+SET enable_seqscan=off;
+SELECT tenant,code,payload FROM rekey WHERE payload=12;
+SELECT tenant,code,payload FROM rekey_copy WHERE tenant=1 AND code=1;
+ALTER TABLE rekey DROP COLUMN payload;
+INSERT INTO rekey VALUES (1,1);
+SELECT tenant,code FROM rekey ORDER BY tenant;
+DROP TABLE rekey, rekey_copy;

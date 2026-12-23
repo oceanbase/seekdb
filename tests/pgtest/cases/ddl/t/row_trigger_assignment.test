@@ -1,0 +1,61 @@
+--disable_query_log
+CREATE TABLE jobs(id int PRIMARY KEY, state text, count_value int NOT NULL CHECK (count_value >= 0), extra jsonb);
+CREATE UNIQUE INDEX job_counter ON jobs(count_value);
+INSERT INTO jobs VALUES(1,'ready',1,'{"a":1}'),(2,'ready',4,'{"b":1}');
+--delimiter //
+CREATE FUNCTION adjust_job() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.state IN ('done','closed') AND OLD.state IS DISTINCT FROM NEW.state THEN
+        NEW.extra := NULL;
+        NEW.count_value := OLD.count_value + 1;
+        NEW.count_value = NEW.count_value + 1;
+    END IF;
+    RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER adjust BEFORE UPDATE OF state ON jobs FOR EACH ROW EXECUTE FUNCTION adjust_job();
+BEGIN;
+UPDATE jobs SET state='done' WHERE id=1 RETURNING id,state,count_value,extra;
+SELECT id FROM jobs WHERE count_value=3;
+ROLLBACK;
+SELECT * FROM jobs ORDER BY id;
+UPDATE jobs SET state='done' WHERE id=1 RETURNING id,state,count_value,extra;
+UPDATE jobs SET state='done', extra='{}' WHERE id=1 RETURNING id,state,count_value,extra;
+--delimiter //
+CREATE OR REPLACE FUNCTION adjust_job() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.state = 'clear' THEN
+        NEW.count_value := NULL;
+    ELSE
+        NEW.count_value := NEW.count_value - 1;
+    END IF;
+    RETURN NEW;
+END;
+$$//
+--delimiter ;
+--error 23505
+UPDATE jobs SET state='closed' WHERE id=2;
+--error 23502
+UPDATE jobs SET state='clear' WHERE id=1;
+--error 23514
+UPDATE jobs SET state='closed',count_value=0 WHERE id=1;
+UPDATE jobs SET extra='{"d":1}' WHERE id=2;
+--kill
+--start
+UPDATE jobs SET state='closed' WHERE id=1 RETURNING id,state,count_value,extra;
+SELECT * FROM jobs ORDER BY id;
+--delimiter //
+CREATE FUNCTION reject_counter_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER reject_counter BEFORE UPDATE OF count_value ON jobs FOR EACH ROW EXECUTE FUNCTION reject_counter_change();
+UPDATE jobs SET state='again' WHERE id=1 RETURNING id,state,count_value;
+UPDATE jobs SET count_value=20 WHERE id=2;
+SELECT * FROM jobs ORDER BY id;
+DROP TABLE jobs;
+DROP FUNCTION reject_counter_change();
+DROP FUNCTION adjust_job();

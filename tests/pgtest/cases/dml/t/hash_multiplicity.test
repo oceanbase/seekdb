@@ -1,0 +1,17 @@
+--disable_query_log
+BEGIN;
+SET LOCAL work_mem='64kB';
+SET LOCAL enable_mergejoin=off;
+CREATE TEMP TABLE hm_probe (a int, x text);
+CREATE TEMP TABLE hm_build (b int, y int);
+CREATE INDEX ON hm_probe(a);
+INSERT INTO hm_probe VALUES(1,'a'),(1,'b'),(2,'a'),(NULL,'n'),(4,'d');
+INSERT INTO hm_build VALUES(1,2),(1,3),(2,4),(2,5),(NULL,8),(3,NULL);
+SELECT count(*) FROM hm_probe p, hm_build h WHERE p.a=h.b AND h.y%2=0;
+SELECT count(*) FROM hm_probe p, hm_build h WHERE h.b=p.a AND h.y%2=0 AND h.y>2;
+SELECT count(*) FROM hm_probe p, hm_build h WHERE p.a=h.b AND p.x='b';
+SELECT count(*),sum(h.y) FROM hm_probe p, hm_build h WHERE p.a=h.b AND h.y%2=0;
+INSERT INTO hm_build SELECT 1,n FROM generate_series(1,4096) n;
+SELECT count(*) FROM hm_probe p, hm_build h WHERE p.a=h.b AND h.y%2=0;
+SELECT count(*) FROM hm_probe p, hm_build h WHERE p.a=h.b AND h.y<0;
+ROLLBACK;

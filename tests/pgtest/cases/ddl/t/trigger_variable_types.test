@@ -1,0 +1,26 @@
+--disable_query_log
+begin;
+create table "MixedCase" (i int);
+create table seen_names (n serial, which_name text, kind text, phase text, operation text, schema_name text, table_name text, rel_name text, rel_ok bool, nargs integer, first_arg text);
+create table seen_types (na text, op text, wt text, lv text, ns text, tbl text, rel text, relid text, argc text, argv text);
+--delimiter //
+create function see_names() returns trigger language plpgsql as $$
+begin
+ insert into seen_names(which_name,kind,phase,operation,schema_name,table_name,rel_name,rel_ok,nargs,first_arg)
+ values(tg_name,tg_level,tg_when,tg_op,tg_table_schema,tg_table_name,tg_relname,tg_relid='"MixedCase"'::regclass,tg_nargs,tg_argv[0]);
+ insert into seen_types values(pg_typeof(tg_name)::text,pg_typeof(tg_op)::text,pg_typeof(tg_when)::text,pg_typeof(tg_level)::text,pg_typeof(tg_table_schema)::text,pg_typeof(tg_table_name)::text,pg_typeof(tg_relname)::text,pg_typeof(tg_relid)::text,pg_typeof(tg_nargs)::text,pg_typeof(tg_argv)::text);
+ if tg_level='STATEMENT' then return null; end if;
+ return new;
+end; $$//
+--delimiter ;
+create trigger "BeforeOne" before insert on "MixedCase" for each row execute function see_names();
+create trigger "AfterTwo" after insert on "MixedCase" for each row execute function see_names('hi','there');
+create trigger count_it after insert on "MixedCase" for each statement execute function see_names();
+insert into "MixedCase" values(1);
+create view dispatch as select 42 as i;
+create trigger "WriteView" instead of insert on dispatch for each row execute function see_names('view');
+insert into dispatch values(9) returning i;
+select * from "MixedCase" order by i;
+select * from seen_names order by n;
+select distinct * from seen_types;
+rollback;

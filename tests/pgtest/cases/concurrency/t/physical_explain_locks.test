@@ -1,0 +1,32 @@
+--disable_query_log
+create table jobs(id int primary key, priority int);
+insert into jobs values(1,7),(2,7),(3,9);
+analyze jobs;
+--connect peer
+set lock_timeout='300ms';
+--switch default
+begin;
+explain (costs off) select id from jobs for update;
+explain (format json) select id from jobs for update;
+--switch peer
+select id from jobs order by id for update nowait;
+--switch default
+explain (analyze,timing off,summary off,buffers off,costs off) select id from jobs where id=1 for update;
+--switch peer
+--error 55P03
+select id from jobs where id=1 for update nowait;
+explain (analyze,timing off,summary off,buffers off,costs off) select id from jobs for update skip locked;
+explain (analyze,format json) select id from jobs for update skip locked;
+--error 55P03
+explain (analyze,format json) select id from jobs where id=1 for update nowait;
+--switch default
+rollback;
+begin;
+explain (analyze,format json) select id from jobs for update limit 0;
+--switch peer
+select id from jobs order by id for update nowait;
+--switch default
+rollback;
+explain (analyze,timing off,summary off,buffers off,costs off) select priority from jobs order by priority fetch first 1 row with ties;
+select priority from jobs order by priority fetch first 1 row with ties;
+drop table jobs;

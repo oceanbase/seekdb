@@ -1,0 +1,33 @@
+QUERY PLAN
+[{"Plan":{"Alias":"intake","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["intake.k","intake.note"],"Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","'user'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"intake","Schema":"public"}},{"Plan":{"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","'user'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"side","Schema":"public"}}]
+id	note
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"intake","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["intake.k","intake.note"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","'user'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"intake","Schema":"public"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","'user'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"side","Schema":"public"}}]
+QUERY PLAN
+Insert on public.intake (actual rows=2.00 loops=1)
+  Output: intake.k, intake.note
+  ->  Function Scan on pg_catalog.generate_series t (actual rows=2.00 loops=1)
+        Output: t.i, 'hi'::text
+        Function Call: generate_series(5, 6)
+
+Insert on public.side (actual rows=0.00 loops=1)
+  ->  Function Scan on pg_catalog.generate_series t (actual rows=2.00 loops=1)
+        Output: t.i, 'hi'::text
+        Function Call: generate_series(5, 6)
+id	note
+-2	user
+1	user
+3	user
+5	hi
+6	hi
+n	who	id	note
+1	intake	1	user
+2	intake	-2	user
+3	intake	3	user
+4	side	1	user
+5	side	-2	user
+6	side	3	user
+7	intake	5	hi
+8	intake	6	hi
+9	side	5	hi
+10	side	6	hi

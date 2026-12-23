@@ -1,0 +1,155 @@
+QUERY PLAN
+Limit
+  Output: steps.n
+  CTE steps
+    ->  Recursive Union
+          Output: n
+          Distinct: false
+          ->  Result
+                Output: 1
+          ->  Result
+                Output: (steps.n + 1)
+                ->  WorkTable Scan on steps
+                      Output: steps.n
+                      Filter: (steps.n < 4)
+  ->  CTE Scan on steps
+        Output: steps.n
+QUERY PLAN
+CTE Scan on steps
+  CTE steps
+    ->  Recursive Union
+          Distinct: true
+          ->  Values Scan on "*VALUES*"
+          ->  Result
+                ->  WorkTable Scan on steps
+                      Filter: (n < 4)
+QUERY PLAN
+CTE Scan on steps
+  Output: steps.n
+  CTE steps
+    ->  Recursive Union
+          Output: n
+          Distinct: true
+          ->  Values Scan on "*VALUES*"
+                Output: "*VALUES*".column1
+          ->  Result
+                Output: (steps.n + 1)
+                ->  WorkTable Scan on steps
+                      Output: steps.n
+                      Filter: (steps.n < 4)
+QUERY PLAN
+CTE Scan on x
+  Output: x.a
+  CTE x
+    ->  Recursive Union
+          Output: a
+          Distinct: false
+          ->  Values Scan on "*VALUES*"
+                Output: "*VALUES*".column1
+          ->  Result
+                Output: (z.a || z1.a)
+                CTE z
+                  ->  WorkTable Scan on x
+                        Output: x.a
+                ->  Nested Loop
+                      Output: z.a, z1.a
+                      Filter: (length((z.a || z1.a)) < 5)
+                      ->  CTE Scan on z
+                            Output: z.a
+                      ->  CTE Scan on z z1
+                            Output: z1.a
+QUERY PLAN
+Limit (actual rows=3.00 loops=1)
+  CTE steps
+    ->  Recursive Union (actual rows=3.00 loops=1)
+          Distinct: false
+          ->  Result (actual rows=1.00 loops=1)
+          ->  Result (actual rows=1.00 loops=2)
+                ->  WorkTable Scan on steps (actual rows=1.00 loops=2)
+                      Filter: (n < 4)
+  ->  CTE Scan on steps (actual rows=3.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Alias":"steps","CTE Name":"steps","Node Type":"CTE Scan","Output":["steps.n"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Distinct":true,"Node Type":"Recursive Union","Output":["n"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["(steps.n + 1)"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Alias":"steps","CTE Name":"steps","Filter":"(steps.n < 4)","Node Type":"WorkTable Scan","Output":["steps.n"],"Parent Relationship":"Outer","Rows Removed by Filter":0.3333333333333333}]}],"Subplan Name":"CTE steps"}]}}]
+QUERY PLAN
+CTE Scan on x (actual rows=22.00 loops=1)
+  CTE x
+    ->  Recursive Union (actual rows=22.00 loops=1)
+          Distinct: false
+          ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+          ->  Result (actual rows=6.67 loops=3)
+                CTE z
+                  ->  WorkTable Scan on x (actual rows=7.33 loops=3)
+                ->  Nested Loop (actual rows=6.67 loops=3)
+                      Filter: (length((z.a || z1.a)) < 5)
+                      Rows Removed by Filter: 85
+                      ->  CTE Scan on z (actual rows=7.33 loops=3)
+                      ->  CTE Scan on z z1 (actual rows=12.55 loops=22)
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  CTE r
+    ->  Recursive Union (actual rows=1.00 loops=1)
+          Distinct: false
+          ->  Result (actual rows=1.00 loops=1)
+          ->  Result (never executed)
+                ->  WorkTable Scan on r (never executed)
+                      Filter: (n < 4)
+  ->  CTE Scan on r (actual rows=1.00 loops=1)
+QUERY PLAN
+Limit (actual rows=0.00 loops=1)
+  CTE r
+    ->  Recursive Union (actual rows=1.00 loops=1)
+          Distinct: false
+          ->  Result (actual rows=1.00 loops=1)
+          ->  Result (never executed)
+                ->  WorkTable Scan on r (never executed)
+                      Filter: (n < 4)
+  ->  CTE Scan on r (never executed)
+QUERY PLAN
+CTE Scan on r (actual rows=0.00 loops=1)
+  CTE r
+    ->  Recursive Union (actual rows=0.00 loops=1)
+          Distinct: false
+          ->  Result (actual rows=0.00 loops=1)
+                Filter: false
+                Rows Removed by Filter: 1
+          ->  Result (actual rows=0.00 loops=1)
+                ->  WorkTable Scan on r (actual rows=0.00 loops=1)
+                      Filter: (n < 4)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":5.0,"Node Type":"Sort","Output":["b.k"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Distinct":false,"Node Type":"Recursive Union","Output":["n"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1"],"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Node Type":"Result","Output":["(a.n + 1)"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Alias":"a","CTE Name":"a","Filter":"(a.n < 3)","Node Type":"WorkTable Scan","Output":["a.n"],"Parent Relationship":"Outer","Rows Removed by Filter":0.3333333333333333}]}],"Subplan Name":"CTE a"},{"Actual Loops":1,"Actual Rows":5.0,"Distinct":true,"Node Type":"Recursive Union","Output":["k"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","CTE Name":"a","Node Type":"CTE Scan","Output":["a.n"],"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":1.3333333333333333,"Node Type":"Result","Output":["(b.k + 1)"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":1.3333333333333333,"Alias":"b","CTE Name":"b","Filter":"(b.k < 5)","Node Type":"WorkTable Scan","Output":["b.k"],"Parent Relationship":"Outer","Rows Removed by Filter":0.3333333333333333}]}],"Subplan Name":"CTE b"},{"Actual Loops":1,"Actual Rows":5.0,"Alias":"b","CTE Name":"b","Node Type":"CTE Scan","Output":["b.k"],"Parent Relationship":"Outer"}],"Sort Key":["b.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+QUERY PLAN
+CTE Scan on q
+  CTE q
+    ->  Recursive Union
+          Distinct: false
+          ->  Result
+          ->  Result
+                ->  WorkTable Scan on q
+                      Filter: (n < 5)
+nextval
+1
+QUERY PLAN
+CTE Scan on q (actual rows=4.00 loops=1)
+  CTE q
+    ->  Recursive Union (actual rows=4.00 loops=1)
+          Distinct: false
+          ->  Result (actual rows=1.00 loops=1)
+          ->  Result (actual rows=0.75 loops=4)
+                ->  WorkTable Scan on q (actual rows=0.75 loops=4)
+                      Filter: (n < 5)
+                      Rows Removed by Filter: 0
+nextval
+6
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Distinct":false,"Node Type":"Recursive Union","Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"q","CTE Name":"q","Filter":"(n < 10)","Node Type":"WorkTable Scan","Parent Relationship":"Outer","Rows Removed by Filter":0.0}]}],"Subplan Name":"CTE q"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"q","CTE Name":"q","Node Type":"CTE Scan","Parent Relationship":"Outer"}]}}]
+nextval
+9
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  CTE q
+    ->  Recursive Union (actual rows=1.00 loops=1)
+          Distinct: false
+          ->  Result (actual rows=1.00 loops=1)
+          ->  Result (never executed)
+                ->  WorkTable Scan on q (never executed)
+  ->  CTE Scan on q (actual rows=1.00 loops=1)

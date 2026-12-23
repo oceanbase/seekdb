@@ -1,0 +1,11 @@
+--disable_query_log
+create table gen(k int, v int default 42);
+insert into gen(k) values (generate_series(1,3)) returning *;
+insert into gen(k,v) values(generate_series(4,6),default) returning *;
+insert into gen(k,v) values(generate_series(7,8),generate_series(1,3)) returning *;
+insert into gen(k,v) values(generate_series(1,0),55) returning *;
+insert into gen(k) values (unnest(array[20,21])) returning *;
+--error 0A000
+insert into gen(k) values (generate_series(1,3)),(99) returning *;
+select count(*) from gen;
+drop table gen;

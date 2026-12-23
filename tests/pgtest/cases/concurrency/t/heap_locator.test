@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE log_a(k int, title text);
+CREATE TABLE log_b(k int, title text);
+INSERT INTO log_a VALUES(1,'a'),(2,'b'),(3,'c');
+INSERT INTO log_b SELECT * FROM log_a;
+SELECT k,_rowid IS NOT NULL AS located,pg_typeof(_rowid) AS kind FROM log_a ORDER BY k;
+SELECT a.k FROM log_a a JOIN log_a b ON a._rowid=b._rowid ORDER BY a.k;
+--connect peer
+BEGIN;
+SELECT k FROM log_a WHERE k=2 FOR UPDATE;
+SELECT k FROM log_b WHERE k=1 FOR UPDATE;
+--switch default
+BEGIN;
+WITH removed AS (
+  DELETE FROM log_a WHERE _rowid=ANY(ARRAY(SELECT a._rowid FROM log_a a WHERE a.k<=2 FOR UPDATE SKIP LOCKED))
+)
+DELETE FROM log_b WHERE _rowid=ANY(ARRAY(SELECT b._rowid FROM log_b b WHERE b.k<=2 FOR UPDATE SKIP LOCKED));
+SELECT * FROM log_a ORDER BY k;
+SELECT * FROM log_b ORDER BY k;
+ROLLBACK;
+--switch peer
+COMMIT;
+--disconnect peer
+--switch default
+SELECT k FROM log_a ORDER BY k;
+SELECT k FROM log_b ORDER BY k;
+DELETE FROM log_a WHERE _rowid=ANY(ARRAY(SELECT a._rowid FROM log_a a ORDER BY a.k DESC LIMIT 1)) RETURNING k;
+DROP TABLE log_a;
+DROP TABLE log_b;
+CREATE TABLE dup(v text);
+INSERT INTO dup VALUES ('same'), ('same');
+DELETE FROM dup WHERE _rowid = ANY(ARRAY(SELECT _rowid FROM dup LIMIT 1 FOR UPDATE SKIP LOCKED)) RETURNING v;
+SELECT count(*) AS left_over FROM dup;
+UPDATE dup SET v='other' WHERE EXISTS (SELECT 1 FROM dup d WHERE d.v=dup.v) RETURNING v;
+DROP TABLE dup;

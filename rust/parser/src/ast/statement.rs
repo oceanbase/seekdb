@@ -323,6 +323,7 @@ pub enum ViewCheck {
 }
 
 pub struct ViewDefinition<'a> {
+    pub recursive: bool,
     pub temporary: bool,
     pub options: &'a [Node],
     pub relation: &'a Node,
@@ -359,7 +360,9 @@ pub enum TransactionIsolation {
     Serializable,
 }
 
+#[derive(Clone, Copy)]
 pub struct TransactionSetting {
+    pub deferrable: Option<bool>,
     pub scope: VariableScope,
     pub access: TransactionAccess,
     pub isolation: TransactionIsolation,

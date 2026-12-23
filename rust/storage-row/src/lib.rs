@@ -22,6 +22,9 @@ mod version;
 mod write;
 pub use write::{StatementWrite, WriteFailure};
 pub use mutation::{Dml, Mutation, RowData};
+/// Bootstrap root shared by the catalog and transaction metadata codecs.
+pub const METADATA_TABLET: TabletId = TabletId(1);
+
 pub use version::{FrozenRowVersion, FrozenTabletData, ScanRange, TabletId, TxId, WriteTarget};
 pub use layout::{Column, Layout, StorageType};
 pub use encode::{Encoder, Selection, IMAGE_HEADER_BYTES, field_size};
@@ -29,6 +32,13 @@ pub use encode::{Encoder, Selection, IMAGE_HEADER_BYTES, field_size};
 const FORMAT: [u8; 4] = (-1_i32).to_be_bytes();
 const HEADER: usize = 8;
 const INROW_LOB: u32 = 1 << 30;
+
+/// Owned ordered key. Compact integer keys stay inline through the write and scan paths.
+pub type RowKey = smallvec::SmallVec<[u8; 16]>;
+
+/// Sorted, distinct physical keys projected from one base row. Ordinary
+/// indexes produce at most one entry, which stays inline.
+pub type IndexRows = smallvec::SmallVec<[IndexRow; 1]>;
 
 /// Secondary index entries point to the primary key. Covering indexes
 /// append a row image of their non-key columns to that locator.

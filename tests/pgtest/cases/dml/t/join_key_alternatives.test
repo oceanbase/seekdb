@@ -1,0 +1,23 @@
+--disable_query_log
+create temp table driver(a int,b int,c int);
+insert into driver values (1,1,2),(1,null,1),(null,null,null),(4,9,null),(2,3,2);
+create temp table lookup(k int,v int);
+insert into lookup values (1,1),(1,2),(2,3),(null,1);
+create index lookup_idx on lookup(k,v);
+insert into lookup select i,i+1 from generate_series(10,10009) as g(i);
+analyze driver;
+analyze lookup;
+explain (costs off) select count(*) from driver d,lookup l where l.k=d.a or l.k=d.b or l.k=d.c;
+explain (costs off) select count(*) from driver d left join lookup l on l.k=d.a or l.k=d.b;
+select count(*) from driver d,lookup l where l.k=d.a or l.k=d.b or l.k=d.c;
+select count(*) from driver d left join lookup l on l.k=d.a or d.b=l.k or l.k=d.c;
+select count(*) from driver d left join lookup l on l.k=d.a or l.v=d.b;
+select count(*) from driver d left join lookup l on l.k=d.a or l.k=d.b where l.v is null;
+select * from driver d left join lookup l on l.k=d.a or l.k=d.b or l.k=d.c order by a,b,c,k,v;
+select count(*) from driver d left join lookup l on l.k=d.a or l.k=d.b;
+select count(l.v) from driver d left join lookup l on l.k=d.a or d.b=l.k or d.c=l.k;
+select count(*) filter (where l.v>1) from driver d left join lookup l on l.k=d.a or d.b=l.k or d.c=l.k;
+drop index lookup_idx;
+create index lookup_simple on lookup(k);
+select count(*) from driver d,lookup l where l.k=d.a or l.k=d.b or l.k=d.c;
+select count(*) from driver d left join lookup l on l.k=d.a or d.b=l.k or l.k=d.c;

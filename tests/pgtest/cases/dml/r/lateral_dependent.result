@@ -1,0 +1,46 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop Left Join
+        ->  Seq Scan on dp t1
+        ->  Materialize
+              ->  Nested Loop Left Join
+                    ->  Hash Left Join
+                          Hash Cond: (a.v = b.k)
+                          ->  Seq Scan on dp a
+                          ->  Hash
+                                ->  Seq Scan on dq b
+                    ->  Memoize
+                          Cache Key: b.n, 1
+                          Cache Mode: binary
+                          ->  Subquery Scan on t3
+                                Filter: (b.n = t3.cnt)
+                                ->  Seq Scan on dp c
+                                      Filter: (c.v = 1)
+count
+50
+QUERY PLAN
+Aggregate
+  ->  Nested Loop Left Join
+        ->  Seq Scan on dp t1
+        ->  Materialize
+              ->  Nested Loop Left Join
+                    ->  Hash Left Join
+                          Hash Cond: (a.v = b.k)
+                          ->  Seq Scan on dp a
+                          ->  Hash
+                                ->  Seq Scan on dq b
+                    ->  Hash Join
+                          Hash Cond: (t4.v = c.v)
+                          Filter: (b.n = (c.v + t4.v))
+                          ->  Seq Scan on dp t4
+                          ->  Hash
+                                ->  Seq Scan on dp c
+                                      Filter: (c.v = 1)
+count
+70
+count
+44
+count
+5
+count
+10

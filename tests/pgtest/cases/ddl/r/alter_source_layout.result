@@ -1,0 +1,13 @@
+id	a	b	tag	pg_typeof	pg_typeof
+1	2	5	old	integer	integer
+2	4	0	old	integer	integer
+id	a	b	tag
+1	2	5	old
+2	4	0	old
+3	7	2	new
+id	a	b	tag	pg_typeof	pg_typeof
+1	7	10	old	bigint	bigint
+2	4	0	old	bigint	bigint
+3	9	9	new	bigint	bigint
+id	tag
+1	old

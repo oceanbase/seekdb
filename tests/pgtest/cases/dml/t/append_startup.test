@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TEMP TABLE data_left(id int, bucket int, k int);
+CREATE TEMP TABLE data_right(k int, flag int);
+INSERT INTO data_left SELECT g,g%1000,g FROM generate_series(1,3000) g;
+INSERT INTO data_right SELECT g,g%1000 FROM generate_series(1,3000) g;
+CREATE INDEX buckets_by_k ON data_left(bucket,k);
+ANALYZE data_left;
+ANALYZE data_right;
+EXPLAIN (COSTS OFF) SELECT l.id FROM data_left l JOIN data_right r ON l.k=r.k AND r.flag=0 UNION ALL (VALUES(1)) LIMIT 1;
+SELECT l.id FROM data_left l JOIN data_right r ON l.k=r.k AND r.flag=0 UNION ALL (VALUES(1)) LIMIT 1;
+SELECT l.id FROM data_left l JOIN data_right r ON l.k=r.k AND r.flag=10001 UNION ALL (VALUES(1)) LIMIT 1;
+TRUNCATE data_right;
+INSERT INTO data_right VALUES(NULL,1),(-7,1),(23,0);
+INSERT INTO data_left VALUES(10001,NULL,-7), (10002,1,NULL);
+SELECT l.id FROM data_left l JOIN data_right r ON l.k=r.k AND r.flag=1 UNION ALL (VALUES(1)) LIMIT 1;

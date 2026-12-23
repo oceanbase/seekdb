@@ -28,18 +28,18 @@ use std::{
     time::{Duration, Instant},
 };
 use engine::{
-    DirectoryDurability, SegmentSize, StorageDirectory, StorageEngine, StorageOptions,
+    DirectoryDurability, SegmentSize, StorageDirectory, DatabaseStore, StorageOptions,
     METADATA_TABLET,
 };
 use engine::TableLayout;
 use tempfile::tempdir;
 use engine::{test_support, Isolation, Mutation, ScanRange, Snapshot, TabletId, Transaction};
 
-fn open(root: &Path, create: bool) -> StorageEngine {
+fn open(root: &Path, create: bool) -> DatabaseStore {
     try_open(root, create).unwrap()
 }
 
-fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
+fn try_open(root: &Path, create: bool) -> Result<DatabaseStore, engine::Error> {
     let dir = StorageDirectory::open(root, create)?;
     let metadata = if dir.can_create_metadata() {
         KVStore::open(root.join("kv"))
@@ -53,13 +53,13 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
 fn open_with_metadata(
     dir: StorageDirectory,
     metadata: kv_api::Store,
-) -> Result<StorageEngine, engine::Error> {
+) -> Result<DatabaseStore, engine::Error> {
     let options = StorageOptions {
         wal_segment_size: SegmentSize::Standard,
         table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
         directory_durability: DirectoryDurability::Required,
     };
-    StorageEngine::open_directory(
+    DatabaseStore::open_directory(
         dir,
         options,
         metadata,
@@ -67,29 +67,29 @@ fn open_with_metadata(
     )
 }
 
-fn begin(db: &StorageEngine) -> Transaction {
+fn begin(db: &DatabaseStore) -> Transaction {
     db.begin(Isolation::ReadCommitted, false)
         .unwrap()
 }
 
-fn create(db: &StorageEngine) -> TabletId {
+fn create(db: &DatabaseStore) -> TabletId {
     let tx = begin(db);
     let id = db.stage_create_tablet(&tx).unwrap().id();
     db.commit(&tx).unwrap();
     id
 }
 
-fn write(db: &StorageEngine, tx: &Transaction, id: TabletId, rows: &[Mutation<'_>]) {
+fn write(db: &DatabaseStore, tx: &Transaction, id: TabletId, rows: &[Mutation<'_>]) {
     test_support::write_batch(db, tx, id.into(), rows);
 }
 
-fn put(db: &StorageEngine, id: TabletId, value: &[u8]) -> u64 {
+fn put(db: &DatabaseStore, id: TabletId, value: &[u8]) -> u64 {
     let tx = begin(db);
     db.write(&tx, id, Mutation::put(b"k", value)).unwrap();
     db.commit(&tx).unwrap()
 }
 
-fn read(db: &StorageEngine, id: TabletId, snapshot: &Snapshot) -> Option<Vec<u8>> {
+fn read(db: &DatabaseStore, id: TabletId, snapshot: &Snapshot) -> Option<Vec<u8>> {
     db.read(id, snapshot, None)
         .unwrap()
         .get_many(&[b"k"])
@@ -99,11 +99,11 @@ fn read(db: &StorageEngine, id: TabletId, snapshot: &Snapshot) -> Option<Vec<u8>
         .map(|v| v.value.to_vec())
 }
 
-fn latest(db: &StorageEngine, id: TabletId) -> Option<Vec<u8>> {
+fn latest(db: &DatabaseStore, id: TabletId) -> Option<Vec<u8>> {
     read(db, id, &db.snapshot(None).unwrap())
 }
 
-fn flush(db: &StorageEngine, id: TabletId) {
+fn flush(db: &DatabaseStore, id: TabletId) {
     test_support::flush(db, id, Some(NonZeroUsize::MAX));
 }
 
@@ -169,12 +169,23 @@ fn startup_preserves_missing_storage_until_restored() {
 
 #[test]
 fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
+    use storage_row::StatementWrite;
+    let reserve = |db: &DatabaseStore| {
+        let tx = begin(db);
+        let stmt = db.begin_statement(&tx).unwrap();
+        let result = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
+        db.end_statement(&tx, &stmt, true).unwrap();
+        db.abort(&tx).unwrap();
+        result
+    };
     const ROOT: &str = "STORAGE_LARGE_ROW_TEST_DIR";
     // Leave room for row metadata while spanning a standard WAL segment.
     let payload = [0, 0xff].repeat(((16 << 20) - 512) / 2);
     if let Some(root) = std::env::var_os(ROOT) {
         let db = open(Path::new(&root), true);
         let id = create(&db);
+        // Write the lease into the first segment so recovery needs the checkpoint.
+        assert_eq!(reserve(&db), 1);
         put(&db, id, &payload);
         let tx = begin(&db);
         db.write(&tx, id, Mutation::put(b"tail", b"B")).unwrap();
@@ -210,8 +221,12 @@ fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
     );
     reject_missing(dir.path(), "sstables");
 
+    let mut last_id = 1;
     for after_reinsert in [false, true] {
         let db = open(dir.path(), false);
+        let fresh = reserve(&db);
+        assert!(fresh > last_id + 1, "recycling must preserve the entire lease");
+        last_id = fresh;
         let id = test_support::tablet_ids(&db)
             .into_iter()
             .find(|&id| id != METADATA_TABLET)
@@ -354,7 +369,7 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     let mut current = original.clone();
     current.remove(b"a".as_slice());
     current.insert(b"k".to_vec(), b"later".to_vec());
-    let check = |db: &StorageEngine,
+    let check = |db: &DatabaseStore,
                  view: &Snapshot,
                  expected: &std::collections::BTreeMap<Vec<u8>, Vec<u8>>| {
         let reader = db.read(id, view, None).unwrap();
@@ -421,7 +436,7 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
         &[Mutation::patch_columns(b"k", &delta, &initial)],
     );
     db.commit(&tx).unwrap();
-    let verify = |db: &StorageEngine| {
+    let verify = |db: &DatabaseStore| {
         assert_eq!(latest(db, id).unwrap(), expected);
         let view = db.snapshot(None).unwrap();
         let projected = db.read(id, &view, Some(&[1, 3])).unwrap();
@@ -545,7 +560,7 @@ fn a_failed_manifest_publication_keeps_the_original_pending_run() {
         store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
         fail: Arc::clone(&fail),
     });
-    let db = StorageEngine::open_rows(directory, metadata).unwrap();
+    let db = DatabaseStore::open_rows(directory, metadata).unwrap();
     let id = create(&db);
     test_support::set_memory_budget(&db, 0);
     let tx = begin(&db);
@@ -588,7 +603,7 @@ fn history_resolves_across_runs_without_flushing_new_writes() {
         write(&db, &later, id, &[Mutation::put(b"z", b"resident")]);
         db.commit(&later).unwrap();
 
-        let check = |db: &StorageEngine, snapshot: &Snapshot, has_later: bool| {
+        let check = |db: &DatabaseStore, snapshot: &Snapshot, has_later: bool| {
             assert_eq!(read(db, id, snapshot).unwrap(), b"winner");
             let reader = db.read(id, snapshot, None).unwrap();
             for reverse in [false, true] {
@@ -798,6 +813,12 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
         dropped: None,
         missing: None,
     };
+    let mut image = storage_row::Encoder::with_capacity(32);
+    image.push(storage_row::Layout::WRITER_XID, Some(&42_u32.to_le_bytes())).unwrap();
+    let original = image.finish_image(0).unwrap();
+    let mut fields = storage_row::Encoder::with_capacity(40);
+    fields.push(17, Some(b"added")).unwrap();
+    let image = fields.finish_image(1).unwrap();
     let first = Layout::new(0, vec![key.clone()]).unwrap();
     let next = Layout::new(
         1,
@@ -821,12 +842,23 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
         engine.commit(&create).unwrap();
         engine.checkpoint().unwrap();
         let old = engine.snapshot(None).unwrap();
+        test_support::set_memory_budget(&engine, 0);
+        let insert = begin(&engine);
+        engine.write(&insert, tablet, Mutation::put(b"old", &original)).unwrap();
+        engine.commit(&insert).unwrap();
         for commit in [false, true] {
             let tx = begin(&engine);
             engine
                 .stage_tablet_write_revision(&tx, tablet, std::num::NonZeroU64::new(2).unwrap())
                 .unwrap();
             engine.stage_layout(&tx, tablet, Some(&next)).unwrap();
+            let target = engine::WriteTarget { tablet, schema_version: NonZeroU64::new(2) };
+            engine.write(&tx, target, Mutation::put(b"k", &image)).unwrap();
+            flush(&engine, tablet);
+            engine.checkpoint().unwrap();
+            test_support::compact_history(&engine, tablet);
+            assert_eq!(latest(&engine, tablet), None);
+            assert_eq!(read(&engine, tablet, &engine.snapshot(Some(&tx)).unwrap()), Some(image.clone()));
             let live = || {
                 engine
                     .physical_layout(tablet, &engine.snapshot(None).unwrap())
@@ -841,6 +873,8 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
                 engine.abort(&tx).unwrap();
                 assert_eq!(live(), first);
             }
+            test_support::compact_history(&engine, tablet);
+            assert_eq!(latest(&engine, tablet), commit.then(|| image.clone()));
         }
         assert_eq!(
             engine.physical_layout(tablet, &old).unwrap().unwrap(),
@@ -850,6 +884,12 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     };
     drop(engine);
     let engine = open(dir.path(), false);
+    let reads = engine::thread_block_reads();
+    assert_eq!(latest(&engine, tablet), Some(image));
+    let snapshot = engine.snapshot(None).unwrap();
+    let rows = engine.read(tablet, &snapshot, None).unwrap().get_many(&[b"old"]).unwrap();
+    assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), original);
+    assert!(engine::thread_block_reads() > reads);
     let stale = begin(&engine);
     let old_target = engine::WriteTarget {
         tablet,
@@ -1044,6 +1084,8 @@ fn a_decision_without_more_tablet_redo_releases_published_identities() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
+    // Isolate the user tablet's memory from the new topology row.
+    flush(&db, METADATA_TABLET);
     test_support::set_memory_budget(&db, 0);
     let baseline = test_support::resident_bytes(&db);
     let tx = begin(&db);
@@ -1112,12 +1154,52 @@ fn checkpoint_before_create_commit_keeps_private_redo() {
     let payload = vec![7; 256 * 1024];
     let before = test_support::wal_position(&db);
     db.write(&tx, id, Mutation::put(b"k", &payload)).unwrap();
-    assert!(test_support::wal_position(&db).1 > before.1);
+    // Large writes can return at WAL admission. Require the spill to become
+    // checkpointable while the creating transaction is still uncommitted.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while test_support::wal_position(&db).1 <= before.1 {
+        assert!(Instant::now() < deadline, "private redo never reached the applied WAL prefix");
+        thread::sleep(Duration::from_millis(1));
+    }
     test_support::checkpoint_without_flush(&db);
     db.commit(&tx).unwrap();
     drop(db);
     let db = open(dir.path(), false);
     assert_eq!(latest(&db, id).as_deref(), Some(payload.as_slice()));
+}
+
+#[test]
+fn catalog_reservations_skip_wal_on_hits_and_expire_with_the_root() {
+    use catalog_storage::Edit;
+
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = catalog_storage::database_metadata(5);
+    let tx = begin(&db);
+    db.stage_roots(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    let edit = db.catalog_transaction(&tx);
+    let reserve = || edit.reserve_oids(5, NonZeroU64::MIN, 100);
+    let before = test_support::wal_position(&db);
+    assert_eq!(reserve().unwrap(), Some(1..2));
+    let reserved = test_support::wal_position(&db);
+    assert!(reserved.1 > before.1);
+    assert_eq!(reserve().unwrap(), Some(2..3));
+    assert_eq!(test_support::wal_position(&db), reserved);
+    db.abort(&tx).unwrap();
+
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    test_support::advance_history_floor(&db, db.snapshot(None).unwrap().version());
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    assert!(!test_support::retirement_pending(&db));
+
+    let tx = begin(&db);
+    assert!(db.catalog_transaction(&tx).reserve_oids(5, NonZeroU64::MIN, 100).is_err());
+    db.abort(&tx).unwrap();
 }
 
 #[test]
@@ -1191,6 +1273,8 @@ fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader(
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
+    // Isolate the user tablet's memory from the new topology row.
+    flush(&db, METADATA_TABLET);
     let before = test_support::resident_bytes(&db);
     let keys: Vec<_> = (0u64..8192).map(u64::to_be_bytes).collect();
     let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, b"data")).collect();
@@ -1210,6 +1294,8 @@ fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader(
     drop(reader);
     drop(snapshot);
 
+    // Only now may eviction also release the DROP metadata versions.
+    flush(&db, METADATA_TABLET);
     test_support::checkpoint_without_flush(&db);
     assert!(test_support::resident_bytes(&db) > before);
     test_support::reclaim_retired(&db);
@@ -1269,6 +1355,7 @@ fn idle_retirement_batches_share_a_completion_checkpoint() {
 }
 
 struct CountingMetadata {
+    begins: Arc<AtomicUsize>,
     store: kv_api::Store,
     snapshots: Arc<AtomicUsize>,
 }
@@ -1284,6 +1371,7 @@ impl kv_api::Backend for CountingMetadata {
     }
 
     fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
+        self.begins.fetch_add(1, Ordering::Relaxed);
         self.store.begin()
     }
 }
@@ -1292,7 +1380,9 @@ impl kv_api::Backend for CountingMetadata {
 fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
     let dir = tempdir().unwrap();
     let snapshots = Arc::new(AtomicUsize::new(0));
+    let begins = Arc::new(AtomicUsize::new(0));
     let metadata = CountingMetadata {
+        begins: begins.clone(),
         store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
         snapshots: snapshots.clone(),
     };
@@ -1319,7 +1409,14 @@ fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
         db.read(id, &db.snapshot(None).unwrap(), None),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
+    let kv_before = begins.load(Ordering::Relaxed);
     db.commit(&tx).unwrap();
+    assert_eq!(begins.load(Ordering::Relaxed), kv_before);
+    let reservation = begin(&db);
+    let ids = db.reserve_row_ids(&reservation, id, NonZeroU64::MIN, None).unwrap();
+    assert_eq!(ids, 1..2);
+    assert_eq!(begins.load(Ordering::Relaxed), kv_before);
+    db.abort(&reservation).unwrap();
     assert_eq!(latest(&db, id).unwrap(), b"private");
 
     // A warmed, published tablet also reuses its view across ordinary inserts.
@@ -1358,6 +1455,8 @@ fn retirement_releases_frozen_and_active_generations_after_a_pinned_read() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
+    // Isolate the user tablet's memory from the new topology row.
+    flush(&db, METADATA_TABLET);
     let baseline = test_support::resident_bytes(&db);
     put(&db, id, b"first");
     let snapshot = db.snapshot(None).unwrap();
@@ -1377,6 +1476,8 @@ fn retirement_releases_frozen_and_active_generations_after_a_pinned_read() {
     assert_eq!(&*reader.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value, b"first");
     drop((reader, snapshot));
 
+    // Only now may eviction also release the DROP metadata versions.
+    flush(&db, METADATA_TABLET);
     test_support::checkpoint_without_flush(&db);
     test_support::reclaim_retired(&db);
     assert_eq!(test_support::resident_bytes(&db), baseline);
@@ -1491,4 +1592,584 @@ fn publication_behind_a_visible_commit_preserves_the_row_across_recovery() {
             test_support::scrub(&db);
         }
     }
+}
+
+#[test]
+fn virtual_base_survives_a_row_free_checkpoint_and_materializes_on_flush() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id), None);
+    put(&db, id, b"durable");
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"durable");
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"durable");
+    assert!(test_support::flush_coverage(&db, id).is_some());
+}
+
+#[test]
+fn lifecycle_and_schema_rows_follow_snapshot_commit_and_recovery() {
+    use transaction::MetadataKey;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    db.write(&tx, id, Mutation::put(b"k", b"inserted")).unwrap();
+    let keys = [MetadataKey::Tablet(id).encode(), MetadataKey::WriteSchema(id).encode()];
+    let lookup = |db: &DatabaseStore, snapshot: &Snapshot| {
+        db.read(METADATA_TABLET, snapshot, None).unwrap().get_many(&[&keys[0], &keys[1]])
+            .unwrap().into_iter().map(|value| value.map(|row| row.value.to_vec())).collect::<Vec<_>>()
+    };
+    let old = db.snapshot(None).unwrap();
+    db.commit(&tx).unwrap();
+    assert_eq!(lookup(&db, &old), [None, None]);
+    drop(old);
+    let tx = begin(&db);
+    db.stage_tablet_write_revision(&tx, id, NonZeroU64::new(7).unwrap()).unwrap();
+    db.commit(&tx).unwrap();
+    let expected = [Some(vec![1]), Some(7u64.to_be_bytes().to_vec())];
+    assert_eq!(lookup(&db, &db.snapshot(None).unwrap()), expected);
+    // Physical metadata may be newer than the last transaction checkpoint.
+    flush(&db, METADATA_TABLET);
+    drop(db);
+    let db = open(dir.path(), false);
+    let saved = db.snapshot(None).unwrap();
+    assert_eq!(lookup(&db, &saved), expected);
+    assert_eq!(latest(&db, id).unwrap(), b"inserted");
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    assert_eq!(lookup(&db, &saved), expected);
+    assert_eq!(lookup(&db, &db.snapshot(None).unwrap()), [None, None]);
+    drop(saved);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(lookup(&db, &db.snapshot(None).unwrap()), [None, None]);
+    assert!(!db.live_tablets().unwrap().contains(&id));
+}
+
+#[test]
+fn reservation_is_independent_of_the_allocating_snapshot_and_survives_recycling() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = db.begin(Isolation::RepeatableRead, false).unwrap();
+    let snapshot = db.snapshot(Some(&tx)).unwrap();
+    let count = NonZeroU64::new(5).unwrap();
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 1..6);
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 6..11);
+    db.abort(&tx).unwrap();
+    drop(snapshot);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 11..16);
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn losing_a_published_root_must_not_turn_a_tablet_into_an_empty_one() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"must not disappear");
+    db.checkpoint().unwrap();
+    assert!(test_support::flush_coverage(&db, id).is_some());
+    drop(db);
+
+    // Fault injection in a private image. Preserve its SSTables and checkpoint
+    // but remove the published coverage record (Root = 0, big-endian ID).
+    let kv = kv_api::Store::new(KVStore::open_existing(dir.path().join("kv")).unwrap());
+    let mut key = [0; 9];
+    key[1..].copy_from_slice(&id.0.to_be_bytes());
+    let mut damage = kv.begin().unwrap();
+    assert!(damage.delete(&key).unwrap());
+    damage.commit().unwrap();
+    drop(kv);
+    assert!(try_open(dir.path(), false).is_err());
+}
+
+#[test]
+fn row_wal_from_origin_recovers_metadata_with_an_independent_local_store() {
+    let source = tempdir().unwrap();
+    let dest = tempdir().unwrap();
+    let db = open(source.path(), true);
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    db.write(&tx, id, Mutation::put(b"k", b"replicated")).unwrap();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    let count = NonZeroU64::new(5).unwrap();
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 1..6);
+    db.abort(&tx).unwrap();
+    flush(&db, id);
+    assert!(test_support::flush_coverage(&db, id).is_some());
+    let live = db.live_tablets().unwrap();
+    drop(db);
+
+    // Both stores bootstrap locally. Transfer only the complete Row WAL,
+    // before recycling. Neither the source KV nor its SSTables move.
+    drop(open(dest.path(), true));
+    fs::rename(dest.path().join("wal"), dest.path().join("pristine")).unwrap();
+    fs::rename(source.path().join("wal"), dest.path().join("wal")).unwrap();
+    let db = open(dest.path(), false);
+    assert_eq!(db.live_tablets().unwrap(), live);
+    assert_eq!(latest(&db, id).unwrap(), b"replicated");
+    assert!(test_support::flush_coverage(&db, id).is_none());
+    let tx = begin(&db);
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 6..11);
+    db.abort(&tx).unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dest.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"replicated");
+    assert!(test_support::flush_coverage(&db, id).is_some());
+}
+
+#[test]
+fn hidden_row_leases_are_independent_of_tablets_and_rollback() {
+    use storage_row::StatementWrite;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let a = create(&db);
+    let tx = begin(&db);
+    let staged = db.stage_create_tablet(&tx).unwrap().id();
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let first = writer.reserve_row_id(METADATA_TABLET).unwrap();
+    let after_lease = db.current_wal_lsn().unwrap();
+    let second = writer.reserve_row_id(METADATA_TABLET).unwrap();
+    assert_eq!(second, first + 1);
+    let batch = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(4096).unwrap()).unwrap();
+    assert!(batch.start > second);
+    assert_eq!(batch.end - batch.start, 4096);
+    assert_eq!(after_lease, db.current_wal_lsn().unwrap());
+    db.end_statement(&tx, &stmt, true).unwrap();
+    db.abort(&tx).unwrap();
+    assert!(!db.live_tablets().unwrap().contains(&staged));
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let next = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
+    assert!(next > second && !batch.contains(&next));
+    // Permanent writes must leave the tablet-scoped namespace untouched.
+    assert_eq!(db.allocated_row_ids(&tx, a).unwrap(), 0);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let fresh = writer.reserve_row_id(METADATA_TABLET).unwrap();
+    assert!(fresh >= batch.end && fresh > next);
+    assert_eq!(writer.reserve_temporary_row_id(a).unwrap(), 1);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn hidden_row_lease_replays_to_an_independent_store_before_promotion() {
+    use storage_row::StatementWrite;
+    let source = tempdir().unwrap();
+    let dest = tempdir().unwrap();
+    let db = open(source.path(), true);
+    create(&db);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let consumed = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(70_000).unwrap()).unwrap();
+    let last = writer.reserve_row_id(METADATA_TABLET).unwrap();
+    assert!(last >= consumed.end);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+    drop(db);
+    drop(open(dest.path(), true));
+    fs::rename(dest.path().join("wal"), dest.path().join("pristine")).unwrap();
+    fs::rename(source.path().join("wal"), dest.path().join("wal")).unwrap();
+    let db = open(dest.path(), false);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let first = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
+    assert!(first > last + 1, "promotion must skip the unused lease tail");
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn imported_row_ids_fence_cached_ranges_and_recover_to_the_signed_limit() {
+    use storage_row::StatementWrite;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), 1);
+    let after_lease = db.current_wal_lsn().unwrap();
+    db.advance_hidden_row_ids(50, None).unwrap();
+    assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), 51);
+    db.advance_hidden_row_ids(10_000, None).unwrap();
+    db.advance_hidden_row_ids(1, None).unwrap();
+    assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), 10_001);
+    assert_eq!(after_lease, db.current_wal_lsn().unwrap());
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+    assert!(db.advance_hidden_row_ids(u64::MAX, None).is_err());
+    let max = i64::MAX as u64;
+    db.advance_hidden_row_ids(max - 2, None).unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    assert!(writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(3).unwrap()).is_err());
+    let last = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(2).unwrap()).unwrap();
+    assert_eq!(last, max - 1..max + 1);
+    assert!(writer.reserve_row_id(METADATA_TABLET).is_err());
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+/// Run with cargo test --release -p engine --test lifecycle benchmark_hidden_ids -- --ignored --nocapture.
+#[test]
+#[ignore = "microbenchmark including synchronous WAL on a local filesystem"]
+fn benchmark_hidden_ids() {
+    use std::hint::black_box;
+    use storage_row::StatementWrite;
+    const CALLS: u64 = 512;
+    for width in [1, 256] {
+        let count = NonZeroU64::new(width).unwrap();
+        let mut baseline = None;
+        for exact in [true, false] {
+            let dir = tempdir().unwrap();
+            let db = open(dir.path(), true);
+            let id = create(&db);
+            let tx = begin(&db);
+            let stmt = db.begin_statement(&tx).unwrap();
+            let writer = db.statement_writes(&tx, &stmt);
+            let start = db.current_wal_lsn().unwrap();
+            let now = Instant::now();
+            let mut consumed = 0;
+            for _ in 0..CALLS {
+                let batch = if exact {
+                    db.reserve_row_ids(&tx, id, count, None).unwrap()
+                } else {
+                    writer.reserve_row_ids(METADATA_TABLET, count).unwrap()
+                };
+                let batch = black_box(batch);
+                consumed += batch.end - batch.start;
+            }
+            let elapsed = now.elapsed();
+            let wal = db.current_wal_lsn().unwrap() - start;
+            assert_eq!(consumed, CALLS * width);
+            let mode = if exact { "tablet" } else { "leased" };
+            eprintln!("{mode} {CALLS}x{width} {:.1} ns/call {:.1} ns/id {wal} WAL bytes",
+                elapsed.as_nanos() as f64 / CALLS as f64,
+                elapsed.as_nanos() as f64 / consumed as f64);
+            if exact {
+                baseline = Some(wal);
+            } else {
+                assert!(wal > 0 && wal < baseline.unwrap());
+            }
+            db.end_statement(&tx, &stmt, false).unwrap();
+            db.abort(&tx).unwrap();
+        }
+    }
+}
+
+#[test]
+fn idle_tablets_do_not_grow_the_hidden_id_allocator() {
+    use storage_row::StatementWrite;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    assert_eq!(test_support::hidden_id_footprint(&db), (0, 0));
+    let reserve = || {
+        let tx = begin(&db);
+        let stmt = db.begin_statement(&tx).unwrap();
+        let writer = db.statement_writes(&tx, &stmt);
+        let start = db.current_wal_lsn().unwrap();
+        let ids = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(16_384).unwrap()).unwrap();
+        let wal = db.current_wal_lsn().unwrap() - start;
+        db.end_statement(&tx, &stmt, false).unwrap();
+        db.abort(&tx).unwrap();
+        (ids, wal)
+    };
+    let (before, cold_wal) = reserve();
+    let footprint = test_support::hidden_id_footprint(&db);
+    assert!(footprint.0 > 0 && footprint.1 <= 17 * 1024);
+    assert!(cold_wal > 0);
+    let baseline = db.live_tablets().unwrap().len();
+    for _ in 0..16 {
+        let tx = begin(&db);
+        for _ in 0..256 {
+            db.stage_create_tablet(&tx).unwrap();
+        }
+        db.commit(&tx).unwrap();
+    }
+    assert_eq!(db.live_tablets().unwrap().len(), baseline + 4096);
+    let (after, cached_wal) = reserve();
+    assert_eq!(before.end, after.start);
+    assert_eq!(cached_wal, 0);
+    assert_eq!(test_support::hidden_id_footprint(&db), footprint);
+    eprintln!("4096 idle tablets, {} shards, {} bytes before and after", footprint.0, footprint.1);
+}
+
+#[test]
+fn hidden_leases_survive_process_exit_with_an_open_statement() {
+    use storage_row::StatementWrite;
+    const ROOT: &str = "STORAGE_HIDDEN_LEASE_TEST_DIR";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let db = open(Path::new(&root), true);
+        let tx = begin(&db);
+        let stmt = db.begin_statement(&tx).unwrap();
+        let writer = db.statement_writes(&tx, &stmt);
+        let batch = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(70_000).unwrap()).unwrap();
+        let last = writer.reserve_row_id(METADATA_TABLET).unwrap();
+        assert!(last >= batch.end);
+        fs::write(Path::new(&root).join("issued"), last.to_be_bytes()).unwrap();
+        // No statement completion, transaction decision, checkpoint or destructor.
+        std::process::exit(42);
+    }
+
+    let dir = tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "hidden_leases_survive_process_exit_with_an_open_statement"])
+        .env(ROOT, dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(42), "{}", String::from_utf8_lossy(&output.stderr));
+    let last = u64::from_be_bytes(fs::read(dir.path().join("issued")).unwrap().try_into().unwrap());
+    let db = open(dir.path(), false);
+    let readonly = db.begin(Isolation::ReadCommitted, true).unwrap();
+    let stmt = db.begin_statement(&readonly).unwrap();
+    assert!(db.statement_writes(&readonly, &stmt).reserve_row_id(METADATA_TABLET).is_err());
+    db.end_statement(&readonly, &stmt, false).unwrap();
+    db.abort(&readonly).unwrap();
+
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let fresh = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
+    assert!(fresh > last + 1);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn cached_hidden_ids_need_no_kv_reads_or_writes_even_across_block_boundaries() {
+    use storage_row::StatementWrite;
+    let dir = tempdir().unwrap();
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let begins = Arc::new(AtomicUsize::new(0));
+    let metadata = CountingMetadata {
+        begins: begins.clone(),
+        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
+        snapshots: snapshots.clone(),
+    };
+    let db = open_with_metadata(
+        StorageDirectory::open(dir.path(), true).unwrap(),
+        kv_api::Store::new(metadata),
+    ).unwrap();
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let first = writer.reserve_row_id(METADATA_TABLET).unwrap();
+    let io = || (db.current_wal_lsn().unwrap(), begins.load(Ordering::Relaxed), snapshots.load(Ordering::Relaxed));
+    let after_lease = io();
+    for offset in 1..4096 {
+        assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), first + offset);
+    }
+    assert_eq!(io(), after_lease);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn import_fences_every_writer_and_refills_from_current_metadata() {
+    use std::sync::Barrier;
+    use storage_row::StatementWrite;
+    const WRITERS: usize = 8;
+    const IMPORTED: u64 = 1_000_000;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let ready = Barrier::new(WRITERS + 1);
+    let published = Barrier::new(WRITERS + 1);
+    let mut ranges = thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for _ in 0..WRITERS {
+            threads.push(scope.spawn(|| {
+                let tx = begin(&db);
+                let stmt = db.begin_statement(&tx).unwrap();
+                let writer = db.statement_writes(&tx, &stmt);
+                let first = writer.reserve_row_id(METADATA_TABLET);
+                ready.wait();
+                published.wait();
+                assert!(first.unwrap() < IMPORTED);
+                // A previously opened statement still needs the current
+                // durable lease, including a refill after sibling commits.
+                let mut ids = Vec::new();
+                for width in [1, 4096, 70_000, 1] {
+                    let batch = writer.reserve_row_ids(METADATA_TABLET, NonZeroU64::new(width).unwrap()).unwrap();
+                    assert!(batch.start > IMPORTED);
+                    assert_eq!(batch.end - batch.start, width);
+                    ids.push(batch);
+                }
+                db.end_statement(&tx, &stmt, false).unwrap();
+                db.abort(&tx).unwrap();
+                ids
+            }));
+        }
+        ready.wait();
+        let advance = db.advance_hidden_row_ids(IMPORTED, None);
+        published.wait();
+        advance.unwrap();
+        threads.into_iter().flat_map(|worker| worker.join().unwrap()).collect::<Vec<_>>()
+    });
+    ranges.sort_by_key(|r| r.start);
+    assert!(ranges.windows(2).all(|pair| pair[0].end <= pair[1].start));
+    let end = ranges.last().unwrap().end;
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    assert!(db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap() >= end);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
+    use catalog_storage::{database_metadata, Edit, SequenceKey, SequenceLog, SequencePosition, SequenceRead};
+    use storage_row::StatementWrite;
+    let root = tempdir().unwrap();
+    let other = tempdir().unwrap();
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let begins = Arc::new(AtomicUsize::new(0));
+    let metadata = CountingMetadata {
+        begins: begins.clone(),
+        store: kv_api::Store::new(KVStore::open(root.path().join("kv")).unwrap()),
+        snapshots: snapshots.clone(),
+    };
+    let main = open_with_metadata(
+        StorageDirectory::open(root.path(), true).unwrap(),
+        kv_api::Store::new(metadata),
+    ).unwrap();
+    let independent = open(other.path(), true);
+    let key = SequenceKey { database: 5, oid: 16385, generation: 16385 };
+    for engine in [&main, &independent] {
+        let tx = begin(engine);
+        engine.stage_roots(&tx, &[database_metadata(5), database_metadata(6)]).unwrap();
+        engine.catalog_transaction(&tx).initialize_sequence(key, 1, false).unwrap();
+        engine.commit(&tx).unwrap();
+        for number in [5, 6] {
+            let db = engine.bind(number);
+            let tx = begin(&db);
+            let edit = db.catalog_transaction(&tx);
+            let id = database_metadata(number);
+            assert_eq!(edit.reserve_oids(number, NonZeroU64::MIN, 1 << 32).unwrap(), Some(1..2));
+            let stmt = db.begin_statement(&tx).unwrap();
+            let writer = db.statement_writes(&tx, &stmt);
+            assert_eq!(writer.reserve_row_id(id).unwrap(), 1);
+            db.end_statement(&tx, &stmt, false).unwrap();
+            db.abort(&tx).unwrap();
+        }
+    }
+    let db = main.bind(5);
+    let tx = begin(&db);
+    let edit = db.catalog_transaction(&tx);
+    let mut p = SequencePosition::initial(1, true);
+    p.revision = NonZeroU64::new(2).unwrap();
+    p.log_cnt = 32;
+    let initial = db.snapshot(None).unwrap().version();
+    assert!(edit.update_sequence(key, p, SequenceLog::ReserveThrough(33)).unwrap());
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let io = || (
+        db.snapshot(None).unwrap().version(),
+        db.current_wal_lsn().unwrap(),
+        begins.load(Ordering::Relaxed),
+        snapshots.load(Ordering::Relaxed),
+    );
+    let before = io();
+    assert!(before.0 > initial);
+    for n in 2..=33 {
+        assert_eq!(writer.reserve_row_id(database_metadata(5)).unwrap(), n);
+        assert_eq!(edit.reserve_oids(5, NonZeroU64::MIN, 1 << 32).unwrap(), Some(n..n+1));
+        let mut p = edit.sequence_position(key).unwrap().unwrap();
+        assert_eq!(p.value, n as i64 - 1);
+        p.value += 1;
+        p.revision = p.revision.checked_add(1).unwrap();
+        p.log_cnt -= 1;
+        assert!(edit.update_sequence(key, p, SequenceLog::Covered).unwrap());
+    }
+    assert_eq!(io(), before);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+    let tx = begin(&independent);
+    assert_eq!(independent.catalog_transaction(&tx).allocation_position(key).unwrap().unwrap().value, 1);
+    independent.abort(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (2, 1));
+    let tx = begin(&db);
+    db.savepoint_named(&tx, b"keep").unwrap();
+    db.catalog_transaction(&tx).remove_sequence(key).unwrap();
+    db.rollback_to_named(&tx, b"keep").unwrap();
+    db.commit(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (2, 1));
+    assert_eq!(main.sequence_position(key).unwrap().unwrap().value, 33);
+    let tx = begin(&db);
+    db.catalog_transaction(&tx).remove_sequence(key).unwrap();
+    db.commit(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (2, 0));
+    let tx = begin(&main);
+    main.stage_retire_tablets(&tx, &[database_metadata(5)]).unwrap();
+    main.abort(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (2, 0));
+    let tx = begin(&main);
+    main.stage_retire_tablets(&tx, &[database_metadata(5)]).unwrap();
+    main.commit(&tx).unwrap();
+    assert_eq!(main.runtime_counts(), (1, 0));
+    assert_eq!(independent.runtime_counts(), (2, 1));
+}
+
+#[test]
+fn only_the_surviving_sequence_generation_publishes_its_private_lease() {
+    use catalog_storage::{database_metadata, Edit, SequenceKey, SequenceLog, SequencePosition, SequenceRead};
+    let root = tempdir().unwrap();
+    let key = SequenceKey { database: 5, oid: 16385, generation: 16385 };
+    let replacement = SequenceKey { generation: 16386, ..key };
+    {
+        let db = open(root.path(), true).bind(5);
+        let tx = begin(&db);
+        db.stage_roots(&tx, &[database_metadata(5)]).unwrap();
+        let edit = db.catalog_transaction(&tx);
+        edit.initialize_sequence(key, 1, false).unwrap();
+        db.savepoint_named(&tx, b"keep").unwrap();
+        let reserve = |key, value| {
+            let mut p = SequencePosition::initial(value, true);
+            p.revision = NonZeroU64::new(2).unwrap();
+            assert!(edit.update_sequence(key, p, SequenceLog::ReserveThrough(value + 32)).unwrap());
+        };
+        reserve(key, 3);
+        edit.remove_sequence(key).unwrap();
+        edit.initialize_sequence(replacement, 50, false).unwrap();
+        reserve(replacement, 52);
+        db.rollback_to_named(&tx, b"keep").unwrap();
+        assert_eq!(edit.sequence_position(key).unwrap().unwrap().value, 3);
+        db.commit_grouped(&tx).unwrap();
+    }
+    let db = open(root.path(), false).bind(5);
+    let position = db.sequence_position(key).unwrap().unwrap();
+    assert_eq!((position.value, position.called, position.log_cnt), (3, true, 0));
 }

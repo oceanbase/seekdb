@@ -1,0 +1,58 @@
+QUERY PLAN
+Sort
+  Output: s.k, (SubPlan expr_1).col1
+  Sort Key: s.k
+  ->  Result
+        Output: s.k, (SubPlan expr_1).col1
+        ->  Nested Loop Left Join
+              Output: s.k, (true)
+              Join Filter: (s.k = 2)
+              ->  Seq Scan on pg_temp.seen_keys s
+                    Output: s.k
+              ->  Materialize
+                    Output: true
+                    ->  Nested Loop
+                          Output: true
+                          ->  Seq Scan on pg_temp.candidates
+                                Output: candidates.k, candidates.v
+                                Filter: (candidates.k = 3)
+                          ->  Materialize
+                                Output: candidates_1.k, candidates_1.v
+                                ->  Seq Scan on pg_temp.candidates candidates_1
+                                      Output: candidates_1.k, candidates_1.v
+                                      Filter: (candidates_1.v = 4)
+        SubPlan expr_1
+          ->  Result
+                Output: (CASE WHEN ((true) IS NOT NULL) THEN '()'::record ELSE NULL::record END)::text
+k	j
+1	NULL
+2	()
+QUERY PLAN
+Sort
+  Output: s.k, z.z
+  Sort Key: s.k
+  ->  Nested Loop
+        Output: s.k, z.z
+        ->  Nested Loop Left Join
+              Output: s.k, (true)
+              Join Filter: (s.k = 1)
+              ->  Seq Scan on pg_temp.seen_keys s
+                    Output: s.k
+              ->  Materialize
+                    Output: true
+                    ->  Nested Loop Left Join
+                          Output: true
+                          ->  Seq Scan on pg_temp.candidates
+                                Output: candidates.k, candidates.v
+                                Filter: (candidates.v = 6)
+                          ->  Materialize
+                                Output: candidates_1.k, candidates_1.v
+                                ->  Seq Scan on pg_temp.candidates candidates_1
+                                      Output: candidates_1.k, candidates_1.v
+                                      Filter: (candidates_1.k = 5)
+        ->  Function Scan on pg_catalog.length z
+              Output: z.z
+              Function Call: length((CASE WHEN ((true) IS NOT NULL) THEN '()'::record ELSE NULL::record END)::text)
+k	z
+1	2
+2	NULL

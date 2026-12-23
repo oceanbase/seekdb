@@ -15,6 +15,7 @@
 use super::{opclass::object_name, routine, type_drop, Ddl, Notices};
 use catalog::{Oid, Resolver, TableName};
 use ddl::DropBehavior;
+use sql_types::postgres::routines::CastMethod;
 use parser::{CastAction, CastSyntax, Node};
 use sql_error::{Diagnostic, SqlState};
 
@@ -49,6 +50,11 @@ pub(super) fn execute(
         return Ok("DROP CAST");
     };
     match syntax.action {
+        CastAction::WithoutRoutine { binary, context } => {
+            let method = if binary { CastMethod::Binary } else { CastMethod::InputOutput };
+            ddl.create_cast(source, target, Oid::INVALID, context, method)?;
+            Ok("CREATE CAST")
+        }
         CastAction::Create {
             function,
             signature,
@@ -69,9 +75,9 @@ pub(super) fn execute(
                 notices,
             )?
             .ok_or_else(sql_error::unsupported)?;
-            ddl.create_cast(source, target, function, context)?;
+            ddl.create_cast(source, target, function, context, CastMethod::Function)?;
             for (oid, side) in [(source, "source"), (target, "target")] {
-                if resolver.domain_type(oid)?.is_some() {
+                if resolver.is_domain(oid)? {
                     notices.warning(SqlState::WARNING, format!(
                         "cast will be ignored because the {side} data type is a domain"));
                     break;
@@ -85,16 +91,7 @@ pub(super) fn execute(
             } else {
                 let label = |node: &Node, oid: Oid| {
                     if if_exists {
-                        if let Some((schema, name)) = parser::expression::declared_type_name(node) {
-                            // IF EXISTS reports the parsed type name, including
-                            // pg_catalog qualification introduced by SQL aliases.
-                            return Ok(match (schema, node.as_text()) {
-                                (None, _) | (Some("pg_catalog"), b"text" | b"bool" | b"date") => {
-                                    name.into()
-                                }
-                                (Some(ns), _) => format!("{ns}.{name}"),
-                            });
-                        }
+                        return type_drop::signature_label(resolver, node, oid);
                     }
                     resolver.format_type(oid, None)
                 };

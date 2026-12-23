@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table visits(id int,k int);
+create temp table events(code int,k int);
+insert into visits select i,i from generate_series(1,5000) g(i);
+insert into visits values (7,3),(8,3),(18,3),(9,null);
+insert into events select i,i from generate_series(1,5000) g(i);
+insert into events values (3,3),(3,null),(null,3);
+create index visits_k on visits(k);
+analyze visits;
+analyze events;
+explain (costs off) select a.id from visits a left join (select e.*,3 target from events e) s on a.k=s.k where s.code=s.target and a.id<10;
+select a.id,s.code,s.target,s.k from visits a left join (select e.*,3 target from events e) s on a.k=s.k where s.code=s.target and a.id<10 order by 1;
+select a.id,s.k from visits a left join (select k,3 target,code from events) s on s.k=a.k where s.target=s.code and a.id<10 order by 1;
+select a.id,s.code,s.target,s.k from visits a left join (select e.*,3 target from events e) s on a.k=s.k and s.code=s.target where a.id<10 order by 1,2,3,4;
+select a.id from visits a left join (select e.*,3 target from events e) s on a.k=s.k where s.target is null and a.id<10 order by 1;

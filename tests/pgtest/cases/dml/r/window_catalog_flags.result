@@ -1,0 +1,15 @@
+oid	proisstrict
+3105	t
+3106	t
+3107	t
+3108	t
+3109	t
+3110	t
+3111	t
+3112	t
+3113	t
+3114	t
+k	v	lag	lead
+1	11	NULL	NULL
+2	NULL	11	33
+3	33	NULL	NULL

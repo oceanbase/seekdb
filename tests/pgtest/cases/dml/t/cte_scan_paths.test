@@ -1,0 +1,13 @@
+--disable_query_log
+create temporary table inventory (sku integer, quantity integer);
+insert into inventory values (2,10),(3,12);
+explain (verbose,costs off) with c as (select * from (select sku,now() as ts from inventory) d) select * from c where sku=2;
+explain (verbose,costs off) with c as materialized (select sku from inventory) select * from c where sku=3;
+explain (verbose,costs off) with c as not materialized (select * from (select sku,random() from inventory) d) select * from c where sku=3;
+explain (verbose,costs off) with c as (select * from (select sku from inventory for share) d) select * from c where sku=3;
+explain (verbose,costs off) with reuse as (select 9 as i) select * from (with reuse as (select 18 as i) select * from reuse) r;
+explain (verbose,costs off) with c as (select * from inventory) select * from c for update;
+create temp table logs (id int,t timestamptz);
+insert into logs values(1,'2009-01-01 00:00:00+00'),(2,null),(3,'2009-01-01 01:00:00+01'),(4,'1900-01-01 00:00:00+00');
+explain (verbose,costs off) with s as (select id,t from logs) select x.id,y.id from s x,s y where x.t=y.t;
+with s as (select id,t from logs) select x.id,y.id from s x,s y where x.t=y.t order by x.id,y.id;

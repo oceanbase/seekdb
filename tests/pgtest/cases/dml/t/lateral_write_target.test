@@ -1,0 +1,30 @@
+--disable_query_log
+create temp table target(pk int primary key, amount int);
+insert into target values (1,7),(2,8);
+create temp table delta(k int);
+insert into delta values (1),(2);
+--error 42P10
+update target set amount=k from lateral(select * from delta where k=pk) s;
+--error 42P10
+update target t set amount=k from lateral(select * from delta where k=t.pk) s;
+--error 42P10
+delete from target using lateral(select * from delta where k=pk) s;
+--error 42P10
+delete from target t using lateral(select * from delta where k=t.pk) s;
+--error 42P10
+update target t set amount=9 from lateral(select t.*) s;
+--error 42P10
+delete from target t using lateral(select t) s;
+--error 42P10
+update target t set amount=9 from generate_series(1,t.pk) g;
+--error 42703
+update target set amount=k from (select * from delta where k=pk) s;
+--error 42P01
+delete from target t using (select * from delta where k=t.pk) s;
+select * from target order by pk;
+update target t set amount=s.k from lateral(select t.k from delta t) s where t.pk=s.k;
+select * from target order by pk;
+update target t set amount=s.v from delta d, lateral(select d.k+20 as v) s where t.pk=d.k;
+select * from target order by pk;
+delete from target t using delta d, lateral(select d.k as v) s where t.pk=s.v and d.k=1;
+select * from target order by pk;

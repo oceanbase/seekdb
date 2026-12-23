@@ -1,0 +1,16 @@
+label	choose_w	choose_w	prior_w
+a	a	NULL	NULL
+b	a	b	NULL
+c	a	b	1
+d	d	NULL	NULL
+e	d	e	NULL
+g	pos	sum
+1	1	2
+1	1	2
+2	2	2
+g	pos	sum
+1	1	2
+1	1	2
+1	3	1
+2	2	4
+2	3	4

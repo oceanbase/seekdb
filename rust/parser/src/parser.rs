@@ -17,11 +17,40 @@ use crate::ast::ParseErrorKind;
 use crate::{budget::Budget, ParseFailure, Span, StackBounds};
 use crate::diagnostic::Diagnostics;
 
+/// A composite's system attributes may be named explicitly but do not
+/// participate in expansion of its visible fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalName<'a> {
+    Value(&'a str),
+    Record(&'a str),
+    Field(&'a str, &'a str),
+    System(&'a str, &'a str),
+}
+
+impl LocalName<'_> {
+    fn matches(self, name: &[u8], field: Option<&[u8]>) -> bool {
+        match self {
+            Self::Value(s) | Self::Record(s) => s.as_bytes() == name && field.is_none(),
+            Self::Field(s, f) | Self::System(s, f) => s.as_bytes() == name && Some(f.as_bytes()) == field,
+        }
+    }
+}
+
+/// A qualified name resolved to a local record, but its layout has
+/// no such field. It must not fall through to a SQL relation alias.
+#[derive(Debug)]
+pub struct MissingRecordField {
+    pub record: String,
+    pub field: String,
+}
+
 pub struct Parsed {
     root: Node,
     expanded_sql: Vec<u8>,
     source_prefix: usize,
     parameters: Parameters,
+    truncated: Vec<(usize, String)>,
+    precision_warnings: Vec<String>,
     pl: bool,
 }
 
@@ -42,7 +71,7 @@ impl Parsed {
             return None;
         }
         let index = write.children.iter().position(|node| {
-            node.kind == Kind::Where && matches!(node.children.as_slice(), [expr] if expr.kind == Kind::CurrentOf)
+            node.kind == Kind::Where && matches!(node.children.as_slice(), [expr] if expr.kind == Kind::PgCurrentOf)
         })?;
         let condition = write.children.remove(index);
         Some(String::from_utf8_lossy(condition.children[0].as_text()).into_owned())
@@ -59,6 +88,16 @@ impl Parsed {
                     quoted: true, start: node.start, end: node.end,
                 };
                 *node = Node::column(vec![name], false, node.start, node.end).ok()?;
+            } else if node.kind == Kind::Column && node.children.len() == 2
+                && names.iter().any(|name| name.as_bytes() == node.children[0].as_text())
+            {
+                // There is no FROM namespace in a scalar SQL body. A
+                // qualified argument reference selects a composite field.
+                let field = node.children.pop()?;
+                let value = Node::new(Kind::Column, std::mem::take(&mut node.children))
+                    .expression(node.start, field.start).ok()?;
+                *node = Node::new(Kind::FieldSelect, vec![value, field])
+                    .expression(node.start, node.end).ok()?;
             } else {
                 for child in &mut node.children {
                     rewrite(child, names)?;
@@ -77,19 +116,137 @@ impl Parsed {
 
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
-    pub fn bind_locals<T: PartialEq>(
+    pub fn bind_locals(&mut self, names: &[LocalName<'_>]) -> Result<Vec<usize>, MissingRecordField> {
+        fn parameter(node: &mut Node, slot: usize, used: &mut Vec<usize>) {
+            let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
+                used.push(slot);
+                used.len() - 1
+            });
+            node.kind = Kind::Parameter;
+            node.children.clear();
+            node.value = index as u64;
+            node.text = format!("${}", index + 1).into();
+        }
+        fn reference(node: &Node) -> Option<(&[u8], Option<&[u8]>)> {
+            let (name, field) = if node.kind == Kind::Parameter {
+                (node.as_text(), None)
+            } else if node.kind == Kind::FieldSelect && node.children[0].kind == Kind::Parameter {
+                (node.children[0].as_text(), Some(node.children[1].as_text()))
+            } else {
+                match node.column_path().or_else(|| node.wildcard_path())? {
+                    [name] => (name.as_text(), None),
+                    [record, field] => (record.as_text(), Some(field.as_text())),
+                    _ => return None,
+                }
+            };
+            Some((name, field))
+        }
+        fn bind(node: &mut Node, names: &[LocalName<'_>], used: &mut Vec<usize>) -> Result<(), MissingRecordField> {
+            if let Some((name, field)) = reference(node) {
+                if let Some(slot) = names.iter().position(|local| local.matches(name, field)) {
+                    parameter(node, slot, used);
+                    return Ok(());
+                }
+                if let Some(field) = field {
+                    if names.iter().any(|local| matches!(local,
+                        LocalName::Record(record) | LocalName::Field(record, _) if record.as_bytes() == name))
+                    {
+                        return Err(MissingRecordField {
+                            record: String::from_utf8_lossy(name).into_owned(),
+                            field: String::from_utf8_lossy(field).into_owned(),
+                        });
+                    }
+                }
+            }
+            // ROW(r.*) is a list of independent fields. In a scalar
+            // expression r.* denotes the whole composite instead.
+            if matches!(node.kind, Kind::ExprList | Kind::ValueVector)
+                && node.children.iter().any(|child| child.wildcard_path().is_some()) {
+                for mut child in std::mem::take(&mut node.children) {
+                    if let Some([row]) = child.wildcard_path() {
+                        let name = row.as_text();
+                        if names.iter().any(|n| matches!(n, LocalName::Record(s) | LocalName::Field(s, _) if s.as_bytes() == name)) {
+                            for (slot, local) in names.iter().enumerate() {
+                                if matches!(local, LocalName::Field(s, _) if s.as_bytes() == name) {
+                                    let mut field = Node::new(Kind::Parameter, vec![]).at(child.start, child.end);
+                                    parameter(&mut field, slot, used);
+                                    node.children.push(field);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    bind(&mut child, names, used)?;
+                    node.children.push(child);
+                }
+            } else {
+                for (index, child) in node.children.iter_mut().enumerate() {
+                    // INSERT columns and SET destinations name table fields.
+                    // Only an array subscript within a destination is SQL.
+                    if node.kind == Kind::InsertColumns || (node.kind == Kind::Assignment && index == 0) {
+                        if child.kind == Kind::ArrayTarget {
+                            for key in &mut child.children[1..] {
+                                if key.kind != Kind::Ident { bind(key, names, used)?; }
+                            }
+                        }
+                    } else {
+                        bind(child, names, used)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        let mut used = Vec::new();
+        bind(&mut self.root, names, &mut used)?;
+        self.parameters.count = used.len();
+        self.parameters.ordinal = !used.is_empty();
+        Ok(used)
+    }
+
+    /// Expand qualified wildcards only in lists that consume separate fields.
+    /// Preserve the column path for the usual parameter conflict checks.
+    pub fn expand_record_stars(&mut self, mut fields: impl FnMut(&str) -> Option<Vec<String>>) {
+        let mut pending = vec![&mut self.root];
+        while let Some(node) = pending.pop() {
+            if matches!(node.kind, Kind::ExprList | Kind::ValueVector)
+                && node.children.iter().any(|item| item.wildcard_path().is_some())
+            {
+                for child in std::mem::take(&mut node.children) {
+                    if let Some([row]) = child.wildcard_path() {
+                        if let Some(names) = std::str::from_utf8(row.as_text()).ok().and_then(&mut fields) {
+                            for name in names {
+                                let field = Node::new(Kind::Ident, vec![]).text(name.into())
+                                    .value(1).at(child.start, child.end);
+                                let qualifier = Node::new(Kind::Ident, vec![]).text(row.text.as_str().to_owned())
+                                    .value(row.value).at(row.start, row.end);
+                                node.children.push(Node::new(Kind::Column, vec![qualifier, field])
+                                    .at(child.start, child.end));
+                            }
+                            continue;
+                        }
+                    }
+                    node.children.push(child);
+                }
+            }
+            pending.extend(node.children.iter_mut());
+        }
+    }
+
+    /// Turn external references into bind slots. Values never
+    /// become SQL source, even when a variable contains a quoted command.
+    pub fn bind_external_parameters<T: PartialEq>(
         &mut self,
-        mode: crate::VariableConflict,
-        lookup: impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+        mode: crate::NameConflict<'_>,
+        mut lookup: impl FnMut(&[&str]) -> Option<T>,
     ) -> Result<Vec<T>, (String, usize)> {
         fn bind<T: PartialEq>(
             node: &mut Node,
-            mode: crate::VariableConflict,
-            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+            mode: crate::NameConflict<'_>,
+            lookup: &mut impl FnMut(&[&str]) -> Option<T>,
             used: &mut Vec<T>,
             sort_key: bool,
         ) -> Result<(), (String, usize)> {
-            let Some(slot) = local_slot(node, lookup) else {
+            let Some(slot) = external(node, lookup) else {
                 if node.kind == Kind::Parameter {
                     return Err((String::from_utf8_lossy(node.as_text()).into_owned(), node.start));
                 }
@@ -113,38 +270,30 @@ impl Parsed {
             parameter.start = node.start;
             parameter.end = node.end;
             if node.column_path().is_some_and(|path| {
-                mode != crate::VariableConflict::UseVariable || (sort_key && path.len() == 1)
+                mode != crate::NameConflict::PreferParameter || (sort_key && path.len() == 1)
             }) {
-                let original = std::mem::replace(node, Node::new(Kind::PlVariable, Vec::new()));
-                node.start = original.start;
-                node.end = original.end;
-                node.children = vec![original, parameter];
-                node.value = mode as u64;
+                let column = std::mem::replace(node, Node::new(Kind::Missing, Vec::new()));
+                *node = Node::parameter_candidate(column, parameter, mode);
             } else {
                 *node = parameter;
             }
             Ok(())
         }
 
-        fn local_slot<T>(
+        fn external<T>(
             node: &Node,
-            lookup: &impl Fn(Option<&str>, &str, Option<&str>) -> Option<T>,
+            lookup: &mut impl FnMut(&[&str]) -> Option<T>,
         ) -> Option<T> {
-            fn name(node: &Node) -> Option<&str> {
-                std::str::from_utf8(node.as_text()).ok()
-            }
             if node.kind == Kind::Parameter && node.as_text().starts_with(b"$") {
-                return lookup(None, name(node)?, None);
+                return lookup(&[std::str::from_utf8(node.as_text()).ok()?]);
             }
-            if let Some(path) = node.column_path() {
-                return match path {
-                    [value] => lookup(None, name(value)?, None),
-                    [label, value] => lookup(Some(name(label)?), name(value)?, None),
-                    [label, record, field] => lookup(Some(name(label)?), name(record)?, Some(name(field)?)),
-                    _ => None,
-                };
+            let path = node.column_path()?;
+            let mut parts = [""; 3];
+            let parts = parts.get_mut(..path.len())?;
+            for (part, node) in parts.iter_mut().zip(path) {
+                *part = std::str::from_utf8(node.as_text()).ok()?;
             }
-            None
+            lookup(parts)
         }
 
         let mut used = Vec::new();
@@ -152,7 +301,7 @@ impl Parsed {
             self.root.kind,
             Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
         ) {
-            bind(&mut self.root, mode, &lookup, &mut used, false)?;
+            bind(&mut self.root, mode, &mut lookup, &mut used, false)?;
         }
         self.parameters.count = used.len();
         self.parameters.ordinal = !used.is_empty();
@@ -167,6 +316,10 @@ impl Parsed {
             end: node.end.saturating_sub(self.source_prefix),
         }
     }
+    pub fn truncated_identifiers(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.truncated.iter().map(|(_, name)| (name.as_str(), sql_types::postgres::identifier::clip(name, 0)))
+    }
+    pub fn precision_warnings(&self) -> &[String] { &self.precision_warnings }
     pub fn parameters(&self) -> usize { self.parameters.count }
     pub fn first_unbound_parameter(&self, supplied: usize) -> Option<(usize, usize)> {
         let mut pending = vec![&self.root];
@@ -200,20 +353,20 @@ mod tests {
             sql, SqlMode { postgres: true, ..Default::default() },
             ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
         ).unwrap();
-        let lookup = |label: Option<&str>, name: &str, field: Option<&str>| match (label, name, field) {
-            (None, "$2" | "v", None) | (Some("f"), "v", None) => Some(7),
-            (Some("b"), "v", None) => Some(3),
-            (Some("b"), "r", Some("v")) => Some(8),
+        let lookup = |path: &[&str]| match path {
+            ["$2" | "v"] | ["f", "v"] => Some(7),
+            ["b", "v"] => Some(3),
+            ["b", "r", "v"] => Some(8),
             _ => None,
         };
         let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v, b.r.v FROM t");
-        assert_eq!(query.bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [7, 3, 8]);
+        assert_eq!(query.bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap(), [7, 3, 8]);
         assert_eq!(query.parameters(), 3);
         for sql in [b"INSERT INTO t(v) VALUES (1)".as_slice(), b"UPDATE t SET v = 1"] {
-            assert!(statement(sql).bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap().is_empty());
+            assert!(statement(sql).bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap().is_empty());
         }
-        assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap(), [3, 7]);
-        assert_eq!(statement(b"SELECT v,$1").bind_locals(crate::VariableConflict::UseVariable, lookup).unwrap_err(), ("$1".into(), 9));
+        assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap(), [3, 7]);
+        assert_eq!(statement(b"SELECT v,$1").bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap_err(), ("$1".into(), 9));
     }
 
     #[test]
@@ -239,8 +392,11 @@ mod tests {
             sql.as_bytes(), SqlMode { postgres, ..SqlMode::default() },
             ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
         );
+        for (postgres, expected) in [(true, crate::BinaryOperator::Power), (false, BitXor)] {
+            let parsed = expression("2 ^ 3", postgres).unwrap();
+            assert_eq!(parsed.root().binary_expression().unwrap().0, expected);
+        }
         for (sql, expected) in [
-            ("2 ^ 3", BitXor),
             ("5 DIV 2", IntegerDivide),
             ("5 mod 2", Modulo),
             ("true XoR false", LogicalXor),
@@ -266,9 +422,9 @@ mod tests {
         let statement = |sql: &[u8], mode| {
             parse(sql, mode, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
         };
-        let error = statement(sql, postgres).err().expect("WHERE must not be discarded");
-        assert_eq!(error.kind, ParseErrorKind::Syntax);
-        assert_eq!(sql[error.diagnostic.span.start], b'#');
+        let parsed = statement(sql, postgres).unwrap();
+        let update = parsed.root().as_update().unwrap();
+        assert!(update.filter().is_some(), "WHERE must not be discarded");
         assert!(statement(b"SELECT 1 # comment", SqlMode::default()).is_ok());
         let prefix = b"# comment\nSELECT 1";
         assert_eq!(classify_statement(prefix, postgres).kind, crate::StatementClass::Other);
@@ -545,16 +701,60 @@ fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
         error.expanded_sql = std::mem::take(&mut expanded_sql);
         error
     })?;
-    let parameters = number_parameters(&mut root);
-    Ok(Parsed { root, expanded_sql, source_prefix, parameters, pl })
+    let mut truncated = Vec::new();
+    let mut precision_warnings = Vec::new();
+    let parameters = prepare_tokens(&mut root, mode.postgres, &mut truncated, &mut precision_warnings)?;
+    truncated.sort_unstable_by_key(|t| t.0);
+    truncated.dedup();
+    Ok(Parsed { root, expanded_sql, source_prefix, parameters, truncated, precision_warnings, pl })
 }
 
-fn number_parameters(node: &mut Node) -> Parameters {
+// Normalize SQL clock keywords once, before binding. Even an empty scan
+// reports an excessive precision, and a scan of many rows reports it once.
+fn clock_precision(node: &mut Node, warnings: &mut Vec<String>) {
+    let [name, args] = node.children.as_mut_slice() else { return };
+    if name.kind != Kind::CallName || args.kind != Kind::CallArguments { return; }
+    let ([name], [p]) = (name.children.as_slice(), args.children.as_mut_slice()) else { return };
+    if name.value != 0 || p.kind != Kind::Int || p.value <= 6 { return; }
+    let (ty, zone) = match (node.kind, name.text.as_str()) {
+        (Kind::CurrentTimestamp, "localtimestamp") => ("TIMESTAMP", ""),
+        (Kind::CurrentTimestamp, "current_timestamp") => ("TIMESTAMP", " WITH TIME ZONE"),
+        (Kind::Function, "localtime") => ("TIME", ""),
+        (Kind::Function, "current_time") => ("TIME", " WITH TIME ZONE"),
+        _ => return,
+    };
+    warnings.push(format!("{ty}({}){zone} precision reduced to maximum allowed, 6", p.value));
+    p.value = 6;
+    p.text = "6".into();
+}
+
+fn prepare_tokens(
+    node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, String)>, precision_warnings: &mut Vec<String>,
+) -> Result<Parameters, ParseFailure> {
+    let view = node.kind == Kind::CreateView;
     let mut bindings = Parameters { count: 0, ordinal: false, named: false };
     let mut names: Vec<(String, usize)> = Vec::new();
     let mut parameters = Vec::new();
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
+        // select_statement already transformed a top-level destination to CTAS.
+        if node.kind == Kind::PgIntoTable {
+            let reason = if view { "views must not contain SELECT INTO" } else { "SELECT ... INTO is not allowed here" };
+            return Err(ParseFailure::at(ParseErrorKind::Syntax, reason, node.span()));
+        }
+        if postgres && matches!(node.kind, Kind::CurrentTimestamp | Kind::Function) {
+            clock_precision(node, precision_warnings);
+        }
+        if postgres && node.kind == Kind::Ident && node.as_text().len() > 63 {
+            if let Ok(name) = std::str::from_utf8(node.as_text()) {
+                let clipped = sql_types::postgres::identifier::clip(name, 0).to_owned();
+                truncated.push((node.start, name.to_owned()));
+                node.text = match &node.text {
+                    crate::node::NodeText::Text(_) => clipped.into(),
+                    crate::node::NodeText::Bytes(_) => crate::node::NodeText::Bytes(clipped.into_bytes()),
+                };
+            }
+        }
         if node.kind == Kind::Parameter {
             parameters.push(node);
         } else {
@@ -570,7 +770,7 @@ fn number_parameters(node: &mut Node) -> Parameters {
                 bindings.named = true;
             }
         }
-        return bindings;
+        return Ok(bindings);
     }
     parameters.sort_by_key(|parameter| parameter.start);
     for node in parameters {
@@ -594,5 +794,5 @@ fn number_parameters(node: &mut Node) -> Parameters {
             }) as u64;
         }
     }
-    bindings
+    Ok(bindings)
 }

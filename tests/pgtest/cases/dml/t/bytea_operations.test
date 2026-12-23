@@ -1,0 +1,34 @@
+--disable_query_log
+select encode('\x69b73eff'::bytea,'base64url') as url, decode('abc-_w==','base64url') as padded, decode('abc-_w','base64url') as plain;
+select decode('QQ Q','base64url') as spaced, decode('abc+','base64url') as standard, length(encode(repeat('Z',100)::bytea,'base64url')) as nowrap;
+select get_bit('\x02ff'::bytea,1) as on_bit, get_bit('\x02ff'::bytea,0) as off_bit, set_bit('\x00ff'::bytea,8,0) as changed;
+select set_byte('\x0000'::bytea,1,-1) as wrapped, bit_count('\xf001'::bytea) as bits;
+select substring('\x01020304'::bytea from -1 for 4) as clipped, substr('\x01ff02'::bytea,2) as tail, substr('\x01'::bytea,5,2) as past_end;
+select overlay('\x010203'::bytea placing '\xff'::bytea from 2 for 1) as replaced, overlay('\x0102'::bytea placing '\x00'::bytea from 9) as appended;
+select crc32('123456789') as ieee, crc32c('123456789') as castagnoli, crc32('') as empty;
+--error 2202E
+select set_bit('a'::bytea,9,5);
+--error 22023
+select set_bit('a'::bytea,3,5);
+--error 2202E
+select get_bit(''::bytea,0);
+--error 22023
+select decode('QQ=','base64url');
+--error 22023
+select decode('x','base64url');
+--error 22011
+select substr('a'::bytea,1,-1);
+--error 22003
+select '\x000000'::bytea::int2;
+--error 22003
+select '\x0000000000'::bytea::int4;
+--error 22003
+select '\x000000000000000000'::bytea::int8;
+--error 22003
+select overlay('abc'::bytea placing 'x'::bytea from 2147483647 for 1);
+--error 22023
+select decode('YQ=A','base64url');
+--error 22023
+select decode('YQ===','base64url');
+--error 22023
+select decode('YQ==YQ==','base64url');

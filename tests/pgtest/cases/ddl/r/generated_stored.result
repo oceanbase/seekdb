@@ -24,6 +24,8 @@ id	qty	doubled	amount	total
 3	NULL	NULL	5	NULL
 4	10	20	6	16
 5	7	14	5	12
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
 id	amount
 1	5
 2	5

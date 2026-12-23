@@ -129,8 +129,7 @@ impl<'a> Reader<'a> {
                 .transpose()
         };
         match self.cache {
-            // The class primary key is reserved for its executable descriptor.
-            Some(cache) if T::DEF.oid != Class::DEF.oid => {
+            Some(cache) => {
                 cache.load(self.snapshot, T::DEF.tablet(self.db), &pk, read)
             }
             _ => read(),
@@ -203,10 +202,10 @@ impl<'a> Reader<'a> {
         let upper = if address.sub_id == 0 {
             pair(address.class_id, i64::from(address.object_id) + 1)
         } else {
-            let mut end = lower.clone();
+            // -1 is the final unsigned byte prefix. Its successor is the
+            // next object, since adding one to the signed value wraps to 0.
             lower.extend_from_slice(&i64::from(address.sub_id).to_be_bytes());
-            end.extend_from_slice(&(i64::from(address.sub_id) + 1).to_be_bytes());
-            end
+            row_store::prefix_end(lower.clone()).ok_or(Error::InvalidCatalog)?
         };
         self.records(Dependency::DEF.secondary(self.db, index)?)
             .range(&lower, Some(&upper), |_, v| self.require(primary(v)?))
@@ -265,14 +264,9 @@ impl Writer<'_> {
     }
 
     pub fn ids(self, count: usize) -> Result<std::ops::Range<u64>> {
-        let root = if self.read.db == GLOBAL {
-            Database::DEF.oid
-        } else {
-            Class::DEF.oid
-        };
         let count = NonZeroU64::new(count as u64).ok_or(Error::InvalidCatalog)?;
         let offset = u64::from(FIRST - 1);
-        let range = self.tx.reserve(self.read.db.root(root), count, (1u64 << 32) - offset)?
+        let range = self.tx.reserve_oids(self.read.db.0, count, (1u64 << 32) - offset)?
             .ok_or(Error::IdExhausted)?;
         Ok((range.start + offset)..(range.end + offset))
     }
@@ -320,44 +314,16 @@ impl Writer<'_> {
                 .records(T::DEF.secondary(self.read.db, *index)?)
                 .change(self.tx, k, None, Some(&pk))?;
         }
-        let old = before.map(T::encode).transpose()?;
-        let new = after.map(T::encode).transpose()?;
+        // A metadata-only no-op must not install a new version just because
+        // the writer metadata differs from the reconstructed before image.
+        if before == after {
+            return Ok(());
+        }
+        let old = before.map(|row| row.encode(None)).transpose()?;
+        let new = after.map(|row| row.encode(Some(self.tx.writer_xid()))).transpose()?;
         self.read
             .records(tablet)
             .change(self.tx, &pk, old.as_deref(), new.as_deref())?;
         Ok(())
     }
-}
-
-/// Reconstruct each secondary key from its owning tuple. Checking both keys
-/// and cardinality also detects orphan entries left by incomplete changes.
-pub(crate) fn validate_records<T: Record>(read: Reader<'_>) -> Result<()> {
-    use std::collections::BTreeMap;
-    let mut expected: BTreeMap<_, BTreeMap<_, _>> = T::DEF
-        .indexes
-        .iter()
-        .filter(|idx| !idx.primary)
-        .map(|idx| (idx.oid, BTreeMap::new()))
-        .collect();
-    for row in read.all::<T>()? {
-        for (index, k) in row.indexes() {
-            let keys = expected.get_mut(&index).ok_or(Error::InvalidCatalog)?;
-            if keys.insert(k, key(row.key().into())).is_some() {
-                return Err(Error::InvalidCatalog);
-            }
-        }
-    }
-    for (index, mut keys) in expected {
-        read.records(T::DEF.secondary(read.db, index)?)
-            .range(&[], None, |k, v| {
-                if keys.remove(k).as_ref().map(|bytes| bytes.as_slice()) != Some(v) {
-                    return Err(Error::InvalidCatalog);
-                }
-                Ok(())
-            })?;
-        if !keys.is_empty() {
-            return Err(Error::InvalidCatalog);
-        }
-    }
-    Ok(())
 }

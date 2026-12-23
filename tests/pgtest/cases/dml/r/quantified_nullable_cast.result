@@ -1,0 +1,18 @@
+QUERY PLAN
+Result
+  Filter: (NOT (words.w = ANY (ARRAY(InitPlan array_1))))
+  InitPlan array_1
+    ->  Result
+          ->  Seq Scan on ids
+  ->  Seq Scan on words
+w
+0
+5
+w
+w
+1
+w
+0
+1
+5
+NULL

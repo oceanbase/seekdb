@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{functions, Access, Key, Notice, ReadPlan, Session, Setting};
+use super::{functions, Access, Key, ReadPlan, Session, Setting};
 use executor::ExecContext;
 use query::ParallelSafety;
 use sql_error::{Diagnostic, SqlState};
@@ -70,8 +70,8 @@ impl Drop for LeaderGuard<'_> {
     }
 }
 
-fn worker_context(report: &mut Notice) {
-    report.context = Some(match report.context.take() {
+fn worker_context(context: &mut Option<String>) {
+    *context = Some(match context.take() {
         Some(context) => format!("{context}\nparallel worker"),
         None => "parallel worker".into(),
     });
@@ -83,7 +83,7 @@ fn worker_error(error: error::Error) -> error::Error {
     }
     match crate::into_diagnostic(error) {
         Ok(mut report) => {
-            worker_context(&mut report);
+            worker_context(&mut report.context);
             report.into()
         }
         Err(cause) => crate::OutputError(cause).into(),
@@ -107,7 +107,7 @@ impl Session {
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
         invisible: bool,
-    ) -> error::Result<Option<Vec<Vec<ScalarValue>>>> {
+    ) -> error::Result<Option<(Vec<Vec<ScalarValue>>, u64)>> {
         control.check()?;
         let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
         let context = Worker {
@@ -119,6 +119,7 @@ impl Session {
         let store = self.instance.clone();
         let config = self.config.clone();
         let settings = self.settings.clone();
+        let memory = self.memory.clone();
         let state = self.state.worker_snapshot();
         let timestamp = self.transaction_timestamp;
         let disconnected = self.disconnected.clone();
@@ -131,11 +132,15 @@ impl Session {
                 .spawn_scoped(scope, move || {
                     let mut session =
                         Session::new(store, config, move || disconnected(), state.client_id());
+                    session.memory = memory;
                     session.state = state;
                     session.settings = settings;
                     session.transaction_timestamp = timestamp;
                     session.worker = Some(context);
-                    let result = session.run_copy(owner, plan, parameters, control);
+                    let start = engine::thread_block_reads();
+                    let result = session
+                        .run_copy(owner, plan, parameters, control)
+                        .map(|batch| (batch, engine::thread_block_reads().wrapping_sub(start)));
                     (result, session.notices.take())
                 });
             // As in nodeGather, only failure to launch permits leader execution.
@@ -147,7 +152,9 @@ impl Session {
                 )
             })?;
             if !invisible {
-                notices.iter_mut().for_each(worker_context);
+                for notice in &mut notices {
+                    worker_context(&mut notice.context);
+                }
             }
             self.notices.borrow_mut().extend(notices);
             let batch = if invisible {
@@ -172,6 +179,13 @@ impl Session {
         }
         let access = Access {
             memory: &self.memory,
+            statement: None,
+            prepared: Some(&self.statements),
+            cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
+            commands: Some(&self.commands),
+            statement_settings: None,
+            common: &[],
+            transition_tables: &[],
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),
             bindings: Default::default(),
@@ -184,8 +198,6 @@ impl Session {
                 .ok_or_else(sql_error::invalid_row)?
                 .snapshot
                 .clone(),
-            parallel_worker: true,
-            transitions: None,
         };
         let calls = functions::Calls::new(self, &access);
         let mut result = Vec::new();

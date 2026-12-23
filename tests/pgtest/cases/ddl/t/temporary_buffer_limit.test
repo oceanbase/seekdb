@@ -1,0 +1,15 @@
+--disable_query_log
+set temp_buffers=105;
+create temporary table live_buffer(k int);
+set temp_buffers=106;
+insert into live_buffer values(2);
+--error 22023
+set temp_buffers=107;
+--error 22023
+select set_config('temp_buffers','109',false);
+set temp_buffers=106;
+show temp_buffers;
+drop table live_buffer;
+--error 22023
+set temp_buffers=108;
+show temp_buffers;

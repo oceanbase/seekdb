@@ -1,0 +1,16 @@
+--disable_query_log
+SHOW max_stack_depth;
+BEGIN;
+SET LOCAL max_stack_depth = '100kB';
+SHOW max_stack_depth;
+SELECT length(('"'||repeat('[',15000)||'"')::json::text) AS quoted;
+SELECT length((repeat('[',50)||'1'||repeat(']',50))::jsonb::text) AS nested;
+ROLLBACK;
+SHOW max_stack_depth;
+SET max_stack_depth = '100kB';
+--error 54001
+SELECT repeat('[', 10000)::json;
+--error 54001
+SELECT repeat('{"a":',10000)::jsonb;
+RESET max_stack_depth;
+SHOW max_stack_depth;

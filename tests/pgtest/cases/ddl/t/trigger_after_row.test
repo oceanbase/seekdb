@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE counters (id int PRIMARY KEY, n int, label text);
+CREATE TABLE observed (op text, id int, value_n int, visible_n bigint);
+--delimiter //
+CREATE FUNCTION observe_change() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    total bigint;
+BEGIN
+    IF TG_WHEN <> 'AFTER' THEN RAISE EXCEPTION 'unexpected time'; END IF;
+    SELECT count(*) INTO total FROM counters;
+    IF TG_OP = 'DELETE' THEN
+        INSERT INTO observed VALUES(TG_OP,OLD.id,OLD.n,total);
+        RETURN OLD;
+    END IF;
+    INSERT INTO observed VALUES(TG_OP,NEW.id,NEW.n,total);
+    IF NEW.n < 0 THEN RAISE EXCEPTION 'negative counter'; END IF;
+    NEW.n := 99;
+    RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER track AFTER INSERT OR UPDATE OF n OR DELETE ON counters FOR EACH ROW EXECUTE FUNCTION observe_change();
+INSERT INTO counters VALUES(1,11,'x'),(2,22,'y');
+UPDATE counters SET label='z';
+INSERT INTO counters VALUES(2,27,'c') ON CONFLICT(id) DO UPDATE SET n=excluded.n;
+INSERT INTO counters VALUES(2,28,'d') ON CONFLICT(id) DO NOTHING;
+--error P0001
+INSERT INTO counters VALUES(3,33,'t'),(4,-1,'u');
+DELETE FROM counters WHERE id=1;
+SELECT * FROM observed ORDER BY op,id;
+SELECT * FROM counters ORDER BY id;
+DROP TABLE counters,observed;
+DROP FUNCTION observe_change();

@@ -1,0 +1,38 @@
+QUERY PLAN
+[{"Plan":{"Alias":"log_image","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Alias":"base_image","Filter":"(base_image.id = 1)","Node Type":"Primary Key Lookup","Output":["ROW(base_image.v, base_image.id)","ROW('z'::text, base_image.id)","(ROW(ROW(base_image.v, base_image.id), ROW(base_image.v, base_image.id)) < ROW(ROW('z'::text, base_image.id), ROW('z'::text, base_image.id)))"],"Parent Relationship":"Outer","Relation Name":"base_image","Schema":"public"}],"Relation Name":"log_image","Schema":"public"}},{"Plan":{"Alias":"base_image","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Alias":"base_image","Filter":"(base_image.id = 1)","Node Type":"Primary Key Lookup","Output":["'z'::text","base_image.id"],"Parent Relationship":"Outer","Relation Name":"base_image","Schema":"public"}],"Relation Name":"base_image","Schema":"public"}}]
+prior	post	bigger
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"log_image","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_image","Filter":"(base_image.id = 1)","Node Type":"Primary Key Lookup","Output":["ROW(base_image.v, base_image.id)","ROW('z'::text, base_image.id)","(ROW(ROW(base_image.v, base_image.id), ROW(base_image.v, base_image.id)) < ROW(ROW('z'::text, base_image.id), ROW('z'::text, base_image.id)))"],"Parent Relationship":"Outer","Relation Name":"base_image","Rows Removed by Filter":0.0,"Schema":"public"}],"Relation Name":"log_image","Schema":"public"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"base_image","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_image","Filter":"(base_image.id = 1)","Node Type":"Primary Key Lookup","Output":["'z'::text","base_image.id"],"Parent Relationship":"Outer","Relation Name":"base_image","Rows Removed by Filter":0.0,"Schema":"public"}],"Relation Name":"base_image","Schema":"public"}}]
+QUERY PLAN
+Insert on public.log_image (actual rows=0.00 loops=1)
+  ->  Primary Key Lookup on public.base_image (actual rows=1.00 loops=1)
+        Output: ROW(base_image.v, base_image.id), ROW('a'::text, base_image.id), (ROW(ROW(base_image.v, base_image.id), ROW(base_image.v, base_image.id)) < ROW(ROW('a'::text, base_image.id), ROW('a'::text, base_image.id)))
+        Filter: (base_image.id = 2)
+
+Update on public.base_image (actual rows=0.00 loops=1)
+  ->  Primary Key Lookup on public.base_image (actual rows=1.00 loops=1)
+        Output: 'a'::text, base_image.id
+        Filter: (base_image.id = 2)
+prior	post	bigger
+(c,2)	(a,2)	f
+(b,1)	(z,1)	t
+id	v
+1	z
+2	a
+QUERY PLAN
+Insert on public.audit
+  ->  Seq Scan on public.page
+        Output: page.tag, (page.value + 1), page.id
+        Filter: (page.value = 2)
+
+Update on public.page
+  ->  Seq Scan on public.page
+        Output: (page.value + 1), page.id
+        Filter: (page.value = 2)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"audit","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"page","Filter":"(page.value = 2)","Node Type":"Seq Scan","Output":["page.tag","(page.value + 1)","page.id"],"Parent Relationship":"Outer","Relation Name":"page","Rows Removed by Filter":1.0,"Schema":"public"}],"Relation Name":"audit","Schema":"public"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"page","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"page","Filter":"(page.value = 2)","Node Type":"Seq Scan","Output":["(page.value + 1)","page.id"],"Parent Relationship":"Outer","Relation Name":"page","Rows Removed by Filter":1.0,"Schema":"public"}],"Relation Name":"page","Schema":"public"}}]
+id	value	tag
+1	3	hi
+2	5	hey
+tag	amount	id
+hi	3	1

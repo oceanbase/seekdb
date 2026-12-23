@@ -31,8 +31,9 @@ pub fn interruption_diagnostic(reason: ExecutionInterruption) -> Diagnostic {
     use ExecutionInterruption::*;
     let message = match reason {
         TransactionTimedOut => "transaction timeout",
-        TimedOut => "statement timeout",
-        Cancelled | Disconnected => "query canceled",
+        TimedOut => "canceling statement due to statement timeout",
+        Cancelled => "canceling statement due to user request",
+        Disconnected => "query canceled",
     };
     Diagnostic::error(SqlState::QUERY_CANCELED, message)
 }
@@ -51,7 +52,7 @@ fn integer_name(width: sql_types::IntegerWidth) -> &'static str {
     }
 }
 
-fn diagnostic(error: Eval) -> Diagnostic {
+pub(super) fn diagnostic(error: Eval) -> Diagnostic {
     let (state, message) = match error {
         Eval::Assignment(AssignmentDiagnostic {
             issue: AssignmentIssue::TypeMismatch,
@@ -71,6 +72,17 @@ fn diagnostic(error: Eval) -> Diagnostic {
         }
         Eval::InvalidIntegerText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"),
         Eval::NegativeSubstringLength => (SqlState::SUBSTRING_ERROR, "negative substring length not allowed"),
+        Eval::InputOutOfRange => (SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "input is out of range"),
+        Eval::Decimal(DecimalError::LogNegative) => (SqlState::INVALID_ARGUMENT_FOR_LOG, "cannot take logarithm of a negative number"),
+        Eval::Decimal(DecimalError::LogZero) => (SqlState::INVALID_ARGUMENT_FOR_LOG, "cannot take logarithm of zero"),
+        Eval::Decimal(DecimalError::ZeroToNegativePower) => (
+            SqlState::INVALID_ARGUMENT_FOR_POWER_FUNCTION,
+            "zero raised to a negative power is undefined",
+        ),
+        Eval::Decimal(DecimalError::ComplexPower) => (
+            SqlState::INVALID_ARGUMENT_FOR_POWER_FUNCTION,
+            "a negative number raised to a non-integer power yields a complex result",
+        ),
         Eval::NegativeSquareRoot | Eval::Decimal(DecimalError::NegativeSquareRoot) => (
             SqlState::INVALID_ARGUMENT_FOR_POWER_FUNCTION,
             "cannot take square root of a negative number",
@@ -86,10 +98,13 @@ fn diagnostic(error: Eval) -> Diagnostic {
             SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
             format!("{} out of range", integer_name(width)),
         ),
-        Eval::Overflow { .. }
-        | Eval::FloatingOverflow { .. }
-        | Eval::NegationOverflow
-        | Eval::NumericFunctionOverflow
+        // Checked i64 operations fail before the narrower destination-width check.
+        Eval::Overflow { .. } | Eval::NegationOverflow => (
+            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            "bigint out of range",
+        ),
+        Eval::FloatingOverflow { .. } => (SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value out of range: overflow"),
+        Eval::NumericFunctionOverflow
         | Eval::FloatOutOfRange
         | Eval::IntegerDomainOutOfRange
         | Eval::Decimal(DecimalError::OutOfRange | DecimalError::FloatingSourceOutOfRange) => (

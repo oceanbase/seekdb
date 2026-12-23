@@ -18,9 +18,9 @@ mod access;
 mod lower;
 mod query;
 
-pub use access::key_comparison;
-pub use lower::{project_row, ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, RowProjection, WriteColumn};
-pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
+pub use access::{full_hash_clause, integer_intervals, key_comparison};
+pub use lower::{project_row, RowProjection, ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
+pub use query::{order_scan_filters, contradiction, generate, ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism, PlanCatalog, ScanTable, TargetObserver, TargetOrigin};
 
 use ::query::BoundWrite;
 use executor::plan::PrimaryKeySelection;
@@ -31,6 +31,15 @@ pub fn row_expression(
     columns: &[u64],
 ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
     lower::Lowering::standalone(columns).expression(expr)
+}
+
+/// Compile an expression whose caller supplies session services, including
+/// RETURNING projections and user-defined aggregate callbacks.
+pub fn session_expression(
+    expr: &::query::Expr,
+    columns: &[u64],
+) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
+    lower::Lowering::new(columns).expression(expr)
 }
 
 /// Use the same destination assignment as INSERT and UPDATE during a rewrite.
@@ -44,10 +53,12 @@ pub fn row_assignment(
 
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
-        BoundWrite::Insert(_) => PrimaryKeySelection::Full,
+        BoundWrite::Insert { .. } => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
             let keys = access::search_keys(filter);
-            access::primary_access(&keys, columns.iter().find(|column| column.primary).map(|column| column.id))
+            let mut parts = columns.iter().filter(|column| column.key_position.is_some());
+            let compact = parts.next().filter(|c| c.sql_type.base_type().is_signed_integer() && parts.next().is_none());
+            access::primary_access(&keys, compact.map(|column| column.id))
         }
     };
     lower::generate_write(write, columns, selection)

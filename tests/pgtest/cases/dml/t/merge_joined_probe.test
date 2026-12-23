@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TEMP TABLE world(a int, b int, c text);
+INSERT INTO world VALUES(1,10,'red'),(2,20,'blue');
+CREATE TEMP TABLE patch(a int,b int,c text);
+INSERT INTO patch VALUES(1,2,'left');
+CREATE TEMP TABLE patch2(a int,b int,c text NOT NULL);
+INSERT INTO patch2 VALUES(1,2,'right');
+SELECT t.*,s.c,s2.c FROM world t JOIN (patch s JOIN patch2 s2 ON s.a=s2.a) ON s.a=t.a;
+BEGIN;
+MERGE INTO world t USING (patch s JOIN patch2 s2 ON s.a=s2.a) ON s.a=t.a
+WHEN MATCHED THEN UPDATE SET b=s.b RETURNING merge_action(),s.c,s2.c,t.*;
+ROLLBACK;
+BEGIN;
+MERGE INTO world t USING (patch s JOIN patch2 s2 ON s.a=s2.a) ON s.a=t.a
+WHEN NOT MATCHED BY SOURCE THEN DELETE RETURNING merge_action(),s.c,s2.c,t.*;
+ROLLBACK;
+MERGE INTO world t USING (patch s JOIN patch2 s2 ON s.a=s2.a) ON s.a=t.a
+WHEN MATCHED THEN UPDATE SET b=s.b WHEN NOT MATCHED BY SOURCE THEN DELETE
+RETURNING merge_action(),s.c,s2.c AS c2,s.c IS NULL AS empty,s2.c IS NULL AS empty2,t.*;
+SELECT * FROM world ORDER BY a;

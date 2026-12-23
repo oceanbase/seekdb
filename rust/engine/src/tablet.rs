@@ -33,7 +33,7 @@ use pinned_table::PinnedTable;
 mod publication;
 mod verification;
 pub use verification::IndexColumn;
-mod sequence;
+mod counter;
 mod disk_rows;
 use storage::sstable::PhysicalRow;
 pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
@@ -70,6 +70,8 @@ pub enum Error {
     Transaction(#[source] crate::TransactionError),
     #[error("tablet commit outcome unknown: {0}")]
     CommitUnknown(#[source] Box<Error>),
+    #[error("failed to persist allocation: {0}")]
+    Reservation(#[source] Box<crate::Error>),
     #[error("invalid tablet")]
     InvalidTablet,
     #[error("unregistered tablet {0:?}")]
@@ -78,6 +80,8 @@ pub enum Error {
     StaleRoot,
     #[error("tablet cutoff pending")]
     CutoffPending,
+    #[error("hidden row identifier space exhausted")]
+    RowIdExhausted,
     #[error("invalid tablet export")]
     InvalidExport,
     #[error("tablet deadline expired")]
@@ -161,9 +165,10 @@ impl Default for TableLayout {
     }
 }
 
-pub(crate) fn layout_key(tablet: TabletId) -> [u8; 9] {
-    let mut key = [catalog_storage::LAYOUT_PREFIX; 9];
-    key[1..].copy_from_slice(&tablet.0.to_be_bytes());
+pub(crate) fn layout_key(tablet: TabletId) -> [u8; 5] {
+    // The metadata tablet already identifies the database.
+    let mut key = [catalog_storage::LAYOUT_PREFIX; 5];
+    key[1..].copy_from_slice(&(tablet.0 as u32).to_be_bytes());
     key
 }
 
@@ -184,7 +189,7 @@ pub(crate) struct TabletStore {
     tables: sstable_manifest::Store,
     layout: TableLayout,
     publishers: [Mutex<()>; 64],
-    sequence_reservations: [Mutex<()>; 64],
+    id_reservations: [Mutex<()>; 64],
     backfill_writers: Mutex<BTreeSet<TabletId>>,
     major_sum_build: Mutex<Option<MajorSumBuild>>,
 }
@@ -338,6 +343,18 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
+    /// Pin the same physical generation and create independent scan state.
+    pub fn worker_factory(&self) -> impl Fn() -> Result<Self, Error> + Sync + use<> {
+        let physical = self.physical.clone();
+        let columns = self.columns.clone();
+        let version = self.version;
+        let overlay = self.overlay.worker_factory();
+        move || Ok(Self {
+            columns: columns.clone(), physical: physical.clone(), version,
+            overlay: Arc::new(overlay().map_err(Error::transaction)?),
+        })
+    }
+
     /// Encoded bytes in this pinned generation, including SSTable indexes
     /// and overflow blocks. Excludes the in-memory overlay and free space.
     pub fn sstable_bytes(&self) -> u64 {
@@ -428,6 +445,7 @@ impl TabletRead {
     }
 
     fn scan_in_window(&self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan, Error> {
+        self.overlay.observe_range(&range);
         let live = self
             .overlay
             .read_live_changes(&[])
@@ -866,7 +884,7 @@ impl TabletStore {
             layout,
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
-            sequence_reservations: std::array::from_fn(|_| Mutex::new(())),
+            id_reservations: std::array::from_fn(|_| Mutex::default()),
             backfill_writers: Mutex::new(BTreeSet::new()),
             major_sum_build: Mutex::new(None),
         })
@@ -879,12 +897,17 @@ impl TabletStore {
     /// Select this store as the physical owner before admitting operations.
     /// Replaying the same creation preserves any published coverage.
     pub(crate) fn register(&self, tablet: TabletId) -> Result<(), Error> {
-        self.register_batch(&[tablet])
+        self.register_roots(&[tablet], None)
     }
 
-    /// Publish a group of empty tablet roots together and preserve roots already installed.
-    pub(crate) fn register_batch(&self, tablets: &[TabletId]) -> Result<(), Error> {
-        self.register_roots(tablets, None)
+    pub(crate) fn register_logical(&self, tablets: &[TabletId]) -> Result<(), Error> {
+        let _guards = self.lock_publishers(tablets.iter().copied())?;
+        self.tables.register_logical(tablets, None)
+    }
+
+    pub(crate) fn restore_topology(&self, recovery: &transaction::Recovery) -> Result<(), Error> {
+        let ids = recovery.checkpoint_tablets().map_err(Error::transaction)?;
+        self.tables.register_logical(&ids, Some(recovery))
     }
 
     fn register_roots(
@@ -1138,6 +1161,11 @@ impl TabletStore {
 }
 
 impl TabletView {
+    fn initial(tablet: TabletId, backfill: Option<Backfill>) -> Self {
+        Self { tablet, tables: Vec::new(), coverage: None, history_floor: 0,
+               backfill, attempt: None, major_baseline: None }
+    }
+
     fn load(
         tablet: TabletId,
         tables: Vec<PinnedTable>,

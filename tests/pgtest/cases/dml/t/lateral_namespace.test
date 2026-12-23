@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TEMP TABLE j(k int);
+INSERT INTO j VALUES (3);
+--error 42P10
+SELECT * FROM (j a FULL JOIN j b USING(k)) RIGHT JOIN LATERAL (SELECT k) s ON true;
+--error 42P10
+SELECT * FROM (j a JOIN j b USING(k) AS u) RIGHT JOIN LATERAL (SELECT u) s ON true;
+--error 42P10
+SELECT * FROM j a RIGHT JOIN LATERAL (SELECT row_to_json(a.*)) s ON true;
+--error 42P10
+SELECT * FROM j a RIGHT JOIN LATERAL (SELECT a.k) s ON true;
+SELECT a.k,s.k FROM j a LEFT JOIN LATERAL (SELECT a.k) s ON true;

@@ -1,0 +1,10 @@
+Warnings:
+NOTICE	00000	view "implicit_temp" will be a temporary view
+Warnings:
+NOTICE	00000	view "via_view" will be a temporary view
+Warnings:
+NOTICE	00000	view "via_sequence" will be a temporary view
+relname	relpersistence
+implicit_temp	t
+via_sequence	t
+via_view	t

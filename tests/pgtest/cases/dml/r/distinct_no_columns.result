@@ -1,0 +1,12 @@
+label
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: (new_label())
+        ->  Result
+              ->  Index Only Scan using stream_k on index_stream
+label
+1
+2
+3
+4

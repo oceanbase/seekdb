@@ -21,10 +21,10 @@ use crate::{txn::Decision, Dml, Error, Mutation, Result, RowData, TabletId, TxId
 
 const MAGIC: [u8; 4] = *b"TXN1";
 const HEADER_LEN: usize = MAGIC.len() + 1 + 2 * size_of::<u64>();
+pub(crate) const DECISION_BYTES: usize = HEADER_LEN;
 const REDO_DELETE_FLAG: u64 = 1 << 31;
 const REDO: u8 = 0;
 const REDO_WITH_DML: u8 = 6;
-const COMMIT_EFFECTS: u8 = 7;
 const FREEZE_BOUNDARY: u8 = 8;
 const BRANCH_UNDO: u8 = 9;
 const HISTORY_FLOOR: u8 = 10;
@@ -84,6 +84,8 @@ impl ExternalEffectId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
     CreateTablets,
+    /// Exact tablet-scoped counter for catalog IDs and temporary heaps.
+    RowIdBound,
     /// Classifies a commit for Change Stream. It has no physical installation.
     DdlSignal,
     DropTablets,
@@ -97,35 +99,11 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    fn tag(self) -> u8 {
-        match self {
-            Self::CreateTablets => 1,
-            Self::DdlSignal => 2,
-            Self::DropTablets => 3,
-            Self::WriteSchema => 4,
-            Self::SnapshotRetention => 5,
-            Self::WriteReservation => 6,
-            Self::ObjectLocks => 7,
-            Self::External(id) => id.get(),
-        }
-    }
-
-    fn from_tag(tag: u8) -> Option<Self> {
-        Some(match tag {
-            1 => Self::CreateTablets,
-            2 => Self::DdlSignal,
-            3 => Self::DropTablets,
-            4 => Self::WriteSchema,
-            5 => Self::SnapshotRetention,
-            6 => Self::WriteReservation,
-            7 => Self::ObjectLocks,
-            tag => Self::External(ExternalEffectId::new(tag)?),
-        })
-    }
-
     pub(crate) fn accepts(self, payload: &[u8]) -> bool {
         match self {
             Self::External(_) => true,
+            Self::RowIdBound => payload.len() == 16 && payload[..8] != [0; 8]
+                && u64::from_be_bytes(payload[8..].try_into().unwrap()) > 1,
             Self::DdlSignal => decode_schema_version(payload).is_some(),
             Self::DropTablets | Self::CreateTablets => valid_tablet_ids(payload),
             Self::ObjectLocks => crate::txn::ObjectLockUpdate::decode(payload).is_some_and(|update| update.is_canonical()),
@@ -229,7 +207,7 @@ impl<T: AsRef<[u8]>> StorageEffect<T> {
     }
 
     pub(crate) fn installs_in_engine(&self) -> bool {
-        matches!(self.kind, EffectKind::SnapshotRetention | EffectKind::WriteReservation | EffectKind::ObjectLocks)
+        matches!(self.kind, EffectKind::RowIdBound | EffectKind::SnapshotRetention | EffectKind::WriteReservation | EffectKind::ObjectLocks)
     }
 
     pub fn created_tablets(&self) -> Option<impl Iterator<Item = TabletId> + '_> {
@@ -402,7 +380,6 @@ pub(crate) enum Event<'a> {
     },
     BranchUndo(&'a [UndoRange]),
     Decision(Decision),
-    CommitEffects(&'a EffectBatch),
     ReserveIds(u64),
     FreezeBoundary,
     HistoryFloor(u64),
@@ -423,7 +400,9 @@ pub(crate) struct RedoBuffer {
 }
 
 impl RedoBuffer {
-    pub const BYTES: usize = 16 * 1024;
+    // The two-byte prefix keeps even a single full-buffer record within u16.
+    // Capacity is still charged on demand against the shared instance budget.
+    pub const BYTES: usize = 64 * 1024;
     const PREFIX: usize = size_of::<u16>();
 
     pub fn fits_empty(record: &[u8]) -> bool {
@@ -533,6 +512,34 @@ impl RedoBuffer {
     }
 }
 
+/// The final transaction metadata occupies ordinary row records. Group by
+/// actual encoded size so large tablet groups can span several WAL records.
+pub(crate) fn metadata_redo(
+    max_body: usize, id: TxId, mut part: u64, mut sequence: u64,
+    metadata: &[crate::metadata::MetadataRow],
+) -> Result<Vec<Vec<u8>>> {
+    let mut rows = Vec::new();
+    let mut records = Vec::new();
+    let mut bytes = REDO_ROWS_OFFSET;
+    for (index, row) in metadata.iter().enumerate() {
+        let mutation = row.mutation();
+        bytes = redo_row_end(bytes, &mutation);
+        if bytes > max_body { return Err(Error::InvalidBatch); }
+        rows.push(mutation);
+        if metadata.get(index + 1).is_none_or(|next| redo_row_end(bytes, &next.mutation()) > max_body) {
+            part = part.checked_add(1).ok_or(Error::Exhausted)?;
+            let through = sequence.checked_add(rows.len() as u64).ok_or(Error::Exhausted)?;
+            records.push(encode(max_body, id, part, Event::Redo {
+                tablet: storage_row::METADATA_TABLET, first: sequence + 1, rows: &rows,
+            })?);
+            bytes = REDO_ROWS_OFFSET;
+            sequence = through;
+            rows.clear();
+        }
+    }
+    Ok(records)
+}
+
 pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
     let redo_limit = match event {
         Event::Redo { rows, .. } if rows.len() == 1 => MAX_SINGLE_ROW_REDO_SIZE,
@@ -559,7 +566,6 @@ pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> 
         Event::Undo { .. } => 1,
         Event::BranchUndo(_) => BRANCH_UNDO,
         Event::Decision(Decision::Commit) => 3,
-        Event::CommitEffects(_) => COMMIT_EFFECTS,
         Event::Decision(Decision::Abort) => 4,
         Event::ReserveIds(_) => 5,
         Event::FreezeBoundary => FREEZE_BOUNDARY,
@@ -643,18 +649,6 @@ pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> 
             }
         }
         Event::ReserveIds(through) | Event::HistoryFloor(through) => data.extend(through.to_le_bytes()),
-        Event::CommitEffects(effects) => {
-            if HEADER_LEN + EFFECT_COUNT_LEN + effects.bytes > max_body {
-                return Err(Error::InvalidBatch);
-            }
-            data.reserve(EFFECT_COUNT_LEN + effects.bytes);
-            data.extend((effects.len() as u32).to_le_bytes());
-            for effect in &effects.effects {
-                data.push(effect.kind.tag());
-                data.extend((effect.payload.len() as u32).to_le_bytes());
-                data.extend(effect.payload.as_ref());
-            }
-        }
         Event::Decision(_) | Event::FreezeBoundary => {}
     }
     Ok(data)
@@ -673,7 +667,6 @@ pub(crate) enum Decoded<'a> {
     },
     BranchUndo(Vec<UndoRange>),
     Decision(Decision),
-    CommitEffects(Vec<StorageEffect<&'a [u8]>>),
     ReserveIds(u64),
     FreezeBoundary,
     HistoryFloor(u64),
@@ -782,50 +775,12 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
         5 => Decoded::ReserveIds(data.u64()?),
         FREEZE_BOUNDARY => Decoded::FreezeBoundary,
         HISTORY_FLOOR => Decoded::HistoryFloor(data.u64()?),
-        COMMIT_EFFECTS => {
-            let count = data.u32()? as usize;
-            if count == 0 || count > data.0.len() / EFFECT_HEADER_LEN {
-                return Err(Error::InvalidLog);
-            }
-            let mut effects = Vec::with_capacity(count);
-            for _ in 0..count {
-                let kind = EffectKind::from_tag(data.take(1)?[0]).ok_or(Error::InvalidLog)?;
-                let len = data.u32()? as usize;
-                let payload = data.take(len)?;
-                if !kind.accepts(payload) {
-                    return Err(Error::InvalidLog);
-                }
-                effects.push(StorageEffect { kind, payload });
-            }
-            Decoded::CommitEffects(effects)
-        }
         _ => return Err(Error::InvalidLog),
     };
     if !data.0.is_empty() {
         return Err(Error::InvalidLog);
     }
     Ok((id, part, event))
-}
-
-fn is_effect_commit(record: &[u8]) -> bool {
-    record.get(MAGIC.len()) == Some(&COMMIT_EFFECTS)
-}
-
-pub(crate) fn committed_schema_version(max_body: usize, record: &[u8]) -> Result<Option<(TxId, NonZeroU64)>> {
-    if record.len() < HEADER_LEN || !is_transaction_record(record) {
-        return Err(Error::InvalidLog);
-    }
-    if !is_effect_commit(record) {
-        return Ok(None);
-    }
-    let (id, _, Decoded::CommitEffects(effects)) = decode(max_body, record)? else {
-        return Err(Error::InvalidLog);
-    };
-    Ok(max_schema_version(&effects).map(|version| (id, version)))
-}
-
-pub(crate) fn max_schema_version(effects: &[StorageEffect<&[u8]>]) -> Option<NonZeroU64> {
-    effects.iter().filter_map(StorageEffect::schema_version).max()
 }
 
 // The high bit marks a tombstone and the next bit marks a delta. The

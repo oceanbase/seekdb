@@ -1,0 +1,126 @@
+k	b
+2	5
+3	5
+4	NULL
+12	9
+13	10
+14	NULL
+QUERY PLAN
+Sort (actual rows=6.00 loops=1)
+  Output: s.k, s.b
+  Sort Key: s.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Append (actual rows=6.00 loops=1)
+        Output: s.k, s.b
+        ->  Nested Loop Anti Join (actual rows=3.00 loops=1)
+              Output: s.k, s.b
+              Join Filter: ((t.k = s.k) AND (t.b = s.b) AND (t.c = 7))
+              Rows Removed by Join Filter: 6
+              ->  Seq Scan on pg_temp.bm_s1 s (actual rows=4.00 loops=1)
+                    Output: s.k, s.b
+              ->  Bitmap Heap Scan on pg_temp.bm_t1 t (actual rows=2.25 loops=4)
+                    Output: t.k, t.b, t.c
+                    Recheck Cond: ((t.b = s.b) AND (t.c = 7))
+                    ->  BitmapAnd (actual rows=2.25 loops=4)
+                          ->  Bitmap Index Scan on bm_t1_b_idx (actual rows=3.00 loops=4)
+                                Index Cond: (t.b = s.b)
+                          ->  Bitmap Index Scan on bm_t1_c_idx (actual rows=4.00 loops=4)
+                                Index Cond: (t.c = 7)
+        ->  Nested Loop Anti Join (actual rows=3.00 loops=1)
+              Output: s_1.k, s_1.b
+              Join Filter: ((t_1.k = s_1.k) AND (t_1.b = s_1.b) AND (t_1.c = 7))
+              Rows Removed by Join Filter: 1
+              ->  Seq Scan on pg_temp.bm_s2 s_1 (actual rows=4.00 loops=1)
+                    Output: s_1.k, s_1.b
+              ->  Bitmap Heap Scan on pg_temp.bm_t2 t_1 (actual rows=0.50 loops=4)
+                    Output: t_1.k, t_1.b, t_1.c
+                    Recheck Cond: ((t_1.b = s_1.b) AND (t_1.c = 7))
+                    ->  BitmapAnd (actual rows=0.50 loops=4)
+                          ->  Bitmap Index Scan on bm_t2_b_idx (actual rows=0.75 loops=4)
+                                Index Cond: (t_1.b = s_1.b)
+                          ->  Bitmap Index Scan on bm_t2_c_idx (actual rows=3.00 loops=4)
+                                Index Cond: (t_1.c = 7)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Sort","Output":["s.k","s.b"],"Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Append","Output":["s.k","s.b"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"((t.k = s.k) AND (t.b = s.b) AND (t.c = 7))","Join Type":"Anti","Node Type":"Nested Loop","Output":["s.k","s.b"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.k","s.b"],"Parent Relationship":"Outer","Relation Name":"bm_s1","Schema":"pg_temp"},{"Actual Loops":4,"Actual Rows":2.25,"Alias":"t","Node Type":"Bitmap Heap Scan","Output":["t.k","t.b","t.c"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":2.25,"Node Type":"BitmapAnd","Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":3.0,"Index Cond":"(t.b = s.b)","Index Name":"bm_t1_b_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"},{"Actual Loops":4,"Actual Rows":4.0,"Index Cond":"(t.c = 7)","Index Name":"bm_t1_c_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"}]}],"Recheck Cond":"((t.b = s.b) AND (t.c = 7))","Relation Name":"bm_t1","Schema":"pg_temp"}],"Rows Removed by Join Filter":6.0},{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"((t_1.k = s_1.k) AND (t_1.b = s_1.b) AND (t_1.c = 7))","Join Type":"Anti","Node Type":"Nested Loop","Output":["s_1.k","s_1.b"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"s_1","Node Type":"Seq Scan","Output":["s_1.k","s_1.b"],"Parent Relationship":"Outer","Relation Name":"bm_s2","Schema":"pg_temp"},{"Actual Loops":4,"Actual Rows":0.5,"Alias":"t_1","Node Type":"Bitmap Heap Scan","Output":["t_1.k","t_1.b","t_1.c"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":0.5,"Node Type":"BitmapAnd","Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":0.75,"Index Cond":"(t_1.b = s_1.b)","Index Name":"bm_t2_b_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"},{"Actual Loops":4,"Actual Rows":3.0,"Index Cond":"(t_1.c = 7)","Index Name":"bm_t2_c_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"}]}],"Recheck Cond":"((t_1.b = s_1.b) AND (t_1.c = 7))","Relation Name":"bm_t2","Schema":"pg_temp"}],"Rows Removed by Join Filter":1.0}]}],"Sort Key":["s.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+k	b
+3	5
+13	10
+14	NULL
+QUERY PLAN
+Sort (actual rows=3.00 loops=1)
+  Output: s.k, s.b
+  Sort Key: s.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Append (actual rows=3.00 loops=1)
+        Output: s.k, s.b
+        ->  Nested Loop Anti Join (actual rows=1.00 loops=1)
+              Output: s.k, s.b
+              Join Filter: ((t.k = s.k) AND ((t.b = (s.b + 1)) OR (t.c = 7)))
+              Rows Removed by Join Filter: 9
+              ->  Seq Scan on pg_temp.bm_s1 s (actual rows=4.00 loops=1)
+                    Output: s.k, s.b
+              ->  Bitmap Heap Scan on pg_temp.bm_t1 t (actual rows=4.00 loops=4)
+                    Output: t.k, t.b, t.c
+                    Recheck Cond: ((t.b = (s.b + 1)) OR (t.c = 7))
+                    ->  BitmapOr (actual rows=4.00 loops=4)
+                          ->  Bitmap Index Scan on bm_t1_b_idx (actual rows=0.75 loops=4)
+                                Index Cond: (t.b = (s.b + 1))
+                          ->  Bitmap Index Scan on bm_t1_c_idx (actual rows=4.00 loops=4)
+                                Index Cond: (t.c = 7)
+        ->  Nested Loop Anti Join (actual rows=2.00 loops=1)
+              Output: s_1.k, s_1.b
+              Join Filter: ((t_1.k = s_1.k) AND ((t_1.b = (s_1.b + 1)) OR (t_1.c = 7)))
+              Rows Removed by Join Filter: 7
+              ->  Seq Scan on pg_temp.bm_s2 s_1 (actual rows=4.00 loops=1)
+                    Output: s_1.k, s_1.b
+              ->  Bitmap Heap Scan on pg_temp.bm_t2 t_1 (actual rows=3.25 loops=4)
+                    Output: t_1.k, t_1.b, t_1.c
+                    Recheck Cond: ((t_1.b = (s_1.b + 1)) OR (t_1.c = 7))
+                    ->  BitmapOr (actual rows=3.25 loops=4)
+                          ->  Bitmap Index Scan on bm_t2_b_idx (actual rows=0.50 loops=4)
+                                Index Cond: (t_1.b = (s_1.b + 1))
+                          ->  Bitmap Index Scan on bm_t2_c_idx (actual rows=3.00 loops=4)
+                                Index Cond: (t_1.c = 7)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["s.k","s.b"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Append","Output":["s.k","s.b"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Filter":"((t.k = s.k) AND ((t.b = (s.b + 1)) OR (t.c = 7)))","Join Type":"Anti","Node Type":"Nested Loop","Output":["s.k","s.b"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.k","s.b"],"Parent Relationship":"Outer","Relation Name":"bm_s1","Schema":"pg_temp"},{"Actual Loops":4,"Actual Rows":4.0,"Alias":"t","Node Type":"Bitmap Heap Scan","Output":["t.k","t.b","t.c"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":4.0,"Node Type":"BitmapOr","Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":0.75,"Index Cond":"(t.b = (s.b + 1))","Index Name":"bm_t1_b_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"},{"Actual Loops":4,"Actual Rows":4.0,"Index Cond":"(t.c = 7)","Index Name":"bm_t1_c_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"}]}],"Recheck Cond":"((t.b = (s.b + 1)) OR (t.c = 7))","Relation Name":"bm_t1","Schema":"pg_temp"}],"Rows Removed by Join Filter":9.0},{"Actual Loops":1,"Actual Rows":2.0,"Join Filter":"((t_1.k = s_1.k) AND ((t_1.b = (s_1.b + 1)) OR (t_1.c = 7)))","Join Type":"Anti","Node Type":"Nested Loop","Output":["s_1.k","s_1.b"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"s_1","Node Type":"Seq Scan","Output":["s_1.k","s_1.b"],"Parent Relationship":"Outer","Relation Name":"bm_s2","Schema":"pg_temp"},{"Actual Loops":4,"Actual Rows":3.25,"Alias":"t_1","Node Type":"Bitmap Heap Scan","Output":["t_1.k","t_1.b","t_1.c"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":3.25,"Node Type":"BitmapOr","Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":0.5,"Index Cond":"(t_1.b = (s_1.b + 1))","Index Name":"bm_t2_b_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"},{"Actual Loops":4,"Actual Rows":3.0,"Index Cond":"(t_1.c = 7)","Index Name":"bm_t2_c_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"}]}],"Recheck Cond":"((t_1.b = (s_1.b + 1)) OR (t_1.c = 7))","Relation Name":"bm_t2","Schema":"pg_temp"}],"Rows Removed by Join Filter":7.0}]}],"Sort Key":["s.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+k	b
+3	5
+4	NULL
+12	9
+13	10
+14	NULL
+QUERY PLAN
+Sort (actual rows=5.00 loops=1)
+  Output: s.k, s.b
+  Sort Key: s.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Append (actual rows=5.00 loops=1)
+        Output: s.k, s.b
+        ->  Nested Loop Anti Join (actual rows=2.00 loops=1)
+              Output: s.k, s.b
+              Join Filter: ((s.k = t.k) AND ((s.b = t.b) OR (8 = t.c)))
+              Rows Removed by Join Filter: 6
+              ->  Seq Scan on pg_temp.bm_s1 s (actual rows=4.00 loops=1)
+                    Output: s.k, s.b
+              ->  Bitmap Heap Scan on pg_temp.bm_t1 t (actual rows=3.00 loops=4)
+                    Output: t.k, t.b, t.c
+                    Recheck Cond: ((t.b = s.b) OR (t.c = 8))
+                    ->  BitmapOr (actual rows=3.00 loops=4)
+                          ->  Bitmap Index Scan on bm_t1_b_idx (actual rows=3.00 loops=4)
+                                Index Cond: (t.b = s.b)
+                          ->  Bitmap Index Scan on bm_t1_c_idx (actual rows=0.00 loops=4)
+                                Index Cond: (t.c = 8)
+        ->  Nested Loop Anti Join (actual rows=3.00 loops=1)
+              Output: s_1.k, s_1.b
+              Join Filter: ((s_1.k = t_1.k) AND ((s_1.b = t_1.b) OR (8 = t_1.c)))
+              Rows Removed by Join Filter: 2
+              ->  Seq Scan on pg_temp.bm_s2 s_1 (actual rows=4.00 loops=1)
+                    Output: s_1.k, s_1.b
+              ->  Bitmap Heap Scan on pg_temp.bm_t2 t_1 (actual rows=0.75 loops=4)
+                    Output: t_1.k, t_1.b, t_1.c
+                    Recheck Cond: ((t_1.b = s_1.b) OR (t_1.c = 8))
+                    ->  BitmapOr (actual rows=0.75 loops=4)
+                          ->  Bitmap Index Scan on bm_t2_b_idx (actual rows=0.75 loops=4)
+                                Index Cond: (t_1.b = s_1.b)
+                          ->  Bitmap Index Scan on bm_t2_c_idx (actual rows=0.00 loops=4)
+                                Index Cond: (t_1.c = 8)

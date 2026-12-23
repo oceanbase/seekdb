@@ -1,0 +1,11 @@
+--disable_query_log
+-- ensure aggregate over numeric properly recovers from NaN values
+SELECT a, b,
+       SUM(b) OVER(ORDER BY A ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+FROM (VALUES(1,1::numeric),(2,2),(3,'NaN'),(4,3),(5,4)) t(a,b);
+SELECT i, length(lo) FROM (
+  SELECT i, min(v) OVER (ORDER BY i ROWS UNBOUNDED PRECEDING) AS lo
+  FROM (VALUES(1,repeat('z',1000)),(2,'x'),(3,'a')) t(i,v)
+) s;
+SELECT i,sum(v) OVER w FROM (VALUES(1,1.25::numeric),(2,2.5),(3,4.0)) t(i,v)
+WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW);

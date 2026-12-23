@@ -1,0 +1,37 @@
+QUERY PLAN
+Seq Scan on parent p
+id	k
+1	2
+2	NULL
+3	7
+QUERY PLAN
+Seq Scan on parent p
+id
+1
+2
+3
+id
+1
+1
+1
+2
+3
+id	n
+1	12
+2	NULL
+3	NULL
+id
+2
+3
+id
+1
+id
+2
+3
+id
+1
+2
+3
+id
+1
+2

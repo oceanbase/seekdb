@@ -1,0 +1,6 @@
+conname	convalidated	conislocal
+local_key	f	t
+conname	convalidated	conislocal
+local_key	t	f
+conname	convalidated	conislocal
+local_key	t	f

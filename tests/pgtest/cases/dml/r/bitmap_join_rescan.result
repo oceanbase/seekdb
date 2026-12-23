@@ -1,0 +1,83 @@
+QUERY PLAN
+Nested Loop Anti Join
+  Join Filter: (c.a = 1)
+  ->  Seq Scan on parent p
+        Disabled: true
+  ->  Materialize
+        ->  Index Scan using child_a on child c
+              Index Cond: (a = 1)
+a	a
+1	NULL
+2	NULL
+2	NULL
+NULL	NULL
+a
+a	a
+NULL	2
+NULL	2
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (p.a = ANY (ARRAY(SubPlan array_1)))
+  ->  Seq Scan on parent p
+        Disabled: true
+  ->  Materialize
+        ->  Seq Scan on child c
+              Disabled: true
+  SubPlan array_1
+    ->  Result
+          One-Time Filter: (c.a > 1)
+          ->  Seq Scan on parent s
+                Disabled: true
+a	a
+1	2
+1	2
+2	2
+2	2
+2	2
+2	2
+NULL	NULL
+a	a
+1	NULL
+2	NULL
+2	NULL
+NULL	NULL
+a	a
+1	NULL
+2	2
+2	2
+2	2
+2	2
+2	NULL
+2	NULL
+NULL	NULL
+a	a
+1	2
+1	2
+2	2
+2	2
+2	2
+2	2
+NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (p.a = ANY (ARRAY(SubPlan array_1)))
+  ->  Bitmap Heap Scan on parent p
+        ->  Bitmap Index Scan on parent_a
+  ->  Materialize
+        ->  Bitmap Heap Scan on child c
+              ->  Bitmap Index Scan on child_a
+  SubPlan array_1
+    ->  Result
+          One-Time Filter: (c.a > 1)
+          ->  Bitmap Heap Scan on parent s
+                ->  Bitmap Index Scan on parent_a
+a	a
+1	2
+1	2
+2	2
+2	2
+2	2
+2	2
+NULL	NULL
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":7.0,"Join Filter":"(p.a = ANY (ARRAY(SubPlan array_1)))","Join Type":"Left","Node Type":"Nested Loop","Output":["p.a","c.a"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"p","Node Type":"Bitmap Heap Scan","Output":["p.a"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Index Name":"parent_a","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Relation Name":"parent","Schema":"pg_temp"},{"Actual Loops":4,"Actual Rows":4.0,"Node Type":"Materialize","Output":["c.a"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"c","Node Type":"Bitmap Heap Scan","Output":["c.a"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Index Name":"child_a","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Relation Name":"child","Schema":"pg_temp"}]},{"Actual Loops":16,"Actual Rows":2.0,"Node Type":"Result","One-Time Filter":"(c.a > 1)","Output":["s.a"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":8,"Actual Rows":4.0,"Alias":"s","Node Type":"Bitmap Heap Scan","Output":["s.a"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":8,"Actual Rows":4.0,"Index Name":"parent_a","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Relation Name":"parent","Schema":"pg_temp"}],"Subplan Name":"SubPlan array_1"}],"Rows Removed by Join Filter":10.0}}]

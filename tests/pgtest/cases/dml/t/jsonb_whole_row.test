@@ -1,0 +1,11 @@
+--disable_query_log
+WITH t AS (SELECT 1 AS id, true AS flag) SELECT to_jsonb(t) AS doc FROM t;
+WITH t AS MATERIALIZED (SELECT 1 AS id, 'ok'::text AS "Label", NULL::int AS missing) SELECT to_jsonb(a)-'id' AS doc FROM t AS a;
+SELECT jsonb_build_array(q), jsonb_build_object('q',q) FROM (SELECT '[1,null]'::jsonb AS arr, 'a"'::text AS "a""b") q;
+CREATE TABLE row_src(id int PRIMARY KEY, label text);
+INSERT INTO row_src VALUES(1,'b'),(2,'a'),(3,NULL);
+SELECT jsonb_agg(q ORDER BY q.name,q.id) AS items FROM (SELECT DISTINCT id, label AS name FROM row_src) q;
+WITH t AS MATERIALIZED (SELECT id, label FROM row_src) SELECT jsonb_agg(to_jsonb(t)-'label' ORDER BY id DESC) AS ids FROM t;
+SELECT jsonb_object_agg(v.id,v ORDER BY v.id) AS items FROM (SELECT id,label FROM row_src) v;
+SELECT jsonb_agg(x) AS empty FROM (SELECT id FROM row_src WHERE id=0) x;
+DROP TABLE row_src;

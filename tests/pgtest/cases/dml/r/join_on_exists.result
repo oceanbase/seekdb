@@ -1,0 +1,25 @@
+id	name
+1	X
+2	NULL
+3	NULL
+4	NULL
+id	name
+2	X
+3	Y
+id	name	allowed
+1	X	2
+2	NULL	1
+4	NULL	0
+id	name
+1	NULL
+2	X
+3	NULL
+4	NULL
+id	name
+1	X
+NULL	Y
+id	name
+1	NULL
+2	NULL
+3	NULL
+4	NULL

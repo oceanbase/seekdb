@@ -1,0 +1,61 @@
+QUERY PLAN
+Nested Loop
+  Output: (COALESCE(src.k, 2)), (COALESCE(src.k, 2))
+  ->  Limit
+        Output: 2
+        ->  Result
+              Output: 2
+  ->  Nested Loop
+        Output: src.k, (COALESCE(src.k, 2)), (COALESCE(src.k, 2))
+        ->  Result
+              Output: src.k, COALESCE(src.k, 2)
+              ->  Append
+                    ->  Index Scan using src_pkey on pg_temp.src
+                          Output: src.k
+                          Index Cond: (src.k = 2)
+                    ->  Result
+                          Output: 2
+                          Filter: (2 = 2)
+                          ->  Result
+                                Output: 2
+        ->  Limit
+              Output: (COALESCE(src.k, 2))
+              ->  Result
+                    Output: COALESCE(src.k, 2)
+key	copy
+2	2
+2	2
+key	copy
+key	copy
+2	2
+2	2
+2	2
+QUERY PLAN
+Nested Loop
+  Output: (COALESCE(src.k, (2))), ((COALESCE(src.k, (2))))
+  ->  Nested Loop Right Join
+        Output: (COALESCE(src.k, (2)))
+        Filter: (src.k IS NOT NULL)
+        ->  Result
+              Output: src.k, COALESCE(src.k, (2))
+              ->  Nested Loop
+                    Join Filter: (src.k = 2)
+                    ->  Append
+                          ->  Seq Scan on pg_temp.src
+                                Output: src.k
+                          ->  Result
+                                Output: 2
+                    ->  Materialize
+                          Output: 2
+                          ->  Limit
+                                Output: 2
+                                ->  Result
+                                      Output: 2
+        ->  Materialize
+              Output: 4
+              ->  Result
+                    Output: 4
+  ->  Limit
+        Output: ((COALESCE(src.k, (2))))
+        ->  Result
+              Output: (COALESCE(src.k, (2)))

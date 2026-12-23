@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE TEMP VIEW frame_view AS
+SELECT i, sum(i) OVER (ORDER BY i GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) AS neighbor_sum,
+       lag(i) IGNORE NULLS OVER w AS prev
+FROM generate_series(1,4) i WINDOW w AS (ORDER BY i);
+SELECT * FROM frame_view;
+SELECT replace(pg_get_viewdef('frame_view'),chr(10),' ');
+DROP VIEW frame_view;

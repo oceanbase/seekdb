@@ -45,6 +45,7 @@ pub struct TableCopy {
     pub source: Option<Oid>,
     pub(super) statistics: Vec<super::statistics::CopiedStatistics>,
     pub indexes: Vec<(Oid, Option<String>)>,
+    pub primary: Option<InlineIndex>,
     pub constraint_comments: Vec<(String, String)>,
     pub comments: Vec<(String, String)>,
     pub generated: Vec<(Vec<u8>, Expr)>,
@@ -62,7 +63,7 @@ impl CatalogEdit<'_> {
         let read = self.writer().read;
         let class = self.lock_checked(
             source,
-            &["r", "p", "c", "v"],
+            &["r", "p", "f", "c", "v"],
             catalog_storage::ObjectLockMode::AccessShare,
             |class| {
                 if class.relkind == "c" {
@@ -162,6 +163,9 @@ impl CatalogEdit<'_> {
         }
         if options.indexes {
             for idx in read.children::<IndexEntry>(Oid(2678), class.oid)? {
+                if idx.indisprimary != 0 && idx.indimmediate != 0 {
+                    result.primary = Some(self.copy_primary(&idx)?);
+                }
                 let text = comment(ObjectAddress::relation(idx.indexrelid))?;
                 result.indexes.push((idx.indexrelid, text));
             }

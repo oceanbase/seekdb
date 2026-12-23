@@ -1,0 +1,8 @@
+epoch	signed_seconds	quarter
+86400000000000.000000	-1.234567	-2
+weeks	hours	mins
+-1	Infinity	NULL
+calendar	clock
+-1 years -6 mons	-1 days +25:00:00
+hashed	seeded
+-1092701610	-8017709211385081813

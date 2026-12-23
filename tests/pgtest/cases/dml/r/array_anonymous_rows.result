@@ -1,0 +1,18 @@
+row
+(1,2)
+array
+{"(1,2)",NULL,"(3,)"}
+pg_typeof
+record[]
+x
+(1,2)
+(3,4)
+array_agg
+{"(1,2)","(3,4)"}
+array_position	array_positions
+2	{2}
+1	{1}
+?column?
+{"(1,2)","(3,4)","(1,2)","(3,4)"}
+?column?
+{"(1,2)","(3,4)","(5,6)"}

@@ -1,0 +1,41 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE targets(k int primary key, n int);
+CREATE TABLE calls(seq serial,k int, operation text);
+INSERT INTO targets VALUES (1,2),(2,4);
+--delimiter //
+CREATE FUNCTION skip_first() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='DELETE' THEN
+    INSERT INTO calls(k,operation) VALUES (OLD.k,TG_OP);
+    RETURN NULL;
+  END IF;
+  INSERT INTO calls(k,operation) VALUES (NEW.k,TG_OP);
+  IF NEW.n<0 THEN RETURN NULL; END IF;
+  RETURN NEW;
+END; $$//
+--delimiter ;
+CREATE TRIGGER s BEFORE UPDATE OR DELETE ON targets FOR EACH ROW EXECUTE FUNCTION skip_first();
+SAVEPOINT a;
+MERGE INTO targets t USING (VALUES(1,-1),(1,7)) s(id,d) ON t.k=s.id
+  WHEN MATCHED THEN UPDATE SET n=s.d RETURNING t.*;
+SELECT k,operation FROM calls ORDER BY seq;
+ROLLBACK TO a;
+MERGE INTO targets t USING (VALUES(1,-1),(1,7)) s(id,d) ON t.k=s.id WHEN MATCHED THEN DELETE;
+SELECT k,operation FROM calls ORDER BY seq;
+ROLLBACK TO a;
+MERGE INTO targets t USING (VALUES(1,-1),(1,7)) s(id,d) ON t.k=s.id
+  WHEN MATCHED AND s.d<0 THEN DELETE WHEN MATCHED THEN UPDATE SET n=s.d RETURNING t.*;
+SELECT k,operation FROM calls ORDER BY seq;
+ROLLBACK TO a;
+--error 21000
+MERGE INTO targets t USING (VALUES(1,7),(1,-1)) s(id,d) ON t.k=s.id
+  WHEN MATCHED THEN UPDATE SET n=s.d RETURNING t.*;
+ROLLBACK TO a;
+--error 21000
+MERGE INTO targets t USING (VALUES(1,7),(1,-1)) s(id,d) ON t.k=s.id
+  WHEN MATCHED AND s.d<0 THEN DELETE WHEN MATCHED THEN UPDATE SET n=s.d RETURNING t.*;
+ROLLBACK TO a;
+SELECT * FROM targets ORDER BY k;
+SELECT count(*) FROM calls;
+ROLLBACK;

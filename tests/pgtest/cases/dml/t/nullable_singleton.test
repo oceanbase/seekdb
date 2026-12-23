@@ -1,0 +1,15 @@
+--disable_query_log
+begin;
+explain (verbose,costs off) select * from (select 6 as a) h left join (select 42 as b) r on true, lateral (select r.b as c limit 1) tail;
+select * from (select 6 as a) h left join (select 42 as b) r on true, lateral (select r.b as c limit 1) tail;
+select * from (select 6 as a) h left join (select 42 as b) r on false, lateral (select r.b as c limit 1) tail;
+select * from (select 6 as a) h left join (select 42 as b) r on true, lateral (select r.b as c limit 0) tail;
+explain (verbose,costs off) select * from (values (3),(4)) v(x) left join (select q from (select 13 as q from (select where false) f) a left join (select 9) b on true) t on true;
+select * from (values (3),(4)) v(x) left join (select q from (select 13 as q from (select where false) f) a left join (select 9) b on true) t on true;
+create temp table measures (k int);
+insert into measures values (3),(7);
+explain (verbose,costs off) select ss.z from (select 9) init left join ((select 2) a left join (select 5 as x) b on true cross join (lateral (select coalesce(b.x, 9) as z, k from measures) ss cross join lateral (select ss.k offset 0) tail)) on true;
+select ss.z from (select 9) init left join ((select 2) a left join (select 5 as x) b on true cross join (lateral (select coalesce(b.x, 9) as z, k from measures) ss cross join lateral (select ss.k offset 0) tail)) on true;
+select ss.z from (select 9) init left join ((select 2) a left join (select 5 as x) b on true cross join (lateral (select coalesce(b.x, 9) as z, k from measures) ss cross join lateral (select ss.k offset 1) tail)) on true;
+select ss.z,tail.k from (select 9) init left join ((select 2) a left join (select 5 as x) b on true cross join (lateral (select coalesce(b.x, 9) as z, k from measures) ss cross join lateral (select ss.k offset 0) tail)) on true order by tail.k;
+rollback;

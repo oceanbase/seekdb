@@ -1,0 +1,202 @@
+QUERY PLAN
+Result
+  ->  Seq Scan on item a
+  SubPlan expr_1
+    ->  Aggregate
+          ->  Seq Scan on item b
+                Filter: (b.id = a.id)
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"},{"Node Type":"Aggregate","Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Alias":"b","Filter":"(b.id = a.id)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Strategy":"Plain","Subplan Name":"SubPlan expr_1"}]}}]
+QUERY PLAN
+Result (actual rows=4.00 loops=1)
+  ->  Seq Scan on item a (actual rows=4.00 loops=1)
+  SubPlan expr_1
+    ->  Aggregate (actual rows=1.00 loops=4)
+          ->  Seq Scan on item b (actual rows=1.25 loops=4)
+                Filter: (b.id = a.id)
+                Rows Removed by Filter: 3
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"},{"Actual Loops":4,"Actual Rows":1.0,"Node Type":"Aggregate","Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":4,"Actual Rows":1.25,"Alias":"b","Filter":"(b.id = a.id)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item","Rows Removed by Filter":2.75}],"Strategy":"Plain","Subplan Name":"SubPlan expr_1"}]}}]
+price	n
+5	0
+10	2
+20	2
+30	1
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Aggregate
+          ->  Seq Scan on item b
+  ->  Seq Scan on item a
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Aggregate","Parent Relationship":"InitPlan","Partial Mode":"Simple","Plans":[{"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Strategy":"Plain","Subplan Name":"InitPlan expr_1"},{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+QUERY PLAN
+Result (actual rows=4.00 loops=1)
+  InitPlan expr_1
+    ->  Aggregate (actual rows=1.00 loops=1)
+          ->  Seq Scan on item b (actual rows=4.00 loops=1)
+  ->  Seq Scan on item a (actual rows=4.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Parent Relationship":"InitPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Strategy":"Plain","Subplan Name":"InitPlan expr_1"},{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+price	n
+5	4
+10	4
+20	4
+30	4
+QUERY PLAN
+Result
+  Filter: (a.price <= ((SubPlan expr_1).col1 * 10))
+  ->  Seq Scan on item a
+  SubPlan expr_1
+    ->  Aggregate
+          ->  Seq Scan on item b
+                Filter: (b.price < a.price)
+QUERY PLAN
+[{"Plan":{"Filter":"(a.price <= ((SubPlan expr_1).col1 * 10))","Node Type":"Result","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"},{"Node Type":"Aggregate","Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Alias":"b","Filter":"(b.price < a.price)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Strategy":"Plain","Subplan Name":"SubPlan expr_1"}]}}]
+QUERY PLAN
+Result (actual rows=3.00 loops=1)
+  Filter: (a.price <= ((SubPlan expr_1).col1 * 10))
+  Rows Removed by Filter: 1
+  ->  Seq Scan on item a (actual rows=4.00 loops=1)
+  SubPlan expr_1
+    ->  Aggregate (actual rows=1.00 loops=4)
+          ->  Seq Scan on item b (actual rows=1.50 loops=4)
+                Filter: (b.price < a.price)
+                Rows Removed by Filter: 2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Filter":"(a.price <= ((SubPlan expr_1).col1 * 10))","Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"},{"Actual Loops":4,"Actual Rows":1.0,"Node Type":"Aggregate","Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":4,"Actual Rows":1.5,"Alias":"b","Filter":"(b.price < a.price)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item","Rows Removed by Filter":2.5}],"Strategy":"Plain","Subplan Name":"SubPlan expr_1"}],"Rows Removed by Filter":1.0}}]
+price
+10
+20
+30
+QUERY PLAN
+Result
+  ->  Seq Scan on item a
+  SubPlan expr_1
+    ->  Limit
+          ->  Sort
+                Sort Key: b.price
+                ->  Seq Scan on item b
+                      Filter: (b.id = a.id)
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"},{"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Alias":"b","Filter":"(b.id = a.id)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Sort Key":["b.price"]}],"Subplan Name":"SubPlan expr_1"}]}}]
+QUERY PLAN
+Result (actual rows=4.00 loops=1)
+  ->  Seq Scan on item a (actual rows=4.00 loops=1)
+  SubPlan expr_1
+    ->  Limit (actual rows=0.75 loops=4)
+          ->  Sort (actual rows=0.75 loops=4)
+                Sort Key: b.price
+                Sort Method: heapsort  Memory: 1kB
+                ->  Seq Scan on item b (actual rows=1.25 loops=4)
+                      Filter: (b.id = a.id)
+                      Rows Removed by Filter: 3
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"},{"Actual Loops":4,"Actual Rows":0.75,"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[{"Actual Loops":4,"Actual Rows":0.75,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":1.25,"Alias":"b","Filter":"(b.id = a.id)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item","Rows Removed by Filter":2.75}],"Sort Key":["b.price"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}],"Subplan Name":"SubPlan expr_1"}]}}]
+price	price
+5	NULL
+10	10
+20	10
+30	30
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Aggregate
+          ->  Seq Scan on item
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Aggregate","Parent Relationship":"InitPlan","Partial Mode":"Simple","Plans":[{"Alias":"item","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Strategy":"Plain","Subplan Name":"InitPlan expr_1"}]}}]
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  InitPlan expr_1
+    ->  Aggregate (actual rows=1.00 loops=1)
+          ->  Seq Scan on item (actual rows=4.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Parent Relationship":"InitPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"item","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Strategy":"Plain","Subplan Name":"InitPlan expr_1"}]}}]
+count
+4
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Aggregate
+          ->  Seq Scan on item
+  ->  Seq Scan on item a
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Aggregate","Parent Relationship":"InitPlan","Partial Mode":"Simple","Plans":[{"Alias":"item","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Strategy":"Plain","Subplan Name":"InitPlan expr_1"},{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+QUERY PLAN
+Result (actual rows=4.00 loops=1)
+  InitPlan expr_1
+    ->  Aggregate (never executed)
+          ->  Seq Scan on item (never executed)
+  ->  Seq Scan on item a (actual rows=4.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Aggregate","Parent Relationship":"InitPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"item","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}],"Strategy":"Plain","Subplan Name":"InitPlan expr_1"},{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+id	case
+1	0
+2	0
+2	0
+NULL	0
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Result
+  ->  Seq Scan on item a
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+QUERY PLAN
+Result (actual rows=4.00 loops=1)
+  InitPlan expr_1
+    ->  Result (actual rows=1.00 loops=1)
+  ->  Seq Scan on item a (actual rows=4.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+id	?column?	?column?
+1	1	1
+2	1	1
+2	1	1
+NULL	1	1
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Result
+          Filter: false
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Filter":"false","Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"}]}}]
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  InitPlan expr_1
+    ->  Result (actual rows=0.00 loops=1)
+          Filter: false
+          Rows Removed by Filter: 1
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Filter":"false","Node Type":"Result","Parent Relationship":"InitPlan","Rows Removed by Filter":1.0,"Subplan Name":"InitPlan expr_1"}]}}]
+?column?
+NULL
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Result
+  ->  Seq Scan on item a
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+nextval
+1
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+nextval
+3
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}}]
+nextval
+4
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"},{"Actual Loops":4,"Actual Rows":0.75,"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[{"Actual Loops":4,"Actual Rows":0.75,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":0.75,"Alias":"b","Filter":"(b.id = a.id)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item","Rows Removed by Filter":1.5}]}],"Subplan Name":"SubPlan expr_1"}]}}]
+nextval
+8
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Actual Loops":0,"Actual Rows":0,"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"item"}]}]}}]
+nextval
+9
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plans":[{"Alias":"item","Node Type":"Seq Scan","Parent Relationship":"InitPlan","Relation Name":"item","Subplan Name":"InitPlan expr_1"}]}}]
+count
+4

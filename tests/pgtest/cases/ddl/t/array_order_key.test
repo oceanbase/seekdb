@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE netkeys (k inet[] PRIMARY KEY, id int UNIQUE);
+INSERT INTO netkeys VALUES ('{10.128.0.5/9}',1),('{10.128.0.1/10}',2),('{10.128.0.2/9}',3),('{::/0}',4);
+CREATE TABLE tkeys (k timestamp[] PRIMARY KEY, id int UNIQUE);
+INSERT INTO tkeys VALUES ('{"10001-01-02 03:04:05.123456"}',1),('{"2000-01-01 00:00:00"}',2),('{-infinity}',3),('{infinity}',4);
+CREATE TABLE tzkeys (k timestamptz[] PRIMARY KEY, id int UNIQUE);
+INSERT INTO tzkeys VALUES ('{"2000-01-01 00:00:00+00"}',1);
+--error 23505
+INSERT INTO tzkeys VALUES ('{"2000-01-01 02:00:00+02"}',2);
+--kill
+--start
+SET enable_indexscan=off;
+SET enable_indexonlyscan=off;
+SET enable_bitmapscan=off;
+SELECT id,k FROM netkeys ORDER BY k;
+SELECT id,k FROM tkeys ORDER BY k;
+RESET enable_indexscan;
+RESET enable_indexonlyscan;
+RESET enable_bitmapscan;
+SET enable_seqscan=off;
+SELECT id,k FROM netkeys ORDER BY k;
+SELECT id,k FROM tkeys ORDER BY k;
+SELECT id FROM tzkeys WHERE k='{"2000-01-01 01:00:00+01"}'::timestamptz[];
+DROP TABLE netkeys,tkeys,tzkeys;

@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE pending_item(id int PRIMARY KEY, k text, done bool, n int);
+CREATE UNIQUE INDEX pending_key ON pending_item(k) WHERE done IS NULL AND k IS NOT NULL;
+INSERT INTO pending_item VALUES(1,'a',true,0),(2,'a',NULL,1);
+INSERT INTO pending_item VALUES(3,'a',NULL,2) ON CONFLICT (k) WHERE done IS NULL AND k IS NOT NULL DO UPDATE SET n=excluded.n WHERE pending_item.n<excluded.n RETURNING id,n;
+INSERT INTO pending_item VALUES(4,'a',NULL,0) ON CONFLICT (k) WHERE done IS NULL AND k IS NOT NULL DO UPDATE SET n=1/excluded.n WHERE pending_item.n<excluded.n RETURNING id,n;
+INSERT INTO pending_item VALUES(5,'a',true,5),(6,'a',true,6) ON CONFLICT (k) WHERE done IS NULL AND k IS NOT NULL DO UPDATE SET n=excluded.n;
+INSERT INTO pending_item VALUES(7,'a',NULL,7) ON CONFLICT (k) WHERE done IS NULL AND k IS NOT NULL DO NOTHING;
+--error 42P10
+INSERT INTO pending_item VALUES(8,'a',NULL,8) ON CONFLICT (k) WHERE done IS NOT NULL DO NOTHING;
+--error 23505
+INSERT INTO pending_item VALUES(1,'b',NULL,9) ON CONFLICT (k) WHERE done IS NULL AND k IS NOT NULL DO NOTHING;
+INSERT INTO pending_item VALUES(2,'a',NULL,9) ON CONFLICT (id) DO UPDATE SET n=excluded.n WHERE false;
+SELECT id,k,done,n FROM pending_item ORDER BY id;
+DROP TABLE pending_item;

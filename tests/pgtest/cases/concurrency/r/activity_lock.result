@@ -1,0 +1,39 @@
+blocked
+1
+row_waits
+1
+waiting_writers
+1
+waiting
+1
+released
+0
+pending
+0
+missing	strict
+{}	t
+n
+3
+held
+t
+advisory_waiters
+1
+paired
+1
+resumed
+
+released
+0
+session_lock
+t
+reentered	shared_lock
+t	t
+classid	objid	objsubid	mode	granted	fastpath
+4294967295	4294967294	1	ExclusiveLock	t	f
+4294967295	4	2	ShareLock	t	f
+held_after_rollback
+1
+unlocked
+t
+held_after_unlock
+0

@@ -1,0 +1,5 @@
+idx	opcname
+typed_k	record_ops
+typed_pk_pkey	record_ops
+typed_v	int4_ops
+typed_z	array_ops

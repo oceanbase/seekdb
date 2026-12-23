@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+set local timezone='UTC-2';
+select date '2202020-10-05' > timestamp '2020-10-05', timestamptz '2020-10-05' < date '2202020-10-05';
+select timestamp '4714-11-24 BC' < timestamptz '2020-10-05', timestamptz '2020-10-05' > date '4714-11-24 BC';
+select date '2202020-10-05' < timestamp 'infinity', date 'infinity'=timestamp 'infinity', timestamptz '-infinity'=date '-infinity';
+select date '2000-01-01'=timestamp '2000-01-01', timestamp '2000-01-01'=timestamptz '1999-12-31 22:00+00';
+select date '2000-01-01'<>timestamptz '2000-01-01 00:00+00', timestamptz '1999-12-31 22:00+00' >= date '2000-01-01';
+rollback;
+--error 22008
+select date '2202020-10-05'::timestamp;
+--error 22008
+select date '2202020-10-05'::timestamptz;

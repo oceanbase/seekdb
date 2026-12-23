@@ -1,0 +1,10 @@
+--disable_query_log
+SELECT 'true'::jsonb::bool, 'false'::jsonb::bool, ('null'::jsonb)::integer IS NULL;
+SELECT '-1.5'::jsonb::int2, '2.5'::jsonb::int, '9007199254740993'::jsonb::bigint;
+SELECT '123.000000000000000000000000001'::jsonb::numeric, '1.5'::jsonb::float4, '1.25'::jsonb::float;
+--error 22023
+SELECT 'true'::jsonb::integer;
+--error 22023
+SELECT '"8"'::jsonb::int;
+--error 22003
+SELECT '32767.5'::jsonb::int2;

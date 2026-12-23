@@ -1,0 +1,30 @@
+--disable_query_log
+create role tier1;
+create role tier2;
+create table secured(a int, b int);
+insert into secured values(1,2);
+set role tier1;
+create view view1 with (security_invoker=true) as select * from secured;
+grant select,update(b) on view1 to tier2;
+set role tier2;
+create view view2 as select * from view1;
+--error 42501
+update view2 set a=5;
+--error 42501
+update view2 set b=6;
+reset role;
+grant select on secured to tier2;
+set role tier2;
+--error 42501
+update view2 set b=6;
+--error 42501
+merge into view2 t using (values(1)) v(k) on t.a=v.k when matched then update set b=7;
+reset role;
+grant update(b) on secured to tier2;
+set role tier2;
+update view2 set b=9;
+select * from view2;
+reset role;
+drop view view2,view1;
+drop table secured;
+drop role tier1,tier2;

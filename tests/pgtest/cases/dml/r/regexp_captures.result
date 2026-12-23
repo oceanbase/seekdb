@@ -1,0 +1,22 @@
+repeated	different
+t	t
+optional	absent
+{T,e,NULL}	t
+captures
+{ä,1}
+{é,2}
+surrounded
+{b}
+empty_match
+{""}
+{""}
+pair	contracted
+x	abc
+?column?
+f
+longest	earliest
+{abc}	{ab}
+short	wide
+{"",aaaa,bbb}	{aaa,b}
+single	pair	rejected
+f	t	f

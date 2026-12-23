@@ -1,0 +1,13 @@
+tgtype	tgattr	def
+27	2	CREATE TRIGGER watch_row BEFORE DELETE OR UPDATE OF qty ON row_watch FOR EACH ROW EXECUTE FUNCTION row_change('seen')
+id
+id	qty
+1	11
+id
+2
+id	qty	flag
+1	11	ok
+3	30	ok
+id	action	qty	label
+1	UPDATE	11	seen
+2	DELETE	20	seen

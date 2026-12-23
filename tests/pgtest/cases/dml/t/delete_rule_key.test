@@ -1,0 +1,20 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table keyed(k int unique, v int);
+insert into keyed values(1,12),(null,13),(3,17);
+analyze keyed;
+create rule shift as on delete to keyed do instead update keyed set k=k+10,v=k where k=old.k;
+explain(costs off) delete from keyed;
+delete from keyed;
+select * from keyed order by k;
+delete from keyed where k=11;
+select * from keyed order by k;
+drop rule shift on keyed cascade;
+create rule collide as on delete to keyed do instead update keyed set k=8 where k=old.k;
+--error 23505
+delete from keyed;
+select * from keyed order by k;
+drop rule collide on keyed restrict;
+delete from keyed where k=13;
+select * from keyed order by k;

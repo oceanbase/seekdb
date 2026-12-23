@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE sales(k int, qty int, category int);
+CREATE TEMP TABLE adjustments(k int, delta int);
+INSERT INTO sales VALUES (1,4,20),(1,8,10),(2,NULL,10),(3,30,NULL),(4,9,20),(NULL,6,NULL);
+INSERT INTO adjustments SELECT i, 2*i FROM generate_series(1,24) AS g(i) WHERE i <> 3;
+INSERT INTO adjustments VALUES (1,7),(4,NULL),(NULL,15);
+ANALYZE sales;
+ANALYZE adjustments;
+SELECT category, sum(x), count(x), count(*)
+FROM sales s LEFT JOIN LATERAL (SELECT s.qty+a.delta AS x, a.k FROM adjustments a) t ON t.k=s.k
+GROUP BY category ORDER BY category;
+SELECT s.k, count(*), sum(t.x)
+FROM sales s LEFT JOIN LATERAL (SELECT coalesce(a.delta,s.qty) AS x, a.k FROM adjustments a) t ON t.k=s.k
+GROUP BY s.k ORDER BY s.k;
+SET enable_hashagg=off;
+SELECT category, sum(x), count(x), count(*)
+FROM sales s LEFT JOIN LATERAL (SELECT s.qty+a.delta AS x, a.k FROM adjustments a) t ON t.k=s.k
+GROUP BY category ORDER BY category;
+RESET enable_hashagg;

@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE counter_inputs(id int PRIMARY KEY, bucket int, member uuid, n int);
+SELECT count(DISTINCT member) AS empty FROM counter_inputs;
+INSERT INTO counter_inputs VALUES
+(1,1,'00000000-0000-0000-0000-000000000003',4),
+(2,2,'00000000-0000-0000-0000-000000000001',5),
+(3,1,'00000000-0000-0000-0000-000000000001',8),
+(4,3,NULL,4),(5,1,NULL,7),
+(6,1,'00000000-0000-0000-0000-000000000003',1);
+SELECT bucket,count(DISTINCT member)::bigint AS members,count(*) AS events,sum(n)::bigint AS total FROM counter_inputs GROUP BY 1 ORDER BY 1;
+SELECT count(DISTINCT member) AS members,count(member) AS known FROM counter_inputs;
+SELECT count(DISTINCT n) AS different FROM counter_inputs;
+DROP TABLE counter_inputs;

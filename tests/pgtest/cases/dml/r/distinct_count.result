@@ -1,0 +1,12 @@
+QUERY PLAN
+Aggregate
+  Output: count(*)
+  ->  HashAggregate
+        Output: scores.k, scores.v, scores.k
+        Group Key: scores.k, scores.v
+        ->  Seq Scan on public.scores
+              Output: scores.k, scores.v, scores.k
+count
+4
+count
+4

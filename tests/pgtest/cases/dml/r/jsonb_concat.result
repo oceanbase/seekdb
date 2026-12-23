@@ -1,0 +1,13 @@
+merged
+{"a": {"y": 2}, "b": 3, "c": 12345678901234567890123}
+wrapped	empty_object	empty_array
+[{}]	{}	[]
+flat	pair	singleton
+[1, 2, 3, [4]]	[null, true]	[42]
+mixed	absent
+[1, {"x": 1}]	NULL
+items	flag	label	missing
+[1, 2, 3]	true	"literal"	NULL
+masked
+{"id": 0, "data": {"abc": true}, "label": "quoted, note"}
+{"id": 0, "data": null, "label": null}

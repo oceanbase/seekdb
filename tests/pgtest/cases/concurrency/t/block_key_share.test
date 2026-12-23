@@ -1,0 +1,53 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE owners(id int PRIMARY KEY);
+CREATE TABLE members(id int PRIMARY KEY, parent int);
+INSERT INTO owners VALUES(1),(2);
+INSERT INTO members VALUES(3,1);
+--delimiter //
+CREATE FUNCTION guard_owner(wanted int) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+    n int;
+BEGIN
+    IF FOUND THEN RETURN false; END IF;
+    WITH protected_rows AS (
+        SELECT o.id FROM owners o WHERE o.id IN (
+            SELECT m.parent FROM members m WHERE m.id=wanted
+            UNION SELECT m.parent FROM members m WHERE m.id=wanted
+        ) ORDER BY o.id FOR KEY SHARE
+    )
+    SELECT count(*) INTO n FROM protected_rows;
+    IF NOT FOUND THEN RETURN false; END IF;
+    PERFORM 1 FROM members WHERE id=wanted FOR KEY SHARE;
+    IF FOUND THEN RETURN n=1; END IF;
+    RETURN false;
+END;
+$$//
+--delimiter ;
+BEGIN;
+SELECT guard_owner(3) AS present;
+SELECT guard_owner(9) AS absent;
+--switch waiter
+--error 55P03
+SELECT id FROM owners WHERE id=1 FOR UPDATE NOWAIT;
+--error 55P03
+SELECT id FROM members WHERE id=3 FOR UPDATE NOWAIT;
+SELECT id FROM owners WHERE id=2 FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+BEGIN;
+DELETE FROM owners WHERE id=1;
+--switch waiter
+SET lock_timeout='5s';
+--send
+SELECT guard_owner(3) AS gone;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+--disconnect observer
+--disconnect waiter
+DROP FUNCTION guard_owner(int);
+DROP TABLE members;
+DROP TABLE owners;

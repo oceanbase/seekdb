@@ -1,0 +1,20 @@
+nested	last_key	typed
+t	t	t
+reordered	duplicates	exponent	zero
+f	t	t	t
+absent	present	unknown	literal
+NULL	{"a": true}	NULL	t
+id
+1
+2
+id
+4
+id
+3
+4
+scaled	different
+t	t
+l	r
+1	4
+2	5
+3	6

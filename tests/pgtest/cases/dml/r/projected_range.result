@@ -1,0 +1,97 @@
+k	lim	v
+1	0	2
+1	0	2
+1	0	9223372036854775807
+2	NULL	NULL
+3	0	2
+3	0	2
+3	0	9223372036854775807
+4	NULL	NULL
+k	lim	v
+1	0	-9223372036854775808
+1	0	-1
+1	0	0
+2	NULL	NULL
+3	0	-9223372036854775808
+3	0	-1
+3	0	0
+4	NULL	NULL
+k	v
+1	NULL
+2	NULL
+3	NULL
+4	NULL
+k	v
+1	-9223372036854775808
+1	-1
+2	NULL
+3	-9223372036854775808
+3	-1
+4	NULL
+k	lim	v
+1	0	0
+1	0	2
+1	0	2
+1	0	9223372036854775807
+2	NULL	NULL
+3	0	0
+3	0	2
+3	0	2
+3	0	9223372036854775807
+4	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: a.k, (0), b.k, c.k, t.v
+  Join Filter: (t.v > (0))
+  ->  Nested Loop Left Join
+        Output: a.k, (0), b.k, c.k
+        Join Filter: false
+        ->  Hash Left Join
+              Output: a.k, (0), b.k
+              Inner Unique: true
+              Hash Cond: (a.k = b.k)
+              ->  Seq Scan on pg_temp.driver a
+                    Output: a.k
+              ->  Hash
+                    Output: 0, b.k
+                    ->  Seq Scan on pg_temp.bounds b
+                          Output: 0, b.k
+        ->  Result
+              Output: c.k
+              Replaces: Scan on c
+              One-Time Filter: false
+  ->  Memoize
+        Output: t.v
+        Cache Key: (0)
+        Cache Mode: binary
+        ->  Index Scan using keyed_pkey on pg_temp.keyed t
+              Output: t.v
+              Index Cond: (t.v > (0))
+QUERY PLAN
+Nested Loop Left Join (actual rows=6.00 loops=1)
+  Join Filter: (t.v > (0))
+  ->  Nested Loop Left Join (actual rows=4.00 loops=1)
+        Join Filter: false
+        ->  Hash Left Join (actual rows=4.00 loops=1)
+              Hash Cond: (a.k = b.k)
+              ->  Seq Scan on driver a (actual rows=4.00 loops=1)
+              ->  Hash (actual rows=2.00 loops=1)
+                    ->  Seq Scan on bounds b (actual rows=2.00 loops=1)
+        ->  Result (actual rows=0.00 loops=4)
+              Replaces: Scan on c
+              One-Time Filter: false
+  ->  Memoize (actual rows=1.00 loops=4)
+        Cache Key: (0)
+        Cache Mode: binary
+        Hits: 2  Misses: 2  Overflows: 0
+        ->  Index Scan using keyed_pkey on keyed t (actual rows=1.00 loops=2)
+              Index Cond: (v > (0))
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Join Filter":"(t.v > (0))","Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","(0)","b.k","c.k","t.v"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","(0)","b.k","c.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Hash Cond":"(a.k = b.k)","Inner Unique":true,"Join Type":"Left","Node Type":"Hash Join","Output":["a.k","(0)","b.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","Node Type":"Seq Scan","Output":["a.k"],"Parent Relationship":"Outer","Relation Name":"driver","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Hash","Output":["0","b.k"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"b","Node Type":"Seq Scan","Output":["0","b.k"],"Parent Relationship":"Outer","Relation Name":"bounds","Schema":"pg_temp"}]}]},{"Actual Loops":4,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Output":["c.k"],"Parent Relationship":"Inner","Replaces":"Scan on c"}],"Rows Removed by Join Filter":0.0},{"Actual Loops":4,"Actual Rows":1.0,"Cache Hits":2,"Cache Key":"(0)","Cache Misses":2,"Cache Mode":"binary","Cache Overflows":0,"Node Type":"Memoize","Output":["t.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":1.0,"Alias":"t","Index Cond":"(t.v > (0))","Index Name":"keyed_pkey","Node Type":"Index Scan","Output":["t.v"],"Parent Relationship":"Outer","Relation Name":"keyed","Scan Direction":"Forward","Schema":"pg_temp"}]}],"Rows Removed by Join Filter":0.0}}]
+k	lim	k	k	v
+1	0	1	NULL	2
+1	0	1	NULL	3
+2	NULL	NULL	NULL	NULL
+3	0	3	NULL	2
+3	0	3	NULL	3
+4	NULL	NULL	NULL	NULL

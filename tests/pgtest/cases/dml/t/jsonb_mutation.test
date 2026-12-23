@@ -1,0 +1,24 @@
+--disable_query_log
+SELECT jsonb_set('{"a":[1,{"x":3}],"big":123456789012345678901234567890.00}','{a,-1,x}','null') AS replaced;
+SELECT jsonb_set('{"a":[1,2]}','{a,6}','"last"') AS appended, jsonb_set('[1,2]','{-3}','0') AS prepended;
+SELECT jsonb_set('{}','{a,b}','1') AS missing_parent, jsonb_set('{"a":5}','{a,b}','1') AS scalar_parent,
+       jsonb_set('{}','{a}','false',false) AS no_insert, jsonb_set('[]','{}','true') AS empty_path;
+SELECT jsonb_set('{"k":0}',ARRAY['k'],'1',false) AS existing, jsonb_set('{}',ARRAY['a,b'],'[1.20]',true) AS escaped;
+SELECT '{"a":1,"b":{"a":1}}'::jsonb - 'a' AS removed, '["a",1,"a","1",null]'::jsonb - 'a'::text AS remaining;
+SELECT jsonb_delete('{"k":1}', 'missing') AS untouched, jsonb_set(NULL,'{x}','1') AS absent, '{}'::jsonb - NULL::text AS null_key;
+--error 22023
+SELECT jsonb_set('1', '{foo}', 'true');
+--error 22023
+SELECT 'true'::jsonb - 'k'::text;
+--error 22P02
+SELECT jsonb_set('[1]', '{foo}', 'true');
+--error 22004
+SELECT jsonb_set('{"a":[]}', '{a,NULL}', 'true');
+CREATE TABLE attrs(id int PRIMARY KEY, doc jsonb);
+INSERT INTO attrs VALUES (1,'{"state":"pending"}');
+BEGIN;
+UPDATE attrs SET doc=jsonb_set(doc,ARRAY['active'],'true') WHERE id=1 RETURNING doc;
+UPDATE attrs SET doc=doc-'state' WHERE id=1 RETURNING doc;
+ROLLBACK;
+SELECT doc FROM attrs;
+DROP TABLE attrs;

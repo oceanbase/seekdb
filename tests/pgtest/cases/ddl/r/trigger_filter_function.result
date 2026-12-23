@@ -1,0 +1,14 @@
+k	test_name
+0	depth_test
+1	depth_test
+1	generated_test
+3	depth_test
+3	function_test
+3	generated_test
+4	depth_test
+4	generated_test
+Warnings:
+NOTICE	00000	drop cascades to trigger function_test on table readings
+tgname
+depth_test
+generated_test

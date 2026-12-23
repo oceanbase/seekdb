@@ -1,0 +1,21 @@
+complement	bits	masked
+-4	4	2
+first	second	signed_shift	shifted
+1	676	-9	2
+pg_typeof	s
+integer	3
+integer	1
+integer	-1
+pg_typeof	s
+bigint	1
+bigint	2
+generate_series
+9223372036854775805
+9223372036854775807
+generate_series
+-9223372036854775806
+-9223372036854775808
+count
+0
+count
+0

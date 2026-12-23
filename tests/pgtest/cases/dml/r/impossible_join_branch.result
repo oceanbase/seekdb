@@ -1,0 +1,28 @@
+QUERY PLAN
+Hash Left Join
+  Hash Cond: (a.x = b.x)
+  ->  Seq Scan on vals a
+  ->  Hash
+        ->  Result
+              Replaces: Join on b, c, d
+              One-Time Filter: false
+QUERY PLAN
+Hash Left Join
+  Hash Cond: (a.x = b.x)
+  ->  Seq Scan on vals a
+  ->  Hash
+        ->  Result
+              Replaces: Join on b, c, d
+              One-Time Filter: false
+x	y	x	y	x	y	x	y
+1	2	NULL	NULL	NULL	NULL	NULL	NULL
+2	1	NULL	NULL	NULL	NULL	NULL	NULL
+NULL	2	NULL	NULL	NULL	NULL	NULL	NULL
+x	x	y
+1	1	NULL
+2	2	NULL
+NULL	NULL	NULL
+x	x	y
+1	1	1
+2	2	2
+NULL	NULL	NULL

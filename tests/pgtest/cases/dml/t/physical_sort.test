@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TEMP TABLE sort_flow(id int, k int);
+INSERT INTO sort_flow VALUES (1,4),(2,NULL),(3,2),(4,4),(5,0),(6,5);
+SELECT id FROM sort_flow WHERE id>1 ORDER BY k DESC NULLS LAST, id NULLS FIRST LIMIT 2 OFFSET 1;
+EXPLAIN (COSTS OFF) SELECT id FROM sort_flow WHERE id>1 ORDER BY k DESC NULLS LAST, id NULLS FIRST LIMIT 2 OFFSET 1;
+EXPLAIN (FORMAT JSON) SELECT id FROM sort_flow WHERE id>1 ORDER BY k DESC NULLS LAST, id NULLS FIRST LIMIT 2 OFFSET 1;
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT id FROM sort_flow WHERE id>1 ORDER BY k DESC LIMIT 0;
+EXPLAIN (FORMAT JSON) SELECT * FROM (SELECT id FROM sort_flow ORDER BY k DESC, id) s LIMIT 2;
+EXPLAIN (COSTS OFF) SELECT id FROM sort_flow ORDER BY id+1;
+DROP TABLE sort_flow;
+CREATE TABLE sort_labels(k int, val text);
+INSERT INTO sort_labels VALUES (1,'xxx'),(2,'yy'),(3,'z');
+CREATE VIEW sorted_input AS SELECT k,val FROM sort_labels;
+SELECT k FROM sorted_input ORDER BY length(val);
+EXPLAIN (COSTS OFF) SELECT k FROM sorted_input ORDER BY length(val);
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM (SELECT k FROM sort_labels ORDER BY length(val)) d LIMIT 0;
+DROP VIEW sorted_input;
+DROP TABLE sort_labels;

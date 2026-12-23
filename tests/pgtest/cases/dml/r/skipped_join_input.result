@@ -1,0 +1,23 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Result
+  ->  Result
+        One-Time Filter: false
+        ->  Hash Left Join
+              Hash Cond: (p.k = a.id)
+              ->  Seq Scan on products p
+                    Filter: (k = 2)
+              ->  Hash
+                    ->  Seq Scan on attributes a
+n	k	id
+5	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Result
+  ->  Result
+        One-Time Filter: false
+        ->  Seq Scan on products p
+n	k
+8	NULL

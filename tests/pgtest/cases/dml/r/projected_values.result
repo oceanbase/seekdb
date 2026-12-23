@@ -1,0 +1,11 @@
+k	v
+9	def
+8	two
+k	v	flags
+11	def	[2:3]={100,101}
+12	def	[2:3]={102,103}
+k	v	flags
+8	two	NULL
+9	def	NULL
+11	def	[2:3]={100,101}
+12	def	[2:3]={102,103}

@@ -17,29 +17,34 @@ use catalog_types::column_history::ColumnDefinition;
 use catalog_types::native_table::{decode_kind, encode_kind, ColumnLifetime, VersionedColumn};
 use sql_types::SqlType;
 
-/// Heap attributes have positive storage IDs. System attributes use
-/// sign-extended negative attribute numbers only in bound read queries.
+pub use catalog_types::{ROWID_ATTRIBUTE, ROWID_COLUMN, ROWID_NAME};
+/// Version and relation attributes have no storage ID. Their bound IDs
+/// are sign-extended negative attribute numbers.
+pub const XMIN_NAME: &str = "xmin";
+pub const XMIN_COLUMN: u64 = (-2_i16) as u64;
+pub const CMIN_COLUMN: u64 = (-3_i16) as u64;
+pub const CMAX_COLUMN: u64 = (-5_i16) as u64;
+pub const XMAX_COLUMN: u64 = (-4_i16) as u64;
 pub const TABLE_OID_NAME: &str = "tableoid";
 pub const TABLE_OID_ATTRIBUTE: i16 = -6;
 pub const TABLE_OID_COLUMN: u64 = TABLE_OID_ATTRIBUTE as u64;
 const SYSTEM_ATTRIBUTES: &[(i16, &str, Oid)] = &[
     (TABLE_OID_ATTRIBUTE, TABLE_OID_NAME, Oid::OID),
-    (-5, "cmax", Oid::CID),
-    (-4, "xmax", Oid::XID),
-    (-3, "cmin", Oid::CID),
-    (-2, "xmin", Oid::XID),
-    (-1, "ctid", Oid::TID),
+    (CMAX_COLUMN as i16, "cmax", Oid::CID),
+    (XMAX_COLUMN as i16, "xmax", Oid::XID),
+    (CMIN_COLUMN as i16, "cmin", Oid::CID),
+    (XMIN_COLUMN as i16, XMIN_NAME, Oid::XID),
 ];
 
 pub fn is_system_column(name: &[u8]) -> bool {
-    SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
+    name == ROWID_NAME.as_bytes() || SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
 }
 
 impl Database {
     pub(crate) fn new(oid: Oid, name: String, owner: Oid) -> Self {
         Self {
             dattablespace: Oid(1663),
-            oid, datname: name, datdba: owner, datallowconn: 1,
+            oid, datname: name, datdba: owner, datistemplate: 0, datallowconn: 1,
             encoding: 6, datlocprovider: "b".into(), datcollate: "C".into(), datctype: "C".into(),
             datlocale: Some("C".into()), daticurules: None, datacl: None,
         }
@@ -101,6 +106,9 @@ impl Class {
             typlen: -1,
             typcollation: Oid::INVALID,
             typcategory: "C".into(),
+            typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
+            typmodin: Oid::INVALID, typmodout: Oid::INVALID,
+            typalign: ("d").into(),
             typispreferred: 0,
             typowner: self.relowner, typdefault: None, typdefaultbin: None, typacl: None,
             typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
@@ -113,10 +121,16 @@ impl Class {
     /// physical user column nor an entry in the relation's row type.
     pub(crate) fn system_attributes(&self) -> impl Iterator<Item = Attribute> {
         let rel = self.oid;
-        let table = matches!(self.relkind.as_str(), "r" | "m" | "p" | "S" | "t");
+        let table = matches!(self.relkind.as_str(), "r" | "m" | "p" | "f" | "S" | "t");
         SYSTEM_ATTRIBUTES.iter().filter(move |_| table).map(move |&(num, name, ty)| {
             Attribute::catalog_column(rel, num, name, ty)
         })
+    }
+
+    pub(crate) fn stores_rowid(&self, schema: &VersionedColumns) -> bool {
+        self.oid >= Oid(FIRST) && matches!(self.relkind.as_str(), "r" | "m")
+            && schema.columns.first().is_some_and(|c| !c.definition.visible
+                && c.definition.storage.id == ROWID_COLUMN && c.definition.key_position == 1)
     }
 
     pub fn root(&self, db: DatabaseId) -> Result<TabletId> {
@@ -133,7 +147,14 @@ impl Attribute {
     }
 
     pub(crate) fn is_system_number(num: i64) -> bool {
-        SYSTEM_ATTRIBUTES.iter().any(|&(n, _, _)| i64::from(n) == num)
+        num == i64::from(ROWID_ATTRIBUTE)
+            || SYSTEM_ATTRIBUTES.iter().any(|&(n, _, _)| i64::from(n) == num)
+    }
+
+    pub(crate) fn rowid(rel: Oid) -> Self {
+        let mut attr = Self::catalog_column(rel, ROWID_ATTRIBUTE, ROWID_NAME, Oid::INT8);
+        attr._id = ROWID_COLUMN as i64;
+        attr
     }
 
     pub(crate) fn catalog_column(rel: Oid, num: i16, name: &str, ty: Oid) -> Self {
@@ -148,6 +169,7 @@ impl Attribute {
             attcompression: String::new(),
             attstattarget: None,
             attoptions: None,
+            attfdwoptions: None,
             attacl: None,
             attnotnull: 1,
             atthasdef: 0,
@@ -183,6 +205,7 @@ impl Attribute {
         let mut attr = Self::new(class.oid, num, column)?;
         if attr.attisdropped == 0 {
             attr.attacl = old.and_then(|prev| prev.attacl.clone());
+            attr.attfdwoptions = old.and_then(|prev| prev.attfdwoptions.clone());
             attr.attstattarget = old.and_then(|prev| prev.attstattarget);
             // The internal version is the generation that introduced this
             // attribute, independent of user changes to planner estimates.
@@ -218,7 +241,7 @@ impl Attribute {
         let ty = d.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
         // DROP clears atttypid. The physical layout still describes the
         // column and must produce the same storage attributes after reopen.
-        let (attlen, attstorage) = if d.data_type == catalog_types::column_history::ColumnKind::Composite {
+        let (attlen, attstorage) = if matches!(d.data_type, catalog_types::column_history::ColumnKind::Composite | catalog_types::column_history::ColumnKind::Range) {
             (-1, "x")
         } else if d.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
             (4, "p")
@@ -259,6 +282,7 @@ impl Attribute {
             },
             attstattarget: None,
             attoptions: None,
+            attfdwoptions: None,
             attacl: None,
             _kind: encode_kind(d.data_type).map_err(|_| Error::InvalidCatalog)?,
             _key_position: d.key_position,
@@ -304,6 +328,7 @@ impl Attribute {
             self.attnotnull == 0,
         );
         // Dropped composite columns retain the text payload but lose their catalog identity.
+        let range = kind == catalog_types::column_history::ColumnKind::Range;
         let composite = kind == catalog_types::column_history::ColumnKind::Composite;
         let enumeration = kind == catalog_types::column_history::ColumnKind::NamedEnum;
         let ty = if self.attisdropped == 0 {
@@ -312,7 +337,7 @@ impl Attribute {
             return Err(Error::InvalidCatalog);
         } else if enumeration {
             Oid::INT8.sql_type()
-        } else if composite {
+        } else if composite || range {
             SqlType::from_catalog(Oid::TEXT, -1, Oid::INVALID).ok_or(Error::InvalidCatalog)?
         } else {
             let expected = definition.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
@@ -323,6 +348,11 @@ impl Attribute {
                 return Err(Error::InvalidCatalog);
             }
             ty
+        } else if range {
+            if self.attisdropped == 0 && ty.range_subtype().is_none() {
+                return Err(Error::InvalidCatalog);
+            }
+            ty
         } else if composite {
             if self.attisdropped == 0 && !ty.base_type().is_composite() && ty.base_type().record_element().is_none() {
                 return Err(Error::InvalidCatalog);
@@ -330,12 +360,15 @@ impl Attribute {
             ty
         } else {
             let expected = definition.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
+            // Numeric, clock, bit-string and array element modifiers live in pg_attribute. Their
+            // storage kinds describe the carrier, not an occurrence's typmod.
+            let catalog_modifier = matches!(expected.oid(), Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NUMERIC_ARRAY | Oid::NUMERIC | Oid::BIT | Oid::VARBIT | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::INTERVAL);
             if ty.base_type().oid() != expected.oid()
-                || (!ty.base_type().is_decimal() && ty.base_type().typmod() != expected.typmod())
+                || (!catalog_modifier && ty.base_type().typmod() != expected.typmod())
             {
                 return Err(Error::InvalidCatalog);
             }
-            if !ty.is_domain() && (expected.is_lob() || expected.is_varbinary()) {
+            if !catalog_modifier && !ty.is_domain() && (expected.is_lob() || expected.is_varbinary()) {
                 if ty.collation_oid() == expected.collation_oid() {
                     expected.clone()
                 } else {
@@ -397,7 +430,7 @@ impl Reader<'_> {
     pub(crate) fn column_schema(self, c: &Class) -> Result<VersionedColumns> {
         let attrs = self.attributes(c.oid)?;
         if attrs.len() != usize::try_from(c.relnatts)?
-            || !matches!(c.relkind.as_str(), "r" | "m" | "p" | "c")
+            || !matches!(c.relkind.as_str(), "r" | "m" | "p" | "f" | "c")
             || c.oid < Oid(FIRST)
         {
             return Err(Error::InvalidCatalog);
@@ -440,31 +473,43 @@ impl Reader<'_> {
         if !matches!(c.relkind.as_str(), "r" | "m") {
             return Err(Error::WrongObjectType);
         }
-        let schema = self.column_schema(c)?;
+        self.open_with_columns(c, self.column_schema(c)?)
+    }
+
+    pub(crate) fn open_with_columns(self, c: &Class, schema: VersionedColumns) -> Result<Table> {
         let mut indexes = Vec::new();
         let mut primary_name = None;
+        let mut primary_index_oid = None;
         if c.relhasindex != 0 {
             for entry in self.index_entries(c.oid)? {
                 let idx = self.require::<Class>(entry.indexrelid)?;
                 if entry.is_clustered_key(&idx) {
                     primary_name = Some(idx.relname);
+                    primary_index_oid = Some(idx.oid);
                     continue;
                 }
                 let crate::index_keys::StoredKeys { parts, predicate, .. } = self.index_parts(&entry)?;
                 let column = match parts.first() {
                     Some(crate::IndexPart::Included(_)) => return Err(Error::InvalidCatalog),
-                    Some(IndexPart::Column(id)) => *id,
-                    Some(IndexPart::Expression(_)) => 0,
+                    Some(IndexPart::Column(id, _)) => *id,
+                    Some(IndexPart::Expression(_, _)) => 0,
                     None => entry._column.try_into()?,
                 };
                 indexes.push(Index {
-                    access: crate::IndexAccess::from_oid(idx.relam)?,
+                    timing: if entry.indimmediate != 0 {
+                        crate::ConstraintTiming::Immediate
+                    } else {
+                        self.children::<Constraint>(Oid(2665), c.oid)?.iter()
+                            .find(|key| key.conindid == entry.indexrelid && matches!(key.contype.as_str(), "p" | "u" | "x"))
+                            .ok_or(Error::InvalidCatalog)?.timing()
+                    },
+                    access: self.index_access(idx.relam, &entry)?,
                     exclusion: entry.indisexclusion != 0,
                     primary: entry.indisprimary != 0,
                     oid: entry.indexrelid,
                     predicate,
                     parts,
-                    catalog_encoding: None,
+                    ready: entry.indisready != 0, catalog_encoding: None,
                     tablet: idx.root(self.db)?,
                     name: idx.relname.into_bytes(),
                     column,
@@ -473,13 +518,26 @@ impl Reader<'_> {
                 });
             }
         }
+        let mut record_types = Vec::new();
+        for column in &schema.columns {
+            if !column.lifetime.contains(schema.generation) { continue; }
+            let Some(ty) = column.definition.sql_type.as_ref().map(SqlType::base_type) else { continue };
+            if ty.domain_array_storage().is_some() { continue; }
+            let Some(record) = ty.record_element().or_else(|| ty.is_composite().then_some(ty.oid())) else { continue };
+            if !record_types.iter().any(|(oid, _)| *oid == ty.oid()) {
+                let fields = self.resolver().composite_fields(record)?;
+                record_types.push((ty.oid(), fields.into_iter().map(|(_, ty)| ty).collect()));
+            }
+        }
         Ok(Table {
             index_owner: indexes.iter().any(|index| index.predicate.is_some()
-                || index.parts.iter().any(|key| matches!(key, IndexPart::Expression(_))))
+                || index.parts.iter().any(|key| matches!(key, IndexPart::Expression(..))))
                 .then(|| self.resolver().user_name(c.relowner)).transpose()?,
             compiler: self.compiler,
+            record_types,
             name: c.relname.clone(),
             primary_name,
+            primary_index_oid,
             oid: c.oid,
             tablet: c.root(self.db)?,
             revision: NonZeroU64::new(c._revision.try_into()?).ok_or(Error::InvalidCatalog)?,

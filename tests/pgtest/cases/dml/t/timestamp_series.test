@@ -1,0 +1,15 @@
+--disable_query_log
+SELECT generate_series(timestamp '2024-01-31',timestamp 'infinity',interval '1 month') AS month_start LIMIT 4;
+SELECT * FROM generate_series(timestamp '2024-01-01 02:00',timestamp '2024-01-01 00:00',interval '-1 hour') WITH ORDINALITY;
+SELECT count(*) AS empty FROM generate_series(timestamp '2020-01-01',NULL::timestamp,interval '1 day');
+SET TIME ZONE 'UTC';
+SELECT generate_series(timestamptz '2024-03-09 17:00+00',timestamptz '2024-03-11 16:00+00',interval '1 day','America/New_York') AS spring;
+SELECT generate_series(timestamptz '2024-11-02 16:00+00',timestamptz '2024-11-04 17:00+00',interval '1 day','America/New_York') AS autumn;
+--error 22023
+SELECT generate_series(timestamp '2024-01-01', timestamp '2024-02-01',interval '0');
+--error 22023
+SELECT * FROM generate_series(timestamp '2024-01-01', timestamp '2024-02-01',interval '-infinity');
+--error 22008
+CREATE TEMP TABLE overflow_series AS SELECT * FROM generate_series(timestamp '294276-12-30', timestamp '294276-12-31',interval '1 day');
+SELECT to_regclass('overflow_series') IS NULL AS rolled_back;
+RESET TIME ZONE;

@@ -1,0 +1,11 @@
+tgrelid	tgname	parent_name
+lower_rel	changed	changed
+middle_rel	changed	changed
+top_rel	changed	NULL
+lower_rel	local_row	local_row
+middle_rel	local_row	NULL
+top_rel	stmt	NULL
+relid	n
+lower_rel	2
+middle_rel	2
+tgname	marker

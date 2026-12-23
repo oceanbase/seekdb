@@ -23,6 +23,7 @@ use values::ScalarValue;
 pub struct CallDescription {
     pub function_oid: Oid,
     pub operator_oid: Option<Oid>,
+    pub variadic_array: bool,
     pub argument_types: Box<[SqlType]>,
     pub return_type: SqlType,
     pub input_collation: Option<Oid>,
@@ -39,7 +40,8 @@ pub struct FunctionInfo {
     pub(crate) description: CallDescription,
     pub(crate) entry: ScalarFunction,
     pub(crate) implementation: sql_types::postgres::routines::Implementation,
-    pub(crate) pattern: std::sync::OnceLock<regex::Regex>,
+    pub(crate) stored_input: bool,
+    pub(crate) pattern: std::sync::OnceLock<crate::builtins::regexp::Pattern>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -57,7 +59,7 @@ impl std::fmt::Debug for FunctionInfo {
 
 impl PartialEq for FunctionInfo {
     fn eq(&self, other: &Self) -> bool {
-        self.description == other.description
+        self.description == other.description && self.stored_input == other.stored_input
     }
 }
 
@@ -70,6 +72,31 @@ impl Hash for FunctionInfo {
 }
 
 impl FunctionInfo {
+    pub fn oid(&self) -> Oid { self.description.function_oid }
+
+    /// The resolved call collation can differ from the declared collation
+    /// of either argument, for example when comparing text to a literal.
+    pub fn input_collation(&self) -> Option<Oid> { self.description.input_collation }
+
+    pub fn is_strict(&self) -> bool {
+        self.description.null_behavior.is_strict()
+    }
+
+    pub fn comparison(&self) -> Option<sql_types::postgres::Comparison> {
+        use sql_types::postgres::builtins::{operator, OperatorName};
+        let op = operator(self.description.operator_oid?)?;
+        let OperatorName::Comparison(kind) = op.name else { return None };
+        (op.procedure.oid == self.oid()).then_some(kind)
+    }
+
+    pub fn is_comparison(&self) -> bool {
+        self.comparison().is_some()
+    }
+
+    pub fn set_stored_input(&mut self) {
+        self.stored_input = true;
+    }
+
     /// Set-returning and OUT-parameter routines use the executor's row protocol.
     pub fn row_function(&self) -> Option<sql_types::postgres::routines::SessionFunction> {
         use sql_types::postgres::routines::{Implementation, SessionFunction};
@@ -80,6 +107,9 @@ impl FunctionInfo {
             return None;
         }
         Some(match function {
+            SessionFunction::GenerateSubscripts(_) => {
+                SessionFunction::GenerateSubscripts(self.description.argument_types.first()?.base_type().oid())
+            }
             SessionFunction::Unnest(_) => {
                 SessionFunction::Unnest(self.description.argument_types.first()?.base_type().oid())
             }

@@ -1,0 +1,30 @@
+QUERY PLAN
+Seq Scan on explain_source
+  Filter: (data = 'a'::text)
+QUERY PLAN
+Seq Scan on public.explain_source
+  Output: explain_source.k
+  Filter: (explain_source.k = 1)
+QUERY PLAN
+Primary Key Lookup on public.explain_source
+  Output: explain_source._rowid, explain_source.xmin
+  Filter: (explain_source._rowid = 1)
+QUERY PLAN
+Primary Key Range Scan on public.explain_source
+  Output: explain_source.k
+  Filter: ((explain_source._rowid >= 1) AND (explain_source._rowid < 5))
+QUERY PLAN
+Primary Key Range Scan on explain_source
+  Filter: (7 > _rowid)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Alias":"explain_source","Filter":"(explain_source._rowid = 1)","Node Type":"Primary Key Lookup","Output":["explain_source._rowid","explain_source.xmin"],"Relation Name":"explain_source","Rows Removed by Filter":0.0,"Schema":"public"}}]
+QUERY PLAN
+Sort
+  Output: explain_source.k
+  Sort Key: explain_source._rowid
+  ->  Seq Scan on public.explain_source
+        Output: explain_source.k
+QUERY PLAN
+Update on public.explain_key
+  ->  Seq Scan on public.explain_key
+        Output: (n + 1), b, a

@@ -1,0 +1,17 @@
+--disable_query_log
+create table indexed_uuid(k uuid, encoded text generated always as (encode(k::bytea,'base32hex')) stored);
+create index uuid_lookup on indexed_uuid using hash(k);
+insert into indexed_uuid(k) values ('11111111111111111111111111111111'),('abcdabcdabcdabcdabcdabcdabcdabcd'),('00000000000000000000000000000000');
+select k, encoded, decode(encoded,'base32hex')::uuid = k as matched from indexed_uuid order by encoded;
+select encode(uuid_send(k),'hex') as raw from indexed_uuid where k='11111111-1111-1111-1111-111111111111';
+select encode(decode('vvVg====','base32hex'),'hex') as raw;
+--error 22P03
+select '\x010203'::bytea::uuid;
+--error 22023
+select decode('a=','base32hex');
+--error 22023
+select decode('W','base32hex');
+--kill
+--start
+select k, encoded from indexed_uuid where k='abcdabcdabcdabcdabcdabcdabcdabcd';
+drop table indexed_uuid;

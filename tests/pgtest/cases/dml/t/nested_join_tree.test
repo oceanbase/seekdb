@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TEMP TABLE branches(k int, v int);
+INSERT INTO branches VALUES (1,1),(1,3),(2,3),(3,NULL),(4,9);
+SELECT a.k, a.v, b.k, b.v, s.k, s.x FROM branches a LEFT JOIN (branches b LEFT JOIN LATERAL (SELECT b.k+c.k AS x, c.* FROM branches c) s ON b.v=s.k) ON a.k=b.v ORDER BY 1,2,3,4,5,6;
+SELECT a.k, a.v, b.k, b.v, s.x FROM branches a LEFT JOIN (branches b LEFT JOIN LATERAL (SELECT COALESCE(b.v, -1) AS x, c.* FROM branches c) s ON b.k=s.k) ON a.k=b.v ORDER BY 1,2,3,4,5;
+SELECT a.k, b.v, c.k FROM branches a LEFT JOIN (branches b INNER JOIN branches c ON b.v=c.k) ON a.v=b.k WHERE c.k IS NULL ORDER BY 1,2,3;
+SELECT a.k, b.k, c.k FROM branches a FULL JOIN (branches b FULL JOIN branches c ON b.k=c.v) ON a.k=b.v ORDER BY 1,2,3;
+SELECT a.k, b.k, c.k, d.k FROM branches a JOIN (branches b LEFT JOIN (branches c JOIN branches d ON c.v=d.k) ON b.k=c.k) ON a.v=b.k ORDER BY 1,2,3,4;
+SELECT count(*) AS total FROM branches a, branches b LEFT JOIN branches c ON b.k=c.v WHERE a.k=b.k;
+SELECT a.k,b.v,s.x FROM branches a, branches b LEFT JOIN LATERAL (SELECT a.k+b.k AS x) s ON true WHERE a.k=2 AND b.k=3;

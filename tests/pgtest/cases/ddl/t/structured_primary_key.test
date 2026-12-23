@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE t_json_key (k jsonb PRIMARY KEY, id bigint UNIQUE);
+INSERT INTO t_json_key VALUES ('{"a":[2.00,true,null]}',1),('{"a":[10]}',2);
+--error 23505
+INSERT INTO t_json_key VALUES ('{"a":[2,true,null]}',3);
+CREATE TABLE t_arr_key (k int[] PRIMARY KEY, id int UNIQUE);
+INSERT INTO t_arr_key VALUES ('{2,4}',8),('{10,4}',9),('[0:1]={2,4}',10);
+--error 23505
+INSERT INTO t_arr_key VALUES ('{02,4}',11);
+CREATE TABLE t_time_key (k timetz PRIMARY KEY, id bigint UNIQUE);
+INSERT INTO t_time_key VALUES ('01:00:00+01',4),('00:00:00+00',5),('00:30:00+02',6);
+--kill
+--start
+SET enable_seqscan=off;
+SELECT k FROM t_json_key WHERE id=1;
+SELECT id FROM t_json_key WHERE k='{"a":[2,true,null]}'::jsonb;
+SELECT id FROM t_arr_key ORDER BY k;
+SELECT id FROM t_time_key ORDER BY k;
+DROP TABLE t_json_key, t_arr_key, t_time_key;

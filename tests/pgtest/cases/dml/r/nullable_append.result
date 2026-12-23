@@ -1,0 +1,100 @@
+QUERY PLAN
+Nested Loop Left Join
+  Output: b.i, s.v
+  Filter: (s.v IS NULL)
+  ->  Seq Scan on pg_temp.base b
+        Output: b.i
+  ->  Materialize
+        Output: s.v
+        ->  Append
+              Output: s.v
+              ->  Result
+                    Output: 'abc'::text
+              ->  Result
+                    Output: 'xyz'::text
+i	v
+i	v
+4	NULL
+8	NULL
+9	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: 4
+  Join Filter: (((7)) IS NULL)
+  ->  Nested Loop Left Join
+        ->  Nested Loop Left Join
+              ->  Seq Scan on pg_temp.base a
+                    Output: a.i
+              ->  Materialize
+                    ->  Append
+                          ->  Result
+                                Output: 7
+                          ->  Result
+                                Output: 8
+        ->  Memoize
+              Output: (7)
+              Cache Key: (7)
+              Cache Mode: logical
+              ->  Seq Scan on pg_temp.base b
+                    Output: (7)
+  ->  Materialize
+        Output: c.i
+        ->  Seq Scan on pg_temp.base c
+              Output: c.i
+i	x	y	i
+4	7	7	NULL
+4	7	7	NULL
+4	7	7	NULL
+4	8	8	NULL
+4	8	8	NULL
+4	8	8	NULL
+8	7	7	NULL
+8	7	7	NULL
+8	7	7	NULL
+8	8	8	NULL
+8	8	8	NULL
+8	8	8	NULL
+9	7	7	NULL
+9	7	7	NULL
+9	7	7	NULL
+9	8	8	NULL
+9	8	8	NULL
+9	8	8	NULL
+i	x	y	i
+4	7	7	NULL
+4	7	7	NULL
+4	7	7	NULL
+4	8	8	NULL
+4	8	8	NULL
+4	8	8	NULL
+8	7	NULL	4
+8	7	NULL	8
+8	7	NULL	9
+8	8	NULL	4
+8	8	NULL	8
+8	8	NULL	9
+9	7	7	NULL
+9	7	7	NULL
+9	7	7	NULL
+9	8	8	NULL
+9	8	8	NULL
+9	8	8	NULL
+i	x	y	i
+4	7	7	NULL
+4	7	7	NULL
+4	7	7	NULL
+4	8	8	NULL
+4	8	8	NULL
+4	8	8	NULL
+8	7	NULL	4
+8	7	NULL	8
+8	7	NULL	9
+8	8	NULL	4
+8	8	NULL	8
+8	8	NULL	9
+9	7	7	NULL
+9	7	7	NULL
+9	7	7	NULL
+9	8	8	NULL
+9	8	8	NULL
+9	8	8	NULL

@@ -1,0 +1,25 @@
+QUERY PLAN
+Hash Right Join
+  Hash Cond: (l.i = x.k)
+  ->  Nested Loop
+        ->  Seq Scan on singleton
+        ->  Seq Scan on links l
+  ->  Hash
+        ->  Seq Scan on items x
+k	i
+1	1
+1	1
+2	2
+3	NULL
+k	i
+1	1
+1	1
+1	1
+1	1
+2	2
+2	2
+3	NULL
+k	i
+1	NULL
+2	NULL
+3	NULL

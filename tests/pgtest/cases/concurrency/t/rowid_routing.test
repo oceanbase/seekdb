@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TEMP TABLE _rowid(k int, n int) PARTITION BY LIST(k);
+CREATE TEMP TABLE left_leaf PARTITION OF _rowid FOR VALUES IN (1);
+CREATE TEMP TABLE right_leaf PARTITION OF _rowid FOR VALUES IN (2);
+-- Both temporary leaves have their own private counter.
+INSERT INTO _rowid VALUES (1,7),(2,7);
+SELECT tableoid::regclass AS leaf, _rowid AS _rowid, * FROM _rowid ORDER BY k;
+PREPARE revise(regclass,bigint) AS UPDATE _rowid t SET n=n+1
+ WHERE t.tableoid=$1 AND t._rowid=$2 RETURNING tableoid::regclass AS leaf,_rowid,n;
+EXECUTE revise('right_leaf',1);
+EXECUTE revise('right_leaf',2);
+DEALLOCATE revise;
+DELETE FROM _rowid WHERE tableoid='left_leaf'::regclass AND _rowid=1 RETURNING k,n;
+SELECT tableoid::regclass AS leaf,_rowid,* FROM _rowid;
+DROP TABLE _rowid;

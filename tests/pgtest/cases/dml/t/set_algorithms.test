@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE group_a (k int, s text);
+CREATE TEMP TABLE group_b (k int, s text);
+INSERT INTO group_a VALUES (NULL,'a'),(1,'a'),(1,'a'),(1,'b'),(3,NULL),(3,NULL),(4,''),(9,'x');
+INSERT INTO group_b VALUES (NULL,'a'),(1,'a'),(1,'a'),(1,'a'),(3,NULL),(4,NULL),(9,'y');
+SET enable_hashagg TO on;
+SELECT * FROM group_a INTERSECT ALL SELECT * FROM group_b ORDER BY 1,2;
+SELECT * FROM group_a EXCEPT ALL SELECT * FROM group_b ORDER BY 1,2;
+SELECT count(*) AS n FROM (SELECT k FROM group_a UNION SELECT k FROM group_b) s;
+SELECT count(*) AS n FROM (SELECT k FROM group_a EXCEPT SELECT k FROM group_b WHERE k<>3) s;
+SET enable_hashagg TO off;
+SELECT * FROM group_a INTERSECT ALL SELECT * FROM group_b ORDER BY 1,2;
+SELECT * FROM group_a EXCEPT ALL SELECT * FROM group_b ORDER BY 1,2;
+SELECT count(*) AS n FROM (SELECT k FROM group_a UNION SELECT k FROM group_b) s;
+SELECT count(*) AS n FROM (SELECT k FROM group_a EXCEPT SELECT k FROM group_b WHERE k<>3) s;
+(SELECT k FROM group_a ORDER BY k DESC NULLS LAST LIMIT 4) EXCEPT ALL (SELECT k FROM group_b ORDER BY k LIMIT 1) ORDER BY 1;
+SELECT k FROM group_a INTERSECT ALL SELECT k FROM group_b ORDER BY 1 LIMIT 3 OFFSET 1;
+SELECT count(*) AS n FROM (SELECT x%7 AS k FROM generate_series(1,3221) g(x) INTERSECT ALL SELECT x%7 FROM generate_series(1,1543) g(x)) s;
+RESET enable_hashagg;

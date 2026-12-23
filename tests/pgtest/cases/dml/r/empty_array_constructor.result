@@ -1,0 +1,9 @@
+numbers	ids	labels
+{}	{}	{}
+size	missing
+0	f
+nonempty	joined
+{1,2}	{z}
+id	items	normalized
+1	{}	{}
+2	NULL	{}

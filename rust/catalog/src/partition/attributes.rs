@@ -96,6 +96,9 @@ impl Mismatch<'_> {
 
 pub(crate) struct AttributeMap {
     reordered: bool,
+    // A partitioned parent can expose a synthetic hidden slot without the
+    // leaf storing one. It must never receive a user column as its value.
+    virtual_locator: Option<usize>,
     to_leaf: Vec<usize>,
     to_parent: Vec<usize>,
     ids: BTreeMap<u64, u64>,
@@ -114,6 +117,7 @@ impl AttributeMap {
             .enumerate()
             .map(|(i, c)| ((c.visible, c.name), (i, c)))
             .collect();
+        let mut virtual_locator = None;
         let mut to_parent = vec![0; by_name.len()];
         let mut ids = BTreeMap::new();
         let mut to_leaf = Vec::with_capacity(by_name.len());
@@ -122,6 +126,7 @@ impl AttributeMap {
                 if let Some((index, c)) = &locator {
                     // A hidden parent locator has no SQL column counterpart.
                     // The leaf uses its own primary column for row identity.
+                    virtual_locator = Some(slot);
                     ids.insert(p.id, c.id);
                     to_leaf.push(*index);
                     continue;
@@ -151,6 +156,7 @@ impl AttributeMap {
             return Err(Mismatch::Extra(c.name));
         }
         Ok(Some(Self {
+            virtual_locator,
             reordered: !to_leaf.iter().copied().eq(0..to_leaf.len()),
             to_leaf,
             to_parent,
@@ -163,17 +169,21 @@ impl AttributeMap {
     fn ancestor(parent: &RowCodec, child: &RowCodec) -> Result<Self> {
         let mut to_leaf = Vec::new();
         let mut ids = BTreeMap::new();
+        let mut virtual_locator = None;
         for attr in bound(parent) {
             let slot = if attr.visible {
                 bound(child).position(|c| c.visible && c.name == attr.name && c.ty == attr.ty)
                     .ok_or(Error::InvalidCatalog)?
             } else {
+                if child.columns()[child.primary_slot()].visibility == catalog_types::ColumnVisibility::Visible {
+                    virtual_locator = Some(to_leaf.len());
+                }
                 child.primary_slot()
             };
             ids.insert(attr.id, child.columns()[slot].id);
             to_leaf.push(slot);
         }
-        Ok(Self { reordered: true, to_leaf, to_parent: Vec::new(), ids })
+        Ok(Self { reordered: true, virtual_locator, to_leaf, to_parent: Vec::new(), ids })
     }
 
     pub(crate) fn project_expression(
@@ -260,6 +270,11 @@ impl PartitionEdit {
                 continue;
             }
             let mut def = column.definition.clone();
+            // An empty partition has no historical NULLs. Its physical
+            // layout must agree with the validated constraint on CREATE.
+            if def.has_unvalidated_not_null() {
+                def.not_null_validated = true;
+            }
             if def.visible {
                 def.id = id;
                 def.storage.id = id.try_into()?;
@@ -284,16 +299,26 @@ impl PartitionEdit {
 impl Relation {
     /// Ordinary children may expose additional local columns. A hidden
     /// locator is not an inherited SQL column and never appears in SELECT *.
+    pub fn inherited_slots(&self, parent: &Relation) -> Result<Vec<usize>> {
+        Ok(AttributeMap::ancestor(parent.codec(), self.codec())?.to_leaf)
+    }
+
     pub(crate) fn under_ancestor(mut self, parent: &RowCodec) -> Result<Self> {
         self.mapping = Some(Arc::new(AttributeMap::ancestor(parent, self.codec())?));
         Ok(self)
     }
 
-    pub(super) fn under_parent(mut self, parent: &RowCodec) -> Result<Self> {
+    pub(crate) fn under_parent(mut self, parent: &RowCodec) -> Result<Self> {
         self.mapping = AttributeMap::build(bound(parent), bound(self.codec()))
             .map_err(|_| Error::InvalidCatalog)?
             .map(Arc::new);
         Ok(self)
+    }
+
+    /// A changed physical attribute number (including a dropped column)
+    /// requires tuple conversion even when the live fields keep their order.
+    pub fn converts_partition_row(&self) -> bool {
+        self.mapping.as_ref().is_some_and(|m| m.reordered || m.ids.iter().any(|(k, v)| k != v))
     }
 
     pub fn leaf_slots<'a>(&self, slots: &'a [usize]) -> Result<Cow<'a, [usize]>> {
@@ -344,8 +369,12 @@ impl Relation {
             return Ok(Cow::Borrowed(values));
         };
         Ok(Cow::Owned(
-            mapping.to_leaf.iter()
-                .map(|slot| values.get(*slot).cloned().ok_or(Error::InvalidCatalog))
+            mapping.to_leaf.iter().enumerate()
+                .map(|(position, slot)| if mapping.virtual_locator == Some(position) {
+                    Ok(ScalarValue::bigint(0))
+                } else {
+                    values.get(*slot).cloned().ok_or(Error::InvalidCatalog)
+                })
                 .collect::<Result<_>>()?,
         ))
     }
@@ -356,7 +385,7 @@ impl Relation {
         };
         let mut input = row.into_values();
         if mapping.to_parent.is_empty() || mapping.to_leaf.len() > mapping.to_parent.len() {
-            let values = mapping.to_leaf.iter().map(|&i| input[i].clone()).collect();
+            let values = self.parent_values(&input)?.into_owned();
             return Row::new(layout, values).map_err(|_|Error::InvalidCatalog);
         }
         if !mapping.reordered {

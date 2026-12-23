@@ -1,0 +1,62 @@
+--disable_query_log
+CREATE TABLE owners(id int PRIMARY KEY, label text UNIQUE, n int);
+CREATE TABLE entries(id int PRIMARY KEY, owner_id int REFERENCES owners(id), owner_label text REFERENCES owners(label));
+INSERT INTO owners VALUES(1,'a',0),(2,'b',0),(3,'c',0);
+--connect peer
+SET lock_timeout='300ms';
+--switch default
+BEGIN;
+UPDATE owners SET n=1 WHERE id=1;
+--switch peer
+INSERT INTO entries VALUES(1,1,'a');
+INSERT INTO entries VALUES(2,2,'b');
+--switch default
+ROLLBACK;
+BEGIN;
+INSERT INTO entries VALUES(3,1,'b');
+--switch peer
+UPDATE owners SET n=3 WHERE id IN (1,2);
+DELETE FROM owners WHERE id=3;
+--error 55P03
+DELETE FROM owners WHERE id=1;
+--error 55P03
+UPDATE owners SET label='changed' WHERE id=2;
+--switch default
+COMMIT;
+--switch peer
+--error 23503
+DELETE FROM owners WHERE id=1;
+--error 23503
+UPDATE owners SET label='changed' WHERE id=2;
+--switch default
+BEGIN;
+SELECT id FROM owners WHERE id=2 FOR UPDATE;
+--switch peer
+--error 55P03
+INSERT INTO entries VALUES(4,NULL,'b');
+--switch default
+ROLLBACK;
+CREATE TABLE groupset(k int PRIMARY KEY) PARTITION BY RANGE(k);
+CREATE TABLE groupset1 PARTITION OF groupset FOR VALUES FROM (0) TO (100);
+CREATE TABLE groupset2 PARTITION OF groupset DEFAULT;
+INSERT INTO groupset VALUES(1),(101),(102);
+CREATE TABLE memberships(k int REFERENCES groupset(k));
+BEGIN;
+INSERT INTO memberships VALUES(101);
+--switch peer
+DELETE FROM groupset1 WHERE k=1;
+DELETE FROM groupset2 WHERE k=102;
+--error 55P03
+DELETE FROM groupset2 WHERE k=101;
+--switch default
+ROLLBACK;
+DELETE FROM groupset WHERE k=101;
+SELECT count(*) FROM groupset;
+DROP TABLE memberships;
+DROP TABLE groupset;
+--disconnect peer
+--switch default
+SELECT * FROM owners ORDER BY id;
+SELECT * FROM entries ORDER BY id;
+DROP TABLE entries;
+DROP TABLE owners;

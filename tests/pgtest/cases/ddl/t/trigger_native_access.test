@@ -1,0 +1,22 @@
+--disable_query_log
+create role trigger_author;
+create schema local_code authorization trigger_author;
+set role trigger_author;
+--error 42501
+create function local_code.inspect() returns trigger as '/not/installed.so' language c;
+--error 42501
+create function local_code.alias() returns trigger language c security definer as '/not/installed.so', 'inspect';
+select count(*) as denied from pg_proc where proname in ('inspect','alias') and pronamespace = 'local_code'::regnamespace;
+--delimiter //
+create function local_code.keep() returns trigger language plpgsql as $$begin return new; end$$//
+--delimiter ;
+--error 42501
+create or replace function local_code.keep() returns trigger as '/not/installed.so','other' language c;
+create table local_code.events(id integer);
+create trigger save before insert on local_code.events for each row execute function local_code.keep();
+insert into local_code.events values(42) returning *;
+drop table local_code.events;
+drop function local_code.keep();
+reset role;
+drop schema local_code;
+drop role trigger_author;

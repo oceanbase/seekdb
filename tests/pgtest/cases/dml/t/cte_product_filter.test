@@ -1,0 +1,10 @@
+--disable_query_log
+create temporary table gate_data(k int,v int);
+insert into gate_data values(3,11),(6,12);
+explain (verbose,costs off) with entries as not materialized (select k,now() t from gate_data) select * from entries l,entries r where l.t=r.t;
+with entries as not materialized (select k,now() t from gate_data) select l.k,r.k from entries l,entries r where l.t=r.t;
+with entries as not materialized (select k,now() t from gate_data) select l.k,r.k from entries l,entries r where l.t<>r.t;
+with entries as not materialized (select now() t,k,v from gate_data) select l.v,r.k,r.v,r.k from entries l,entries r where l.t=r.t;
+create temp sequence hits;
+select * from gate_data a, (select nextval('hits') as n from gate_data) b where now() <> now();
+select is_called from hits;

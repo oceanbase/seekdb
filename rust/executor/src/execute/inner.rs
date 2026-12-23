@@ -17,29 +17,77 @@
 
 use super::*;
 use crate::memory::Reservation;
-use crate::plan::Inner;
+use crate::plan::{Inner, RecordKey};
+
+fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, scalar::Error> {
+    scalar::record::field(value.clone(), key.field, key.ty.sql_type())?.as_i64().map_err(Into::into)
+}
 
 type Entry = (i64, usize, Vec<ScalarValue>);
 
-pub(super) enum Prepared<'a, S> {
-    Table(S),
-    Hash {
-        outer: scalar::InputSlot,
-        layout: RowLayout,
-        buckets: std::collections::HashMap<i64, Vec<Vec<ScalarValue>>>,
-        _memory: Reservation<'a>,
+/// A portal outlives the storage reader used for the build phase. Retain
+/// only owned build rows or reopen the same table after a budget fallback.
+pub(super) enum Suspended {
+    Rescan,
+    Buffer(std::sync::Arc<Vec<Row>>, Reservation),
+    Lookup {
+        entries: std::sync::Arc<Vec<Entry>>,
+        buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
+        _memory: Reservation,
     },
+}
+
+impl Suspended {
+    pub(super) fn probe<R: ResumableReader>(
+        &self, reader: &R, table: &R::Table, bounds: ScanBounds<'_>,
+        memory: &MemoryBudget, left: &[ScalarValue], slots: &[scalar::InputSlot],
+    ) -> Result<OwnedScan<R::Error>, R::Error> {
+        match self {
+            Self::Rescan => reader.resume_scan(memory, table, None, bounds),
+            Self::Buffer(rows, _held) => {
+                let rows = rows.clone();
+                Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
+            }
+            Self::Lookup { entries, buckets, .. } => {
+                let mut matches = Vec::new();
+                for slot in slots {
+                    let key = left.get(slot.0).ok_or_else(R::invalid_row)?.as_i64().map_err(scalar::Error::from)?;
+                    if let Some(range) = key.and_then(|key| buckets.get(&key)) {
+                        if !matches.contains(range) { matches.push(range.clone()); }
+                    }
+                }
+                let rows = entries.clone();
+                // Merge matching ranges in the original scan order.
+                Ok(Box::new(std::iter::from_fn(move || {
+                    let range = matches.iter_mut().filter(|range| range.start < range.end)
+                        .min_by_key(|range| rows[range.start].1)?;
+                    Some(Ok(rows[range.next()?].2.clone()))
+                })))
+            }
+        }
+    }
+}
+
+pub(super) enum Prepared<'a, S> {
+    Table(S, Option<crate::ScanOwner<'a>>),
     Lookup {
         outer: &'a [scalar::InputSlot],
+        field: Option<RecordKey>,
         layout: RowLayout,
         entries: Vec<Entry>,
-        _memory: Reservation<'a>,
+        buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
+        _memory: Reservation,
     },
     Function(&'a RowLayout, &'a scalar::PhysicalExpr, bool, &'a MemoryBudget),
+    Buffered {
+        layout: RowLayout,
+        values: Vec<Vec<ScalarValue>>,
+        _memory: Reservation,
+    },
     Rows {
         layout: &'a RowLayout,
         values: Vec<Vec<ScalarValue>>,
-        _memory: Reservation<'a>,
+        _memory: Reservation,
     },
 }
 
@@ -47,74 +95,178 @@ pub(super) fn prepare<'a, R: StatementReader>(
     inner: &'a Inner<R::Table, R::Index>,
     parameters: &[ScalarValue],
     reader: &R,
-    control: ExecContext<'_>,
+    control: ExecContext<'a>,
     eval: EvalContext<'_>,
     memory: &'a MemoryBudget,
+    owner: &crate::plan::PhysicalNode<R::Table, R::Index>,
 ) -> Result<Prepared<'a, R::Storage>, R::Error> {
     match inner {
-        Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?)),
+        Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?, control.metrics.map(|metrics| metrics.scan_owner(owner)))),
         Inner::Query(plan) => {
-            if let PhysicalNode::FunctionScan { function, ordinality } = &plan.root {
-                let mut lateral = false;
-                function.visit_inputs(&mut |_| lateral = true);
-                if lateral {
-                    return Ok(Prepared::Function(&plan.output, function, *ordinality, memory));
-                }
+            if let Some((function, ordinality)) = plan.root.parameterized_function() {
+                return Ok(Prepared::Function(&plan.output, function, ordinality, memory));
             }
-            let mut reservation = memory.reserve();
-            let mut values = Vec::new();
-            instantiate(
-                &plan.root,
-                Inputs::new(parameters),
-                reader,
-                control,
-                eval,
-                memory,
-                &mut |input| {
-                    while let Some(batch) = input(NonZeroUsize::new(64).unwrap())? {
-                        control.check()?;
-                        for row in batch {
-                            reservation.grow(row_bytes(&row))?;
-                            values.push(row);
-                        }
-                    }
-                    Ok(())
-                },
-            )?;
-            Ok(Prepared::Rows {
-                layout: &plan.output,
-                values,
-                _memory: reservation,
-            })
+            materialize(plan, parameters, reader, control, eval, memory)
         }
     }
 }
 
-pub(super) fn exists<'a, R: StatementReader>(
-    cache: &std::cell::OnceCell<Option<IntegerKeys<'a>>>,
+// A lateral cache miss has already bound its outer tuple. Evaluate a
+// function scan here as well, instead of returning a deferred generator.
+pub(super) fn materialize<'a, R: StatementReader>(
+    plan: &'a PhysicalPlan<R::Table, R::Index>,
+    parameters: &[ScalarValue],
     reader: &R,
-    table: &R::Table,
+    control: ExecContext<'_>,
+    eval: EvalContext<'_>,
+    memory: &'a MemoryBudget,
+) -> Result<Prepared<'a, R::Storage>, R::Error> {
+    let mut reservation = memory.reserve();
+    let mut values = Vec::new();
+    instantiate(
+        &plan.root,
+        Inputs::new(parameters),
+        reader,
+        control,
+        eval,
+        memory,
+        &mut |input| {
+            while let Some(batch) = input(NonZeroUsize::new(64).unwrap())? {
+                control.check()?;
+                for row in batch {
+                    reservation.grow(row_bytes(&row))?;
+                    values.push(row);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(Prepared::Rows {
+        layout: &plan.output,
+        values,
+        _memory: reservation,
+    })
+}
+
+use crate::reader::{Invocation, LoopEnd};
+
+fn open_probe<'a, 'm: 'a, R: StatementReader>(
+    reader: &'a R, storage: &'a R::Storage,
+    scan: &'m PhysicalNode<R::Table, R::Index>, control: ExecContext<'m>,
+) -> Result<(R::Cursor<'a>, Option<Invocation<'m, R::Table, R::Index>>), R::Error> {
+    if let Some(metrics) = control.metrics {
+        let cursor = reader.measured_scan(storage, ScanBounds::Full, metrics.scan_owner(scan))?;
+        Ok((cursor, Some(Invocation::new(metrics, scan))))
+    } else {
+        Ok((reader.scan(storage, ScanBounds::Full)?, None))
+    }
+}
+
+/// Hash a small, restricted outer input and probe it in inner scan order.
+/// Removing a bucket on its first match emits each outer tuple exactly
+/// once, even for duplicate inner keys. If the estimate was optimistic,
+/// replay the buffered prefix through the regular membership probe.
+pub(super) fn right_semi_join<R: StatementReader>(
+    child: &mut Pull<'_, R::Error>, reader: &R, node: &PhysicalNode<R::Table, R::Index>,
+    owner: &PhysicalNode<R::Table, R::Index>, outer: scalar::InputSlot, inner: scalar::InputSlot, control: ExecContext<'_>,
+    reservation: &mut Reservation,
+) -> Result<(std::collections::VecDeque<Vec<ScalarValue>>, bool), R::Error> {
+    let PhysicalNode::Scan { table, .. } = node else { return Err(R::invalid_row()) };
+    const MAX_BUILD: usize = 1024;
+    let mut rows = std::collections::VecDeque::new();
+    while let Some(batch) = child(NonZeroUsize::new(64).unwrap())? {
+        control.check()?;
+        let bytes = batch.iter().fold(0usize, |n, row| n.saturating_add(row_bytes(row)).saturating_add(160));
+        rows.extend(batch);
+        if rows.len() > MAX_BUILD || reservation.grow(bytes).is_err() {
+            if let Some(metrics) = control.metrics {
+                metrics.record_build(owner, rows.len() as u64, None);
+            }
+            return Ok((rows, false));
+        }
+    }
+    let total = rows.len();
+    let mut buckets = std::collections::HashMap::<i64, Vec<_>>::new();
+    while let Some(row) = rows.pop_front() {
+        let value = row.get(outer.0).ok_or_else(R::invalid_row)?.as_i64().map_err(scalar::Error::from)?;
+        if let Some(key) = value { buckets.entry(key).or_default().push(row); }
+    }
+    if let Some(metrics) = control.metrics {
+        let stored = buckets.values().map(Vec::len).sum();
+        metrics.record_build(owner, total as u64, Some(stored));
+    }
+    if !buckets.is_empty() {
+        let storage = reader.prepare(table)?;
+        let (mut scan, mut read) = open_probe(reader, &storage, node, control)?;
+        while let Some(row) = Invocation::row(&mut read, || scan.advance())? {
+            control.check()?;
+            let key = row.value(inner.0, &sql_types::Oid::INT8.sql_type())
+                .and_then(|v| v.as_i64()).map_err(scalar::Error::from)?;
+            if let Some(matches) = key.and_then(|k| buckets.remove(&k)) {
+                rows.extend(matches.into_iter().rev());
+                if buckets.is_empty() { break; }
+            }
+        }
+    }
+    if let Some(metrics) = control.metrics {
+        metrics.record_probes(node, crate::ProbeStats { loops: 1, rows: rows.len() as u64 });
+    }
+    Ok((rows, true))
+}
+
+pub(super) fn exists<'a, R: StatementReader>(
+    cache: Option<&std::cell::OnceCell<Option<NumericKeys>>>,
+    reader: &R,
+    node: &PhysicalNode<R::Table, R::Index>,
+    inputs: Inputs<'_>,
     key: Option<&ScalarValue>,
     slot: scalar::InputSlot,
     control: ExecContext<'_>,
     memory: &'a MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
+    let PhysicalNode::Scan { table, access } = node else { return Err(R::invalid_row()) };
     let key = match key.map(ScalarValue::as_i64).transpose().map_err(scalar::Error::from)? {
         Some(Some(n)) => n,
         Some(None) => return Ok(ScalarValue::bigint(0)),
         _ => return Err(R::invalid_row()),
     };
-    if cache.get().is_none() {
-        let storage = Prepared::Table(reader.prepare(table)?);
-        let keys = storage.integer_keys(reader, slot, control, memory)?;
+    if let Some(cache) = cache.filter(|cache| cache.get().is_none()) {
+        let mut read = control.metrics.map(|_| 0u64);
+        let keys = if matches!(access, ScanAccess::Secondary { .. }) {
+            let mut reservation = memory.reserve();
+            let mut keys = std::collections::HashSet::new();
+            let mut complete = false;
+            super::scan(node, inputs, reader, control, None, &mut |pull| {
+                while let Some(batch) = pull(NonZeroUsize::new(256).unwrap())? {
+                    if let Some(rows) = &mut read { *rows += batch.len() as u64; }
+                    for row in batch {
+                        control.check()?;
+                        let Some(value) = row.get(slot.0).ok_or_else(R::invalid_row)?
+                            .as_i64().map_err(scalar::Error::from)? else { continue };
+                        if !insert_key(&mut keys, &mut reservation, value) { return Ok(()); }
+                    }
+                }
+                complete = true;
+                Ok(())
+            })?;
+            complete.then_some(NumericKeys { keys, has_null: false, _memory: reservation })
+        } else {
+            let owner = control.metrics.map(|metrics| metrics.scan_owner(node));
+            let storage = Prepared::Table(reader.prepare(table)?, owner);
+            storage.integer_keys(reader, slot, control, memory, read.as_mut())?
+        };
+        if let (Some(metrics), Some(rows)) = (control.metrics, read) {
+            metrics.record(node, rows, if keys.is_some() { LoopEnd::Exhausted } else { LoopEnd::Stopped });
+            metrics.record_build(node, rows, keys.as_ref().map(|k| k.keys.len()));
+        }
         let _ = cache.set(keys);
     }
-    if let Some(Some(keys)) = cache.get() {
+    if let Some(Some(keys)) = cache.and_then(|cache| cache.get()) {
         return Ok(ScalarValue::bigint(keys.contains(key).into()));
     }
     let table = reader.prepare(table)?;
-    let mut rows = reader.scan(&table, ScanBounds::Full)?;
-    while let Some(row) = rows.advance()? {
+    let (mut rows, mut read) = open_probe(reader, &table, node, control)?;
+    while let Some(row) = Invocation::row(&mut read, || rows.advance())? {
         control.check()?;
         match row.value(slot.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(scalar::Error::from)? {
             Some(n) if n == key => return Ok(ScalarValue::bigint(1)),
@@ -125,39 +277,44 @@ pub(super) fn exists<'a, R: StatementReader>(
 }
 
 type FirstEntry = (i64, usize, Option<i64>);
-pub(super) struct FirstRows<'a> {
+pub(super) struct FirstRows {
     entries: Vec<FirstEntry>,
-    _memory: Reservation<'a>,
+    _memory: Reservation,
 }
 
-pub(super) fn first_integer<'a, R: StatementReader>(
-    cache: &std::cell::OnceCell<Option<FirstRows<'a>>>,
+pub(super) fn integer_lookup<'a, R: StatementReader>(
+    cache: &std::cell::OnceCell<Option<FirstRows>>,
     reader: &R,
-    table: &R::Table,
+    node: &PhysicalNode<R::Table, R::Index>,
     evaluate_key: impl FnOnce() -> Result<ScalarValue, scalar::Error>,
     inner: scalar::InputSlot,
     output: scalar::InputSlot,
+    first_only: bool,
     control: ExecContext<'_>,
     memory: &'a MemoryBudget,
-) -> Result<ScalarValue, R::Error> {
+) -> Result<Option<ScalarValue>, R::Error> {
     let evaluate = || -> Result<_, R::Error> { Ok(evaluate_key()?.as_i64().map_err(scalar::Error::from)?) };
     if let Some(Some(rows)) = cache.get() {
-        if rows.entries.is_empty() { return Ok(ScalarValue::NULL); }
-        return Ok(evaluate()?.map_or(ScalarValue::NULL, |key| rows.get(key)));
+        if rows.entries.is_empty() { return Ok(None); }
+        return Ok(evaluate()?.map_or(Ok(None), |key| rows.get(key, first_only))?);
     }
     let mut entries: Vec<FirstEntry> = Vec::new();
     let mut reservation = memory.reserve();
+    let PhysicalNode::Scan { table, .. } = node else { return Err(R::invalid_row()) };
     let storage = reader.prepare(table)?;
-    let mut rows = reader.scan(&storage, ScanBounds::Full)?;
+    let (mut rows, mut read) = open_probe(reader, &storage, node, control)?;
     // An empty scan must not evaluate a possibly failing outer expression.
     let mut evaluate = Some(evaluate);
     let mut needle = None;
-    while let Some(row) = rows.advance()? {
+    // Track the requested key independently of the optional cache. If
+    // memory runs out mid-scan, the first matching row is still retained.
+    let mut found = None;
+    while let Some(row) = Invocation::row(&mut read, || rows.advance())? {
         control.check()?;
         if let Some(once) = evaluate.take() {
             needle = once()?;
         }
-        let Some(key) = needle else { return Ok(ScalarValue::NULL) };
+        let Some(key) = needle else { return Ok(None) };
         let id = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(scalar::Error::from)? {
             Some(n) => n,
             None => continue,
@@ -166,82 +323,156 @@ pub(super) fn first_integer<'a, R: StatementReader>(
             Some(n) => Some(n),
             None => None,
         };
+        if id == key {
+            if found.is_some() && !first_only { return Err(scalar::Error::SubqueryCardinality.into()); }
+            found.get_or_insert(value);
+        }
         if cache.get().is_none() && entries.len() == entries.capacity() {
             let allocated = entries.try_reserve(1).is_ok();
             let bytes = entries.capacity().saturating_mul(size_of::<FirstEntry>());
             if !allocated || bytes > control.memory_budget_bytes() / 4 || reservation.resize(bytes).is_err() {
                 let _ = cache.set(None);
-                if let Some((_, _, found)) = entries.iter().find(|(k, _, _)| *k == key) {
-                    return Ok(found.map_or(ScalarValue::NULL, ScalarValue::bigint));
-                }
                 entries = Vec::new();
                 reservation.resize(0)?;
             }
         }
         if cache.get().is_none() {
             entries.push((id, entries.len(), value));
-        } else if id == key {
-            return Ok(value.map_or(ScalarValue::NULL, ScalarValue::bigint));
+        } else if first_only && found.is_some() {
+            break;
         }
     }
-    if cache.get().is_some() {
-        return Ok(ScalarValue::NULL);
-    }
+    let result = found.map(|v| v.map_or(ScalarValue::NULL, ScalarValue::bigint));
+    if cache.get().is_some() { return Ok(result); }
     // Preserve original scan order among equal keys.
     entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
     let rows = FirstRows { entries, _memory: reservation };
-    let result = needle.map_or(ScalarValue::NULL, |key| rows.get(key));
     let _ = cache.set(Some(rows));
     Ok(result)
 }
 
-impl FirstRows<'_> {
-    fn get(&self, key: i64) -> ScalarValue {
+impl FirstRows {
+    fn get(&self, key: i64, first_only: bool) -> Result<Option<ScalarValue>, scalar::Error> {
         let at = self.entries.partition_point(|(k, _, _)| *k < key);
-        self.entries.get(at).filter(|(k, _, _)| *k == key)
-            .and_then(|(_, _, value)| *value).map_or(ScalarValue::NULL, ScalarValue::bigint)
+        if !first_only && self.entries.get(at + 1).is_some_and(|(k, _, _)| *k == key) {
+            return Err(scalar::Error::SubqueryCardinality);
+        }
+        Ok(self.entries.get(at).filter(|(k, _, _)| *k == key)
+            .map(|(_, _, value)| value.map_or(ScalarValue::NULL, ScalarValue::bigint)))
     }
 }
 
-pub(super) struct IntegerKeys<'a> {
-    keys: Vec<i64>,
-    _memory: Reservation<'a>,
+pub(super) struct TextKeys {
+    pub(super) keys: std::collections::HashSet<Vec<u8>>,
+    _memory: Reservation,
 }
 
-impl IntegerKeys<'_> {
+pub(super) use values::float_key;
+
+fn insert_key(keys: &mut std::collections::HashSet<i64>, reservation: &mut Reservation, value: i64) -> bool {
+    if keys.len() == keys.capacity() {
+        let target = keys.len().saturating_mul(2).max(16);
+        if reservation.resize(target.saturating_mul(24)).is_err()
+            || keys.try_reserve(target - keys.len()).is_err()
+        {
+            return false;
+        }
+    }
+    keys.insert(value);
+    true
+}
+
+pub(super) struct NumericKeys {
+    keys: std::collections::HashSet<i64>,
+    has_null: bool,
+    _memory: Reservation,
+}
+
+impl NumericKeys {
+    pub(super) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
     pub(super) fn contains(&self, value: i64) -> bool {
-        self.keys.binary_search(&value).is_ok()
+        self.keys.contains(&value)
+    }
+
+    pub(super) fn excludes(&self, key: Option<i64>) -> bool {
+        // ALL over an empty set is true even when the left side is NULL.
+        !self.has_null && (self.keys.is_empty() || key.is_some_and(|k| !self.contains(k)))
     }
 }
 
 impl<'m, S> Prepared<'m, S> {
-    pub(super) fn build_hash<R: StatementReader<Storage = S>>(
-        self, reader: &R, (outer, inner): (scalar::InputSlot, scalar::InputSlot),
-        filters: &[std::sync::Arc<scalar::PhysicalExpr>], eval: EvalContext<'_>,
-        control: ExecContext<'_>, memory: &'m MemoryBudget,
+    pub(super) fn reuse<R: StatementReader<Storage = S>>(
+        self, reader: &R, strategy: crate::plan::InnerReuse, control: ExecContext<'_>, memory: &'m MemoryBudget,
+        mut keep: impl FnMut(&[ScalarValue]) -> Result<bool, scalar::Error>,
     ) -> Result<Self, R::Error> {
-        let Self::Table(storage) = self else { return Err(R::invalid_row()) };
-        let layout = R::layout(&storage).clone();
+        use crate::plan::InnerReuse;
+        if strategy == InnerReuse::Scan { return Ok(self); }
+        let Self::Table(storage, owner) = &self else { return Ok(self) };
+        let layout = R::layout(storage).clone();
+        let mut values = Vec::new();
         let mut reservation = memory.reserve();
-        reservation.grow(layout.heap_bytes())?;
-        let mut buckets = std::collections::HashMap::new();
-        let mut rows = reader.scan(&storage, ScanBounds::Full)?;
-        'scan: while let Some(row) = rows.advance()? {
-            control.check()?;
-            let values = row.into_row_values(&layout).map_err(scalar::Error::from)?;
-            for filter in filters {
-                let test = filter.evaluate_with_context(&values, eval)?;
-                if test.truth().map_err(scalar::Error::from)? != scalar::Truth::True { continue 'scan; }
+        if strategy == InnerReuse::Materialize {
+            let mut retained = layout.heap_bytes();
+            let mut complete = true;
+            let mut rows = match owner {
+                Some(owner) => reader.measured_scan(storage, ScanBounds::Full, *owner)?,
+                None => reader.scan(storage, ScanBounds::Full)?,
+            };
+            while let Some(row) = rows.advance()? {
+                control.check()?;
+                let row = row.into_row_values(&layout).map_err(scalar::Error::from)?;
+                if !keep(&row)? { continue; }
+                retained = retained.saturating_add(row_bytes(&row));
+                // Each row owns a scalar allocation, and the outer Vec
+                // also retains a (possibly spare) row header per slot.
+                if values.try_reserve(1).is_err() {
+                    complete = false;
+                    break;
+                }
+                let bytes = retained.saturating_add(values.capacity().saturating_mul(size_of::<Vec<ScalarValue>>()));
+                if bytes > InnerReuse::buffer_limit(control.memory_budget_bytes()) || reservation.resize(bytes).is_err() {
+                    complete = false;
+                    break;
+                }
+                values.push(row);
             }
-            let Some(key) = values.get(inner.0).ok_or_else(R::invalid_row)?
-                .as_i64().map_err(scalar::Error::from)? else { continue };
-            reservation.grow(row_bytes(&values))?;
-            if !buckets.contains_key(&key) {
-                reservation.grow(2 * size_of::<(i64, Vec<Vec<ScalarValue>>)>())?;
-            }
-            buckets.entry(key).or_insert_with(Vec::new).push(values);
+            drop(rows);
+            if !complete { return Ok(self); }
         }
-        Ok(Self::Hash { outer, layout, buckets, _memory: reservation })
+        Ok(Self::Buffered { layout, values, _memory: reservation })
+    }
+
+    pub(super) fn with_record_lookup<R: StatementReader<Storage = S>>(
+        self, outer: &'m RecordKey, inner: RecordKey, control: ExecContext<'_>,
+    ) -> Result<Self, R::Error> {
+        let Self::Rows { layout, values, mut _memory } = self else { return Ok(self) };
+        // Charge the key, row index, bucket and temporary entry array
+        // before taking ownership of any row. Fall back to a full scan.
+        let mut entries = Vec::new();
+        let mut buckets = std::collections::HashMap::new();
+        let extra = values.len().saturating_mul(size_of::<Entry>() + 64).saturating_add(layout.heap_bytes());
+        if extra > control.memory_budget_bytes() / 4 || entries.try_reserve_exact(values.len()).is_err()
+            || buckets.try_reserve(values.len()).is_err() || _memory.grow(extra).is_err()
+        {
+            return Ok(Self::Rows { layout, values, _memory });
+        }
+        for (position, row) in values.into_iter().enumerate() {
+            control.check()?;
+            if let Some(key) = record_key(row.get(inner.input.0).ok_or_else(R::invalid_row)?, inner)? {
+                entries.push((key, position, row));
+            }
+        }
+        entries.sort_unstable_by_key(|(key, position, _)| (*key, *position));
+        let mut start = 0;
+        for group in entries.chunk_by(|a,b| a.0 == b.0) {
+            buckets.insert(group[0].0, start..start + group.len());
+            start += group.len();
+        }
+        Ok(Self::Lookup { outer: std::slice::from_ref(&outer.input), field: Some(*outer),
+            layout: layout.clone(), entries, buckets, _memory })
     }
 
     /// Secondary ordering by original position preserves duplicate order.
@@ -253,23 +484,32 @@ impl<'m, S> Prepared<'m, S> {
         inner: scalar::InputSlot,
         control: ExecContext<'_>,
         memory: &'m MemoryBudget,
+        owner: &PhysicalNode<R::Table, R::Index>,
     ) -> Result<Self, R::Error> {
-        let Self::Table(storage) = &self else {
+        if !matches!(self, Self::Table(..) | Self::Rows { .. }) {
             return Ok(self);
+        };
+        let mut scanned = 0;
+        let finish = |storage, rows, stored| {
+            if let Some(metrics) = control.metrics {
+                metrics.record_build(owner, rows, stored);
+            }
+            Ok(storage)
         };
         let mut entries = Vec::new();
         let mut layout = None;
         let mut reservation = memory.reserve();
         let mut retained = 0usize;
         let mut complete = true;
-        let mut rows = reader.scan(storage, ScanBounds::Full)?;
+        let mut rows = self.scan(reader, ScanBounds::Full, None)?;
         while let Some(row) = rows.advance()? {
             control.check()?;
+            if control.metrics.is_some() { scanned += 1; }
             let key = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(scalar::Error::from)? {
                 Some(n) => n,
                 None => continue,
             };
-            let columns = layout.get_or_insert_with(|| R::layout(storage).clone());
+            let columns = layout.get_or_insert_with(|| self.layout::<R>().clone());
             let values=row.into_row_values(columns).map_err(scalar::Error::from)?;
             retained = retained.saturating_add(row_bytes(&values));
             if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
@@ -287,15 +527,52 @@ impl<'m, S> Prepared<'m, S> {
         }
         drop(rows);
         if !complete {
-            return Ok(self);
+            return finish(self, scanned, None);
         }
         entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
-        Ok(Self::Lookup {
-            outer,
+        let distinct = entries.chunk_by(|a, b| a.0 == b.0).count();
+        let mut buckets = std::collections::HashMap::new();
+        if reservation.grow(distinct.saturating_mul(64)).is_err() || buckets.try_reserve(distinct).is_err() {
+            return finish(self, scanned, None);
+        }
+        let mut start = 0;
+        for group in entries.chunk_by(|a, b| a.0 == b.0) {
+            buckets.insert(group[0].0, start..start + group.len());
+            start += group.len();
+        }
+        let stored = entries.len();
+        finish(Self::Lookup {
+            buckets, outer, field: None,
             layout: layout.unwrap_or_else(|| RowLayout::new(Vec::new())),
             entries,
             _memory: reservation,
-        })
+        }, scanned, Some(stored))
+    }
+
+    /// Only used for equality ANY in a WHERE clause. A NULL inner
+    /// value cannot make the predicate true. Discard an incomplete
+    /// hash table when the statement budget runs out.
+    pub(super) fn text_keys<'a, R: StatementReader<Storage = S>>(
+        &self, reader: &R, slot: scalar::InputSlot, control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
+    ) -> Result<Option<TextKeys>, R::Error> {
+        let mut rows = self.scan(reader, ScanBounds::Full, None)?;
+        let mut keys = std::collections::HashSet::new();
+        let mut reservation = memory.reserve();
+        let mut retained = 0usize;
+        let ty = sql_types::Oid::TEXT.sql_type();
+        while let Some(row) = rows.advance()? {
+            control.check()?;
+            if let Some(count) = read.as_deref_mut() { *count += 1; }
+            let Some(value) = row.value(slot.0, &ty).and_then(|v| v.as_bytes()).map_err(scalar::Error::from)?
+                else { continue };
+            if keys.contains(value) { continue; }
+            retained = retained.saturating_add(value.len()).saturating_add(64);
+            if reservation.resize(retained).is_err() || keys.try_reserve(1).is_err() {
+                return Ok(None);
+            }
+            keys.insert(value.to_vec());
+        }
+        Ok(Some(TextKeys { keys, _memory: reservation }))
     }
 
     /// WHERE x = ANY(...) never accepts UNKNOWN. NULL keys can be discarded.
@@ -305,44 +582,42 @@ impl<'m, S> Prepared<'m, S> {
         reader: &R,
         slot: scalar::InputSlot,
         control: ExecContext<'_>,
-        memory: &'a MemoryBudget,
-    ) -> Result<Option<IntegerKeys<'a>>, R::Error> {
+        memory: &'a MemoryBudget, read: Option<&mut u64>,
+    ) -> Result<Option<NumericKeys>, R::Error> {
+        self.numeric_keys(reader, slot, &sql_types::Oid::INT8.sql_type(), control, memory, read)
+    }
+
+    pub(super) fn numeric_keys<'a, R: StatementReader<Storage = S>>(
+        &self, reader: &R, slot: scalar::InputSlot, ty: &sql_types::SqlType,
+        control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
+    ) -> Result<Option<NumericKeys>, R::Error> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
-        let mut keys = Vec::<i64>::new();
+        let mut keys = std::collections::HashSet::new();
+        let mut has_null = false;
         let mut reservation = memory.reserve();
         while let Some(row) = rows.advance()? {
             control.check()?;
-            let value = match row.value(slot.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(scalar::Error::from)? {
-                Some(value) => value,
-                None => continue,
+            if let Some(count) = read.as_deref_mut() { *count += 1; }
+            use values::ScalarValueView;
+            let value = match row.value(slot.0, ty).map_err(scalar::Error::from)? {
+                ScalarValueView::Null(_) => { has_null = true; continue; }
+                ScalarValueView::Float32 { value, .. } => float_key(f64::from(value)),
+                ScalarValueView::Float64 { value, .. } => float_key(value),
+                v => v.as_i64().map_err(scalar::Error::from)?.ok_or_else(R::invalid_row)?,
             };
-            if keys.len() == keys.capacity() {
-                let target = keys.len().saturating_mul(2).max(16);
-                if reservation
-                    .resize(target.saturating_mul(size_of::<i64>()))
-                    .is_err()
-                    || keys.try_reserve_exact(target - keys.len()).is_err()
-                    || reservation
-                        .resize(keys.capacity().saturating_mul(size_of::<i64>()))
-                        .is_err()
-                {
-                    return Ok(None);
-                }
-            }
-            keys.push(value);
+            if !insert_key(&mut keys, &mut reservation, value) { return Ok(None); }
         }
-        keys.sort_unstable();
-        keys.dedup();
-        Ok(Some(IntegerKeys {
+        Ok(Some(NumericKeys {
             keys,
+            has_null,
             _memory: reservation,
         }))
     }
 
     pub(super) fn layout<R: StatementReader<Storage = S>>(&self) -> &RowLayout {
         match self {
-            Self::Table(s) => R::layout(s),
-            Self::Hash { layout, .. } | Self::Lookup { layout, .. } => layout,
+            Self::Table(s, _) => R::layout(s),
+            Self::Buffered { layout, .. } | Self::Lookup { layout, .. } => layout,
             Self::Rows { layout, .. } | Self::Function(layout, ..) => layout,
         }
     }
@@ -353,28 +628,25 @@ impl<'m, S> Prepared<'m, S> {
         outer: Option<(&[ScalarValue], &[ScalarValue], EvalContext<'_>)>,
     ) -> Result<impl Cursor<Error = R::Error> + 'a, R::Error> {
         match self {
-            Self::Table(storage) => Ok(Rows::Scan(reader.scan(storage, bounds)?)),
-            Self::Hash { outer: slot, layout, buckets, .. } => {
-                let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
-                let key = left.get(slot.0).ok_or_else(R::invalid_row)?.as_i64().map_err(scalar::Error::from)?;
-                let rows = key.and_then(|k| buckets.get(&k)).map_or(&[][..], Vec::as_slice);
-                Ok(Rows::Saved(layout, rows.iter()))
-            }
+            Self::Table(storage, owner) => Ok(Rows::Scan(match owner {
+                Some(owner) => reader.measured_scan(storage, bounds, *owner)?,
+                None => reader.scan(storage, bounds)?,
+            })),
             Self::Lookup {
                 outer: slots,
+                field,
                 layout,
-                entries,
+                entries, buckets,
                 ..
             } => {
                 let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
-                let matches = |slot: scalar::InputSlot| match left.get(slot.0).map(ScalarValue::as_i64).transpose().map_err(scalar::Error::from)? {
-                    Some(None) => Ok(&entries[..0]),
-                    Some(Some(key)) => {
-                        let lo = entries.partition_point(|v| v.0 < key);
-                        let hi = entries.partition_point(|v| v.0 <= key);
-                        Ok(&entries[lo..hi])
-                    }
-                    _ => Err(R::invalid_row()),
+                let matches = |slot: scalar::InputSlot| -> Result<&[Entry], R::Error> {
+                    let value = left.get(slot.0).ok_or_else(R::invalid_row)?;
+                    let key = match field {
+                        Some(field) => record_key(value, *field)?,
+                        None => value.as_i64().map_err(scalar::Error::from)?,
+                    };
+                    Ok(key.and_then(|k| buckets.get(&k)).map_or(&entries[..0], |range| &entries[range.clone()]))
                 };
                 if let [slot] = slots {
                     return Ok(Rows::Matches(layout, matches(*slot)?.iter()));
@@ -413,7 +685,10 @@ impl<'m, S> Prepared<'m, S> {
                     },
                     &mut reserved,
                 )?;
-                Ok(Rows::Generated { layout, rows, current: None, _memory: reserved })
+                Ok(Rows::Generated(layout, rows, None, reserved))
+            }
+            Self::Buffered { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
+                Ok(Rows::Saved(layout, values.iter()))
             }
             Self::Rows { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
                 Ok(Rows::Saved(layout, values.iter()))
@@ -427,16 +702,11 @@ enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated {
-        layout: &'a RowLayout,
-        rows: Box<dyn Iterator<Item = Vec<ScalarValue>>>,
-        current: Option<Vec<ScalarValue>>,
-        _memory: Reservation<'a>,
-    },
+    Generated(&'a RowLayout, scalar::SetRows, Option<Vec<ScalarValue>>, Reservation),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
-impl<C: Cursor> Cursor for Rows<'_, C> {
+impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<scalar::Error> {
     type Error = C::Error;
 
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, C::Error> {
@@ -454,8 +724,8 @@ impl<C: Cursor> Cursor for Rows<'_, C> {
                 Ok(rows.next().map(|entry| Item::Saved(layout, &entry.2)))
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
-            Self::Generated { layout, rows, current, .. } => {
-                *current = rows.next();
+            Self::Generated(layout, rows, current, _reservation) => {
+                *current = rows.next().transpose()?;
                 Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
             }
             Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),
@@ -469,6 +739,21 @@ enum Item<'a, T> {
 }
 
 impl<T: RowAccess> RowAccess for Item<'_, T> {
+    // Keep value-specific descriptors (notably anonymous record[] layouts)
+    // when a join materializes its inner input. A byte view loses them.
+    fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, values::Error> {
+        match self {
+            Self::Scan(row) => row.into_row_values(layout),
+            Self::Saved(source, row) if source.len() == layout.len() && row.len() == layout.len() => {
+                for (value, column) in row.iter().zip(layout.columns()) {
+                    value.validate_type(&column.sql_type)?;
+                }
+                Ok(row.to_vec())
+            }
+            Self::Saved(..) => Err(values::Error::InvalidRow),
+        }
+    }
+
     fn column_count(&self) -> usize {
         match self {
             Self::Scan(row) => row.column_count(),

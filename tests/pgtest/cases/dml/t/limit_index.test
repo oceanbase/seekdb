@@ -1,0 +1,16 @@
+--disable_query_log
+begin;
+create table feed_values(k int, n int, v int, label text);
+insert into feed_values select 1001-g,g%5,1,'v'||g from generate_series(1,1000) g;
+insert into feed_values values (null,4,2,'end'),(1002,null,3,'last');
+create index feed_by_k on feed_values(k);
+create index feed_by_group on feed_values(n,k);
+create temp sequence fetch_calls;
+select n,k,nextval('fetch_calls') as seq from feed_values order by k limit 3;
+select k,generate_series(1,n) as i from feed_values order by k limit 3;
+select n,sum(k),count(k) from feed_values group by n order by n limit 7;
+select n,sum(k)+random()*0 as t from feed_values group by n order by n limit 3;
+select n,sum(v) from feed_values group by n order by n limit 7;
+select n,sum(k) from feed_values group by n order by n nulls first limit 2;
+select n,count(distinct k) from feed_values group by n order by n limit 2;
+rollback;

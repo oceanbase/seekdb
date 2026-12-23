@@ -1,0 +1,9 @@
+--disable_query_log
+create temp table pairs(a bigint,b bigint);
+insert into pairs values (1,2),(3,1),(4,2);
+analyze pairs;
+explain(costs off) select * from generate_series(1,8) g, lateral(select * from pairs p where p.a=g union all select * from pairs q where q.b=g) s;
+select * from generate_series(1,8) g, lateral(select * from pairs p where p.a=g union all select * from pairs q where q.b=g) s;
+explain(costs off) select s.v from pairs t, lateral(select t.a from (select distinct b from pairs) d union all select a from pairs) s(v);
+select s.v from pairs t, lateral(select t.a from (select distinct b from pairs) d union all select a from pairs) s(v);
+explain(verbose,costs off) select s.v from pairs t, lateral(select t.a from (select distinct b from pairs) d union all select a from pairs) s(v);

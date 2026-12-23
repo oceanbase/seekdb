@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create temp table left_side (x int);
+create temp table right_side (y int);
+insert into right_side values (4),(4),(null);
+select * from left_side full join right_side on true;
+insert into left_side values (7),(8);
+explain (costs off) select * from left_side full join right_side on false;
+select * from left_side full join right_side on false;
+explain (costs off) select * from left_side full join right_side on true;
+select * from left_side full join right_side on true;
+delete from right_side;
+select * from left_side full join right_side on true;
+rollback;

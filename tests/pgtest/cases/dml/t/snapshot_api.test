@@ -1,0 +1,14 @@
+--disable_query_log
+create table snap_history(a pg_snapshot,b txid_snapshot);
+insert into snap_history values ('5:11:6,6,8,10','5:11:6,6,8,10'),('12:14:','12:14:');
+--kill
+--start
+select a,b,pg_snapshot_xmin(a),txid_snapshot_xmax(b) from snap_history order by txid_snapshot_xmin(b);
+select pg_snapshot_xmin(a) as lo, pg_snapshot_xip(a) as xid from snap_history order by lo;
+select txid_snapshot_xmin(b) as lo, txid_snapshot_xip(b) as xid from snap_history order by lo;
+select pg_visible_in_snapshot('8',a) as hidden,txid_visible_in_snapshot(9,b) as visible from snap_history where txid_snapshot_xmin(b)=5;
+select pg_input_is_valid('1:4294967296:', 'pg_snapshot') as upper_zero,pg_input_is_valid('4294967296:4294967297:','txid_snapshot') as lower_zero,pg_input_is_valid('1:4294967297:4294967296','pg_snapshot') as interior;
+select pg_snapshot_xmax('1:18446744073709551615:') as large_bound,txid_snapshot_xmax('1:18446744073709551615:') as signed_bound;
+--error 22P02
+select '1:9223372036854775808:'::txid_snapshot;
+drop table snap_history;

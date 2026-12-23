@@ -1,0 +1,24 @@
+QUERY PLAN
+Limit
+  ->  Seq Scan on abc
+        Filter: (k = 3)
+QUERY PLAN
+Limit
+  ->  Seq Scan on abc
+        Filter: (k = 3)
+QUERY PLAN
+Limit
+  ->  Seq Scan on abc
+        Filter: ((v <> 2) AND (k = 3))
+k
+3
+k	?column?	?column?
+3	2	3
+k	v
+3	1
+3	2
+k
+k
+k
+3
+4

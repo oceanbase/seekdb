@@ -1,0 +1,34 @@
+--disable_query_log
+create table access_log(k int);
+begin read write;
+savepoint outer_scope;
+set transaction read only;
+savepoint inner_scope;
+show transaction_read_only;
+release savepoint inner_scope;
+show transaction_read_only;
+--error 25006
+insert into access_log values(1);
+rollback to outer_scope;
+show transaction_read_only;
+insert into access_log values(2);
+savepoint again;
+set transaction read only;
+select * from access_log;
+release again;
+show transaction_read_only;
+insert into access_log values(3);
+savepoint third_scope;
+set transaction read only;
+commit and chain;
+show transaction_read_only;
+select * from access_log order by k;
+rollback;
+begin read only;
+savepoint last_scope;
+--error 25001
+set transaction read write;
+rollback to last_scope;
+show transaction_read_only;
+commit;
+drop table access_log;

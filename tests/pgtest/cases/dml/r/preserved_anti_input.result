@@ -1,0 +1,53 @@
+QUERY PLAN
+Merge Left Join
+  Merge Cond: (a.k = b.v)
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: a.k
+        ->  Hash Anti Join
+              Hash Cond: (a.k = excluded.z)
+              ->  Seq Scan on base a
+              ->  Hash
+                    ->  Seq Scan on excluded
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: b.v
+        ->  Seq Scan on matches b
+k	x	v	y
+2	1	2	2
+2	1	2	4
+2	3	2	2
+2	3	2	4
+3	4	NULL	NULL
+QUERY PLAN
+Result
+  Filter: (ALL (b.v <> excluded.z))
+  ->  Merge Left Join
+        Merge Cond: (a.k = b.v)
+        ->  Sort
+              Sort Mode: If Needed
+              Sort Key: a.k
+              ->  Seq Scan on base a
+        ->  Sort
+              Sort Mode: If Needed
+              Sort Key: b.v
+              ->  Seq Scan on matches b
+  SubPlan all_1
+    ->  Hash
+          ->  Seq Scan on excluded
+k	x	v	y
+2	1	2	2
+2	1	2	4
+2	3	2	2
+2	3	2	4
+k	x	v	y
+2	3	2	2
+2	3	2	4
+k	x	v	y
+1	1	1	5
+2	1	2	2
+2	1	2	4
+2	3	2	2
+2	3	2	4
+3	4	NULL	NULL
+4	4	NULL	NULL

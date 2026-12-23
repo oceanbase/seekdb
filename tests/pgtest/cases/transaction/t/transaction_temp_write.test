@@ -1,0 +1,31 @@
+--disable_query_log
+create table persistent_row(g int);
+create temp table session_row(k int unique, g int);
+begin read only;
+insert into session_row values(1,5),(2,10);
+update session_row set g=g*2;
+delete from session_row where k=1;
+select * from session_row;
+commit;
+begin read only;
+savepoint p;
+--error 25006
+insert into persistent_row values(1);
+rollback to p;
+insert into session_row values (3,8);
+rollback;
+select * from session_row;
+set default_transaction_read_only=on;
+--error 25006
+drop table persistent_row;
+--error 25006
+insert into persistent_row values(5);
+--error 25006
+update persistent_row set g=2;
+--error 25006
+delete from persistent_row;
+--error 25006
+create table copy_row as select * from persistent_row;
+reset default_transaction_read_only;
+drop table session_row;
+drop table persistent_row;

@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE TEMP TABLE "Things" ("Id" int, descr text);
+CREATE UNIQUE INDEX "My index" ON "Things"("Id");
+CREATE UNIQUE INDEX another_idx ON "Things"("Id");
+EXPLAIN (COSTS OFF, FORMAT JSON) INSERT INTO "Things" AS dst VALUES(7,'a') ON CONFLICT("Id") DO UPDATE SET descr=excluded.descr WHERE dst.descr != 'abc' RETURNING *;
+EXPLAIN (FORMAT JSON, COSTS OFF) INSERT INTO "Things" VALUES(7,'a'),(8,'c') ON CONFLICT DO NOTHING;
+EXPLAIN (COSTS OFF, FORMAT JSON) INSERT INTO "Things" VALUES (1,'d');
+SELECT count(*) FROM "Things";

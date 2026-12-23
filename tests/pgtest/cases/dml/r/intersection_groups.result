@@ -1,0 +1,31 @@
+QUERY PLAN
+HashSetOp Intersect All
+  ->  Append
+        ->  Seq Scan on few_keys
+        ->  Seq Scan on many_keys
+v
+1
+1
+3
+NULL
+k
+1
+3
+NULL
+k
+1
+QUERY PLAN
+SetOp Intersect
+  ->  Merge Append
+        Sort Key: few_keys.k
+        ->  Sort
+              Sort Key: few_keys.k
+              ->  Seq Scan on few_keys
+        ->  Sort
+              Sort Key: many_keys.v
+              ->  Seq Scan on many_keys
+v
+1
+1
+3
+NULL

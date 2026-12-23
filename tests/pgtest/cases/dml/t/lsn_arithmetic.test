@@ -1,0 +1,14 @@
+--disable_query_log
+select '0/1'::pg_lsn + 0.49::numeric as low, '0/1'::pg_lsn + 0.5 as high, '0/1'::pg_lsn - 0.5 as tie;
+select 'FFFFFFFF/FFFFFFFF'::pg_lsn - '0/0'::pg_lsn as distance, '0/0'::pg_lsn - 'ffffffff/ffffffff'::pg_lsn as backwards;
+select 18446744073709551615::numeric + '0/0'::pg_lsn as last_byte, 'FFFFFFFF/FFFFFFFF'::pg_lsn + 0.4 as rounded;
+--error 22003
+select '0/0'::pg_lsn - 0.5;
+--error 22003
+select '0/0'::pg_lsn + 18446744073709551616::numeric;
+--error 0A000
+select 'NaN'::numeric + '0/0'::pg_lsn;
+--error 0A000
+select '0/0'::pg_lsn - 'NaN'::numeric;
+--error 0A000
+select '0/0'::pg_lsn + 'Infinity'::numeric;

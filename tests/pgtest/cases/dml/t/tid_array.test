@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT '(2,1)'::tid = '(2,01)'::tid AS same, '(2,3)'::tid <> '(2,4)'::tid AS different;
+SELECT ARRAY['(0,1)'::tid,NULL,'(1234,65535)'::tid] AS pointers;
+SELECT '(0,2)'::tid = ANY('{"(0,1)","(0,2)"}'::tid[]) AS found,
+       '(0,2)'::tid = ANY('{"(0,1)",NULL}'::tid[]) AS unknown,
+       '(0,2)'::tid = ANY('{}'::tid[]) AS absent;
+SELECT ARRAY(SELECT 7::int) AS singleton, ARRAY(SELECT 7::int WHERE false) AS empty_set;
+CREATE TABLE items(k int PRIMARY KEY, ptr tid);
+INSERT INTO items VALUES(1,'(9,4)'),(2,'(9,8)'),(3,'(9,9)');
+DELETE FROM items WHERE ptr=ANY(ARRAY(SELECT i.ptr FROM items i WHERE i.k<3 ORDER BY i.k LIMIT 1 FOR UPDATE SKIP LOCKED)) RETURNING k;
+SELECT k FROM items ORDER BY k;
+DROP TABLE items;

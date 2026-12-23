@@ -1,0 +1,36 @@
+--disable_query_log
+create temp table units(k int unique, v int);
+insert into units values (1,10),(2,20),(null,17),(4,40);
+create rule shift as on delete to units do instead update units set k=k+10,v=v+1 where k=old.k returning *;
+explain(costs off,verbose) delete from units where k=1 returning k,v;
+explain(costs off,verbose,format json) delete from units where k=1 returning k,v;
+select * from units order by k;
+begin;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) delete from units where k=1 returning k,v;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) delete from units where k=1 returning k,v;
+select * from units order by k;
+rollback;
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+explain(costs off,verbose,format json) delete from units;
+begin;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose) delete from units returning k,v;
+select * from units order by k;
+rollback;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) delete from units returning k,v;
+select * from units order by k;
+drop rule shift on units;
+create rule collide as on delete to units do instead update units set k=8 where k=old.k;
+--error 23505
+explain(analyze,buffers off,timing off,summary off,costs off) delete from units;
+select * from units order by k;
+create temp table item(id int primary key, v int);
+insert into item values (1,10),(2,20),(4,40);
+create rule shift as on delete to item do instead update item set v=v+1 where id=old.id returning *;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) delete from item where id=1 and v<5 returning v;
+select * from item order by id;
+create temp table child() inherits(item);
+drop table child;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) delete from item where id=2 returning v;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose) delete from item where id=7 returning v;
+select * from item order by id;

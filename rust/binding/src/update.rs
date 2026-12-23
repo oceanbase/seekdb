@@ -19,7 +19,7 @@ use crate::subscript::Subscript;
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
     BoundWriteFrom, CatalogSnapshot, Var, ColumnScope, Conditions,
-    Namespace, OperandInput, ParameterFacts, Predicate, BindingContext, ColumnRef, WriteScope,
+    Namespace, OperandInput, ParameterFacts, Predicate, BindingContext, ColumnRef, ParseState,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
@@ -58,7 +58,7 @@ impl<'sql> AssignmentInput<'sql> {
         value: &'sql Node,
         context: BindingContext<'_>,
     ) -> Option<Self> {
-        let (target, subscript) = Subscript::split(target);
+        let (target, subscript) = Subscript::split(target, context.catalog_types);
         Some(Self {
             subscript,
             value_offset: value.span().start,
@@ -80,13 +80,29 @@ impl<'sql> AssignmentInput<'sql> {
         context: BindingContext<'_>,
         catalog: &C,
     ) -> error::Result<Option<BoundAssignment>> {
+        // In PostgreSQL a dotted assignment starts with a column,
+        // including when a field name happens to match the table alias.
+        let mut path = self.target;
+        if context.catalog_types && path.len() > 1 {
+            path = &path[..1];
+            if let [table] = scope.tables {
+                let name = path[0].as_text();
+                if table.relation.visible_name() == name && !table.columns.iter().any(|c| c.name == name) {
+                    if let query::RangeTableEntry::Table(t) | query::RangeTableEntry::View { table: t, .. } = &table.relation {
+                        let mut report = crate::diagnostic::missing_target_report(&t.name, &path[0]);
+                        report.hint = Some("SET target columns cannot be qualified with the relation name.".into());
+                        return Err(report.at_offset(path[0].span().start).into());
+                    }
+                }
+            }
+        }
         let target = if context.unicode_column_names {
-            bind_catalog_column(self.target, scope, context, ColumnScope::FieldList, catalog)
+            bind_catalog_column(path, scope, context, ColumnScope::FieldList, catalog)
         } else {
-            bind_column(self.target, scope, context, ColumnScope::FieldList)
+            bind_column(path, scope, context, ColumnScope::FieldList)
         };
         if context.catalog_types && matches!(target, Err(crate::namespace::LookupError::UnknownColumn(..))) {
-            if let ([field], [table]) = (self.target, scope.tables) {
+            if let ([field], [table]) = (path, scope.tables) {
                 return Err(crate::diagnostic::missing_target(table.relation.visible_name(), field));
             }
         }
@@ -103,7 +119,7 @@ impl<'sql> AssignmentInput<'sql> {
             AssignmentValue::Default
         };
         let value = if let Some(subscript) = self.subscript {
-            subscript.bind(scope, context, catalog, target.column_type.sql_type.oid(), value, self.value_offset)?
+            subscript.bind(scope, context, catalog, &target.column_type.sql_type, value, self.value_offset)?
         } else {
             value
         };
@@ -111,6 +127,12 @@ impl<'sql> AssignmentInput<'sql> {
         if context.catalog_types && assignment.rejects_generated_write() {
             let name = self.target.last().ok_or_else(sql_error::invalid_row)?.as_text();
             return Err(sql_error::generated_column(name, false).into());
+        }
+        if context.catalog_types && self.subscript.is_none() {
+            if let AssignmentValue::Scalar(expr) = &assignment.value {
+                crate::overload::validate_literal(expr, assignment.target.column_type.sql_type.base_type().oid(),
+                    assignment.target.column_type.sql_type.base_type().typmod(), Some(self.value_offset), context.temporal_converter)?;
+            }
         }
         Ok(Some(assignment))
     }
@@ -120,6 +142,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
+    resolved: Option<&catalog_types::Table>,
     catalog: &C,
 ) -> error::Result<Option<BoundUpdate<'sql>>> {
     let Some(update) = syntax.as_update() else {
@@ -133,8 +156,8 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     else {
         return Ok(None);
     };
-    let state = WriteScope::default();
-    let mut frame = state.frame(original_sql, context);
+    let state = ParseState::default();
+    let mut frame = state.frame(original_sql, crate::ViewScope::root(context.view_definitions));
     let Some(common_tables) = state.common_tables(syntax, frame, context, catalog)? else {
         return Ok(None);
     };
@@ -143,74 +166,17 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         frame.ctes = Some(&ctes);
     }
     let mode = crate::view::WriteTargetMode::AssignColumns;
-    let Some(from) = bind_write_from(update.sources(), frame, context, mode, catalog)? else {
+    let Some(from) = bind_write_from(update.sources(), frame, context, mode, resolved, catalog)? else {
         return Ok(None);
     };
-    if let [table] = from.scope.as_slice() {
+    if let [table] = &from.scope[..] {
         if matches!(table.relation, crate::RangeTableEntry::CommonTable { .. }) {
             return Err(crate::diagnostic::unsupported_relation(table.relation.visible_name(), "cannot update this relation"));
         }
     }
-    let scope = from.write_namespace(frame);
+    let scope = from.source_namespace(frame);
     let mut assignments: Vec<BoundAssignment> = Vec::with_capacity(inputs.len());
-    let mut records = Vec::<(Var, Vec<query::Expr>, Vec<bool>)>::new();
     for input in inputs {
-        // All field RHS expressions see the old tuple. Merge the assignments
-        // into one record constructor before building the write projection.
-        if let ([_, field], Some(types), None) = (input.target, catalog.builtins(), input.subscript) {
-            if let Ok(ColumnRef::Column(parent)) = bind_catalog_column(
-                &input.target[..1],
-                &scope,
-                context,
-                ColumnScope::FieldList,
-                catalog,
-            ) {
-                if let Some(ty) = Some(parent.column_type.sql_type.clone()).filter(|ty| ty.builtin().is_none()) {
-                    let fields = types.composite_fields(ty.oid())?;
-                    let slot = fields
-                        .iter()
-                        .position(|(name, _)| name.as_bytes() == field.as_text())
-                        .ok_or_else(|| {
-                            sql_error::Diagnostic::error(
-                                sql_error::SqlState::UNDEFINED_COLUMN,
-                                "unknown composite field",
-                            )
-                        })?;
-                    let index = records
-                        .iter()
-                        .position(|(v, _, _)| v.catalog_id() == parent.catalog_id());
-                    let index = match index {
-                        Some(i) => i,
-                        None => {
-                            let values = fields
-                                .iter()
-                                .enumerate()
-                                .map(|(slot, (_, ty))| {
-                                    crate::overload::call(
-                                        query::Function::Field(slot),
-                                        vec![query::Expr::Column(ColumnRef::Column(parent.clone()))],
-                                        ty.clone(),
-                                    )
-                                })
-                                .collect::<error::Result<_>>()?;
-                            records.push((parent, values, vec![false; fields.len()]));
-                            records.len() - 1
-                        }
-                    };
-                    let (_, values, assigned) = &mut records[index];
-                    if std::mem::replace(&mut assigned[slot], true) {
-                        return Err(sql_error::syntax());
-                    }
-                    values[slot] = match input.value {
-                        Some(v) => v
-                            .bind(&scope, context, ColumnScope::FieldList, catalog)?
-                            .ok_or_else(sql_error::unsupported)?,
-                        None => query::Expr::Null,
-                    };
-                    continue;
-                }
-            }
-        }
         let assignment = input.bind(&scope, context, catalog);
         if state.deferred_child_checks.get()
             || (state.deferred_fulltext_checks.get() && assignment.is_err())
@@ -224,23 +190,6 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
             return Ok(None);
         }
         assignments.push(assignment);
-    }
-    for (target, fields, _) in records {
-        if assignments
-            .iter()
-            .any(|a| a.target.catalog_id() == target.catalog_id())
-        {
-            return Err(sql_error::syntax());
-        }
-        let value = crate::overload::call(
-            query::Function::Record,
-            fields,
-            sql_types::postgres::Oid::TEXT.sql_type(),
-        )?;
-        assignments.push(BoundAssignment {
-            target,
-            value: AssignmentValue::Scalar(value),
-        });
     }
     let filter = match Conditions::read(update.filter().map(parser::AstExpr::as_node), context) {
         Some(filter) => filter.bind(&scope, context, ColumnScope::Where, catalog),

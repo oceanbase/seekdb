@@ -29,9 +29,14 @@ def main(binary):
         with patch.dict(os.environ, SEEKDB_PLUGIN_DIR=str(root)), \
                 server(binary, work, None, work / "log", signal.SIGTERM) as port, \
                 connect(port, None) as db:
+            names = {row[0] for row in db.execute("SELECT name FROM pg_available_extensions()")}
+            assert {"arithmetic", "pgcrypto", "pg_trgm"} <= names
+            db.execute("CREATE EXTENSION pgcrypto")
             db.execute("CREATE EXTENSION arithmetic")
             assert db.execute("SELECT twice(21)").fetchone() == (42,)
             db.execute("DROP EXTENSION arithmetic")
+            assert db.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pgcrypto'").fetchone() == (1,)
+            db.execute("DROP EXTENSION pgcrypto")
             try:
                 db.execute("SELECT twice(21)")
             except psycopg.errors.UndefinedFunction:

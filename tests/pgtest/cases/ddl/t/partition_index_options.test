@@ -1,0 +1,21 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+create table sorter (name text, n int) partition by range (name);
+create table sorts (like sorter);
+create index byposix on sorts (name collate "POSIX", n desc);
+create index bydefault on sorts (name, n desc);
+create index byc on sorts (name collate "C", n desc);
+alter table sorter attach partition sorts for values from ('a') to ('z');
+create index c_idx on sorter (name collate "C", n desc);
+create index p_idx on sorter (name text_pattern_ops);
+insert into sorter values ('a', 4), ('b',2), ('c',1);
+--kill
+--start
+select name,n from sorter order by name collate "C";
+select c.relname, i.indcollation, i.indclass, a.attcollation, coalesce(h.inhparent::regclass::text,'-') as parent, pg_get_indexdef(c.oid) from pg_index i join pg_class c on c.oid=i.indexrelid join pg_attribute a on a.attrelid=c.oid and a.attnum=1 left join pg_inherits h on h.inhrelid=c.oid where i.indrelid in ('sorts'::regclass, 'sorter'::regclass) order by c.relname;
+drop table sorter;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left index keys or partitions
+}

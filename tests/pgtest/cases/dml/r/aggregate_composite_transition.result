@@ -1,0 +1,11 @@
+running_step	running_step	running_step
+(7,1)	(5,2)	NULL
+m	s	shifted_s	s
+2	6	16	4
+m	s	m	s
+4	8	3	9
+m	s	shifted_s
+NULL	NULL	10
+k	m	s
+1	3	6
+2	2	2

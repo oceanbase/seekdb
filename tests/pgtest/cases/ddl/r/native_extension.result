@@ -1,0 +1,50 @@
+installed
+0
+kind	fresh
+uuid	t
+installed
+0
+active
+t
+Warnings:
+NOTICE	42710	extension "pgcrypto" already exists, skipping
+extname	nspname	proname	deptype
+pgcrypto	pkg	gen_random_uuid	e
+inserted	ids
+2	2
+absent
+f
+absent
+t
+restored
+t
+absent
+t
+builtin
+t
+absent
+t
+installed
+0
+remains
+t
+nspname
+owner_pkg
+live
+t
+absent
+t
+installed
+0
+name
+pgcrypto
+name
+pgcrypto
+Warnings:
+NOTICE	00000	drop cascades to default value for column id of table dependent
+rows_left	generated
+2	1
+Warnings:
+NOTICE	00000	drop cascades to extension pgcrypto
+installed
+0

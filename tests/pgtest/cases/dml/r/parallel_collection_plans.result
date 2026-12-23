@@ -1,0 +1,31 @@
+QUERY PLAN
+Finalize HashAggregate
+  Group Key: k
+  ->  Gather
+        Workers Planned: 2
+        ->  Partial HashAggregate
+              Group Key: k
+              ->  Result
+                    ->  Parallel Seq Scan on batch_rows
+QUERY PLAN
+Result
+  ->  Aggregate
+        ->  Result
+              ->  Gather
+                    Workers Planned: 2
+                    ->  Parallel Seq Scan on batch_rows
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Output: array_dims(array_agg(ROW(batch_rows.k, batch_rows.v)))
+  ->  Aggregate (actual rows=1.00 loops=1)
+        Output: array_agg(ROW(batch_rows.k, batch_rows.v))
+        ->  Result (actual rows=6000.00 loops=1)
+              Output: ROW(batch_rows.k, batch_rows.v)
+              ->  Gather (actual rows=6000.00 loops=1)
+                    Output: batch_rows.k, batch_rows.v
+                    Workers Planned: 2
+                    Workers Launched: 2
+                    ->  Parallel Seq Scan on public.batch_rows (actual rows=3000.00 loops=2)
+                          Output: batch_rows.k, batch_rows.v
+array_dims
+[1:6000]

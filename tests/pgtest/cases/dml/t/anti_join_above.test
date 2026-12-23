@@ -1,0 +1,21 @@
+--disable_query_log
+create temp table candidates(k int not null);
+insert into candidates values(1),(0),(0),(9999);
+create temp table excluded(x int);
+insert into excluded select i from generate_series(1,10000) g(i);
+insert into excluded values(null),(1);
+create index excluded_x on excluded(x);
+analyze candidates;
+analyze excluded;
+explain (costs off) select s.* from (values (3)) v(id) left join (select 0 c, a.k from candidates a where not exists (select 1 from excluded b where b.x=a.k)) s on true where s.k=s.c;
+select v.id,s.* from (values (3)) v(id) left join (select 0 c, a.k from candidates a where not exists (select 1 from excluded b where b.x=a.k)) s on true where s.k=s.c;
+explain (costs off) select s.* from (values (3)) v(id) left join (select 0 c, a.k from candidates a where a.k not in (select b.x from excluded b where b.x is not null)) s on true where s.k=s.c;
+select s.* from (values (3)) v(id) left join (select 0 c, a.k from candidates a where a.k not in (select b.x from excluded b where b.x is not null)) s on true where s.k=s.c;
+select s.* from (values (3)) v(id) left join (select 0 c, a.k from candidates a where a.k not in (select b.x from excluded b)) s on true where s.k=s.c;
+select v.id,s.* from (values (3)) v(id) left join (select 1 c, a.k from candidates a where not exists (select 1 from excluded b where b.x=a.k)) s on true where s.k=s.c;
+select v.id,s.* from (values (3)) v(id) left join (select 0 c, a.k from candidates a where not exists (select 1 from excluded b where b.x=a.k)) s on false where s.k is null;
+select count(*) from (values (3),(4)) v(id) left join (select 0 c, a.k from candidates a where not exists (select 1 from excluded b where b.x=a.k)) s on true where s.k=s.c;
+alter table candidates alter column k drop not null;
+insert into candidates values(null);
+select k from candidates a where not exists (select 1 from excluded b where b.x=a.k) order by k;
+select k from candidates a where a.k not in (select b.x from excluded b where b.x is not null) order by k;

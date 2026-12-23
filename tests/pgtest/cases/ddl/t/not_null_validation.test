@@ -7,8 +7,10 @@ ALTER TABLE old_rows ADD CONSTRAINT required_x NOT NULL x NOT VALID;
 SELECT count(*) AS old_nulls FROM old_rows WHERE x IS NULL;
 --error 23502
 INSERT INTO old_rows VALUES (NULL);
+--echo violation [$pg_error_schema][$pg_error_table][$pg_error_detail]
 --error 23502
 ALTER TABLE old_rows VALIDATE CONSTRAINT required_x;
+--echo violation [$pg_error_schema][$pg_error_table][$pg_error_detail]
 SELECT convalidated,pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname='required_x';
 UPDATE old_rows SET x=2 WHERE x IS NULL;
 ALTER TABLE old_rows VALIDATE CONSTRAINT required_x;

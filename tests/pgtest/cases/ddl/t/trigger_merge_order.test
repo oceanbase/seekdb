@@ -1,0 +1,33 @@
+--disable_query_log
+begin;
+create table target(k int primary key, v int);
+create table journal(seq serial, timing text, action text, k int, n int);
+--delimiter //
+create function audit() returns trigger language plpgsql as $$
+declare code int;
+begin
+  if tg_op='DELETE' then code:=old.k; else code:=new.k; end if;
+  insert into journal(timing,action,k) values(tg_when,tg_op,code);
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end;
+$$//
+create function summarize() returns trigger language plpgsql as $$
+begin
+ insert into journal(timing,action,n) select tg_level,tg_op,count(*) from images;
+ return null;
+end; $$//
+--delimiter ;
+insert into target values(1,11),(2,22),(3,33),(4,44),(5,55);
+create trigger a before insert or update or delete on target for each row execute function audit();
+create trigger b after insert or update or delete on target for each row execute function audit();
+create trigger c after update on target referencing new table as images for each statement execute function summarize();
+create trigger d after delete on target referencing old table as images for each statement execute function summarize();
+merge into target t using (values (2),(4),(6)) s(id) on t.k=s.id
+when matched then update set v=t.v+1
+when not matched by source then delete
+when not matched then insert values(s.id,66)
+returning merge_action(),old.k,new.k;
+select timing,action,k,n from journal order by seq;
+select * from target order by k;
+rollback;

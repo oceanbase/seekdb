@@ -12,59 +12,233 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! A database-local extension and its members form one dependency group.
 use super::*;
+use crate::DependencyEdge;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
+use std::collections::BTreeSet;
+
+pub struct NativeExtension {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub description: &'static str,
+    members: Members,
+}
+
+enum Members {
+    Functions(&'static [Oid]),
+    Trigram,
+}
+
+pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
+    NativeExtension {
+        name: "pgcrypto",
+        version: "native-uuid-1",
+        description: "Native cryptographic UUID generation (gen_random_uuid)",
+        members: Members::Functions(&[Oid(3432)]), // gen_random_uuid()
+    },
+    NativeExtension {
+        name: "pg_trgm",
+        version: "native-gin-1",
+        description: "Native GIN trigram indexing for LIKE and ILIKE (gin_trgm_ops)",
+        members: Members::Trigram,
+    },
+];
+
+fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Error> {
+    let proc = sql_types::postgres::routines::routine(oid).ok_or(Error::InvalidCatalog)?;
+    if !proc.args.is_empty() || proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
+        return Err(Error::InvalidCatalog);
+    }
+    let result = proc.result.sql_type();
+    let body = query::Expr::Call {
+        sql: None,
+        function: proc.into(),
+        operands: Box::default(),
+        nullable: false,
+        return_type: result.clone(),
+    };
+    Ok((
+        proc.name,
+        FunctionDefinition {
+            security_definer: false,
+            errors_only: false,
+            assertions: Vec::new(),
+            variadic: Oid::INVALID,
+            leakproof: false, cost: 100.0, parallel: "u",
+            kind: sql_types::postgres::routines::ProcedureKind::Function,
+            defaults: vec![],
+            replace: false,
+            standard: false,
+            atomic: false,
+            args: vec![],
+            names: vec![],
+            result,
+            language: sql_types::postgres::routines::RoutineLanguage::Sql,
+            internal: false,
+            strict: false,
+            notices: vec![],
+            returns_set: false,
+            volatility: proc.volatility,
+            source: format!("SELECT pg_catalog.{}()", proc.name),
+            body: query::FunctionBody::Expression(Box::new(body)),
+        },
+    ))
+}
 
 impl CatalogEdit<'_> {
-    pub fn create_extension(
-        &self,
-        name: &str,
-        schema: &str,
-        version: &str,
-        relocatable: bool,
-    ) -> Result<Oid, Error> {
+    pub fn register_extension(
+        &self, name: &str, schema: &str, version: &str, relocatable: bool,
+    ) -> Result<Option<(Oid, Oid)>, Error> {
         check_name(name)?;
         let w = self.writer();
-        let namespace = self.creation_namespace(w.read, schema)?;
+        if w.read
+            .lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        if !self.superuser()? {
+            return Err(Error::PermissionDenied("create extension"));
+        }
+        let ns = self.lock_namespace(w.read, schema, false)?;
         let oid = w.oid()?;
-        w.change_owned(
-            None,
-            Some(&Extension {
-                oid,
-                extname: name.into(),
-                extowner: self.actor,
-                extnamespace: namespace.oid,
-                extversion: version.into(),
-                extrelocatable: relocatable.into(),
-            }),
-        )?;
+        w.change_owned(None, Some(&Extension {
+            oid,
+            extname: name.into(),
+            extowner: self.actor,
+            extnamespace: ns.oid,
+            extrelocatable: relocatable.into(),
+            extversion: version.into(),
+        }))?;
+        let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
         w.record_dependency(
-            ObjectAddress::whole(Extension::DEF.oid, oid),
-            ObjectAddress::namespace(namespace.oid),
+            owner,
+            ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
-        Ok(oid)
+        Ok(Some((oid, ns.oid)))
     }
 
-    pub(super) fn lock_extension(&self, oid: Oid) -> Result<Extension, Error> {
-        let row = self.writer().read.require::<Extension>(oid)?;
+    pub fn install_extension(&self, module: &NativeExtension, schema: &str) -> Result<bool, Error> {
+        let Some((oid, namespace)) = self.register_extension(module.name, schema, module.version, true)? else {
+            return Ok(false);
+        };
+        let w = self.writer();
+        let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
+        let functions = match module.members {
+            Members::Trigram => {
+                self.install_trigram(namespace, owner)?;
+                return Ok(true);
+            }
+            Members::Functions(functions) => functions,
+        };
+        for &function in functions {
+            let (table, def) = exported_function(function)?;
+            let (member, _) = self.insert_function(TableName { schema, table }, def)?;
+            w.record_dependency(
+                ObjectAddress::procedure(member),
+                owner,
+                DependencyKind::Extension,
+            )?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn lock_extension(&self, row: &Extension) -> Result<(), Error> {
         self.lock_record(
-            &row,
+            row,
             ObjectLockKind::SchemaMember,
             ObjectLockMode::AccessExclusive,
-        )?;
-        Ok(row)
+        )
     }
 
-    pub fn extension_for_drop(&self, oid: Oid) -> Result<ObjectAddress, Error> {
-        let row = self.lock_extension(oid)?;
-        if !self
+    pub fn extension_for_drop(&self, name: &str) -> Result<Option<ObjectAddress>, Error> {
+        let Some(row) = self
             .writer()
             .read
-            .role_privilege(self.actor, row.extowner, "USAGE")?
-        {
-            return Err(Error::NotOwner("extension", row.extname));
+            .lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?
+        else {
+            return Ok(None);
+        };
+        if self.actor != row.extowner && !self.superuser()? {
+            return Err(Error::NotOwner("extension", name.into()));
         }
-        Ok(ObjectAddress::whole(Extension::DEF.oid, oid))
+        self.lock_extension(&row)?;
+        Ok(Some(ObjectAddress::whole(Extension::DEF.oid, row.oid)))
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn verify_extensions(
+        self,
+        edges: &mut BTreeSet<DependencyEdge>,
+    ) -> Result<(), Error> {
+        let mut seen_members = BTreeSet::new();
+        for row in self.all::<Extension>()? {
+            let module = NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname);
+            if module.is_some_and(|m| m.version != row.extversion) {
+                return Err(Error::InvalidCatalog);
+            }
+            let members = module.map(|m| &m.members);
+            self.require::<Role>(row.extowner)?;
+            self.require::<Namespace>(row.extnamespace)?;
+            let group = ObjectAddress::whole(Extension::DEF.oid, row.oid);
+            if !edges.remove(&DependencyEdge {
+                dependent: group,
+                referenced: ObjectAddress::namespace(row.extnamespace),
+                kind: DependencyKind::Normal,
+            }) {
+                return Err(Error::InvalidCatalog);
+            }
+            let mut functions = 0;
+            let mut class = None;
+            let mut family = None;
+            for dep in self.incoming(group)? {
+                let edge = dep.edge()?;
+                if edge.kind != DependencyKind::Extension
+                    || !seen_members.insert(edge.dependent)
+                    || !edges.remove(&edge)
+                {
+                    return Err(Error::InvalidCatalog);
+                }
+                let id = edge.dependent.object_id;
+                match (members, edge.dependent.class_id) {
+                    (None | Some(Members::Functions(_)), ty) if ty == Proc::DEF.oid => {
+                        if !self.require::<Proc>(id)?.user_defined() {
+                            return Err(Error::InvalidCatalog);
+                        }
+                        functions += 1;
+                    }
+                    (Some(Members::Trigram), ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
+                        class = Some(self.require::<OperatorClass>(id)?);
+                    }
+                    (Some(Members::Trigram), ty) if ty == OperatorFamily::DEF.oid && family.is_none() => {
+                        family = Some(self.require::<OperatorFamily>(id)?);
+                    }
+                    _ => return Err(Error::InvalidCatalog),
+                }
+            }
+            match members {
+                None => {}
+                Some(Members::Functions(declared)) if functions == declared.len() => {}
+                Some(Members::Trigram) => {
+                    let class = class.ok_or(Error::InvalidCatalog)?;
+                    let family = family.ok_or(Error::InvalidCatalog)?;
+                    if !class.is_trigram()
+                        || family.oid != class.opcfamily
+                        || family.opfname != class.opcname
+                        || family.opfnamespace != row.extnamespace
+                        || class.opcnamespace != row.extnamespace
+                        || class.opcowner != row.extowner
+                        || family.opfowner != row.extowner
+                    {
+                        return Err(Error::InvalidCatalog);
+                    }
+                }
+                _ => return Err(Error::InvalidCatalog),
+            }
+        }
+        Ok(())
     }
 }

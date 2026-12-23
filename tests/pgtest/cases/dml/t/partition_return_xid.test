@@ -1,0 +1,15 @@
+--disable_query_log
+create table bucket(a int,b text) partition by list(a);
+create table same partition of bucket for values in (1);
+create table rev(b text,a int);
+alter table bucket attach partition rev for values in (2);
+--error 0A000
+insert into bucket values(1,'one') returning tableoid::regclass, xmin=pg_current_xact_id()::xid,xmax=0;
+insert into bucket values(2,'two') returning tableoid::regclass, xmin=pg_current_xact_id()::xid,xmax=0;
+truncate bucket;
+insert into bucket values(1,'one'),(2,'two');
+update bucket set b=b||b returning tableoid::regclass,xmin=pg_current_xact_id()::xid,xmax=0;
+--error 0A000
+update bucket set a=3-a returning tableoid::regclass,xmin=pg_current_xact_id()::xid,xmax=0;
+delete from bucket returning tableoid::regclass,b,xmax=pg_current_xact_id()::xid;
+drop table bucket;

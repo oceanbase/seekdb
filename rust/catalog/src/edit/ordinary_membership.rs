@@ -73,6 +73,7 @@ impl CatalogEdit<'_> {
             if existing.is_some() {
                 return Err(Error::RepeatedParent(parent.relname));
             }
+            self.check_child_triggers(&child, false)?;
             if parent.relpersistence == "t" && child.relpersistence != "t" {
                 return Err(Error::InvalidColumnDefinition);
             }
@@ -103,6 +104,9 @@ impl Writer<'_> {
         parent: &Class,
         position: u16,
     ) -> Result<(), Error> {
+        if !self.read.family_has_rowid(child)? {
+            self.read.check_rowid_dependencies(parent.oid)?;
+        }
         self.insert(&Inheritance::link(child.oid, parent.oid, position))?;
         self.record_dependency(
             ObjectAddress::relation(child.oid),
@@ -147,8 +151,8 @@ impl Writer<'_> {
                     child.relname
                 )));
             }
-            if !detach && !src.attgenerated.is_empty() && old.attgenerated != src.attgenerated {
-                return Err(Error::InvalidColumnDefinition);
+            if !detach {
+                check_child_generation(&src, old)?;
             }
             let mut next = old.clone();
             adjust(&mut next.attinhcount, &mut next.attislocal, detach)?;
@@ -174,7 +178,7 @@ impl Writer<'_> {
                     }
                     if found.is_none() {
                         return Err(Error::InheritanceMismatch(format!(
-                            r#"column "{name}" in child table must be marked NOT NULL"#
+                            r#"column "{name}" in child table "{}" must be marked NOT NULL"#, child.relname
                         )));
                     }
                     found
@@ -187,10 +191,11 @@ impl Writer<'_> {
                     src.conname
                 ))
             })?;
+            if !detach {
+                inheritance::check_membership(&child.relname, old, src.convalidated != 0)?;
+            }
             if !detach
-                && (old.connoinherit != 0
-                    || old.convalidated < src.convalidated
-                    || old.conenforced < src.conenforced
+                && (old.conenforced < src.conenforced
                     || (src.contype == "c" && !self.same_check(child, parent, old, &src)?))
             {
                 return Err(Error::InheritanceMismatch(format!(
@@ -242,6 +247,22 @@ fn adjust(count: &mut i64, local: &mut i64, detach: bool) -> Result<(), Error> {
             return Err(Error::InvalidColumnDefinition);
         }
         *count += 1;
+    }
+    Ok(())
+}
+
+pub(super) fn check_child_generation(parent: &Attribute, child: &Attribute) -> Result<(), Error> {
+    let name = &parent.attname;
+    if parent.attgenerated != child.attgenerated {
+        if parent.attgenerated.is_empty() {
+            return Err(Error::InheritanceMismatch(format!(
+                r#"column "{name}" in child table must not be a generated column"#)));
+        }
+        if child.attgenerated.is_empty() {
+            return Err(Error::InheritanceMismatch(format!(
+                r#"column "{name}" in child table must be a generated column"#)));
+        }
+        return Err(Error::GenerationKind(name.clone(), parent.attgenerated == "v"));
     }
     Ok(())
 }

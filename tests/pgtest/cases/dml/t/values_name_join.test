@@ -1,0 +1,9 @@
+--disable_query_log
+create temp table keyed (id int, label name, pad name);
+insert into keyed select (i * 755) % 4096, ('n'||(i%3968)::text)::name, 'other' from generate_series(1,4096) i;
+create index keyed_id on keyed(id);
+create index keyed_label on keyed(label);
+analyze keyed;
+explain (costs off) select * from keyed, (values ('n18'),('n1023')) v(k) where keyed.label=v.k;
+select id,v.k from keyed, (values ('n18'),('n1023'),('n18'),(NULL)) v(k) where keyed.label=v.k order by id;
+select id,v.k from keyed, (values ('n18'),('n1023'),('n18'),(NULL)) v(k) where v.k=keyed.label order by id;

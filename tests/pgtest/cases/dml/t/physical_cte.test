@@ -1,0 +1,17 @@
+--disable_query_log
+begin;
+create temp table feed(k int, g int);
+insert into feed values(1,10),(2,10),(3,20),(4,null);
+create temp sequence counted;
+with src(x,y) as materialized (select g,k from feed) select a.y,b.y from src a join src b on a.x=b.x where b.y>1 order by 1,2;
+explain (costs off,verbose) with src(x,y) as materialized (select g,k from feed) select a.y,b.y from src a join src b on a.x=b.x where b.y>1 order by 1,2;
+explain (analyze,format json,verbose,timing off,costs off,summary off,buffers off) with src(x,y) as materialized (select g,k from feed) select a.y,b.y from src a join src b on a.x=b.x where b.y>1 order by 1,2;
+explain (format json,costs off,verbose) with nested as materialized (with base as materialized (select k from feed) select k from base where k<3) select k from nested;
+explain (costs off) with init as materialized (select nextval('counted') as n) select a.n,b.n from init a,init b;
+select is_called from counted;
+explain (analyze,timing off,costs off,summary off,buffers off) with dead as materialized (select nextval('counted')), init as materialized (select nextval('counted') as n) select a.n,b.n from init a,init b;
+select nextval('counted');
+explain (analyze,format json,timing off,costs off,summary off,buffers off) with init as materialized (select nextval('counted') as n) select a.n,b.n from init a,init b;
+select nextval('counted');
+explain (analyze,timing off,costs off,summary off,buffers off) with s as materialized (select k from feed where k>10) select * from s;
+rollback;

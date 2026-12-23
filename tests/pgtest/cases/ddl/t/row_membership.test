@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE pair_check(k int, v text, active boolean);
+INSERT INTO pair_check VALUES (1,'a',true),(2,'b',true),(3,NULL,true),(4,NULL,false),(5,'x',false);
+SELECT k,(k,v) IN ((1,'a'),(3,'c')) AS hit,(k,v) NOT IN ((1,'a'),(3,'c')) AS miss FROM pair_check ORDER BY k;
+ALTER TABLE pair_check ADD CONSTRAINT accepted CHECK (NOT active OR (k,v) IN ((1,'a'),(3,'c'))) NOT VALID;
+--error 23514
+ALTER TABLE pair_check VALIDATE CONSTRAINT accepted;
+--error 23514
+INSERT INTO pair_check VALUES (1,'b',true);
+INSERT INTO pair_check VALUES (3,NULL,true);
+DELETE FROM pair_check WHERE (k,v) IN ((2,'b'),(6,'f'));
+ALTER TABLE pair_check VALIDATE CONSTRAINT accepted;
+SELECT k,v FROM pair_check ORDER BY k;
+--error 42601
+SELECT (k,v) IN ((1,'a',true),(3,'c',false)) FROM pair_check;
+DROP TABLE pair_check;

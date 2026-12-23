@@ -1,0 +1,46 @@
+QUERY PLAN
+Unique
+  ->  Gather Merge
+        Workers Planned: 2
+        ->  Sort
+              Sort Key: k
+              ->  HashAggregate
+                    Group Key: k
+                    ->  Parallel Seq Scan on shard_groups
+QUERY PLAN
+[{"Plan":{"Node Type":"Unique","Plans":[{"Node Type":"Gather Merge","Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Group Key":["k"],"Node Type":"Aggregate","Parent Relationship":"Outer","Partial Mode":"Simple","Plans":[{"Alias":"shard_groups","Node Type":"Seq Scan","Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"shard_groups"}],"Strategy":"Hashed"}],"Sort Key":["k"]}],"Workers Planned":2}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":8.0,"Node Type":"Unique","Plans":[{"Actual Loops":1,"Actual Rows":15.0,"Node Type":"Gather Merge","Parent Relationship":"Outer","Plans":[{"Actual Loops":2,"Actual Rows":7.5,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":2,"Actual Rows":7.5,"Group Key":["k"],"Node Type":"Aggregate","Parent Relationship":"Outer","Partial Mode":"Simple","Plans":[{"Actual Loops":2,"Actual Rows":5001.5,"Alias":"shard_groups","Node Type":"Seq Scan","Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"shard_groups"}],"Strategy":"Hashed"}],"Sort Key":["k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}],"Workers Launched":2,"Workers Planned":2}]}}]
+QUERY PLAN
+Unique (actual rows=8.00 loops=1)
+  ->  Gather Merge (actual rows=15.00 loops=1)
+        Workers Planned: 2
+        Workers Launched: 2
+        ->  Sort (actual rows=7.50 loops=2)
+              Sort Key: k
+              Sort Method: heapsort  Memory: 1kB
+              ->  HashAggregate (actual rows=7.50 loops=2)
+                    Group Key: k
+                    ->  Parallel Seq Scan on shard_groups (actual rows=5001.50 loops=2)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Gather","Parent Relationship":"Outer","Plans":[{"Actual Loops":2,"Actual Rows":0.0,"Node Type":"Limit","Parent Relationship":"Outer","Plans":[{"Actual Loops":2,"Actual Rows":0.0,"Alias":"shard_groups","Filter":"(k = 12)","Node Type":"Seq Scan","Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"shard_groups","Rows Removed by Filter":5001.5}]}],"Workers Launched":2,"Workers Planned":2}]}}]
+k
+0
+1
+2
+3
+4
+5
+6
+NULL
+QUERY PLAN
+Gather
+  Workers Planned: 1
+  Single Copy: true
+  ->  Limit
+        ->  Seq Scan on shard_groups
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Gather","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Limit","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"shard_groups","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"shard_groups"}]}],"Single Copy":true,"Workers Launched":1,"Workers Planned":1}}]
+k
+1
+2

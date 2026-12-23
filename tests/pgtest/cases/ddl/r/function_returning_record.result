@@ -1,0 +1,18 @@
+count
+0
+i	val
+2	4
+3	6
+act	key_out	amount
+UPDATE	3	12
+INSERT	8	4
+key_out	amount
+3	12
+key_out	amount
+NULL	NULL
+id	balance
+2	4
+8	4
+id	balance
+2	4
+3	6

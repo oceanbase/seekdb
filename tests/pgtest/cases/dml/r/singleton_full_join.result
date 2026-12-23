@@ -1,0 +1,16 @@
+QUERY PLAN
+Hash Full Join
+  Hash Cond: (7 = NULL::integer)
+  ->  Result
+  ->  Hash
+        ->  Result
+k	k
+7	NULL
+NULL	NULL
+k	k
+3	3
+k	k
+1	NULL
+NULL	2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["(7)","(NULL::integer)"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Hash Cond":"(7 = NULL::integer)","Join Type":"Full","Node Type":"Hash Join","Output":["(7)","(NULL::integer)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["7"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Hash","Output":["NULL::integer"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["NULL::integer"],"Parent Relationship":"Outer"}]}]}],"Sort Key":["(7)","(NULL::integer)"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]

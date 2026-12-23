@@ -1,0 +1,28 @@
+QUERY PLAN
+[{"Plan":{"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"edits"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"edits"}}]
+untouched
+0
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"edits"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"edits"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Alias":"edits","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"edits"}],"Relation Name":"edits"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Alias":"edits","Filter":"(k = 3)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"edits"}],"Relation Name":"edits"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"e","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Join Type":"Left","Merge Cond":"(c.k = e.k)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"changes"}],"Sort Key":["c.k"]},{"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Alias":"e","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"edits"}],"Sort Key":["e.k"]}]}],"Relation Name":"edits"}}]
+k	v
+1	10
+3	10
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"edits","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"edits"}],"Relation Name":"edits"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"edits","Filter":"(k = 3)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"edits","Rows Removed by Filter":1.0}],"Relation Name":"edits"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"e","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Left","Merge Cond":"(c.k = e.k)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"c","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"changes"}],"Sort Key":["c.k"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"e","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"edits"}],"Sort Key":["e.k"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1}]}],"Relation Name":"edits","Tuples Deleted":0,"Tuples Inserted":1,"Tuples Skipped":0,"Tuples Updated":0}}]
+k	v
+1	11
+2	5

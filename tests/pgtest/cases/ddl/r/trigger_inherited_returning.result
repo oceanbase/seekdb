@@ -1,0 +1,23 @@
+v
+k	val	val	tableoid
+1	a	ax	parent
+2	b	bx	child
+3	c	cx!	joined_child
+k	val	id	val	val
+1	aa	1	ax	aa
+3	cc!	3	cx!	cc!
+val	extra	k
+cc!	222	3
+k	val	tableoid
+1	aa	parent
+2	bx	child
+3	cc!	joined_child
+kind	n
+BEFORE	0
+AFTER	0
+BEFORE	0
+AFTER	3
+BEFORE	0
+AFTER	2
+BEFORE	0
+AFTER	3

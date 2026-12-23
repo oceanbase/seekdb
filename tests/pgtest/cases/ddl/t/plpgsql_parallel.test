@@ -35,7 +35,10 @@ SET debug_parallel_query = on;
 EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_exception();
 SELECT gather_exception() AS trapped;
 EXPLAIN (COSTS OFF) SELECT gather_divisor(2);
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT gather_divisor(2);
 SELECT gather_divisor(2) AS answer;
+--error 22012
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT gather_divisor(0);
 --error 22012
 SELECT gather_divisor(0);
 --error 25000
@@ -55,6 +58,7 @@ BEGIN;
 INSERT INTO gather_values VALUES (40);
 SET LOCAL debug_parallel_query = regress;
 EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_read();
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT gather_read();
 SELECT gather_read() AS inside_transaction;
 ROLLBACK;
 SHOW debug_parallel_query;
@@ -65,6 +69,7 @@ SELECT gather_read() AS after_rollback;
 SET debug_parallel_query = on;
 SET max_parallel_workers_per_gather = 0;
 EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_insert();
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT gather_divisor(2);
 SELECT gather_insert() AS no_workers;
 RESET max_parallel_workers_per_gather;
 RESET debug_parallel_query;

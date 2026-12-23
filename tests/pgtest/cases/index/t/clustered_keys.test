@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE ordered_pk(v int, code text, tenant int, amount numeric, PRIMARY KEY (tenant,code));
+INSERT INTO ordered_pk VALUES (2,'a',-1,1.00),(3,'aa',-1,2.25),(2,'b',3,3.10),(5,'',3,4.5);
+CREATE INDEX ordered_v ON ordered_pk(v);
+CREATE UNIQUE INDEX ordered_amount ON ordered_pk(amount);
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT amount FROM ordered_pk WHERE code='a' AND tenant=-1;
+SELECT amount FROM ordered_pk WHERE code='a' AND tenant=-1;
+SELECT tenant,code,amount FROM ordered_pk WHERE v=2 ORDER BY tenant,code;
+SELECT tenant,code FROM ordered_pk WHERE tenant=-1 AND code>='aa' ORDER BY code;
+--error 23505
+INSERT INTO ordered_pk VALUES (9,'aa',-1,9.5);
+--error 23505
+INSERT INTO ordered_pk VALUES (7,'x',1,2.250);
+UPDATE ordered_pk SET code='new',tenant=4 WHERE amount=2.25;
+INSERT INTO ordered_pk VALUES (9,'new',4,0) ON CONFLICT(code,tenant) DO UPDATE SET v=excluded.v;
+SELECT tenant,code,v,amount FROM ordered_pk ORDER BY tenant,code;
+BEGIN;
+UPDATE ordered_pk SET tenant=5 WHERE code='new';
+ROLLBACK;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT code,amount FROM ordered_pk WHERE tenant=4 AND code='new';
+SELECT code,amount FROM ordered_pk WHERE v=9;
+DELETE FROM ordered_pk WHERE amount=2.250 RETURNING code;
+SELECT count(*) AS remaining FROM ordered_pk WHERE v=9;
+DROP TABLE ordered_pk;
+CREATE TABLE decimals(k numeric PRIMARY KEY, v text);
+INSERT INTO decimals VALUES (1.00,'a'),(-1.20,'b'),('NaN','c');
+--error 23505
+INSERT INTO decimals VALUES (1.0,'dup');
+UPDATE decimals SET k=1.000 WHERE k=1;
+SELECT k,v FROM decimals ORDER BY k;
+DROP TABLE decimals;
+CREATE TABLE identities(k uuid PRIMARY KEY, v text UNIQUE);
+INSERT INTO identities VALUES ('00112233-4455-6677-8899-aabbccddeeff','same');
+UPDATE identities SET k='ffffffff-ffff-ffff-ffff-ffffffffffff' WHERE v='same';
+SELECT k FROM identities WHERE v='same';
+DROP TABLE identities;

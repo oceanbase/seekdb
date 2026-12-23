@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE json_data (id int primary key, payload jsonb not null default '{}', extra jsonb);
+INSERT INTO json_data(id) VALUES (1);
+INSERT INTO json_data VALUES (2,'{"bbb":true,"a":1,"aa":null,"a":[1.2300e2,-0.00,10e-5,123456789012345678901234567890.1234567890]}','null');
+SELECT id,payload,extra IS NULL AS absent FROM json_data ORDER BY id;
+SELECT '{"c":"中文","z":"\u0061","aa":{"x":1,"x":2}}'::jsonb::text AS doc;
+SELECT '{"b":2,"a":1,"b":3}'::json::jsonb::json AS converted;
+--error 22P02
+SELECT '{"bad":}'::jsonb;
+--error 22P05
+SELECT '"\u0000"'::jsonb;
+--error 22003
+SELECT '1e131072'::jsonb;
+--error 22P05
+SELECT '{"k":"\u0000","k":1}'::jsonb;
+--error 22003
+SELECT '{"k":1e131072,"k":1}'::jsonb;
+--kill
+--start
+SELECT payload FROM json_data WHERE id=2;
+DROP TABLE json_data;

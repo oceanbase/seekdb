@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE pieces (a text, b text);
+CREATE INDEX pieces_ab ON pieces ((a || b));
+CREATE TEMP TABLE tags (ab text PRIMARY KEY);
+INSERT INTO pieces VALUES ('a','b'),('ab',''),('',''),('日','本'),(NULL,'b'),('ab','c'),('a''','b');
+INSERT INTO tags VALUES ('ab'),('abc'),('日本'),(''),('a''b');
+SET enable_seqscan = off;
+SET enable_indexscan = on;
+SET enable_bitmapscan = off;
+SET enable_sort = off;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) SELECT * FROM (SELECT a || b AS ab FROM pieces UNION ALL SELECT * FROM tags) t WHERE ab = 'ab';
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT a || b AS ab FROM pieces UNION ALL SELECT * FROM tags) t WHERE ab = 'ab';
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT a || b AS ab FROM pieces UNION SELECT * FROM tags) t WHERE ab = 'ab';
+SELECT * FROM (SELECT a || b AS ab FROM pieces UNION ALL SELECT * FROM tags) t WHERE ab = 'ab';
+SELECT * FROM (SELECT a || b AS ab FROM pieces UNION SELECT * FROM tags) t WHERE ab = '日本';
+SELECT count(*) FROM (SELECT a || b AS ab FROM pieces UNION ALL SELECT * FROM tags) t WHERE ab = '';
+SELECT * FROM (SELECT a || b AS ab FROM pieces UNION ALL SELECT * FROM tags) t WHERE ab = 'a''b';
+SET enable_indexonlyscan = off;
+SELECT * FROM (SELECT b || a AS ab FROM pieces UNION ALL SELECT * FROM tags) t WHERE ab = 'ab';

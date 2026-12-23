@@ -1,0 +1,28 @@
+--disable_query_log
+begin;
+create table changes(kind text, id int, val text);
+create table tickets(id int, label text) partition by range(id);
+create table first_leaf(label text, id int);
+alter table tickets attach partition first_leaf for values from (0) to (100);
+create index on tickets(id);
+--delimiter //
+create function report_change() returns trigger language plpgsql as $$
+begin
+ insert into changes select 'old', id, label from previous;
+ insert into changes select 'new', id, label from current_rows;
+ return null;
+end; $$//
+--delimiter ;
+create trigger changed after update on tickets
+ referencing old table as previous new table as current_rows
+ for each statement execute function report_change();
+insert into tickets values(2,'two');
+set local enable_seqscan=off;
+merge into tickets t using (values(1,'new one'),(2,'new two')) as s(k,v)
+ on t.id=s.k
+ when matched then update set label=s.v
+ when not matched then insert values(s.k,s.v);
+select * from changes order by kind,id;
+select * from tickets order by id;
+select * from first_leaf order by id;
+rollback;

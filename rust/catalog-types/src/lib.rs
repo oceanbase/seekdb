@@ -15,6 +15,12 @@
 //! Catalog relation metadata and historical record interpretation.
 
 pub mod change;
+/// Storage ID of the reserved BIGINT locator in a table with no clustered key.
+pub const ROWID_COLUMN: u64 = 1;
+pub const ROWID_NAME: &str = "_rowid";
+/// Catalog attribute number for explicit SQL references. Never a SELECT * field.
+pub const ROWID_ATTRIBUTE: i16 = -1;
+
 pub mod column_history;
 pub mod grants;
 pub mod integer_defaults;
@@ -47,7 +53,6 @@ pub struct Table {
     pub schema: Vec<u8>,
     pub id: Oid,
     pub version: NonZeroU64,
-    pub has_triggers: bool,
     pub columns: Vec<Column>,
 }
 

@@ -1,0 +1,81 @@
+--disable_query_log
+CREATE TABLE accounts(k int PRIMARY KEY);
+CREATE TABLE movements(id int PRIMARY KEY, src int, dst int,
+  CONSTRAINT debit FOREIGN KEY(src) REFERENCES accounts DEFERRABLE,
+  CONSTRAINT credit FOREIGN KEY(dst) REFERENCES accounts DEFERRABLE INITIALLY DEFERRED);
+BEGIN;
+SAVEPOINT start_mode;
+--error 42809
+SET CONSTRAINTS accounts_pkey DEFERRED;
+ROLLBACK TO start_mode;
+--error 42704
+SET CONSTRAINTS absent DEFERRED;
+ROLLBACK TO start_mode;
+SET CONSTRAINTS public.debit DEFERRED;
+INSERT INTO movements VALUES (1,11,12);
+SAVEPOINT before_check;
+--error 23503
+SET CONSTRAINTS debit IMMEDIATE;
+--echo rejected [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+ROLLBACK TO before_check;
+INSERT INTO accounts VALUES (11);
+SET CONSTRAINTS debit IMMEDIATE;
+SAVEPOINT s;
+--error 23503
+INSERT INTO movements VALUES (2,13,12);
+ROLLBACK TO s;
+INSERT INTO accounts VALUES (12);
+SET CONSTRAINTS ALL IMMEDIATE;
+ALTER TABLE movements ALTER src SET DEFAULT 11;
+ROLLBACK TO before_check;
+--error 23503
+SET CONSTRAINTS credit IMMEDIATE;
+ROLLBACK TO before_check;
+INSERT INTO accounts VALUES (11),(12);
+SET CONSTRAINTS debit,credit IMMEDIATE;
+RELEASE before_check;
+ALTER TABLE movements ALTER dst SET DEFAULT 12;
+COMMIT;
+SELECT id,src,dst FROM movements;
+BEGIN;
+SET CONSTRAINTS ALL DEFERRED;
+DELETE FROM accounts WHERE k=11;
+SAVEPOINT missing_parent;
+--error 23503
+SET CONSTRAINTS ALL IMMEDIATE;
+ROLLBACK TO missing_parent;
+INSERT INTO accounts VALUES (11);
+COMMIT;
+BEGIN;
+SET CONSTRAINTS ALL DEFERRED;
+INSERT INTO movements VALUES (2,13,12);
+--error 23503
+COMMIT;
+SELECT count(*) AS left_rows FROM movements;
+--error 23503
+INSERT INTO movements VALUES (2,13,12);
+DROP TABLE movements,accounts;
+
+-- A name can match several relations, but only in the first matching schema.
+CREATE SCHEMA other;
+CREATE TABLE p(i int PRIMARY KEY);
+CREATE TABLE x(i int CONSTRAINT link REFERENCES p DEFERRABLE);
+CREATE TABLE y(i int CONSTRAINT link REFERENCES p DEFERRABLE);
+CREATE TABLE other.z(i int CONSTRAINT link REFERENCES p DEFERRABLE);
+BEGIN;
+SET search_path=public,other;
+SET CONSTRAINTS link DEFERRED;
+INSERT INTO x VALUES(1);
+INSERT INTO y VALUES(2);
+SAVEPOINT named;
+--error 23503
+INSERT INTO other.z VALUES(3);
+ROLLBACK TO named;
+SET CONSTRAINTS other.link DEFERRED;
+INSERT INTO other.z VALUES(3);
+INSERT INTO p VALUES(1),(2),(3);
+COMMIT;
+SELECT x.i,y.i,z.i FROM x,y,other.z z;
+RESET search_path;
+DROP TABLE x,y,other.z,p;
+DROP SCHEMA other;

@@ -1,0 +1,31 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table pairs(id int unique, grp int, alt int unique);
+insert into pairs values (1,null,2),(null,8,null),(2,2,1);
+analyze pairs;
+explain (costs off)
+select * from pairs p,pairs q where p.id=q.alt and p.grp is not null;
+select * from pairs p,pairs q where p.id=q.alt and p.grp is not null;
+explain (costs off)
+select * from pairs p,pairs q where p.id=p.grp and p.grp=q.grp and q.grp=q.id;
+select p.alt,q.id,q.grp from pairs p,pairs q where p.id=p.grp and p.grp=q.grp and q.grp=q.id;
+explain (costs off)
+select * from pairs p,pairs q,pairs r where p.id=p.grp and p.grp=q.grp and q.grp=q.id and p.grp=r.grp and r.grp=r.id;
+select p.alt,q.id,r.grp from pairs p,pairs q,pairs r where p.id=p.grp and p.grp=q.grp and q.grp=q.id and p.grp=r.grp and r.grp=r.id;
+insert into pairs values (3,2,3);
+explain (costs off)
+select * from pairs p,pairs q where p.grp=q.grp and p.id=2 and q.id=3;
+select * from pairs p,pairs q where p.grp=q.grp and p.id=2 and q.id=3;
+explain (costs off)
+select * from pairs p,pairs q where p.grp=q.grp and 2=q.id;
+select * from pairs p,pairs q where p.grp=q.grp and 2=q.id;
+explain (costs off)
+select * from pairs p,pairs q where p.grp=q.grp and p.id=3;
+select * from pairs p,pairs q where p.grp=q.grp and p.id=3;
+explain (costs off)
+select * from pairs p,pairs q where p.grp=q.grp and (p.id=3 or q.id=3);
+select * from pairs p,pairs q where p.grp=q.grp and (p.id=3 or q.id=3);
+select * from pairs p,pairs q where p.grp=q.grp and p.id=(random()*0+2)::int and q.id=(random()*0+3)::int;
+reset enable_hashjoin;
+reset enable_mergejoin;

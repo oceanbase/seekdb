@@ -37,6 +37,9 @@ impl TypeDefinition {
             typcategory: "R".into(),
             typlen: -1,
             typtypmod: -1,
+            typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
+            typmodin: Oid::INVALID, typmodout: Oid::INVALID,
+            typalign: ("i").into(),
             typispreferred: 0,
             typnotnull: 0,
             typrelid: Oid::INVALID,
@@ -93,7 +96,7 @@ impl CatalogEdit<'_> {
         }
         let class = w.read.require::<OperatorClass>(spec.opclass)?;
         let input = if base.typtype == "d" {
-            base.typbasetype
+            w.read.resolver().domain_type(base.oid)?.ok_or(Error::InvalidCatalog)?.base_type().oid()
         } else {
             base.oid
         };

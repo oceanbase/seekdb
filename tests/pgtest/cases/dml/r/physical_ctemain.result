@@ -1,0 +1,24 @@
+QUERY PLAN
+Insert on pg_temp.moved
+  Output: moved.k, moved.v
+  CTE rows
+    ->  Delete on pg_temp.incoming
+          Output: k, v
+          ->  Primary Key Range Scan on pg_temp.incoming
+                Output: incoming.k
+                Filter: (incoming.k < 3)
+  ->  CTE Scan on rows
+        Output: rows.k, rows.v
+QUERY PLAN
+[{"Plan":{"Alias":"moved","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["moved.k","moved.v"],"Parallel Aware":false,"Plans":[{"Alias":"incoming","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["k","v"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Alias":"incoming","Filter":"(incoming.k < 3)","Node Type":"Primary Key Range Scan","Output":["incoming.k"],"Parent Relationship":"Outer","Relation Name":"incoming","Schema":"pg_temp"}],"Relation Name":"incoming","Schema":"pg_temp","Subplan Name":"CTE rows"},{"Alias":"rows","CTE Name":"rows","Node Type":"CTE Scan","Output":["rows.k","rows.v"],"Parent Relationship":"Outer"}],"Relation Name":"moved","Schema":"pg_temp"}}]
+count	count
+0	3
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"moved","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["moved.k","moved.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2,"Alias":"incoming","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["k","v"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"incoming","Filter":"(incoming.k < 3)","Node Type":"Primary Key Range Scan","Output":["incoming.k"],"Parent Relationship":"Outer","Relation Name":"incoming","Rows Removed by Filter":0.0,"Schema":"pg_temp"}],"Relation Name":"incoming","Schema":"pg_temp","Subplan Name":"CTE rows"},{"Actual Loops":2,"Actual Rows":1.0,"Alias":"rows","CTE Name":"rows","Node Type":"CTE Scan","Output":["rows.k","rows.v"],"Parent Relationship":"Outer"}],"Relation Name":"moved","Schema":"pg_temp"}}]
+k	v
+1	10
+2	20
+k	v
+3	30
+k	v
+3	30

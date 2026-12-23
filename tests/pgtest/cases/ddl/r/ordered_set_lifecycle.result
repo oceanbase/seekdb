@@ -1,0 +1,19 @@
+test_rank
+4
+test_percentile_disc
+5
+test_rank
+3
+proname	aggkind	aggnumdirectargs	aggfinalextra	aggfinalmodify	pg_get_function_arguments	pg_get_function_identity_arguments
+test_percentile_disc	o	1	t	w	double precision ORDER BY anyelement	double precision ORDER BY anyelement
+test_rank	h	1	t	w	VARIADIC "any" ORDER BY VARIADIC "any"	VARIADIC "any" ORDER BY VARIADIC "any"
+pos	med
+3	4
+replace
+ SELECT rank_new(4) WITHIN GROUP (ORDER BY x) AS pos,     test_percentile_disc((0.5)::double precision) WITHIN GROUP (ORDER BY x) AS med    FROM sample;
+pos	med
+3	4
+pos	med
+3	4
+count
+0

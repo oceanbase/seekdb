@@ -20,3 +20,5 @@ Warnings:
 NOTICE	42701	column "v" of relation "opt" already exists, skipping
 id	more	val	v
 1	2	text	3
+Warnings:
+NOTICE	00000	drop cascades to view v_opt

@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE TABLE utility_rows(id int PRIMARY KEY, title text);
+--error 0A000
+CREATE EXTENSION IF NOT EXISTS "no_such_module";
+--delimiter //
+DO $$
+BEGIN
+  INSERT INTO utility_rows VALUES(1,'remove');
+  CREATE EXTENSION IF NOT EXISTS "no_such_module";
+EXCEPTION WHEN OTHERS THEN
+  INSERT INTO utility_rows VALUES(2,SQLSTATE || ' ' || SQLERRM);
+END $$//
+DO $$
+BEGIN
+  EXECUTE 'CREATE EXTENSION no_such_module';
+EXCEPTION WHEN OTHERS THEN
+  INSERT INTO utility_rows VALUES(3,SQLSTATE);
+END $$//
+DO $$
+BEGIN
+  CREATE INDEX gone_on_error ON utility_rows(title);
+  CREATE INDEX bad_op ON utility_rows USING gin (lower(title) absent_ops);
+EXCEPTION WHEN OTHERS THEN
+  INSERT INTO utility_rows VALUES(4,SQLSTATE || ' ' || SQLERRM);
+END $$//
+DO $$
+BEGIN
+  CREATE INDEX CONCURRENTLY in_block ON utility_rows(title);
+EXCEPTION WHEN OTHERS THEN
+  INSERT INTO utility_rows VALUES(5,SQLSTATE);
+END $$//
+DO $$ BEGIN CREATE UNIQUE INDEX kept_index ON utility_rows(title); END $$//
+--delimiter ;
+SELECT * FROM utility_rows ORDER BY id;
+SELECT count(*) AS installed FROM pg_extension WHERE extname='no_such_module';
+SELECT relname FROM pg_class WHERE relname IN ('gone_on_error','bad_op','in_block','kept_index') ORDER BY relname;
+--error 23505
+INSERT INTO utility_rows SELECT id+10,title FROM utility_rows WHERE id=2;
+DROP TABLE utility_rows;

@@ -1,0 +1,21 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"(l.k = r.k)","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"outer_rows"},{"Actual Loops":3,"Actual Rows":3.0,"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Inner","Relation Name":"inner_rows"}],"Rows Removed by Join Filter":7.0}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Filter":"(l.k = r.k)","Join Type":"Left","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"l","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"outer_rows"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Inner","Relation Name":"inner_rows"}],"Rows Removed by Join Filter":0.0}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Join Filter":"(l.k = r.k)","Join Type":"Left","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"l","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"outer_rows"},{"Actual Loops":0,"Actual Rows":0,"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Inner","Relation Name":"inner_rows"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"(l.k = r.k)","Join Type":"Left","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"outer_rows"},{"Actual Loops":3,"Actual Rows":3.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"inner_rows"}]}],"Rows Removed by Join Filter":7.0}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Filter":"(l.k = r.k)","Join Type":"Left","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"l","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"outer_rows"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"r","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"inner_rows"}]}],"Rows Removed by Join Filter":0.0}]}}]
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Nested Loop Left Join (actual rows=1.00 loops=1)
+        Join Filter: (l.k = r.k)
+        ->  Seq Scan on outer_rows l (actual rows=1.00 loops=1)
+        ->  Materialize (actual rows=1.00 loops=1)
+              ->  Seq Scan on inner_rows r (actual rows=3.00 loops=1)
+k	k
+1	1
+2	NULL
+3	3

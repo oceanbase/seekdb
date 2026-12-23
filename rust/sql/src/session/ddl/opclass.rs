@@ -18,14 +18,14 @@ use ddl::DropBehavior;
 use parser::{MemberObject, OperatorClassAction, OperatorClassSyntax, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
+pub(in crate::session) fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
     table_name(crate::TableReference {
         name: syntax.table.as_text(),
         schema: syntax.schema.map(parser::Node::as_text),
     })
 }
 
-pub(super) fn resolve_class(
+pub(in crate::session) fn resolve_class(
     resolver: Resolver<'_, '_>,
     access: catalog::IndexMethod,
     ty: sql_types::postgres::Oid,
@@ -65,20 +65,42 @@ pub(super) fn resolve_class(
     }
 }
 
-/// The native index encoders implement default ordering only. Resolve the
-/// explicit name through pg_opclass before selecting an encoding.
-pub(super) fn check_index_class(
+pub(super) fn gin_class(
     resolver: Resolver<'_, '_>,
     class: &TableNameSyntax<'_>,
     ty: sql_types::postgres::Oid,
-) -> error::Result<()> {
+) -> error::Result<catalog::IndexAccess> {
+    let name = object_name(class)?;
+    match resolver.gin_class(name, ty)? {
+        Some((access, true)) => Ok(access),
+        Some((_, false)) => Err(Diagnostic::error(
+            SqlState::DATATYPE_MISMATCH,
+            format!(r#"operator class "{}" does not accept data type {}"#, name.table, ty.display_name()),
+        ).into()),
+        None => Err(Diagnostic::error(
+            SqlState::UNDEFINED_OBJECT,
+            format!(r#"operator class "{}" does not exist for access method "gin""#, name.table),
+        ).into()),
+    }
+}
+
+/// The native index encoders implement default ordering only. Resolve the
+/// explicit name through pg_opclass before selecting an encoding.
+pub(super) fn btree_class(
+    resolver: Resolver<'_, '_>,
+    class: &TableNameSyntax<'_>,
+    ty: sql_types::postgres::Oid,
+) -> error::Result<Option<Oid>> {
     let name = object_name(class)?;
     let method = catalog::IndexMethod::Btree;
     let oid = resolve_class(resolver, method, ty, Some(name))?;
+    if matches!(oid, catalog::TEXT_PATTERN_OPS | catalog::RECORD_IMAGE_OPS) || resolver.native_btree_order(oid)? {
+        return Ok(Some(oid));
+    }
     if resolver.operator_class(method, ty, None)? != Some((oid, true)) {
         return Err(sql_error::unsupported());
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(super) fn binary_operator(
@@ -90,21 +112,36 @@ pub(super) fn binary_operator(
 ) -> error::Result<&'static str> {
     use parser::OperatorAction;
     let name = object_name(&syntax.name)?;
-    let left = syntax.left.map(|node| signature_type(resolver, node)).transpose()?;
-    let left_oid = left.as_ref().map_or(Oid::INVALID, |ty| ty.oid());
-    let right = signature_type(resolver, syntax.right)?;
+    let if_exists = matches!(syntax.action, OperatorAction::Drop { if_exists: true });
+    if if_exists {
+        if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+            super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
+            return Ok("DROP OPERATOR");
+        }
+        for node in syntax.left.into_iter().chain([syntax.right]) {
+            if node.kind() != parser::NodeKind::Missing && !super::type_drop::signature_exists(resolver, node, notices)? {
+                return Ok("DROP OPERATOR");
+            }
+        }
+    }
+    let resolve = if matches!(syntax.action, OperatorAction::Drop { .. }) {
+        crate::ddl::identity_type
+    } else { signature_type };
+    let left = syntax.left.map(|node| resolve(resolver, node)).transpose()?;
+    let lhs = left.as_ref().map_or(Oid::INVALID, |ty| ty.oid());
+    let right = resolve(resolver, syntax.right)?;
     let lookup = || -> error::Result<Oid> {
         resolver
             .operator_oid(
                 (!name.schema.is_empty()).then_some(name.schema),
                 name.table,
-                left_oid,
+                lhs,
                 right.oid(),
             )?
             .ok_or_else(|| catalog::Error::MissingMember("operator", name.table.into()).into())
     };
     match syntax.action {
-        OperatorAction::Create(function, restrict) => {
+        OperatorAction::Create { function, commutes, merges, negator, restrict } => {
             let f = object_name(&function)?;
             let args = left.into_iter().chain([right.clone()]).collect::<Vec<_>>();
             for ty in &args {
@@ -136,7 +173,29 @@ pub(super) fn binary_operator(
             } else {
                 Oid::INVALID
             };
-            ddl.create_operator(resolver.creation_target(name)?, left_oid, right.oid(), proc, restrict)?;
+            let target = resolver.creation_target(name)?;
+            let negator = negator.as_ref().map(object_name).transpose()?;
+            if negator.is_some_and(|n| !n.schema.is_empty() && n.schema != target.schema) {
+                return Err(sql_error::unsupported());
+            }
+            // Resolve references on the search path before reserving a local
+            // shell. A reciprocal link may already belong to another pair.
+            let negator = if let Some(peer) = negator {
+                let existing = resolver.operator_oid((!peer.schema.is_empty()).then_some(peer.schema),
+                    peer.table, lhs, right.oid())?;
+                if let Some(id) = existing {
+                    if let Some((linked, other)) = resolver.operator_negator(id)? {
+                        let current = resolver.operator_oid(Some(target.schema), target.table, lhs, right.oid())?;
+                        if current != Some(linked) {
+                            return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                                format!("negator operator {} is already the negator of operator {other}", peer.table)).into());
+                        }
+                    }
+                }
+                Some((peer.table, existing))
+            } else { None };
+            let options = catalog::OperatorOptions { commutes, merges, negator, restrict };
+            ddl.create_operator(target, lhs, right.oid(), proc, options)?;
             Ok("CREATE OPERATOR")
         }
         OperatorAction::Transfer(dest) => {
@@ -146,8 +205,24 @@ pub(super) fn binary_operator(
             )?;
             Ok("ALTER OPERATOR")
         }
-        OperatorAction::Drop => {
-            let oid = lookup()?;
+        OperatorAction::Drop { .. } => {
+            let oid = match lookup() {
+                Ok(oid) => oid,
+                Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::MissingMember(..))) => {
+                    if if_exists {
+                        notices.push((SqlState::SUCCESSFUL_COMPLETION,
+                            format!("operator {} does not exist, skipping", name.table)));
+                        return Ok("DROP OPERATOR");
+                    }
+                    let prefix = if lhs == Oid::INVALID { String::new() } else {
+                        format!("{} ", resolver.format_type(lhs, None)?)
+                    };
+                    return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION, format!(
+                        "operator does not exist: {prefix}{} {}", name.table, resolver.format_type(right.oid(), None)?
+                    )).into());
+                }
+                Err(error) => return Err(error),
+            };
             let label = resolver.operator_label(oid)?;
             let objects = resolver.operator_dependents(oid)?;
             super::report_drop(ddl.drop_operator(oid, behavior), behavior, label, objects, notices)?;
@@ -163,13 +238,77 @@ pub(super) fn execute(
     behavior: DropBehavior,
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
+    let method_name = std::str::from_utf8(syntax.method)?;
+    if resolver.access_method_oid(method_name)?.is_none() {
+        return Err(catalog::Error::MissingMember("access method", method_name.into()).into());
+    }
     let method = match syntax.method {
         b"btree" => catalog::IndexMethod::Btree,
         b"hash" => catalog::IndexMethod::Hash,
         _ => return Err(sql_error::unsupported()),
     };
     let name = object_name(&syntax.name)?;
+    let family_id = |name: TableName<'_>| -> error::Result<Oid> {
+        resolver.operator_family_oid(method, name)?.ok_or_else(||
+            catalog::Error::MissingMember("operator family", name.table.into()).into())
+    };
     match syntax.action {
+        OperatorClassAction::CreateFamily => {
+            ddl.create_operator_family(resolver.creation_target(name)?, method)?;
+            Ok("CREATE OPERATOR FAMILY")
+        }
+        OperatorClassAction::AddMembers(members) => {
+            let family = family_id(name)?;
+            let changes = members.into_iter().map(|member| -> error::Result<_> {
+                let left = signature_type(resolver, member.left)?.oid();
+                let unary = member.right.kind() == parser::NodeKind::Missing;
+                let right = if unary { left } else { signature_type(resolver, member.right)?.oid() };
+                let number = i64::try_from(member.number).map_err(|_| sql_error::unsupported())?;
+                if let Some((a, b)) = member.pair {
+                    if signature_type(resolver, a)?.oid() != left || signature_type(resolver, b)?.oid() != right {
+                        return Err(sql_error::unsupported());
+                    }
+                }
+                Ok(match member.object {
+                    MemberObject::Operator(op) => {
+                        let op = object_name(&op)?;
+                        let operator = resolver.operator_oid((!op.schema.is_empty()).then_some(op.schema), op.table, left, right)?
+                            .ok_or_else(|| catalog::Error::MissingMember("operator", op.table.into()))?;
+                        catalog::FamilyChange::AddOperator { left, right, strategy: number, operator }
+                    }
+                    MemberObject::Function(func) => {
+                        let func = object_name(&func)?;
+                        let args = [left, right];
+                        let signature = if unary { &args[..1] } else { &args[..] };
+                        let function = resolver.function_oid((!func.schema.is_empty()).then_some(func.schema), func.table, signature)?
+                            .ok_or_else(|| catalog::Error::MissingMember("function", func.table.into()))?;
+                        let (result, _) = resolver.routine_result_and_volatility(function)?;
+                        let invalid = match (method, number) {
+                            (catalog::IndexMethod::Hash, 1) if !unary => Some("hash function 1 must have one argument"),
+                            (catalog::IndexMethod::Hash, 1) if result != Oid::INT4 => Some("hash function 1 must return integer"),
+                            (catalog::IndexMethod::Hash, 2) if unary => Some("hash function 2 must have two arguments"),
+                            (catalog::IndexMethod::Hash, 2) if result != Oid::INT8 => Some("hash function 2 must return bigint"),
+                            (catalog::IndexMethod::Btree, 1) if unary => Some("ordering comparison functions must have two arguments"),
+                            (catalog::IndexMethod::Btree, 1) if result != Oid::INT4 => Some("ordering comparison functions must return integer"),
+                            _ => None,
+                        };
+                        if let Some(message) = invalid {
+                            return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, message).into());
+                        }
+                        catalog::FamilyChange::AddSupport { left, right, number, function }
+                    }
+                })
+            }).collect::<error::Result<Vec<_>>>()?;
+            ddl.alter_operator_family(family, &changes)?;
+            Ok("ALTER OPERATOR FAMILY")
+        }
+        OperatorClassAction::DropOperator { number, left, right } => {
+            let strategy = i64::try_from(number).map_err(|_| sql_error::unsupported())?;
+            ddl.alter_operator_family(family_id(name)?, &[catalog::FamilyChange::DropOperator {
+                left: signature_type(resolver, left)?.oid(), right: signature_type(resolver, right)?.oid(), strategy,
+            }])?;
+            Ok("ALTER OPERATOR FAMILY")
+        }
         OperatorClassAction::Transfer { family, dest } => {
             let (object, tag) = if family {
                 let id = resolver.operator_family_oid(method, name)?.ok_or_else(|| {
@@ -192,7 +331,7 @@ pub(super) fn execute(
             Ok(tag)
         }
         OperatorClassAction::Create {
-            input,
+            input, family,
             default,
             members,
         } => {
@@ -202,6 +341,22 @@ pub(super) fn execute(
             for member in members {
                 if signature_type(resolver, member.left)? != input {
                     return Err(sql_error::unsupported());
+                }
+                if member.right.kind() == parser::NodeKind::Missing {
+                    let MemberObject::Function(function) = member.object else { return Err(sql_error::syntax()) };
+                    if method != catalog::IndexMethod::Hash || member.number != 1 || support.is_some() {
+                        return Err(sql_error::unsupported());
+                    }
+                    if let Some((a, b)) = member.pair {
+                        if signature_type(resolver, a)? != input || signature_type(resolver, b)? != input {
+                            return Err(sql_error::unsupported());
+                        }
+                    }
+                    let function = object_name(&function)?;
+                    let schema = (!function.schema.is_empty()).then_some(function.schema);
+                    support = Some(resolver.function_oid(schema, function.table, &[input.oid()])?
+                        .ok_or_else(|| catalog::Error::MissingMember("function", function.table.into()))?);
+                    continue;
                 }
                 let right = signature_type(resolver, member.right)?;
                 match member.object {
@@ -262,6 +417,7 @@ pub(super) fn execute(
             ddl.create_operator_class(
                 resolver.creation_target(name)?,
                 OperatorClassDefinition {
+                    family: family.as_ref().map(|f| family_id(object_name(f)?)).transpose()?,
                     input: input.oid(),
                     default,
                     method,
@@ -272,6 +428,10 @@ pub(super) fn execute(
             Ok("CREATE OPERATOR CLASS")
         }
         OperatorClassAction::Drop { family, if_exists } => {
+            if if_exists && !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+                super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
+                return Ok(if family { "DROP OPERATOR FAMILY" } else { "DROP OPERATOR CLASS" });
+            }
             let (tag, kind, oid) = if family {
                 (
                     "DROP OPERATOR FAMILY",

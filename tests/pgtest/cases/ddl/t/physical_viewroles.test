@@ -1,0 +1,32 @@
+--disable_query_log
+create role operator_test;
+create table requests(k int);
+insert into requests values(7);
+create table events(k int);
+create view route as select k from requests;
+--delimiter //
+create function send_update() returns trigger security definer language plpgsql as $$
+begin
+ insert into events values(new.k);
+ return new;
+end; $$//
+--delimiter ;
+create trigger send instead of update on route for each row execute function send_update();
+grant select on route to operator_test;
+set role operator_test;
+--error 42501
+explain(verbose,costs off,format json) update route set k=k+1;
+--error 42501
+explain(verbose,costs off,analyze,buffers off,timing off,summary off) update route set k=k+1;
+reset role;
+select count(*) from events;
+grant update on route to operator_test;
+set role operator_test;
+explain(verbose,costs off,format json) update route set k=k+1;
+explain(verbose,costs off,analyze,buffers off,timing off,summary off) update route set k=k+1;
+reset role;
+select * from events;
+drop view route;
+drop function send_update();
+drop table events,requests;
+drop role operator_test;

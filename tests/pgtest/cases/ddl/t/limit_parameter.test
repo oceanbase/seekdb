@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE input_limit (k int primary key);
+INSERT INTO input_limit VALUES(1),(2),(3);
+CREATE FUNCTION first_limit(bigint) RETURNS int LANGUAGE sql STABLE AS 'SELECT k FROM input_limit ORDER BY k LIMIT $1';
+SELECT first_limit(0) AS empty_result,first_limit(2) AS first_item,first_limit(NULL) AS unbounded;
+--error 2201W
+SELECT first_limit(-1);
+DROP FUNCTION first_limit(bigint);
+DROP TABLE input_limit;

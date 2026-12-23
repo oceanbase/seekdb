@@ -1,0 +1,26 @@
+--disable_query_log
+create role policy_writer;
+create table limits(k int, n int) partition by list(k);
+create table l1 partition of limits for values in(1);
+create table l2 partition of limits for values in(2);
+insert into limits values(1,4),(1,-2);
+alter table limits enable row level security;
+grant all on limits to policy_writer;
+create policy see_all on limits as permissive for select using(true);
+create policy positive on limits for update using(n>0) with check(n%2=0);
+create policy small on limits as restrictive for update using(true) with check(n<100);
+--kill
+--start
+set role policy_writer;
+--error 42501
+update limits set k=2,n=101;
+--error 42501
+update limits set k=2,n=100;
+update limits set k=2,n=80;
+delete from limits;
+--error 42501
+insert into limits values(1,8);
+select tableoid::regclass,* from limits order by n;
+reset role;
+drop table limits;
+drop role policy_writer;

@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TEMP TABLE items(id int PRIMARY KEY, price int, v int GENERATED ALWAYS AS (coalesce(price,77)) VIRTUAL, c int GENERATED ALWAYS AS (11) VIRTUAL);
+INSERT INTO items(id,price) VALUES (1,NULL),(2,20),(3,30);
+WITH changes AS (MERGE INTO items t USING (VALUES(1,5),(2,8),(4,NULL)) AS s(id,p) ON t.id=s.id
+ WHEN MATCHED AND s.id=1 THEN UPDATE SET price=s.p
+ WHEN MATCHED THEN DELETE
+ WHEN NOT MATCHED THEN INSERT(id,price) VALUES(s.id,s.p)
+ RETURNING WITH (OLD AS o,NEW AS n) coalesce(o.id,n.id) AS id, merge_action(),o.v,n.v,o.c,n.c,o,n)
+SELECT * FROM changes ORDER BY id;
+INSERT INTO items(id,price) VALUES(5,NULL) RETURNING old.v,old.c,new.v,new.c;
+DELETE FROM items WHERE id=1 RETURNING old.v,old.c,new.v,new.c;

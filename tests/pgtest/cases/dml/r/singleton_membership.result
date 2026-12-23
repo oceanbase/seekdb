@@ -1,0 +1,14 @@
+QUERY PLAN
+Result
+  Output: 17
+  Filter: (17 = 17)
+x
+17
+y	x
+23	17
+y	x
+x
+17
+x
+?column?
+99

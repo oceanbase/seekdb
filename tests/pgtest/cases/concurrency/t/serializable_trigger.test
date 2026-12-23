@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE requests(member int);
+CREATE TABLE roster(member int PRIMARY KEY, available bool);
+INSERT INTO roster VALUES(1,true),(2,true);
+--delimiter //
+CREATE FUNCTION leave_shift() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  others int;
+BEGIN
+  SELECT count(*) INTO others FROM roster WHERE available AND member <> NEW.member;
+  IF others > 0 THEN
+    UPDATE roster SET available=false WHERE member=NEW.member;
+  END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER keep_one AFTER INSERT ON requests
+  FOR EACH ROW EXECUTE FUNCTION leave_shift();
+--connect peer
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+INSERT INTO requests VALUES(1);
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+INSERT INTO requests VALUES(2);
+--switch peer
+COMMIT;
+--switch default
+--error 40001
+COMMIT;
+SELECT member FROM requests;
+SELECT member FROM roster WHERE available;
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+INSERT INTO requests VALUES(2);
+COMMIT;
+SELECT member FROM requests ORDER BY member;
+SELECT member FROM roster WHERE available;
+--disconnect peer
+DROP TABLE requests, roster;
+DROP FUNCTION leave_shift();

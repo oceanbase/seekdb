@@ -1,0 +1,33 @@
+--disable_query_log
+create temp table driver(k int primary key);
+create temp table bounds(k int primary key);
+create temp table targets(v bigint);
+create index targets_v on targets(v);
+insert into driver values(1),(2),(3),(4);
+insert into bounds values(1),(3);
+insert into targets values(-9223372036854775808),(-1),(0),(2),(2),(9223372036854775807),(null);
+select a.k,p.lim,t.v from driver a left join (select 0 lim,k from bounds) p on p.k=a.k
+ left join targets t on t.v>p.lim order by 1,3;
+select a.k,p.lim,t.v from driver a left join (select 0 lim,k from bounds) p on p.k=a.k
+ left join targets t on p.lim>=t.v order by 1,3;
+select a.k,t.v from driver a left join (select 9223372036854775807::bigint lim,k from bounds) p on p.k=a.k
+ left join targets t on t.v>p.lim order by 1,2;
+select a.k,t.v from driver a left join (select 0 lim,k from bounds) p on p.k=a.k
+ left join targets t on t.v<p.lim order by 1,2;
+set enable_memoize=off;
+select a.k,p.lim,t.v from driver a left join (select 0 lim,k from bounds) p on p.k=a.k
+ left join targets t on t.v>=p.lim order by 1,3;
+reset enable_memoize;
+create temp table keyed(v int primary key);
+insert into keyed values(-1),(0),(2),(3);
+explain (verbose,costs off)
+select a.k,p.lim,p.k,c.k,t.v from driver a left join (select 0 lim,k from bounds b) p on a.k=p.k
+ left join bounds c on false left join keyed t on t.v>p.lim;
+explain (analyze, costs off, buffers off, timing off, summary off)
+select a.k,p.lim,p.k,c.k,t.v from driver a left join (select 0 lim,k from bounds b) p on a.k=p.k
+ left join bounds c on false left join keyed t on t.v>p.lim;
+explain (analyze, verbose, format json, costs off, buffers off, timing off, summary off)
+select a.k,p.lim,p.k,c.k,t.v from driver a left join (select 0 lim,k from bounds b) p on a.k=p.k
+ left join bounds c on false left join keyed t on t.v>p.lim;
+select a.k,p.lim,p.k,c.k,t.v from driver a left join (select 0 lim,k from bounds b) p on a.k=p.k
+ left join bounds c on false left join keyed t on t.v>p.lim order by 1,5;

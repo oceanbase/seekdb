@@ -1,0 +1,24 @@
+QUERY PLAN
+Nested Loop
+  ->  Hash Left Join
+        Hash Cond: (a.y = b.x)
+        Filter: (b.x = b.y)
+        ->  Seq Scan on guard_rows a
+        ->  Hash
+              ->  Seq Scan on guard_rows b
+  ->  Seq Scan on guard_rows c
+x	x	u	v
+1	1	1	1
+1	1	1	2
+1	1	5	3
+1	1	NULL	4
+2	1	1	1
+2	1	1	2
+2	1	5	3
+2	1	NULL	4
+x	x	u	v
+1	1	1	1
+2	1	1	1
+x	x	u
+1	1	1
+2	1	1

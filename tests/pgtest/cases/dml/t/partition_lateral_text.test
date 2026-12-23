@@ -1,0 +1,20 @@
+--disable_query_log
+set enable_partitionwise_join=on;
+create table labels(k int, flag int, label varchar) partition by range(k);
+create table labels_lo partition of labels for values from (0) to (10);
+create table labels_hi partition of labels for values from (10) to (20);
+insert into labels values (1,0,'same'),(2,1,'same'),(3,0,'Same'),(4,0,null),(10,0,'same'),(11,0,'orphan'),(12,0,null),(13,0,repeat('x',250)),(14,0,repeat('x',250));
+create table refs(k int, tag int) partition by range(k);
+create table refs_hi partition of refs for values from (10) to (20);
+create table refs_lo partition of refs for values from (0) to (10);
+insert into refs values (1,1),(1,2),(3,5),(4,8),(10,10),(12,6),(13,7);
+analyze labels;
+analyze refs;
+select d.k,s.k,s.tag from labels d left join lateral
+(select l.k,r.tag,l.flag,l.label,least(d.k,l.k,r.k) low from labels l join refs r on l.k=r.k) s
+on d.label=s.label where (d.flag+coalesce(s.flag,0))=0 order by d.k,s.k,s.tag;
+select d.k,s.k,s.tag,s.low from labels d left join lateral
+(select l.k,r.tag,l.flag,l.label,least(d.k,l.k,r.k) low from labels l join refs r on l.k=r.k) s
+on d.label=s.label where (d.flag+coalesce(s.flag,0))=0 order by d.k,s.k,s.tag;
+drop table labels,refs;
+reset enable_partitionwise_join;

@@ -1,0 +1,60 @@
+--disable_query_log
+BEGIN;
+CREATE SEQUENCE sp_one CACHE 1;
+CREATE SEQUENCE sp_three START 11 CACHE 3;
+CREATE TABLE sp_rows(id int GENERATED ALWAYS AS IDENTITY (START 101 CACHE 3) PRIMARY KEY, note int);
+SAVEPOINT s;
+SELECT nextval('sp_one') AS single_id, nextval('sp_three') AS cached_id;
+INSERT INTO sp_rows(note) VALUES(1) RETURNING id;
+ROLLBACK TO s;
+SELECT currval('sp_one') AS single_id, currval('sp_three') AS cached_id;
+SELECT last_value, is_called FROM sp_one;
+SELECT last_value, is_called FROM sp_three;
+SELECT last_value, is_called FROM sp_rows_id_seq;
+-- Refill the entire cached range. Reusing 101 violates the identity contract
+-- even though the row that took it has rolled back.
+SELECT nextval('sp_one') AS single_id, nextval('sp_three') AS cached_id FROM generate_series(1,3);
+INSERT INTO sp_rows(note) VALUES(2),(3),(4) RETURNING id;
+-- Refill under a second savepoint, then commit without another nextval
+-- that could accidentally persist a lost reservation.
+SAVEPOINT last_range;
+SELECT nextval('sp_one') AS single_id;
+SELECT nextval('sp_three') AS cached_id FROM generate_series(1,3);
+INSERT INTO sp_rows(note) VALUES(-1),(-2),(-3) RETURNING id;
+ROLLBACK TO last_range;
+COMMIT;
+SELECT last_value, is_called FROM sp_one;
+SELECT last_value, is_called FROM sp_three;
+SELECT last_value, is_called FROM sp_rows_id_seq;
+SELECT nextval('sp_three') AS cached_id;
+-- Private DDL commits the actual cache boundary without extra WAL steps.
+--kill
+--start
+SELECT nextval('sp_one') AS single_id, nextval('sp_three') AS cached_id;
+INSERT INTO sp_rows(note) VALUES(5) RETURNING id;
+BEGIN;
+ALTER SEQUENCE sp_one RESTART WITH 21;
+ALTER SEQUENCE sp_three RESTART WITH 31;
+ALTER TABLE sp_rows ALTER COLUMN id RESTART WITH 201;
+SAVEPOINT s;
+SELECT nextval('sp_one') AS single_id, nextval('sp_three') AS cached_id;
+INSERT INTO sp_rows(note) VALUES(6) RETURNING id;
+ROLLBACK TO s;
+SELECT nextval('sp_one') AS single_id, nextval('sp_three') AS cached_id FROM generate_series(1,3);
+INSERT INTO sp_rows(note) VALUES(7),(8),(9) RETURNING id;
+SAVEPOINT reset;
+SELECT setval('sp_one', 61, false);
+ROLLBACK TO reset;
+SELECT last_value, is_called FROM sp_one;
+SELECT nextval('sp_one') AS reset_id;
+COMMIT;
+SELECT last_value, is_called FROM sp_one;
+SELECT last_value, is_called FROM sp_three;
+SELECT last_value, is_called FROM sp_rows_id_seq;
+--kill
+--start
+SELECT nextval('sp_one') AS single_id, nextval('sp_three') AS cached_id;
+INSERT INTO sp_rows(note) VALUES(10);
+SELECT note, id FROM sp_rows ORDER BY note;
+DROP TABLE sp_rows;
+DROP SEQUENCE sp_one, sp_three;

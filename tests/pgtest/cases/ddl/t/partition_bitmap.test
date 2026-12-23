@@ -1,0 +1,35 @@
+--disable_query_log
+create table tree(a int, b text, tags int[]) partition by range(a);
+create table part(tags int[], a int, b text);
+alter table tree attach partition part default;
+insert into tree select i, case when i%4=0 then 'abcd' when i%2=1 then 'aaa' else 'zzz' end, array[i%3,42,i%3] from generate_series(1,140) i;
+insert into tree values(141, null, null),(142,'zzz',array[]::int[]),(143,'aaa',array[42,null]);
+set enable_seqscan=off;
+create index ranges on tree using brin(b);
+--kill
+--start
+explain (costs off) select * from tree where b='abcd';
+select count(*) as total, min(a) as lo, max(a) as hi from tree where b='abcd';
+select a from tree where b='bbb';
+drop index ranges;
+create index prefixes on tree using spgist(b);
+explain (costs off) select * from tree where b='abcd';
+select count(*) as total, min(a) as lo, max(a) as hi from tree where b='abcd';
+create index elems on tree using gin(tags);
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select * from tree where tags @> array[42,1];
+explain (costs off) select * from tree where tags @> array[42];
+select count(*) as total from tree where tags @> array[42];
+select count(*) as total from tree where tags @> array[42,1];
+update tree set b='abcd',tags=array[42,1,42] where a=142;
+delete from tree where a=4;
+--kill
+--start
+select count(*) as total from tree where tags @> array[42,1];
+select count(*) as total from tree where b='abcd';
+select c.relname,c.relam,i.indclass,a.atttypid from pg_class c join pg_index i on i.indexrelid=c.oid join pg_attribute a on a.attrelid=c.oid and a.attnum=1 where i.indrelid='part'::regclass order by c.relname;
+begin;
+delete from tree where tags @> array[42,1];
+select count(*) as total from tree where tags @> array[42];
+rollback;
+select count(*) as total from tree where tags @> array[42];
+drop table tree;

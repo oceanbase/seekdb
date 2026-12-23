@@ -1,0 +1,21 @@
+n	raw_n	missing
+4	2	NULL
+original
+[1e1000]
+id	n
+1	0
+2	2
+key	value
+a	quote
+b	12345678901234567890123456789
+aa	[2, 3]
+zz	NULL
+ccc	{"x": true}
+jsonb_object_keys
+a
+b
+long
+n
+0
+n
+0

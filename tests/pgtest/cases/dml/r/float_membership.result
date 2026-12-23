@@ -1,0 +1,43 @@
+QUERY PLAN
+Result
+  Filter: (ANY (x = "*VALUES*".column1))
+  ->  Seq Scan on numbers
+  SubPlan any_1
+    ->  Hash
+          ->  Materialize
+                ->  Values Scan on "*VALUES*"
+QUERY PLAN
+Result (actual rows=3.00 loops=1)
+  Filter: (ANY (x = "*VALUES*".column1))
+  Rows Removed by Filter: 4
+  ->  Seq Scan on numbers (actual rows=7.00 loops=1)
+  SubPlan any_1
+    ->  Hash (actual rows=2.00 loops=1)
+          ->  Materialize (actual rows=4.00 loops=1)
+                ->  Values Scan on "*VALUES*" (actual rows=4.00 loops=1)
+id
+1
+2
+3
+id
+5
+6
+id
+4
+id
+id
+1
+2
+id
+1
+2
+3
+id
+2
+id
+3
+4
+id
+1
+6
+id

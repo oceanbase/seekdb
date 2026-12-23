@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE driver(k int);
+CREATE TABLE delta(k int);
+INSERT INTO delta VALUES (99);
+--delimiter //
+CREATE FUNCTION keep_delta() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_ARGV[0]='view' THEN CREATE VIEW named_view AS SELECT * FROM delta;
+  ELSIF TG_ARGV[0]='missing' THEN CREATE VIEW invalid_view AS SELECT * FROM changed_rows;
+  ELSIF TG_ARGV[0]='matview' THEN EXECUTE 'CREATE MATERIALIZED VIEW invalid_mat AS SELECT * FROM delta';
+  ELSE
+    CREATE TABLE snapshot_delta AS SELECT * FROM delta;
+    CREATE VIEW stored_source AS SELECT * FROM public.delta;
+  END IF;
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER capture AFTER INSERT ON driver REFERENCING NEW TABLE AS delta FOR EACH STATEMENT EXECUTE FUNCTION keep_delta('view');
+INSERT INTO driver VALUES (1);
+CREATE OR REPLACE TRIGGER capture AFTER INSERT ON driver REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION keep_delta('missing');
+--error 42P01
+INSERT INTO driver VALUES (10);
+CREATE OR REPLACE TRIGGER capture AFTER INSERT ON driver REFERENCING NEW TABLE AS delta FOR EACH STATEMENT EXECUTE FUNCTION keep_delta('matview');
+--error 0A000
+INSERT INTO driver VALUES (2);
+SELECT count(*) FROM pg_class WHERE relname IN ('invalid_view','invalid_mat');
+CREATE OR REPLACE TRIGGER capture AFTER INSERT ON driver REFERENCING NEW TABLE AS delta FOR EACH STATEMENT EXECUTE FUNCTION keep_delta('snapshot');
+INSERT INTO driver VALUES(3),(4);
+--kill
+--start
+SELECT * FROM snapshot_delta ORDER BY k;
+SELECT * FROM named_view;
+SELECT * FROM stored_source;
+SELECT * FROM driver ORDER BY k;
+DROP VIEW named_view,stored_source;
+DROP TABLE snapshot_delta,driver,delta;
+DROP FUNCTION keep_delta();

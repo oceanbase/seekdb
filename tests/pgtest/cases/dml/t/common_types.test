@@ -1,0 +1,34 @@
+--disable_query_log
+--enable_command_tag
+-- Expected failures include both SQLSTATE and the primary diagnostic in the result.
+--disable_abort_on_error
+--enable_metadata
+select null union select null union select 1;
+select case 1 when 1 then true end;
+select '1' + 1;
+select coalesce(null,1);
+select null::int union select null union select 1 order by 1;
+select 'a' union select 'b' union select 1;
+values (null),(null),(1);
+select 1 union all select 2::bigint union all select 3.5;
+select 1::numeric(8,2) union all select 2::numeric(8,2);
+select coalesce(null, 1::int2, 2::int8);
+select case when null then 1 else 2::int8 end;
+select array[null,1,2] as items;
+select 1 where array[1,2];
+select '12'::int4 + 1;
+select array_append(array[1::smallint], 65000);
+select array_append(array[1], 65000::bigint);
+select array_cat(array[1],array[2::bigint]);
+select array_append(array[1],null);
+select array_prepend(3::bigint,array[1]);
+select array_append(null,1);
+select array[1,2] || array[3::bigint];
+select 1::bigint || array[2];
+select 'x'::int where false;
+select '65537'::smallint limit 0;
+select coalesce(1,'x');
+select case when true then 1 else 'x' end;
+select case when true then 1 else false end;
+select 1 where coalesce(null,1);
+--enable_abort_on_error

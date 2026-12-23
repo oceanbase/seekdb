@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE ROLE metadata_reader;
+CREATE TABLE inventory(k int PRIMARY KEY, n int);
+CREATE TABLE item(k int REFERENCES inventory);
+CREATE VIEW sale AS SELECT * FROM inventory;
+--delimiter //
+CREATE FUNCTION collect_item() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$//
+--delimiter ;
+CREATE TRIGGER "first" BEFORE INSERT OR UPDATE ON inventory FOR EACH ROW EXECUTE FUNCTION collect_item('a''b');
+CREATE TRIGGER next BEFORE UPDATE OF n ON inventory FOR EACH ROW WHEN (NEW.n>0) EXECUTE FUNCTION collect_item();
+CREATE TRIGGER count_items AFTER UPDATE ON inventory REFERENCING OLD TABLE AS was NEW TABLE AS now FOR EACH STATEMENT EXECUTE FUNCTION collect_item();
+CREATE TRIGGER cleared AFTER TRUNCATE ON inventory EXECUTE FUNCTION collect_item();
+CREATE TRIGGER place INSTEAD OF INSERT ON sale FOR EACH ROW EXECUTE FUNCTION collect_item();
+ALTER TABLE inventory DISABLE TRIGGER next;
+--kill
+--start
+SELECT trigger_catalog=current_database() AS current_db,trigger_schema,trigger_name,event_manipulation,event_object_catalog=trigger_catalog AS same_db,event_object_schema,event_object_table,action_order,action_condition,action_statement,action_orientation,action_timing,action_reference_old_table,action_reference_new_table,action_reference_old_row,action_reference_new_row,created FROM information_schema.triggers WHERE event_object_table IN ('inventory','item','sale') ORDER BY 3,4;
+GRANT SELECT ON inventory TO metadata_reader;
+SET ROLE metadata_reader;
+SELECT count(*) FROM information_schema.triggers WHERE event_object_table='inventory';
+RESET ROLE;
+GRANT UPDATE(n) ON inventory TO metadata_reader;
+GRANT TRIGGER ON sale TO metadata_reader;
+SET ROLE metadata_reader;
+SELECT trigger_name,event_manipulation,action_order,action_condition FROM information_schema.triggers WHERE event_object_table IN ('inventory','sale') ORDER BY 1,2;
+RESET ROLE;
+DROP VIEW sale;
+DROP TABLE item,inventory;
+DROP FUNCTION collect_item();
+DROP ROLE metadata_reader;

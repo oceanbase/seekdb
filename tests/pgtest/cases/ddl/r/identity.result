@@ -16,13 +16,13 @@ id	n	v
 1	16	one
 2	12	two
 4	100	NULL
-5	18	NULL
+34	76	NULL
 id	n	v
 1	16	one
 2	12	two
 4	100	NULL
-5	18	NULL
-6	20	NULL
+34	76	NULL
+35	78	NULL
 99	101	NULL
 relname
 tickets_id_seq

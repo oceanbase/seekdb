@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TABLE projected_input(k int PRIMARY KEY, v text DEFAULT 'def', flags int[]);
+--error 42601
+INSERT INTO projected_input(k,v) VALUES(1);
+--error 42601
+INSERT INTO projected_input(k) VALUES(DEFAULT, DEFAULT);
+PREPARE mixed(int,text) AS INSERT INTO projected_input(k,v) VALUES (($1+1),DEFAULT),((SELECT $1),$2) RETURNING k,v;
+EXECUTE mixed(8,'two');
+DEALLOCATE mixed;
+INSERT INTO projected_input(k,flags[(SELECT 2)],flags[3]) VALUES(11,100,101),(12,102,103) RETURNING *;
+--error 21000
+INSERT INTO projected_input(k,v) VALUES(20,'ok'),(21,(SELECT x FROM (VALUES('x'),('y')) a(x)));
+SELECT * FROM projected_input ORDER BY k;
+DROP TABLE projected_input;

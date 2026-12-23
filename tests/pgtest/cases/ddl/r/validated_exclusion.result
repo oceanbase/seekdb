@@ -1,33 +1,30 @@
 QUERY PLAN
-Append
-  ->  Seq Scan on events_base events_base_1
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
-  ->  Seq Scan on events_old events_base_2
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
-  ->  Seq Scan on events_new events_base_3
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
+Result
+  Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
+  ->  Append
+        ->  Seq Scan on events_base events_base_1
+        ->  Seq Scan on events_old events_base_2
+        ->  Seq Scan on events_new events_base_3
 QUERY PLAN
-Append
-  ->  Seq Scan on events_base events_base_1
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
-  ->  Seq Scan on events_new events_base_2
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
+Result
+  Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
+  ->  Append
+        ->  Seq Scan on events_base events_base_1
+        ->  Seq Scan on events_new events_base_3
 QUERY PLAN
-Append
-  ->  Seq Scan on events_base events_base_1
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
-  ->  Seq Scan on events_old events_base_2
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
-  ->  Seq Scan on events_new events_base_3
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
+Result
+  Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
+  ->  Append
+        ->  Seq Scan on events_base events_base_1
+        ->  Seq Scan on events_old events_base_2
+        ->  Seq Scan on events_new events_base_3
 QUERY PLAN
-Append
-  ->  Seq Scan on events_base events_base_1
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
-  ->  Seq Scan on events_old events_base_2
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
-  ->  Seq Scan on events_new events_base_3
-        Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
+Result
+  Filter: ((d >= '10-01-2003'::date) AND (d <= '10-31-2003'::date))
+  ->  Append
+        ->  Seq Scan on events_base events_base_1
+        ->  Seq Scan on events_old events_base_2
+        ->  Seq Scan on events_new events_base_3
 conname	coninhcount	convalidated	definition
 events_base_d_check	1	f	CHECK (d >= '01-01-2000'::date AND d <= '12-31-2009'::date) NOT VALID
 old_dates	0	t	CHECK (d >= '01-01-2001'::date AND d <= '12-31-2001'::date)

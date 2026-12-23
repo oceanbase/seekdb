@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE counters(k int PRIMARY KEY, n int, fired boolean);
+INSERT INTO counters VALUES(1,1,false);
+INSERT INTO counters VALUES(1,1,false) ON CONFLICT (k) DO UPDATE SET n=counters.n+1,fired=counters.n+1>=3 RETURNING n,fired;
+UPDATE counters SET n=n+1, fired=n+1>=4 RETURNING n,fired;
+INSERT INTO counters VALUES(1,1,false) ON CONFLICT (k) DO UPDATE SET fired=counters.n+1>=5,n=counters.n+1 RETURNING n,fired;
+DROP TABLE counters;

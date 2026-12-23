@@ -35,6 +35,9 @@ type Name = &'static str;
 const CRATES: &[Crate] = &[
     member("server"),
     member("wasm_runtime").used_by(&["sql"]),
+    member("plpgsql").used_by(&["server"]),
+    member("sql_spi").used_and_exposed_by(&["plpgsql", "sql"]).used_by(&["server"]),
+    member("parser").used_by(&["plpgsql", "sql", "server"]).used_and_exposed_by(&["binding"]),
     member("sql").used_by(&["server"])
         .private(&[
             member("sql_session").used_by(&["binding", "scalar", "executor", "codegen"]).used_and_exposed_by(&["sql_function"]),
@@ -46,10 +49,9 @@ const CRATES: &[Crate] = &[
             member("optimizer").used_and_exposed_by(&["codegen"]),
             member("rewrite"),
             member("binding"),
-            member("parser").used_and_exposed_by(&["binding"]),
         ]),
     member("ddl").used_by(&["sql"]),
-    member("catalog").used_by(&["sql"]).used_and_exposed_by(&["ddl"]),
+    member("catalog").used_by(&["sql"]).used_and_exposed_by(&["binding", "ddl"]),
     member("row_store").used_by(&["sql", "ddl", "catalog"]),
 
     member("engine").used_by(&["sql", "kv"])
@@ -63,7 +65,7 @@ const CRATES: &[Crate] = &[
     member("local"),
 
     member("storage_row")
-        .used_by(&["ddl", "kv", "sql"])
+        .used_by(&["binding", "ddl", "kv", "sql"])
         .used_and_exposed_by(&[
             "catalog", "catalog_storage", "engine", "row_format", "row_store", "storage", "transaction",
         ]),
@@ -71,32 +73,32 @@ const CRATES: &[Crate] = &[
         .used_by(&["server"])
         .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
-        .used_by(&["binding", "codegen", "executor", "optimizer", "server"])
-        .used_and_exposed_by(&["scalar", "sql"]),
+        .used_by(&["plpgsql", "binding", "codegen", "executor", "optimizer", "server"])
+        .used_and_exposed_by(&["sql_spi", "scalar", "sql", "sql_function"]),
     member("catalog_storage")
-        .used_by(&["kv", "sql"])
+        .used_by(&["binding", "kv", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),
     member("catalog_types")
         .used_by(&["executor", "optimizer", "rewrite", "sql"])
         .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "query", "row_format", "row_store"]),
     member("row_format")
-        .used_by(&["sql"])
+        .used_by(&["binding", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("values")
-        .used_by(&["binding", "ddl", "server"])
-        .used_and_exposed_by(&["catalog", "codegen", "executor", "row_format", "row_store", "scalar", "sql", "sql_function"]),
+        .used_by(&["plpgsql", "binding", "ddl", "server"])
+        .used_and_exposed_by(&["sql_spi", "catalog", "codegen", "executor", "row_format", "row_store", "scalar", "sql", "sql_function"]),
     member("query")
         .used_by(&["sql"])
         .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
-        .used_by(&["row_store", "server"])
-        .used_and_exposed_by(&[
+        .used_by(&["plpgsql", "row_store", "server"])
+        .used_and_exposed_by(&["sql_spi",
             "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
             "parser", "query", "rewrite", "row_format", "scalar", "sql", "sql_function", "values",
         ]),
     member("charset")
         .used_by(&[
-            "catalog", "codegen", "ddl", "executor", "optimizer", "parser", "rewrite",
+            "catalog", "codegen", "ddl", "executor", "optimizer", "parser", "plpgsql", "sql_spi", "rewrite",
             "row_format", "row_store", "server", "sql_function", "variables",
         ])
         .used_and_exposed_by(&[
@@ -114,27 +116,27 @@ const CRATES: &[Crate] = &[
     member("spatial_covering"),
 
     member("error")
-        .used_by(&["codegen", "executor", "kv", "optimizer", "scalar", "server", "storage"])
-        .used_and_exposed_by(&[
+        .used_by(&["plpgsql", "codegen", "executor", "kv", "optimizer", "scalar", "server", "sql_function", "storage"])
+        .used_and_exposed_by(&["sql_spi",
             "binding", "catalog", "catalog_storage", "ddl", "engine", "row_format",
             "row_store", "sql", "sql_error", "storage_row", "transaction", "wal",
         ]),
     member("io_types")
         .used_by(&["logger", "server", "sql", "wal"])
         .used_and_exposed_by(&["engine", "file_io", "kv", "storage"]),
-    member("checksum").used_by(&["kv", "storage", "transaction", "wal"]),
-    member("compression").used_by(&["storage"]),
+    member("checksum").used_by(&["kv", "sql_function", "storage", "transaction", "wal"]),
+    member("compression").used_by(&["row_format", "sql_function", "storage"]),
     member("file_io")
         .used_by(&["engine", "kv", "logger", "wal"])
         .used_and_exposed_by(&["storage"]),
-    member("json").used_by(&["sql_function"]),
+    member("json").used_by(&["row_format", "scalar", "sql", "sql_function", "values"]),
     member("logger").used_by(&["engine", "server", "variable_types"]),
-    member("math"),
+    member("math").used_by(&["sql_function"]),
     member("number_parser"),
     member("path_utils"),
-    member("uuid_generator"),
+    member("uuid_generator").used_by(&["sql_function"]),
     member("vector_kernels"),
-    member("xml_parser"),
+    member("xml_parser").used_by(&["sql_function"]),
 ];
 
 struct Crate {
@@ -278,6 +280,23 @@ fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
     if !remaining.is_empty() {
         return Err(format!("register {remaining:?} in tools/arch/check_arch.rs").into());
     }
+
+    rule("only server startup may link the PL/pgSQL interpreter")
+        .modules(any_of(["plpgsql", "plpgsql::**"]))
+        .must_only_be_used_by(any_of(["plpgsql", "plpgsql::**", "server::instance"]))
+        .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::DevDependency, Kind::TransitiveDependency])
+        .except_in_test_code()
+        .verify(workspace)?;
+
+    rule("procedural compilation and execution consume SQL through SPI")
+        .modules(any_of([
+            "plpgsql", "plpgsql::compile", "plpgsql::compile::**", "plpgsql::exec",
+            "plpgsql::exec::**", "plpgsql::params", "plpgsql::datum", "plpgsql::trigger",
+        ]))
+        .must_not_use(any_of(["parser", "parser::**"]))
+        .ignoring_kinds([Kind::Dependency, Kind::BuildDependency, Kind::DevDependency, Kind::TransitiveDependency])
+        .except_in_test_code()
+        .verify(workspace)?;
 
     for provider in members() {
         let name = provider.name;

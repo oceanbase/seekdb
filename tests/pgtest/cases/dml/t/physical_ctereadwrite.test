@@ -1,0 +1,13 @@
+--disable_query_log
+create temp table dst(k int primary key,v int);
+create temp table src(k int, v int);
+insert into src values(1,10),(2,20),(3,30);
+explain (costs off,verbose) with incoming as materialized (select * from src where k<3) insert into dst select * from incoming returning k;
+explain (costs off,verbose,format json) with incoming as materialized (select * from src where k<3) insert into dst select * from incoming returning k;
+explain (costs off,verbose,analyze,format json,buffers off,timing off,summary off) with incoming as materialized (select * from src where k<3) insert into dst select * from incoming returning k;
+select * from dst order by k;
+explain (costs off,verbose) with incoming as materialized (select * from src where k=1) update dst d set v=d.v+i.v from incoming i where d.k=i.k returning d.k,d.v;
+explain (costs off,verbose,format json) with incoming as materialized (select * from src where k=1) update dst d set v=d.v+i.v from incoming i where d.k=i.k returning d.k,d.v;
+explain (costs off,verbose,analyze,format json,buffers off,timing off,summary off) with incoming as materialized (select * from src where k=1) update dst d set v=d.v+i.v from incoming i where d.k=i.k returning d.k,d.v;
+select * from dst order by k;
+drop table src,dst;

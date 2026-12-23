@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE multi_key(id int UNIQUE, f text UNIQUE);
+INSERT INTO multi_key VALUES (1,'a'),(2,'b');
+INSERT INTO multi_key VALUES (1,'b') ON CONFLICT (f) DO NOTHING;
+INSERT INTO multi_key VALUES (1,'b') ON CONFLICT (f) DO UPDATE SET f=excluded.f RETURNING *;
+--error 23505
+INSERT INTO multi_key VALUES (1,'c') ON CONFLICT (f) DO NOTHING;
+--error 23505
+INSERT INTO multi_key VALUES (2,'a') ON CONFLICT (f) DO UPDATE SET id=excluded.id;
+SELECT * FROM multi_key ORDER BY id;
+DROP TABLE multi_key;
+CREATE TABLE partial_keys(a bigint, b bigint);
+CREATE UNIQUE INDEX by_a ON partial_keys(coalesce(a,0));
+CREATE UNIQUE INDEX by_b ON partial_keys(b) WHERE coalesce(a,1)>0;
+INSERT INTO partial_keys VALUES(1,2);
+INSERT INTO partial_keys VALUES(1,2) ON CONFLICT (b) WHERE coalesce(a,1)>0 DO NOTHING;
+INSERT INTO partial_keys VALUES(1,2) ON CONFLICT (b) WHERE coalesce(a,1)>1 DO NOTHING;
+--error 42P10
+INSERT INTO partial_keys VALUES(1,2) ON CONFLICT (b) WHERE coalesce(a,1)>=0 DO NOTHING;
+INSERT INTO partial_keys AS p VALUES(1,2) ON CONFLICT (b) WHERE coalesce(a,1)>0 AND p.b=11 DO NOTHING;
+DROP TABLE partial_keys;
+CREATE TABLE slices(a int UNIQUE, b text) PARTITION BY LIST(a);
+CREATE TABLE slice_a PARTITION OF slices (b UNIQUE) FOR VALUES IN (1,2);
+INSERT INTO slices VALUES(1,'a');
+INSERT INTO slices VALUES(1,'a') ON CONFLICT(a) DO NOTHING;
+INSERT INTO slices VALUES(1,'a') ON CONFLICT(a) DO UPDATE SET b=excluded.b RETURNING *;
+INSERT INTO slices VALUES(1,'a') ON CONFLICT(a) DO SELECT RETURNING *;
+INSERT INTO slice_a VALUES(1,'a') ON CONFLICT(a) DO NOTHING;
+--error 23505
+INSERT INTO slices VALUES(2,'a') ON CONFLICT(a) DO NOTHING;
+SELECT * FROM slices ORDER BY a;
+DROP TABLE slices;

@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE jobs(id int PRIMARY KEY, team int);
+CREATE TABLE teams(id int PRIMARY KEY, name text);
+CREATE TABLE permits(job int, team int, active boolean);
+INSERT INTO jobs VALUES(1,10),(2,10),(3,20),(4,99);
+INSERT INTO teams VALUES(10,'X'),(20,'Y');
+INSERT INTO permits VALUES(1,10,true),(1,10,true),(2,20,true),(3,20,false);
+SELECT j.id,t.name FROM jobs j LEFT JOIN teams t ON t.id=j.team AND EXISTS(SELECT 1 FROM permits p WHERE p.job=j.id AND p.team=t.id AND p.active) ORDER BY j.id;
+SELECT j.id,t.name FROM jobs j JOIN teams t ON t.id=j.team AND NOT EXISTS(SELECT 1 FROM permits p WHERE p.job=j.id AND p.team=t.id AND p.active) ORDER BY j.id;
+SELECT j.id,t.name,(SELECT count(*) FROM permits a WHERE a.job=j.id) AS allowed FROM jobs j LEFT JOIN teams t ON t.id=j.team AND EXISTS(SELECT 1 FROM permits p WHERE p.job=j.id AND p.team=t.id AND p.active) WHERE NOT EXISTS (SELECT 1 FROM permits x WHERE x.job=j.id AND NOT x.active) ORDER BY j.id;
+SELECT j.id,t.name FROM jobs j LEFT JOIN teams t ON t.id=j.team AND EXISTS(SELECT 1 FROM permits p WHERE p.team=t.id) AND NOT EXISTS(SELECT 1 FROM permits b WHERE b.job=j.id AND b.team=t.id) ORDER BY j.id;
+SELECT j.id,t.name FROM jobs j RIGHT JOIN teams t ON t.id=j.team AND EXISTS(SELECT 1 FROM permits p WHERE p.job=j.id AND p.team=t.id AND p.active) ORDER BY t.id;
+SELECT j.id,t.name FROM jobs j LEFT JOIN teams t ON t.id=j.team AND EXISTS(SELECT 1 FROM permits p WHERE p.team=t.id LIMIT 0) ORDER BY j.id;
+--error 22012
+SELECT j.id FROM jobs j JOIN teams t ON t.id=j.team AND EXISTS (SELECT 1 FROM permits p WHERE p.job=j.id AND 1/(p.job-j.id)>0);
+DROP TABLE jobs,teams,permits;

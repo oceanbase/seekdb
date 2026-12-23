@@ -17,7 +17,7 @@
 use super::Error;
 use sql_types::Oid;
 use std::{cmp::Ordering, sync::Arc};
-use values::Decimal;
+use super::component::{append_record, append_records};
 
 #[derive(Clone, PartialEq)]
 pub struct RecordKey {
@@ -66,45 +66,38 @@ impl RecordKey {
     }
 
     pub(super) fn append(&self, key: &mut Vec<u8>, record: &[u8]) -> Result<(), Error> {
-        if !self.array {
-            return self.append_record(key, record);
+        if self.array {
+            append_records(key, record, &self.fields)
+        } else {
+            append_record(key, record, &self.fields)
         }
-        let text = std::str::from_utf8(record).map_err(|_| Error::InvalidRow)?;
-        let array =
-            sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
-        values::order_key::append_array(key, &array, |key, value| {
-            self.append_record(key, value.as_bytes())
-        })
     }
 
-    fn append_record(&self, key: &mut Vec<u8>, record: &[u8]) -> Result<(), Error> {
-        let values = values::record::parse(record).map_err(|_| Error::InvalidRow)?;
-        if values.len() != self.fields.len() {
+    /// A GIN posting is per distinct element, independent of its position
+    /// and the array lower bound. Reserve separate keys for nulls and empties.
+    pub(super) fn postings(&self, bytes: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Error> {
+        if !self.array {
             return Err(Error::InvalidRow);
         }
-        for (field, ty) in values.into_iter().zip(self.fields.iter()) {
-            let Some(bytes) = field else {
-                key.push(1);
-                continue;
-            };
-            key.push(0);
-            match *ty {
-                Oid::INT2 | Oid::INT4 | Oid::INT8 => {
-                    let n = std::str::from_utf8(&bytes)
-                        .ok()
-                        .and_then(|s| s.parse::<i64>().ok())
-                        .ok_or(Error::InvalidRow)?;
-                    key.extend_from_slice(&crate::key(n));
-                }
-                Oid::NUMERIC => {
-                    let n = Decimal::from_sql_text(&bytes).map_err(|_| Error::InvalidRow)?;
-                    super::decimal_key(key, &n);
-                }
-                // Canonical bool (f/t) and bytea (fixed prefix, lowercase hex)
-                // sort in byte order, as do text fields under C collation.
-                _ => super::append_bytes(key, &bytes),
-            }
+        let Some(bytes) = bytes else { return Ok(vec![vec![3]]) };
+        let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+        let array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
+        if array.elements.is_empty() {
+            return Ok(vec![vec![2]]);
         }
-        Ok(())
+        let mut keys = Vec::with_capacity(array.elements.len());
+        for element in array.elements {
+            let mut key = Vec::new();
+            if let Some(value) = element {
+                key.push(0);
+                append_record(&mut key, value.as_bytes(), &self.fields)?;
+            } else {
+                key.push(1);
+            }
+            keys.push(key);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        Ok(keys)
     }
 }

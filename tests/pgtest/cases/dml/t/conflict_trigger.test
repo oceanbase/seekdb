@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE allocations(id int PRIMARY KEY, label text, amount int);
+CREATE UNIQUE INDEX seats ON allocations(lower(label));
+--delimiter //
+CREATE FUNCTION bump_amount() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.amount := NEW.amount + 1;
+    RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER bump BEFORE UPDATE ON allocations FOR EACH ROW EXECUTE FUNCTION bump_amount();
+INSERT INTO allocations VALUES(1,'AB',3) ON CONFLICT(id) DO NOTHING RETURNING id;
+INSERT INTO allocations VALUES(2,'ab',8) ON CONFLICT(lower(label)) DO NOTHING RETURNING id;
+INSERT INTO allocations SELECT 3,'CD',4 ON CONFLICT(lower(label)) DO NOTHING RETURNING id;
+SELECT * FROM allocations ORDER BY id;
+UPDATE allocations SET amount=10 WHERE id=1 RETURNING amount;
+DROP TABLE allocations;
+DROP FUNCTION bump_amount();

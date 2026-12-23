@@ -19,8 +19,65 @@ use ::sql_types::postgres::routines::ProcedureKind;
 use ::sql_types::Oid as TypeOid;
 
 impl<C: Catalog> Context<'_, C> {
+    fn function_source(
+        &mut self, argument: &mut Expr, columns: &mut Vec<Vec<u8>>, ordinality: bool,
+    ) -> Result<Slot, Error<C::Error>> {
+        if let Expr::Call { function: function @ Function::Sql { .. }, sql, operands, return_type, .. } = argument {
+            let children = self.call_operands(function, sql, operands, return_type, true)?;
+            self.expressions(children)?;
+        } else {
+            self.expr(argument)?;
+        }
+        let fields = argument.output_fields();
+        let width = fields.len().max(1) + usize::from(ordinality);
+        if let Some(ty) = argument.sql_type().filter(|ty| ty.is_composite() && !fields.is_empty()) {
+            if ordinality { return Err(Error::Unsupported); }
+            let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
+            if record.slots.iter().flatten().map(SqlType::oid).ne(fields.iter().map(|f| f.1)) {
+                return Err(Error::StaleDefinition);
+            }
+            // Keep aliases indexed by attnum on disk, even across holes.
+            let mut aliases = std::mem::take(columns).into_iter();
+            match self.direction {
+                Direction::Store => {
+                    if aliases.len() != width || aliases.as_slice().iter().any(Vec::is_empty) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    columns.extend(record.slots.iter().map(|ty|
+                        if ty.is_some() { aliases.next().unwrap() } else { Vec::new() }));
+                }
+                Direction::Load => {
+                    let mut names = fields.iter();
+                    for slot in &record.slots {
+                        let alias = aliases.next();
+                        if slot.is_some() {
+                            let name = names.next().ok_or(Error::InvalidDefinition)?.0;
+                            columns.push(alias.filter(|v| !v.is_empty()).unwrap_or_else(|| name.as_bytes().to_vec()));
+                        }
+                    }
+                }
+            }
+            return Ok(Slot::Function(record));
+        }
+        if columns.len() != width || columns.iter().any(Vec::is_empty) {
+            return Err(Error::InvalidDefinition);
+        }
+        Ok(Slot::Output(width))
+    }
+
     pub(super) fn query(&mut self, q: &mut Query<'_>) -> Result<(), Error<C::Error>> {
-        if q.lock.is_some()
+        self.query_block(q, None)
+    }
+
+    fn query_block(&mut self, q: &mut Query<'_>, working: Option<usize>) -> Result<(), Error<C::Error>> {
+        // Store row marks by range-table index, never by a displayed
+        // alias which can change during view expansion or deparsing.
+        if q.lock.is_none() && !q.lock_targets.is_empty()
+            || q.lock_targets.iter().any(|i| i.0 >= q.relations.len()) {
+            return Err(Error::InvalidDefinition);
+        }
+        if matches!(q.lock, Some(crate::QueryLock::DurationOverflow | crate::QueryLock::InvalidFraction))
+            || matches!(q.lock, Some(crate::QueryLock::WaitMicros(n)) if n != 0)
             || q.output_target.is_some()
             || !q.hints.items.is_empty()
             || q.hints.enable_hidden_rowid
@@ -32,10 +89,15 @@ impl<C: Catalog> Context<'_, C> {
         if !valid_sources(&q.sources) {
             return Err(Error::InvalidDefinition);
         }
+        // Inspect the stored attribute numbers before resolving live IDs.
+        if self.direction == Direction::Load {
+            self.grouping_dependencies(q)?;
+        }
         self.levels.push(Scope {
             slots: Vec::with_capacity(q.relations.len()),
             targets: q.projection.len(),
-            subqueries: q.subqueries.len(),
+            subqueries: q.subqueries.iter().map(|child| child.projection.iter()
+                .map(|t| t.sql_type.clone()).collect()).collect(),
             cte_widths: Vec::new(),
         });
         // A non-recursive CTE can see earlier definitions, never itself.
@@ -47,14 +109,20 @@ impl<C: Catalog> Context<'_, C> {
             }
             self.levels.last_mut().unwrap().cte_widths.push(width);
         }
+        let mut working = working;
         for entry in &mut q.relations {
             let slot = match entry {
+                RangeTableEntry::WorkingTable { .. } =>
+                    Slot::Output(working.take().ok_or(Error::InvalidDefinition)?),
                 RangeTableEntry::Table(table) => {
                     self.table(table)?;
                     Slot::Base(table.id)
                 }
                 RangeTableEntry::Derived { query, .. } => Slot::Output(query.projection.len()),
                 RangeTableEntry::Values { column_types, .. } => Slot::Output(column_types.len()),
+                RangeTableEntry::Generator { argument, columns, ordinality, function_source: true, .. } => {
+                    self.function_source(argument, columns, *ordinality)?
+                }
                 RangeTableEntry::CommonTable { reference, .. } => {
                     let width = self
                         .levels
@@ -70,6 +138,7 @@ impl<C: Catalog> Context<'_, C> {
             };
             self.levels.last_mut().unwrap().slots.push(slot);
         }
+        if working.is_some() { return Err(Error::InvalidDefinition); }
         for t in &mut q.projection {
             if t.parameter_template.is_some() {
                 return Err(Error::Unsupported);
@@ -118,7 +187,7 @@ impl<C: Catalog> Context<'_, C> {
         }
         for entry in &mut q.relations {
             match entry {
-                RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. } => {}
+                RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. } | RangeTableEntry::WorkingTable { .. } => {}
                 RangeTableEntry::Derived {
                     query,
                     snapshot: None,
@@ -126,6 +195,7 @@ impl<C: Catalog> Context<'_, C> {
                     ..
                 } => self.query(query)?,
                 RangeTableEntry::Values { cells, .. } => self.expressions(cells)?,
+                RangeTableEntry::Generator { function_source: true, .. } => {}
                 _ => return Err(Error::Unsupported),
             }
         }
@@ -140,24 +210,164 @@ impl<C: Catalog> Context<'_, C> {
                     }
                 }
                 SetInput::Values { rows, .. } => self.expressions(rows)?,
-                SetInput::Recursive(_) => return Err(Error::Unsupported),
+                SetInput::Recursive(branches, traversal) => {
+                    let [anchor, step] = branches.as_mut();
+                    let width = anchor.projection.len();
+                    if let Some(spec) = traversal {
+                        let valid = |keys: &[usize]| !keys.is_empty() && keys.iter().all(|&i| i < width);
+                        if spec.width() == 0 || spec.search.as_ref().is_some_and(|(keys, _)| !valid(keys)) {
+                            return Err(Error::InvalidDefinition);
+                        }
+                        if let Some((keys, flags)) = &mut spec.cycle {
+                            if !valid(keys) || !flags.iter().all(|e| matches!(e, Expr::Boolean(_) | Expr::Literal(_))) {
+                                return Err(Error::InvalidDefinition);
+                            }
+                            self.expressions(flags)?;
+                        }
+                    }
+                    let extra = traversal.as_ref().map_or(0, |t| t.width());
+                    if width + extra != q.projection.len() || step.projection.len() != width {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    self.query(anchor)?;
+                    self.query_block(step, Some(width))?;
+                }
+            }
+        }
+        if self.direction == Direction::Store {
+            if let Some(group) = &q.grouping {
+                self.references.constraints.extend(group.dependencies.iter().map(|(_, oid)| *oid));
             }
         }
         self.levels.pop();
         Ok(())
     }
 
+    fn grouping_dependencies(&mut self, q: &Query<'_>) -> Result<(), Error<C::Error>> {
+        let Some(group) = &q.grouping else { return Ok(()) };
+        for &(id, constraint) in &group.dependencies {
+            let Some(RangeTableEntry::Table(table)) = q.relations.get(id.0) else {
+                return Err(Error::InvalidDefinition);
+            };
+            let keys = group.keys.iter().enumerate().filter_map(|(i, key)| {
+                let value = match &key.expression {
+                    Expr::OutputRef { index, .. } => &q.projection.get(index.0)?.expression,
+                    expr => expr,
+                };
+                let Expr::Column(ColumnRef::Column(var)) = value else { return None };
+                if var.relation != id || !group.sets.iter().all(|set| set.contains(&i)) {
+                    return None;
+                }
+                match var.identity {
+                    ColumnIdentity::Attribute(number) => Some(number),
+                    _ => None,
+                }
+            }).collect::<Vec<_>>();
+            if self.catalog.grouping_constraint(table.id, &keys).map_err(Error::Catalog)? != Some(constraint) {
+                return Err(Error::InvalidDefinition);
+            }
+            self.references.constraints.insert(constraint);
+        }
+        Ok(())
+    }
+
+    fn ordered_call(
+        &mut self, procedure: ProcedureRef, a: &crate::Aggregate,
+        kind: ::sql_types::postgres::builtins::procedure::OrderedSet,
+    ) -> Result<(), Error<C::Error>> {
+        let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
+        if a.distinct || a.order.is_empty() || routine.kind != ProcedureKind::Aggregate {
+            return Err(Error::InvalidDefinition);
+        }
+        let expected = if kind.hypothetical() {
+            if a.arguments.len() != a.order.len() || a.arguments.iter().zip(&a.order).any(|(arg, key)| {
+                let Some(t) = arg.sql_type() else { return true };
+                key.expression.sql_type().is_none_or(|k| k.oid() != t.oid())
+            }) {
+                return Err(Error::InvalidDefinition);
+            }
+            routine.result
+        } else {
+            let (sorted, direct) = routine.args.split_last().ok_or(Error::InvalidDefinition)?;
+            let element = a.order[0].expression.sql_type().ok_or(Error::InvalidDefinition)?.oid();
+            if a.order.len() != 1 || (*sorted != TypeOid::ANYELEMENT && *sorted != element)
+                || direct.len() != a.arguments.len() || direct.iter().zip(&a.arguments).any(|(ty, arg)| {
+                    arg.sql_type().is_none_or(|input| input.oid() != *ty)
+                })
+            {
+                return Err(Error::InvalidDefinition);
+            }
+            match routine.result {
+                TypeOid::ANYELEMENT => element,
+                TypeOid::ANYARRAY => element.array_type().ok_or(Error::InvalidDefinition)?,
+                other => other,
+            }
+        };
+        if a.return_type.as_ref().map(SqlType::oid) != Some(expected) {
+            return Err(Error::InvalidDefinition);
+        }
+        Ok(())
+    }
+
     fn call(
-        &self,
+        &mut self,
         procedure: ProcedureRef,
         arguments: &[Expr],
         result: Option<&SqlType>,
         kind: ProcedureKind,
     ) -> Result<(), Error<C::Error>> {
+        // Stored aggregates, including window invocations, retain the
+        // pg_proc identity. Only builtins have static Routine signatures.
+        if procedure.oid >= TypeOid::FIRST_USER {
+            if kind != ProcedureKind::Aggregate { return Err(Error::InvalidDefinition); }
+            let Candidate::Aggregate { function, inputs, result: declared, .. } =
+                self.catalog.aggregate_candidate(procedure.oid).map_err(Error::Catalog)?
+            else { return Err(Error::InvalidDefinition) };
+            if function != procedure || inputs.len() != arguments.len() {
+                return Err(Error::InvalidDefinition);
+            }
+            let mut expected = declared.oid();
+            for (input, arg) in inputs.iter().zip(arguments) {
+                if input.oid() == TypeOid::ANY { continue; }
+                let actual = arg.sql_type().ok_or(Error::InvalidDefinition)?.oid();
+                match input.oid() {
+                    TypeOid::ANYELEMENT | TypeOid::ANYARRAY | TypeOid::ANYCOMPATIBLE | TypeOid::ANYCOMPATIBLEARRAY => {
+                        if matches!(input.oid(), TypeOid::ANYARRAY | TypeOid::ANYCOMPATIBLEARRAY) && !actual.is_true_array() {
+                            return Err(Error::InvalidDefinition);
+                        }
+                        if matches!(input.oid(), TypeOid::ANYARRAY | TypeOid::ANYCOMPATIBLEARRAY)
+                            && input.oid().variadic_element() == Some(expected) {
+                            expected = actual.array_element().ok_or(Error::InvalidDefinition)?;
+                        } else if expected == input.oid() { expected = actual; }
+                        else if declared.oid() == input.oid() && expected != actual {
+                            return Err(Error::InvalidDefinition);
+                        }
+                    }
+                    oid if oid != actual => return Err(Error::InvalidDefinition),
+                    _ => {}
+                }
+            }
+            if result.map(SqlType::oid) != Some(expected) { return Err(Error::InvalidDefinition); }
+            self.references.procedures.insert(procedure.oid);
+            return Ok(());
+        }
         let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
+        let enum_type = routine.args.iter().zip(arguments)
+            .find(|(ty, _)| **ty == TypeOid::ANYENUM)
+            .and_then(|(_, arg)| arg.sql_type()).filter(SqlType::is_named_enum)
+            .map(|ty| ty.oid());
         let expected = if routine.result == TypeOid::ANYENUM {
             arguments.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
                 .map(|ty| ty.oid()).ok_or(Error::InvalidDefinition)?
+        } else if routine.result == TypeOid::ANYELEMENT {
+            arguments.first().and_then(Expr::sql_type).map(|ty| ty.oid())
+                .ok_or(Error::InvalidDefinition)?
+        } else if routine.result == TypeOid::ANYARRAY && enum_type.is_some() {
+            self.catalog.record_array_oid(enum_type.ok_or(Error::InvalidDefinition)?)
+                .map_err(Error::Catalog)?.ok_or(Error::InvalidDefinition)?
+        } else if routine.result == TypeOid::ANYARRAY && routine.args == [TypeOid::ANYARRAY] {
+            arguments.first().and_then(Expr::sql_type).map(|ty| ty.base_type().oid())
+                .filter(|ty| ty.is_true_array()).ok_or(Error::InvalidDefinition)?
         } else if routine.result == TypeOid::ANYARRAY {
             arguments.first().and_then(Expr::sql_type).and_then(|ty| ty.oid().array_type())
                 .ok_or(Error::InvalidDefinition)?
@@ -170,8 +380,10 @@ impl<C: Catalog> Context<'_, C> {
             || arguments.iter().enumerate().any(|(index, arg)| {
                 let ty = routine.argument_type(index);
                 match ty {
-                    TypeOid::ANY | TypeOid::ANYELEMENT => false,
-                    TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || input.oid() != expected),
+                    TypeOid::ANY => false,
+                    TypeOid::ANYELEMENT => arg.sql_type().is_none_or(|ty| ty.oid() != expected),
+                    TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || Some(input.oid()) != enum_type),
+                    TypeOid::ANYARRAY => arg.sql_type().is_none_or(|input| input.base_type().oid() != expected),
                     TypeOid::ANYNONARRAY => arg.sql_type().is_none_or(|input| input.oid().category() == "A"),
                     _ => arg.sql_type().is_some_and(|input| input.base_type().oid() != ty),
                 }
@@ -207,6 +419,18 @@ impl<C: Catalog> Context<'_, C> {
             return Err(Error::InvalidDefinition);
         }
         let &[lhs, rhs] = routine.args else { return Err(Error::InvalidDefinition) };
+        if lhs == TypeOid::ANYENUM && rhs == TypeOid::ANYENUM {
+            let ty = left.sql_type().filter(SqlType::is_named_enum)
+                .ok_or(Error::InvalidDefinition)?;
+            return if comparison.cast.is_none() && !right.is_empty()
+                && right.iter().all(|value| value.sql_type().is_some_and(|input|
+                    input.is_named_enum() && input.oid() == ty.oid()))
+            {
+                Ok(())
+            } else {
+                Err(Error::InvalidDefinition)
+            };
+        }
         let valid_subject = if let Some(cast) = comparison.cast {
             self.catalog.check_cast(cast).map_err(Error::Catalog)?;
             cast.context == ::sql_types::postgres::routines::Coercion::Implicit
@@ -224,14 +448,51 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     fn predicate(&mut self, p: &mut Predicate) -> Result<(), Error<C::Error>> {
+        if !p.valid_condition_inputs() {
+            return Err(Error::InvalidDefinition);
+        }
         match p {
             Predicate::Compare { operator, left, right, .. } => {
                 match operator {
-                    ComparisonOperator::Native(Comparison::NullSafeEq) if self.row_expression => {}
-                    ComparisonOperator::Native(Comparison::Eq | Comparison::Ne)
-                        if self.row_expression && left.sql_type().is_some_and(|ty| {
-                            ty.is_composite() && right.sql_type().as_ref() == Some(&ty)
-                        }) => {}
+                    ComparisonOperator::Catalog(procedure) if matches!(left, Expr::Row(_))
+                        && matches!(right, Expr::Quantified { .. }) => {
+                        let Expr::Row(fields) = left else { unreachable!() };
+                        let Expr::Quantified { query, .. } = right else { unreachable!() };
+                        let Expr::Subquery { index, width, .. } = query.as_ref() else {
+                            return Err(Error::InvalidDefinition);
+                        };
+                        let outputs = self.scope(0)?.subqueries.get(*index).ok_or(Error::InvalidDefinition)?;
+                        let routine = self.catalog.resolve_procedure(*procedure).map_err(Error::Catalog)?;
+                        let &[lhs, rhs] = routine.args else { return Err(Error::InvalidDefinition) };
+                        if fields.len() != *width || outputs.len() != *width || routine.comparison.is_none()
+                            || fields.iter().any(|arg| !arg.accepts_comparison_type(lhs))
+                            || outputs.iter().any(|ty| ty.as_ref().map(|t| t.oid()) != Some(rhs))
+                        {
+                            return Err(Error::InvalidDefinition);
+                        }
+                    }
+                    ComparisonOperator::Native(Comparison::NullSafeEq)
+                        if self.row_expression || (matches!(right, Expr::Boolean(_))
+                            && left.try_return_type().is_some_and(|ty| ty.base_type().oid() == TypeOid::BOOL)) => {}
+                    ComparisonOperator::Native(Comparison::Eq | Comparison::Ne) => {
+                        let operand = match &*right {
+                            Expr::Quantified { query, .. } => query.as_ref(),
+                            _ => &*right,
+                        };
+                        let (Some(a), Some(b)) = (left.try_return_type(), operand.try_return_type()) else {
+                            return Err(Error::InvalidDefinition);
+                        };
+                        if !a.is_composite() || !b.is_composite() {
+                            return Err(Error::Unsupported);
+                        }
+                        if a != b {
+                            let lhs = self.catalog.record_fields(a.oid()).map_err(Error::Catalog)?;
+                            let rhs = self.catalog.record_fields(b.oid()).map_err(Error::Catalog)?;
+                            if lhs.slots.iter().flatten().map(SqlType::oid).ne(rhs.slots.iter().flatten().map(SqlType::oid)) {
+                                return Err(Error::StaleDefinition);
+                            }
+                        }
+                    }
                     _ => self.comparison(*operator, left, std::slice::from_ref(right))?,
                 }
             }
@@ -250,15 +511,18 @@ impl<C: Catalog> Context<'_, C> {
             } => {
                 self.comparison(*operator, subject, values)?;
             }
-            Predicate::AutoIncrementNullTest { .. } => return Err(Error::Unsupported),
             Predicate::Truth(_) | Predicate::Not(_) | Predicate::NullTest { .. }
-            | Predicate::Exists { .. } | Predicate::Logical { .. } | Predicate::Like(_) => {}
+            | Predicate::Exists { .. } | Predicate::Logical { .. } | Predicate::Like { .. } => {}
+            Predicate::AutoIncrementNullTest { .. } => return Err(Error::Unsupported),
         }
         p.try_for_each_child_mut(|child| self.expr(child))
     }
 
     fn expressions(&mut self, values: &mut [Expr]) -> Result<(), Error<C::Error>> {
-        values.iter_mut().try_for_each(|e| self.expr(e))
+        for value in values {
+            self.expr(value)?;
+        }
+        Ok(())
     }
 
     // Finish validating and remapping each call before descending. The
@@ -270,8 +534,10 @@ impl<C: Catalog> Context<'_, C> {
         sql: &mut Option<std::sync::Arc<SqlFunction>>,
         operands: &'e mut Box<[Expr]>,
         result: &SqlType,
+        from_function: bool,
     ) -> Result<&'e mut [Expr], Error<C::Error>> {
         match *function {
+            Function::NullExtend => return Err(Error::Unsupported),
             Function::RegprocLiteral => {
                 let [Expr::SignedInteger { value, .. }] = operands.as_ref() else {
                     return Err(Error::InvalidDefinition);
@@ -330,10 +596,13 @@ impl<C: Catalog> Context<'_, C> {
                     Direction::Store => def.args.len(),
                     Direction::Load => supplied,
                 };
-                if def.returns_set || def.result.oid() != result.oid()
+                if (def.returns_set && !from_function) || def.result.oid() != result.oid()
                     || expected != operands.len()
                     || operands.iter().zip(&def.args).any(|(v, ty)| {
-                        v.sql_type().is_some_and(|arg| arg.base_type().oid() != ty.oid())
+                        if ty.oid() == Oid::ANYENUM {
+                            return v.sql_type().is_none_or(|arg| !arg.is_named_enum());
+                        }
+                        ty.oid() != Oid::ANYELEMENT && v.sql_type().is_some_and(|arg| arg.base_type().oid() != ty.oid())
                     })
                 {
                     return Err(Error::InvalidDefinition);
@@ -354,17 +623,32 @@ impl<C: Catalog> Context<'_, C> {
             }
             Function::Procedure(proc) => {
                 let routine = self.catalog.resolve_procedure(proc).map_err(Error::Catalog)?;
+                if let Some(oid) = proc.operator.filter(|id| *id >= TypeOid::FIRST_USER) {
+                    self.references.operators.insert(oid);
+                }
                 if routine.kind != ProcedureKind::Function {
                     return Err(Error::InvalidDefinition);
                 }
                 let mut array_type = None;
                 use sql_types::postgres::Oid;
-                let expected = if routine.result == Oid::ANYCOMPATIBLEARRAY {
-                    result.oid().array_element().ok_or(Error::InvalidDefinition)?;
+                let expected = if routine.result == Oid::ANYELEMENT && routine.args == [Oid::ANYARRAY] {
+                    let array = operands.first().and_then(Expr::sql_type)
+                        .ok_or(Error::InvalidDefinition)?;
+                    let array = array.base_type();
+                    array.oid().array_element().or(array.record_element())
+                        .or_else(|| array.enum_element().map(SqlType::oid))
+                        .ok_or(Error::InvalidDefinition)?
+                } else if routine.result == Oid::ANYCOMPATIBLEARRAY {
+                    result.oid().array_element().or(result.record_element()).ok_or(Error::InvalidDefinition)?;
                     result.oid()
                 } else {
                     routine.result
                 };
+                if proc.variadic_array && (routine.args.len() != operands.len()
+                    || operands.last().and_then(Expr::sql_type).and_then(|ty| ty.base_type().oid().array_element()).is_none())
+                {
+                    return Err(Error::InvalidDefinition);
+                }
                 if !routine.accepts_arity(operands.len())
                     || expected != result.oid()
                     || operands.iter().enumerate().any(|(index, v)| {
@@ -374,10 +658,11 @@ impl<C: Catalog> Context<'_, C> {
                             return false;
                         }
                         if *ty == Oid::ANYCOMPATIBLEARRAY {
-                            return actual() != Some(expected);
+                            return v.sql_type().is_none_or(|t| t.base_type().oid() != expected);
                         }
                         if *ty == Oid::ANYCOMPATIBLE {
-                            return actual() != expected.array_element();
+                            return v.sql_type().map(|t| t.base_type().oid())
+                                != expected.array_element().or(result.record_element());
                         }
                         if *ty == sql_types::postgres::Oid::ANYNONARRAY {
                             // The binder inserts a text assignment cast on the
@@ -389,7 +674,12 @@ impl<C: Catalog> Context<'_, C> {
                             return v.try_return_type().is_none();
                         }
                         if *ty == sql_types::postgres::Oid::ANYARRAY {
-                            let Some(actual) = v.try_return_type().and_then(|t| t.builtin()) else {
+                            // The unary array-to-element signature was checked above,
+                            // including arrays of named records and enums.
+                            if routine.result == Oid::ANYELEMENT && routine.args == [Oid::ANYARRAY] {
+                                return false;
+                            }
+                            let Some(actual) = actual() else {
                                 return true;
                             };
                             return actual.category() != "A"
@@ -401,11 +691,24 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::InvalidDefinition);
                 }
             }
-            Function::WholeRow(relation) if !self.row_expression => {
+            Function::WholeRow(relation, levels) if !self.row_expression && result.record_fields().is_some() => {
+                let fields = result.record_fields().ok_or(Error::InvalidDefinition)?;
+                if !matches!(self.scope(levels)?.slots.get(relation.0), Some(Slot::Output(n)) if *n == fields.len())
+                    || operands.len() != fields.len()
+                    || operands.iter().zip(fields).any(|(v, (_, ty))| v.try_return_type() != Some(ty))
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            // A local trigger row keeps its relation identity. A partition
+            // clone returning a parent composite retains the mapped fields
+            // in parent order via the record arm below.
+            Function::WholeRow(relation, levels)
+                if !self.row_expression || self.trigger_type == Some(result.oid()) => {
                 // Persist the range-table identity, not a snapshot of the
                 // attributes. The row type is the stable dependency even
                 // after CREATE OR REPLACE VIEW adds output columns.
-                let Some(Slot::Base(oid)) = self.scope(0)?.slots.get(relation.0) else {
+                let Some(Slot::Base(oid)) = self.scope(levels)?.slots.get(relation.0) else {
                     return Err(Error::InvalidDefinition);
                 };
                 let source = &self.relations[oid];
@@ -415,20 +718,31 @@ impl<C: Catalog> Context<'_, C> {
                 *operands = match self.direction {
                     Direction::Store => Box::default(),
                     Direction::Load if operands.is_empty() => source.attributes.range(1..)
-                        .map(|(_, (id, ty))| Ok(Expr::Column(ColumnRef::Column(Var {
-                            relation,
-                            identity: ColumnIdentity::Catalog(*id),
-                            column_type: sql_types::ColumnDesc::new(ty.clone(), true),
-                            width: catalog_types::ColumnWidth::Default,
-                            generated: false,
-                        }))))
+                        .map(|(_, (id, ty))| {
+                            let value = ColumnRef::Column(Var {
+                                relation,
+                                identity: ColumnIdentity::Catalog(*id),
+                                column_type: sql_types::ColumnDesc::new(ty.clone(), true),
+                                width: catalog_types::ColumnWidth::Default,
+                                generated: false,
+                            });
+                            Ok(if levels == 0 { Expr::Column(value) } else { Expr::OuterColumn { value, levels } })
+                        })
                         .collect::<Result<_, _>>()?,
                     Direction::Load => return Err(Error::InvalidDefinition),
                 };
                 self.references.row_types.insert(result.oid());
                 return Ok(&mut []);
             }
-            Function::Record | Function::RecordLiteral | Function::WholeRow(_) => {
+            // Anonymous ROW constructors have no persistent attribute numbers.
+            // Their operands are still walked and checked below.
+            Function::Record if result.record_fields().is_some() => {
+                let fields = result.record_fields().ok_or(Error::InvalidDefinition)?;
+                if fields.len() != operands.len() {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            Function::Record | Function::RecordLiteral | Function::WholeRow(..) => {
                 if result.builtin().is_some() {
                     return Err(Error::Unsupported);
                 }
@@ -487,12 +801,12 @@ impl<C: Catalog> Context<'_, C> {
                 self.references.row_types.insert(oid);
             }
             // Standalone stored row programs have no session snapshot.
-            Function::DomainCast(_) if self.row_expression
+            Function::DomainCast(..) if self.row_expression
                 && !matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) =>
             {
                 return Err(Error::Unsupported);
             }
-            Function::DomainCast(oid) => {
+            Function::DomainCast(oid, _) => {
                 let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
                 if self.catalog.domain_type(oid).map_err(Error::Catalog)?.as_ref() != Some(result)
                     || input.sql_type().as_ref() != Some(result.base_type())
@@ -510,6 +824,24 @@ impl<C: Catalog> Context<'_, C> {
             Function::Cast | Function::AssignmentCast if operands.len() != 1 => {
                 return Err(Error::InvalidDefinition)
             }
+            Function::JsonArray { returning, .. } => {
+                if result.oid() != returning || !matches!(returning, TypeOid::JSON | TypeOid::JSONB | TypeOid::TEXT | TypeOid::BYTEA) {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            Function::JsonRecord { pretty } => {
+                let Some((Expr::Call { function: Function::WholeRow(..) | Function::Record | Function::RecordLiteral,
+                    operands: fields, .. }, names)) = operands.split_first() else { return Err(Error::InvalidDefinition) };
+                let names = if pretty {
+                    let Some((flag, names)) = names.split_first() else { return Err(Error::InvalidDefinition) };
+                    if flag.sql_type().and_then(|t| t.builtin()) != Some(TypeOid::BOOL) { return Err(Error::InvalidDefinition) }
+                    names
+                } else { names };
+                if result.oid() != TypeOid::JSON || names.len() != fields.len()
+                    || !names.iter().all(|e| e.sql_type().and_then(|t| t.builtin()) == Some(TypeOid::TEXT)) {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
             Function::ArrayConstructor => {
                 let element = if let Some(element) = result.record_element() {
                     if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(result.oid()) {
@@ -520,7 +852,10 @@ impl<C: Catalog> Context<'_, C> {
                 } else {
                     result.oid().array_element().ok_or(Error::InvalidDefinition)?
                 };
-                let nested = operands.first().and_then(Expr::sql_type).is_some_and(|ty| ty.oid() == result.oid());
+                // A rectangular constructor contains either scalars or subarrays
+                // of the result type. Its dimensionality isn't part of the type OID.
+                let nested = result.record_element().is_none()
+                    && operands.first().and_then(Expr::try_return_type).is_some_and(|t| t.oid() == result.oid());
                 let expected = if nested { result.oid() } else { element };
                 if operands.iter().any(|v| v.sql_type().map(|ty| ty.oid()) != Some(expected)) {
                     return Err(Error::InvalidDefinition);
@@ -529,26 +864,46 @@ impl<C: Catalog> Context<'_, C> {
             Function::ArrayComparison { procedure, .. } => {
                 let proc = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
                 let [input, array] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                if input.sql_type().map(|ty| ty.base_type().oid()) != proc.args.first().copied()
+                if let Some(ty) = array.sql_type().and_then(|ty| ty.enum_element().cloned()) {
+                    if proc.args != [Oid::ANYENUM, Oid::ANYENUM] || proc.comparison.is_none()
+                        || result.oid() != Oid::BOOL || procedure.operator.is_none()
+                        || input.sql_type().map(|input| input.oid()) != Some(ty.oid()) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                } else if input.sql_type().map(|ty| ty.base_type().oid()) != proc.args.first().copied()
                     || result.oid() != Oid::BOOL || procedure.operator.is_none()
-                    || array.sql_type().map(|ty| ty.oid()) != Some(Oid::TEXT_ARRAY)
-                    || !matches!(Function::Procedure(procedure).implementation(),
-                        Some(sql_types::postgres::routines::Implementation::Regex { .. }))
+                    || proc.result != Oid::BOOL || proc.args.len() != 2
+                    || array.sql_type().and_then(|ty| ty.base_type().oid().array_element()) != Some(proc.args[1])
                 {
                     return Err(Error::InvalidDefinition);
                 }
             }
-            Function::ArrayElement | Function::ArrayMember => {
-                let [array, keys @ ..] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                if keys.is_empty() || keys.len() > sql_types::postgres::Array::MAX_DIMENSIONS
-                    || (matches!(function, Function::ArrayMember) && keys.len() != 1)
-                    || (matches!(function, Function::ArrayElement) && keys.iter().any(|key|
-                        key.sql_type().is_none_or(|t| t.base_type().oid() != Oid::INT4)))
-                {
+            Function::ArraySubscript(spec) => {
+                let [base, bounds @ ..] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                let ty = base.sql_type().ok_or(Error::InvalidDefinition)?;
+                let array = ty.base_type().oid();
+                if spec.axes().is_empty() || spec.arity() != bounds.len() {
                     return Err(Error::InvalidDefinition);
                 }
-                let element = array.sql_type().and_then(|t| t.base_type().oid().array_element())
-                    .ok_or(Error::InvalidDefinition)?;
+                if array == Oid::JSONB {
+                    if spec.is_slice() || bounds.len() != 1 || result.oid() != Oid::JSONB
+                        || bounds[0].sql_type().is_none_or(|t| !matches!(t.oid(), Oid::INT4 | Oid::TEXT))
+                    {
+                        return Err(Error::InvalidDefinition);
+                    }
+                } else {
+                    let element = ty.base_type().record_element().or_else(|| array.subscript_element()).ok_or(Error::InvalidDefinition)?;
+                    if bounds.iter().any(|v| v.sql_type().is_none_or(|t| t.oid() != Oid::INT4))
+                        || result.oid() != if spec.is_slice() { array } else { element }
+                    {
+                        return Err(Error::InvalidDefinition);
+                    }
+                }
+            }
+            Function::ArrayElement | Function::ArrayMember => {
+                let [array, _] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                let element = array.sql_type().and_then(|t| t.enum_element().map(SqlType::oid)
+                    .or_else(|| t.oid().array_element())).ok_or(Error::InvalidDefinition)?;
                 if result.oid() != if matches!(function, Function::ArrayElement) { element } else { Oid::BOOL } {
                     return Err(Error::InvalidDefinition);
                 }
@@ -556,9 +911,9 @@ impl<C: Catalog> Context<'_, C> {
             Function::MinMax { .. } if operands.is_empty() || operands.iter().any(|v| {
                 v.sql_type().map(|ty| ty.oid()) != Some(result.oid())
             }) => return Err(Error::InvalidDefinition),
-            Function::CatalogCast { cast, .. } => {
-                if operands.len() != 1
-                    || operands[0].sql_type().map(|ty| ty.base_type().oid()) != Some(cast.source)
+            Function::CatalogCast { cast, context } => {
+                if cast.context > context || operands.len() != 1
+                    || operands[0].sql_type().is_none_or(|ty| ty.oid() != cast.source && ty.base_type().oid() != cast.source)
                     || result.oid() != cast.target
                 {
                     return Err(Error::InvalidDefinition);
@@ -604,31 +959,103 @@ impl<C: Catalog> Context<'_, C> {
         self.visit_expr(expr, true)
     }
 
+    // Catalog lookups and enum reconstruction must not reserve stack
+    // space in every parent frame of a nested function call.
+    fn validate_literal(&mut self, literal: &mut crate::Literal) -> Result<(), Error<C::Error>> {
+        if let crate::LiteralForm::EnumMember(member) = literal.form {
+            let oid = literal.return_type.oid();
+            let ty = self.catalog.enum_type(oid).map_err(Error::Catalog)?;
+            if !literal.bytes.is_empty() || !literal.return_type.is_named_enum()
+                || ty.enum_members().and_then(|m| m.label(member)).is_none()
+            {
+                return Err(Error::InvalidDefinition);
+            }
+            literal.return_type = ty;
+            self.references.row_types.insert(oid);
+        } else if literal.form == crate::LiteralForm::EnumArray {
+            let oid = literal.return_type.oid();
+            let element = literal.return_type.enum_element().ok_or(Error::InvalidDefinition)?.oid();
+            if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(oid) {
+                return Err(Error::InvalidDefinition);
+            }
+            let current = self.catalog.enum_type(element).map_err(Error::Catalog)?;
+            let ty = SqlType::enum_array(oid, current).ok_or(Error::InvalidDefinition)?;
+            let stored = std::str::from_utf8(&literal.bytes).map_err(|_| Error::InvalidDefinition)?;
+            ty.enum_array_text(stored).ok_or(Error::InvalidDefinition)?;
+            literal.return_type = ty;
+            self.references.row_types.insert(element);
+        }
+        Ok(())
+    }
+
     pub(super) fn visit_expr(
+        &mut self, mut expr: &mut Expr, mut preserve_result: bool,
+    ) -> Result<(), Error<C::Error>> {
+        // Finish a call's catalog checks before visiting its operands. Only
+        // pending siblings need storage, so a unary chain uses constant space.
+        let mut pending = Vec::new();
+        loop {
+            if !expr.valid_condition_inputs() {
+                return Err(Error::InvalidDefinition);
+            }
+            if self.row_expression
+                && matches!(
+                    expr,
+                    Expr::Window(_) | Expr::Aggregate(_) | Expr::Subquery { .. }
+                )
+            {
+                return Err(Error::Unsupported);
+            }
+            if self.row_expression
+                && matches!(expr, Expr::Call { function, .. } if matches!(function.implementation(), Some(sql_types::postgres::routines::Implementation::ViewDefinition)))
+            {
+                return Err(Error::Unsupported);
+            }
+            match expr {
+                field @ Expr::Call { function: Function::Field(_), .. } => {
+                    self.visit_value(field, preserve_result)?;
+                }
+                Expr::Call { function, sql, operands, return_type, .. } => {
+                    let children = self.call_operands(function, sql, operands, return_type, false)?;
+                    if let Some((first, rest)) = children.split_first_mut() {
+                        pending.extend(rest.iter_mut().rev());
+                        expr = first;
+                        preserve_result = true;
+                        continue;
+                    }
+                }
+                other => self.visit_value(other, preserve_result)?,
+            }
+            let Some(next) = pending.pop() else { return Ok(()) };
+            expr = next;
+            preserve_result = true;
+        }
+    }
+
+    // Field reads must adapt their result after the input record is remapped.
+    fn visit_value(
         &mut self, expr: &mut Expr, preserve_result: bool,
     ) -> Result<(), Error<C::Error>> {
-        if self.row_expression
-            && matches!(
-                expr,
-                Expr::Window(_) | Expr::Aggregate(_) | Expr::Subquery { .. }
-            )
-        {
-            return Err(Error::Unsupported);
-        }
-        if self.row_expression
-            && matches!(expr, Expr::Call { function, .. } if matches!(function.implementation(), Some(sql_types::postgres::routines::Implementation::ViewDefinition)))
-        {
-            return Err(Error::Unsupported);
-        }
         match expr {
-            // A default is evaluated by the writer with transaction time.
-            // Index and CHECK programs do not carry an execution clock.
-            Expr::StatementTimestamp { .. } if self.row_expression && self.levels.is_empty() => return Ok(()),
+            // Query execution supplies transaction time, just as the writer
+            // does for defaults. Store the clock expression, never its value.
+            Expr::StatementTimestamp { .. } => return Ok(()),
+            Expr::Parameter(crate::BoundParameter::Prepare { index, sql_type: Some(ty) }) if !self.parameters.is_empty() => {
+                return if self.parameters.get(*index) == Some(ty) { Ok(()) }
+                    else { Err(Error::InvalidDefinition) };
+            }
+            Expr::Literal(literal) => self.validate_literal(literal)?,
             Expr::Column(c) => return self.column(c, 0),
             Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),
             Expr::Call { function: Function::Field(slot), operands, return_type, .. } => {
                 let [value] = operands.as_mut() else { return Err(Error::InvalidDefinition) };
-                let ty = value.try_return_type().ok_or(Error::InvalidDefinition)?;
+                let ty = value.try_return_type().ok_or(Error::InvalidDefinition)?.base_type();
+                if let Some(fields) = ty.record_fields() {
+                    if fields.get(*slot).map(|(_, ty)| ty) != Some(return_type) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    return self.expr(value);
+                }
                 let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
                 // A runtime record is dense. Persist the original attribute
                 // number so dropping an earlier field cannot change the target.
@@ -659,16 +1086,6 @@ impl<C: Catalog> Context<'_, C> {
                 }
                 return Ok(());
             }
-            Expr::Call {
-                function,
-                sql,
-                operands,
-                return_type,
-                ..
-            } => {
-                let children = self.call_operands(function, sql, operands, return_type)?;
-                return self.expressions(children);
-            }
             Expr::Collate { value, target } => {
                 self.expr(value)?;
                 let source = value.sql_type().ok_or(Error::InvalidDefinition)?;
@@ -676,10 +1093,31 @@ impl<C: Catalog> Context<'_, C> {
             }
             Expr::Predicate(p) => return self.predicate(p),
             Expr::Aggregate(a) => {
-                self.call(a.function, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
+                if let Some(owner) = a.ordered_alias {
+                    let kernel = self.catalog.ordered_aggregate_kernel(owner).map_err(Error::Catalog)?;
+                    if owner < TypeOid::FIRST_USER || kernel.is_none() || kernel != a.function.map(|p| p.oid) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    self.references.procedures.insert(owner);
+                }
+                if let Some(proc) = a.function {
+                    if let Some(kind) = ::sql_types::postgres::builtins::procedure::ordered_set(proc.oid) {
+                        self.ordered_call(proc, a, kind)?;
+                    } else {
+                        self.call(proc, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
+                    }
+                } else if a.distinct || a.filter.is_some() || !a.order.is_empty() || a.arguments.is_empty()
+                    || a.arguments.len() > 31 || a.return_type != Some(Oid::INT4.sql_type()) {
+                    return Err(Error::InvalidDefinition);
+                }
             }
             Expr::Window(w) => {
-                self.call(w.function, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;
+                if ::sql_types::postgres::builtins::procedure::ordered_set(w.function.oid).is_some() {
+                    return Err(Error::InvalidDefinition);
+                }
+                if let Some(oid)=w.alias {self.references.procedures.insert(oid);}
+                let kind = if w.aggregate { ProcedureKind::Aggregate } else { ProcedureKind::Window };
+                self.call(w.function, &w.arguments, w.return_type.as_ref(), kind)?;
             }
             Expr::Case(case) => {
                 if case.arms.is_empty() {
@@ -700,13 +1138,12 @@ impl<C: Catalog> Context<'_, C> {
             | Expr::Quantified { .. } | Expr::ConvertCharset { .. } => {}
             Expr::Null
             | Expr::Boolean(_)
-            | Expr::Literal(_)
             | Expr::SignedInteger { .. }
             | Expr::UnsignedInteger { .. } => {}
             Expr::OutputRef { index, .. } if index.0 < self.scope(0)?.targets => {}
             Expr::OuterOutput { index, levels, .. }
                 if *levels > 0 && index.0 < self.scope(*levels)?.targets => {}
-            Expr::Subquery { index, .. } if *index < self.scope(0)?.subqueries => {}
+            Expr::Subquery { index, .. } if *index < self.scope(0)?.subqueries.len() => {}
             Expr::OutputRef { .. }
             | Expr::OuterOutput { .. }
             | Expr::Subquery { .. }

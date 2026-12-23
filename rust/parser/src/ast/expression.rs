@@ -37,6 +37,7 @@ pub struct ExpressionLiteral<'a> {
     pub text: &'a [u8],
     pub charset: &'a str,
     pub binary_notation: BinaryNotation,
+    pub postgres_bit_string: bool,
     pub hidden: bool,
     pub concatenated: bool,
     pub first_part_length: usize,
@@ -49,6 +50,9 @@ pub enum UnaryOperator {
     Minus,
     LogicalNot,
     BitwiseNot,
+    Absolute,
+    SquareRoot,
+    CubeRoot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -62,6 +66,7 @@ pub enum BinaryOperator {
     BitOr,
     BitAnd,
     BitXor,
+    Power,
     ShiftLeft,
     ShiftRight,
     Concat,
@@ -77,6 +82,8 @@ pub enum BinaryOperator {
     LogicalXor,
     Like,
     NotLike,
+    ILike,
+    NotILike,
     Regexp,
     NotRegexp,
 }

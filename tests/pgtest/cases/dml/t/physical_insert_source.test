@@ -1,0 +1,20 @@
+--disable_query_log
+create table sink(k int primary key, v int);
+create table feed(k int, v int);
+insert into feed values (1,4),(2,9),(3,10),(4,null);
+begin;
+explain (verbose,costs off) insert into sink select k,v+1 from feed f where f.k>1 order by v limit 2 returning k;
+explain (verbose,costs off,format json) insert into sink select k,v+1 from feed f where f.k>1 order by v limit 2 returning k;
+select count(*) from sink;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) insert into sink select k,v+1 from feed f where f.k>1 order by v limit 2 returning k;
+select * from sink order by k;
+rollback;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off,format json) insert into sink select k,v+1 from feed f where f.k>1 order by v limit 2 returning k;
+select * from sink order by k;
+explain (analyze,costs off,timing off,summary off,buffers off) insert into sink select a.k+10,b.v from feed a join feed b on a.k=b.k where a.k=1;
+explain (analyze,costs off,timing off,summary off,buffers off) insert into sink select k,v from feed where k<0;
+--error 23505
+explain (analyze,costs off,timing off,summary off,buffers off) insert into sink select k,v from feed order by k;
+select * from sink order by k;
+drop table feed;
+drop table sink;

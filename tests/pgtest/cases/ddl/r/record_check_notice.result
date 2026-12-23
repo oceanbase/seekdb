@@ -1,0 +1,8 @@
+Warnings:
+NOTICE	00000	row {"qty":3,"label":"a,\"b\"","held":true}
+NOTICE	00000	row {"qty":null,"label":null,"held":false}
+item
+{"qty":3,"label":"a,\"b\"","held":true}
+{"qty":null,"label":null,"held":false}
+conname	conkey
+notice_stock_check	{0}

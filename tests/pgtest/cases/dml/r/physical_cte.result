@@ -1,0 +1,57 @@
+y	y
+1	2
+2	2
+3	3
+QUERY PLAN
+Sort
+  Output: a.y, b.y
+  Sort Key: a.y, b.y
+  CTE src
+    ->  Seq Scan on pg_temp.feed
+          Output: feed.g, feed.k
+  ->  Merge Join
+        Output: a.y, b.y
+        Merge Cond: (a.x = b.x)
+        Filter: (b.y > 1)
+        ->  Sort
+              Output: a.x, a.y
+              Sort Mode: If Needed
+              Sort Key: a.x
+              ->  CTE Scan on src a
+                    Output: a.x, a.y
+        ->  Sort
+              Output: b.x, b.y
+              Sort Mode: If Needed
+              Sort Key: b.x
+              ->  CTE Scan on src b
+                    Output: b.x, b.y
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["a.y","b.y"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"feed","Node Type":"Seq Scan","Output":["feed.g","feed.k"],"Parent Relationship":"InitPlan","Relation Name":"feed","Schema":"pg_temp","Subplan Name":"CTE src"},{"Actual Loops":1,"Actual Rows":3.0,"Filter":"(b.y > 1)","Join Type":"Inner","Merge Cond":"(a.x = b.x)","Node Type":"Merge Join","Output":["a.y","b.y"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["a.x","a.y"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"a","CTE Name":"src","Node Type":"CTE Scan","Output":["a.x","a.y"],"Parent Relationship":"Outer"}],"Presorted Runs":1,"Sort Key":["a.x"],"Sort Mode":"If Needed","Sort Runs":0},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["b.x","b.y"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"b","CTE Name":"src","Node Type":"CTE Scan","Output":["b.x","b.y"],"Parent Relationship":"Outer"}],"Presorted Runs":1,"Sort Key":["b.x"],"Sort Mode":"If Needed","Sort Runs":0}],"Rows Removed by Filter":2.0}],"Sort Key":["a.y","b.y"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+QUERY PLAN
+[{"Plan":{"Alias":"nested","CTE Name":"nested","Node Type":"CTE Scan","Output":["nested.k"],"Plans":[{"Alias":"base","CTE Name":"base","Filter":"(base.k < 3)","Node Type":"CTE Scan","Output":["base.k"],"Parent Relationship":"InitPlan","Plans":[{"Alias":"feed","Node Type":"Seq Scan","Output":["feed.k"],"Parent Relationship":"InitPlan","Relation Name":"feed","Schema":"pg_temp","Subplan Name":"CTE base"}],"Subplan Name":"CTE nested"}]}}]
+QUERY PLAN
+Nested Loop
+  CTE init
+    ->  Result
+  ->  CTE Scan on init a
+  ->  CTE Scan on init b
+is_called
+f
+QUERY PLAN
+Nested Loop (actual rows=1.00 loops=1)
+  CTE init
+    ->  Result (actual rows=1.00 loops=1)
+  ->  CTE Scan on init a (actual rows=1.00 loops=1)
+  ->  CTE Scan on init b (actual rows=1.00 loops=1)
+nextval
+2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"InitPlan","Subplan Name":"CTE init"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"a","CTE Name":"init","Node Type":"CTE Scan","Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"b","CTE Name":"init","Node Type":"CTE Scan","Parent Relationship":"Inner"}]}}]
+nextval
+4
+QUERY PLAN
+CTE Scan on s (actual rows=0.00 loops=1)
+  CTE s
+    ->  Seq Scan on feed (actual rows=0.00 loops=1)
+          Filter: (k > 10)
+          Rows Removed by Filter: 4

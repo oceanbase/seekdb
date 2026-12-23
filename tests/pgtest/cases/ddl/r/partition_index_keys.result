@@ -1,0 +1,3 @@
+relname	attname	pg_get_indexdef	pg_get_indexdef
+tkey1_abs_idx	abs	CREATE INDEX tkey1_abs_idx ON public.tkey1 USING btree (abs(b))	abs(b)
+tkey_abs_idx	abs	CREATE INDEX tkey_abs_idx ON ONLY public.tkey USING btree (abs(b))	abs(b)

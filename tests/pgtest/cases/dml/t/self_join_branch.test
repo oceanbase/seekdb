@@ -1,0 +1,13 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table items(id int primary key, link int unique);
+insert into items values(1,3),(2,null);
+explain(costs off) select * from items a left join (select coalesce(c.link,42) from items b left join (items c join items d on c.id=d.id) on true) t on true;
+select * from items a left join (select coalesce(c.link,42) from items b left join (items c join items d on c.id=d.id) on true) t on true order by 1,3;
+select b.id,c.id,d.id from items b left join (items c join items d on c.link=d.link) on b.id=c.id order by 1;
+select b.id,c.id,d.id from items b left join (items c join items d on c.id=d.id and d.link=0) on b.id=c.id order by 1;
+explain(costs off) select * from items a join items b on a.id=b.id left join items c on a.link=2 and (b.id=c.link or b.id=1);
+explain(costs off) select 1 from items full join (select * from items a join items b join items c on b.id=c.id on true where false) s on true where false;
+select 1 from items full join (select * from items a join items b join items c on b.id=c.id on true where false) s on true where false;
+select id from items full join (select b.id as ref from items a join items b join items c on b.id=c.id on true where false) s on true order by 1;

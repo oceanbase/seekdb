@@ -1,0 +1,32 @@
+--disable_query_log
+begin;
+create temp table quant(x int, y int);
+insert into quant values(1,2),(2,null),(null,4);
+savepoint s;
+update quant set x=x+10 returning old.x,new.x, new.x > all (select 5 union all select 10);
+rollback to s;
+update quant set x=x+10 returning old.x,new.x, row(old.x,new.x) < any (select 5,20);
+rollback to s;
+update quant set x=x+10 returning old.x,new.x, (old.x,new.x) = any (select 1,11);
+rollback to s;
+update quant set x=x+10 returning old.x,new.x, (old.x,new.x) = any (select 1,11), row(old.x,new.x) < any (select 5,20), new.x > all (select 5 union all select 10);
+rollback to s;
+update quant set x=x+10 returning new.x > all (select 5 union all select null::int), old.x < any (select 2 union all select 0);
+rollback to s;
+update quant set x=x+10 returning old.x, old.y, (old.x,old.y) < any (select 2,5), (old.x,old.y) = any (select 1,4);
+rollback;
+begin;
+create temp table qrows(id int primary key,v text);
+merge into qrows t using (values (3)) as s(k) on t.id=s.k
+ when not matched then insert values(s.k,'three')
+ returning merge_action(), old.id in (select 3) as before, new.id in (select 3) as after,
+ exists(select where old::text='(,)') as present;
+update qrows set id=id-1 returning (select new.id in (select 2)) as current_id,
+ ((old.v in(select 'three')) is null) <= any(select false) as nested,
+ (old.id, new.id) > any (select 3,1) as greater,
+ new.id > all (select 0 union all select 1) as both;
+merge into qrows t using (values (2)) as s(k) on t.id=s.k
+ when matched then delete
+ returning merge_action(), (select new::text in(select '(,)')) as absent,
+ exists(select where old.id=2) as was_two,not exists(select where new.id=2) as gone;
+rollback;

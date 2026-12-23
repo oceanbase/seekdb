@@ -1,0 +1,15 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE kleft (k int);
+CREATE TABLE kright (n int, v int, pads text, note text);
+CREATE UNIQUE INDEX right_keys ON kright (n);
+INSERT INTO kleft VALUES (1),(2),(3),(NULL),(4);
+INSERT INTO kright VALUES (1,1),(2,1),(3,3),(NULL,NULL);
+SELECT k FROM kleft WHERE (CASE WHEN k IN (SELECT n FROM kright a) THEN k END) IN (SELECT v FROM kright b);
+SELECT k FROM kleft WHERE (CASE WHEN k NOT IN (SELECT n FROM kright a) THEN 1 END) IN (SELECT v FROM kright b);
+SELECT k FROM kleft WHERE (CASE WHEN k IN (SELECT n FROM kright a) THEN 8 ELSE 1 END) IN (SELECT v FROM kright b);
+SET LOCAL enable_hashjoin = off;
+SELECT k FROM kleft WHERE (CASE WHEN k IN (SELECT n FROM kright a) THEN k END) IN (SELECT v FROM kright b);
+DELETE FROM kright WHERE n IS NULL;
+SELECT k FROM kleft WHERE (CASE WHEN k NOT IN (SELECT n FROM kright a) THEN 1 END) IN (SELECT v FROM kright b);
+ROLLBACK;

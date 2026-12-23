@@ -1,0 +1,12 @@
+id	before	after
+1	NULL	4
+2	NULL	5
+n	n	before	after
+2	4	4	6
+3	5	5	7
+peak
+5
+6
+n	before	after
+2	4	NULL
+3	5	NULL

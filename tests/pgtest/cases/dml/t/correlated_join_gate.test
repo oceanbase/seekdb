@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE flags (f int);
+CREATE TEMP TABLE pairs (a int, b int);
+INSERT INTO flags VALUES (1),(0),(1),(NULL);
+INSERT INTO pairs VALUES (1,1),(1,2);
+EXPLAIN (COSTS OFF) SELECT EXISTS (SELECT * FROM pairs p LEFT JOIN (pairs q INNER JOIN pairs r ON flags.f=1 LEFT JOIN pairs s ON q.b=s.b) ON p.a=q.a) FROM flags;
+SELECT f, (SELECT count(*) FROM pairs p LEFT JOIN (pairs q INNER JOIN pairs r ON flags.f=1 LEFT JOIN pairs s ON q.b=s.b) ON p.a=q.a) AS n FROM flags ORDER BY 1;
+SELECT f, (SELECT count(*) FROM pairs p LEFT JOIN (pairs q INNER JOIN pairs r ON flags.f=q.a LEFT JOIN pairs s ON q.b=s.b) ON p.a=q.a) AS n FROM flags ORDER BY 1;
+SELECT f, EXISTS (SELECT * FROM pairs p JOIN pairs q ON flags.f=1) AS found FROM flags ORDER BY 1;

@@ -1,0 +1,38 @@
+--disable_query_log
+create table accounts(id int primary key, login text, private_note text);
+insert into accounts values (1,'alice','hidden1'),(2,'bob','hidden2');
+create view directory as select id,login from accounts;
+create role restricted;
+grant select(id,login) on accounts to restricted;
+grant select on directory to restricted;
+grant update(login) on accounts to restricted;
+set role restricted;
+select 'allowed',id,login from accounts order by id;
+explain(costs off,verbose,format json) select a.login,b.id from accounts a join accounts b using(id);
+explain(costs off,verbose,analyze,buffers off,timing off,summary off) select a.login,b.id from accounts a join accounts b using(id);
+explain(costs off,verbose,format json) select * from directory;
+--error 42501
+explain(costs off,verbose,format json) select private_note from accounts;
+--error 42501
+explain(costs off,verbose,analyze,buffers off,timing off,summary off) select private_note from accounts;
+explain(costs off,verbose,format json) update accounts set login='edited' where id=1 returning login;
+--error 42501
+explain(costs off,verbose,format json) update accounts set login='edited' where id=1 returning private_note;
+set plan_cache_mode=force_generic_plan;
+prepare show_user(int) as select login from accounts where id=$1;
+explain(costs off,verbose,format json) execute show_user(1);
+reset role;
+revoke select(login) on accounts from restricted;
+set role restricted;
+--error 42501
+explain(costs off,verbose,format json) execute show_user(1);
+--error 42501
+explain(costs off,verbose,analyze,buffers off,timing off,summary off) execute show_user(2);
+explain(costs off,verbose,format json) select login from directory;
+reset role;
+select 'final',id,login from accounts order by id;
+deallocate show_user;
+reset plan_cache_mode;
+drop view directory;
+drop table accounts;
+drop role restricted;

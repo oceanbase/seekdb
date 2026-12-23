@@ -1,0 +1,25 @@
+--disable_query_log
+create temp table parent (id int primary key, k int);
+create temp table child (id int primary key, n int);
+create temp table link (x int, y int, primary key(x,y));
+insert into parent values (1,2),(2,null),(3,7);
+insert into child values (1,11),(2,12);
+insert into link values (2,12),(2,13),(2,14),(7,11);
+explain (costs off)
+select p.* from parent p left join child c on p.k=c.id
+ left join link d on d.x=p.k and d.y=c.n;
+select p.* from parent p left join child c on p.k=c.id
+ left join link d on d.x=p.k and d.y=c.n;
+explain (costs off)
+select p.id from parent p left join
+ (child c left join link d on d.x=c.id and d.y=c.n) on p.k=c.id;
+select p.id from parent p left join
+ (child c left join link d on d.x=c.id and d.y=c.n) on p.k=c.id;
+select p.id from parent p left join link d on d.x=p.k order by p.id;
+select p.id,c.n from parent p left join child c on p.k=c.id;
+select p.id from parent p left join child c on p.k=c.id where c.n is null;
+select p.id from parent p left join child c on p.k=c.id where c.n=12;
+select p.id from parent p left join child c on p.k=c.id
+ left join link d on d.x=p.k and d.y=c.n where d.x is null order by p.id;
+select p.id from parent p left join child c on p.k=c.id order by c.n,p.id;
+select id from parent where id in (select c.id from child c left join link d on d.x=c.id and d.y=c.n);

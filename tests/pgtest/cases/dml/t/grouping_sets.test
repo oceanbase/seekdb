@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE entries(k int, val int, cost int);
+INSERT INTO entries VALUES (1,10,3),(1,20,4),(2,10,1),(NULL,10,5);
+SELECT k, val, GROUPING(k,val) AS bits, count(*) AS n, sum(cost) AS total FROM entries GROUP BY GROUPING SETS ((k),(val),(),(k,val)) ORDER BY bits,k,val;
+SELECT CASE WHEN GROUPING(k)=0 THEN 'k' WHEN GROUPING(val)=0 THEN 'v' ELSE 'all' END AS label, CASE WHEN GROUPING(k)=0 THEN k::text WHEN GROUPING(val)=0 THEN val::text ELSE '' END AS value, COUNT(*)::bigint AS n FROM entries GROUP BY GROUPING SETS ((k),(val),()) ORDER BY label,value;
+SELECT k, GROUPING(k) AS absent, count(*) AS n FROM entries WHERE false GROUP BY GROUPING SETS ((k),(),());
+SELECT k, GROUPING(k) AS absent, count(*) AS n FROM entries GROUP BY GROUPING SETS ((k),(k)) ORDER BY k;
+SELECT k, GROUPING(k) AS absent, count(*) AS n FROM entries GROUP BY k ORDER BY k;
+--error 42803
+SELECT grouping(cost) FROM entries GROUP BY GROUPING SETS ((k),());
+DROP TABLE entries;
+CREATE TABLE readings(area int, n int);
+INSERT INTO readings VALUES (1,10),(1,10),(2,20),(NULL,30);
+SELECT area, grouping(area) AS omitted, count(DISTINCT n) AS nd, sum(n) FILTER (WHERE n>10) AS s FROM readings GROUP BY GROUPING SETS ((area),()) ORDER BY omitted,area;
+SELECT 42 AS fixed FROM readings WHERE false GROUP BY GROUPING SETS ((),(area),());
+SELECT area, grouping(area) AS omitted, sum(area) AS summed FROM readings GROUP BY GROUPING SETS ((1),()) ORDER BY omitted,area;
+SELECT area, count(*) AS n FROM readings GROUP BY GROUPING SETS ((area),()) HAVING grouping(area)=1;
+--error 42803
+SELECT grouping(area), count(*) FROM readings;
+DROP TABLE readings;
+CREATE TABLE logs(kind text, id int);
+INSERT INTO logs VALUES ('a',1),('b',1),(NULL,2);
+SELECT CASE WHEN GROUPING(CASE WHEN kind IS NULL OR id IS NULL THEN 'empty' ELSE kind || '/' || id::text END)=0 THEN 'path' WHEN GROUPING(coalesce(kind,'other'))=0 THEN 'key' ELSE 'total' END AS label,
+CASE WHEN GROUPING(CASE WHEN kind IS NULL OR id IS NULL THEN 'empty' ELSE kind || '/' || id::text END)=0 THEN (CASE WHEN kind IS NULL OR id IS NULL THEN 'empty' ELSE kind || '/' || id::text END)::text WHEN GROUPING(coalesce(kind,'other'))=0 THEN (coalesce(kind,'other'))::text ELSE '-' END AS value, count(*)::bigint AS n
+FROM logs GROUP BY GROUPING SETS ((CASE WHEN kind IS NULL OR id IS NULL THEN 'empty' ELSE kind || '/' || id::text END),(coalesce(kind,'other')),()) ORDER BY label, value;
+DROP TABLE logs;

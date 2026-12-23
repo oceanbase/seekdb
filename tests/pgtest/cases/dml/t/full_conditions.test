@@ -1,0 +1,14 @@
+--disable_query_log
+create temporary table pairs(x int, y int);
+insert into pairs values (1,2),(2,2);
+--error 0A000
+select * from pairs a full join pairs b on a.x = a.y;
+--error 0A000
+select * from pairs a full join pairs b on a.x < b.y;
+--error 0A000
+select * from pairs a full join pairs b on a.x+b.x = b.y;
+select * from pairs a full join pairs b on a.x < b.y where a.y is not null order by a.x,b.x;
+select * from pairs a full join pairs b on a.x < b.y where b.y=2 order by a.x,b.x;
+select * from pairs a full join pairs b on a.x = b.y and a.x = a.y order by a.x,b.x;
+select * from pairs a full join pairs b on null order by a.x,b.x;
+select * from pairs a full join pairs b on a.x < b.y where a.x+1=2 order by a.x,b.x;

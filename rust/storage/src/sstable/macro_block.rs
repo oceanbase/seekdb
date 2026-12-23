@@ -275,8 +275,15 @@ impl<'a> Block<'a> {
     }
 
     pub fn projected<'b>(&'b self, position: usize, scratch: &'b mut Vec<u8>, columns: Option<&[u32]>) -> Result<crate::sstable::Micro<'b>> {
+        self.projected_range(position, scratch, columns, (std::ops::Bound::Unbounded, std::ops::Bound::Unbounded))
+    }
+
+    pub(super) fn projected_range<'b>(
+        &'b self, position: usize, scratch: &'b mut Vec<u8>, columns: Option<&[u32]>,
+        bounds: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>),
+    ) -> Result<crate::sstable::Micro<'b>> {
         let (start, end) = self.child_range(position)?;
-        let block = crate::sstable::Micro::open(self.data.get(start..end).ok_or(Error::InvalidData)?, scratch, columns)?;
+        let block = crate::sstable::Micro::open(self.data.get(start..end).ok_or(Error::InvalidData)?, scratch, columns, bounds)?;
         let last = block.row_count().checked_sub(1).ok_or(Error::InvalidData)?;
         let first = block.cell(0, 0)?.bytes()?;
         let end = key_cell(&self.index, position)?;

@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TYPE entry_row AS (n int, labels text[]);
+CREATE DOMAIN valid_entry AS entry_row CHECK ((value).labels[1] IS NOT NULL);
+CREATE TABLE entries (id int, items valid_entry[]);
+INSERT INTO entries VALUES (1,'{"(42,{bar})"}'), (2,NULL) RETURNING *;
+--error 23514
+UPDATE entries SET items='{"(4,{ok})","(1,{null})"}' WHERE id=1;
+SELECT * FROM entries ORDER BY id;
+DROP TABLE entries;
+DROP DOMAIN valid_entry;
+DROP TYPE entry_row;

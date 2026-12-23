@@ -15,24 +15,22 @@
 use super::Session;
 use crate::rows::table_name;
 use crate::{DdlStatement, TransactionCommand};
-type Ddl<'a> = ::ddl::Ddl<'a, engine::CatalogTransaction<'a>>;
+pub(super) type Ddl<'a> = ::ddl::Ddl<'a, engine::CatalogTransaction<'a>>;
 use error::transaction::Failure as TxFailure;
 
 #[cfg(test)]
 use catalog_types::native_table::VersionedColumns;
 
 #[derive(Default)]
-struct Notices(Vec<super::Notice>);
+pub(super) struct Notices(Vec<super::Notice>);
 
 impl Notices {
     fn push(&mut self, (state, message): (sql_error::SqlState, String)) {
-        self.0.push(super::Notice::new(sql_error::Severity::Notice, state, message));
+        self.0.push(super::Notice::new("NOTICE", state, message));
     }
 
     fn detail(&mut self, message: String, detail: String) {
-        let mut notice = super::Notice::new(
-            sql_error::Severity::Notice, sql_error::SqlState::SUCCESSFUL_COMPLETION, message,
-        );
+        let mut notice = super::Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message);
         notice.detail = Some(detail);
         self.0.push(notice);
     }
@@ -50,7 +48,7 @@ impl Notices {
     }
 
     fn warning(&mut self, state: sql_error::SqlState, message: String) {
-        self.0.push(super::Notice::new(sql_error::Severity::Warning, state, message));
+        self.0.push(super::Notice::new("WARNING", state, message));
     }
 }
 
@@ -128,6 +126,20 @@ fn missing_object(
     Ok(())
 }
 
+fn member_owner<'a>(
+    resolver: catalog::Resolver<'_, 'a>, name: catalog::TableName<'a>, if_exists: bool, notices: &mut Notices,
+) -> error::Result<Option<catalog::TableName<'a>>> {
+    if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+        missing_object("schema", name.schema, sql_error::SqlState::INVALID_SCHEMA_NAME, if_exists, notices)?;
+        return Ok(None);
+    }
+    let Some(owner) = resolver.relation(name)? else {
+        missing_object("relation", name.table, sql_error::SqlState::UNDEFINED_TABLE, if_exists, notices)?;
+        return Ok(None);
+    };
+    Ok(Some(owner.name()))
+}
+
 fn missing_relation(notices: &mut Notices, name: &[u8]) {
     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
         format!("relation \"{}\" does not exist, skipping", String::from_utf8_lossy(name))));
@@ -143,17 +155,17 @@ mod partition;
 mod create_as;
 mod checks;
 mod foreign_key;
-mod extension;
 mod routine;
 mod sql_body;
 mod restricted;
+mod extension;
 mod support;
+mod rule;
 mod trigger;
-mod after_trigger;
-mod block;
-pub(super) use block::Portals;
+mod language;
+mod sql_source;
 mod cast;
-mod opclass;
+pub(super) mod opclass;
 mod range;
 mod domain;
 mod type_drop;
@@ -204,10 +216,26 @@ impl Session {
                 return self.concurrent_detach(*table, *child).map_err(|error| parsed.locate(error));
             }
         }
+        let tablespace_command = match &command {
+            DdlStatement::CreateTablespace { .. } => Some("CREATE TABLESPACE"),
+            DdlStatement::DropTablespace { .. } => Some("DROP TABLESPACE"),
+            _ => None,
+        };
+        if let Some(tag) = tablespace_command.filter(|_| self.active.is_some()) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                format!("{tag} cannot run inside a transaction block"),
+            ).into());
+        }
         let database_command = matches!(
             command,
             DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
         );
+        if self.active.is_some() && matches!(&command, DdlStatement::DropRelations { concurrently: true, .. }) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "DROP INDEX CONCURRENTLY cannot run inside a transaction block",
+            ).into());
+        }
         if self.active.is_some() && matches!(&command, DdlStatement::CreateIndex(index) if index.concurrently) {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "CREATE INDEX CONCURRENTLY cannot run inside a transaction block",
@@ -235,8 +263,14 @@ impl Session {
             )));
         }
         let directory = self.instance.directory.clone();
-        let _dropping = if let DdlStatement::DropDatabase { name, .. } = &command {
+        let _dropping = if let DdlStatement::DropDatabase { name, force, .. } = &command {
             Some(directory.start_drop(name).ok_or_else(|| {
+                if *force {
+                    return error::Error::from(sql_error::Diagnostic::error(
+                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        "terminating active database connections is not supported",
+                    ));
+                }
                 error::Error::from(sql_error::Diagnostic::error(
                     sql_error::SqlState::OBJECT_IN_USE,
                     "database is being accessed by other users",
@@ -245,7 +279,9 @@ impl Session {
         } else {
             None
         };
-        let implicit = self.active.is_none() && (self.autocommit() || database_command);
+        let concurrent_index = matches!(&command, DdlStatement::CreateIndex(i) if i.concurrently)
+            || matches!(&command, DdlStatement::ReindexRelation { concurrently: true, .. });
+        let implicit = self.active.is_none() && (self.autocommit() || database_command || tablespace_command.is_some() || concurrent_index);
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(false)?);
         }
@@ -280,14 +316,72 @@ impl Session {
         if result.is_ok() {
             self.publish_settings(settings);
         }
-        result.map_err(|error| parsed.locate(error))
+        let (reply, build) = result.map_err(|error| parsed.locate(error))?;
+        if let Some(id) = build {
+            // The registered expression index is now visible but unready.
+            // A failed scan leaves that definition available for REINDEX.
+            self.active = Some(self.begin_transaction(false)?);
+            let built = self.active.as_ref().ok_or_else(sql_error::invalid_row)
+                .and_then(|tx| self.ddl_context(tx)?.finish_index_build(id));
+            self.transaction(if built.is_ok() { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
+            built.map_err(|error| parsed.locate(error))?;
+        }
+        Ok(reply)
     }
 
-    fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
+    pub(super) fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
-            .with_pending_triggers(&self.deferred)
+            .with_relation_use(&self.activity)
             .with_search_path(self.search_path())
-            .as_role(catalog::Oid(self.settings.current_role())))
+            .as_role(catalog::Oid(self.execution_settings().current_role())))
+    }
+
+    /// Keep the next registration set private until commit succeeds. A
+    /// failed transaction may roll back a DROP or a new registration.
+    pub(super) fn apply_on_commit(
+        &self, tx: &engine::Transaction, actions: &[(catalog::Oid, parser::OnCommit)],
+    ) -> error::Result<Vec<catalog::Oid>> {
+        use parser::OnCommit;
+        if actions.is_empty() && self.delete_rows.is_empty() { return Ok(Vec::new()); }
+        let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
+        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        if actions.is_empty() && !snapshot.has_transaction_writes() { return Ok(self.delete_rows.clone()); }
+        let resolver = self.instance.catalog()?.resolver(&snapshot);
+        let mut keep = Vec::new();
+        let mut truncate = Vec::new();
+        let mut drop = Vec::new();
+        for (oid, action) in self.delete_rows.iter().map(|&oid| (oid, OnCommit::DeleteRows)).chain(actions.iter().copied()) {
+            let delete = action == OnCommit::DeleteRows;
+            if let Some(name) = resolver.temporary_table_name(namespace, oid, delete)? {
+                if delete {
+                    keep.push(oid);
+                    truncate.push(name);
+                } else {
+                    drop.push(name);
+                }
+            }
+        }
+        let table = |name| catalog::TableName { schema: namespace.name(), table: name };
+        // Each storage relation acts independently. In particular an
+        // inherited child or partition may preserve its own rows.
+        if !truncate.is_empty() {
+            let names = truncate.iter().map(|s| (table(s.as_str()), true)).collect::<Vec<_>>();
+            self.ddl_context(tx)?.truncate_tables(&names, false, false, |_, _| Ok(()))
+                .map_err(|err| {
+                    if let Some(catalog::Error::TruncateReferenced { referencing, referenced }) = err.find::<catalog::Error>() {
+                        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            "unsupported ON COMMIT and foreign key combination");
+                        report.detail = Some(format!(r#"Table "{referencing}" references "{referenced}", but they do not have the same ON COMMIT setting."#));
+                        return error::Error::from(report);
+                    }
+                    err
+                })?;
+        }
+        if !drop.is_empty() {
+            let names = drop.iter().map(|s| table(s.as_str())).collect();
+            self.ddl_context(tx)?.drop_tables(names, false, catalog::DropBehavior::Cascade, self.search_path())?;
+        }
+        Ok(keep)
     }
 
     fn stage_ddl(
@@ -295,13 +389,7 @@ impl Session {
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
-    ) -> error::Result<super::Reply> {
-        if matches!(command, DdlStatement::ConstraintsImmediate) {
-            let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
-            self.instance.engine().with_savepoint(tx, || self.validate_pending(tx, &self.deferred))?;
-            self.deferred.mark_immediate();
-            return Ok(super::Reply::Command("SET CONSTRAINTS", None));
-        }
+    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let saved = if let DdlStatement::CreateSchema { name, owner, .. } = &command {
             Some(self.enter_schema(name, *owner)?)
         } else {
@@ -319,7 +407,7 @@ impl Session {
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
-    ) -> error::Result<super::Reply> {
+    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(tx)?.with_notice(&notice);
@@ -327,61 +415,91 @@ impl Session {
         // One statement may stage several DDL operations, e.g. create a
         // sequence before acquiring the OWNED BY relation lock. A stale
         // schema retry must not observe the previous attempt's objects.
-        let attempt = super::functions::AttemptSettings::default();
-        let reply = self.instance.engine().with_savepoint(tx, || {
-            self.stage_utility(ddl, command, notices, &attempt, &mut pending)
+        let mut changes = None;
+        let reply = self.activity.constraints.attempt(|| {
+            self.instance.engine().with_savepoint(tx, || {
+                self.stage_utility(&ddl, command, notices, &mut changes, &mut pending, &[])
+            })
         })?;
-        *settings = attempt.changes();
-        self.deferred.append(pending);
+        *settings = changes;
+        self.deferred.finish_command(pending, &self.activity.constraints);
         Ok(reply)
     }
 
     fn role_name<'a>(&'a self, role: parser::RoleSpec<'a>) -> &'a str {
         match role {
             parser::RoleSpec::Named(name) => name,
-            parser::RoleSpec::Current => self.settings.current_user(),
+            parser::RoleSpec::Current => self.execution_settings().current_user(),
             parser::RoleSpec::Session => self.settings.session_user(),
         }
     }
 
-    fn stage_utility(
+    pub(super) fn stage_utility(
         &self,
-        ddl: Ddl<'_>,
+        ddl: &Ddl<'_>,
         command: DdlStatement<'_>,
         notices: &mut Notices,
-        settings: &super::functions::AttemptSettings,
+        settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<super::Reply> {
+        relations: &[crate::rows::CommonRows],
+    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = ddl.storage().transaction();
-        if tx.is_read_only() {
-            return Err(TxFailure::ReadOnly.into());
-        }
         use DdlStatement::*;
         self.check_type_namespace(&command)?;
+        // DO, like a function call, can contain only reads. Its nested
+        // commands pass through the regular DDL and DML write checks.
+        let plan_only = matches!(command, CreateAs { explain: Some(options), .. } if !options.analyze);
+        if tx.is_read_only() && !plan_only && !matches!(command, Block(..)) {
+            return Err(match command {
+                CreateAs { .. } => crate::diagnostic::read_only("CREATE TABLE AS"),
+                CreateTable(_) | CreatePartition { .. } => crate::diagnostic::read_only("CREATE TABLE"),
+                DropRelations { kind: crate::ddl::DropKind::Table, .. } => crate::diagnostic::read_only("DROP TABLE"),
+                _ => TxFailure::ReadOnly.into(),
+            });
+        }
         let target = match &command {
-            CreateTable(table) => Some(table.target),
-            CreateAs(stmt) => Some(stmt.target),
-            CreatePartition { target, .. } | CreateView { target, .. }
+            CreateTable(table) | CreateComposite(table) => Some(table.target),
+            CreateRange(target, _) | CreateBaseType(target, _) | CreateEnum(target, _)
+            | CreateDomain(target, ..) | CreateTyped(target, _) => Some(*target),
+            Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| crate::TableReference {
+                schema: f.name.schema.map(parser::Node::as_text), name: f.name.table.as_text(),
+            }),
+            BinaryOperator(op, _) if matches!(op.action, parser::OperatorAction::Create { .. }) =>
+                Some(crate::TableReference { schema: op.name.schema.map(parser::Node::as_text), name: op.name.table.as_text() }),
+            CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. }
             | CreateSequence { target, .. } => Some(*target),
             _ => None,
         };
-        if target.is_some_and(|target| target.schema == Some(b"pg_temp")) {
+        if !plan_only && target.is_some_and(|target| target.schema == Some(b"pg_temp")) {
             let namespace = self.temporary.get_or_init(Default::default);
             ddl.ensure_temporary_namespace(namespace)?;
+            namespace.record_access();
         }
-        let tag = match command {
-            ConstraintsImmediate => return Err(sql_error::unsupported()),
-            CreatePolicy { name, table, predicate } => {
-                let access = self.read_access()?;
-                let table = access.table(table)?;
-                let target = catalog::TableName { schema: &table.schema_name, table: &table.name };
-                let condition = self.bind_row_expression(
-                    target, access.resolver()?, table.metadata(), predicate, ::ddl::ExpressionUse::Policy,
-                )?;
-                ddl.create_policy(target, table.version(), name, condition)?;
-                "CREATE POLICY"
+        let action = match &command {
+            CreateTable(table) => Some((table.target, table.if_not_exists, table.on_commit)),
+            CreateAs { target, on_commit, if_not_exists, .. } => Some((*target, *if_not_exists, *on_commit)),
+            CreatePartition { target, on_commit, .. } => Some((*target, false, *on_commit)),
+            _ => None,
+        };
+        let lookup = |target| -> error::Result<Option<catalog::Oid>> {
+            let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+            let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+            Ok(resolver.relation(table_name(target)?)?.map(|table| table.oid()))
+        };
+        let mut register = None;
+        if let Some((target, if_not_exists, action @ (parser::OnCommit::Drop | parser::OnCommit::DeleteRows))) = action {
+            if !if_not_exists || lookup(target)?.is_none() {
+                register = Some((target, action));
             }
-            Statistics(command) => self.statistics(&ddl, command, notices)?,
+        }
+        let register_action = |pending: &mut crate::rows::DeferredChecks| -> error::Result<()> {
+            if let Some((target, action)) = register {
+                pending.on_commit.push((lookup(target)?.ok_or_else(sql_error::invalid_row)?, action));
+            }
+            Ok(())
+        };
+        let tag = match command {
+            Statistics(command) => self.statistics(ddl, command, notices)?,
             CreatePublication { name, tables, schemas, options } => {
                 let mut members = Vec::with_capacity(tables.len());
                 for (table, columns) in tables {
@@ -397,6 +515,58 @@ impl Session {
                         format!(r#"publication "{name}" does not exist, skipping"#)));
                 }
                 "DROP PUBLICATION"
+            }
+            Policy(target, action, source) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let relation = resolver.relation(opclass::object_name(&target)?)?.ok_or(catalog::Error::TableNotFound)?;
+                let name = relation.name();
+                match action {
+                    parser::PolicyAction::Enable(enabled) => {
+                        ddl.set_row_security(name, enabled)?;
+                        "ALTER TABLE"
+                    }
+                    parser::PolicyAction::Force(forced) => {
+                        ddl.force_row_security(name, forced)?;
+                        "ALTER TABLE"
+                    }
+                    parser::PolicyAction::Drop(policy) => {
+                        ddl.drop_policy(name, std::str::from_utf8(policy)?)?;
+                        "DROP POLICY"
+                    }
+                    parser::PolicyAction::Create { name: policy, roles, using, check, command, permissive } => {
+                        if matches!(command, "r" | "d") && check.is_some() {
+                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                                "WITH CHECK cannot be applied to SELECT or DELETE").into());
+                        }
+                        if command == "a" && using.is_some() {
+                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                                "only WITH CHECK expression allowed for INSERT").into());
+                        }
+                        let table = relation.open()?;
+                        let mut ids = Vec::new();
+                        for role in roles {
+                            let user = std::str::from_utf8(role.as_text())?;
+                            ids.push(if user == "public" { catalog::Oid::INVALID } else { resolver.role_id(user)? });
+                        }
+                        if ids.is_empty() { ids.push(catalog::Oid::INVALID); }
+                        let bind = |node| self.bind_row_expression(name, resolver, table.metadata(), node, ::ddl::ExpressionUse::Policy);
+                        let query;
+                        let check = if let Some(node) = check.filter(|n| n.contains_subquery()) {
+                            query = node.policy_query(target).ok_or_else(sql_error::unsupported)?;
+                            let input = crate::QuerySource { node: &query, source, settings: self.compile_settings() };
+                            let access = self.access_for(Some(tx), None)?;
+                            let tree = crate::select::analyze_select(resolver, b"", input,
+                                crate::select::SelectPurpose::View, || Ok(&access))?.query;
+                            Some(catalog::PolicyCheck::Query(Box::new(tree)))
+                        } else {
+                            check.map(bind).transpose()?.map(catalog::PolicyCheck::Expression)
+                        };
+                        ddl.create_policy(name, std::str::from_utf8(policy)?, &ids, command, permissive,
+                            using.map(bind).transpose()?, check)?;
+                        "CREATE POLICY"
+                    }
+                }
             }
             Privileges(syntax) => {
                 use sql_types::postgres::acl::Privileges as Modes;
@@ -559,6 +729,44 @@ impl Session {
                 ddl.change_database_owner(name, self.role_name(owner))?;
                 "ALTER DATABASE"
             }
+            CreateTablespace { name, location } => {
+                use sql_error::{Diagnostic, SqlState};
+                if !self.execution_settings().superuser() {
+                    let mut error = Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                        format!(r#"permission denied to create tablespace "{name}""#));
+                    error.hint = Some("Must be superuser to create a tablespace.".into());
+                    return Err(error.into());
+                }
+                if location.contains('\'') {
+                    return Err(Diagnostic::error(SqlState::INVALID_NAME,
+                        "tablespace location cannot contain single quotes").into());
+                }
+                if name.contains(['\n','\r']) {
+                    return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                        format!(r#"tablespace name "{name}" contains a newline or carriage return character"#)).into());
+                }
+                if std::path::Path::new(location).is_absolute() {
+                    return Err(sql_error::unsupported());
+                }
+                if !location.is_empty() || !self.settings.boolean(variables::Key::AllowInPlaceTablespaces) {
+                    return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                        "tablespace location must be an absolute path").into());
+                }
+                if name.starts_with("pg_") {
+                    let mut error = Diagnostic::error(SqlState::RESERVED_NAME,
+                        format!(r#"unacceptable tablespace name "{name}""#));
+                    error.detail = Some(r#"The prefix "pg_" is reserved for system tablespaces."#.into());
+                    return Err(error.into());
+                }
+                ddl.create_tablespace(name)?;
+                "CREATE TABLESPACE"
+            }
+            DropTablespace { name, if_exists } => {
+                if !ddl.drop_tablespace(name)? {
+                    missing_object("tablespace", name, sql_error::SqlState::UNDEFINED_OBJECT, if_exists, notices)?;
+                }
+                "DROP TABLESPACE"
+            }
             CreateDatabase {
                 name,
                 if_not_exists,
@@ -568,17 +776,20 @@ impl Session {
                 })?;
                 "CREATE DATABASE"
             }
-            DropDatabase { name, if_exists } => {
+            DropDatabase { name, if_exists, .. } => {
                 if name == catalog::DEFAULT_DATABASE {
                     return Err(sql_error::unsupported());
                 }
-                conditional(ddl.drop_database(name), if_exists, |e| {
-                    matches!(e, catalog::Error::DatabaseNotFound)
-                })?;
+                if let Err(error) = ddl.drop_database(name) {
+                    if !matches!(error.downcast_ref(), Some(catalog::Error::DatabaseNotFound)) {
+                        return Err(error);
+                    }
+                    missing_object("database", name, sql_error::SqlState::INVALID_CATALOG_NAME, if_exists, notices)?;
+                }
                 "DROP DATABASE"
             }
             CreateSequence { target, ty, changes, if_not_exists, unlogged, owner } => {
-                let access = self.read_access()?;
+                let access = self.access_for(Some(tx), None)?;
                 let resolver = access.resolver()?;
                 let name = resolver.creation_target(table_name(target)?)?;
                 let width = ty.map(|node| crate::ddl::sequence_width(resolver, node))
@@ -596,15 +807,15 @@ impl Session {
                     other => {
                         other?;
                         if let Some((table, column)) = owner {
-                            ddl.alter_sequence_owner(name, Some((self.existing_name(table)?, column)))?;
+                            ddl.alter_sequence_owner(name, Some((self.lookup_name(tx, table)?, column)))?;
                         }
                     }
                 }
                 "CREATE SEQUENCE"
             }
             CreateSchema { name, if_absent, elements, source, .. } => {
-                let name = if name.is_empty() { self.settings.current_user() } else { name };
-                self.create_schema(&ddl, name, if_absent, elements, source, notices, pending)?;
+                let name = if name.is_empty() { self.execution_settings().current_user() } else { name };
+                self.create_schema(ddl, name, if_absent, elements, source, notices, pending)?;
                 "CREATE SCHEMA"
             }
             SchemaOwner { name, owner } => {
@@ -632,11 +843,11 @@ impl Session {
                 "DROP SCHEMA"
             }
             AlterViewOptions(target, changes) => {
-                ddl.alter_view_options(self.existing_name(target)?, &changes)?;
+                ddl.alter_view_options(self.lookup_name(tx, target)?, &changes)?;
                 "ALTER VIEW"
             }
             AlterView { target, change } => {
-                ddl.alter_view(self.existing_name(target)?, change)?;
+                ddl.alter_view(self.lookup_name(tx, target)?, change)?;
                 "ALTER VIEW"
             }
             CreateView {
@@ -645,14 +856,14 @@ impl Session {
                 columns,
                 query,
             } => {
-                self.create_view(ddl, target, columns, query, replace, &options)?;
+                self.create_view(ddl, target, columns, query, replace, &options, notices)?;
                 "CREATE VIEW"
             }
             AlterSequence { target, ty, changes, if_exists, owner } => {
-                let result = self.existing_name(target).and_then(|name| {
+                let result = self.lookup_name(tx, target).and_then(|name| {
                     if let Some(mut changes) = changes {
                         if let Some(ty) = ty {
-                            changes.width = Some(crate::ddl::sequence_width(self.read_access()?.resolver()?, ty)?);
+                            changes.width = Some(crate::ddl::sequence_width(self.access_for(Some(tx), None)?.resolver()?, ty)?);
                         }
                         ddl.alter_sequence(name, &changes)?;
                     }
@@ -666,7 +877,7 @@ impl Session {
                         let name = result?;
                         if let Some(owner) = owner {
                             let owner = match owner {
-                                Some((table, column)) => Some((self.existing_name(table)?, column)),
+                                Some((table, column)) => Some((self.lookup_name(tx, table)?, column)),
                                 None => None,
                             };
                             ddl.alter_sequence_owner(name, owner)?;
@@ -676,18 +887,34 @@ impl Session {
                 "ALTER SEQUENCE"
             }
             AlterSequencePersistence { target, unlogged } => {
-                ddl.set_sequence_persistence(self.existing_name(target)?, unlogged)?;
+                ddl.set_sequence_persistence(self.lookup_name(tx, target)?, unlogged)?;
                 "ALTER SEQUENCE"
             }
-            RefreshView { target, data, concurrently } => {
-                self.refresh_view(&ddl, target, data, concurrently)?;
+            RefreshMaterializedView(target, data, concurrently) => {
+                self.refresh_materialized_view(ddl, self.lookup_name(tx, target)?, data, concurrently)?;
                 "REFRESH MATERIALIZED VIEW"
             }
-            CreateAs(stmt) => {
-                let rows = self.create_as(ddl, stmt, notices, settings)?;
-                return Ok(super::Reply::Command("SELECT", Some(rows)));
+            CreateAs {
+                explain,
+                materialized,
+                on_commit: _,
+                storage,
+                target,
+                query,
+                aliases,
+                data,
+                if_not_exists,
+                unlogged,
+            } => {
+                let mut output = explain.map(|options| (super::explain::plan_columns(options), Vec::new()));
+                let rows = self.create_as(ddl, target, query, aliases, data, materialized, if_not_exists,
+                    unlogged, &storage, notices, settings, relations, explain.zip(output.as_mut()))?;
+                if !plan_only { register_action(pending)?; }
+                let reply = output.map(super::Reply::Plan).unwrap_or(super::Reply::Command("SELECT", Some(rows)));
+                return Ok((reply, None));
             }
             CreatePartition {
+                on_commit: _,
                 storage,
                 partition,
                 options,
@@ -697,31 +924,135 @@ impl Session {
                 bound,
             } => {
                 self.partition_command(
-                    &ddl, self.lookup_name(tx, parent)?, table_name(target)?,
+                    ddl, self.lookup_name(tx, parent)?, table_name(target)?,
                     partition::Action::Create { bound, unlogged, options, partition, storage: &storage }, settings, notices,
                 )?;
+                register_action(pending)?;
                 "CREATE TABLE"
             }
             Support(syntax) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                support::execute(&ddl, resolver, syntax, self.search_path(), notices)?
+                support::execute(ddl, resolver, syntax, self.search_path(), notices)?
             }
-            Rule { update, view, name, target } => {
-                let owner = self.lookup_name(tx, view)?;
-                let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
-                ddl.change_insert_rule(owner, name, target, update)?;
-                if target.is_some() { "CREATE RULE" } else { "DROP RULE" }
+            StatementRule(rule) => {
+                self.create_statement_rule(ddl, rule)?;
+                "CREATE RULE"
             }
-            Maintenance { table, vacuum, analyze, columns } => {
-                let name = self.lookup_name(tx, table)?;
+            ViewRule(rule) => {
+                self.create_view_rule(ddl, rule)?;
+                "CREATE RULE"
+            }
+            Rule { update, view, name, target, if_exists, values, row_rule, delete_column, cascade } => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                if let Some(owner) = member_owner(resolver, table_name(view)?, if_exists, notices)? {
+                    if row_rule && update && target.is_some() && resolver.relation(owner)?.is_some_and(|r| r.is_view()) {
+                        let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
+                        let images = values.iter().map(|node| rule::image_expression(node))
+                            .collect::<Option<Vec<_>>>().ok_or_else(sql_error::unsupported)?;
+                        ddl.create_insert_rule(owner, name, target.ok_or_else(sql_error::invalid_row)?, true, vec![], images)?;
+                    } else if row_rule {
+                        let relation = resolver.relation(owner)?.ok_or(catalog::Error::TableNotFound)?;
+                        let source = if relation.is_view() {
+                            crate::rows::view_metadata(&relation)?
+                        } else {
+                            self.access_for(Some(tx), None)?.table(view)?.metadata()
+                        };
+                        let dest = target.map(|t| self.access_for(Some(tx), None)?.table(t)).transpose()?;
+                        let columns = dest.as_ref().map(|relation| relation.metadata());
+                        let mut fields = Vec::new();
+                        for (idx, expr) in values.iter().enumerate() {
+                            let old = delete_column.is_some() || update && expr.find_row_reference(b"old", |_| true).is_some();
+                            let image = catalog::TableName { schema: owner.schema, table: if old { "old" } else { "new" } };
+                            let usage = if let Some(columns) = &columns {
+                                let column = if let Some(field) = delete_column {
+                                    let col = columns.columns.iter().find(|c| c.name == field.as_bytes())
+                                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+                                    if !col.column_type.sql_type.is_signed_integer() { return Err(sql_error::unsupported()); }
+                                    col
+                                } else {
+                                    columns.columns.get(idx).ok_or_else(sql_error::unsupported)?
+                                };
+                                ::ddl::ExpressionUse::Assignment(column.column_type.sql_type.clone())
+                            } else {
+                                ::ddl::ExpressionUse::Filter
+                            };
+                            let value = self.bind_row_expression(image, resolver, source.clone(), expr, usage)?;
+                            fields.push((old, value));
+                        }
+                        let dest = dest.as_ref().map(|t| catalog::TableName { schema: &t.schema_name, table: &t.name });
+                        if relation.is_view() && !update && delete_column.is_none() {
+                            let table = dest.ok_or_else(sql_error::unsupported)?;
+                            let columns = columns.ok_or_else(sql_error::unsupported)?;
+                            let assignments = columns.columns.iter().zip(fields)
+                                .map(|(column, (_, value))| (column.id, value)).collect();
+                            ddl.create_view_rule(owner, name, table, false, catalog::ViewRule {
+                                exists_alias: None,
+                                event: catalog::TriggerEvent::Insert, instead: false,
+                                target: resolver.relation(table)?.ok_or(catalog::Error::TableNotFound)?.oid(),
+                                key: None, new_keys: Vec::new(), assignments, condition: None, output: catalog::RuleOutput::None,
+                            })?;
+                        } else {
+                            ddl.create_row_rule(owner, name, dest, update, delete_column, fields, None)?;
+                        }
+                    } else {
+                        let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
+                        let mut expressions = Vec::new();
+                        if !values.is_empty() {
+                            let table = self.access_for(Some(tx), None)?.table(view)?;
+                            let metadata = table.metadata();
+                            let new = catalog::TableName { schema: owner.schema, table: "new" };
+                            for (idx, expr) in values.iter().enumerate() {
+                                let column = metadata.columns.get(idx).ok_or_else(sql_error::unsupported)?;
+                                expressions.push(self.bind_row_expression(
+                                    new, resolver, metadata.clone(), expr,
+                                    ::ddl::ExpressionUse::Assignment(column.column_type.sql_type.clone()),
+                                )?);
+                            }
+                        }
+                        let result = match target {
+                            Some(dest) => ddl.create_insert_rule(owner, name, dest, update, expressions, vec![]),
+                            None => ddl.drop_rule(owner, name, if cascade {
+                                catalog::DropBehavior::Cascade
+                            } else {
+                                catalog::DropBehavior::Restrict
+                            }),
+                        };
+                        if let Err(error) = result {
+                            if let (Some(e @ catalog::Error::MissingRule(..)), true) = (error.downcast_ref(), if_exists) {
+                                notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{e}, skipping")));
+                            } else {
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
+                if row_rule || target.is_some() { "CREATE RULE" } else { "DROP RULE" }
+            }
+            Maintenance { table, vacuum, analyze, full, columns } => {
                 let Some(variables::Value::Integer(target)) = self.settings.get(variables::Key::DefaultStatisticsTarget) else {
                     return Err(catalog::Error::InvalidCatalog.into());
                 };
-                if !ddl.maintain_table(name, &columns, analyze.then_some(*target as i64))? {
-                    let operation = if vacuum { "vacuum" } else { "analyze" };
-                    notices.warning(sql_error::SqlState::WARNING,
-                        format!(r#"permission denied to {operation} "{}", skipping it"#, name.table));
+                let mut maintain = |name: catalog::TableName<'_>| -> error::Result<()> {
+                    if full {
+                        ddl.vacuum_full(name, &columns)?;
+                    }
+                    if !ddl.maintain_table(name, &columns, analyze.then_some(*target as i64))? {
+                        let operation = if vacuum { "vacuum" } else { "analyze" };
+                        notices.warning(sql_error::SqlState::WARNING,
+                            format!(r#"permission denied to {operation} "{}", skipping it"#, name.table));
+                    }
+                    Ok(())
+                };
+                if let Some(table) = table {
+                    maintain(self.lookup_name(tx, table)?)?;
+                } else {
+                    let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                    let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                    for (schema, table) in resolver.maintenance_tables(catalog::Oid(self.settings.current_role()))? {
+                        maintain(catalog::TableName { schema: &schema, table: &table })?;
+                    }
                 }
                 if vacuum { "VACUUM" } else { "ANALYZE" }
             }
@@ -737,71 +1068,43 @@ impl Session {
             CommentFunction(reference, text) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                ddl.comment_function(routine::function_reference(resolver, reference, notices)?, text)?;
+                let oid = routine::function_reference(resolver, reference, notices)?;
+                ddl.alter_function(oid, catalog::FunctionChange::CommentFunction(text))?;
                 "COMMENT"
             }
-            CommentDomainConstraint(target, constraint, text) => {
+            CommentDomain(target, constraint, text) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 let (_, ty) = resolver.resolve_domain(table_name(target)?)?;
-                ddl.comment_domain_constraint(ty.oid(), constraint, text)?;
+                ddl.comment_domain(ty.oid(), constraint, text)?;
                 "COMMENT"
             }
             Cast(syntax, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                cast::execute(&ddl, resolver, syntax, behavior, notices)?
+                cast::execute(ddl, resolver, syntax, behavior, notices)?
             }
             BinaryOperator(syntax, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                opclass::binary_operator(&ddl, resolver, syntax, behavior, notices)?
+                opclass::binary_operator(ddl, resolver, syntax, behavior, notices)?
             }
             OperatorClass(syntax, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                opclass::execute(&ddl, resolver, syntax, behavior, notices)?
+                opclass::execute(ddl, resolver, syntax, behavior, notices)?
             }
-            Block(source, span) => {
-                self.run_block(&ddl, source, notices, settings, pending)
-                    .map_err(|error| block::locate_body(error, source, span))?;
+            Block(language, source, span) => {
+                let attempt = super::AttemptSettings::from(settings.take());
+                let result = self.run_inline(ddl, language, source, notices, &attempt, pending);
+                *settings = attempt.into_inner();
+                result.map_err(|e| super::spi::locate_body(e, source, span))?;
                 "DO"
             }
             Trigger(syntax) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                trigger::execute(&ddl, resolver, syntax, notices)?
-            }
-            CreateExtension { name, if_not_exists } => {
-                self.install_extension(&ddl, name, if_not_exists, notices)?;
-                "CREATE EXTENSION"
-            }
-            DropExtension { name, if_exists, behavior } => {
-                use sql_error::SqlState;
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self.instance.catalog()?.resolver(&snapshot);
-                if let Some(oid) = resolver.extension_oid(name)? {
-                    ddl.drop_extension(oid, behavior)?;
-                } else if if_exists {
-                    notices.push((SqlState::UNDEFINED_OBJECT, format!("extension \"{name}\" does not exist, skipping")));
-                } else {
-                    return Err(sql_error::Diagnostic::error(SqlState::UNDEFINED_OBJECT,
-                        format!("extension \"{name}\" does not exist")).into());
-                }
-                "DROP EXTENSION"
-            }
-            Aggregate(name, input, transition, state) => {
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                let name = resolver.creation_target(opclass::object_name(&name)?)?;
-                let input = routine::signature_type(resolver, input)?;
-                let state = routine::signature_type(resolver, state)?;
-                let transition = routine::resolve_function(
-                    resolver, opclass::object_name(&transition)?, &[state.clone(), input.base_type().clone()],
-                    sql_types::postgres::routines::RoutineTarget::Function, false, false, notices,
-                )?.ok_or_else(sql_error::unsupported)?;
-                ddl.create_aggregate(name, input.oid(), state.oid(), transition)?;
-                "CREATE AGGREGATE"
+                trigger::execute(self, ddl, resolver, syntax, notices)?
             }
             Call(name, args) => {
                 self.call_procedure(name, args, notices)?;
@@ -812,7 +1115,7 @@ impl Session {
                 for syntax in functions {
                     let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                     let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                    tag = Some(self.function_ddl(&ddl, resolver, syntax, behavior, notices, None)?);
+                    tag = Some(self.function_ddl(ddl, resolver, syntax, behavior, notices, None)?);
                 }
                 tag.ok_or_else(sql_error::syntax)?
             }
@@ -823,6 +1126,50 @@ impl Session {
                 ddl.create_range(name, range::bind(resolver, options)?)?;
                 "CREATE TYPE"
             }
+            CreateBaseType(target, options) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = resolver.creation_target(table_name(target)?)?;
+                if options.is_empty() {
+                    ddl.create_shell(name)?;
+                } else if options[0].storage_parameter().is_some() {
+                    self.complete_fixed_type(ddl, resolver, name, options)?;
+                } else {
+                    let id = resolver.type_oid(Some(name.schema),name.table)?.ok_or_else(sql_error::unsupported)?;
+                    let function = |node: &parser::Node, arg| -> error::Result<_> {
+                        let relation = parser::TableNameSyntax::from_relation(node);
+                        let function = opclass::object_name(&relation)?;
+                        resolver.function_oid((!function.schema.is_empty()).then_some(function.schema),function.table,&[arg])?
+                            .ok_or_else(sql_error::unsupported)
+                    };
+                    let input = function(&options[0], catalog::Oid::CSTRING)?;
+                    let output = function(&options[1],id)?;
+                    let storage = routine::signature_type(resolver,&options[2])?.oid();
+                    ddl.complete_base_type(id,input,output,catalog::BaseLayout::Like { storage, collatable: options.len() == 4 })?;
+                }
+                "CREATE TYPE"
+            }
+            AddEnumValue { target, label, neighbor, if_absent } => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = table_name(target)?;
+                let oid = resolver.type_oid((!name.schema.is_empty()).then_some(name.schema), name.table)?
+                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
+                if ddl.add_enum_value(oid, label, neighbor, if_absent)?.is_none() {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
+                        format!(r#"enum label "{label}" already exists, skipping"#)));
+                }
+                "ALTER TYPE"
+            }
+            RenameEnumValue(target, old, new) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = table_name(target)?;
+                let oid = resolver.type_oid((!name.schema.is_empty()).then_some(name.schema), name.table)?
+                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
+                ddl.rename_enum_value(oid, old, new)?;
+                "ALTER TYPE"
+            }
             CreateEnum(target, labels) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
@@ -831,16 +1178,16 @@ impl Session {
                 ddl.create_enum(resolver.creation_target(table_name(target)?)?, &labels)?;
                 "CREATE TYPE"
             }
-            CreateDomain(target, base, default, checks) => {
+            CreateDomain(target, base, attributes) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                self.create_domain(&ddl, resolver, target, base, default, checks)?;
+                self.create_domain(ddl, resolver, target, base, attributes)?;
                 "CREATE DOMAIN"
             }
             AlterDomain(target, action, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                self.alter_domain(&ddl, resolver, table_name(target)?, action, behavior, notices)?;
+                self.alter_domain(ddl, resolver, table_name(target)?, action, behavior, notices)?;
                 "ALTER DOMAIN"
             }
             DropType { targets, behavior, if_exists, domain } => {
@@ -865,7 +1212,7 @@ impl Session {
                     .with_search_path(self.search_path());
                 let name = resolver.creation_target(table_name(table.target)?)?;
                 let mut bound = table.bind_elements()?;
-                table.resolve_types(resolver, &mut bound.columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
+                table.resolve_types(resolver, &mut bound, self.compile_settings().binding(name.schema.as_bytes(), false))?;
                 if !bound.indexes.is_empty()
                     || !bound.checks.is_empty()
                     || bound.columns.iter().any(|c| {
@@ -934,19 +1281,43 @@ impl Session {
                 "ALTER TYPE"
             }
             CreateTable(table) => {
+                let foreign = table.foreign_server.is_some();
                 self.create_table(ddl, tx, table, notices, None)?;
-                "CREATE TABLE"
+                register_action(pending)?;
+                if foreign { "CREATE FOREIGN TABLE" } else { "CREATE TABLE" }
             }
             ClusterTable(table, index) => {
-                ddl.cluster_table(self.existing_name(table)?, index)?;
+                ddl.cluster_table(self.lookup_name(tx, table)?, index)?;
                 "CLUSTER"
+            }
+            AttachIndex { parent, child, if_exists } => {
+                match self.lookup_name(tx, parent) {
+                    Err(error) if if_exists && matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) => {
+                        missing_relation(notices, parent.name);
+                    }
+                    Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) => {
+                        return Err(crate::diagnostic::missing_relation(&String::from_utf8_lossy(parent.name)));
+                    }
+                    result => {
+                        let parent = result?;
+                        let child = self.lookup_name(tx, child).map_err(|error| {
+                            if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
+                                crate::diagnostic::missing_relation(&String::from_utf8_lossy(child.name))
+                            } else {
+                                error
+                            }
+                        })?;
+                        ddl.attach_index(parent, child)?;
+                    }
+                }
+                "ALTER INDEX"
             }
             ReindexSchema(schema) => {
                 ddl.reindex_schema(schema)?;
                 "REINDEX"
             }
             ReindexRelation { name: relation, table, concurrently } => {
-                let name = self.existing_name(relation).map_err(|error| {
+                let name = self.lookup_name(tx, relation).map_err(|error| {
                     if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
                         crate::diagnostic::missing_relation(&String::from_utf8_lossy(relation.name))
                     } else {
@@ -962,10 +1333,10 @@ impl Session {
             }
             TruncateTable { tables, restart, cascade } => {
                 let names = tables.into_iter()
-                    .map(|(table, only)| self.existing_name(table).map(|name| (name, only)))
+                    .map(|(table, only)| self.lookup_name(tx, table).map(|name| (name, only)))
                     .collect::<error::Result<Vec<_>>>()?;
                 for name in ddl.truncate_tables(&names, restart, cascade, |oid, before| {
-                    self.fire_truncate(tx, oid, before, settings, pending)
+                    self.fire_truncate(tx, oid, before, pending)
                 })? {
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
                         format!(r#"truncate cascades to table "{name}""#)));
@@ -978,8 +1349,44 @@ impl Session {
                     Some(AlterTableCmd::Attribute(catalog::AttributeChange { index: true, .. })
                         | AlterTableCmd::Rename { index: true, .. }));
                 let view = actions.origin == crate::ddl::alter::AlterOrigin::View;
-                self.alter_table(&ddl, table, actions, notices, settings)?;
+                self.alter_table(ddl, table, actions, notices, settings)?;
                 if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
+            }
+            CreateForeignObject { name, wrapper } => {
+                ddl.create_foreign_object(name, wrapper)?;
+                if wrapper.is_some() { "CREATE SERVER" } else { "CREATE FOREIGN DATA WRAPPER" }
+            }
+            DropForeignObject { kind, name, if_exists, behavior } => {
+                if let Some(objects) = ddl.drop_foreign_object(kind, name, behavior, self.search_path())? {
+                    report_dropped(objects, notices);
+                } else if if_exists {
+                    notices.push((sql_error::SqlState::UNDEFINED_OBJECT,
+                        format!(r#"{} "{name}" does not exist, skipping"#, kind.label())));
+                } else {
+                    return Err(catalog::Error::MissingMember(kind.label(), name.into()).into());
+                }
+                match kind {
+                    catalog::ForeignObject::Server => "DROP SERVER",
+                    catalog::ForeignObject::Wrapper => "DROP FOREIGN DATA WRAPPER",
+                }
+            }
+            CreateExtension { name, schema, if_absent } => {
+                let access = self.access_for(Some(tx), None)?;
+                extension::create(self, ddl, access.resolver()?, notices, name, schema, if_absent)?;
+                "CREATE EXTENSION"
+            }
+            DropExtension { name, if_exists, behavior } => {
+                if let Some(objects) = ddl.drop_extension(name, behavior, self.search_path())? {
+                    report_dropped(objects, notices);
+                } else {
+                    if !if_exists {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT,
+                            format!(r#"extension "{name}" does not exist"#)).into());
+                    }
+                    notices.push((sql_error::SqlState::UNDEFINED_OBJECT,
+                        format!(r#"extension "{name}" does not exist, skipping"#)));
+                }
+                "DROP EXTENSION"
             }
             CreateIndex(index) => {
                 let kind = if index.nulls_not_distinct {
@@ -989,20 +1396,31 @@ impl Session {
                 } else {
                     ::ddl::IndexKind::Ordinary
                 };
-                self.create_index(&ddl, index, kind, notices)?;
-                "CREATE INDEX"
+                let build = self.create_index(ddl, index, kind, notices)?;
+                return Ok((super::Reply::Command("CREATE INDEX", None), build));
             }
             DropIndex { table, name } => {
-                ddl.drop_index(self.existing_name(table)?, name)?;
+                ddl.drop_index(self.lookup_name(tx, table)?, name)?;
                 "DROP INDEX"
             }
             DropRelations {
+                concurrently,
                 relations,
                 kind,
                 if_exists,
                 behavior,
             } => {
                 use crate::ddl::DropKind;
+                if concurrently {
+                    if relations.len() != 1 {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            "DROP INDEX CONCURRENTLY does not support dropping multiple objects").into());
+                    }
+                    if matches!(behavior, ::ddl::DropBehavior::Cascade) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            "DROP INDEX CONCURRENTLY does not support CASCADE").into());
+                    }
+                }
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 let mut names = Vec::with_capacity(relations.len());
@@ -1017,6 +1435,7 @@ impl Session {
                         ("schema", name.schema, SqlState::INVALID_SCHEMA_NAME)
                     } else {
                         match kind {
+                            DropKind::ForeignTable => ("foreign table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::MaterializedView => ("materialized view", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
@@ -1039,17 +1458,21 @@ impl Session {
                         report_dropped(ddl.drop_views(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP VIEW"
                     }
+                    DropKind::ForeignTable => {
+                        report_dropped(ddl.drop_foreign_tables(names, behavior, self.search_path())?, notices);
+                        "DROP FOREIGN TABLE"
+                    }
                     DropKind::Table => {
                         report_dropped(ddl.drop_tables(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP TABLE"
                     }
                     DropKind::Index => {
-                        ddl.drop_indexes(names, if_exists, behavior)?;
+                        ddl.drop_indexes(names, concurrently, if_exists, behavior)?;
                         "DROP INDEX"
                     }
                 }
             }
         };
-        Ok(super::Reply::Command(tag, None))
+        Ok((super::Reply::Command(tag, None), None))
     }
 }

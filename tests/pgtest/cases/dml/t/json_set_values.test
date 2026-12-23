@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT * FROM json_each('  {"a":1,"a":2,"b": [1, 3],"j":null}');
+SELECT e.key,e.value,e.value IS NULL AS missing FROM json_each_text('{"k":"null","q":null,"arr":[3, 2]}') e;
+SELECT json_object_keys('{"b": 1,"a":null,"b":"x"}') AS k;
+SELECT value,pg_typeof(value) AS t,value IS NULL AS missing FROM json_array_elements('[true,null,"x",[1, 2],{"n":3}]');
+SELECT * FROM json_array_elements_text('[1,"null",null,{"b": 3}]');
+SELECT * FROM jsonb_array_elements_text('[1,"hello",null,{"k":true}]');
+SELECT count(*) AS empty_set FROM json_each(NULL::json);
+--error 22023
+SELECT * FROM json_each('[]');
+--error 22023
+SELECT * FROM json_object_keys('null');
+--error 22023
+SELECT * FROM json_array_elements_text('{}');

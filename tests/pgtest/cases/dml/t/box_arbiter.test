@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE zones (id int unique, area box, CONSTRAINT apart EXCLUDE USING gist (area WITH &&));
+INSERT INTO zones VALUES (1,'((0,0),(1,1))');
+--error 23505
+INSERT INTO zones VALUES (1,'((2,2),(3,3))');
+--error 23P01
+INSERT INTO zones VALUES (2,'((1,1),(2,2))');
+--error 23P01
+INSERT INTO zones VALUES (2,'((0,0),(1,2))') ON CONFLICT ON CONSTRAINT zones_id_key DO NOTHING;
+INSERT INTO zones VALUES (2,'((0,0),(1,2))') ON CONFLICT ON CONSTRAINT apart DO NOTHING;
+INSERT INTO zones VALUES (1,'((0,0),(1,2))') ON CONFLICT ON CONSTRAINT apart DO NOTHING;
+INSERT INTO zones VALUES (3,'((1.0000001,0),(2,1))') ON CONFLICT ON CONSTRAINT apart DO NOTHING;
+INSERT INTO zones VALUES (4,'((1.000002,0),(2,1))'),(5,NULL),(6,NULL);
+SELECT * FROM zones ORDER BY id;

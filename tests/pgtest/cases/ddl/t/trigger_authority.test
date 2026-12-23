@@ -1,0 +1,62 @@
+--disable_query_log
+CREATE ROLE gate;
+CREATE ROLE sender;
+GRANT CREATE ON SCHEMA public TO gate;
+CREATE TABLE audit(k int,actor text,login_same bool);
+CREATE TABLE queue(k int);
+CREATE TABLE direct(k int);
+CREATE VIEW dispatch AS SELECT 1 AS k;
+GRANT INSERT ON queue,audit TO gate;
+GRANT INSERT,SELECT ON direct,dispatch TO sender;
+GRANT TRIGGER ON direct TO sender;
+SET ROLE gate;
+--delimiter //
+CREATE FUNCTION receive_item() RETURNS trigger SECURITY DEFINER LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit VALUES(NEW.k,current_user,current_user=session_user);
+  INSERT INTO queue VALUES(NEW.k+10);
+  IF NEW.k=3 THEN RAISE EXCEPTION 'reject'; END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+RESET ROLE;
+--delimiter //
+CREATE FUNCTION remember_actor() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit VALUES(NEW.k,current_user,current_user=session_user);
+  RETURN NEW;
+END;
+$$ SECURITY INVOKER//
+--delimiter ;
+CREATE TRIGGER dispatch INSTEAD OF INSERT ON dispatch FOR EACH ROW EXECUTE FUNCTION receive_item();
+CREATE TRIGGER record_direct AFTER INSERT ON direct FOR EACH ROW EXECUTE FUNCTION remember_actor();
+CREATE TRIGGER record_queued AFTER INSERT ON queue FOR EACH ROW EXECUTE FUNCTION remember_actor();
+REVOKE EXECUTE ON FUNCTION receive_item() FROM PUBLIC;
+--kill
+--start
+SELECT proname,prosecdef FROM pg_proc WHERE proname IN ('receive_item','remember_actor') ORDER BY 1;
+SET ROLE sender;
+--error 42501
+CREATE TRIGGER unapproved AFTER INSERT ON direct FOR EACH ROW EXECUTE FUNCTION receive_item();
+--error 42501
+INSERT INTO direct VALUES(0);
+INSERT INTO dispatch VALUES(1) RETURNING *;
+SELECT current_user;
+--error P0001
+INSERT INTO dispatch VALUES(3);
+SELECT current_user;
+--error 42501
+INSERT INTO audit VALUES (4,'denied',true);
+RESET ROLE;
+SELECT * FROM audit ORDER BY k;
+SELECT * FROM queue ORDER BY k;
+REVOKE INSERT ON audit FROM gate;
+--error 42501
+INSERT INTO dispatch VALUES(2);
+SELECT current_user=session_user AS restored;
+DROP VIEW dispatch;
+DROP TABLE direct,queue,audit;
+DROP FUNCTION receive_item(),remember_actor();
+REVOKE CREATE ON SCHEMA public FROM gate;
+DROP ROLE gate,sender;

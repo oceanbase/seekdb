@@ -1,0 +1,40 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+create table branch(k int, v int) partition by range(k);
+create table middle partition of branch for values from (0) to (10) partition by list(v);
+create table leaf partition of middle default;
+create index root_idx on only branch(k);
+create index mid_idx on only middle(k);
+create index leaf_idx on leaf(k);
+create index other_idx on leaf(k);
+create index wrong_idx on leaf(v);
+--error 55000
+alter index root_idx attach partition leaf_idx;
+--error 42P17
+alter index mid_idx attach partition wrong_idx;
+alter index root_idx attach partition mid_idx;
+alter index root_idx attach partition mid_idx;
+select c.relname,c.relhassubclass,i.indisvalid from pg_class c join pg_index i on c.oid=i.indexrelid
+where c.relname in ('root_idx','mid_idx') order by c.relname;
+begin;
+alter index mid_idx attach partition leaf_idx;
+select count(*) as valid from pg_index where indexrelid in ('root_idx'::regclass,'mid_idx'::regclass) and indisvalid;
+rollback;
+--kill
+--start
+select count(*) as valid from pg_index where indexrelid in ('root_idx'::regclass,'mid_idx'::regclass) and indisvalid;
+alter index mid_idx attach partition leaf_idx;
+--error 55000
+alter index mid_idx attach partition other_idx;
+--kill
+--start
+select c.relname,c.relhassubclass,i.indisvalid from pg_class c join pg_index i on c.oid=i.indexrelid
+where c.relname in ('root_idx','mid_idx') order by c.relname;
+select inhrelid::regclass as child, inhparent::regclass as parent from pg_inherits
+where inhrelid in ('leaf_idx'::regclass,'mid_idx'::regclass) order by inhrelid::regclass::text;
+drop table branch;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left index partitions or dependencies
+}

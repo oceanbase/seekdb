@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE VIEW items AS SELECT 0 AS x, ''::text AS y;
+--delimiter //
+CREATE FUNCTION put_row() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.y := 'discard';
+  IF NEW.x = 1 THEN
+    SELECT 11, 'replaced'::text INTO NEW;
+  ELSIF NEW.x = 2 THEN
+    EXECUTE 'SELECT 25, ''dynamic''' INTO NEW.x, NEW.y;
+  ELSIF NEW.x = 3 THEN
+    SELECT 33,'absent' INTO NEW WHERE false;
+  ELSIF NEW.x = 4 THEN
+    FOR NEW.x, NEW.y IN SELECT 41, 'loop' LOOP NEW.x := NEW.x+1; END LOOP;
+  END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER put_row INSTEAD OF INSERT ON items FOR EACH ROW EXECUTE FUNCTION put_row();
+INSERT INTO items VALUES (1),(2),(3),(4),(5) RETURNING *;
+DROP VIEW items;
+DROP FUNCTION put_row();

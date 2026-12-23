@@ -1,0 +1,7 @@
+--disable_query_log
+create view dates_today as select * from current_date as d, current_time(3) as t,localtime as l, localtimestamp(2) as ts, current_role as r;
+--kill
+--start
+select d=current_date as today, r=current_user as same_role, l is not null as local_clock, t is not null as zoned_clock from dates_today;
+select pg_get_viewdef('dates_today',true) like '%CURRENT_TIME(3) t(t)%' as precision_kept;
+drop view dates_today;

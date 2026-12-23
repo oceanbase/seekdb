@@ -1,0 +1,36 @@
+id
+4
+3
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: k DESC NULLS LAST, id NULLS FIRST
+        ->  Seq Scan on sort_flow
+              Filter: (id > 1)
+QUERY PLAN
+[{"Plan":{"Node Type":"Limit","Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Alias":"sort_flow","Filter":"(id > 1)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sort_flow"}],"Sort Key":["k DESC NULLS LAST","id NULLS FIRST"]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"sort_flow","Filter":"(id > 1)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sort_flow"}],"Sort Key":["k DESC"]}]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Limit","Plans":[{"Alias":"s","Node Type":"Subquery Scan","Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Alias":"sort_flow","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sort_flow"}],"Sort Key":["sort_flow.k DESC","sort_flow.id"]}]}]}}]
+QUERY PLAN
+Sort
+  Sort Key: (id + 1)
+  ->  Result
+        ->  Seq Scan on sort_flow
+k
+3
+2
+1
+QUERY PLAN
+Sort
+  Sort Key: length(val)
+  ->  Result
+        ->  Seq Scan on sort_labels sorted_input
+QUERY PLAN
+Limit (actual rows=0.00 loops=1)
+  ->  Subquery Scan on d (never executed)
+        ->  Sort (never executed)
+              Sort Key: length(sort_labels.val)
+              ->  Result (never executed)
+                    ->  Seq Scan on sort_labels (never executed)

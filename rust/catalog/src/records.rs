@@ -35,7 +35,6 @@ pub(crate) struct Definition {
     pub name: &'static str,
     pub shared: bool,
     pub schema: fn() -> VersionedColumns,
-    pub validate: fn(super::Reader<'_>) -> Result<()>,
 }
 
 impl Definition {
@@ -44,12 +43,12 @@ impl Definition {
     }
 }
 
-pub(crate) trait Record: Clone + Send + Sync + 'static {
+pub(crate) trait Record: Clone + Eq + Send + Sync + 'static {
     const DEF: Definition;
     type Key: Copy + Eq + Into<i64> + TryFrom<i64>;
     fn key(&self) -> Self::Key;
     fn heap_bytes(&self) -> usize;
-    fn encode(&self) -> Result<Vec<u8>>;
+    fn encode(&self, writer: Option<u32>) -> Result<Vec<u8>>;
     fn decode(key: i64, bytes: &[u8]) -> Result<Self>;
     fn indexes(&self) -> Vec<(Oid, Vec<u8>)>;
 }
@@ -210,6 +209,7 @@ macro_rules! field_type {
     (OptionalText) => {
         Some(Oid::TEXT)
     };
+    (OptionalCharArray) => { Some(Oid::CHAR_ARRAY) };
     (OptionalOidArray) => {
         Some(Oid::OID_ARRAY)
     };
@@ -219,6 +219,8 @@ macro_rules! field_type {
     (OptionalInt2Vector) => {
         Some(Oid::INT2_VECTOR)
     };
+    (OptionalFloat4Array) => { Some(Oid::FLOAT4_ARRAY) };
+    (OptionalAnyArray) => { Some(Oid::ANYARRAY) };
     (OptionalArray) => {
         Some(Oid::TEXT_ARRAY)
     };
@@ -248,9 +250,12 @@ macro_rules! stored {
     (OptionalText) => { Option<String> };
     (OptionalTimestamptz) => { Option<i64> };
     (OptionalBytes) => { Option<Vec<u8>> };
+    (OptionalCharArray) => { Option<String> };
     (OptionalOidArray) => { Option<String> };
     (OptionalInt2Array) => { Option<String> };
     (OptionalInt2Vector) => { Option<String> };
+    (OptionalFloat4Array) => { Option<String> };
+    (OptionalAnyArray) => { Option<String> };
     (OptionalArray) => { Option<String> };
     (Acl) => { Option<String> };
     (OptionalNode) => { Option<String> };
@@ -328,6 +333,7 @@ macro_rules! key_parts {
 }
 
 mod codes;
+pub use codes::AggregateFinalModify;
 pub(crate) use codes::*;
 
 // The DDL model uses an empty string for an unset flag. Its PostgreSQL
@@ -398,7 +404,6 @@ macro_rules! relations {
                         keys: &[$(stringify!($part)),+], unique: $unique, primary: false,
                     },)*
                 ],
-                validate: super::storage::validate_records::<$row>,
                 schema: || {
                     let mut columns = vec![column::<stored!($key_ty)>(stringify!($key), 0, field_type!($key_ty))];
                     $(columns.push(column::<stored!($ty $(($domain))?)>(stringify!($field), columns.len(), field_type!($ty)));)+
@@ -418,11 +423,15 @@ macro_rules! relations {
                     bytes
                 })),*]
             }
-            fn encode(&self) -> Result<Vec<u8>> {
+            fn encode(&self, writer: Option<u32>) -> Result<Vec<u8>> {
                 let mut encoder = Encoder::with_capacity(128);
                 let mut id = 16;
                 $(id += 1;
                 encoder.push(id, field_codec!(encode self.$field, $ty $(($domain))?).as_deref()).ok_or(Error::InvalidCatalog)?;)+
+                // Only the version being installed owns a writer ID.
+                if let Some(xid) = writer {
+                    encoder.push(Layout::WRITER_XID, Some(&xid.to_le_bytes())).ok_or(Error::InvalidCatalog)?;
+                }
                 encoder.finish_image(0).ok_or(Error::InvalidCatalog)
             }
             fn decode(key:i64,bytes:&[u8]) -> Result<Self> {
@@ -433,9 +442,11 @@ macro_rules! relations {
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
                 let $field = field_codec!(decode raw, $ty $(($domain))?).ok_or_else(bad)?;)+
-                if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..])))
-                    || fields.next_encoded_field() != Some(None)
-                {
+                let mut trailer = fields.next_value().flatten().ok_or_else(bad)?;
+                if let (Layout::WRITER_XID, Some([_, _, _, _])) = trailer {
+                    trailer = fields.next_value().flatten().ok_or_else(bad)?;
+                }
+                if trailer != (Layout::GENERATION, Some(&[0;4][..])) || fields.next_encoded_field() != Some(None) {
                     return Err(bad());
                 }
                 Ok(Self { $key:key.try_into().map_err(|_|bad())?, $($field,)+ })
@@ -482,8 +493,12 @@ pub(crate) fn argument_vector(args: &[sql_types::postgres::Oid]) -> String {
 }
 
 pub(crate) fn member_key(family: Oid, input: Oid, number: i64) -> Vec<u8> {
+    family_member_key(family, input, input, number)
+}
+
+pub(crate) fn family_member_key(family: Oid, left: Oid, right: Oid, number: i64) -> Vec<u8> {
     let mut bytes = Vec::new();
-    key_parts!(bytes, family, input, input, number);
+    key_parts!(bytes, family, left, right, number);
     bytes
 }
 
@@ -511,19 +526,9 @@ pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
     bytes
 }
 
-// Reserved pg_language OIDs referenced by pg_proc.prolang. Allocate new built-in
-// languages here using an unused pg_language OID below Oid::FIRST_USER.
-pub(crate) const INTERNAL_LANGUAGE: Oid = Oid(12);
-pub(crate) const C_LANGUAGE: Oid = Oid(13);
-pub(crate) const SQL_LANGUAGE: Oid = Oid(14);
-pub(crate) const PLPGSQL_LANGUAGE: Oid = Oid(14534);
-// 15991 was manually reserved for the local Wasm runtime from the unused
-// built-in IDs. Each Wasm function receives its own pg_proc.oid.
-pub(crate) const WASM_LANGUAGE: Oid = Oid(15991);
-
 relations! {
     table Database pg_database 1262 true {
-        oid: OID, datname: NAME, datdba: OID, datallowconn: BOOL, dattablespace: OID,
+        oid: OID, datname: NAME, datdba: OID, datistemplate: BOOL, datallowconn: BOOL, dattablespace: OID,
         encoding: INT4, datlocprovider: CHAR, datcollate: TEXT, datctype: TEXT,
         datlocale: OptionalText, daticurules: OptionalText, datacl: Acl,
     }
@@ -643,6 +648,7 @@ relations! {
         srvversion: OptionalText, srvacl: Acl, srvoptions: OptionalArray,
     }
     primary 113 pg_foreign_server_oid_index (oid);
+    index 549 pg_foreign_server_name_index (srvname) true;
 
     table ForeignTable pg_foreign_table 3118 false {
         ftrelid: OID, ftserver: OID, ftoptions: OptionalArray,
@@ -659,6 +665,7 @@ relations! {
         fdwacl: Acl, fdwoptions: OptionalArray,
     }
     primary 112 pg_foreign_data_wrapper_oid_index (oid);
+    index 548 pg_foreign_data_wrapper_name_index (fdwname) true;
 
     table Language pg_language 2612 false {
         oid: OID, lanname: NAME, lanowner: OID, lanispl: BOOL, lanpltrusted: BOOL,
@@ -685,10 +692,21 @@ relations! {
 
     table Policy pg_policy 3256 false {
         oid: OID, polname: NAME, polrelid: OID, polcmd: CHAR, polpermissive: BOOL,
-        polroles: OID_ARRAY, polqual: PG_NODE_TREE, polwithcheck: OptionalNode,
+        polroles: OID_ARRAY, polqual: PG_NODE_TREE, polwithcheck: PG_NODE_TREE,
     }
     primary 3257 pg_policy_oid_index (oid);
     index 3258 pg_policy_polrelid_polname_index (polrelid, polname) true;
+
+    table Statistic pg_statistic 2619 false {
+        _key: HiddenInt, starelid: OID, staattnum: INT2, stainherit: BOOL,
+        stanullfrac: FLOAT4, stawidth: INT4, stadistinct: FLOAT4,
+        stakind1: INT2, stakind2: INT2, stakind3: INT2, stakind4: INT2, stakind5: INT2,
+        staop1: OID, staop2: OID, staop3: OID, staop4: OID, staop5: OID,
+        stacoll1: OID, stacoll2: OID, stacoll3: OID, stacoll4: OID, stacoll5: OID,
+        stanumbers1: OptionalFloat4Array, stanumbers2: OptionalFloat4Array, stanumbers3: OptionalFloat4Array, stanumbers4: OptionalFloat4Array, stanumbers5: OptionalFloat4Array,
+        stavalues1: OptionalAnyArray, stavalues2: OptionalAnyArray, stavalues3: OptionalAnyArray, stavalues4: OptionalAnyArray, stavalues5: OptionalAnyArray,
+    }
+    primary 2696 pg_statistic_relid_att_inh_index (starelid, staattnum, stainherit);
 
     table Statistics pg_statistic_ext 3381 false {
         oid: OID, stxrelid: OID, stxname: NAME, stxnamespace: OID,
@@ -755,7 +773,7 @@ relations! {
     table Attribute pg_attribute 1249 false {
         _key: HiddenInt, attrelid: OID, attname: NAME, atttypid: OID, attnum: INT2,
         attnotnull: BOOL, atthasdef: BOOL, attisdropped: BOOL, attislocal: BOOL, attinhcount: INT2, atttypmod: INT4, attcollation: OID, attidentity: CHAR, attgenerated: CHAR,
-        attlen: INT2, attstorage: CHAR, attcompression: CHAR, attstattarget: OptionalInt2, attacl: Acl, attoptions: OptionalArray,
+        attlen: INT2, attstorage: CHAR, attcompression: CHAR, attstattarget: OptionalInt2, attacl: Acl, attoptions: OptionalArray, attfdwoptions: OptionalArray,
         _id: HiddenInt, _kind: HiddenInt, _key_position: HiddenInt, _added: HiddenInt,
         _dropped: HiddenInt, _size: HiddenInt, _precision: HiddenInt, _scale: HiddenInt,
         _missing: HiddenBytes, _has_missing: HiddenInt, _virtual: HiddenInt,
@@ -766,6 +784,8 @@ relations! {
     table TypeDefinition pg_type 1247 false {
         oid: OID, typname: NAME, typnamespace: OID, typtype: CHAR, typrelid: OID,
         typlen: INT2, typcollation: OID, typcategory: CHAR, typispreferred: BOOL,
+        typisdefined: BOOL, typinput: REGPROC, typoutput: REGPROC,
+        typmodin: REGPROC, typmodout: REGPROC, typalign: CHAR,
         typelem: OID, typarray: OID, typnotnull: BOOL, typbasetype: OID, typtypmod: INT4,
         typowner: OID, typdefault: OptionalText, typdefaultbin: OptionalNode, typacl: Acl,
     }
@@ -783,6 +803,7 @@ relations! {
 
     table EnumMember pg_enum 3501 false {
         oid: OID, enumtypid: OID, enumsortorder: FLOAT4, enumlabel: NAME,
+        _created: HiddenInt,
     }
     primary 3502 pg_enum_oid_index (oid);
     index 3503 pg_enum_typid_label_index (enumtypid, enumlabel) true;
@@ -792,7 +813,7 @@ relations! {
         indexrelid: OID, indrelid: OID, indisunique: BOOL, indisprimary: BOOL, indisexclusion: BOOL,
         indisvalid: BOOL, indisclustered: BOOL, indisreplident: BOOL, indisready: BOOL, indislive: BOOL, indkey: INT2_VECTOR,
         indnatts: INT2, indnkeyatts: INT2, indimmediate: BOOL, indnullsnotdistinct: BOOL,
-        indclass: OID_VECTOR, indoption: INT2_VECTOR, indpred: OptionalNode, indexprs: OptionalNode, _column: HiddenInt,
+        indcollation: OID_VECTOR, indclass: OID_VECTOR, indoption: INT2_VECTOR, indpred: OptionalNode, indexprs: OptionalNode, _column: HiddenInt,
     }
     primary 2679 pg_index_indexrelid_index (indexrelid);
     index 2678 pg_index_indrelid_index (indrelid) false as RELATION_INDEX;
@@ -801,7 +822,7 @@ relations! {
         oid: OID, conname: NAME, connamespace: OID, contype: CHAR, conrelid: OID,
         conindid: OID, condeferrable: BOOL, condeferred: BOOL, conperiod: BOOL,
         conenforced: BOOL, convalidated: BOOL, conparentid: OID, confrelid: OID,
-        confkey: OptionalInt2Array, confupdtype: CHAR, confdeltype: CHAR, confmatchtype: CHAR,
+        confkey: OptionalInt2Array, confupdtype: CHAR, confdeltype: CHAR, confmatchtype: CHAR, confdelsetcols: OptionalInt2Array,
         conkey: INT2_ARRAY, conexclop: OptionalOidArray, connoinherit: BOOL, conislocal: BOOL, coninhcount: INT2,
         conbin: OptionalNode, contypid: OID,
     }
@@ -864,8 +885,9 @@ relations! {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
         proargtypes: OID_VECTOR, provariadic: OID, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR(Volatility), prokind: CHAR(ProcedureKind),
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
-        prolang: OID, prosrc: TEXT, probin: OptionalText, proargnames: OptionalArray, pronargdefaults: INT2,
-        proargdefaults: OptionalNode, prosqlbody: OptionalNode, proconfig: OptionalArray, _body: HiddenBytes,
+        prolang: OID, prosrc: TEXT, probin: OptionalText, proallargtypes: OptionalOidArray, proargmodes: OptionalCharArray,
+        proargnames: OptionalArray, pronargdefaults: INT2,
+        proargdefaults: OptionalNode, prosqlbody: OptionalNode, proconfig: OptionalArray, prosupport: REGPROC, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true as SIGNATURE_INDEX;
@@ -925,7 +947,7 @@ relations! {
 
     table Operator pg_operator 2617 false {
         oid: OID, oprname: NAME, oprnamespace: OID, oprowner: OID, oprleft: OID, oprright: OID,
-        oprresult: OID, oprcode: REGPROC, oprkind: CHAR, oprrest: REGPROC,
+        oprresult: OID, oprcode: REGPROC, oprkind: CHAR, oprrest: REGPROC, oprcom: OID, oprnegate: OID, oprcanmerge: BOOL,
     }
     primary 2688 pg_operator_oid_index (oid);
     index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true as SIGNATURE_INDEX;

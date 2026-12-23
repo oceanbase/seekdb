@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT encode(convert_to('数据库 🚀','UTF8'),'hex') AS utf8,encode(convert_to('é','ISO-8859-1'),'hex') AS latin,encode(convert_to('我','SQL_ASCII'),'hex') AS raw;
+SELECT encode(convert_to('literal\x41\000\n','unicode'),'hex') AS escaped,pg_typeof(convert_to('abc','utf-8')) AS kind;
+SELECT pg_char_to_encoding('uTf_8') AS utf,pg_char_to_encoding('iso88591') AS latin,pg_encoding_to_char(8) AS label;
+SELECT encode(sha256(convert_to('abc','UTF8')),'hex') AS hash,pg_typeof(sha256('abc'::bytea)) AS kind;
+SELECT encode(sha224('abc'::bytea),'hex') AS sha224,encode(sha384('abc'::bytea),'hex') AS sha384;
+SELECT encode(sha512('abc'::bytea),'hex') AS sha512;
+SELECT encode(sha256('\x00ff5c'::bytea),'hex') AS binary_data, encode(sha256(''::bytea),'hex') AS empty_data;
+SELECT sha256(NULL::bytea) AS missing_hash,convert_to(NULL,'UTF8') AS missing_data,convert_to('abc',NULL) AS missing_encoding;
+CREATE TABLE digest_input(id int PRIMARY KEY,body text,encoding name);
+INSERT INTO digest_input VALUES (1,'hello','UTF8'),(2,'é','LATIN1'),(3,'é','UTF-8'),(4,'','UNICODE');
+SELECT id,octet_length(body) AS bytes,encode(sha256(convert_to(body,encoding)),'hex') AS digest FROM digest_input ORDER BY id;
+DROP TABLE digest_input;
+--error 22023
+SELECT convert_to('abc','nosuch');
+--error 22P05
+SELECT convert_to('我','LATIN1');

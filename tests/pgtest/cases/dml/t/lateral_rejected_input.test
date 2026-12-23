@@ -1,0 +1,21 @@
+--disable_query_log
+create temp table roots(k int);
+create temp table leaf(a int, b int);
+insert into roots values (1),(2),(null);
+insert into leaf values (1,9),(2,8);
+explain (verbose,costs off) select * from roots r left join lateral
+  (select *,r.k from leaf l where false) s on true;
+select * from roots r left join lateral
+  (select *,r.k from leaf l where false) s on true order by r.k;
+explain (verbose,costs off) select * from roots r left join lateral
+  (select *,r.k from leaf l,roots u where false) s on true;
+select * from roots r left join lateral
+  (select *,r.k from leaf l,roots u where false) s on true order by r.k;
+explain (verbose,costs off) select * from (select 8 as a) x
+  left join (select 9 as b) y on true left join lateral
+  (select y.b where false) z on true;
+select * from (select 8 as a) x
+  left join (select 9 as b) y on true left join lateral
+  (select y.b where false) z on true;
+select * from roots r left join lateral
+  (select *,r.k from leaf l where r.k=1) s on true order by r.k,s.a;

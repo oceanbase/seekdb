@@ -1,0 +1,20 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+BEGIN;
+SELECT pg_try_advisory_xact_lock(1001) AS holder;
+--switch waiter
+BEGIN;
+SELECT pg_try_advisory_xact_lock(1002) AS waiter;
+--send
+SELECT pg_advisory_xact_lock(1001) AS resumed;
+--source include/wait_for_ddl_lock.inc
+--error 40P01
+SELECT pg_advisory_xact_lock(1002);
+--switch waiter
+--reap
+COMMIT;
+--switch default
+ROLLBACK;
+--disconnect observer
+--disconnect waiter
+SELECT pg_try_advisory_xact_lock(1001) AS free1, pg_try_advisory_xact_lock(1002) AS free2;

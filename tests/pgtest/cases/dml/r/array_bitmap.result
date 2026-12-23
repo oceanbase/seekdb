@@ -1,0 +1,49 @@
+attname	n_distinct	avg_width
+label	-0.25	64
+QUERY PLAN
+Sort (actual rows=3.00 loops=1)
+  Sort Key: id
+  Sort Method: heapsort  Memory: 1kB
+  ->  Bitmap Heap Scan on keyed (actual rows=3.00 loops=1)
+        Recheck Cond: (id = ANY ('{4000,4095,1,1,NULL}'::integer[]))
+        ->  Bitmap Index Scan on keyed_id (actual rows=3.00 loops=1)
+              Index Cond: (id = ANY ('{4000,4095,1,1,NULL}'::integer[]))
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":8.0,"Node Type":"Sort","Output":["keyed.id","keyed.label","keyed.pad"],"Plans":[{"Actual Loops":1,"Actual Rows":8.0,"Alias":"keyed","Node Type":"Bitmap Heap Scan","Output":["keyed.id","keyed.label","keyed.pad"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":8.0,"Index Cond":"(keyed.label = ANY ('{n18,n1023,n18,NULL}'::text[]))","Index Name":"keyed_label","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"(keyed.label = ANY ('{n18,n1023,n18,NULL}'::text[]))","Relation Name":"keyed","Rows Removed by Index Recheck":0.0,"Schema":"pg_temp"}],"Sort Key":["keyed.id"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+QUERY PLAN
+Sort
+  Sort Key: id
+  ->  Bitmap Heap Scan on keyed
+        Recheck Cond: (id = ANY ('{4000,4095,1}'::integer[]))
+        ->  Bitmap Index Scan on keyed_id
+              Index Cond: (id = ANY ('{4000,4095,1}'::integer[]))
+id	label	pad
+1	n571	other
+4000	n480	other
+4095	n453	other
+id	label	pad
+1	n571	other
+4000	n480	other
+QUERY PLAN
+Bitmap Heap Scan on keyed
+  Recheck Cond: (label = ANY ('{n18,n1023}'::text[]))
+  ->  Bitmap Index Scan on keyed_label
+        Index Cond: (label = ANY ('{n18,n1023}'::text[]))
+id	label	pad
+269	n1023	other
+278	n18	other
+1293	n1023	other
+1302	n18	other
+2317	n1023	other
+2326	n18	other
+3341	n1023	other
+3350	n18	other
+id	label	pad
+269	n1023	other
+278	n18	other
+1293	n1023	other
+1302	n18	other
+2317	n1023	other
+2326	n18	other
+3341	n1023	other
+3350	n18	other

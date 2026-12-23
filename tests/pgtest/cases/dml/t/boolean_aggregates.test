@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE votes (team int, approved bool);
+INSERT INTO votes VALUES (1,true),(1,true),(1,NULL),(2,false),(2,NULL),(3,NULL),(4,true),(4,false);
+SELECT team, bool_or(approved), bool_and(approved), every(approved) FROM votes GROUP BY team ORDER BY team;
+SELECT bool_or(approved), bool_and(approved), every(approved) FROM votes WHERE team=0;
+SELECT bool_or(approved) FILTER (WHERE team=2) AS some, bool_and(approved) FILTER (WHERE team=1) AS all_true, every(approved) FILTER (WHERE team=3) AS empty_group FROM votes;
+SELECT bool_or(DISTINCT approved), every(DISTINCT approved) FROM votes;
+SELECT bool_or(NULL), bool_and(NULL), every(NULL);
+--error 42883
+SELECT bool_and(team) FROM votes;
+DROP TABLE votes;

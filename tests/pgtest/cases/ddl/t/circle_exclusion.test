@@ -1,0 +1,21 @@
+--disable_query_log
+create table regions(a circle,b text,constraint safe exclude using gist(a with &&,(b::circle) with &&) where (circle_center(a) <> '(0,0)'));
+insert into regions values ('0,0,2','0,0,1'), ('0,0,2','0,0,3'), ('5,5,1','8,8,2');
+--error 23P01
+insert into regions values ('7,5,1','8,8,1');
+insert into regions values ('5,5,2','8,8,1') on conflict on constraint safe do nothing;
+--error 42809
+insert into regions values ('5,5,2','8,8,1') on conflict on constraint safe do select returning *;
+--error 42809
+insert into regions values ('5,5,2','8,8,1') on conflict on constraint safe do update set b=excluded.b;
+insert into regions values ('5,5,1','20,20,1');
+--error 23P01
+alter table regions add exclude using gist (a with &&, (b::circle) with &&);
+reindex index safe;
+--kill
+--start
+--error 23P01
+update regions set b='8,8,1' where b='20,20,1';
+select a,b from regions order by b;
+select conname,conexclop from pg_constraint where conrelid='regions'::regclass and contype='x';
+drop table regions;

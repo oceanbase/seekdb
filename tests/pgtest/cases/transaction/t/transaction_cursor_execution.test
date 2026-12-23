@@ -1,0 +1,25 @@
+--disable_query_log
+create table fetch_values(x int);
+insert into fetch_values values(4),(0);
+create sequence fetch_calls;
+begin;
+declare stopped cursor for select nextval('fetch_calls') as n;
+close stopped;
+select is_called from fetch_calls;
+declare saved cursor for select x from fetch_values order by x;
+declare broken cursor for select 12/x from fetch_values;
+update fetch_values set x=6;
+savepoint s;
+--error 22012
+fetch all from broken;
+rollback to s;
+fetch all from saved;
+--error 55000
+fetch from broken;
+rollback to s;
+select name from pg_cursors order by name;
+close broken;
+close saved;
+commit;
+drop sequence fetch_calls;
+drop table fetch_values;

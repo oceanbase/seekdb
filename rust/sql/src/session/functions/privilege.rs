@@ -16,32 +16,6 @@ use super::{oid_arg, text_arg, Calls, Diagnostic, ScalarValue, SessionFunction, 
 use sql_types::postgres::{acl::Privileges, Oid};
 
 impl Calls<'_> {
-    pub(super) fn input_error(
-        &self, value: &ScalarValue, target: &ScalarValue,
-    ) -> error::Result<Option<Diagnostic>> {
-        let resolver = self.access.resolver()?;
-        let snapshot = crate::catalog::Snapshot::new((), crate::catalog::Parameters::Simple, resolver);
-        let ty = binding::type_input(&snapshot, text_arg(target)?)?;
-        let raw = text_arg(value)?;
-        if ty == Oid::ACLITEM {
-            let item = match raw.parse::<sql_types::postgres::acl::AclItem>() {
-                Ok(item) => item,
-                Err(message) => return Ok(Some(Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, message))),
-            };
-            for name in [item.grantee, item.grantor] {
-                if !name.is_empty() && name.parse::<u32>().is_err() && resolver.role_oid(&name)?.is_none() {
-                    return Ok(Some(Diagnostic::error(SqlState::UNDEFINED_OBJECT,
-                        format!(r#"role "{name}" does not exist"#))));
-                }
-            }
-            return Ok(None);
-        }
-        match scalar::postgres_input(raw.into(), ty, -1) {
-            Ok(_) => Ok(None),
-            Err(error) => Ok(Some(crate::diagnostic::into_diagnostic(error.into())?)),
-        }
-    }
-
     pub(super) fn privilege_function(
         &self,
         function: SessionFunction,
@@ -102,7 +76,7 @@ impl Calls<'_> {
         let privileges = text_arg(modes)?;
         let by_column = matches!(function, ColumnPrivilege | AnyColumnPrivilege);
         let role = match roles {
-            [] => Oid(self.session.settings.current_role()),
+            [] => Oid(self.session.execution_settings().current_role()),
             [arg] if arg.as_i64().is_ok() => oid_arg(arg)?,
             [arg] if text_arg(arg)? == "public" => Oid::INVALID,
             [arg] => resolver.role_id(text_arg(arg)?)?,
@@ -111,11 +85,7 @@ impl Calls<'_> {
         let id = if relation.as_i64().is_ok() {
             oid_arg(relation)?
         } else if matches!(kind, catalog::AclKind::Function | catalog::AclKind::Type) {
-            let snapshot = crate::catalog::Snapshot::new(
-                (),
-                crate::catalog::Parameters::Simple,
-                resolver,
-            );
+            let snapshot = binding::state::Binder::simple(resolver);
             let raw = text_arg(relation)?;
             if kind == catalog::AclKind::Function {
                 binding::procedure_input(&snapshot, raw)?

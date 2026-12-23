@@ -1,0 +1,69 @@
+--disable_query_log
+CREATE ROLE caller;
+CREATE ROLE fn_owner;
+CREATE TABLE work(k int);
+CREATE TABLE audit(k int,who text,version int,trigger_name text);
+GRANT INSERT ON work,audit TO caller,fn_owner;
+GRANT CREATE ON SCHEMA public TO caller;
+--delimiter //
+CREATE FUNCTION remember() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit VALUES(NEW.k,current_user,1,TG_NAME);
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE CONSTRAINT TRIGGER later AFTER INSERT ON work DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION remember();
+REVOKE EXECUTE ON FUNCTION remember() FROM PUBLIC;
+ALTER FUNCTION remember() OWNER TO fn_owner;
+--kill
+--start
+SET ROLE caller;
+--error 42501
+ALTER FUNCTION remember() SECURITY DEFINER;
+--error 42501
+ALTER FUNCTION remember() OWNER TO caller;
+--delimiter //
+--error 42501
+CREATE OR REPLACE FUNCTION remember() RETURNS trigger SECURITY DEFINER LANGUAGE plpgsql AS $$BEGIN RETURN NULL; END;$$//
+--delimiter ;
+RESET ROLE;
+BEGIN;
+SET ROLE caller;
+INSERT INTO work VALUES (1),(2);
+RESET ROLE;
+ALTER FUNCTION remember() SECURITY DEFINER;
+ALTER TRIGGER later ON work RENAME TO renamed;
+COMMIT;
+BEGIN;
+SET ROLE caller;
+INSERT INTO work VALUES (3);
+RESET ROLE;
+--delimiter //
+CREATE OR REPLACE FUNCTION remember() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit VALUES(NEW.k,current_user,2,TG_NAME);
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+COMMIT;
+BEGIN;
+SET ROLE caller;
+INSERT INTO work VALUES (4);
+RESET ROLE;
+ALTER FUNCTION remember() SECURITY DEFINER;
+SET CONSTRAINTS ALL IMMEDIATE;
+ALTER FUNCTION remember() SECURITY INVOKER;
+COMMIT;
+BEGIN;
+INSERT INTO work VALUES (5);
+DROP TRIGGER renamed ON work;
+COMMIT;
+SELECT * FROM audit ORDER BY k;
+SELECT prosecdef,has_function_privilege('caller','remember()','EXECUTE') AS granted FROM pg_proc WHERE proname='remember';
+SELECT current_user=session_user AS restored;
+DROP TABLE audit,work;
+DROP FUNCTION remember();
+REVOKE CREATE ON SCHEMA public FROM caller;
+DROP ROLE caller,fn_owner;

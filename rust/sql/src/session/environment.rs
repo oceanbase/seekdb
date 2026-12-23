@@ -12,58 +12,72 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{functions::AttemptSettings, system_view, Access, Key, QueryRows, Session};
+use super::{system_view, Key, QueryRows, Session};
 use crate::{rows::table_name, TableReference};
 
-// A bind sees one search path even if execution calls set_config recursively.
+use super::{Access, AttemptSettings};
+
 pub(super) struct Environment<'a> {
     session: &'a Session,
     tx: &'a engine::Transaction,
-    pub(super) transitions: Option<std::sync::Arc<crate::rows::TransitionTables>>,
-    current: Option<std::sync::Arc<variables::SessionSettings>>,
+    pub(super) transitions: &'a [crate::rows::CommonRows],
+    current: Option<Box<variables::SessionSettings>>,
+    attempt: &'a AttemptSettings,
 }
 
 impl Environment<'_> {
     pub(super) fn settings(&self) -> &variables::SessionSettings {
-        self.current.as_deref().unwrap_or(&self.session.settings)
+        self.current.as_deref().unwrap_or_else(|| self.session.execution_settings())
     }
 
     pub(super) fn access(&self) -> error::Result<Access<'_>> {
+        let snapshot = match &self.session.worker {
+            Some(worker) => worker.snapshot.clone(),
+            None => self.session.instance.engine().catalog_snapshot(self.tx)?,
+        };
+        Ok(self.access_at(snapshot))
+    }
+
+    pub(super) fn access_at(&self, snapshot: engine::Snapshot) -> Access<'_> {
         let settings = self.settings();
-        Ok(Access {
+        Access {
             memory: &self.session.memory,
-            parallel_worker: self.session.worker.is_some(),
-            transitions: self.transitions.clone(),
+            statement: None, prepared: Some(&self.session.statements),
+            cursors: Some(crate::session::cursor::View { sql: &self.session.activity.cursors, procedural: &self.session.portals }),
+            commands: Some(&self.session.commands),
+            common: &[], transition_tables: self.transitions,
+            statement_settings: Some(self.attempt),
             path: self.session.path_for(settings),
             settings: Some((self.session.config.as_ref(), settings)),
-            bindings: Default::default(),
-            owner: Some(self.tx),
-            reads: None,
-            instance: &self.session.instance,
-            snapshot: match &self.session.worker {
-                Some(worker) => worker.snapshot.clone(),
-                None => self.session.instance.engine().catalog_snapshot(self.tx)?,
-            },
-        })
+            bindings: Default::default(), owner: Some(self.tx), reads: None,
+            instance: &self.session.instance, snapshot,
+        }
     }
 }
 
 impl Session {
-    pub(super) fn environment<'a>(
-        &'a self,
-        tx: &'a engine::Transaction,
-        settings: &AttemptSettings,
-    ) -> Environment<'a> {
-        Environment { session: self, tx, current: settings.snapshot(), transitions: None }
+    pub(super) fn path_for<'a>(&'a self, settings: &'a variables::SessionSettings) -> catalog::SearchPath<'a> {
+        catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
+    }
+
+    pub(super) fn environment<'a>(&'a self, tx: &'a engine::Transaction, attempt: &'a AttemptSettings) -> Environment<'a> {
+        Environment { session: self, tx, transitions: &[], current: attempt.borrow().clone(), attempt }
     }
 
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
-        self.path_for(&self.settings)
+        catalog::SearchPath::new(self.settings.search_path(), self.execution_settings().current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
     }
 
-    pub(super) fn path_for<'a>(&'a self, settings: &'a super::SessionSettings) -> catalog::SearchPath<'a> {
-        let temporary = self.temporary.get().or_else(|| self.worker.as_ref()?.temporary.as_ref());
-        catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(temporary)
+    pub(super) fn custom_name(name: &[u8]) -> error::Result<Option<&str>> {
+        if !name.contains(&b'.') || Key::named(name).is_some() { return Ok(None); }
+        let name = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
+        if !name.split('.').all(|part| !part.is_empty() && part.bytes().enumerate().all(|(i, c)|
+            c.is_ascii_alphabetic() || c >= 128 || c == b'_' || (i > 0 && (c.is_ascii_digit() || c == b'$'))
+        )) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
+                format!("invalid configuration parameter name \"{name}\"")).into());
+        }
+        Ok(Some(name))
     }
 
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {
@@ -163,6 +177,10 @@ impl Session {
                     .collect(),
             ));
         }
+        if let Some(label) = std::str::from_utf8(name).ok().and_then(|n| self.settings.custom_label(n)) {
+            let value = self.settings.custom(label).ok_or_else(crate::diagnostic::unknown_variable)?;
+            return Ok((vec![column(label.as_bytes(), Oid::TEXT)], vec![vec![text(value)]]));
+        }
         let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
         Ok((
             vec![column(key.name().as_bytes(), Oid::TEXT)],
@@ -170,11 +188,42 @@ impl Session {
         ))
     }
 
+    pub(super) fn check_function_settings(&self, settings: &[parser::Node]) -> error::Result<()> {
+        use sql_error::{Diagnostic, SqlState};
+        for action in settings {
+            let name = if action.as_text().eq_ignore_ascii_case(b"seed") {
+                "seed"
+            } else {
+                let key = Self::session_key(action.as_text())?;
+                let Some(value) = self.parameter_input(key, action)? else { continue };
+                // Function definition runs with a statement snapshot. Check
+                // transaction mode changes before testing function-local scope.
+                match key {
+                    Key::TransactionDeferrable => return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
+                        "SET TRANSACTION [NOT] DEFERRABLE must be called before any query").into()),
+                    Key::TransactionIsolation if value != *self.parameter(key, &self.config.snapshot().effective) =>
+                        return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
+                            "SET TRANSACTION ISOLATION LEVEL must be called before any query").into()),
+                    Key::TransactionIsolation | Key::TransactionReadOnly => key.name(),
+                    _ => continue,
+                }
+            };
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                format!(r#"parameter "{name}" cannot be set locally in functions"#)).into());
+        }
+        if !settings.is_empty() {
+            // Do not create a routine whose per-call environment cannot be restored.
+            return Err(sql_error::unsupported());
+        }
+        Ok(())
+    }
+
     pub(super) fn parameter_input(
         &self,
         key: Key,
         action: &parser::Node,
     ) -> error::Result<Option<variables::Value>> {
+        self.check_parameter_access(key)?;
         let nodes = parser::setting_assignments(action);
         if nodes
             .first()
@@ -195,6 +244,15 @@ impl Session {
         if nodes.is_empty() {
             return Ok(None);
         }
+        // SET parses bare values as identifiers. Only an unquoted NULL
+        // denotes a missing charset, and other settings keep their text.
+        if matches!(key, Key::CharacterSetResults | Key::NcharacterSetConnection)
+            && nodes[0].kind() == parser::NodeKind::Ident
+            && !parser::query::identifier_is_quoted(&nodes[0])
+            && nodes[0].as_text().eq_ignore_ascii_case(b"null")
+        {
+            return super::Input::Null.parse(key).map(Some).map_err(crate::diagnostic::configuration);
+        }
         let mut parts = Vec::new();
         for node in nodes {
             let name = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
@@ -209,18 +267,24 @@ impl Session {
                 parts.push(name.to_owned());
             }
         }
-        let input = parts.join(", ");
-        self.settings.parse(key, &input).map(Some).map_err(|error| {
-            if key == Key::DebugParallelQuery {
-                let mut report = sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                    format!(r#"invalid value for parameter "{}": "{input}""#, key.name()),
-                );
-                report.hint = key.choices().map(|values| format!("Available values: {}.", values.join(", ")));
-                report.into()
-            } else {
-                crate::diagnostic::configuration(error)
+        Self::parse_parameter(&self.settings, key, &parts.join(", ")).map(Some)
+    }
+
+    pub(super) fn parse_parameter(
+        settings: &variables::SessionSettings, key: Key, text: &str,
+    ) -> error::Result<variables::Value> {
+        settings.parse(key, text).map_err(|e| {
+            if key != Key::SessionReplicationRole {
+                return crate::diagnostic::configuration(e);
             }
+            let mut report = sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                format!(r#"invalid value for parameter "{}": "{text}""#, key.name()),
+            );
+            if let Some(choices) = key.choices() {
+                report.hint = Some(format!("Available values: {}.", choices.join(", ")));
+            }
+            report.into()
         })
     }
 
@@ -283,14 +347,6 @@ impl Session {
             })?;
         }
         result
-    }
-
-    pub(super) fn existing_name<'a>(
-        &'a self,
-        source: TableReference<'a>,
-    ) -> error::Result<catalog::TableName<'a>> {
-        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
-        self.lookup_name(tx, source)
     }
 
     pub(super) fn lookup_name<'a>(&'a self, tx: &engine::Transaction, source: TableReference<'a>)

@@ -1,0 +1,11 @@
+tgoldtable	tgnewtable	def
+before_rows	after_rows	CREATE TRIGGER delta AFTER UPDATE ON public.prices REFERENCING OLD TABLE AS before_rows NEW TABLE AS after_rows FOR EACH STATEMENT EXECUTE FUNCTION compare_prices()
+name	qty	amount
+ins	2	60
+each_price	1	62
+each_price	2	62
+delta	2	2
+delta	0	NULL
+each_price	1	25
+delta	1	4
+ins	1	15

@@ -1,0 +1,21 @@
+QUERY PLAN
+Nested Loop
+  Output: w.id
+  Inner Unique: true
+  Join Filter: (p.ref = w.id)
+  ->  Seq Scan on pg_temp.links p
+        Output: p.id, p.ref, p.n
+  ->  Materialize
+        Output: w.id
+        ->  Seq Scan on pg_temp.links w
+              Output: w.id
+              Filter: (w.id IS NOT NULL)
+p	a
+20	30
+30	10
+id
+1
+n
+10
+id
+2

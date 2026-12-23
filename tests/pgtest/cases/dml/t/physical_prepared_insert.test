@@ -1,0 +1,41 @@
+--disable_query_log
+create table target(k int primary key, v text);
+prepare w(int,text) as insert into target values ($1+10,$2) returning k;
+set plan_cache_mode=force_custom_plan;
+explain (verbose,costs off) execute w(1,'a $1');
+explain (format json,verbose,costs off) execute w(1,'a $1');
+select count(*) from target;
+begin;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) execute w(2,'b');
+select * from target;
+rollback;
+select count(*) from target;
+set plan_cache_mode=force_generic_plan;
+explain (verbose,costs off) execute w(3,'c');
+explain (format json,analyze,verbose,costs off,timing off,summary off,buffers off) execute w(3,'c');
+select * from target;
+execute w(4,'d');
+--error 23505
+explain (analyze,costs off,timing off,summary off,buffers off) execute w(4,'e');
+select * from target order by k;
+select generic_plans,custom_plans from pg_prepared_statements where name='w';
+deallocate w;
+drop table target;
+create table target(k int primary key, v int);
+create table reader(i int);
+insert into reader values (1),(2),(3);
+prepare load(int) as insert into target select i,i+10 from reader r where i>$1 returning k;
+set plan_cache_mode=force_custom_plan;
+explain (verbose,costs off) execute load(1);
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) execute load(1);
+select * from target order by k;
+set plan_cache_mode=force_generic_plan;
+explain (verbose,costs off) execute load(0);
+--error 23505
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) execute load(0);
+select * from target order by k;
+select generic_plans,custom_plans from pg_prepared_statements where name='load';
+deallocate load;
+drop table reader;
+drop table target;
+reset plan_cache_mode;

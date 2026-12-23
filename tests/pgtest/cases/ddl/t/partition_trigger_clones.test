@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE parent (k int, note text) PARTITION BY RANGE(k);
+CREATE TABLE part1 PARTITION OF parent FOR VALUES FROM (0) TO (10);
+CREATE TABLE part2 PARTITION OF parent FOR VALUES FROM (10) TO (20) PARTITION BY LIST(k);
+CREATE TABLE part3 PARTITION OF part2 DEFAULT;
+--delimiter //
+CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$//
+--delimiter ;
+CREATE TRIGGER z BEFORE INSERT OR UPDATE OF note ON parent FOR EACH ROW EXECUTE FUNCTION tf();
+CREATE TRIGGER localtr AFTER DELETE ON part1 FOR EACH ROW EXECUTE FUNCTION tf();
+CREATE TRIGGER ts AFTER INSERT ON parent FOR EACH STATEMENT EXECUTE FUNCTION tf();
+CREATE CONSTRAINT TRIGGER ct AFTER INSERT ON parent DEFERRABLE FOR EACH ROW EXECUTE FUNCTION tf();
+--kill
+--start
+SELECT t.tgrelid::regclass AS child,t.tgname,p.tgrelid::regclass AS parent_table,t.tgconstraint<>0 AS has_constraint FROM pg_trigger t LEFT JOIN pg_trigger p ON t.tgparentid=p.oid WHERE t.tgname IN ('z','ct','ts') ORDER BY 1,2;
+SELECT d.deptype, d.refclassid::regclass, d.refobjsubid FROM pg_depend d JOIN pg_trigger t ON t.oid=d.objid WHERE d.classid='pg_trigger'::regclass AND tgrelid='part1'::regclass AND tgname='z' ORDER BY 1,2;
+--error 0A000
+ALTER TRIGGER z ON part1 RENAME TO q;
+--error 2BP01
+DROP TRIGGER z ON part1;
+--error 42710
+CREATE OR REPLACE TRIGGER z AFTER INSERT ON part1 FOR EACH ROW EXECUTE FUNCTION tf();
+ALTER TABLE ONLY parent DISABLE TRIGGER z;
+SELECT tgrelid::regclass,tgname,tgenabled FROM pg_trigger WHERE tgname='z' ORDER BY 1;
+ALTER TABLE parent DISABLE TRIGGER z;
+ALTER TABLE parent DISABLE TRIGGER USER;
+SELECT tgrelid::regclass,tgname,tgenabled FROM pg_trigger WHERE tgrelid IN ('parent'::regclass,'part1'::regclass,'part3'::regclass) ORDER BY 1,2;
+ALTER TRIGGER z ON parent RENAME TO znew;
+ALTER TABLE parent DETACH PARTITION part2;
+--kill
+--start
+SELECT tgrelid::regclass,tgname,tgenabled FROM pg_trigger WHERE tgrelid IN ('parent'::regclass,'part1'::regclass,'part2'::regclass,'part3'::regclass) ORDER BY 1,2;
+DROP TRIGGER znew ON parent;
+DROP TRIGGER ct ON parent;
+SELECT tgrelid::regclass,tgname FROM pg_trigger WHERE tgrelid IN ('parent'::regclass,'part1'::regclass) ORDER BY 1,2;
+DROP TABLE parent,part2;
+DROP FUNCTION tf();

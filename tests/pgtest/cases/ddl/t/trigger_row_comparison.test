@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE reading (k int, note text);
+CREATE TABLE decision (k int, evt text, same bool, different bool, prior bool, live bool);
+--delimiter //
+CREATE FUNCTION compare_images() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO decision VALUES(NEW.k,TG_NAME,ROW(OLD.*) = ROW(NEW.*),
+      ROW(OLD.*) IS DISTINCT FROM ROW(NEW.*),OLD.tableoid=TG_RELID,NEW.tableoid=TG_RELID);
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+--error 42P17
+CREATE TRIGGER bogus BEFORE INSERT OR UPDATE ON reading FOR EACH ROW WHEN (OLD.k<>NEW.k) EXECUTE FUNCTION compare_images();
+--error 42P17
+CREATE TRIGGER bogus BEFORE DELETE OR UPDATE ON reading FOR EACH ROW WHEN (NEW.* IS NOT NULL) EXECUTE FUNCTION compare_images();
+--error 0A000
+CREATE TRIGGER bogus BEFORE UPDATE ON reading FOR EACH ROW WHEN (NEW.tableoid<>0) EXECUTE FUNCTION compare_images();
+--error 42701
+CREATE TRIGGER bogus BEFORE UPDATE OF k,k ON reading FOR EACH ROW EXECUTE FUNCTION compare_images();
+CREATE TRIGGER changed AFTER UPDATE ON reading FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION compare_images();
+CREATE TRIGGER pre BEFORE UPDATE ON reading FOR EACH ROW EXECUTE FUNCTION compare_images();
+CREATE TRIGGER same_table AFTER UPDATE ON reading FOR EACH ROW WHEN (NEW.tableoid = OLD.tableoid AND NEW.tableoid <> 0) EXECUTE FUNCTION compare_images();
+INSERT INTO reading VALUES(1,NULL),(2,'fruit'),(3,'keep');
+UPDATE reading SET note = NULL WHERE k < 3;
+UPDATE reading SET note = note WHERE k = 3;
+SELECT * FROM decision ORDER BY k,evt;
+DROP TABLE reading,decision;
+DROP FUNCTION compare_images();

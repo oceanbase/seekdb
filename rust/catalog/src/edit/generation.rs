@@ -23,6 +23,7 @@ impl CatalogEdit<'_> {
         &self,
         table: ColumnTarget<'_>,
         name: &[u8],
+        next: &catalog_types::native_table::VersionedColumns,
     ) -> Result<(), Error> {
         let schema = table.schema();
         if !schema
@@ -41,25 +42,29 @@ impl CatalogEdit<'_> {
             return Ok(());
         };
         let address = ObjectAddress::column(table.oid(), (slot + 1).try_into()?)?;
-        if self
-            .writer()
-            .read
-            .incoming(address)?
-            .iter()
-            .any(|d| d.classid == DefaultExpr::DEF.oid && d.deptype == "n")
-        {
-            return Err(Error::GeneratedDependency);
+        let read = self.writer().read;
+        for dep in read.incoming(address)? {
+            if dep.classid == DefaultExpr::DEF.oid && dep.deptype == "n" {
+                let def = read.require::<DefaultExpr>(dep.objid)?;
+                let column = read.require::<Attribute>((i64::from(def.adrelid) << 16) | def.adnum)?;
+                if next.columns.iter().any(|c| c.definition.storage.id == column._id as u64
+                    && c.lifetime.contains(next.generation)) {
+                    return Err(Error::GeneratedDependency(
+                        String::from_utf8_lossy(name).into_owned(), column.attname));
+                }
+            }
         }
         Ok(())
     }
 
-    pub fn inherit_generated(&self, parent: &PartitionEdit, child: &crate::Relation) -> Result<(), Error> {
+    pub fn inherit_generated(&self, parent: &PartitionEdit, child: &crate::Relation, overrides: &[&[u8]]) -> Result<(), Error> {
         let source = parent.binding_relation(&parent.schema)?;
         let resolver = self.writer().read.resolver();
         let mut expressions = Vec::new();
         for column in &parent.schema.columns {
             let def = &column.definition;
-            if !def.generated || !column.lifetime.contains(parent.schema.generation) {
+            if !def.generated || !column.lifetime.contains(parent.schema.generation)
+                || overrides.contains(&def.name.as_slice()) {
                 continue;
             }
             let value = resolver.generation_expression(source.oid(), &def.storage.current_default)?;
@@ -70,6 +75,14 @@ impl CatalogEdit<'_> {
         }
         self.stage_generated(child, expressions)?;
         Ok(())
+    }
+
+    /// Layout descriptors predate the replacement generation expressions.
+    /// Recompile index programs from the final catalog before rebuilding them.
+    pub fn rewrite_descriptor(&self, oid: Oid) -> Result<crate::Relation, Error> {
+        let reader = self.writer().read;
+        let class = reader.require::<Class>(oid)?;
+        reader.open(&class)?.descriptor(Some(reader))
     }
 
     pub fn resolve_virtuals(
@@ -113,7 +126,7 @@ impl CatalogEdit<'_> {
                     return Err(Error::UnsupportedConstraint);
                 }
             }
-            let program = w.read.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &ids)?;
+            let program = w.read.compiler.ok_or(Error::UnsupportedConstraint)?(&crate::expression::specialize_tableoid(&expr, rel), &ids)?;
             let (bytes, refs) = codec::encode_expressions(rel, vec![expr], &w.read.resolver())
                 .map_err(|_| Error::UnsupportedConstraint)?;
             let mut attr = target.clone();

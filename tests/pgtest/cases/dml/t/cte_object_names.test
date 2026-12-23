@@ -1,0 +1,7 @@
+--disable_query_log
+create table values_log(k int,n int) partition by range(k);
+create table log_a partition of values_log for values from (1) to (4);
+create table log_b partition of values_log for values from (4) to (8);
+with ins(part,k,n) as (insert into values_log select n, 1 from generate_series(1,6) s(n) returning tableoid::regclass,*) select part,min(k),max(k),sum(n) from ins group by part order by 1;
+with data as (insert into values_log values(1,1) returning 'values_log'::regclass as parent,'int4'::regtype as kind) select * from data;
+drop table values_log;

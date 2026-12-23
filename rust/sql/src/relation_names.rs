@@ -15,52 +15,20 @@
 //! Input and output of relation references share the executing statement's
 //! snapshot and search path. Names never enter the reusable query plan.
 use crate::rows::Access;
-use sql_error::{Diagnostic, SqlState};
+use binding::catalog::{regclass_input as input, lookup_regclass as lookup};
 use sql_types::{Oid, SqlType};
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, sync::Arc};
 use values::ScalarValue;
 
-/// Input of a regclass literal or protocol parameter accepts raw OIDs.
-/// The SQL cast from a typed text expression only accepts relation names.
-pub(super) fn input(resolver: catalog::Resolver<'_, '_>, text: &str) -> error::Result<Oid> {
-    let text = text.trim();
-    if text == "-" {
-        return Ok(Oid::INVALID);
-    }
-    if let Ok(number) = text.parse::<u32>() {
-        return Ok(Oid(number));
-    }
-    lookup(resolver, text)
-}
-
-fn lookup(resolver: catalog::Resolver<'_, '_>, text: &str) -> error::Result<Oid> {
-    let (schema, table) = parser::postgres_object_name(text).ok_or_else(sql_error::syntax)?;
-    if let Some(relation) = resolver.relation(catalog::TableName {
-        schema: schema.as_deref().unwrap_or_default(),
-        table: &table,
-    })? {
-        return Ok(relation.oid());
-    }
-    if let Some(schema) = schema {
-        if resolver.namespace_oid(&schema)?.is_none() {
-            return Err(catalog::Error::MissingSchema(schema).into());
-        }
-    }
-    Err(Diagnostic::error(
-        SqlState::UNDEFINED_TABLE,
-        format!(r#"relation "{text}" does not exist"#),
-    ).into())
-}
-
 pub(super) fn bind<'a>(
     access: &Access<'_>,
-    types: crate::catalog::Parameters<'_>,
+    types: binding::state::Parameters<'_>,
     values: &'a [ScalarValue],
 ) -> error::Result<Cow<'a, [ScalarValue]>> {
     let mut bound = Cow::Borrowed(values);
-    if let crate::catalog::Parameters::Prepared(types) = types {
+    if let binding::state::Parameters::Prepared(types) = types {
         for (slot, (ty, value)) in types.iter().zip(values).enumerate() {
-            let Some(kind @ (Oid::REGCLASS | Oid::REGCLASS_ARRAY)) = ty.as_ref().and_then(SqlType::builtin) else {
+            let Some(kind @ (Oid::REGCLASS | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY)) = ty.as_ref().and_then(SqlType::builtin) else {
                 continue;
             };
             let Ok(Some(bytes)) = value.as_bytes() else { continue };
@@ -69,7 +37,11 @@ pub(super) fn bind<'a>(
             bound.to_mut()[slot] = if kind == Oid::REGCLASS {
                 ScalarValue::bigint(input(resolver, text)?.into())
             } else {
-                let ids = binding::catalog::regclass_array_input(text, |s| input(resolver, s))?;
+                let ids = binding::catalog::object_array_input(text, |s| {
+                    if kind == Oid::REGTYPE_ARRAY {
+                        binding::regtype_input(&binding::state::Binder::simple(resolver), s)
+                    } else { input(resolver, s) }
+                })?;
                 ScalarValue::binary(ids.into_bytes().into())
             };
         }
@@ -110,7 +82,7 @@ impl<'a> RelationNames<'a> {
         Ok(label)
     }
 
-    pub(crate) fn convert(&self, value: &ScalarValue) -> Result<ScalarValue, scalar::Error> {
+    pub(crate) fn convert(&self, value: &ScalarValue) -> error::Result<ScalarValue> {
         use scalar::Error;
         match (value.as_i64(),value.as_bytes()) {
             (Ok(Some(n)),_) => {
@@ -128,14 +100,27 @@ impl<'a> RelationNames<'a> {
                     .ok_or(Error::MissingInput)?
                     .resolver()
                     .map_err(|_| Error::InvalidRow)?;
-                let oid = lookup(resolver, text).map_err(|error| {
-                    crate::into_diagnostic(error)
-                        .map(|report| Error::Function(Box::new(report)))
-                        .unwrap_or(Error::InvalidRow)
-                })?;
+                let oid = lookup(resolver, text)?;
                 Ok(ScalarValue::bigint(oid.into()))
             }
-            _ => Err(Error::TypeMismatch),
+            _ => Err(Error::TypeMismatch.into()),
         }
+    }
+}
+
+/// Statement-local regproc display names. SQL casts and the wire encoder share
+/// one map, built only for statements that request a procedure name.
+pub(crate) struct ProcedureLabels(std::collections::BTreeMap<Oid, String>);
+
+impl ProcedureLabels {
+    pub(crate) fn load(resolver: ::catalog::Resolver<'_, '_>) -> error::Result<Self> {
+        Ok(Self(resolver.procedure_labels()?))
+    }
+
+    pub(crate) fn label(&self, oid: Oid) -> std::borrow::Cow<'_, str> {
+        if oid == Oid::INVALID {
+            return "-".into();
+        }
+        self.0.get(&oid).map_or_else(|| oid.to_string().into(), |name| name.as_str().into())
     }
 }

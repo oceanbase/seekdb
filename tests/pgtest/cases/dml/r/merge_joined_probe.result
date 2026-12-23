@@ -1,0 +1,11 @@
+a	b	c	c	c
+1	10	red	left	right
+merge_action	c	c	a	b	c
+UPDATE	left	right	1	2	red
+merge_action	c	c	a	b	c
+DELETE	NULL	NULL	2	20	blue
+merge_action	c	c2	empty	empty2	a	b	c
+UPDATE	left	right	f	f	1	2	red
+DELETE	NULL	NULL	t	t	2	20	blue
+a	b	c
+1	2	red

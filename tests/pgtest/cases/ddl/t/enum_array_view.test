@@ -1,0 +1,12 @@
+--disable_query_log
+create type wind as enum ('north','south');
+create view winds as select '{north,south,NULL}'::wind[] as directions;
+alter type wind rename value 'north' to 'n';
+--kill
+--start
+select directions from winds;
+select pg_get_viewdef('winds'::regclass) like '%''{n,south,NULL}''::wind[]%' as deparsed;
+--error 2BP01
+drop type wind;
+drop view winds;
+drop type wind;

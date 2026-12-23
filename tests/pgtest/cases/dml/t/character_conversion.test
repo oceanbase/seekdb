@@ -1,0 +1,18 @@
+--disable_query_log
+select pg_char_to_encoding('euc-kr') as id, pg_encoding_to_char(3) as encoding;
+select convert_from('\xbcf6c7d0','EUCKR') as word, convert_to('수학','EUC_KR') as encoded;
+select position('수학' in convert_from('\xb0fac7d02c20bcf6c7d0','EUC_KR')) as char_pos;
+select convert_from('\xe9','Latin1') as accented,convert_from('\xe6b189','UTF-8') as han,convert_from(NULL,'UTF8') as missing;
+--error 22021
+select convert_from('\x81ff','EUC_KR');
+--error 22021
+select convert_from('\xc3','UTF8');
+--error 22021
+select convert_from('\x00','LATIN1');
+--error 22P05
+select convert_from('\xfefe','EUC_KR');
+--error 22P05
+select convert_to('😀','EUC_KR');
+--error 22023
+select convert_from('\x42','bad');
+select convert_from('\xa2e8','EUC_KR') as postal, convert_to('㉾','EUC_KR') as encoded;

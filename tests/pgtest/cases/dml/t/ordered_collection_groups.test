@@ -1,0 +1,11 @@
+--disable_query_log
+BEGIN;
+SET parallel_tuple_cost=0;
+SET parallel_setup_cost=0;
+SET min_parallel_table_scan_size=0;
+SET max_parallel_workers_per_gather=2;
+CREATE TABLE z(k int,v int);
+INSERT INTO z SELECT i%7,i%7 FROM generate_series(1,120)i;
+SELECT k,array_agg(v) FROM z GROUP BY k ORDER BY k DESC LIMIT 1;
+SELECT k,array_agg(v) FROM z GROUP BY k ORDER BY k ASC LIMIT 1;
+ROLLBACK;

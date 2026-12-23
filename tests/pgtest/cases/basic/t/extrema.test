@@ -1,0 +1,17 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+SELECT greatest(1,4,NULL,-9),least(NULL,4::bigint,2,-2),greatest(NULL,NULL) AS absent;
+SELECT greatest('apple','pear','bean') AS high,least('3',NULL,'1') AS low;
+SELECT greatest(2,1.23::numeric,3.1::numeric) AS maximum,least(2.7::numeric,2) AS minimum;
+SELECT least('2024-12-01 00:00+00'::timestamptz,'2024-12-01 01:00+02'::timestamptz) AS earliest;
+--error 42804
+SELECT greatest(1,false);
+CREATE TABLE recent_clock(id int PRIMARY KEY,stamp timestamptz);
+INSERT INTO recent_clock VALUES (1,'2024-12-01 00:00+00');
+INSERT INTO recent_clock VALUES (1,'2024-11-01 00:00+00') ON CONFLICT(id) DO UPDATE SET stamp=GREATEST(recent_clock.stamp,excluded.stamp) RETURNING stamp;
+INSERT INTO recent_clock VALUES (1,'2025-01-01 00:00+00') ON CONFLICT(id) DO UPDATE SET stamp=GREATEST(recent_clock.stamp,excluded.stamp) RETURNING stamp;
+INSERT INTO recent_clock VALUES (2, LEAST('2001-01-01 00:00+00'::timestamptz, now() + INTERVAL '15 minutes')),
+    (3, GREATEST(NULL, '2001-01-01 00:00+00'::timestamptz, '2001-01-02 00:00+00'::timestamptz));
+SELECT id, stamp FROM recent_clock WHERE id > 1 ORDER BY id;
+DROP TABLE recent_clock;
+RESET TIME ZONE;

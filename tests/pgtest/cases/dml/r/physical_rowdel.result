@@ -1,0 +1,56 @@
+QUERY PLAN
+Delete on side
+  ->  Nested Loop
+        ->  Index Scan using main_pkey on main
+              Index Cond: (k = 1)
+        ->  Seq Scan on side
+              Filter: (k = 1)
+
+Delete on main
+  ->  Index Scan using main_pkey on main
+        Index Cond: (k = 1)
+QUERY PLAN
+[{"Plan":{"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Join Type":"Inner","Node Type":"Nested Loop","Output":["side._rowid"],"Parent Relationship":"Outer","Plans":[{"Alias":"main","Index Cond":"(main.k = 1)","Index Name":"main_pkey","Node Type":"Index Scan","Output":["k","main.k"],"Parent Relationship":"Outer","Relation Name":"main","Scan Direction":"Forward","Schema":"pg_temp"},{"Alias":"side","Filter":"(side.k = 1)","Node Type":"Seq Scan","Output":["side._rowid"],"Parent Relationship":"Inner","Relation Name":"side","Schema":"pg_temp"}]}],"Relation Name":"side","Schema":"pg_temp"}},{"Plan":{"Alias":"main","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Alias":"main","Index Cond":"(main.k = 1)","Index Name":"main_pkey","Node Type":"Index Scan","Output":["k"],"Parent Relationship":"Outer","Relation Name":"main","Scan Direction":"Forward","Schema":"pg_temp"}],"Relation Name":"main","Schema":"pg_temp"}}]
+k	b
+1	12
+2	22
+3	22
+k	v
+1	10
+1	11
+2	20
+8	80
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["side._rowid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"main","Index Cond":"(main.k = 1)","Index Name":"main_pkey","Node Type":"Index Scan","Output":["k","main.k"],"Parent Relationship":"Outer","Relation Name":"main","Scan Direction":"Forward","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"side","Filter":"(side.k = 1)","Node Type":"Seq Scan","Output":["side._rowid"],"Parent Relationship":"Inner","Relation Name":"side","Rows Removed by Filter":2.0,"Schema":"pg_temp"}]}],"Relation Name":"side","Schema":"pg_temp"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"main","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"main","Index Cond":"(main.k = 1)","Index Name":"main_pkey","Node Type":"Index Scan","Output":["k"],"Parent Relationship":"Outer","Relation Name":"main","Scan Direction":"Forward","Schema":"pg_temp"}],"Relation Name":"main","Schema":"pg_temp"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["side._rowid"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"main","Index Cond":"(main.k = 1)","Index Name":"main_pkey","Node Type":"Index Scan","Output":["k","main.k"],"Parent Relationship":"Outer","Relation Name":"main","Scan Direction":"Forward","Schema":"pg_temp"},{"Actual Loops":0,"Actual Rows":0,"Alias":"side","Filter":"(side.k = 1)","Node Type":"Seq Scan","Output":["side._rowid"],"Parent Relationship":"Inner","Relation Name":"side","Schema":"pg_temp"}]}],"Relation Name":"side","Schema":"pg_temp"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"main","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"main","Index Cond":"(main.k = 1)","Index Name":"main_pkey","Node Type":"Index Scan","Output":["k"],"Parent Relationship":"Outer","Relation Name":"main","Scan Direction":"Forward","Schema":"pg_temp"}],"Relation Name":"main","Schema":"pg_temp"}}]
+k	b
+2	22
+3	22
+k	v
+2	20
+8	80
+QUERY PLAN
+Delete on side (actual rows=0.00 loops=1)
+  ->  Nested Loop (actual rows=2.00 loops=1)
+        ->  Index Scan using main_pkey on main (actual rows=1.00 loops=1)
+              Index Cond: (k = 1)
+        ->  Seq Scan on side (actual rows=2.00 loops=1)
+              Filter: (k = 1)
+              Rows Removed by Filter: 2
+
+Delete on main (actual rows=0.00 loops=1)
+  ->  Index Scan using main_pkey on main (actual rows=1.00 loops=1)
+        Index Cond: (k = 1)
+k	b
+2	22
+3	22
+k	v
+2	20
+8	80
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"side","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"main","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"main"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"side","Filter":"(k = main.b)","Node Type":"Seq Scan","Parent Relationship":"Inner","Relation Name":"side","Rows Removed by Filter":2.0}]}],"Relation Name":"side"}},{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"main","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"main","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"main"}],"Relation Name":"main"}}]
+k	b
+k	v
+2	20
+8	80

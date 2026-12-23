@@ -1,0 +1,10 @@
+--disable_query_log
+begin;
+create temp table metrics(k int, v bigint default 7);
+explain(verbose,costs off) insert into metrics values(1)
+ returning (select max(old.v+n) from generate_series(2,5) n), (select max(new.v+n) from generate_series(2,5) n);
+explain(verbose,costs off) update metrics set v=v+1 where k=1
+ returning (select old.v=new.v), (select max(old.v+n) from generate_series(2,5) n), (select max(new.v+n) from generate_series(2,5) n);
+explain(verbose,costs off) delete from metrics where k=1
+ returning (select max(old.v+n) from generate_series(2,5) n), (select max(new.v+n) from generate_series(2,5) n);
+rollback;

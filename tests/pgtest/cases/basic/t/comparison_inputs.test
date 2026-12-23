@@ -1,0 +1,10 @@
+--disable_query_log
+select 33.4 = any(array[1,2,3]) as fraction, 3.00 = any(array[1,2,3]) as exact,
+       3.1 = any(array[1,2,3,null]) as unknown_result,
+       9223372036854775808.0 = any(array[0::bigint]) as overflowed;
+create table comparison_inputs (k numeric, v text collate "POSIX");
+insert into comparison_inputs values (-3.00,'abc'), (-2.9,'Abc'), (null,null);
+select k = any(array[-3,4]) as matched, nullif(v,'abc') as distinct_value,
+       case v when 'abc' then 'equal' else v end as label
+from comparison_inputs order by k;
+drop table comparison_inputs;

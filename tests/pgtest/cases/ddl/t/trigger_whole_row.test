@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE row_items(id int PRIMARY KEY, note text);
+CREATE TABLE row_history(op text, prev_note text, next_note text, chosen int);
+--delimiter //
+CREATE FUNCTION track_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='UPDATE' THEN
+        NEW.note := NEW.note || '!';
+    END IF;
+    INSERT INTO row_history VALUES (TG_OP,to_json(OLD)->>'note',to_json(NEW)->>'note', (to_json(COALESCE(NEW,OLD))->>'id')::int);
+    RETURN COALESCE(NEW, OLD);
+END $$//
+--delimiter ;
+CREATE TRIGGER track_rows BEFORE INSERT OR UPDATE OR DELETE ON row_items FOR EACH ROW EXECUTE FUNCTION track_rows();
+INSERT INTO row_items VALUES (5,'p,q');
+UPDATE row_items SET note='second';
+SELECT * FROM row_items;
+DELETE FROM row_items;
+SELECT * FROM row_history ORDER BY op;
+SELECT count(*) AS remaining FROM row_items;
+DROP TABLE row_items;
+DROP TABLE row_history;
+DROP FUNCTION track_rows();

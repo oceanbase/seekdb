@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE readings (n int, plus_one int GENERATED ALWAYS AS (n+1) VIRTUAL);
+CREATE TABLE accepted (k int, test_name text);
+CREATE FUNCTION accept_value(n int) RETURNS bool LANGUAGE SQL IMMUTABLE AS 'SELECT $1>2';
+--delimiter //
+CREATE FUNCTION remember() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO accepted VALUES(NEW.n,TG_NAME);
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER generated_test AFTER INSERT ON readings FOR EACH ROW WHEN (new.plus_one>1) EXECUTE FUNCTION remember();
+CREATE TRIGGER function_test AFTER INSERT ON readings FOR EACH ROW WHEN (accept_value(new.n)) EXECUTE FUNCTION remember();
+CREATE TRIGGER depth_test AFTER INSERT ON readings FOR EACH ROW WHEN (pg_trigger_depth()=0) EXECUTE FUNCTION remember();
+INSERT INTO readings VALUES (0),(1),(3);
+CREATE OR REPLACE FUNCTION accept_value(n int) RETURNS bool LANGUAGE SQL IMMUTABLE AS 'SELECT $1>10';
+--kill
+--start
+INSERT INTO readings VALUES (4);
+SELECT * FROM accepted ORDER BY k,test_name;
+--error 2BP01
+DROP FUNCTION accept_value(int);
+DROP FUNCTION accept_value(int) CASCADE;
+SELECT tgname FROM pg_trigger WHERE tgrelid='readings'::regclass ORDER BY 1;
+DROP TABLE readings,accepted;
+DROP FUNCTION remember();

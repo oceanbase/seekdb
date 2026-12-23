@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TYPE scale_pair AS (x numeric, y text);
+CREATE TEMP TABLE images (id int, a scale_pair);
+INSERT INTO images VALUES (1,ROW(1.00,'hello,there')),(2,ROW(1.0,'hello,there')),(3,ROW(2,NULL)),(4,NULL);
+SELECT id, a *= ROW(1.0,'hello,there')::scale_pair AS same, a *<> ROW(1.0,'hello,there')::scale_pair AS different FROM images ORDER BY id;
+SELECT record_image_eq(ROW(2,NULL)::scale_pair, ROW(2,NULL)::scale_pair) AS both_null, record_image_ne(ROW(2,'')::scale_pair, ROW(2,NULL)::scale_pair) AS different;
+SELECT id FROM (SELECT DISTINCT ON (a) id, a FROM images ORDER BY a,id) s WHERE a *= ROW(1.0,'hello,there')::scale_pair;
+SELECT id FROM (SELECT DISTINCT ON (a) id, a FROM images ORDER BY a,id) s WHERE a = ROW(1.0,'hello,there')::scale_pair;
+SELECT a FROM (SELECT a FROM images WHERE id < 3 UNION ALL SELECT a FROM images WHERE id = 3) s WHERE a *= ROW(1.0,'hello,there')::scale_pair;
+SELECT ROW(1,NULL)::scale_pair OPERATOR(pg_catalog.*=) ROW(1,NULL)::scale_pair AS identical;
+--error 42601
+SELECT ROW(1,2) *= ROW(1,2,3);
+--error 42883
+SELECT ROW(1,2) *= ROW(1,2::bigint);
+DROP TABLE images;
+DROP TYPE scale_pair;

@@ -1,0 +1,8 @@
+QUERY PLAN
+[{"Plan":{"Alias":"dst","Async Capable":false,"Conflict Arbiter Indexes":["My index","another_idx"],"Conflict Filter":"(dst.descr <> 'abc'::text)","Conflict Resolution":"UPDATE","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"Things"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"Things","Async Capable":false,"Conflict Resolution":"NOTHING","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"Things"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"Things","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"Things"}}]
+count
+0

@@ -1,0 +1,435 @@
+CREATE TABLE
+INSERT 0 2
+ERROR 42804: argument of WHERE must be type boolean, not type name
+?column?
+1
+1
+SELECT 2
+?column?
+SELECT 0
+?column?
+f
+f
+SELECT 2
+?column?
+t
+t
+SELECT 2
+?column?
+f
+f
+SELECT 2
+?column?
+f
+f
+SELECT 2
+?column?
+t
+t
+SELECT 2
+case
+1
+1
+SELECT 2
+count
+2
+SELECT 1
+?column?
+1
+1
+SELECT 2
+count
+1
+1
+SELECT 2
+BEGIN
+UPDATE 2
+ROLLBACK
+DELETE 0
+?column?
+SELECT 0
+?column?
+SELECT 0
+?column?
+NULL
+NULL
+SELECT 2
+?column?
+f
+f
+SELECT 2
+?column?
+t
+t
+SELECT 2
+?column?
+f
+f
+SELECT 2
+?column?
+t
+t
+SELECT 2
+case
+0
+0
+SELECT 2
+count
+0
+SELECT 1
+?column?
+SELECT 0
+count
+SELECT 0
+BEGIN
+UPDATE 0
+ROLLBACK
+DELETE 0
+?column?
+1
+1
+SELECT 2
+?column?
+SELECT 0
+?column?
+f
+f
+SELECT 2
+?column?
+t
+t
+SELECT 2
+?column?
+f
+f
+SELECT 2
+?column?
+f
+f
+SELECT 2
+?column?
+t
+t
+SELECT 2
+case
+1
+1
+SELECT 2
+count
+2
+SELECT 1
+?column?
+1
+1
+SELECT 2
+count
+1
+1
+SELECT 2
+BEGIN
+UPDATE 2
+ROLLBACK
+DELETE 0
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+BEGIN
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ROLLBACK
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 22P02: invalid input syntax for type boolean: "o"
+BEGIN
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ROLLBACK
+ERROR 22P02: invalid input syntax for type boolean: "o"
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of NOT must be type boolean, not type integer
+ERROR 42804: argument of IS TRUE must be type boolean, not type integer
+ERROR 42804: argument of IS UNKNOWN must be type boolean, not type integer
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42804: argument of OR must be type boolean, not type integer
+ERROR 42804: argument of CASE/WHEN must be type boolean, not type integer
+ERROR 42804: argument of FILTER must be type boolean, not type integer
+ERROR 42804: argument of JOIN/ON must be type boolean, not type integer
+ERROR 42804: argument of HAVING must be type boolean, not type integer
+BEGIN
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ROLLBACK
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of NOT must be type boolean, not type integer
+ERROR 42804: argument of IS TRUE must be type boolean, not type integer
+ERROR 42804: argument of IS UNKNOWN must be type boolean, not type integer
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42804: argument of OR must be type boolean, not type integer
+ERROR 42804: argument of CASE/WHEN must be type boolean, not type integer
+ERROR 42804: argument of FILTER must be type boolean, not type integer
+ERROR 42804: argument of JOIN/ON must be type boolean, not type integer
+ERROR 42804: argument of HAVING must be type boolean, not type integer
+BEGIN
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ROLLBACK
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of NOT must be type boolean, not type integer
+ERROR 42804: argument of IS TRUE must be type boolean, not type integer
+ERROR 42804: argument of IS UNKNOWN must be type boolean, not type integer
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42804: argument of OR must be type boolean, not type integer
+ERROR 42804: argument of CASE/WHEN must be type boolean, not type integer
+ERROR 42804: argument of FILTER must be type boolean, not type integer
+ERROR 42804: argument of JOIN/ON must be type boolean, not type integer
+ERROR 42804: argument of HAVING must be type boolean, not type integer
+BEGIN
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ROLLBACK
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type text
+ERROR 42804: argument of WHERE must be type boolean, not type text
+ERROR 42804: argument of NOT must be type boolean, not type text
+ERROR 42804: argument of IS TRUE must be type boolean, not type text
+ERROR 42804: argument of IS UNKNOWN must be type boolean, not type text
+ERROR 42804: argument of AND must be type boolean, not type text
+ERROR 42804: argument of OR must be type boolean, not type text
+ERROR 42804: argument of CASE/WHEN must be type boolean, not type text
+ERROR 42804: argument of FILTER must be type boolean, not type text
+ERROR 42804: argument of JOIN/ON must be type boolean, not type text
+ERROR 42804: argument of HAVING must be type boolean, not type text
+BEGIN
+ERROR 42804: argument of WHERE must be type boolean, not type text
+ROLLBACK
+ERROR 42804: argument of AND must be type boolean, not type text
+?column?
+1
+SELECT 1
+?column?
+SELECT 0
+?column?
+NULL
+f
+SELECT 2
+?column?
+f
+t
+SELECT 2
+?column?
+t
+f
+SELECT 2
+?column?
+f
+f
+SELECT 2
+?column?
+t
+t
+SELECT 2
+case
+0
+1
+SELECT 2
+count
+1
+SELECT 1
+?column?
+1
+SELECT 1
+count
+1
+SELECT 1
+BEGIN
+UPDATE 1
+ROLLBACK
+DELETE 0
+ERROR 42804: argument of WHERE must be type boolean, not type text
+ERROR 42804: argument of WHERE must be type boolean, not type text
+ERROR 42804: argument of NOT must be type boolean, not type text
+ERROR 42804: argument of IS TRUE must be type boolean, not type text
+ERROR 42804: argument of IS UNKNOWN must be type boolean, not type text
+ERROR 42804: argument of AND must be type boolean, not type text
+ERROR 42804: argument of OR must be type boolean, not type text
+ERROR 42804: argument of CASE/WHEN must be type boolean, not type text
+ERROR 42804: argument of FILTER must be type boolean, not type text
+ERROR 42804: argument of JOIN/ON must be type boolean, not type text
+ERROR 42804: argument of HAVING must be type boolean, not type text
+BEGIN
+ERROR 42804: argument of WHERE must be type boolean, not type text
+ROLLBACK
+ERROR 42804: argument of AND must be type boolean, not type text
+ERROR 42804: argument of WHERE must be type boolean, not type numeric
+ERROR 42804: argument of WHERE must be type boolean, not type numeric
+ERROR 42804: argument of NOT must be type boolean, not type numeric
+ERROR 42804: argument of IS TRUE must be type boolean, not type numeric
+ERROR 42804: argument of IS UNKNOWN must be type boolean, not type numeric
+ERROR 42804: argument of AND must be type boolean, not type numeric
+ERROR 42804: argument of OR must be type boolean, not type numeric
+ERROR 42804: argument of CASE/WHEN must be type boolean, not type numeric
+ERROR 42804: argument of FILTER must be type boolean, not type numeric
+ERROR 42804: argument of JOIN/ON must be type boolean, not type numeric
+ERROR 42804: argument of HAVING must be type boolean, not type numeric
+BEGIN
+ERROR 42804: argument of WHERE must be type boolean, not type numeric
+ROLLBACK
+ERROR 42804: argument of AND must be type boolean, not type numeric
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of NOT must be type boolean, not type integer
+ERROR 42804: argument of IS TRUE must be type boolean, not type integer
+ERROR 42804: argument of IS UNKNOWN must be type boolean, not type integer
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42804: argument of OR must be type boolean, not type integer
+ERROR 42804: argument of CASE/WHEN must be type boolean, not type integer
+ERROR 42804: argument of FILTER must be type boolean, not type integer
+ERROR 42804: argument of JOIN/ON must be type boolean, not type integer
+ERROR 42804: argument of HAVING must be type boolean, not type integer
+BEGIN
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ROLLBACK
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42703: column "absent_a" does not exist
+ERROR 42804: argument of IS NOT FALSE must be type boolean, not type text
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of OR must be type boolean, not type integer
+ERROR 42804: argument of AND must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type record
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+?column?
+1
+SELECT 1
+?column?
+1
+SELECT 1
+?column?
+1
+SELECT 1
+ERROR 42804: argument of CHECK must be type boolean, not type integer
+CREATE TABLE
+ERROR 42804: argument of WHERE must be type boolean, not type text
+CREATE INDEX
+PREPARE
+ERROR 42P18: could not determine data type of parameter $1
+ERROR 42P08: inconsistent types deduced for parameter $1
+PREPARE
+ERROR 42804: argument of WHERE must be type boolean, not type text
+i	t	b
+0	f	NULL
+1	t	t
+SELECT 2
+?column?
+t
+SELECT 1
+?column?
+1
+SELECT 1
+?column?
+1
+SELECT 1
+?column?
+t
+SELECT 1
+ERROR 22P02: invalid input syntax for type boolean: "oui"
+?column?
+1
+SELECT 1
+?column?
+SELECT 0
+?column?
+1
+SELECT 1
+?column?
+t
+SELECT 1
+count
+2
+SELECT 1
+?column?
+SELECT 0
+?column?
+f
+SELECT 1
+?column?
+t
+SELECT 1
+?column?
+SELECT 0
+i
+0
+1
+SELECT 2
+PREPARE
+?column?
+1
+SELECT 1
+?column?
+SELECT 0
+ERROR 42804: argument of IS TRUE must be type boolean, not type text
+?column?
+f
+SELECT 1
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 22P02: invalid input syntax for type boolean: "x"
+ERROR 42804: argument of AND must be type boolean, not type text
+?column?
+SELECT 0
+ERROR 22P02: invalid input syntax for type boolean: "x"
+CREATE TABLE
+INSERT 0 3
+CREATE VIEW
+i	test
+1	t
+SELECT 1
+CREATE VIEW
+i
+3
+SELECT 1
+?column?
+SELECT 0
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type text
+ERROR 22P02: invalid input syntax for type boolean: "foo"
+i
+1
+2
+SELECT 2
+?column?
+1
+SELECT 1
+ERROR 42804: argument of FILTER must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type numeric
+ERROR 42804: argument of WHERE must be type boolean, not type bigint
+ERROR 42804: argument of WHERE must be type boolean, not type integer
+ERROR 42804: argument of WHERE must be type boolean, not type text
+ERROR 42804: argument of WHERE must be type boolean, not type text
+?column?
+NULL
+SELECT 1
+?column?
+f
+SELECT 1
+ERROR 42804: argument of IS TRUE must be type boolean, not type record
+ERROR 22P02: invalid input syntax for type boolean: "nonsense"

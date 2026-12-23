@@ -1,0 +1,49 @@
+--disable_query_log
+create table source_value(i int primary key);
+insert into source_value values (42);
+--delimiter //
+create function read_value() returns int language plpgsql as $$
+declare n int;
+begin
+  select i into n from source_value;
+  return n;
+end; $$//
+create function call_reader() returns int language plpgsql as $$
+declare n int;
+begin
+  execute 'select read_value()' into n;
+  return n+1;
+end; $$//
+create function write_value() returns int language plpgsql as $$
+begin
+  update source_value set i=0 where i=1;
+  return 2;
+end; $$//
+create function create_relation() returns int language plpgsql as $$
+begin
+  create table forbidden(i int);
+  return 2;
+end; $$//
+--delimiter ;
+begin read only;
+savepoint s;
+select read_value(),call_reader();
+--delimiter //
+do $$begin perform read_value(); end; $$//
+--delimiter ;
+--error 25006
+select write_value();
+rollback to s;
+--error 25006
+select create_relation();
+rollback to s;
+--delimiter //
+--error 25006
+do $$begin execute 'update source_value set i=i+1'; end; $$//
+--delimiter ;
+rollback to s;
+select read_value(),call_reader();
+commit;
+select * from source_value;
+drop table source_value;
+drop function read_value(),call_reader(),write_value(),create_relation();

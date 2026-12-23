@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create table outer_rows(k int);
+create table inner_rows(k int);
+insert into outer_rows values(1),(2),(3);
+insert into inner_rows values(1),(3),(4);
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+explain (analyze,format json) select l.k, r.k from outer_rows l left join inner_rows r on l.k=r.k;
+explain (analyze,format json) select l.k, r.k from outer_rows l left join inner_rows r on l.k=r.k limit 1;
+explain (analyze,format json) select l.k, r.k from outer_rows l left join inner_rows r on l.k=r.k limit 0;
+analyze outer_rows;
+analyze inner_rows;
+explain (analyze,format json) select l.k, r.k from outer_rows l left join inner_rows r on l.k=r.k;
+explain (analyze,format json) select l.k, r.k from outer_rows l left join inner_rows r on l.k=r.k limit 1;
+explain (analyze, timing off, costs off, buffers off, summary off) select l.k, r.k from outer_rows l left join inner_rows r on l.k=r.k limit 1;
+select l.k, r.k from outer_rows l left join inner_rows r on l.k=r.k order by 1,2;
+rollback;

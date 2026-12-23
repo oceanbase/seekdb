@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE debit(amount int);
+CREATE TABLE credit(amount int);
+INSERT INTO debit VALUES(0);
+INSERT INTO credit VALUES(0);
+SET default_transaction_isolation = 'serializable';
+--connect pivot
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT amount AS debit_start FROM debit;
+--switch default
+UPDATE debit SET amount=1;
+--switch pivot
+UPDATE credit SET amount=1;
+--switch default
+SELECT d.amount AS debit_seen, c.amount AS credit_seen FROM debit d CROSS JOIN credit c;
+--switch pivot
+--error 40001
+COMMIT;
+--switch default
+SELECT amount AS credit_after FROM credit;
+--disconnect pivot
+RESET default_transaction_isolation;
+DROP TABLE debit,credit;

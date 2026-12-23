@@ -1,0 +1,33 @@
+--disable_query_log
+EXPLAIN (VERBOSE, COSTS OFF) WITH RECURSIVE steps(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n < 4) SELECT * FROM steps LIMIT 3;
+EXPLAIN (COSTS OFF) WITH RECURSIVE steps(n) AS (VALUES (1),(2) UNION SELECT n+1 FROM steps WHERE n < 4) SELECT * FROM steps;
+EXPLAIN (VERBOSE, COSTS OFF) WITH RECURSIVE steps(n) AS (VALUES (1),(2) UNION SELECT n+1 FROM steps WHERE n < 4) SELECT * FROM steps;
+explain (verbose, costs off)
+with recursive x(a) as
+  ((values ('a'), ('b'))
+   union all
+   (with z as not materialized (select * from x)
+    select z.a || z1.a as a from z cross join z as z1
+    where length(z.a || z1.a) < 5))
+select * from x;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) WITH RECURSIVE steps(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n < 4) SELECT * FROM steps LIMIT 3;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) WITH RECURSIVE steps(n) AS (VALUES (1),(2) UNION SELECT n+1 FROM steps WHERE n < 4) SELECT * FROM steps;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) with recursive x(a) as
+  ((values ('a'), ('b'))
+   union all
+   (with z as not materialized (select * from x)
+    select z.a || z1.a as a from z cross join z as z1
+    where length(z.a || z1.a) < 5))
+select * from x;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) with recursive r(n) as (select 1 union all select n+1 from r where n<4) select * from r limit 1;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) with recursive r(n) as (select 1 union all select n+1 from r where n<4) select * from r limit 0;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) with recursive r(n) as (select 1 where false union all select n+1 from r where n<4) select * from r;
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) with recursive a(n) as (select 1 union all select n+1 from a where n<3), b(k) as (select n from a union select k+1 from b where k<5) select * from b order by k;
+create temp sequence level_counter;
+explain (costs off) with recursive q(n) as (select nextval('level_counter') union all select nextval('level_counter') from q where n<5) select * from q;
+select nextval('level_counter');
+explain (analyze,buffers off,timing off,summary off,costs off) with recursive q(n) as (select nextval('level_counter') union all select nextval('level_counter') from q where n<5) select * from q;
+select nextval('level_counter');
+explain (format json,analyze,buffers off,timing off,summary off,costs off) with recursive q(n) as (select nextval('level_counter') union all select nextval('level_counter') from q where n<10) select * from q limit 2;
+select nextval('level_counter');
+explain (analyze,buffers off,timing off,summary off,costs off) with recursive q(n) as (select 1 union all select 1/(n-n) from q) select * from q limit 1;

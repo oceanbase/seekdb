@@ -24,7 +24,7 @@ impl Session {
     pub(super) fn enter_schema(&mut self, name: &str, owner: Option<&str>) -> error::Result<SessionSettings> {
         // CREATE is checked as the invoker before AUTHORIZATION switches
         // the identity for the schema and its contained statements.
-        let actor = catalog::Oid(self.settings.current_role());
+        let actor = catalog::Oid(self.execution_settings().current_role());
         self.read_access()?.resolver()?.require_database(actor, sql_types::postgres::acl::Privileges::CREATE)?;
         let mut scoped = self.settings.clone();
         if let Some(owner) = owner {
@@ -63,6 +63,11 @@ impl Session {
         let mut ordered = Vec::with_capacity(elements.len());
         for node in elements {
             let target = node.schema_element_target().ok_or_else(sql_error::unsupported)?;
+            if node.view_definition().is_some_and(|view| view.temporary) {
+                return Err(Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION,
+                    "cannot create temporary relation in non-temporary schema")
+                    .at_offset(target.table.span().start).into());
+            }
             if let Some(other) = target.schema.filter(|s| s.as_text() != name.as_bytes()) {
                 return Err(Diagnostic::error(SqlState::INVALID_SCHEMA_DEFINITION, format!(
                     "CREATE specifies a schema ({}) different from the one being created ({name})",
@@ -71,7 +76,7 @@ impl Session {
             }
             let order = match node.kind() {
                 NodeKind::CreateSequence => 0,
-                NodeKind::CreateTable => 1,
+                NodeKind::CreateTable | NodeKind::CreatePartition => 1,
                 NodeKind::CreateView => 2,
                 NodeKind::CreateIndex => 3,
                 NodeKind::CreateStatementTrigger => 4,
@@ -104,13 +109,17 @@ impl Session {
             let context = self.ddl_context(tx)?.with_notice(&notice);
             if let DdlStatement::CreateTable(table) = command {
                 let child = table.target;
+                if child.schema == Some(b"pg_temp") {
+                    return Err(Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION,
+                        "cannot create temporary relation in non-temporary schema").into());
+                }
                 let mut keys = Vec::new();
-                self.create_table(context, tx, table, notices, Some(&mut keys))?;
+                self.create_table(&context, tx, table, notices, Some(&mut keys))?;
                 if !keys.is_empty() {
                     references.push((child, keys));
                 }
             } else {
-                self.stage_utility(context, command, notices, &Default::default(), pending)?;
+                self.stage_utility(&context, command, notices, &mut None, pending, &[])?;
             }
         }
         // Both ends of a foreign key (including cycles) and all referenced

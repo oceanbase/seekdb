@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TEMP TABLE w_idx(a int, b int, c int);
+INSERT INTO w_idx VALUES (4,2,50),(2,6,40),(2,5,30),(1,8,20),(3,1,10);
+CREATE INDEX w_idx_ab ON w_idx (a,b);
+SET enable_seqscan=off;
+SELECT a,b,rank() OVER (ORDER BY a) r FROM w_idx ORDER BY a,b;
+SELECT a,b,sum(c) OVER (PARTITION BY a) s FROM w_idx ORDER BY a,b;
+SELECT a,b,row_number() OVER (ORDER BY b DESC) n FROM w_idx ORDER BY a,b;
+SELECT a,b,row_number() OVER (ORDER BY a,b) n FROM w_idx ORDER BY a DESC,b;
+RESET enable_seqscan;

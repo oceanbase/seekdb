@@ -1,0 +1,20 @@
+to_tsvector
+'bar':5 'foo':1
+to_tsvector
+'3.14':6 'a':2 'a-b':1 'b':3 'bar1':7 'foo.bar':5 'test':4
+to_tsvector
+'12.5':13 'billion':8 'billion-to-on':7 'brown':3 'fool':11 'fox':4 'jump':5 'one':10 'quick':2 'text123':12
+json_to_tsvector
+'10':3 '20':7 'a':1,5
+json_to_tsvector
+'10':3 '20':7 'a':1,5
+ts_headline
+{"a":"hello","a":"a <b>world</b>","n":1234,"d":true}
+ts_headline
+{"a":"Hello <b>testing</b> <b>tests</b>"}
+ts_headline
+<b>Testing</b> <b>tests</b> <b>rerun</b> <b>rerunning</b>
+jsonb_to_tsvector
+'13':7 'dog':5 'fals':1 'run':4
+ts_headline
+{"s": ["<i>abc</i> <i>abc</i>", null], "tag": "<i>tag</i>"}

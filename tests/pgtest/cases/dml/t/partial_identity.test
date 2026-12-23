@@ -1,0 +1,28 @@
+--disable_query_log
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+create temp table paths (id int unique, ref int, label int);
+insert into paths values (1,null,10),(null,2,20),(2,1,30);
+analyze paths;
+explain (verbose,costs off)
+select a.id from paths p join paths a on p.ref = a.id
+join paths b on b.id = a.id and a.ref = b.ref;
+select a.id, b.label, p.label from paths p join paths a on p.ref = a.id
+join paths b on b.id = a.id and a.ref = b.ref;
+select * from (
+ select p.label as p, q.label as q, a.label as a, b.label as b
+ from paths p join paths a on true join paths q on q.ref = a.id
+ join paths b on b.id = a.id and b.ref = a.ref
+) t order by p;
+select * from (
+ select p.label as p, a.label as a, b.label as b
+ from paths p join paths a on p.ref=a.id
+ join paths b on a.id=b.id and a.ref=b.id
+) t order by p;
+insert into paths values (3,2,40);
+analyze paths;
+explain (verbose,costs off)
+select a.id from paths p join paths a on p.ref = a.id
+join paths b on b.id = a.id and a.ref = b.ref;
+select a.id, b.label, p.label from paths p join paths a on p.ref = a.id
+join paths b on b.id = a.id and a.ref = b.ref;

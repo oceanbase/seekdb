@@ -1,0 +1,10 @@
+--disable_query_log
+begin;
+create temp table amounts(v numeric);
+insert into amounts values('12_003.001_23e-1'), (' -0B_1101_1010 '), ('+0O_1_01'), ('0x_abcdef0123456789');
+select v from amounts order by v;
+select length(('1e-400'::numeric)::text), length(('123e400'::numeric)::text);
+select pg_input_is_valid('1_e8','numeric'),pg_input_is_valid('00_.55','numeric'),pg_input_is_valid('0x__1','numeric'),pg_input_is_valid('0o8','numeric');
+select * from pg_input_error_info('0x1.e','numeric');
+select * from pg_input_error_info('1e400000','numeric');
+rollback;

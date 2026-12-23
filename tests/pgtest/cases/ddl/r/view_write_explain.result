@@ -1,0 +1,18 @@
+QUERY PLAN
+Update on accounts
+  ->  Primary Key Lookup on accounts
+        Filter: ((k = 3) AND (k > 0))
+QUERY PLAN
+Merge on accounts p
+  ->  Result
+        Filter: (accounts.k = 3)
+        ->  Primary Key Range Scan on accounts
+              Filter: (k > 0)
+QUERY PLAN
+Insert on accounts
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: accounts_pkey
+  Conflict Filter: (excluded.k > 0)
+  ->  Result
+k	v
+3	before

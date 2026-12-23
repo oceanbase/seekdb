@@ -1,0 +1,129 @@
+--disable_query_log
+begin;
+-- PG19 explain.sql checks the same WindowAgg at different cardinalities.
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,buffers off,costs off) select sum(n) over() from generate_series(1,10) a(n);
+set local work_mem to 64;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,buffers off,costs off) select sum(n) over() from generate_series(1,2500) a(n);
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,buffers off,costs off) select sum(n) over(partition by m) from (SELECT n < 3 as m, n from generate_series(1,2500) a(n));
+create temp sequence seq_clock;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze, costs off, buffers off, timing off) select nextval('seq_clock');
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze, costs off, buffers off, summary off) select nextval('seq_clock');
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing on, summary on, format json) select nextval('seq_clock');
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing off, summary on, format json) select nextval('seq_clock');
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing on, summary off, format json) select nextval('seq_clock');
+select nextval('seq_clock') as calls;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing on, summary on, format json) select * from generate_series(1,3) i where i<0;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze, timing on, summary on, format json) select * from generate_series(1,3) i limit 0;
+prepare clock_plan(int) as select $1 as x;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,costs off,buffers off) execute clock_plan(3);
+deallocate clock_plan;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain (analyze,costs off,buffers off) create temp table timed as select 11 as x;
+select x from timed;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,format json,timing on,summary on) create temp table timed_empty as select 43 as x with no data;
+select count(*) as created_rows from timed_empty;
+rollback;
+-- A writable definition runs once even when the SELECT ignores it.
+create temp table clock_w(i int);
+begin;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off) with w as (insert into clock_w values(1) returning i) select * from w;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,timing on,summary on) with w as (insert into clock_w values(2) returning i) select * from w;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,timing off,summary on) with w as (insert into clock_w values(3) returning i) select 42;
+select * from clock_w order by i;
+rollback;
+select count(*) as remaining from clock_w;
+drop table clock_w;
+-- Direct writes deliver RETURNING after the action has completed.
+create temp table timed_w(i int);
+create temp table timed_s(i int);
+insert into timed_s values(1),(3);
+begin;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off) insert into timed_w values(1),(2) returning i;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,timing on,summary on) update timed_w set i=i+10 where i=2 returning i;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,timing off) delete from timed_w where i=12 returning i;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) merge into timed_w t using timed_s s on t.i=s.i when matched then update set i=t.i+1 when not matched then insert values(s.i);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,timing on,summary on) merge into timed_w t using timed_s s on t.i=s.i when matched then do nothing;
+prepare add_timed(int) as insert into timed_w values($1) returning i;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off) execute add_timed(7);
+deallocate add_timed;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off) with x as (insert into timed_s values(8) returning i) insert into timed_w select i from x;
+select i from timed_w order by i;
+rollback;
+select count(*) as remaining from timed_w;
+drop table timed_w;
+drop table timed_s;
+-- Time each qualifying image scan independently, including empty scans.
+begin;
+create table img(k int primary key, v int);
+insert into img values(1,10),(2,20),(3,30);
+create table imgp(k int, v int) partition by range(k);
+create table imgpa partition of imgp for values from (0) to (3);
+create table imgpb partition of imgp for values from (3) to (10);
+insert into imgp select * from img;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) update img set v=v+1 where v>=20 returning k;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) delete from img where v=-1;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) delete from img where k=44;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) delete from img where k=2;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) update imgp set v=v+1 where v=20 returning k;
+select * from img order by k;
+select * from imgp order by k;
+rollback;
+-- Partition scans can receive their first row from a later leaf.
+-- A skipped hash input has no loop and no timer, unlike a completed empty scan.
+begin;
+create table wt(i int,v int) partition by range(i);
+create table wt1 partition of wt for values from (0) to (10);
+create table wt2 partition of wt for values from (10) to (20);
+create table ws(i int,v int);
+insert into wt values(1,10),(2,20),(11,110);
+insert into ws values(2,200),(12,120);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) update wt set v=v+1 where v=110;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) delete from wt where v=-1;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing off,summary off,format json) update wt set v=v where v=111;
+set local enable_hashjoin=off;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then update set v=s.v when not matched then insert values(s.i,s.v);
+set local enable_hashjoin=on;
+set local enable_mergejoin=off;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then update set v=s.v;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing off,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then do nothing;
+delete from ws;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then do nothing;
+select * from wt order by i;
+delete from wt;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then do nothing;
+rollback;

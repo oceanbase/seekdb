@@ -1,0 +1,39 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on driver d
+        ->  Index Only Scan using lookup_idx on lookup l
+              Index Cond: (k = ANY (ARRAY[d.a, d.b, d.c]))
+QUERY PLAN
+Aggregate
+  ->  Nested Loop Left Join
+        ->  Seq Scan on driver d
+        ->  Index Only Scan using lookup_idx on lookup l
+              Index Cond: (k = ANY (ARRAY[d.a, d.b]))
+count
+6
+count
+8
+count
+8
+count
+2
+a	b	c	k	v
+1	1	2	1	1
+1	1	2	1	2
+1	1	2	2	3
+1	NULL	1	1	1
+1	NULL	1	1	2
+2	3	2	2	3
+4	9	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL
+count
+7
+count
+6
+count
+4
+count
+6
+count
+8

@@ -71,6 +71,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let leaf = target.leaf()?;
         let visit = |statement: Option<&dyn storage_row::StatementWrite>| {
             let writer = statement.map(|statement| row_store::RowWriter::new(statement));
+            let mut deferred = target.indexes().iter()
+                .filter(|i| i.timing != catalog::ConstraintTiming::Immediate)
+                .map(|i| Ok((target.index_target(i.oid)?, std::collections::BTreeSet::new())))
+                .collect::<error::Result<Vec<_>>>()?;
             row_store::visit_altered_rows(source.codec(),
                 &read,
                 target.codec(),
@@ -83,15 +87,23 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     for check in &checks {
                         check.validate_existing(&target, row, self.notice)?;
                     }
+                    for (index, keys) in &mut deferred {
+                        if index.constraint_key(target.codec(), row)?
+                            .is_some_and(|key| !keys.insert(key))
+                        {
+                            return Err(super::index_backfill::index_build_error(&target,
+                                row_store::Error::DuplicateKey { tablet: index.tablet }, row));
+                        }
+                    }
                     match (&writer, action) {
                         (Some(writer), StorageAction::Rewrite) => {
-                            writer.insert(leaf, row)
-                                .map_err(|error| target.index_build_error(error, row))?;
+                            writer.insert_rewritten_with_notice(leaf, row, self.notice)
+                                .map_err(|error| super::index_backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("rewrite");
                         }
                         (Some(writer), StorageAction::Backfill { first }) => {
                             writer.backfill_indexes(leaf, first, row)
-                                .map_err(|error| target.index_build_error(error, row))?;
+                                .map_err(|error| super::index_backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("backfill");
                         }
                         (None, StorageAction::Validate) => storage_row::catalog_step("validate"),
@@ -103,8 +115,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let Some(row_store::Error::NotNull { slot }) = error.downcast_ref() else {
                     return error;
                 };
-                let name = &target.codec().columns()[*slot].name;
-                catalog::Error::ExistingNull(String::from_utf8_lossy(name).into_owned(), target.name.clone()).into()
+                target.existing_null(*slot).into()
             })
         };
         if action == StorageAction::Validate {

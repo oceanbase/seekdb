@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE array_output(id int PRIMARY KEY, words text[], nums int[]);
+INSERT INTO array_output VALUES
+    (1, '[-2:3]={NULL,"NULL","","a,b","{x}",中}', '[0:2]={0001,NULL,-2}'),
+    (2, '{}', '{}'),
+    (3, NULL, NULL);
+SELECT id, words, nums FROM array_output ORDER BY id;
+SELECT words[-1] IS NULL AS quoted_null, words[-2] IS NULL AS element_null,
+       nums[0] AS first FROM array_output WHERE id=1;
+DROP TABLE array_output;

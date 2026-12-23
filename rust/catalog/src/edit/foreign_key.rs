@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod partitions;
 use super::*;
 use sql_types::postgres::acl::Privileges;
 use crate::{ForeignKey, ForeignKeySpec};
@@ -25,6 +26,9 @@ fn attributes(read: Reader<'_>, rel: Oid, names: &[impl AsRef<str>]) -> Result<V
         .iter()
         .map(|name| {
             let name = name.as_ref();
+            if crate::is_system_column(name.as_bytes()) {
+                return Err(Error::ForeignSystemColumn);
+            }
             if !seen.insert(name) {
                 return Err(Error::DuplicateColumn);
             }
@@ -47,7 +51,7 @@ fn array(keys: &[Attribute]) -> String {
     )
 }
 
-fn check_types(conname: &str, cols: &[Attribute], target: &[Attribute]) -> Result<(), Error> {
+fn check_types(read: Reader<'_>, path: crate::SearchPath<'_>, conname: &str, cols: &[Attribute], target: &[Attribute]) -> Result<(), Error> {
     if cols.is_empty() || cols.len() != target.len() {
         return Err(Error::ForeignKeyArity);
     }
@@ -62,14 +66,36 @@ fn check_types(conname: &str, cols: &[Attribute], target: &[Attribute]) -> Resul
             }
             continue;
         }
-        let source = Oid::as_builtin(a.atttypid).ok_or(Error::UnsupportedConstraint)?;
-        let target = Oid::as_builtin(b.atttypid).ok_or(Error::UnsupportedConstraint)?;
-        // The referenced key supplies the equality semantics. Integer widths
-        // share a family; only the integer-to-numeric conversion is implicit.
-        if !matches!((source, target), (Oid::INT2 | Oid::INT4 | Oid::INT8, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC)) {
+        if read.implicit_reference_cast(a.atttypid, b.atttypid)?.is_some() { continue; }
+        if !a.atttypid.is_builtin() {
+            if let Some(cast) = read.cast_by_types(a.atttypid,b.atttypid)? {
+                if cast.castcontext == sql_types::postgres::routines::Coercion::Implicit && cast.compatible_io(read)? { continue; }
+            }
+        }
+        let base = |mut id: Oid| -> Result<Oid, Error> {
+            while id.as_builtin().is_none() {
+                let ty = read.require::<TypeDefinition>(id)?;
+                if ty.typtype == "e" { break; }
+                if ty.typtype != "d" { return Err(Error::UnsupportedConstraint); }
+                id = ty.typbasetype;
+            }
+            Ok(id)
+        };
+        let source = base(a.atttypid)?;
+        let target = base(b.atttypid)?;
+        // Comparison follows the referenced index's operator family.
+        if source != target && !matches!((source, target),
+            (Oid::INT2 | Oid::INT4 | Oid::INT8, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
+            | (Oid::TEXT | Oid::VARCHAR, Oid::TEXT | Oid::VARCHAR)
+            | (Oid::INT2_ARRAY, Oid::INT4_ARRAY | Oid::INT8_ARRAY)
+            | (Oid::INT4_ARRAY, Oid::INT8_ARRAY)) {
             return Err(Error::IncompatibleForeignKey {
                 constraint: conname.into(),
-                columns: Box::new((a.attname.clone(), b.attname.clone(), source, target)),
+                columns: Box::new((
+                    a.attname.clone(), b.attname.clone(),
+                    read.resolver().with_search_path(path).format_type(source, None)?,
+                    read.resolver().with_search_path(path).format_type(target, None)?,
+                )),
             });
         }
     }
@@ -93,7 +119,8 @@ impl CatalogEdit<'_> {
         let mut keys = Vec::new();
         for class in std::iter::once(root.clone()).chain(read.partition_parents(&root)?) {
             for fk in self.catalog.foreign_keys(self.snapshot, class.oid)? {
-                if (attaching && fk.child == class.oid) || (!attaching && fk.parent == class.oid) {
+                if (attaching && fk.child == class.oid && read.require::<Constraint>(fk.oid)?.convalidated != 0)
+                    || (!attaching && fk.parent == class.oid) {
                     keys.push(fk);
                 }
             }
@@ -129,7 +156,7 @@ impl CatalogEdit<'_> {
             let Some(row) = read.get::<Constraint>(*id)? else { continue };
             let cols = attributes(row.conrelid, &row.conkey)?;
             let target = attributes(row.confrelid, row.confkey.as_deref().ok_or(Error::InvalidCatalog)?)?;
-            check_types(&row.conname, &cols, &target)?;
+            check_types(read, self.path, &row.conname, &cols, &target)?;
             if row.convalidated != 0 {
                 checks.push(read.foreign_key(&row)?);
             }
@@ -150,17 +177,33 @@ impl CatalogEdit<'_> {
                 self.lock_hierarchy(root.clone(), ShareRowExclusive)?;
             }
         }
-        if child.relispartition != 0 || parent.relispartition != 0 {
-            return Err(Error::UnsupportedConstraint);
-        }
         if let Some(message) = crate::foreign_key::persistence_error(&child.relpersistence, &parent.relpersistence) {
             return Err(Error::ForeignKeyPersistence(message.into()));
         }
         let w = self.writer();
         let cols = attributes(w.read, child.oid, &key.columns)?;
+        let delete_columns = attributes(w.read, child.oid, &key.delete_columns)?;
+        for column in &delete_columns {
+            if !cols.iter().any(|c| c.attnum == column.attnum) {
+                return Err(Error::ForeignActionColumn(column.attname.clone()));
+            }
+        }
+        for column in cols.iter().filter(|column| !column.attgenerated.is_empty()) {
+            use crate::ReferenceAction::{Cascade, SetDefault, SetNull};
+            if matches!(key.update, Cascade | SetDefault | SetNull) {
+                return Err(Error::GeneratedAction("UPDATE"));
+            }
+            if matches!(key.delete, SetDefault | SetNull) {
+                return Err(Error::GeneratedAction("DELETE"));
+            }
+            if column.attgenerated == "v" {
+                return Err(Error::VirtualForeignKey);
+            }
+        }
         let mut target = attributes(w.read, parent.oid, &key.referenced_columns)?;
         let requested = target.iter().map(|a| a.attnum).collect::<BTreeSet<_>>();
         let mut found = None;
+        let mut deferrable = false;
         for idx in w.read.children::<IndexEntry>(Oid(2678), parent.oid)? {
             if idx.indisunique == 0
                 || idx.indisvalid == 0
@@ -188,10 +231,17 @@ impl CatalogEdit<'_> {
             } else if nums.len() != requested.len() || !nums.iter().all(|n| requested.contains(n)) {
                 continue;
             }
+            if idx.indimmediate == 0 {
+                deferrable = true;
+                continue;
+            }
             found = Some(idx.indexrelid);
             break;
         }
-        let index = found.ok_or_else(|| if requested.is_empty() {
+        let index = found.ok_or_else(|| if deferrable {
+            let kind = if requested.is_empty() { "primary key" } else { "unique constraint" };
+            Error::DeferredReference(kind, parent.relname.clone())
+        } else if requested.is_empty() {
             Error::MissingPrimaryKey(parent.relname.clone())
         } else {
             Error::InvalidForeignKey(parent.relname.clone())
@@ -202,14 +252,21 @@ impl CatalogEdit<'_> {
             }
         }
         self.catalog.lock_relation(self.tx, index, catalog_storage::ObjectLockMode::AccessShare, false)?;
-        let generated = format!("{}_{}_fkey", child.relname, key.columns.join("_"));
-        let conname = w.object_name(
-            &child,
-            key.name.unwrap_or(&generated),
-            key.name.is_none(),
-            NameScope::Constraint,
-        )?;
-        check_types(&conname, &cols, &target)?;
+        let conname = if let Some(name) = key.name {
+            w.object_name(&child, name, false, NameScope::Constraint)?
+        } else {
+            let fields = key.columns.join("_");
+            let mut suffix = 0u64;
+            loop {
+                let label = if suffix == 0 { "fkey".to_string() } else { format!("fkey{suffix}") };
+                let name = generated_name(&child.relname, &fields, &label);
+                if !w.read.named::<Constraint>(Oid(2664), &name)?.iter().any(|c| c.connamespace == child.relnamespace) {
+                    break name;
+                }
+                suffix = suffix.checked_add(1).ok_or(Error::IdExhausted)?;
+            }
+        };
+        check_types(w.read, self.path, &conname, &cols, &target)?;
         let (condeferrable, condeferred) = key.timing.flags();
         let c = Constraint {
             oid: w.oid()?,
@@ -227,9 +284,10 @@ impl CatalogEdit<'_> {
             confkey: Some(array(&target)),
             confupdtype: key.update.code().into(),
             confdeltype: key.delete.code().into(),
+            confdelsetcols: (!delete_columns.is_empty()).then(|| array(&delete_columns)),
             confmatchtype: if key.match_full { "f" } else { "s" }.into(),
             contypid: Oid::INVALID, conexclop: None, conkey: array(&cols),
-            connoinherit: 1,
+            connoinherit: (child.relkind != "p").into(),
             conislocal: 1,
             coninhcount: 0,
             conbin: None,
@@ -239,8 +297,9 @@ impl CatalogEdit<'_> {
             w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         }
         if key.state.enforced() {
-            w.install_foreign_triggers(&c, &child, &parent)?;
+            w.install_foreign_triggers(&c, &child, &parent, None)?;
         }
+        self.extend_foreign_key(&c, &child, &parent)?;
         w.read.foreign_key(&c)
     }
 
@@ -258,6 +317,17 @@ impl CatalogEdit<'_> {
         if row.contype != "f" {
             return Err(Error::WrongObjectType);
         }
+        if row.conparentid != Oid::INVALID {
+            let mut root = w.read.require::<Constraint>(row.conparentid)?;
+            while root.conparentid != Oid::INVALID {
+                root = w.read.require::<Constraint>(root.conparentid)?;
+            }
+            return Err(Error::DerivedForeignKey {
+                name: row.conname,
+                table: w.read.require::<Class>(row.conrelid)?.relname,
+                root: Box::new((root.conname, w.read.require::<Class>(root.conrelid)?.relname)),
+            });
+        }
         let mut next = row.clone();
         if let Some(timing) = timing {
             (next.condeferrable, next.condeferred) = timing.flags();
@@ -268,28 +338,65 @@ impl CatalogEdit<'_> {
         if next == row {
             return Ok(None);
         }
-        w.change(Some(&row), Some(&next))?;
+        self.update_foreign_branch(&row, &next, None)?;
+        if row.conenforced == 0 && next.conenforced != 0 {
+            return Ok(Some(w.read.foreign_key(&next)?));
+        }
+        Ok(None)
+    }
+
+    fn update_foreign_branch(
+        &self, row: &Constraint, next: &Constraint, owner: Option<&Constraint>,
+    ) -> Result<(), Error> {
+        let w = self.writer();
+        w.change(Some(row), Some(next))?;
+        // A newly enforced child must be able to find its parent trigger.
         if row.conenforced == 0 && next.conenforced != 0 {
             let child = w.read.require::<Class>(row.conrelid)?;
             let parent = w.read.require::<Class>(row.confrelid)?;
-            w.install_foreign_triggers(&next, &child, &parent)?;
-            return Ok(Some(w.read.foreign_key(&next)?));
+            w.install_foreign_triggers(next, &child, &parent, owner)?;
+        }
+        // A check-side child shares the target relation with its owner.
+        // An action-side child shares the referencing relation instead.
+        for (index, relation) in [(Oid(2665), row.conrelid), (Oid(5003), row.confrelid)] {
+            for child in w.read.children::<Constraint>(index, relation)? {
+                if child.conparentid != row.oid { continue; }
+                let mut updated = child.clone();
+                updated.conenforced = next.conenforced;
+                if row.convalidated != next.convalidated || row.conenforced != next.conenforced {
+                    updated.convalidated = next.convalidated;
+                }
+                updated.condeferrable = next.condeferrable;
+                updated.condeferred = next.condeferred;
+                if child != updated {
+                    self.update_foreign_branch(&child, &updated, Some(next))?;
+                }
+            }
+        }
+        // Validating a subtree changes constraint state but leaves its triggers intact.
+        if (row.conenforced, row.condeferrable, row.condeferred)
+            == (next.conenforced, next.condeferrable, next.condeferred)
+        {
+            return Ok(());
         }
         if row.conenforced != 0 {
             let triggers = w.read.children::<Trigger>(Oid(2699), row.oid)?;
-            for spec in row.foreign_triggers()? {
+            for spec in row.foreign_triggers(owner)? {
                 let old = triggers.iter().find(|t| t.tgfoid == spec.function).ok_or(Error::InvalidCatalog)?;
                 if next.conenforced == 0 {
                     w.remove_object(ObjectAddress::whole(Trigger::DEF.oid, old.oid))?;
                 } else {
-                    let new = spec.row(&next, old.oid);
+                    let mut new = spec.row(next, old.oid);
+                    new.tgparentid = old.tgparentid;
+                    new.tgenabled.clone_from(&old.tgenabled);
+                    new.tgname.clone_from(&old.tgname);
                     if *old != new {
                         w.change(Some(old), Some(&new))?;
                     }
                 }
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     pub fn stage_foreign_validation(&self, id: Oid) -> Result<Option<ForeignKey>, Error> {
@@ -308,7 +415,7 @@ impl CatalogEdit<'_> {
         let key = w.read.foreign_key(&row)?;
         let mut next = row.clone();
         next.convalidated = 1;
-        w.change(Some(&row), Some(&next))?;
+        self.update_foreign_branch(&row, &next, None)?;
         Ok(Some(key))
     }
 
@@ -342,17 +449,29 @@ impl CatalogEdit<'_> {
 }
 
 impl Writer<'_> {
-    fn install_foreign_triggers(self, key: &Constraint, child: &Class, parent: &Class) -> Result<(), Error> {
-        for spec in key.foreign_triggers()? {
-            let trigger = spec.row(key, self.oid()?);
-            self.insert(&trigger)?;
-            self.record_dependency(
-                ObjectAddress::whole(Trigger::DEF.oid, trigger.oid),
-                ObjectAddress::constraint(key.oid),
-                DependencyKind::Internal,
-            )?;
+    fn install_foreign_trigger(
+        self, key: &Constraint, spec: crate::foreign_key::ReferenceTrigger, read: Reader<'_>,
+    ) -> Result<(), Error> {
+        let mut trigger = spec.row(key, self.oid()?);
+        trigger.tgparentid = read.foreign_trigger_parent(key.conparentid, spec.function)?;
+        self.insert(&trigger)?;
+        self.record_dependency(
+            ObjectAddress::whole(Trigger::DEF.oid, trigger.oid),
+            ObjectAddress::constraint(key.oid),
+            DependencyKind::Internal,
+        )
+    }
+
+    fn install_foreign_triggers(self, key: &Constraint, child: &Class, parent: &Class, owner: Option<&Constraint>) -> Result<(), Error> {
+        let snapshot = self.tx.view()?;
+        let read = Reader { snapshot: snapshot.as_ref(), ..self.read };
+        for spec in key.foreign_triggers(owner)? {
+            self.install_foreign_trigger(key, spec, read)?;
         }
         for table in std::iter::once(child).chain((child.oid != parent.oid).then_some(parent)) {
+            if owner.is_some_and(|root| table.oid == root.conrelid || table.oid == root.confrelid) {
+                continue;
+            }
             if table.relhastriggers == 0 {
                 let mut next = table.clone();
                 next.relhastriggers = 1;

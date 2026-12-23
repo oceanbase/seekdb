@@ -1,0 +1,38 @@
+mapped_null	bool_pair
+{"a": null}	{"false": true}
+int_key	quoted
+{"7": [1, 2]}	{"q\"": "hello\""}
+nested
+{"x": {"a": [true, null], "n": 12345678901234567890123.4500}}
+guarded
+{"5": 5, "10": 10}
+first_value
+{"same": 1}
+excluded_key
+NULL
+bucket	obj
+1	{"k": 2, "abc": 1}
+2	{"x": null}
+3	NULL
+reversed
+{"k": 2, "abc": 3}
+guarded
+{"k": 6, "abc": 12}
+empty_set
+NULL
+all_filtered
+NULL
+id	data
+1	{"a": true, "c": {"d": [2, null]}}
+2	NULL
+3	NULL
+4	NULL
+5	{"a": null}
+6	{"a": "untouched"}
+id	data
+1	{"a": true, "b": "discard", "c": {"d": [2, null]}}
+2	{}
+3	NULL
+4	[1]
+5	{"a": null}
+6	{"a": "untouched"}

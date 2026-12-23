@@ -1,0 +1,26 @@
+QUERY PLAN
+Result
+  Output: ctp.k, (ctp.v + 3)
+  ->  Primary Key Lookup on pg_temp.ctp
+        Output: k, v
+        Filter: (ctp.k = 3)
+?column?
+t
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["ctp.k","(ctp.v + 2)"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"ctp","Filter":"(ctp.k = 2)","Node Type":"Primary Key Lookup","Output":["k","v"],"Parent Relationship":"Outer","Relation Name":"ctp","Rows Removed by Filter":0.0,"Schema":"pg_temp"}]}}]
+k	n
+2	43
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Output":["ctp.k","(ctp.v + $1)"],"Plans":[{"Alias":"ctp","Filter":"(ctp.k = $1)","Node Type":"Primary Key Lookup","Output":["k","v"],"Parent Relationship":"Outer","Relation Name":"ctp","Schema":"pg_temp"}]}}]
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Output: ctp.k, (ctp.v + $1)
+  ->  Primary Key Lookup on pg_temp.ctp (actual rows=1.00 loops=1)
+        Output: k, v
+        Filter: (ctp.k = $1)
+k	n
+3	100
+generic_plans	custom_plans
+2	2
+?column?	?column?
+t	t

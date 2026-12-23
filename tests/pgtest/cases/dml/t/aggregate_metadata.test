@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE graph_meter (k integer);
+CREATE VIEW graph_relation AS SELECT * FROM pg_class;
+CREATE AGGREGATE graph_count(*) (sfunc=int8inc, stype=int8, initcond='0');
+CREATE AGGREGATE graph_count("any") (sfunc=int8inc_any, stype=int8, initcond='0');
+COMMENT ON AGGREGATE graph_count(*) IS 'all';
+COMMENT ON AGGREGATE graph_count("any") IS 'present';
+CREATE TABLE graph_id AS SELECT oid AS id FROM pg_proc WHERE proname='graph_count';
+UPDATE pg_class SET reltuples=4 WHERE oid='graph_meter'::regclass RETURNING reltuples;
+--kill
+--start
+SELECT pg_get_function_arguments(oid),obj_description(oid,'pg_proc') FROM pg_proc WHERE proname='graph_count' ORDER BY 1;
+MERGE INTO pg_class c
+USING (SELECT 'graph_meter'::regclass AS id) s ON s.id=c.oid
+WHEN MATCHED THEN UPDATE SET reltuples=reltuples+1
+RETURNING c.reltuples;
+MERGE INTO graph_relation c
+USING pg_namespace n ON n.oid=c.relnamespace
+WHEN MATCHED AND c.oid='graph_meter'::regclass THEN UPDATE SET reltuples=reltuples-1
+RETURNING c.reltuples;
+COMMENT ON AGGREGATE graph_count(*) IS NULL;
+SELECT count(*) FROM pg_description WHERE classoid='pg_proc'::regclass AND objoid IN (SELECT id FROM graph_id);
+DROP AGGREGATE graph_count("any"), graph_count(*);
+SELECT count(*) FROM pg_description WHERE classoid='pg_proc'::regclass AND objoid IN (SELECT id FROM graph_id);
+UPDATE pg_class SET reltuples=8 WHERE oid='graph_meter'::regclass RETURNING reltuples;
+--kill
+--start
+SELECT count(*) FROM pg_description WHERE classoid='pg_proc'::regclass AND objoid IN (SELECT id FROM graph_id);
+SELECT count(*) FROM pg_aggregate WHERE aggfnoid IN (SELECT id FROM graph_id);
+SELECT count(*) FROM pg_depend WHERE classid='pg_proc'::regclass AND objid IN (SELECT id FROM graph_id);
+SELECT reltuples FROM pg_class WHERE oid='graph_meter'::regclass;
+DROP VIEW graph_relation;
+DROP TABLE graph_id,graph_meter;

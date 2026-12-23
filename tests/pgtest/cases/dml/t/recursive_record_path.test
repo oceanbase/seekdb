@@ -1,0 +1,13 @@
+--disable_query_log
+SET statement_timeout=3000;
+CREATE TEMP TABLE arcs(src int, dst int);
+INSERT INTO arcs VALUES (0,10),(0,2),(2,10),(10,2),(2,9);
+WITH RECURSIVE paths(src,dst,closed,trail) AS (
+ SELECT a.*,false,ARRAY[ROW(a.src,a.dst)] FROM arcs a WHERE a.src=0
+ UNION ALL
+ SELECT a.*,ROW(a.src,a.dst)=ANY(p.trail),p.trail || ROW(a.src,a.dst)
+ FROM arcs a, paths p WHERE a.src=p.dst AND NOT p.closed
+)
+SELECT * FROM paths ORDER BY trail;
+DROP TABLE arcs;
+RESET statement_timeout;

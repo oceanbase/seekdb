@@ -1,0 +1,24 @@
+--disable_query_log
+set enable_partitionwise_join = on;
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+create table p_lookup(k int, label varchar) partition by range(k);
+create table p_lookup_hi partition of p_lookup for values from (10) to (20);
+create table p_lookup_lo partition of p_lookup for values from (0) to (10);
+create index p_lookup_hi_k on p_lookup_hi(k);
+create index p_lookup_lo_k on p_lookup_lo(k);
+create table p_feed(id int, n int, label varchar) partition by range(n);
+create table p_feed_lo partition of p_feed for values from (0) to (10);
+create table p_feed_hi partition of p_feed for values from (10) to (20);
+insert into p_lookup values(1,'missing'),(2,'x'),(2,'y'),(2,'y'),(10,'z'),(11,'x'),(13,null);
+insert into p_feed values(0,2,null),(0,2,'y'),(0,10,'z'),(0,10,'z'),(1,11,null),(0,13,null);
+analyze p_lookup;
+analyze p_feed;
+select l.k,l.label,f.n,f.s from p_lookup l left join (select n,coalesce(label,'x') as s from p_feed where id=0) f on l.k=f.n where l.label=f.s order by l.k,f.n,l.label;
+select l.k,l.label,f.n,f.s from p_lookup l left join (select n,coalesce(label,'x') as s from p_feed where id=0) f on l.k=f.n where f.s is null order by l.k,f.n,l.label;
+select l.k,l.label,f.n,f.s from p_lookup l left join (select n,coalesce(label,'x') as s from p_feed where id=0) f on l.k=f.n where l.label=coalesce(f.s,'x') order by l.k,f.n,l.label;
+reset enable_partitionwise_join;
+select l.k,l.label,f.n,f.s from p_lookup l left join (select n,coalesce(label,'x') as s from p_feed where id=0) f on l.k=f.n where l.label=f.s order by l.k,f.n,l.label;
+drop table p_lookup,p_feed;
+reset enable_hashjoin;
+reset enable_mergejoin;

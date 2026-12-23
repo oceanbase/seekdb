@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE row_watch (id int PRIMARY KEY, qty int, flag text);
+CREATE TABLE row_log (id int, action text, qty int, label text, UNIQUE (id,action));
+INSERT INTO row_watch VALUES(1,10,'a'),(2,20,'b'),(3,30,'c');
+--delimiter //
+CREATE FUNCTION row_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.qty < 0 THEN
+      RETURN NULL;
+    ELSIF NEW.qty IS DISTINCT FROM OLD.qty THEN
+      INSERT INTO row_log VALUES(OLD.id,TG_OP,NEW.qty,TG_ARGV[0]);
+    END IF;
+    RETURN NEW;
+  ELSIF TG_OP = 'DELETE' THEN
+    INSERT INTO row_log VALUES(OLD.id,TG_OP,OLD.qty,TG_ARGV[0]);
+    RETURN OLD;
+  END IF;
+  RETURN NULL;
+END $$//
+--delimiter ;
+CREATE TRIGGER watch_row BEFORE UPDATE OF qty OR DELETE ON row_watch FOR EACH ROW EXECUTE FUNCTION row_change('seen');
+SELECT tgtype,tgattr,pg_get_triggerdef(oid,true) AS def FROM pg_trigger WHERE tgrelid='row_watch'::regclass;
+UPDATE row_watch SET flag='ok';
+UPDATE row_watch SET qty=qty WHERE id=2;
+UPDATE row_watch SET qty=-1 WHERE id=3 RETURNING id;
+UPDATE row_watch SET qty=11 WHERE id=1 RETURNING id,qty;
+--error 23505
+UPDATE row_watch SET qty=12 WHERE id=1;
+BEGIN;
+DELETE FROM row_watch WHERE id=1;
+ROLLBACK;
+--kill
+--start
+DELETE FROM row_watch WHERE id=2 RETURNING id;
+SELECT * FROM row_watch ORDER BY id;
+SELECT * FROM row_log ORDER BY id;
+DROP TABLE row_watch;
+DROP TABLE row_log;
+DROP FUNCTION row_change();

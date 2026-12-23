@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE pk_route (v int, code text, tenant int, PRIMARY KEY (code, tenant)) PARTITION BY RANGE (tenant);
+CREATE TABLE pk_us PARTITION OF pk_route FOR VALUES FROM (0) TO (10);
+CREATE TABLE pk_eu (tenant int NOT NULL, v int, code text NOT NULL);
+INSERT INTO pk_eu VALUES (11,3,'b');
+CREATE INDEX pk_eu_v ON pk_eu(v);
+ALTER TABLE pk_route ATTACH PARTITION pk_eu FOR VALUES FROM (10) TO (20);
+INSERT INTO pk_route VALUES (1,'a',1),(2,'a',11);
+INSERT INTO pk_route VALUES (20,'a',11) ON CONFLICT (tenant,code) DO UPDATE SET v=excluded.v;
+INSERT INTO pk_route VALUES (30,'a',1) ON CONFLICT (code,tenant) DO NOTHING;
+--error 23505
+INSERT INTO pk_route VALUES (4,'b',11);
+SELECT tableoid::regclass,v,code,tenant FROM pk_route ORDER BY tenant,code;
+SELECT count(*) AS shared_primary FROM pg_class WHERE relname IN ('pk_us_pkey','pk_eu_pkey') AND relfilenode=0;
+CREATE TABLE pk_link (t int, c text, FOREIGN KEY (t,c) REFERENCES pk_route(tenant,code));
+INSERT INTO pk_link VALUES (1,'a'),(11,'b');
+--error 23503
+INSERT INTO pk_link VALUES (1,'b');
+DROP TABLE pk_link;
+ALTER TABLE pk_route DROP CONSTRAINT pk_route_pkey;
+INSERT INTO pk_route VALUES (9,'a',11);
+--error 23505
+ALTER TABLE pk_route ADD PRIMARY KEY (code, tenant);
+DELETE FROM pk_route WHERE v=9;
+ALTER TABLE pk_route ADD PRIMARY KEY (tenant,code);
+--kill
+--start
+INSERT INTO pk_route VALUES (25,'a',11) ON CONFLICT (tenant,code) DO UPDATE SET v=excluded.v;
+SELECT tableoid::regclass,v,code,tenant FROM pk_route ORDER BY tenant,code;
+SET enable_seqscan=off;
+SELECT v,code,tenant FROM pk_eu WHERE v=25;
+DROP TABLE pk_route;

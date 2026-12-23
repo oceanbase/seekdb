@@ -1,0 +1,19 @@
+team	n
+b	1
+c	1
+a	2
+d	1
+team	n	marks
+d	1	{7}
+a	2	{1}
+c	1	{5}
+team
+a
+c
+b
+d
+n
+1
+1
+2
+1

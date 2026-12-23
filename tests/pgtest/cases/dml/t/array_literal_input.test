@@ -1,0 +1,17 @@
+--disable_query_log
+select '[2]={1,2}'::int[], '{{},{}}'::text[], '{null,n\ull,"null"}'::text[];
+--error 22P02
+select '{"a"b}'::text[];
+--error 22P02
+select '{{1},{}}'::text[];
+--error 22P02
+select '{foo,,bar}'::text[];
+--error 22P02
+select '[2]={1}'::int[];
+--error 2202E
+select '[1:0]={}'::int[];
+--error 54000
+select '[2147483646:2147483647]={1,2}'::int[];
+--error 54000
+select '[-2147483649:-2147483648]={1,2}'::int[];
+select pg_input_is_valid('{a,}', 'text[]');

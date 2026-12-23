@@ -1,0 +1,8 @@
+tableoid	k	n
+span_d	x	4
+span_z	z	1
+empty_key	NULL	2
+misc	q	3
+tableoid	k	m
+start_span	1	2
+end_span	20	42

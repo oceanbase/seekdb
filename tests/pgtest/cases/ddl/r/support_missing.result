@@ -1,0 +1,14 @@
+Warnings:
+NOTICE	00000	text search parser "missing_parser" does not exist, skipping
+Warnings:
+NOTICE	00000	schema "missing_schema" does not exist, skipping
+Warnings:
+NOTICE	00000	language "missing_language" does not exist, skipping
+Warnings:
+NOTICE	00000	access method "missing_method" does not exist, skipping
+Warnings:
+NOTICE	00000	collation "missing_collation" does not exist, skipping
+cfgname	prsname
+copied	default
+dictname	tmplname	dictinitoption
+words	ispell	afffile = 'ispell_sample', dictfile = 'ispell_sample'

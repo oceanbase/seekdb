@@ -1,0 +1,36 @@
+--disable_query_log
+begin;
+create temp table stocks(code int, qty int, label text);
+insert into stocks values (5,3,'a'),(5,4,'b'),(null,20,'c'),(2,1,'d');
+create temp table tags(ref int, tag text);
+insert into tags values(5,'high'),(2,'low'),(5,'high'),(null,'missing');
+create temp view tagged as select stocks.*, tag from stocks join tags on code=ref;
+create rule revise as on update to tagged do instead update stocks set qty=new.qty from tags where code=ref and code=old.code returning stocks.*, tag;
+update tagged set qty=30 where tag='high' returning old.*, new.*;
+update tagged set qty=55 where code is null returning *;
+alter table tags rename column tag to category;
+--delimiter //
+create function bump() returns trigger language plpgsql as $$
+begin
+  new.qty := new.qty + 1;
+  return new;
+end;
+$$//
+--delimiter ;
+create trigger bump before update on stocks for each row execute function bump();
+update tagged set qty=qty+5 where code=2 returning old.*,new.*,*,new.qty-old.qty;
+select * from stocks order by label;
+drop rule revise on tagged;
+--delimiter //
+create function replace_stock() returns trigger language plpgsql as $$
+begin
+  update stocks set qty=new.qty where code=old.code;
+  return new;
+end;
+$$//
+--delimiter ;
+create trigger modify instead of update on tagged for each row execute function replace_stock();
+explain(verbose,costs off) update tagged set qty=qty+3 where qty=7 returning old.*,new.*,*;
+update tagged set qty=qty+3 where qty=7 returning old.*,new.*,*;
+select * from stocks order by label;
+rollback;

@@ -1,0 +1,19 @@
+--disable_query_log
+--delimiter //
+do $$ declare a int[]; i int := -2;
+begin
+  a[i] := 42;
+  a[i+3] := a[i]+1;
+  a[i+1] := null;
+  raise notice '%', a;
+end $$//
+do $$ declare a text[] := array['x','y']; begin a[2] := 'a,b'; raise notice '%', a; end $$//
+--error 54000
+do $$ declare a int[];
+begin
+  a := '[-2147483648:-2147483647]={1,2}'::int[];
+  a[2147483647] := 42;
+end $$//
+--error 22004
+do $$ declare a int[]; begin a[null] := 4; end $$//
+--delimiter ;

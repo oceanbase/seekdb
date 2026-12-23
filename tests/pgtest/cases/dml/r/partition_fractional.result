@@ -1,0 +1,25 @@
+id	id
+58	58
+59	NULL
+60	60
+61	NULL
+62	62
+id	id
+179	NULL
+178	178
+177	NULL
+176	176
+id	id
+122	122
+120	120
+118	118
+116	116
+114	114
+count	count	bool_and
+1	1	t
+count	count	bool_and
+90	90	t
+count	count	bool_and
+20000	20000	t
+count	count	bool_and
+60	60	t

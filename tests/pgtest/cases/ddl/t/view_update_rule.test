@@ -31,6 +31,6 @@ create or replace temp view xy with (security_barrier=true) as select * from poi
 create temp table changes(x int,y int);
 create rule track_xy as on update to xy do also insert into changes values (new.*);
 update x_only set x=x+1 where x=1;
-select * from points;
+select * from points order by y desc;
 select * from changes;
 rollback;

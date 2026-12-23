@@ -1,0 +1,17 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE lhs(a int not null,b int not null);
+CREATE TEMP TABLE rhs(x int not null,y int not null);
+INSERT INTO lhs VALUES(0,6),(1,0),(1,5),(1,6),(2,0);
+INSERT INTO rhs VALUES(1,5),(2,3);
+EXPLAIN (COSTS OFF) SELECT * FROM lhs WHERE NOT (a,b) > ANY (SELECT x,y FROM rhs);
+SELECT * FROM lhs WHERE NOT (a,b) > ANY (SELECT x,y FROM rhs) ORDER BY a,b;
+SELECT * FROM lhs WHERE NOT (a,b) >= ANY (SELECT x,y FROM rhs) ORDER BY a,b;
+SELECT * FROM lhs WHERE (a,b) < ALL (SELECT x,y FROM rhs) ORDER BY a,b;
+CREATE TEMP TABLE ns(x int,y int);
+INSERT INTO ns VALUES(1,NULL);
+SELECT * FROM lhs WHERE NOT (a,b) > ANY (SELECT x,y FROM ns) ORDER BY a,b;
+SELECT * FROM lhs WHERE (a,b) > ANY (SELECT x,y FROM ns) ORDER BY a,b;
+DELETE FROM ns;
+SELECT * FROM lhs WHERE NOT (a,b) > ANY (SELECT x,y FROM ns) ORDER BY a,b;
+ROLLBACK;

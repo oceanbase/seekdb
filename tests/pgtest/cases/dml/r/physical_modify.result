@@ -1,0 +1,116 @@
+QUERY PLAN
+Update on public.edit
+  Output: k
+  ->  Seq Scan on public.edit
+        Output: (n + 1), k
+        Filter: (edit.n = 12)
+QUERY PLAN
+[{"Plan":{"Alias":"edit","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["k"],"Parallel Aware":false,"Plans":[{"Alias":"edit","Filter":"(edit.n = 12)","Node Type":"Seq Scan","Output":["(n + 1)","k"],"Parent Relationship":"Outer","Relation Name":"edit","Schema":"public"}],"Relation Name":"edit","Schema":"public"}}]
+k	n
+1	12
+2	9
+3	12
+4	10
+QUERY PLAN
+Update on public.edit (actual rows=2.00 loops=1)
+  Output: k
+  ->  Seq Scan on public.edit (actual rows=2.00 loops=1)
+        Output: (n + 1), k
+        Filter: (edit.n = 12)
+        Rows Removed by Filter: 2
+k	n
+1	13
+2	9
+3	13
+4	10
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"edit","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"edit","Filter":"(n = 12)","Index Cond":"(k = 3)","Index Name":"edit_pkey","Node Type":"Index Scan","Parent Relationship":"Outer","Relation Name":"edit","Rows Removed by Filter":1.0,"Scan Direction":"Forward"}],"Relation Name":"edit"}}]
+QUERY PLAN
+Delete on public.edit (actual rows=1.00 loops=1)
+  Output: n
+  ->  Index Scan using edit_pkey on public.edit (actual rows=1.00 loops=1)
+        Output: k
+        Index Cond: (edit.k = 3)
+k	n
+1	13
+2	9
+4	10
+k	n
+1	12
+2	9
+3	12
+4	10
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"edit","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"edit","Filter":"(edit.n = 12)","Node Type":"Seq Scan","Output":["(n + 1)","k"],"Parent Relationship":"Outer","Relation Name":"edit","Rows Removed by Filter":2.0,"Schema":"public"}],"Relation Name":"edit","Schema":"public"}}]
+QUERY PLAN
+Update on edit (actual rows=0.00 loops=1)
+  ->  Primary Key Lookup on edit (actual rows=1.00 loops=1)
+        Filter: (k = 1)
+QUERY PLAN
+Delete on edit (actual rows=0.00 loops=1)
+  ->  Seq Scan on edit (actual rows=0.00 loops=1)
+        Filter: (n = 7)
+        Rows Removed by Filter: 4
+k	n
+1	99
+2	9
+3	13
+4	10
+QUERY PLAN
+Update on public.edit
+  Output: k
+  ->  Primary Key Lookup on public.edit
+        Output: (n + 2), k
+        Filter: (edit.k = 2)
+QUERY PLAN
+Update on edit (actual rows=1.00 loops=1)
+  ->  Primary Key Lookup on edit (actual rows=1.00 loops=1)
+        Filter: (k = 2)
+QUERY PLAN
+Update on public.edit
+  Output: k
+  ->  Primary Key Lookup on public.edit
+        Output: (n + $1), k
+        Filter: (edit.k = $1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"edit","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"edit","Filter":"(k = $1)","Node Type":"Primary Key Lookup","Parent Relationship":"Outer","Relation Name":"edit","Rows Removed by Filter":0.0}],"Relation Name":"edit"}}]
+generic_plans	custom_plans
+2	2
+k	n
+1	99
+2	11
+3	13
+4	14
+QUERY PLAN
+Update on public.focus x
+  ->  Primary Key Lookup on public.focus x
+        Output: (v + 1), k
+        Filter: (x.k = 2)
+QUERY PLAN
+Delete on public.focus x
+  Output: v
+  ->  Index Scan using focus_pkey on public.focus x
+        Output: k
+        Index Cond: (x.k = 2)
+        Filter: (x.v = 2)
+QUERY PLAN
+Delete on focus (actual rows=0.00 loops=1)
+  ->  Index Scan using focus_pkey on focus (actual rows=0.00 loops=1)
+        Index Cond: (k = 8)
+QUERY PLAN
+Update on focus (actual rows=1.00 loops=1)
+  ->  Seq Scan on focus (actual rows=2.00 loops=1)
+        Filter: (v < 3)
+        Rows Removed by Filter: 1
+k	v
+1	11
+2	2
+3	3
+QUERY PLAN
+Delete on focus (actual rows=0.00 loops=1)
+  ->  Index Scan using focus_pkey on focus (actual rows=1.00 loops=1)
+        Index Cond: (k = 1)
+        Filter: ((v = 11) AND (k > 0))
+k	v
+2	2
+3	3

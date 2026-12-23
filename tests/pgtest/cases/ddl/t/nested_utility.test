@@ -1,0 +1,25 @@
+--disable_query_log
+BEGIN;
+--delimiter //
+DO $body$
+DECLARE
+  seen int;
+BEGIN
+  EXECUTE 'CREATE TABLE from_func (n int primary key)';
+  EXECUTE 'INSERT INTO from_func VALUES (12)';
+  BEGIN
+    EXECUTE 'CREATE TABLE temporary_work(i int)';
+    EXECUTE 'INSERT INTO from_func VALUES (12)';
+  EXCEPTION WHEN unique_violation THEN
+    INSERT INTO from_func VALUES(31);
+  END;
+  EXECUTE 'SELECT n FROM from_func';
+  GET DIAGNOSTICS seen = ROW_COUNT;
+  IF seen <> 2 THEN RAISE EXCEPTION 'lost nested rows'; END IF;
+END;
+$body$//
+--delimiter ;
+SELECT * FROM from_func ORDER BY n;
+SELECT count(*) FROM pg_class WHERE relname='temporary_work';
+ROLLBACK;
+SELECT count(*) FROM pg_class WHERE relname='from_func';

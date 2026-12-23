@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE signed_input (id int, label name);
+PREPARE write_row(unknown, unknown) AS INSERT INTO signed_input VALUES ($1,$2);
+PREPARE find_row(int, double precision) AS SELECT label, $2 AS score FROM signed_input WHERE id=$1;
+SELECT name,parameter_types,result_types FROM pg_prepared_statements WHERE name IN ('write_row','find_row') ORDER BY name;
+EXECUTE write_row(1,'bar');
+EXECUTE find_row(1,4.5);
+DEALLOCATE ALL;
+DROP TABLE signed_input;

@@ -1,0 +1,17 @@
+--disable_query_log
+create table s_outer(k int, bucket float8, label text);
+create table s_child(extra int) inherits (s_outer);
+create table s_inner(k int, note text);
+insert into s_outer values(1,2,'a'),(3,2,'b'),(null,2,'n'),(2,4,'c');
+insert into s_child values(1,2,'d',7),(2,2,'e',8);
+insert into s_inner values(1,'x'),(1,'z'),(2,'y'),(null,'u');
+create view s_pairs with (security_barrier=true) as
+select o.*, (select note from s_inner i where i.k=o.k limit 1) as note
+from s_outer o where o.k>0 and exists(select 1 from s_inner f where f.k=o.k);
+select * from s_pairs where bucket=2 order by label;
+select * from s_pairs where k=1 order by label;
+insert into s_outer select (i%3)+1,2,'x' from generate_series(1,1500) i;
+select k,count(*),min(note) from s_pairs where bucket=2 group by k order by k;
+drop view s_pairs;
+drop table s_child;
+drop table s_outer,s_inner;

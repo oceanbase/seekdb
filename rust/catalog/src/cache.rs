@@ -17,11 +17,19 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Mutex;
 
 const CAPACITY: usize = 2048;
-// Direct mapping bounds the shared payload budget without a global hot
-// counter. Oversized entries bypass admission without displacing a hit.
+// Wide descriptors can borrow unused space from nearby slots. Keep the
+// same total payload bound without a global lock or counter.
 const SLOT_BYTES: usize = 32 * 1024;
+const GROUP_SLOTS: usize = 8;
+const GROUP_BYTES: usize = GROUP_SLOTS * SLOT_BYTES;
 
 pub(crate) trait CacheValue: Clone + Send + Sync + 'static {
+    const MAX_BYTES: usize = SLOT_BYTES;
+
+    fn position(slot: u16) -> usize {
+        usize::from(slot)
+    }
+
     fn heap_bytes(&self) -> usize;
 }
 
@@ -32,6 +40,15 @@ impl<T: Record> CacheValue for Option<T> {
 }
 
 impl CacheValue for Relation {
+    const MAX_BYTES: usize = GROUP_BYTES / 2;
+
+    // A class tuple and its compiled descriptor share one invalidation
+    // generation. Place them in opposite halves of the same fixed budget
+    // so opening one does not evict the other.
+    fn position(slot: u16) -> usize {
+        usize::from(slot) ^ (CAPACITY / 2)
+    }
+
     fn heap_bytes(&self) -> usize {
         self.retained_bytes()
     }
@@ -53,27 +70,57 @@ pub(crate) fn slot(tablet: TabletId, key: &[u8]) -> u16 {
 }
 
 struct Entry {
+    charge: usize,
     tablet: TabletId,
     key: Vec<u8>,
     generation: u64,
     value: std::sync::Arc<dyn std::any::Any + Send + Sync>,
 }
 
+#[derive(Default)]
+struct Group {
+    slots: [Option<Entry>; GROUP_SLOTS],
+    bytes: usize,
+}
+
 /// One bounded set of slots per open store, shared by all connections.
 /// Tuple entries include misses. Relation entries pin derived descriptors.
 pub struct Cache {
-    entries: Box<[Mutex<Option<Entry>>]>,
+    groups: Box<[Mutex<Group>]>,
 }
 
 impl Default for Cache {
     fn default() -> Self {
         Self {
-            entries: (0..CAPACITY).map(|_| Mutex::new(None)).collect(),
+            groups: (0..CAPACITY / GROUP_SLOTS)
+                .map(|_| Mutex::default())
+                .collect(),
         }
     }
 }
 
 impl Cache {
+    pub(crate) fn lookup<T: CacheValue>(
+        &self, snapshot: &dyn View, tablet: TabletId, key: &[u8],
+    ) -> Result<Option<T>> {
+        #[cfg(feature = "catalog-test")]
+        if std::env::var_os("SEEKDB_TEST_BYPASS_CACHE").is_some() {
+            return Ok(None);
+        }
+        let id = slot(tablet, key);
+        let Some(generation) = snapshot.cache_generation(id) else { return Ok(None) };
+        self.hit(id, tablet, key, generation)
+    }
+
+    fn hit<T: CacheValue>(&self, id: u16, tablet: TabletId, key: &[u8], generation: u64) -> Result<Option<T>> {
+        let position = T::position(id);
+        let group = self.groups[position / GROUP_SLOTS].lock().unwrap();
+        group.slots[position % GROUP_SLOTS].as_ref()
+            .filter(|hit| hit.tablet == tablet && hit.key == key && hit.generation == generation)
+            .map(|hit| hit.value.downcast_ref::<T>().cloned().ok_or(Error::InvalidCatalog))
+            .transpose()
+    }
+
     pub(crate) fn load<T: CacheValue>(
         &self,
         snapshot: &dyn View,
@@ -89,27 +136,24 @@ impl Cache {
         let Some(generation) = snapshot.cache_generation(id) else {
             return read();
         };
-        let cell = &self.entries[usize::from(id)];
-        if let Some(hit) =
-            cell.lock().unwrap().as_ref().filter(|hit| {
-                hit.tablet == tablet && hit.key == key && hit.generation == generation
-            })
-        {
-            return hit
-                .value
-                .downcast_ref::<T>()
-                .cloned()
-                .ok_or(Error::InvalidCatalog);
+        let position = T::position(id);
+        let group = &self.groups[position / GROUP_SLOTS];
+        let offset = position % GROUP_SLOTS;
+        if let Some(hit) = self.hit(id, tablet, key, generation)? {
+            return Ok(hit);
         }
         // Never hold the cache mutex during storage access.
         let value = read()?;
         let charge = key.len() + 2 * size_of::<usize>() + size_of::<T>() + value.heap_bytes();
-        if charge > SLOT_BYTES {
+        if charge > T::MAX_BYTES {
             return Ok(value);
         }
-        let mut guard = cell.lock().unwrap();
-        if snapshot.cache_generation(id) == Some(generation) {
-            *guard = Some(Entry {
+        let mut guard = group.lock().unwrap();
+        let retained = guard.bytes - guard.slots[offset].as_ref().map_or(0, |old| old.charge);
+        if charge <= GROUP_BYTES - retained && snapshot.cache_generation(id) == Some(generation) {
+            guard.bytes = retained + charge;
+            guard.slots[offset] = Some(Entry {
+                charge,
                 tablet,
                 key: key.to_vec(),
                 generation,
@@ -117,18 +161,6 @@ impl Cache {
             });
         }
         Ok(value)
-    }
-
-    pub(super) fn reader<'a>(
-        &'a self,
-        catalog: DatabaseCatalog<'a>,
-        snapshot: &'a dyn View,
-    ) -> Reader<'a> {
-        let mut reader = catalog.local(snapshot);
-        if !snapshot.has_transaction_writes() {
-            reader.cache = Some(self);
-        }
-        reader
     }
 
     #[cfg(any(test, feature = "catalog-test"))]
@@ -184,6 +216,54 @@ fn late_negative_lookup_cannot_displace_a_published_database() {
     assert!(matches!(hit, Some(db) if db.datname == name));
     assert!(!catalog.database_exists(&before, name).unwrap());
     assert!(catalog.database_exists(&current, name).unwrap());
+}
+
+#[test]
+fn wide_descriptors_share_a_bounded_budget_and_release_space_on_replacement() {
+    #[derive(Clone)]
+    struct Descriptor(Vec<u8>);
+    impl CacheValue for Descriptor {
+        const MAX_BYTES: usize = Relation::MAX_BYTES;
+
+        fn heap_bytes(&self) -> usize {
+            self.0.len()
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = crate::races::store(tmp.path());
+    let snapshot = store.snapshot(None).unwrap();
+    let cache = Cache::default();
+    let root = GLOBAL.root(Oid(2671));
+    let keys = |id| {
+        (0..100_000)
+            .map(row_store::key)
+            .filter(move |k| slot(root, k) == id)
+    };
+    let mut first = keys(0);
+    let a = first.next().unwrap();
+    let b = keys(1).next().unwrap();
+    let c = keys(2).next().unwrap();
+    let replacement = first.next().unwrap();
+    let load = |key: &[u8], size| {
+        cache
+            .load(&snapshot, root, key, || Ok(Descriptor(vec![0; size])))
+            .unwrap()
+            .0
+            .len()
+    };
+    let wide = 3 * SLOT_BYTES;
+    assert_eq!(load(&a, wide), wide);
+    assert_eq!(load(&b, wide), wide);
+    assert_eq!(load(&c, wide), wide);
+    // Two fit. The third must read again without displacing either hit.
+    assert_eq!(load(&a, 0), wide);
+    assert_eq!(load(&b, 0), wide);
+    assert_eq!(load(&c, wide + 1), wide + 1);
+    assert_eq!(load(&replacement, 1), 1);
+    assert_eq!(load(&c, wide), wide);
+    assert_eq!(load(&c, 0), wide);
+    assert_eq!(load(&b, 0), wide);
 }
 
 #[test]

@@ -1,5 +1,7 @@
 old_nulls
 1
+violation [public][old_rows][Failing row contains (null).]
+violation [public][old_rows][]
 convalidated	definition
 f	NOT NULL x NOT VALID
 convalidated

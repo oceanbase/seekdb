@@ -1,0 +1,6 @@
+--disable_query_log
+select to_char(0.12,'FM999.999'), to_char(0.0,'FM999.999'), to_char(-12.3,'FM9990D009PR');
+select to_char(99.0,'9EEEE'), to_char(-9.995,'9.99EEEE'),to_char(1.2345e-16379,'9.999EEEE');
+select to_char('inf'::numeric,'9.999EEEE'),to_char('NaN'::float8,'MI99.99'),to_char('-inf'::real,'MI9999999999.99');
+select to_char(1234.56,'99999V99'),to_char(1234.56::float4,'99999V99'),to_char(1234.56::float8,'99999V99');
+select to_char(1234.0,'rn'),to_char(1235::float4,'FMRN'),to_char(100e9,'rn');

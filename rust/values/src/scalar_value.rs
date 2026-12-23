@@ -15,6 +15,7 @@
 //! Owned scalar payloads. SQL declarations belong to the surrounding layout
 //! or expression and are borrowed only when an operation needs them.
 
+use crate::scalar_value_view::ByteStorage;
 use crate::{Decimal, Error, ScalarValueView, Truth};
 use charset::TextCollation;
 use sql_types::{IntegerWidth, Oid, SqlType};
@@ -22,8 +23,17 @@ use std::sync::Arc;
 
 const INLINE_BYTE_CAPACITY: usize = 14;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ScalarValue(Repr);
+
+impl PartialEq for ScalarValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Repr::StoredBytes(..), _) | (_, Repr::StoredBytes(..)) => self.as_bytes() == other.as_bytes(),
+            _ => self.0 == other.0,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 #[repr(u8)]
@@ -39,6 +49,17 @@ enum Repr {
         bytes: [u8; INLINE_BYTE_CAPACITY],
     },
     SharedBytes(Arc<[u8]>),
+    TypedBytes(Arc<(ValueLayout, Arc<[u8]>)>),
+    StoredBytes(ByteStorage, Arc<[u8]>),
+}
+
+/// Runtime type information for polymorphic values whose static column
+/// declaration cannot identify the individual fields or array elements.
+#[derive(Clone, Debug, PartialEq)]
+enum ValueLayout {
+    Record(SqlType),
+    Array(Oid),
+    RecordArray(Vec<SqlType>),
 }
 
 impl ScalarValue {
@@ -73,6 +94,14 @@ impl ScalarValue {
         Ok(ScalarValueView::signed_with_type(&declaration, value)?.into_owned())
     }
 
+    /// Stable identity for equality keys. Member OIDs do not encode rank.
+    pub fn enum_member(&self) -> Option<Oid> {
+        match self.0 {
+            Repr::NamedEnum(member) => Some(member),
+            _ => None,
+        }
+    }
+
     pub fn named_enum(declaration: &SqlType, member: Oid) -> Result<Self, Error> {
         Ok(ScalarValueView::named_enum(declaration, member)?.into_owned())
     }
@@ -88,15 +117,14 @@ impl ScalarValue {
     }
 
     fn validate_decimal(declaration: &SqlType, value: &Decimal) -> Result<(), Error> {
-        let fits = if declaration.is_dynamic_numeric() {
-            value.scale() <= SqlType::MAX_DECIMAL_SCALE
-                && value.required_precision() <= SqlType::MAX_DECIMAL_PRECISION
+        let fits = if !value.is_finite() {
+            declaration.is_dynamic_numeric() || (declaration.is_decimal() && value.is_nan())
+        } else if declaration.is_dynamic_numeric() {
+            // Dynamic NUMERIC values are range-checked when the coefficient
+            // is constructed. A fixed declaration has a separate limit.
+            value.scale() <= crate::decimal::MAX_SCALE
         } else {
-            declaration
-                .decimal_parts()
-                .is_some_and(|(precision, scale)| {
-                    value.scale() == scale && value.required_precision() <= precision
-                })
+            value.fits(declaration)
         };
         fits.then_some(()).ok_or(Error::TypeMismatch)
     }
@@ -124,6 +152,14 @@ impl ScalarValue {
         // but its payload can be any single byte, including 0 and 0xff.
         if declaration.oid() == Oid::CHAR {
             return (bytes.len() == 1).then_some(()).ok_or(Error::TypeMismatch);
+        }
+        if matches!(declaration.oid(), Oid::BIT | Oid::VARBIT)
+            && !bytes.iter().all(|b| matches!(b, b'0' | b'1')) {
+            return Err(Error::TypeMismatch);
+        }
+        if matches!(declaration.oid(), Oid::UUID | Oid::MACADDR | Oid::MACADDR8)
+            && bytes.len() != declaration.oid().len_bytes() as usize {
+            return Err(Error::TypeMismatch);
         }
         if declaration
             .max_bytes()
@@ -169,9 +205,85 @@ impl ScalarValue {
         })
     }
 
+    /// A PostgreSQL C extension can return a text datum with arbitrary
+    /// bytes. Keep it distinct from validated text until a character
+    /// operation actually needs to inspect the encoding.
+    pub fn native_text(data: Arc<[u8]>) -> Self {
+        if data.contains(&0) || std::str::from_utf8(&data).is_err() {
+            Self(Repr::StoredBytes(ByteStorage::NATIVE_TEXT, data))
+        } else {
+            Self::binary(data)
+        }
+    }
+
+    pub fn is_native_text(&self) -> bool {
+        matches!(&self.0, Repr::StoredBytes(s, _) if s.0 == ByteStorage::NATIVE_TEXT.0)
+    }
+
+    pub fn stored_bytes(declaration: &SqlType, data: Arc<[u8]>, size: usize, pglz: bool) -> Result<Self, Error> {
+        Self::validate_bytes(declaration, &data)?;
+        let size = i32::try_from(size).map_err(|_| Error::InvalidRow)?;
+        let storage = ByteStorage(if pglz { -size } else { size });
+        Ok(Self(Repr::StoredBytes(storage, data)))
+    }
+
+    pub fn stored_size(&self) -> Option<usize> {
+        match &self.0 {
+            Repr::StoredBytes(storage, _) if !self.is_native_text() => Some(storage.0.unsigned_abs() as usize),
+            _ => None,
+        }
+    }
+
+    pub fn is_pglz(&self) -> bool {
+        matches!(&self.0, Repr::StoredBytes(storage, _) if storage.0 < 0 && !self.is_native_text())
+    }
+
+    /// Carry the concrete descriptor when a column combines several row layouts.
+    pub fn with_record_type(self, ty: &SqlType) -> Result<Self, Error> {
+        if self.is_null() || ty.record_fields().is_none_or(|fields| fields.is_empty()) {
+            return Ok(self);
+        }
+        Ok(Self(Repr::TypedBytes(Arc::new((ValueLayout::Record(ty.clone()), self.into_bytes()?)))))
+    }
+
+    pub fn record_type(&self) -> Option<&SqlType> {
+        match &self.0 {
+            Repr::TypedBytes(row) => match &row.0 {
+                ValueLayout::Record(ty) => Some(ty),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn polymorphic_array(bytes: Arc<[u8]>, oid: Oid) -> Self {
+        Self(Repr::TypedBytes(Arc::new((ValueLayout::Array(oid), bytes))))
+    }
+
+    pub fn array_type(&self) -> Option<Oid> {
+        let Repr::TypedBytes(data) = &self.0 else { return None };
+        match data.0 {
+            ValueLayout::Array(oid) => Some(oid),
+            _ => None,
+        }
+    }
+
+    pub fn record_array(bytes: Arc<[u8]>, layouts: Vec<SqlType>) -> Self {
+        Self(Repr::TypedBytes(Arc::new((ValueLayout::RecordArray(layouts), bytes))))
+    }
+
+    pub fn record_array_types(&self) -> Option<&[SqlType]> {
+        let Repr::TypedBytes(data) = &self.0 else { return None };
+        match &data.0 {
+            ValueLayout::RecordArray(types) => Some(types),
+            _ => None,
+        }
+    }
+
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
         match self.0 {
-            Repr::SharedBytes(bytes) => Ok(bytes),
+            Repr::TypedBytes(row) => Ok(row.1.clone()),
+            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(bytes),
             Repr::InlineBytes { len, bytes } => Ok(bytes[..len as usize].into()),
             _ => Err(Error::TypeMismatch),
         }
@@ -182,7 +294,14 @@ impl ScalarValue {
     pub fn retained_payload_bytes(&self) -> usize {
         const HEADER: usize = 2 * size_of::<usize>();
         match &self.0 {
-            Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
+            Repr::TypedBytes(row) => {
+                let extra = match &row.0 {
+                    ValueLayout::RecordArray(types) => types.capacity().saturating_mul(size_of::<SqlType>()),
+                    _ => 0,
+                };
+                (2 * HEADER + size_of_val(&**row)).saturating_add(row.1.len()).saturating_add(extra)
+            }
+            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
             // The magnitude allocation represents at most 65 SQL digits.
             Repr::Decimal(_) => HEADER + size_of::<Decimal>() + 64,
             _ => 0,
@@ -216,7 +335,8 @@ impl ScalarValue {
         match &self.0 {
             Repr::Null => Ok(None),
             Repr::InlineBytes { len, bytes } => Ok(Some(&bytes[..*len as usize])),
-            Repr::SharedBytes(bytes) => Ok(Some(bytes)),
+            Repr::TypedBytes(row) => Ok(Some(&row.1)),
+            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(Some(bytes)),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -259,8 +379,10 @@ impl ScalarValue {
             Repr::Decimal(value) if declaration.is_decimal() => {
                 Ok(V::Decimal { value, declaration })
             }
-            Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize]),
-            Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes),
+            Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize], ByteStorage::default()),
+            Repr::StoredBytes(storage, data) => V::from_bytes(declaration, data, *storage),
+            Repr::TypedBytes(row) => V::from_bytes(declaration, &row.1, ByteStorage::default()),
+            Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes, ByteStorage::default()),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -279,7 +401,9 @@ impl ScalarValue {
             Repr::InlineBytes { len, bytes } => {
                 Self::validate_bytes(declaration, &bytes[..*len as usize])
             }
-            Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
+            Repr::StoredBytes(_, _) if self.is_native_text() && declaration.oid() == Oid::TEXT => Ok(()),
+            Repr::TypedBytes(row) => Self::validate_bytes(declaration, &row.1),
+            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
             _ => self.view(declaration).map(|_| ()),
         }
     }
@@ -301,7 +425,13 @@ impl ScalarValueView<'_> {
             Self::Float64 { value } => ScalarValue::double(value),
             Self::NamedEnum { member, .. } => ScalarValue(Repr::NamedEnum(member)),
             Self::Decimal { value, .. } => ScalarValue(Repr::Decimal(Arc::new(value.clone()))),
-            Self::Text { bytes, .. } | Self::Binary { bytes, .. } => ScalarValue::copy_bytes(bytes),
+            Self::Text { storage, bytes, .. } | Self::Binary { storage, bytes, .. } => {
+                if storage.0 == 0 {
+                    ScalarValue::copy_bytes(bytes)
+                } else {
+                    ScalarValue(Repr::StoredBytes(storage, bytes.into()))
+                }
+            }
         }
     }
 }

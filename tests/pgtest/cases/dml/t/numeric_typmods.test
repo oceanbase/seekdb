@@ -1,0 +1,16 @@
+--disable_query_log
+create table amounts(a numeric(210,10), b numeric(3,-6), c numeric(3,6), d numeric(300,260));
+insert into amounts values (1234567890.12345678905,500000,0.0001234,0.1234);
+insert into amounts values ('-1234567890123456789012345678901234567890123456789012345678901234567890.12345678905',-1499999,0.0002345,'NaN');
+--error 22003
+insert into amounts(b) values(999500000);
+--error 22003
+insert into amounts(c) values(0.0009995);
+--error 22003
+insert into amounts(b) values('inf');
+--kill
+--start
+select a,b,c,length(d::text),left(d::text,12) from amounts order by b;
+select 999499999::numeric(3,-6), -1500000::numeric(3,-6), 0.0009994::numeric(3,6);
+select attname,format_type(atttypid,atttypmod) from pg_attribute where attrelid='amounts'::regclass and attnum>0 order by attnum;
+drop table amounts;

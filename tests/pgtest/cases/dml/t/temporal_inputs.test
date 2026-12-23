@@ -1,0 +1,11 @@
+--disable_query_log
+BEGIN;
+SET TIME ZONE 'America/New_York';
+SELECT 'today'::date = CURRENT_DATE AS same_day, 'now'::timestamptz = CURRENT_TIMESTAMP AS same_instant;
+SELECT '2024-06-01 10:30 Europe/London'::timestamptz AS zoned, '2024-06-01 10:30 Europe/London'::timestamp AS local_time;
+SELECT message,sql_error_code FROM pg_input_error_info('2000-01-01 05:00 NoPlace/Mars','timestamp');
+SELECT message,sql_error_code FROM pg_input_error_info('6765432-03-04','date');
+SELECT message,sql_error_code FROM pg_input_error_info('unusable','timestamptz');
+SELECT message,sql_error_code FROM pg_input_error_info('@ 3 spans','interval');
+SELECT '-2.25 weeks'::interval AS duration;
+ROLLBACK;

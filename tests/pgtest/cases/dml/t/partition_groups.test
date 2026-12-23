@@ -1,0 +1,19 @@
+--disable_query_log
+SET enable_partitionwise_aggregate = on;
+SET max_parallel_workers_per_gather = 0;
+CREATE TABLE gr(k text, v int, n int) PARTITION BY LIST(k);
+CREATE TABLE gr_a PARTITION OF gr FOR VALUES IN ('a','b');
+CREATE TABLE gr_b PARTITION OF gr FOR VALUES IN ('c',NULL);
+INSERT INTO gr VALUES ('a',1,3),('b',1,9),('a',2,NULL),('c',1,0),(NULL,2,10),('c',3,NULL);
+SELECT v,sum(n),count(n),count(*),min(n),max(n),avg(n) FROM gr GROUP BY v HAVING avg(n)<5 ORDER BY 1;
+SELECT k,sum(n ORDER BY v) FROM gr GROUP BY k ORDER BY 1;
+SELECT k,sum(n),count(*) FROM gr GROUP BY ROLLUP(k) ORDER BY 1,3;
+SELECT k,count(*) FROM gr WHERE v<0 GROUP BY ROLLUP(k) ORDER BY 1,2;
+SELECT k,count(*) FROM gr WHERE k='none' GROUP BY k;
+SET enable_hashagg = off;
+SELECT count(*) FROM gr GROUP BY k ORDER BY k LIMIT 1;
+SELECT v,avg(n),count(*) FROM gr GROUP BY v ORDER BY 1;
+RESET enable_hashagg;
+DROP TABLE gr;
+RESET max_parallel_workers_per_gather;
+RESET enable_partitionwise_aggregate;

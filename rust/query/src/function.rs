@@ -19,12 +19,15 @@ use crate::{CollationCoercibility, Expr};
 use ::sql_types::SqlType;
 use ::sql_types::postgres::{
     builtins::procedure,
-    routines::{routine, Cast, Implementation, NullBehavior, Routine, Volatility},
+    routines::{routine, Cast, Coercion, Implementation, NullBehavior, Routine, Volatility},
     Comparison, Oid,
 };
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Function {
+    /// Statement-local membership check introduced after catalog binding.
+    #[serde(skip)]
+    ViewPredicate(Oid),
     Procedure(ProcedureRef),
     /// Store the supplied arity even though execution sees all arguments.
     Sql {
@@ -35,14 +38,20 @@ pub enum Function {
     },
     Field(usize),
     ArrayElement,
+    ArraySubscript(sql_types::postgres::ArraySubscripts),
     ArrayMember,
     Record,
+    Range,
     /// Text fields retain their original input, unlike typed ROW arguments.
     RecordLiteral,
-    WholeRow(crate::RelationIndex),
+    /// Relation slot and number of enclosing scopes to cross.
+    WholeRow(crate::RelationIndex, usize),
+    /// Evaluate a virtual value only for a present outer-join input row.
+    NullExtend,
     Cast,
     EnumCast(Oid),
-    DomainCast(Oid),
+    // Positions belong to the submitting statement, never to stored expressions.
+    DomainCast(Oid, #[serde(skip)] Option<usize>),
     RecordInput(Oid),
     RangeConstructor(Oid),
     /// Assignment coercion added around a typed expression. Evaluation
@@ -54,11 +63,14 @@ pub enum Function {
     RegprocLiteral,
     /// Retain the pg_cast identity for both written and assignment casts.
     /// Only the latter may be omitted from a stored SQL definition.
-    CatalogCast { cast: Cast, assignment: bool },
+    CatalogCast { cast: Cast, context: Coercion },
     NullIf(ComparisonOperator),
     MinMax { greatest: bool },
     ArrayConstructor,
     ArrayComparison { procedure: ProcedureRef, all: bool },
+    /// The row is followed by its optional formatting flag and field names.
+    JsonRecord { pretty: bool },
+    JsonArray { absent: bool, returning: Oid },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -72,8 +84,10 @@ pub enum ParallelSafety {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
-    pub plpgsql: bool,
+    pub language: sql_types::postgres::routines::RoutineLanguage,
     pub parallel: ParallelSafety,
+    pub cost: f32,
+    pub leakproof: bool,
     pub atomic: bool,
     pub strict: bool,
     pub assertions: Vec<FunctionAssertion>,
@@ -84,23 +98,36 @@ pub struct SqlFunction {
     pub polymorphic: sql_types::postgres::polymorphic::PolymorphicTypes,
     pub defaults: Vec<crate::Expr>,
     pub result: sql_types::SqlType,
+    /// Snapshot layout for a named composite returned as one scalar.
+    /// Only a range function exposes these attributes as columns.
+    pub result_fields: Vec<(String, SqlType)>,
     pub returns_set: bool,
     pub volatility: sql_types::postgres::routines::Volatility,
     pub body: FunctionBody,
 }
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PlOutput {
-    pub position: usize,
-    pub inout: bool,
-}
+pub use sql_types::postgres::routines::{FunctionNotice, OutputBinding as PlOutput};
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
+    /// Validated internal window entry point and declared argument names.
+    Window { implementation: Oid, names: Vec<String> },
     Expression(Box<crate::Expr>),
-    /// Catalog binding to a named component. The export is stored in prosrc.
-    Wasm { digest: [u8; 32], result: Oid },
-    SqlSource(Oid),
+    /// Rebind prosrc on invocation. The live result layout follows the
+    /// named composite and is reconstructed from the caller's snapshot.
+    SqlQuery {
+        result: Oid,
+        // Anonymous RECORD has no relation from which to reconstruct OUT columns.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        outputs: Vec<(String, Oid)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        updates: Vec<AtomicUpdate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<AtomicSelect>,
+    },
+    /// A PostgreSQL V1 entry point. The link symbol is stored in prosrc.
+    Native { result: Oid, library: String },
+    Wasm { result: Oid, library: String, digest: [u8; 32] },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block {
         result: Oid,
@@ -108,6 +135,25 @@ pub enum FunctionBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bindings: Vec<PlOutput>,
     },
+}
+
+/// A bound SQL-standard SELECT with its argument mapping.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtomicSelect {
+    pub query: String,
+    /// The parser numbers occurrences of named parameters, not arguments.
+    pub slots: Vec<usize>,
+}
+
+/// The encoded query stores SET values before RETURNING entries, with
+/// the target as its first range. SET destinations retain pg_attribute
+/// numbers, independent of physical slots and column renames.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtomicUpdate {
+    pub cte: Option<String>,
+    pub columns: Vec<i16>,
+    pub aliases: Vec<(bool, String)>,
+    pub query: String,
 }
 
 impl FunctionBody {
@@ -139,11 +185,11 @@ impl FunctionBody {
 
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
+            Self::Window {implementation,..} => sql_types::postgres::routines::routine(*implementation)
+                .map(|r|r.result.sql_type()),
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Wasm { result, .. } => result.as_builtin().map(Oid::sql_type),
-            Self::SqlSource(result) => result.as_builtin().filter(|ty| *ty == Oid::VOID || !ty.pseudo()).map(Oid::sql_type),
-            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type)
-                .or_else(|| sql_types::SqlType::composite(*result)),
+            Self::Wasm { result, .. } | Self::Native { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::SqlQuery { result, .. } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),
         }
     }
 }
@@ -152,12 +198,6 @@ impl FunctionBody {
 pub struct FunctionAssertion {
     pub condition: crate::Expr,
     pub message: Option<crate::Expr>,
-}
-
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct FunctionNotice {
-    pub parts: Vec<String>,
-    pub arguments: Vec<usize>,
 }
 
 impl SqlFunction {
@@ -181,8 +221,24 @@ impl SqlFunction {
         Ok(())
     }
 
+    /// Expression bodies can run in a standalone evaluator. Source bodies
+    /// need the session's language handler and the caller's transaction.
+    pub fn routine_call(&self) -> Option<sql_types::postgres::routines::RoutineCall> {
+        use sql_types::postgres::routines::RoutineCall;
+        if !matches!(self.body, FunctionBody::SqlQuery { .. }) && !self.uses_block() {
+            return None;
+        }
+        Some(RoutineCall {
+            oid: self.oid,
+            language: self.language,
+            strict: self.strict,
+            returns_set: self.returns_set,
+            types: self.polymorphic,
+        })
+    }
+
     pub fn uses_block(&self) -> bool {
-        self.plpgsql && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
+        self.language.is_procedural() && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
     }
 
     /// Compare SQL types, as for explicit call operands. For example, the
@@ -205,7 +261,14 @@ impl SqlFunction {
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
         let FunctionBody::Expression(expr) = &self.body else { return None };
-        if self.uses_block() || self.strict || !self.assertions.is_empty() || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
+        // A direct parameter return has no failing operation inside the
+        // function. Other PL bodies must retain their RETURN error frame.
+        if self.language.is_procedural() && !(args.len() == 1 && matches!(expr.as_ref(), Expr::Column(_))) {
+            return None;
+        }
+        if !self.assertions.is_empty() || self.strict || !self.notices.is_empty() || self.returns_set
+            || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len()
+        {
             return None;
         }
         let mut used = vec![false; args.len()];
@@ -223,11 +286,52 @@ impl SqlFunction {
         });
         valid.then_some(body)
     }
+
+    /// Extract text equality keys from an inlineable binary SQL operator.
+    /// The second column belongs to a different query level even when
+    /// both range tables happen to use the same relation and column IDs.
+    pub fn text_probe_keys(&self, left: &Expr, right: &Expr) -> Option<Vec<(Expr, bool)>> {
+        use crate::{ColumnRef, ComparisonOperator, LogicalOperator, Predicate};
+        let Expr::Column(ColumnRef::Column(outer)) = left else { return None };
+        let Expr::Column(ColumnRef::Column(inner)) = right else { return None };
+        if inner.column_type.sql_type.oid() != Oid::TEXT { return None; }
+        let mut inner = inner.clone();
+        inner.relation = crate::RelationIndex(outer.relation.0.checked_add(1)?);
+        let inner = Expr::Column(ColumnRef::Column(inner));
+        let expr = self.inline(&[left.clone(), inner.clone()])?;
+        fn collect(expr: &Expr, inner: &Expr, keys: &mut Vec<(Expr, bool)>) -> Option<()> {
+            let Expr::Predicate(predicate) = expr else { return None };
+            match &**predicate {
+                Predicate::Logical { operator: LogicalOperator::And, operands } => {
+                    for operand in operands { collect(operand, inner, keys)?; }
+                }
+                Predicate::Compare { operator: ComparisonOperator::Catalog(op), left, right, .. }
+                    if op.oid == procedure::TEXTEQ => {
+                    let (key, reversed) = if right == inner { (left, false) }
+                        else if left == inner { (right, true) } else { return None };
+                    fn uses(e: &Expr, inner: &Expr) -> bool {
+                        e == inner || e.any_child(|child| uses(child, inner))
+                    }
+                    if uses(key, inner) || key.exceeds_volatility(Volatility::Immutable) {
+                        return None;
+                    }
+                    keys.push((key.clone(), reversed));
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        let mut keys = Vec::new();
+        collect(&expr, &inner, &mut keys)?;
+        (!keys.is_empty()).then_some(keys)
+    }
+
 }
 
 #[derive(Clone)]
 pub enum Candidate {
     Builtin(Routine),
+    Aggregate { function: ProcedureRef, inputs: Vec<SqlType>, result: SqlType, variadic: Oid },
     Sql(std::sync::Arc<SqlFunction>),
 }
 
@@ -236,7 +340,8 @@ impl Candidate {
     pub fn category_type(&self, i: usize) -> Oid {
         match self {
             Self::Builtin(p) => p.argument_type(i),
-            Self::Sql(p) => p.args[i].builtin().unwrap_or(Oid::RECORD),
+            Self::Aggregate { inputs, .. } => inputs[i].base_type().builtin().unwrap_or(Oid::RECORD),
+            Self::Sql(p) => p.args[i].base_type().builtin().unwrap_or(Oid::RECORD),
         }
     }
 }
@@ -248,12 +353,28 @@ impl From<Routine> for Function {
 }
 
 impl crate::Expr {
+    pub fn scan_record_fields(&self) -> Option<&[(String, SqlType)]> {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if !def.result_fields.is_empty() { return Some(&def.result_fields); }
+        }
+        self.try_return_type()?.record_fields()
+    }
+
     pub fn output_fields(&self) -> Vec<(&str, Oid)> {
-        if let Self::Call { function, sql, .. } = self {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if !def.result_fields.is_empty() {
+                return def.result_fields.iter().map(|(name, ty)| (name.as_str(), ty.oid())).collect();
+            }
+        }
+        if let Self::Call { function, sql, return_type, .. } = self {
             if let Some(Implementation::Session(f)) = function.implementation() {
+                if matches!(f, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }) {
+                    return return_type.record_fields().unwrap_or_default().iter()
+                        .map(|(name, ty)| (name.as_str(), ty.oid())).collect();
+                }
                 return f.output_fields().to_vec();
             }
-            if let Some(FunctionBody::Block { outputs, .. }) = sql.as_ref().map(|f| &f.body) {
+            if let Some(FunctionBody::Block { outputs, .. } | FunctionBody::SqlQuery { outputs, .. }) = sql.as_ref().map(|f| &f.body) {
                 return outputs.iter().map(|(name, ty)| (name.as_str(), *ty)).collect();
             }
         }
@@ -278,7 +399,7 @@ impl Function {
             Self::Procedure(p) => routine(p.oid)?.implementation,
             Self::RangeConstructor(oid) => Implementation::Session(SessionFunction::RangeConstructor(oid)),
             Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
-            Self::DomainCast(oid) => Implementation::Session(SessionFunction::DomainInput(oid)),
+            Self::DomainCast(oid, position) => Implementation::Session(SessionFunction::DomainInput(oid, position)),
             Self::EnumCast(oid) => Implementation::Session(SessionFunction::EnumInput(oid)),
             _ => return None,
         })
@@ -294,8 +415,8 @@ impl Function {
                 procedure::signature(cast.function)
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
-            Self::RecordInput(_) | Self::DomainCast(_) | Self::EnumCast(_) => Volatility::Stable,
-            Self::Sql { .. } => Volatility::Volatile,
+            Self::JsonRecord { .. } | Self::JsonArray { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
+            Self::Sql { .. } | Self::ViewPredicate(_) | Self::NullIf(ComparisonOperator::UserComparison(_)) => Volatility::Volatile,
             _ => Volatility::Immutable,
         }
     }
@@ -308,15 +429,53 @@ impl Function {
 /// An operator and a direct call can refer to the same function. Keep both
 /// identities but never persist a Rust implementation tag as catalog data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(into = "(Oid, Option<Oid>)", try_from = "(Oid, Option<Oid>)")]
+#[serde(into = "(Oid, Option<Oid>, bool, bool)", try_from = "(Oid, Option<Oid>, bool, bool)")]
 pub struct ProcedureRef {
+    /// The final argument is one array to expand at execution.
+    pub variadic_array: bool,
+    /// Preserve the SQL spelling of a one-argument timezone call in views.
+    pub at_local: bool,
     pub oid: Oid,
     pub operator: Option<Oid>,
     pub null_behavior: NullBehavior,
     pub volatility: Volatility,
 }
 
+// Only an aggregate or window expression can name a catalog aggregate.
+// Its identity and signature are checked by the stored-query walker on
+// the reading snapshot. Scalar calls still require a known entry point.
+type StoredCall = (Oid, Option<Oid>, bool, bool);
+
+fn aggregate_identity(identity: StoredCall) -> Result<ProcedureRef, &'static str> {
+    if let (oid, None, false, false) = identity {
+        if oid >= Oid::FIRST_USER {
+            return Ok(ProcedureRef::aggregate(oid, Volatility::Immutable));
+        }
+    }
+    identity.try_into()
+}
+
+pub(super) fn decode_aggregate<'de, D: serde::Deserializer<'de>>(d: D)
+    -> Result<Option<ProcedureRef>, D::Error> {
+    use serde::Deserialize;
+    Option::<StoredCall>::deserialize(d)?.map(aggregate_identity)
+        .transpose().map_err(serde::de::Error::custom)
+}
+
+pub(super) fn decode_window<'de, D: serde::Deserializer<'de>>(d: D)
+    -> Result<ProcedureRef, D::Error> {
+    use serde::Deserialize;
+    aggregate_identity(StoredCall::deserialize(d)?).map_err(serde::de::Error::custom)
+}
+
 impl ProcedureRef {
+    pub fn aggregate(oid: Oid, volatility: Volatility) -> Self {
+        Self {
+            oid, operator: None, variadic_array: false, at_local: false,
+            null_behavior: NullBehavior::CalledOnNullInput, volatility,
+        }
+    }
+
     /// Called on the validated tree, before replacing expressions with slots.
     /// ANY needs the actual input identity, including an unresolved literal.
     pub fn argument_types(self, operands: &[Expr]) -> Box<[SqlType]> {
@@ -354,6 +513,8 @@ impl From<Routine> for ProcedureRef {
     fn from(routine: Routine) -> Self {
         Self {
             oid: routine.oid,
+            variadic_array: false,
+            at_local: false,
             operator: routine.operator,
             null_behavior: routine.null_behavior,
             volatility: routine.volatility,
@@ -361,27 +522,40 @@ impl From<Routine> for ProcedureRef {
     }
 }
 
-impl From<ProcedureRef> for (Oid, Option<Oid>) {
+impl From<ProcedureRef> for (Oid, Option<Oid>, bool, bool) {
     fn from(p: ProcedureRef) -> Self {
-        (p.oid, p.operator)
+        (p.oid, p.operator, p.variadic_array, p.at_local)
     }
 }
 
-impl TryFrom<(Oid, Option<Oid>)> for ProcedureRef {
+impl TryFrom<(Oid, Option<Oid>, bool, bool)> for ProcedureRef {
     type Error = &'static str;
 
-    fn try_from((oid, operator): (Oid, Option<Oid>)) -> Result<Self, Self::Error> {
+    fn try_from((oid, operator, variadic_array, at_local): (Oid, Option<Oid>, bool, bool)) -> Result<Self, Self::Error> {
         // Only identities are serialized. The codec additionally validates
         // the declaration and operator link against the caller's snapshot.
         let function = routine(oid)
             .filter(|function| function.executable)
             .ok_or("unknown or unsupported procedure OID")?;
-        Ok(Self { operator, ..function.into() })
+        if variadic_array && (operator.is_some() || function.variadic == Oid::INVALID) {
+            return Err("invalid variadic procedure");
+        }
+        if at_local && (operator.is_some() || !matches!(oid,
+                procedure::TIMEZONE_TIMETZ | procedure::TIMEZONE_TIMESTAMP | procedure::TIMEZONE_TIMESTAMPTZ)) {
+            return Err("invalid AT LOCAL procedure");
+        }
+        Ok(Self { operator, variadic_array, at_local, ..function.into() })
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComparisonOperator {
+    /// Exact comparison for simple CASE, NULLIF and membership. Its semantics need
+    /// not coincide with the base type's equality or index strategy.
+    UserComparison(Oid),
+    /// Preserve the exact operator as well as its executable function.
+    NamedComparison { operator: Oid, procedure: Oid },
+    HashedMembership { comparison: Oid, equality: Oid, hash: Oid },
     Catalog(ProcedureRef),
     /// Row programs can contain null-safe tests and composite equality
     /// without a pg_operator entry. The codec restricts this representation.
@@ -405,7 +579,7 @@ impl From<ComparisonOperator> for SubjectComparison {
 impl SubjectComparison {
     pub fn is_immutable(self) -> bool {
         self.operator.is_immutable()
-            && self.cast.is_none_or(|cast| Function::CatalogCast { cast, assignment: false }.is_immutable())
+            && self.cast.is_none_or(|cast| Function::CatalogCast { cast, context: Coercion::Implicit }.is_immutable())
     }
 }
 
@@ -416,6 +590,7 @@ impl ComparisonOperator {
                 procedure.operator?;
                 procedure::signature(procedure.oid)?.comparison
             }
+            Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => None,
             Self::Native(operation) => Some(operation),
         }
     }
@@ -423,6 +598,7 @@ impl ComparisonOperator {
     pub fn is_immutable(self) -> bool {
         match self {
             Self::Catalog(function) => function.volatility == Volatility::Immutable,
+            Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => false,
             Self::Native(_) => true,
         }
     }

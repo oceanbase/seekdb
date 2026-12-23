@@ -1,0 +1,25 @@
+--disable_query_log
+create type pair as (low float8, high float8);
+create domain ordered_pair as pair constraint ordering check ((value).low <= (value).high);
+create function bounds(a float8,b float8) returns ordered_pair as 'select row(a,b)' language sql strict;
+select bounds(1,2),pg_typeof(bounds(1,2));
+--error 23514
+select bounds(2,1);
+select * from bounds(1,2) m;
+select m,m is not null,pg_typeof(m) from bounds(1,2) m;
+select * from bounds(null,2) m;
+--error 23514
+select * from bounds(3,1) m;
+select (bounds(1,2)).low;
+drop function bounds(float8,float8);
+drop domain ordered_pair;
+drop type pair;
+create domain quantity as integer check (value >= 0) not null;
+create function quantity_of(v int) returns quantity as 'select v' language sql;
+select quantity_of(9),pg_typeof(quantity_of(0));
+--error 23514
+select quantity_of(-2);
+--error 23502
+select quantity_of(null);
+drop function quantity_of(integer);
+drop domain quantity;

@@ -1,0 +1,71 @@
+QUERY PLAN
+Unique
+  ->  Gather Merge
+        Workers Planned: 2
+        ->  Sort
+              Sort Key: k
+              ->  HashAggregate
+                    Group Key: k
+                    ->  Parallel Seq Scan on shard_groups
+k
+0
+1
+2
+3
+4
+5
+6
+NULL
+QUERY PLAN
+Limit
+  ->  Gather
+        Workers Planned: 2
+        ->  Limit
+              ->  Parallel Seq Scan on shard_groups
+                    Filter: (k = 12)
+k
+2
+k
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: (9)
+        ->  Seq Scan on shard_groups
+QUERY PLAN
+Unique
+  ->  Gather Merge
+        Workers Planned: 2
+        ->  Unique
+              ->  Sort
+                    Sort Key: (9)
+                    ->  Parallel Seq Scan on shard_groups
+stamp_group
+9
+stamp_group
+0
+1
+2
+3
+4
+5
+6
+NULL
+v	k
+0	0
+1	0
+2	0
+0	1
+1	1
+2	1
+0	2
+1	2
+2	2
+k
+0
+1
+2
+3
+4
+5
+6
+NULL

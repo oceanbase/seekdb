@@ -1,0 +1,177 @@
+QUERY PLAN
+WindowAgg (actual time=START..END rows=10.00 loops=1)
+  Window: w1 AS ()
+  ->  Function Scan on generate_series a (actual time=START..END rows=10.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+WindowAgg (actual time=START..END rows=2500.00 loops=1)
+  Window: w1 AS ()
+  ->  Function Scan on generate_series a (actual time=START..END rows=2500.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+WindowAgg (actual time=START..END rows=2500.00 loops=1)
+  Window: w1 AS (PARTITION BY (n < 3))
+  ->  Sort (actual time=START..END rows=2500.00 loops=1)
+        Sort Key: (n < 3)
+        Sort Method: heapsort  Memory: 310kB
+        ->  Result (actual time=START..END rows=2500.00 loops=1)
+              ->  Function Scan on generate_series a (actual time=START..END rows=2500.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Result (actual time=START..END rows=1.00 loops=1)
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Result"},"Planning Time":TIME}]
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"},"Planning Time":TIME}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Result"}}]
+calls
+6
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"i","Filter":"(i < 0)","Function Name":"generate_series","Node Type":"Function Scan","Rows Removed by Filter":3.0},"Planning Time":TIME}]
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Limit","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"i","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]},"Planning Time":TIME}]
+QUERY PLAN
+Result (actual time=START..END rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Result (actual time=START..END rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+x
+11
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result"},"Planning Time":TIME}]
+created_rows
+0
+QUERY PLAN
+CTE Scan on w (actual time=START..END rows=1.00 loops=1)
+  CTE w
+    ->  Insert on clock_w (actual time=START..END rows=1.00 loops=1)
+          ->  Result (actual rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"w","CTE Name":"w","Node Type":"CTE Scan","Plans":[{"Actual Loops":1,"Actual Rows":1,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"clock_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"clock_w","Subplan Name":"CTE w"}]},"Planning Time":TIME}]
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"clock_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"clock_w","Subplan Name":"CTE w"}]},"Planning Time":TIME}]
+i
+1
+2
+3
+remaining
+0
+QUERY PLAN
+Insert on timed_w (actual time=START..END rows=2.00 loops=1)
+  ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"timed_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"timed_w","Filter":"(i = 2)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"timed_w","Rows Removed by Filter":1.0}],"Relation Name":"timed_w"},"Planning Time":TIME}]
+QUERY PLAN
+Delete on timed_w (actual rows=1.00 loops=1)
+  ->  Seq Scan on timed_w (actual rows=1.00 loops=1)
+        Filter: (i = 12)
+        Rows Removed by Filter: 1
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Merge on timed_w t (actual time=START..END rows=0.00 loops=1)
+  Tuples: inserted=1 updated=1
+  ->  Merge Left Join (actual time=START..END rows=2.00 loops=1)
+        Merge Cond: (s.i = t.i)
+        ->  Sort (actual time=START..END rows=2.00 loops=1)
+              Sort Key: s.i
+              Sort Method: sort_unstable_by_key  Memory: 1kB
+              ->  Seq Scan on timed_s s (actual time=START..END rows=2.00 loops=1)
+        ->  Sort (actual time=START..END rows=1.00 loops=1)
+              Sort Key: t.i
+              Sort Method: sort_unstable_by_key  Memory: 1kB
+              ->  Seq Scan on timed_w t (actual time=START..END rows=1.00 loops=1)
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Join Type":"Inner","Merge Cond":"(t.i = s.i)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"timed_w"}],"Sort Key":["t.i"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1},{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"timed_s"}],"Sort Key":["s.i"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1}]}],"Relation Name":"timed_w","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":1,"Tuples Updated":0},"Planning Time":TIME}]
+QUERY PLAN
+Insert on timed_w (actual time=START..END rows=1.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Insert on timed_w (actual time=START..END rows=0.00 loops=1)
+  CTE x
+    ->  Insert on timed_s (actual time=START..END rows=1.00 loops=1)
+          ->  Result (actual rows=1.00 loops=1)
+  ->  CTE Scan on x (actual time=START..END rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+i
+2
+3
+7
+8
+remaining
+0
+QUERY PLAN
+Update on img (actual time=START..END rows=2.00 loops=1)
+  ->  Seq Scan on img (actual time=START..END rows=2.00 loops=1)
+        Filter: (v >= 20)
+        Rows Removed by Filter: 1
+QUERY PLAN
+Delete on img (actual time=START..END rows=0.00 loops=1)
+  ->  Seq Scan on img (actual time=START..END rows=0.00 loops=1)
+        Filter: (v = '-1'::integer)
+        Rows Removed by Filter: 3
+QUERY PLAN
+Delete on img (actual time=START..END rows=0.00 loops=1)
+  ->  Index Scan using img_pkey on img (actual time=START..END rows=0.00 loops=1)
+        Index Cond: (k = 44)
+QUERY PLAN
+Delete on img (actual time=START..END rows=0.00 loops=1)
+  ->  Index Scan using img_pkey on img (actual time=START..END rows=1.00 loops=1)
+        Index Cond: (k = 2)
+QUERY PLAN
+Update on imgp (actual time=START..END rows=1.00 loops=1)
+  Update on imgpa imgp_1
+  Update on imgpb imgp_2
+  ->  Append (actual time=START..END rows=1.00 loops=1)
+        ->  Seq Scan on imgpa imgp_1 (actual time=START..END rows=1.00 loops=1)
+              Filter: (v = 20)
+              Rows Removed by Filter: 1
+        ->  Seq Scan on imgpb imgp_2 (actual time=START..END rows=0.00 loops=1)
+              Filter: (v = 20)
+              Rows Removed by Filter: 1
+k	v
+1	10
+3	31
+k	v
+1	10
+2	21
+3	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"wt","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"wt_1","Filter":"(v = 110)","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt1","Rows Removed by Filter":2.0},{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"wt_2","Filter":"(v = 110)","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt2","Rows Removed by Filter":0.0}]}],"Relation Name":"wt","Target Tables":[{"Alias":"wt_1","Relation Name":"wt1"},{"Alias":"wt_2","Relation Name":"wt2"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"wt","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"wt_1","Filter":"(v = '-1'::integer)","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt1","Rows Removed by Filter":2.0},{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"wt_2","Filter":"(v = '-1'::integer)","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt2","Rows Removed by Filter":1.0}]}],"Relation Name":"wt","Target Tables":[{"Alias":"wt_1","Relation Name":"wt1"},{"Alias":"wt_2","Relation Name":"wt2"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"wt","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"wt_1","Filter":"(v = 111)","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt1","Rows Removed by Filter":2.0},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"wt_2","Filter":"(v = 111)","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt2","Rows Removed by Filter":0.0}]}],"Relation Name":"wt","Target Tables":[{"Alias":"wt_1","Relation Name":"wt1"},{"Alias":"wt_2","Relation Name":"wt2"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Join Type":"Left","Merge Cond":"(s.i = t.i)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"ws"}],"Sort Key":["s.i"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1},{"Actual Loops":1,"Actual Rows":3.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt1"},{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt2"}]}],"Sort Key":["t.i"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1}]}],"Relation Name":"wt","Target Tables":[{"Alias":"t_1","Relation Name":"wt1"},{"Alias":"t_2","Relation Name":"wt2"}],"Tuples Deleted":0,"Tuples Inserted":1,"Tuples Skipped":0,"Tuples Updated":1}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Hash Cond":"(t.i = s.i)","Join Type":"Inner","Node Type":"Hash Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt1"},{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt2"}]},{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"ws"}]}]}],"Relation Name":"wt","Target Tables":[{"Alias":"t_1","Relation Name":"wt1"},{"Alias":"t_2","Relation Name":"wt2"}],"Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":2}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Hash Cond":"(t.i = s.i)","Join Type":"Inner","Node Type":"Hash Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt1"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt2"}]},{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"ws"}]}]}],"Relation Name":"wt","Target Tables":[{"Alias":"t_1","Relation Name":"wt1"},{"Alias":"t_2","Relation Name":"wt2"}],"Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":2,"Tuples Updated":0}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Hash Cond":"(t.i = s.i)","Join Type":"Inner","Node Type":"Hash Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt1"},{"Actual Loops":1,"Actual Rows":2.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt2"}]},{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"ws"}]}]}],"Relation Name":"wt","Target Tables":[{"Alias":"t_1","Relation Name":"wt1"},{"Alias":"t_2","Relation Name":"wt2"}],"Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":0}}]
+i	v
+1	10
+2	200
+11	111
+12	120
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Hash Cond":"(t.i = s.i)","Join Type":"Inner","Node Type":"Hash Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t_1","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt1"},{"Actual Loops":1,"Actual Rows":0.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t_2","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"wt2"}]},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Hash","Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"ws"}]}]}],"Relation Name":"wt","Target Tables":[{"Alias":"t_1","Relation Name":"wt1"},{"Alias":"t_2","Relation Name":"wt2"}],"Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":0}}]

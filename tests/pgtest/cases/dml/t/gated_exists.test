@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE ge_a(id int,k int);
+CREATE TEMP TABLE ge_b(id int,k int,v int);
+CREATE TEMP TABLE ge_c(k int);
+INSERT INTO ge_a VALUES (10,1),(20,2),(30,3),(40,NULL);
+INSERT INTO ge_b VALUES (11,1,5),(12,1,5),(13,1,6),(21,2,NULL),(31,3,8);
+INSERT INTO ge_c VALUES (5),(5),(8),(NULL);
+SET LOCAL plan_cache_mode=force_generic_plan;
+PREPARE ge(bool) AS SELECT a.id,b.id FROM ge_a a LEFT JOIN ge_b b ON a.k=b.k AND EXISTS (SELECT 1 FROM ge_c c WHERE c.k=b.v AND $1) ORDER BY 1,2;
+EXECUTE ge(true);
+EXECUTE ge(false);
+EXECUTE ge(NULL);
+DELETE FROM ge_c WHERE k=8;
+EXECUTE ge(true);
+DEALLOCATE ge;
+SELECT a.id,b.id FROM ge_a a LEFT JOIN ge_b b ON EXISTS (SELECT 1 FROM ge_c c WHERE b.v=c.k) AND b.k=a.k ORDER BY 1,2;
+ROLLBACK;

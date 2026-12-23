@@ -1,0 +1,22 @@
+--disable_query_log
+create table binary_floats (id int, s real, d double precision);
+insert into binary_floats values (1, '1.000000059604644775390626', '-0.0'), (2,'1e-45','5e-324'),(3,'0x1.8p-1','-0x1.fffffffffffffp+1023');
+select id,float4send(s),float8send(d) from binary_floats order by id;
+select x, x::text as rendered, float4send(x::text::float4) as bits from (values ('305404.125'::float4),('9000000000'::float4)) q(x) order by x;
+select 1e23::float8 as nearest, (1e23::float8)::text as rendered;
+select pg_input_is_valid('-0e-9000','float4') as zero, pg_input_is_valid('2e-46','real') as nonzero;
+select * from pg_input_error_info('2e900','float8');
+select 'NaN'::real/0::real as q, 'Infinity'::real+1::real as p, 1::float8/'Infinity'::float8 as z;
+--error 22003
+insert into binary_floats values (4,'1e-55',1);
+--error 22P02
+select '1_2'::double precision;
+--error 22003
+select '1e80'::float8::float4;
+--error 22003
+select '1e-80'::float8::float4;
+--error 22003
+select '1e-300'::float8 * '1e-300'::float8;
+--error 22003
+select '1e300'::float8 * '1e300'::float8;
+drop table binary_floats;

@@ -1,0 +1,15 @@
+interval	interval	interval	interval
+1 year 1 mon	1 day 02:00:00	00:11:44	11:44:00
+interval	interval	interval	interval
+20:36:00	14:22:01.07	-00:00:01.24	10 years
+attname	atttypmod	format_type
+a	327679	interval year
+b	201916415	interval day to minute
+c	268435458	interval second(2)
+d	2147418113	interval(1)
+a	b	c	d
+2 years	1 day 04:20:00	00:00:03.13	00:00:01.2
+2 years	2 days 04:32:00	00:00:02.35	-00:00:01.2
+a	b	c	d
+4 years	1 day 04:20:00	00:00:07.66	00:00:01.2
+2 years	2 days 04:32:00	00:00:02.35	-00:00:01.2

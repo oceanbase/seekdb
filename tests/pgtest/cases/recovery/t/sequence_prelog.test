@@ -11,9 +11,19 @@ SELECT nextval('s') FROM generate_series(1,4);
 ROLLBACK;
 SELECT * FROM s;
 --eval SELECT page_lsn = '$lsn'::pg_lsn AS same_record FROM pg_get_sequence_data('s')
+CREATE SEQUENCE backward START 10 INCREMENT -3 MINVALUE -20 MAXVALUE 10 CYCLE;
+SELECT nextval('backward');
+SELECT * FROM backward;
 --kill
 --start
+-- A crash discards the in-memory portion of the reservation. The
+-- durable upper bound and its WAL record must survive together.
 SELECT * FROM s;
+--eval SELECT page_lsn = '$lsn'::pg_lsn AS restored_record FROM pg_get_sequence_data('s')
+-- The descending reservation ends at the minimum, even with CYCLE.
+SELECT * FROM backward;
+SELECT nextval('backward');
+DROP SEQUENCE backward;
 SELECT nextval('s');
 SELECT * FROM s;
 SELECT setval('s',8,false);

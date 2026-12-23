@@ -39,6 +39,10 @@ impl codec::Catalog for Resolver<'_, '_> {
         self.array_type_oid(element)
     }
 
+    fn enum_type(&self, oid: Oid) -> Result<sql_types::SqlType> {
+        self.resolve_type(oid, -1, Oid::INVALID)
+    }
+
     fn domain_type(&self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
         (*self).domain_type(oid)
     }
@@ -59,6 +63,18 @@ impl codec::Catalog for Resolver<'_, '_> {
         Ok(codec::RecordFields { relation: ty.typrelid, slots })
     }
 
+    fn grouping_constraint(&self, table: Oid, keys: &[i16]) -> Result<Option<Oid>> {
+        for constraint in self.reader.constraints(table)? {
+            if constraint.contype == "p" && constraint.condeferrable == 0
+                && crate::foreign_key::numbers(&constraint.conkey)?.iter()
+                    .all(|&column| keys.iter().any(|&key| i64::from(key) == column))
+            {
+                return Ok(Some(constraint.oid));
+            }
+        }
+        Ok(None)
+    }
+
     fn relation_exists(&self, oid: Oid) -> Result<bool> {
         Ok(self.reader.get::<Class>(oid)?.is_some())
     }
@@ -66,13 +82,19 @@ impl codec::Catalog for Resolver<'_, '_> {
     fn relation_by_oid(&self, oid: Oid) -> Result<codec::Relation> {
         let class = self.reader.require::<Class>(oid)?;
         let stored = match class.relkind.as_str() {
-            "r" | "p" | "m" => true,
+            "r" | "p" | "f" | "m" => true,
             "v" | "S" => false,
             _ => return Err(Error::InvalidCatalog),
         };
         let ns = self.reader.require::<Namespace>(class.relnamespace)?;
         let mut attributes = BTreeMap::new();
         if stored {
+            if oid >= Oid(crate::FIRST) && self.reader.family_has_rowid(&class)? {
+                attributes.insert(crate::ROWID_ATTRIBUTE,
+                    (CatalogColumnId(crate::ROWID_COLUMN), sql_types::postgres::Oid::INT8.sql_type()));
+            }
+            attributes.insert(crate::XMIN_COLUMN as i16,
+                (CatalogColumnId(crate::XMIN_COLUMN), sql_types::postgres::Oid::XID.sql_type()));
             attributes.insert(crate::descriptor::TABLE_OID_ATTRIBUTE,
                 (CatalogColumnId(crate::TABLE_OID_COLUMN), sql_types::postgres::Oid::OID.sql_type()));
         }
@@ -107,6 +129,18 @@ impl codec::Catalog for Resolver<'_, '_> {
         Ok(self.reader.require::<Operator>(oid)?.oprcode)
     }
 
+    fn ordered_aggregate_kernel(&self, oid: Oid) -> Result<Option<Oid>> {
+        (*self).ordered_aggregate_kernel(oid)
+    }
+
+    fn aggregate_candidate(&self, oid: Oid) -> Result<query::Candidate> {
+        let proc = self.reader.require::<Proc>(oid)?;
+        if proc.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {
+            return Err(Error::WrongObjectType);
+        }
+        self.candidate(proc)
+    }
+
     fn user_procedure(&self, oid: Oid) -> Result<bool> {
         Ok(self.reader.require::<Proc>(oid)?.user_defined())
     }
@@ -136,7 +170,9 @@ impl codec::Catalog for Resolver<'_, '_> {
             Some(operator) => self.operator_by_oid(operator)?,
             None => self.procedure_by_oid(procedure.oid)?,
         };
-        if ProcedureRef::from(function) != procedure || !function.executable {
+        let identity = ProcedureRef { variadic_array: false, at_local: false, ..procedure };
+        if ProcedureRef::from(function) != identity || !function.executable
+            || (procedure.variadic_array && (function.variadic == Oid::INVALID || procedure.operator.is_some())) {
             return Err(Error::InvalidCatalog);
         }
         if function.kind == ProcedureKind::Aggregate {

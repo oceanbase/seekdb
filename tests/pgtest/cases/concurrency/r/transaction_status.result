@@ -1,0 +1,14 @@
+unassigned	unassigned_legacy
+t	t
+assigned	assigned_legacy
+t	t
+active	active_legacy
+in progress	in progress
+finished	finished_legacy
+committed	committed
+writer_assigned
+t
+canceled	canceled_legacy
+aborted	aborted
+invalid_id	bootstrap	frozen
+t	committed	committed

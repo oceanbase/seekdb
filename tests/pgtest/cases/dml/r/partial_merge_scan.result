@@ -1,0 +1,83 @@
+QUERY PLAN
+Merge Join
+  Merge Cond: (a.k = b.k)
+  Join Filter: (a.v = b.v)
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: a.k
+        ->  Index Scan using supply_odd on supply a
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: b.k
+        ->  Index Scan using demand_odd on demand b
+QUERY PLAN
+Merge Join
+  Merge Cond: (a.k = b.k)
+  Join Filter: (a.v = b.v)
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: a.k
+        ->  Index Scan using supply_odd on supply a
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: b.k
+        ->  Index Scan using demand_odd on demand b
+              Index Cond: (k = 1)
+QUERY PLAN
+Merge Join
+  Merge Cond: (a.k = b.k)
+  Join Filter: (a.v = b.v)
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: a.k
+        ->  Index Scan using supply_odd on supply a
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: b.k
+        ->  Index Scan using demand_odd on demand b
+              Index Cond: (k >= 3)
+QUERY PLAN
+Merge Join
+  Merge Cond: (a.k = b.k)
+  Join Filter: (a.v = b.v)
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: a.k
+        ->  Index Scan using supply_odd on supply a
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: b.k
+        ->  Index Scan using demand_odd on demand b
+              Index Cond: (k <= 3)
+k	v	k	v
+1	1	1	1
+1	2	1	2
+1	2	1	2
+3	7	3	7
+3	7	3	7
+5	9	5	9
+k	v	k	v
+1	1	1	1
+1	2	1	2
+1	2	1	2
+k	v	k	v
+3	7	3	7
+3	7	3	7
+5	9	5	9
+k	v	k	v
+1	1	1	1
+1	2	1	2
+1	2	1	2
+3	7	3	7
+3	7	3	7
+k	v	k	v
+1	1	1	1
+1	2	1	2
+1	2	1	2
+5	9	5	9
+k	v	k	v
+2	2	2	2
+k	v	k	v
+1	2	1	2
+1	2	1	2
+2	2	2	2

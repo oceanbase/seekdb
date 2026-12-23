@@ -1,0 +1,10 @@
+--disable_query_log
+create temp table one(k int);
+insert into one values (1);
+select * from (one x cross join one y) pair(a,b);
+--error 42P10
+select * from (one x cross join one y) pair(a,b,c);
+--error 42P10
+select * from one x(a,b);
+--error 42P10
+select * from (select k from one) y(a,b);

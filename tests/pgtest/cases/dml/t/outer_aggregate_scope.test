@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+create table inputs(i int, v int);
+insert into inputs select n,n+5 from generate_series(1,12) as n;
+create unique index inputs_idx on inputs(i);
+select max((select b.v from inputs b where b.i = a.i)) from inputs a;
+select (select max((select b.v from inputs b where b.i = a.i))) from inputs a;
+select (select max((select b.v from inputs b where b.i = a.i)) filter(where a.i<6)) from inputs a;
+select (select max(0) filter(where b)) from (values (false),(true),(null)) x(b);
+select (select count(*) filter(where outer_c <> 0) from (values(1)) t0(inner_c)) from (values (2),(3)) t1(outer_c);
+select (select count(*) filter(where inner_c <> 0) from (values(1)) t0(inner_c)) from (values (2),(3)) t1(outer_c);
+select (select max(a.v)) from inputs a;
+rollback;

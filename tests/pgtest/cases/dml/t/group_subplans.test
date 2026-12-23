@@ -1,0 +1,33 @@
+--disable_query_log
+create temp table counts(g int, v int not null);
+insert into counts values (1,1),(1,2),(1,2),(2,4),(2,2),(3,3);
+create temp table matchers(c int);
+insert into matchers values(3),(3),(null);
+select g,sum(distinct v) from counts a group by g having exists (select 1 from matchers b where sum(distinct a.v)=b.c) order by 1;
+--error 42803
+select g,sum(distinct v) from counts a group by g having exists (select 1 from matchers b where sum(distinct a.v+b.c)=b.c) order by 1;
+select g from counts a group by g having exists (select 1 from matchers b where count(a.v)=b.c) order by 1;
+select g from counts a group by g having exists (select 1 from matchers b where g=b.c) order by 1;
+select g,sum(distinct v) from counts a group by g having sum(distinct v) in (select c from matchers) order by 1;
+select g,sum(distinct v) from counts a group by g having sum(distinct v)=any(array(select c from matchers)) order by 1;
+select g from counts a group by g having count(a.v) in (select c from matchers) order by 1;
+select g from counts a group by g having count(a.v)>2 order by 1;
+--error 42803
+select g from counts a where count(*) > 0;
+create table count_outer(a int, b int not null, c int);
+create table count_inner(f int);
+insert into count_outer values (1,4,7),(1,5,8),(2,9,2),(3,7,6);
+insert into count_inner values(2),(2),(null);
+select a from count_outer a group by a having exists (select 1 from count_inner b where count(a.b)=b.f);
+select a from count_outer a group by a having not exists (select 1 from count_inner b where count(a.b)=b.f) order by a;
+select a from count_outer a group by a having exists (select 1 from count_inner b where b.f=count(a.b)) order by a;
+select a from count_outer a group by a having exists (select 1 from count_inner b where count(a.b)=b.f and b.f>0) order by a;
+drop table count_outer,count_inner;
+create temp table pairs(a int,b int);
+create temp table numbers(v int);
+insert into pairs values(1,1),(2,0),(3,1),(3,null);
+insert into numbers values (2),(3),(5);
+select a+b as g,(select v from numbers where v=(a+b)) from pairs group by a+b order by 1;
+select a,(select a) as x from pairs group by a order by a;
+select a, (select sum(numbers.v) from numbers where numbers.v=a) as x from pairs group by a order by a;
+select a,(select a) as x from pairs full join (values(4)) z(a) using(a) group by a order by a;

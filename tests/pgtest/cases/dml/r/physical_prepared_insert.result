@@ -1,0 +1,67 @@
+QUERY PLAN
+Insert on public.target
+  Output: target.k
+  ->  Result
+        Output: (1 + 10), 'a $1'::text
+QUERY PLAN
+[{"Plan":{"Alias":"target","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["target.k"],"Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["(1 + 10)","'a $1'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"target","Schema":"public"}}]
+count
+0
+QUERY PLAN
+Insert on public.target (actual rows=1.00 loops=1)
+  Output: target.k
+  ->  Result (actual rows=1.00 loops=1)
+        Output: (2 + 10), 'b'::text
+k	v
+12	b
+count
+0
+QUERY PLAN
+Insert on public.target
+  Output: target.k
+  ->  Result
+        Output: ($1 + 10), $2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"target","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["target.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["($1 + 10)","$2"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"target","Schema":"public"}}]
+k	v
+13	c
+k
+14
+k	v
+13	c
+14	d
+generic_plans	custom_plans
+4	3
+QUERY PLAN
+Insert on public.target
+  Output: target.k
+  ->  Result
+        Output: r.i, (r.i + 10)
+        ->  Seq Scan on public.reader r
+              Output: i
+              Filter: (r.i > 1)
+QUERY PLAN
+Insert on public.target (actual rows=2.00 loops=1)
+  Output: target.k
+  ->  Result (actual rows=2.00 loops=1)
+        Output: r.i, (r.i + 10)
+        ->  Seq Scan on public.reader r (actual rows=2.00 loops=1)
+              Output: i
+              Filter: (r.i > 1)
+              Rows Removed by Filter: 1
+k	v
+2	12
+3	13
+QUERY PLAN
+Insert on public.target
+  Output: target.k
+  ->  Result
+        Output: r.i, (r.i + 10)
+        ->  Seq Scan on public.reader r
+              Output: i
+              Filter: (r.i > $1)
+k	v
+2	12
+3	13
+generic_plans	custom_plans
+2	2

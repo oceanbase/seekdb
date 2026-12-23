@@ -1,0 +1,12 @@
+QUERY PLAN
+Index Only Scan using components_key on components
+n	d	width	v	k
+-1.20	1 mon	4	-0	3
+-1.2	30 days	4	0	4
+0.00	1 day	4	1	7
+NULL	NULL	NULL	NULL	8
+n	d	width	v	k
+-1.2000	30 days	4	-0	3
+-1.2	30 days	4	0	4
+0.00	1 day	4	1	7
+NULL	NULL	NULL	NULL	8

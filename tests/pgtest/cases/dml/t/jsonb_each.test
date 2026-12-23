@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT e.key,e.value,pg_typeof(e.value) AS ty,e.value IS NULL AS missing FROM jsonb_each('{"s":"str","n":2,"j":null,"a":[true,1],"o":{},"b":false}') e ORDER BY e.key;
+SELECT * FROM jsonb_each('{"number":12345678901234567890123456789.0100,"b":1,"a":"quote\"","b":{"x":true},"":"empty key"}');
+SELECT count(*) AS n FROM jsonb_each(NULL::jsonb);
+SELECT count(*) AS n FROM jsonb_each('{}');
+--error 22023
+SELECT * FROM jsonb_each('[]');
+--error 22023
+SELECT * FROM jsonb_each('null');
+CREATE TABLE field_sets(id int PRIMARY KEY,fields jsonb);
+INSERT INTO field_sets VALUES(1,'{"a":"hello","b":{"nested":1}}'),(2,'{}'),(3,NULL),(4,'{"z":null}');
+SELECT f.id,e.k,e.v,e.v IS NULL AS missing FROM field_sets f LEFT JOIN LATERAL jsonb_each(f.fields) e(k,v) ON true ORDER BY f.id,e.k;
+SELECT f.id,(SELECT count(e.value) FROM jsonb_each(f.fields) e) AS entries FROM field_sets f ORDER BY f.id;
+DROP TABLE field_sets;

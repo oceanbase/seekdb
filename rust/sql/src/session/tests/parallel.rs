@@ -55,12 +55,42 @@ fn parallel_debug_dispatches_only_one_copy_and_forwards_errors_and_notices() {
         query(&mut session, &format!("CREATE FUNCTION {name}(n int) RETURNS int LANGUAGE plpgsql PARALLEL {safety} AS $$ BEGIN RAISE NOTICE 'called'; RETURN 9 / n; END $$")).unwrap();
     }
     query(&mut session, "SET debug_parallel_query = on").unwrap();
-    query(
+    let text = query(
         &mut session,
         "EXPLAIN (VERBOSE, COSTS OFF) SELECT safe_fn(3)",
     )
     .unwrap();
     assert_eq!(count(), 0);
+    assert_eq!(session.drain_notices().count(), 0);
+    let text = text
+        .iter()
+        .map(|row| std::str::from_utf8(row[0].as_bytes().unwrap().unwrap()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(text[0], "Gather");
+    assert!(text.iter().any(|line| line.trim() == "Workers Planned: 1"));
+    assert!(!text.iter().any(|line| line.contains("Workers Launched")));
+
+    let json = query(
+        &mut session,
+        "EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF) SELECT safe_fn(3)",
+    )
+    .unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(session.drain_notices().count(), 1);
+    let json: serde_json::Value =
+        serde_json::from_slice(json[0][0].as_bytes().unwrap().unwrap()).unwrap();
+    let plan = &json[0]["Plan"];
+    assert_eq!(plan["Node Type"], "Gather");
+    assert_eq!(plan["Workers Planned"], 1);
+    assert_eq!(plan["Workers Launched"], 1);
+    assert_eq!(plan["Single Copy"], true);
+    let input = &plan["Plans"][0];
+    assert_eq!(input["Parent Relationship"], "Outer");
+    for node in [plan, input] {
+        assert_eq!(node["Actual Rows"].as_f64(), Some(1.0));
+        assert_eq!(node["Actual Loops"], 1);
+    }
+
     assert_eq!(
         query(&mut session, "SELECT safe_fn(3)").unwrap(),
         [vec![ScalarValue::bigint(3)]]

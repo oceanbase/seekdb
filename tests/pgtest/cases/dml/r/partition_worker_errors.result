@@ -1,0 +1,24 @@
+QUERY PLAN
+Sort
+  Sort Key: gw_1.v, sum((gw_1.k + gw_1.v))
+  ->  Finalize GroupAggregate
+        Group Key: gw_1.v
+        ->  Gather Merge
+              Workers Planned: 2
+              ->  Sort
+                    Sort Key: gw_1.v
+                    ->  Parallel Append
+                          ->  Partial HashAggregate
+                                Group Key: gw_1.v
+                                ->  Result
+                                      ->  Parallel Seq Scan on gw_b gw_1
+                          ->  Partial HashAggregate
+                                Group Key: gw.v
+                                ->  Result
+                                      ->  Parallel Seq Scan on gw_a gw
+                          ->  Partial HashAggregate
+                                Group Key: gw_2.v
+                                ->  Result
+                                      ->  Parallel Seq Scan on gw_c gw_2
+count
+6004

@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table detail (k int, note text);
+insert into detail values (null, 'unknown'),(2, 'first'),(2, 'second'),(9,'unmatched');
+explain (costs off)
+select * from (select 2 as id) keep
+ left join (detail d full join (select 2 as id) item on (d.k=item.id))
+ on (keep.id=coalesce(item.id,item.id));
+select * from (select 2 as id) keep
+ left join (detail d full join (select 2 as id) item on (d.k=item.id))
+ on (keep.id=coalesce(item.id,item.id)) order by note;
+select * from (select 7 as id) keep
+ left join (detail d full join (select 7 as id) item on (d.k=item.id))
+ on (keep.id=coalesce(item.id,item.id));
+select * from (select 7 as id) keep
+ left join (detail d full join (select 2 as id) item on (d.k=item.id))
+ on (keep.id=coalesce(item.id,item.id));
+select * from (select 7 as id) keep
+ left join (detail d full join (select 2 as id) item on (d.k=item.id))
+ on (keep.id=coalesce(item.id,7)) order by note;

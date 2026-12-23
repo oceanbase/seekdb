@@ -1,0 +1,18 @@
+QUERY PLAN
+Finalize Aggregate
+  ->  Gather
+        Workers Planned: 4
+        ->  Partial Aggregate
+              ->  Parallel Index Only Scan using w_idx on widx
+sum_plus_one
+495001
+sum_plus_one
+505994
+QUERY PLAN
+Finalize Aggregate
+  ->  Gather
+        Workers Planned: 4
+        ->  Partial Aggregate
+              ->  Parallel Seq Scan on widx
+sum_plus_one
+505994

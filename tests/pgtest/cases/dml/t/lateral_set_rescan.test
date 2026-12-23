@@ -1,0 +1,24 @@
+--disable_query_log
+create temp table src(k int, word name);
+insert into src select n%500, ('key'||(n%500)::text)::name from generate_series(1,1500) n;
+create index src_key on src(k);
+vacuum analyze src;
+create temp table args(id int,k int,other_key int);
+insert into args values (1,8,8),(2,9,8),(3,9,9),(4,9,null),(5,null,9),(6,800,12);
+analyze args;
+begin;
+set local enable_memoize = off;
+set local enable_bitmapscan = off;
+set local enable_sort = off;
+explain (costs off) select count(*) from args a cross join lateral (select * from src l where l.k=a.k except all select * from src r where r.k=a.other_key) s;
+select count(*) from args a cross join lateral (select * from src l where l.k=a.k except all select * from src r where r.k=a.other_key) s;
+select a.id,s.* from args a cross join lateral (select * from src l where l.k=a.k intersect select * from src r where r.k=a.other_key) s order by a.id;
+rollback;
+begin;
+set local enable_memoize = off;
+set local enable_bitmapscan = off;
+set local enable_hashagg = off;
+explain (costs off) select count(*) from args a cross join lateral (select * from src l where l.k=a.k except select * from src r where r.k=a.other_key) s;
+select count(*) from args a cross join lateral (select * from src l where l.k=a.k except select * from src r where r.k=a.other_key) s;
+select a.id,s.* from args a cross join lateral (select * from src l where l.k=a.k intersect all select * from src r where r.k=a.other_key) s order by a.id;
+rollback;

@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE source_fields(id int PRIMARY KEY, label text, meta jsonb);
+INSERT INTO source_fields VALUES(1,'one','{"k":"value"}');
+--delimiter //
+CREATE FUNCTION read_label(wanted int) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+    item public.source_fields%ROWTYPE;
+    other_item source_fields%ROWTYPE;
+BEGIN
+    IF item.id IS NOT NULL THEN RETURN 'unexpected'; END IF;
+    SELECT s.* INTO item FROM source_fields s WHERE s.id=wanted;
+    IF item.id IS NULL THEN RETURN 'absent'; END IF;
+    SELECT item.id AS a, item.label AS b, item.meta AS c INTO other_item;
+    SELECT s.* INTO item FROM source_fields s WHERE s.id=0;
+    IF item.id IS NOT NULL THEN RETURN 'stale'; END IF;
+    RETURN other_item.label || ':' || (other_item.meta->>'k');
+END;
+$$//
+--delimiter ;
+SELECT read_label(1) AS existing,read_label(2) AS missing;
+DROP FUNCTION read_label(int);
+DROP TABLE source_fields;

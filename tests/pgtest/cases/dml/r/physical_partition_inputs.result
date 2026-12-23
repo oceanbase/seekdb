@@ -1,0 +1,106 @@
+k	i	v	j
+2	0	2	2
+2	0	2	4
+8	0	8	8
+13	0	13	13
+QUERY PLAN
+Sort (actual rows=4.00 loops=1)
+  Output: l.k, l.i, r.v, r.j
+  Sort Key: l.k, r.v, r.j
+  Sort Method: heapsort  Memory: 1kB
+  ->  Hash Join (actual rows=4.00 loops=1)
+        Output: l.k, l.i, r.v, r.j
+        Hash Cond: (l.k = r.v)
+        Filter: (l.k = r.v)
+        ->  Result (actual rows=3.00 loops=1)
+              Filter: (l.i = 0)
+              Rows Removed by Filter: 3
+              ->  Append (actual rows=6.00 loops=1)
+                    Output: l.k, l.i
+                    ->  Seq Scan on public.pl_lo l_1 (actual rows=3.00 loops=1)
+                          Output: k, i
+                    ->  Seq Scan on public.pl_hi l_2 (actual rows=3.00 loops=1)
+                          Output: k, i
+        ->  Hash (actual rows=9.00 loops=1)
+              Output: r.j, r.v
+              ->  Append (actual rows=9.00 loops=1)
+                    Output: r.j, r.v
+                    ->  Seq Scan on public.pr_lo r_1 (actual rows=3.00 loops=1)
+                          Output: j, v
+                    ->  Seq Scan on public.pr_hi r_2 (actual rows=6.00 loops=1)
+                          Output: j, v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Filter":"(ALL (l.k <> r.j))","Node Type":"Result","Output":["l.k","l.i"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Append","Output":["l.k","l.i"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l_1","Node Type":"Seq Scan","Output":["k","i"],"Parent Relationship":"Member","Relation Name":"pl_lo","Schema":"public"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l_2","Node Type":"Seq Scan","Output":["k","i"],"Parent Relationship":"Member","Relation Name":"pl_hi","Schema":"public"}]},{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Hash","Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Append","Output":["r.j","r.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"r_1","Node Type":"Seq Scan","Output":["j","v"],"Parent Relationship":"Member","Relation Name":"pr_lo","Schema":"public"},{"Actual Loops":1,"Actual Rows":6.0,"Alias":"r_2","Node Type":"Seq Scan","Output":["j","v"],"Parent Relationship":"Member","Relation Name":"pr_hi","Schema":"public"}]}],"Subplan Name":"SubPlan all_1"}],"Rows Removed by Filter":6.0}],"Strategy":"Plain"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Filter":"(ALL (l.k <> r.v))","Node Type":"Result","Output":["l.k","l.i"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Append","Output":["l.k","l.i"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l_1","Node Type":"Seq Scan","Output":["k","i"],"Parent Relationship":"Member","Relation Name":"pl_lo","Schema":"public"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l_2","Node Type":"Seq Scan","Output":["k","i"],"Parent Relationship":"Member","Relation Name":"pl_hi","Schema":"public"}]},{"Actual Loops":1,"Actual Rows":8.0,"Node Type":"Hash","Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Append","Output":["r.j","r.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"r_1","Node Type":"Seq Scan","Output":["j","v"],"Parent Relationship":"Member","Relation Name":"pr_lo","Schema":"public"},{"Actual Loops":1,"Actual Rows":6.0,"Alias":"r_2","Node Type":"Seq Scan","Output":["j","v"],"Parent Relationship":"Member","Relation Name":"pr_hi","Schema":"public"}]}],"Subplan Name":"SubPlan all_1"}],"Rows Removed by Filter":5.0}],"Strategy":"Plain"}}]
+QUERY PLAN
+Result
+  Output: ROW(l.k, l.i)::pl, CASE WHEN (r.tableoid IS NOT NULL) THEN ROW(r.j, r.v)::pr ELSE NULL::pr END
+  ->  Sort
+        Output: NULL::pl, NULL::pr, l.k, r.v, r.j, l.i
+        Sort Key: l.k, r.v, r.j
+        ->  Hash Left Join
+              Output: NULL::pl, NULL::pr, l.k, r.v, r.j, l.i
+              Hash Cond: (l.k = r.v)
+              ->  Result
+                    Filter: (l.i = 0)
+                    ->  Append
+                          Output: l.k, l.i
+                          ->  Seq Scan on public.pl_lo l_1
+                                Output: k, i
+                          ->  Seq Scan on public.pl_hi l_2
+                                Output: k, i
+              ->  Hash
+                    Output: r.j, r.v
+                    ->  Append
+                          Output: r.j, r.v
+                          ->  Seq Scan on public.pr_lo r_1
+                                Output: j, v
+                          ->  Seq Scan on public.pr_hi r_2
+                                Output: j, v
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  Output: l.k, r.v
+  ->  Hash Join (actual rows=1.00 loops=1)
+        Output: l.k, r.v
+        Hash Cond: (l.k = r.v)
+        ->  Append (actual rows=1.00 loops=1)
+              Output: l.k, l.i
+              ->  Seq Scan on public.pl_lo l_1 (actual rows=1.00 loops=1)
+                    Output: k, i
+              ->  Seq Scan on public.pl_hi l_2 (never executed)
+                    Output: k, i
+        ->  Hash (actual rows=9.00 loops=1)
+              Output: r.j, r.v
+              ->  Append (actual rows=9.00 loops=1)
+                    Output: r.j, r.v
+                    ->  Seq Scan on public.pr_lo r_1 (actual rows=3.00 loops=1)
+                          Output: j, v
+                    ->  Seq Scan on public.pr_hi r_2 (actual rows=6.00 loops=1)
+                          Output: j, v
+QUERY PLAN
+Sort (actual rows=5.00 loops=1)
+  Output: l.k
+  Sort Key: l.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Result (actual rows=5.00 loops=1)
+        Output: l.k
+        SubPlan Filter: (r.v > l.k)
+        Filter: EXISTS(SubPlan exists_1)
+        Rows Removed by Filter: 1
+        ->  Append (actual rows=6.00 loops=1)
+              Output: l.k, l.i
+              ->  Seq Scan on public.pl_lo l_1 (actual rows=3.00 loops=1)
+                    Output: k, i
+              ->  Seq Scan on public.pl_hi l_2 (actual rows=3.00 loops=1)
+                    Output: k, i
+        SubPlan exists_1
+          ->  Materialize (actual rows=5.00 loops=6)
+                ->  Append (actual rows=9.00 loops=1)
+                      Output: r.j, r.v
+                      ->  Seq Scan on public.pr_lo r_1 (actual rows=3.00 loops=1)
+                            Output: j, v
+                      ->  Seq Scan on public.pr_hi r_2 (actual rows=6.00 loops=1)
+                            Output: j, v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":17.0,"Node Type":"Sort","Output":["l.k","r.v"],"Plans":[{"Actual Loops":1,"Actual Rows":17.0,"Disabled":true,"Join Filter":"(l.k < r.v)","Join Type":"Inner","Node Type":"Nested Loop","Output":["l.k","r.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Filter":"(l.i = 0)","Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Append","Output":["l.k","l.i"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l_1","Node Type":"Seq Scan","Output":["k","i"],"Parent Relationship":"Member","Relation Name":"pl_lo","Schema":"public"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l_2","Node Type":"Seq Scan","Output":["k","i"],"Parent Relationship":"Member","Relation Name":"pl_hi","Schema":"public"}]}],"Rows Removed by Filter":3.0},{"Actual Loops":3,"Actual Rows":9.0,"Node Type":"Append","Output":["r.j","r.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":3.0,"Alias":"r_1","Node Type":"Seq Scan","Output":["j","v"],"Parent Relationship":"Member","Relation Name":"pr_lo","Schema":"public"},{"Actual Loops":3,"Actual Rows":6.0,"Alias":"r_2","Node Type":"Seq Scan","Output":["j","v"],"Parent Relationship":"Member","Relation Name":"pr_hi","Schema":"public"}]}],"Rows Removed by Join Filter":10.0}],"Sort Key":["l.k","r.v"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":3}}]

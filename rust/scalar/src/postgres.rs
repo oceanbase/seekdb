@@ -15,10 +15,7 @@
 //! PostgreSQL diagnostics and positional array assignments.
 use super::{Error, ScalarValue};
 use charset::TextCollation;
-use sql_types::{
-    postgres::{Array, ArrayDimension},
-    Oid,
-};
+use sql_types::{postgres::Array, Oid};
 
 pub fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
     Ok(sql_function::conversion::postgres_text(value, source)?)
@@ -32,6 +29,14 @@ pub fn input(value: String, target: Oid, modifier: i32) -> Result<ScalarValue, E
 
 pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
+}
+
+/// PostgreSQL output functions differ from explicit text casts for booleans.
+pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, Error> {
+    if source == Oid::BOOL {
+        return Ok(if value.as_i64()? == Some(0) { "f" } else { "t" }.into());
+    }
+    render(value, source)
 }
 
 pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Error> {
@@ -49,150 +54,79 @@ pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Erro
     Ok(result)
 }
 
-pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Result<String, Error> {
-    let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
-        return Err(Error::TypeMismatch);
-    };
-    let mut escape = std::str::from_utf8(escape)
-        .map_err(|_| Error::InvalidText)?
-        .chars();
-    let marker = escape.next();
-    let invalid = || {
-        Error::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::INVALID_ESCAPE_SEQUENCE,
-            "invalid escape sequence",
-        )))
-    };
-    if escape.next().is_some() {
-        return Err(invalid());
-    }
-    let mut chars = std::str::from_utf8(pattern)
-        .map_err(|_| Error::InvalidText)?
-        .chars();
-    let mut out = String::from(r"\A");
-    while let Some(c) = chars.next() {
-        let literal = match c {
-            c if Some(c) == marker => chars.next().ok_or_else(invalid)?,
-            '%' => {
-                out.push_str(".*");
-                continue;
-            }
-            '_' => {
-                out.push('.');
-                continue;
-            }
-            c => c,
-        };
-        out.push_str(&regex::escape(literal.encode_utf8(&mut [0; 4])));
-    }
-    out.push_str(r"\z");
-    Ok(out)
-}
-
-pub(super) fn array_input_error(
-    error: sql_types::postgres::ArrayInputError,
-    input: String,
-) -> Error {
+/// Both array_agg and ARRAY(subquery) add a leading dimension when
+/// their input rows are arrays. Keep vector types as scalar elements.
+pub fn collect_array(items: Vec<Option<String>>, ty: Oid) -> Result<ScalarValue, Error> {
     use sql_error::{Diagnostic, SqlState};
-    use sql_types::postgres::ArrayInputError::*;
-    let report = match error {
-        Syntax => return Error::InvalidText,
-        Shape | Bounds => {
-            let mut report = Diagnostic::error(
-                SqlState::INVALID_TEXT_REPRESENTATION,
-                format!(r#"malformed array literal: "{input}""#),
-            );
-            report.detail = Some(
-                if error == Shape {
-                    "Multidimensional arrays must have sub-arrays with matching dimensions."
-                } else {
-                    "Specified array dimensions do not match array contents."
-                }
-                .into(),
-            );
-            report
-        }
-        Rank => Diagnostic::error(
-            SqlState::PROGRAM_LIMIT_EXCEEDED,
-            format!(
-                "number of array dimensions exceeds the maximum allowed ({})",
-                Array::MAX_DIMENSIONS
-            ),
-        ),
-        ReversedBounds => Diagnostic::error(
-            SqlState::ARRAY_SUBSCRIPT_ERROR,
-            "upper bound cannot be less than lower bound",
-        ),
-        UpperBound => Diagnostic::error(
-            SqlState::PROGRAM_LIMIT_EXCEEDED,
-            format!("array upper bound is too large: {}", i32::MAX),
-        ),
-        TooLarge => Diagnostic::error(
-            SqlState::PROGRAM_LIMIT_EXCEEDED,
-            format!(
-                "array size exceeds the maximum allowed ({})",
-                Array::MAX_ITEMS
-            ),
-        ),
-    };
-    Error::Function(Box::new(report))
-}
-
-pub(super) fn construct_array(
-    element: Oid,
-    values: Vec<Option<String>>,
-) -> Result<ScalarValue, Error> {
-    use sql_error::{Diagnostic, SqlState};
-    if element.array_element().is_none() {
-        return Ok(text(Array::vector(1, values).to_string()));
+    use sql_types::postgres::ArrayDimension;
+    if !ty.is_true_array() || items.is_empty() {
+        return Ok(text_array(items));
     }
-    let len = values.len();
-    let mut shape = None;
+    let error = |state, message: &'static str| Error::Function(Box::new(Diagnostic::error(state, message)));
+    let rows = i32::try_from(items.len()).map_err(|_| Error::ProgramLimit)?;
+    let mut dimensions = Vec::new();
     let mut elements = Vec::new();
-    for value in values {
-        let array = match value {
-            Some(input) => Array::parse(&input, element).ok_or(Error::InvalidText)?,
-            None => Array::default(),
-        };
-        let dimensions = shape.get_or_insert_with(|| array.dimensions.clone());
-        if *dimensions != array.dimensions {
-            return Err(Error::Function(Box::new(Diagnostic::error(
-                SqlState::ARRAY_SUBSCRIPT_ERROR,
-                "multidimensional arrays must have array expressions with matching dimensions",
-            ))));
+    for item in items {
+        let raw = item.ok_or_else(|| error(SqlState::NULL_VALUE_NOT_ALLOWED, "cannot accumulate null arrays"))?;
+        let part = Array::parse(&raw, ty).ok_or(Error::InvalidText)?;
+        if part.dimensions.is_empty() {
+            return Err(error(SqlState::ARRAY_SUBSCRIPT_ERROR, "cannot accumulate empty arrays"));
         }
-        elements.extend(array.elements);
-    }
-    let mut dimensions = shape.unwrap_or_default();
-    if !dimensions.is_empty() {
-        dimensions.insert(0, ArrayDimension { lower: 1, len });
-        let rank = dimensions.len();
-        let max = Array::MAX_DIMENSIONS;
-        if rank > max {
-            return Err(Error::Function(Box::new(Diagnostic::error(
-                SqlState::PROGRAM_LIMIT_EXCEEDED,
-                format!("number of array dimensions ({rank}) exceeds the maximum allowed ({max})"),
-            ))));
+        if dimensions.is_empty() {
+            if part.dimensions.len() >= Array::MAX_DIMENSIONS {
+                return Err(error(SqlState::PROGRAM_LIMIT_EXCEEDED, "number of array dimensions (7) exceeds the maximum allowed (6)"));
+            }
+            dimensions.push(ArrayDimension { lower: 1, len: rows });
+            dimensions.extend(part.dimensions);
+        } else if dimensions[1..] != part.dimensions {
+            return Err(error(SqlState::ARRAY_SUBSCRIPT_ERROR, "cannot accumulate arrays of different dimensionality"));
         }
+        elements.extend(part.elements);
     }
-    Ok(text(
-        Array::new(dimensions, elements)
-            .ok_or(Error::ProgramLimit)?
-            .to_string(),
-    ))
+    Ok(text(Array { dimensions, elements }.to_string()))
 }
 
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array::vector(1, elements).to_string())
 }
 
-/// Only a vector may grow. Buffer vector writes so extending both ends moves
-/// the old contents once. Higher ranks update fixed positions in row-major order.
+/// Apply procedural subscript assignments with the same bounds checks as SQL updates.
 pub fn assign_array(
     base: &ScalarValue,
     ty: Oid,
     max_bytes: usize,
     changes: impl Iterator<Item = Result<(Vec<ScalarValue>, ScalarValue), Error>>,
+) -> Result<ScalarValue, Error> {
+    use sql_types::postgres::{ArrayAxis, ArraySubscripts};
+    let mut result = base.clone();
+    for change in changes {
+        let (indices, value) = change?;
+        if indices.is_empty() || indices.len() > Array::MAX_DIMENSIONS {
+            return Err(Error::InvalidProgram);
+        }
+        let axes = [ArrayAxis::Index; Array::MAX_DIMENSIONS];
+        let spec = ArraySubscripts::new(&axes[..indices.len()]).ok_or(Error::InvalidProgram)?;
+        let mut keys = [0; Array::MAX_DIMENSIONS];
+        for (key, index) in keys.iter_mut().zip(&indices) {
+            *key = index.as_i64()?.ok_or_else(|| {
+                Error::Function(Box::new(sql_error::Diagnostic::error(
+                    sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+                    "array subscript in assignment must not be null",
+                )))
+            })?;
+        }
+        result = crate::subscript::assign(&result, ty, &spec, &keys[..indices.len()], value, max_bytes)?;
+    }
+    Ok(result)
+}
+
+/// Apply ordered writes to a one-dimensional array. Find the entire range
+/// before allocating the result so extending both ends moves old values once.
+pub(super) fn assign_array_1d(
+    base: &ScalarValue,
+    ty: Oid,
+    max_bytes: usize,
+    changes: impl Iterator<Item = Result<(ScalarValue, ScalarValue), Error>>,
 ) -> Result<ScalarValue, Error> {
     use sql_error::{Diagnostic, SqlState};
     let element = ty.array_element().ok_or(Error::InvalidProgram)?;
@@ -202,71 +136,38 @@ pub fn assign_array(
             ty,
         )
         .ok_or(Error::InvalidText)?,
-        None => Array::default(),
+        None => Array::vector(1, Vec::new()),
     };
-    let bounds_error = |message| {
-        Error::Function(Box::new(Diagnostic::error(
+    if array.dimensions.len() > 1 {
+        return Err(Error::Function(Box::new(Diagnostic::error(
             SqlState::ARRAY_SUBSCRIPT_ERROR,
-            message,
-        )))
-    };
-    let initial = i64::from(array.dimensions.first().map_or(1, |dim| dim.lower));
-    let mut lower = initial;
+            "wrong number of array subscripts",
+        ))));
+    }
+    let mut lower = i64::from(array.lower());
     let mut upper = lower + array.elements.len() as i64 - 1;
     let mut edits = Vec::new();
-    let mut rank = array.dimensions.len();
     for change in changes {
-        let (keys, value) = change?;
-        if keys.is_empty() || keys.len() > Array::MAX_DIMENSIONS {
-            return Err(Error::InvalidProgram);
-        }
-        let mut indices = [0; Array::MAX_DIMENSIONS];
-        for (index, key) in indices.iter_mut().zip(&keys) {
-            let n = key.as_i64()?.ok_or_else(|| {
-                Error::Function(Box::new(Diagnostic::error(
-                    SqlState::NULL_VALUE_NOT_ALLOWED,
-                    "array subscript in assignment must not be null",
-                )))
-            })?;
-            *index = i32::try_from(n).map_err(|_| Error::ProgramLimit)?;
-        }
-        let indices = &indices[..keys.len()];
-        if rank == 0 {
-            rank = indices.len();
-        } else if rank != indices.len() {
-            return Err(bounds_error("wrong number of array subscripts"));
-        }
-        let replacement = (!value.is_null())
-            .then(|| render(&value, element))
-            .transpose()?;
-        if rank > 1 {
-            if array.elements.is_empty() {
-                let dimensions = indices
-                    .iter()
-                    .map(|&lower| ArrayDimension { lower, len: 1 })
-                    .collect();
-                array = Array::new(dimensions, vec![replacement]).ok_or(Error::ProgramLimit)?;
-            } else {
-                let offset = array
-                    .offset(indices)
-                    .ok_or_else(|| bounds_error("array subscript out of range"))?;
-                array.elements[offset] = replacement;
-            }
-            continue;
-        }
-        let index = i64::from(indices[0]);
+        let (index, value) = change?;
+        let index = index.as_i64()?.ok_or_else(|| {
+            Error::Function(Box::new(Diagnostic::error(
+                SqlState::NULL_VALUE_NOT_ALLOWED,
+                "array subscript in assignment must not be null",
+            )))
+        })?;
         if upper < lower {
             (lower, upper) = (index, index);
         } else {
             lower = lower.min(index);
             upper = upper.max(index);
         }
-        edits.push((index, replacement));
+        let text = (!value.is_null())
+            .then(|| render(&value, element))
+            .transpose()?;
+        edits.push((index, text));
     }
-    if rank > 1 {
-        return Ok(text(array.to_string()));
-    }
-    const MAX_ITEMS: i64 = Array::MAX_ITEMS as i64;
+    // The PostgreSQL array limit is MaxAllocSize divided by sizeof(Datum).
+    const MAX_ITEMS: i64 = ((1 << 30) - 1) / 8;
     let count = upper - lower + 1;
     if count > MAX_ITEMS {
         return Err(Error::Function(Box::new(Diagnostic::error(
@@ -288,24 +189,122 @@ pub fn assign_array(
     let prefix = if array.elements.is_empty() {
         0
     } else {
-        (initial - lower) as usize
+        (i64::from(array.lower()) - lower) as usize
     };
     array.elements.resize_with(count, || None);
     array.elements.rotate_right(prefix);
-    array = Array::vector(
-        lower.try_into().map_err(|_| Error::ProgramLimit)?,
-        array.elements,
-    );
+    array = Array::vector(lower.try_into().map_err(|_| Error::ProgramLimit)?, array.elements);
     for (index, value) in edits {
         array.elements[(index - lower) as usize] = value;
     }
     Ok(text(array.to_string()))
 }
 
+/// Bound array arguments are stable across the rows of one execution.
+/// Keep the index out of the plan so rebinding cannot reuse an earlier set.
+#[derive(Default)]
+pub(super) struct ArrayMembership {
+    entries: std::cell::RefCell<std::collections::HashMap<usize, Members>>,
+}
+
+struct Members {
+    source: ScalarValue,
+    ty: Oid,
+    keys: std::collections::HashSet<String>,
+    has_null: bool,
+}
+
+impl ArrayMembership {
+    pub(super) fn lookup(
+        &self,
+        slot: usize,
+        ty: Oid,
+        array: &ScalarValue,
+        key: &ScalarValue,
+    ) -> Result<ScalarValue, Error> {
+        let Some(bytes) = array.as_bytes()? else {
+            return Ok(ScalarValue::NULL);
+        };
+        let mut entries = self.entries.borrow_mut();
+        // A nested execution can use the same slot with different parameters.
+        // Retaining the source also keeps shared byte storage alive.
+        let matches = entries.get(&slot).is_some_and(|entry| {
+            entry.ty == ty
+                && entry
+                    .source
+                    .as_bytes()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|old| std::ptr::eq(old, bytes) || old == bytes)
+        });
+        if !matches {
+            let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+            let values = Array::parse(literal, ty)
+                .ok_or(Error::InvalidText)?
+                .elements;
+            let has_null = values.iter().any(Option::is_none);
+            let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+            let keys = values.into_iter().flatten().map(|value| {
+                let key = Array::element_key(element, &value);
+                if key == value { value } else { key.to_owned() }
+            }).collect();
+            entries.insert(
+                slot,
+                Members {
+                    source: array.clone(),
+                    ty,
+                    keys,
+                    has_null,
+                },
+            );
+        }
+        let set = &entries[&slot];
+        membership_result(
+            ty,
+            key,
+            set.keys.is_empty() && !set.has_null,
+            set.has_null,
+            |item| set.keys.contains(item),
+        )
+    }
+}
+
+fn membership_result(
+    ty: Oid,
+    key: &ScalarValue,
+    empty: bool,
+    has_null: bool,
+    contains: impl FnOnce(&str) -> bool,
+) -> Result<ScalarValue, Error> {
+    if empty {
+        return Ok(ScalarValue::boolean(false));
+    }
+    if key.is_null() {
+        return Ok(ScalarValue::NULL);
+    }
+    let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+    // For numeric = ANY(integer[]), equality promotes the array elements
+    // to numeric. Only an exact integer can match a key in the cached set.
+    let matched = match (element, key.as_decimal()) {
+        (Oid::INT2 | Oid::INT4 | Oid::INT8, Ok(Some(value))) => value
+            .truncated_coefficient_i64(0)
+            .filter(|n| value.compare(&values::Decimal::from_integer((*n).into())).is_eq())
+            .is_some_and(|n| contains(&n.to_string())),
+        _ => contains(Array::element_key(element, &render(key, element)?)),
+    };
+    Ok(if matched {
+        ScalarValue::boolean(true)
+    } else if has_null {
+        ScalarValue::NULL
+    } else {
+        ScalarValue::boolean(false)
+    })
+}
+
 pub(super) fn array_access(
     ty: Oid,
     left: &ScalarValue,
-    keys: &[ScalarValue],
+    right: &ScalarValue,
     membership: bool,
 ) -> Result<ScalarValue, Error> {
     let Some(bytes) = left.as_bytes()? else {
@@ -313,66 +312,56 @@ pub(super) fn array_access(
     };
     let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
     let array = Array::parse(literal, ty).ok_or(Error::InvalidText)?;
-    let values = &array.elements;
+    if !membership && array.dimensions.len() > 1 { return Ok(ScalarValue::NULL); }
+    let lower = array.lower();
+    let values = array.elements;
     if membership {
-        let [right] = keys else {
-            return Err(Error::InvalidProgram);
-        };
-        if values.is_empty() {
-            return Ok(ScalarValue::bigint(0));
-        }
-        if right.is_null() {
-            return Ok(ScalarValue::NULL);
-        }
         let element = ty.array_element().ok_or(Error::InvalidProgram)?;
-        let needle = if let Ok(Some(bytes)) = right.as_bytes() {
-            std::str::from_utf8(bytes)
-                .map_err(|_| Error::InvalidText)?
-                .to_owned()
-        } else {
-            render(right, element)?
-        };
-        let needle = Array::element_key(element, &needle);
-        if values
-            .iter()
-            .flatten()
-            .any(|item| Array::element_key(element, item) == needle)
-        {
-            Ok(ScalarValue::bigint(1))
-        } else if values.iter().any(Option::is_none) {
-            Ok(ScalarValue::NULL)
-        } else {
-            Ok(ScalarValue::bigint(0))
-        }
+        membership_result(
+            ty,
+            right,
+            values.is_empty(),
+            values.iter().any(Option::is_none),
+            |needle| values.iter().flatten().any(|item| Array::element_key(element, item) == needle),
+        )
     } else {
-        let mut indices = [0; Array::MAX_DIMENSIONS];
-        if keys.len() > indices.len() {
-            return Err(Error::ProgramLimit);
-        }
-        for (index, key) in indices.iter_mut().zip(keys) {
-            let Some(n) = key.as_i64()? else {
-                return Ok(ScalarValue::NULL);
-            };
-            *index = i32::try_from(n).map_err(|_| Error::ProgramLimit)?;
-        }
-        let Some(offset) = array.offset(&indices[..keys.len()]) else {
+        let Some(index) = right.as_i64()? else {
+            return Ok(ScalarValue::NULL);
+        };
+        let Some(offset) = index
+            .checked_sub(i64::from(lower))
+            .and_then(|n| usize::try_from(n).ok())
+        else {
             return Ok(ScalarValue::NULL);
         };
         let Some(Some(value)) = values.get(offset) else {
             return Ok(ScalarValue::NULL);
         };
         match ty.array_element() {
-            Some(Oid::NUMERIC) => input(value.clone(), Oid::NUMERIC, -1),
             Some(Oid::FLOAT4) => Ok(ScalarValue::float(
                 value.parse().map_err(|_| Error::InvalidText)?,
             )),
             Some(Oid::FLOAT8) => Ok(ScalarValue::double(
                 value.parse().map_err(|_| Error::InvalidText)?,
             )),
-            Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS) => Ok(ScalarValue::bigint(
-                value.parse().map_err(|_| Error::InvalidText)?,
-            )),
+            Some(Oid::BOOL | Oid::NUMERIC | Oid::UUID | Oid::BYTEA | Oid::TID) => input(value.clone(), ty.array_element().unwrap(), -1),
+            Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS | Oid::REGTYPE) => Ok(
+                ScalarValue::bigint(value.parse().map_err(|_| Error::InvalidText)?),
+            ),
             _ => Ok(text(value.clone())),
         }
+    }
+}
+
+use values::ScalarValueView;
+pub(super) fn jsonb_bytes(value: ScalarValueView<'_>) -> Option<&[u8]> {
+    match value {
+        ScalarValueView::Text {
+            bytes, declaration, ..
+        }
+        | ScalarValueView::Binary {
+            bytes, declaration, ..
+        } if declaration.oid() == Oid::JSONB => Some(bytes),
+        _ => None,
     }
 }

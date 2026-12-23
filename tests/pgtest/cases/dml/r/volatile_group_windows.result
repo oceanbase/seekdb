@@ -1,0 +1,17 @@
+count	count	row_number
+3	3	1
+last_value
+6
+sum	sum	row_number
+1	2	1
+last_value
+2
+g	count	sum
+1	2	2
+2	1	3
+last_value
+6
+count	count	row_number
+0	3	1
+last_value
+6

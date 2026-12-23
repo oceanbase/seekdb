@@ -1,0 +1,47 @@
+--disable_query_log
+CREATE TABLE items(k int PRIMARY KEY,v int);
+CREATE INDEX by_value ON items(v);
+INSERT INTO items VALUES(1,10),(2,20);
+--delimiter //
+CREATE FUNCTION modify_item() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF pg_trigger_depth() = 1 THEN
+    IF TG_OP='DELETE' THEN
+      UPDATE items SET v=30 WHERE k=OLD.k;
+    ELSIF NEW.v=11 THEN
+      UPDATE items SET v=12 WHERE k=OLD.k;
+    ELSIF NEW.v=13 THEN
+      DELETE FROM items WHERE k=OLD.k;
+    ELSIF NEW.v=14 THEN
+      BEGIN
+        UPDATE items SET v=15 WHERE k=OLD.k;
+        RAISE EXCEPTION 'undo inner update';
+      EXCEPTION WHEN others THEN
+        NEW.v := 16;
+      END;
+    ELSIF NEW.v=17 THEN
+      UPDATE items SET v=18 WHERE k=OLD.k;
+      RETURN NULL;
+    END IF;
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER revise BEFORE UPDATE OR DELETE ON items FOR EACH ROW EXECUTE FUNCTION modify_item();
+--error 27000
+UPDATE items SET v=11 WHERE k=1;
+--error 27000
+DELETE FROM items WHERE k=1;
+--error 27000
+UPDATE items SET v=13 WHERE k=1;
+SELECT * FROM items ORDER BY k;
+UPDATE items SET v=14 WHERE k=1 RETURNING *;
+UPDATE items SET v=17 WHERE k=1;
+--kill
+--start
+SELECT * FROM items ORDER BY k;
+SELECT * FROM items WHERE v=18;
+DROP TABLE items;
+DROP FUNCTION modify_item();

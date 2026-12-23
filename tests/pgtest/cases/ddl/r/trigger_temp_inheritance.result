@@ -1,0 +1,32 @@
+tbl	k	before_n	after_n
+dst	1	10	110
+dst	2	20	120
+dst	3	30	130
+extra_dst	1	11	111
+extra_dst	2	21	121
+extra_dst	3	31	131
+rel	k	n
+dst	4	45
+extra_dst	4	46
+dst	1	115
+extra_dst	1	116
+dst	2	125
+extra_dst	2	126
+dst	3	135
+extra_dst	3	136
+tbl	k	before_n	after_n
+dst	1	110	115
+dst	2	120	125
+dst	3	130	135
+dst	4	40	45
+extra_dst	1	111	116
+extra_dst	2	121	126
+extra_dst	3	131	136
+extra_dst	4	41	46
+k	n	note
+1	111	a
+2	121	b
+3	131	c
+4	41	d
+count
+6

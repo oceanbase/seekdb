@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TEMP TABLE many_keys(v int);
+CREATE TEMP TABLE few_keys(k int);
+INSERT INTO many_keys SELECT i FROM generate_series(1,100) AS g(i);
+INSERT INTO many_keys VALUES (1), (NULL), (NULL);
+INSERT INTO few_keys VALUES (1),(1),(1),(3),(NULL);
+ANALYZE many_keys;
+ANALYZE few_keys;
+EXPLAIN (COSTS OFF) SELECT v FROM many_keys INTERSECT ALL SELECT k FROM few_keys;
+SELECT v FROM many_keys INTERSECT ALL SELECT k FROM few_keys ORDER BY 1;
+SELECT k FROM few_keys INTERSECT SELECT v FROM many_keys ORDER BY 1;
+SELECT k FROM few_keys EXCEPT ALL SELECT v FROM many_keys ORDER BY 1;
+SET enable_hashagg TO off;
+EXPLAIN (COSTS OFF) SELECT v FROM many_keys INTERSECT SELECT k FROM few_keys;
+SELECT v FROM many_keys INTERSECT ALL SELECT k FROM few_keys ORDER BY 1;
+RESET enable_hashagg;

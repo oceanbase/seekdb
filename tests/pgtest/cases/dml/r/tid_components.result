@@ -1,0 +1,12 @@
+pg_typeof	pg_typeof
+bigint	integer
+t	tid_block	tid_offset	?column?	?column?	bttidcmp
+(0,1)	0	1	f	t	-1
+(0,2)	0	2	f	t	0
+(1,0)	1	0	t	t	1
+(4294967295,65535)	4294967295	65535	t	f	1
+NULL	NULL	NULL	NULL	NULL	NULL
+min	max
+(1,2)	(65535,5)
+min	max
+NULL	NULL

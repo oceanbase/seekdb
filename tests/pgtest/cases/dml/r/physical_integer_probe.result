@@ -1,0 +1,81 @@
+k	v
+1	11
+1	11
+2	NULL
+3	NULL
+4	44
+NULL	NULL
+QUERY PLAN
+Result
+  Output: d.k, (SubPlan expr_1).col1
+  ->  Seq Scan on pg_temp.dr d
+        Output: d.k, d.b
+  SubPlan expr_1
+    ->  Scalar Lookup
+          Output: i.v
+          Strategy: Single Row
+          Probe Cond: (i.k = d.k)
+          ->  Seq Scan on pg_temp.lk i
+                Output: i.k, i.v
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"d","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"dr"},{"Actual Loops":6,"Actual Rows":0.6666666666666666,"Cache Hits":5,"Cache Misses":1,"Cache Overflows":0,"Node Type":"Scalar Lookup","Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"i","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"lk"}],"Probe Cond":"(i.k = d.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}]}}]
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Filter: (d.k = 2)
+  Rows Removed by Filter: 5
+  ->  Seq Scan on dr d (actual rows=6.00 loops=1)
+  SubPlan expr_1
+    ->  Scalar Lookup (actual rows=1.00 loops=1)
+          Strategy: Single Row
+          Probe Cond: (i.k = d.k)
+          Hits: 0  Misses: 1  Overflows: 0
+          ->  Seq Scan on lk i (actual rows=4.00 loops=1)
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Filter: (d.k = 3)
+  Rows Removed by Filter: 5
+  ->  Seq Scan on dr d (actual rows=6.00 loops=1)
+  SubPlan expr_1
+    ->  Scalar Lookup (actual rows=0.00 loops=1)
+          Strategy: Single Row
+          Probe Cond: (i.k = d.k)
+          Hits: 0  Misses: 1  Overflows: 0
+          ->  Seq Scan on lk i (actual rows=4.00 loops=1)
+QUERY PLAN
+Result (actual rows=6.00 loops=1)
+  ->  Seq Scan on dr d (actual rows=6.00 loops=1)
+  SubPlan expr_1
+    ->  Scalar Lookup (never executed)
+          Strategy: Single Row
+          Probe Cond: (i.k = d.k)
+          ->  Seq Scan on lk i (never executed)
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+        ->  Seq Scan on dr d (actual rows=1.00 loops=1)
+        SubPlan expr_1
+          ->  Scalar Lookup (actual rows=1.00 loops=1)
+                Strategy: First Match
+                Probe Cond: (i.k = (d.k + 1))
+                Hits: 0  Misses: 1  Overflows: 0
+                ->  Seq Scan on lk i (actual rows=4.00 loops=1)
+k	matched
+1	t
+1	t
+2	t
+3	f
+4	t
+NULL	f
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"d","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"dr"},{"Actual Loops":6,"Actual Rows":0.6666666666666666,"Node Type":"Exists Probe","Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"i","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"lk"}]}],"Probe Cond":"(i.k = d.k)","Strategy":"Hash Inner","Subplan Name":"SubPlan exists_1"}]}}]
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Filter: (d.k IS NULL)
+  Rows Removed by Filter: 5
+  ->  Seq Scan on dr d (actual rows=6.00 loops=1)
+  SubPlan exists_1
+    ->  Exists Probe (actual rows=0.00 loops=1)
+          Strategy: Hash Inner
+          Probe Cond: (i.k = d.k)
+          ->  Hash (never executed)
+                ->  Seq Scan on lk i (never executed)

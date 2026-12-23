@@ -1,0 +1,28 @@
+QUERY PLAN
+Update on copy_rows
+  ->  Result
+        ->  Nested Loop
+              Filter: (copy_rows_1.id = copy_rows.id)
+              ->  Seq Scan on copy_rows
+              ->  Index Scan using copy_rows_pkey on copy_rows copy_rows_1
+                    Index Cond: (id = copy_rows.id)
+id	points	points
+1	13	9
+2	10	6
+id	points	points
+1	14	13
+2	11	10
+QUERY PLAN
+Update on pairs dst
+  ->  Nested Loop
+        Filter: (dst.k = rhs.k)
+        ->  Seq Scan on pairs dst
+        ->  Materialize
+              ->  Seq Scan on pairs rhs
+k	v	v
+2	11	10
+4	31	30
+k	v
+2	11
+4	31
+NULL	20

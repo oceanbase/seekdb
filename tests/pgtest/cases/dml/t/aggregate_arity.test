@@ -1,0 +1,15 @@
+--disable_query_log
+BEGIN;
+CREATE FUNCTION ar_inc(int8) RETURNS int8 LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1 + 1';
+CREATE FUNCTION ar_add(int8,int8,int8) RETURNS int8 LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1 + $2 + $3';
+CREATE FUNCTION ar_sub(int8,int8,int8) RETURNS int8 LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1 - $2 - $3';
+CREATE AGGREGATE ar_total(*) (sfunc=ar_inc,stype=int8,initcond='0');
+CREATE AGGREGATE ar_old(basetype='ANY',sfunc1=ar_inc,stype1=int8,initcond1='0');
+CREATE AGGREGATE ar_total(int8,int8) (sfunc=ar_add,stype=int8,initcond='0',msfunc=ar_add,minvfunc=ar_sub,mstype=int8,minitcond='0');
+CREATE TEMP TABLE ar_pairs (x int8, y int8);
+INSERT INTO ar_pairs VALUES (1,2),(2,NULL),(3,4),(4,0),(5,6);
+SELECT ar_total(*),ar_old(*),ar_total(x,y),ar_total(*) FILTER (WHERE y>0),ar_total(x,12/y) FILTER (WHERE y>0) FROM ar_pairs;
+SELECT ar_total(*) FROM ar_pairs;
+SELECT ar_total(*),ar_total(x,y) FROM ar_pairs WHERE false;
+SELECT x,ar_total(*) OVER w,ar_total(x,y) OVER w,ar_total(x,12/y) FILTER (WHERE y>0) OVER w FROM ar_pairs WINDOW w AS (ORDER BY x ROWS 1 PRECEDING) ORDER BY x;
+ROLLBACK;

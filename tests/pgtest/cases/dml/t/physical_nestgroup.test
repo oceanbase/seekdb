@@ -1,0 +1,21 @@
+--disable_query_log
+begin;
+create temp table nout(i int primary key);
+--delimiter //
+CREATE FUNCTION trace_nested(cmd text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  FOR line IN EXECUTE cmd LOOP
+    RETURN NEXT line;
+  END LOOP;
+END;
+$$//
+--delimiter ;
+select * from trace_nested('explain(costs off) insert into nout values(1)');
+select count(*) from nout;
+select * from trace_nested('explain(costs off,analyze,timing off,buffers off,summary off) with a as (insert into nout values(1) returning i) select * from a');
+select count(*) from nout;
+select * from trace_nested('explain(costs off,format json) select i from nout');
+select * from trace_nested('explain(costs off,format json,analyze,timing off,buffers off,summary off) insert into nout values(2) returning i');
+select * from nout order by i;
+rollback;

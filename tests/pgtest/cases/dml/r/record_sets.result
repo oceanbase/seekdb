@@ -1,0 +1,45 @@
+k
+(1.00,x)
+k
+(1,x)
+(1,y)
+(1.0,z)
+(,)
+NULL
+k
+(1.00,x)
+(,)
+NULL
+k
+(1.00,x)
+(1.00,x)
+(,)
+NULL
+k
+(1,y)
+k
+(1.00,x)
+(1,y)
+NULL
+k
+(1.0,x)
+QUERY PLAN
+HashAggregate
+  Group Key: a.k
+  Filter: (a.k *= ROW('1.0'::numeric, 'x'::text)::score)
+  ->  Append
+        ->  Seq Scan on a
+        ->  Seq Scan on b
+QUERY PLAN
+Subquery Scan on s
+  Filter: (s.k *= ROW('1.0'::numeric, 'x'::text)::score)
+  ->  HashSetOp Intersect All
+        ->  Append
+              ->  Seq Scan on a
+              ->  Seq Scan on b
+QUERY PLAN
+Append
+  ->  Seq Scan on a
+        Filter: (k *= ROW('1.0'::numeric, 'x'::text)::score)
+  ->  Seq Scan on b
+        Filter: (k *= ROW('1.0'::numeric, 'x'::text)::score)

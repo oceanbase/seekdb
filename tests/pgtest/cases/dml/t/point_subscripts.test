@@ -1,0 +1,17 @@
+--disable_query_log
+create temp table coord (p point);
+insert into coord values(NULL),('(10,10)'),('(NaN,Infinity)');
+select p,p[0],p[1],p[2],p[-1],p[1][1] from coord;
+select p[:] from coord where p is null;
+--error 0A000
+select p[:] from coord where p is not null;
+insert into coord(p[1]) values(2) returning *;
+update coord set p[0]=NULL returning *;
+update coord set p[0]=-10,p[1]=1.5 where p::text='(10,10)' returning *;
+--error 2202E
+update coord set p[3]=3 where p is not null returning *;
+--error 22004
+update coord set p[NULL]=3 returning *;
+--error 0A000
+update coord set p[0:1]='(1,2)' returning *;
+drop table coord;

@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT k,v,sum(v) OVER(PARTITION BY k ORDER BY v) AS n, count(*) OVER(PARTITION BY k ORDER BY v) AS c,json_agg(v) OVER(PARTITION BY k ORDER BY v) AS a FROM (VALUES(1,1),(1,2),(1,2),(2,1),(2,NULL::int)) t(k,v) ORDER BY k,v;
+SELECT i,json_object_agg_unique_strict(i,NULL) OVER(ORDER BY i) AS dropped FROM generate_series(1,3) g(i) ORDER BY i;
+SELECT g,json_object_agg(k,v) OVER(ORDER BY g) AS raw,jsonb_object_agg(k,v) OVER(ORDER BY g) AS norm FROM (VALUES (1,'a',1),(1,'a',2),(1,'b',5),(2,'b',6),(3,'a',7)) t(g,k,v) ORDER BY g;
+--error 22030
+SELECT i,json_object_agg_unique_strict(k,v) OVER(ORDER BY i) AS pairs FROM (VALUES (1,'a',NULL::int),(2,'a',1)) t(i,k,v);
+SELECT n,s,c FROM (SELECT n,sum(n) OVER(ORDER BY n) AS s,count(*) OVER(ORDER BY n) AS c FROM generate_series(1,1200) g(n)) t WHERE n IN (1,1023,1024,1025,1200) ORDER BY n;

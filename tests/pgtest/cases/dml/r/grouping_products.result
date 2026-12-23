@@ -1,0 +1,36 @@
+a	b	mask	count
+1	5	0	1
+1	6	0	1
+2	5	0	1
+NULL	5	0	1
+1	NULL	1	2
+2	NULL	1	1
+NULL	NULL	1	1
+NULL	5	2	3
+NULL	6	2	1
+NULL	NULL	3	4
+a	count
+1	2
+2	1
+NULL	1
+NULL	4
+NULL	4
+a	b	count
+1	5	1
+1	6	1
+2	5	1
+NULL	5	1
+NULL	NULL	4
+a	b	mask	count
+1	5	0	1
+1	6	0	1
+2	5	0	1
+NULL	5	0	1
+1	NULL	1	2
+2	NULL	1	1
+NULL	NULL	1	1
+NULL	NULL	3	4
+count
+4
+count
+0

@@ -1,0 +1,20 @@
+--disable_query_log
+select concat(variadic array[true,false,null]) as flags, format('%s,%s,%L',variadic array[true,false,null]) as args, format('%s,%s',variadic array[true,false]::text[]) as words;
+select concat_ws('-',variadic array[[1,2],[3,4]]) as flat,format('hi',variadic null::int[]) as no_args;
+select jsonb_build_array(variadic array[1,2,null]) as numbers,jsonb_build_object(variadic array['k','v']) as object_value;
+select format(string_agg('%s',',' order by n),variadic array_agg(n order by n)) as combined from generate_series(1,6) as r(n);
+--error 42804
+select concat(variadic 1);
+--error 42883
+select concat('x',variadic array[1,2]);
+--error 42883
+select length(variadic array[1,2]);
+create table vararg_values(k int, v int[]);
+insert into vararg_values values (1,'{1,NULL,3}'), (2,'{}'),(3,NULL);
+create view arg_view as select k,concat_ws('-',variadic v) as rendered, concat(v) as direct from vararg_values;
+--kill
+--start
+select rendered,direct,k from arg_view order by k;
+select pg_get_viewdef('arg_view',true) like '%VARIADIC v)%' as marked;
+drop view arg_view;
+drop table vararg_values;

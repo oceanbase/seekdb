@@ -97,6 +97,18 @@ impl OwnedRecord for Statistics {
     }
 }
 
+impl OwnedRecord for ForeignServer {
+    fn owner(&self) -> Option<Oid> {
+        Some(self.srvowner)
+    }
+}
+
+impl OwnedRecord for ForeignDataWrapper {
+    fn owner(&self) -> Option<Oid> {
+        Some(self.fdwowner)
+    }
+}
+
 impl OwnedRecord for Publication {
     fn owner(&self) -> Option<Oid> {
         Some(self.pubowner)
@@ -185,7 +197,21 @@ impl DatabaseCatalog<'_> {
             if source < Oid(FIRST) {
                 return Err(Error::PinnedOwnership("drop", read.require::<Role>(source)?.rolname).into());
             }
-            let (owners, mut grants) = read.drop_owned_dependencies(source)?;
+            let (owners, mut grants, policies) = read.drop_owned_dependencies(source)?;
+            for edge in policies {
+                let old = read.require::<Policy>(edge.objid)?;
+                edit.lock_relation_path(read.require::<Class>(old.polrelid)?, AccessExclusive)?;
+                writer.remove(&edge)?;
+                let members = old.polroles.trim_matches(['{', '}']).split(',')
+                    .filter(|s| *s != source.to_string()).collect::<Vec<_>>();
+                if members.is_empty() {
+                    roots.insert(ObjectAddress::whole(Policy::DEF.oid, old.oid));
+                } else {
+                    let mut new = old.clone();
+                    new.polroles = format!("{{{}}}", members.join(","));
+                    writer.change(Some(&old), Some(&new))?;
+                }
+            }
             for (object, edge) in owners {
                 grants.remove(&object);
                 if self.lock_owned_for_drop(tx, &edit, object, edge)? {
@@ -246,7 +272,8 @@ impl DatabaseCatalog<'_> {
 impl Reader<'_> {
     fn drop_owned_dependencies(
         self, source: Oid,
-    ) -> Result<(BTreeMap<ObjectAddress, i64>, BTreeSet<ObjectAddress>), Error> {
+    ) -> Result<(BTreeMap<ObjectAddress, i64>, BTreeSet<ObjectAddress>, Vec<SharedDependency>), Error> {
+        let mut policies = Vec::new();
         let mut owners = BTreeMap::new();
         let mut grants = BTreeSet::new();
         for edge in self.all::<SharedDependency>()? {
@@ -261,10 +288,11 @@ impl Reader<'_> {
                 "o" if database => {} // DROP OWNED never drops a database.
                 "o" => { owners.insert(object, edge._key); }
                 "a" => { grants.insert(object); }
+                "r" if edge.classid == Policy::DEF.oid => policies.push(edge),
                 _ => return Err(Error::InvalidCatalog),
             }
         }
-        Ok((owners, grants))
+        Ok((owners, grants, policies))
     }
 }
 
@@ -274,6 +302,7 @@ impl CatalogEdit<'_> {
         let read = writer.read;
         let id = object.object_id;
         match object.class_id {
+            kind if kind == Policy::DEF.oid && target.is_none() => {}
             kind if kind == Class::DEF.oid => {
                 // REASSIGN has already checked privileges for the selected source
                 // roles. Open the selected relation by OID, even if it changed owners.
@@ -310,7 +339,8 @@ impl CatalogEdit<'_> {
                 }
             }
             kind if kind == Extension::DEF.oid => {
-                let old = self.lock_extension(id)?;
+                let old = read.require::<Extension>(id)?;
+                self.lock_extension(&old)?;
                 if let Some(owner) = target {
                     let mut next = old.clone();
                     next.extowner = owner;
@@ -365,6 +395,24 @@ impl CatalogEdit<'_> {
                     let mut next = row.clone();
                     writer.pin_owner(owner)?;
                     next.stxowner = owner;
+                    writer.change_owned(Some(&row), Some(&next))?;
+                }
+            }
+            kind if kind == ForeignServer::DEF.oid => {
+                let row = read.require::<ForeignServer>(id)?;
+                self.lock_record(&row, ObjectLockKind::SchemaMember, AccessExclusive)?;
+                if let Some(owner) = target {
+                    let mut next = row.clone();
+                    next.srvowner = owner;
+                    writer.change_owned(Some(&row), Some(&next))?;
+                }
+            }
+            kind if kind == ForeignDataWrapper::DEF.oid => {
+                let row = read.require::<ForeignDataWrapper>(id)?;
+                self.lock_record(&row, ObjectLockKind::SchemaMember, AccessExclusive)?;
+                if let Some(owner) = target {
+                    let mut next = row.clone();
+                    next.fdwowner = owner;
                     writer.change_owned(Some(&row), Some(&next))?;
                 }
             }

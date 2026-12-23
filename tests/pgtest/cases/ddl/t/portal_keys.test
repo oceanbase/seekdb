@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE ck(a int, b int, PRIMARY KEY (a,b));
+INSERT INTO ck VALUES (1,4),(1,7),(2,1),(3,2);
+CREATE SEQUENCE ck_ticks;
+BEGIN;
+DECLARE scrolling SCROLL CURSOR FOR SELECT b FROM ck WHERE a = 1 ORDER BY b;
+FETCH LAST FROM scrolling;
+FETCH RELATIVE 0 FROM scrolling;
+FETCH ABSOLUTE 1 FROM scrolling;
+FETCH NEXT FROM scrolling;
+--delimiter //
+DO $$
+DECLARE c refcursor := 'ck_probe';
+BEGIN
+  OPEN c NO SCROLL FOR SELECT b,nextval('ck_ticks') AS n FROM ck WHERE a = 1 ORDER BY b DESC;
+  c := 'ck_point';
+  OPEN c NO SCROLL FOR SELECT b FROM ck WHERE a=1 AND b=4;
+END $$//
+--delimiter ;
+INSERT INTO ck VALUES(1,6);
+FETCH NEXT FROM ck_probe;
+SELECT currval('ck_ticks') AS calls;
+FETCH NEXT FROM ck_probe;
+FETCH NEXT FROM ck_point;
+CLOSE ALL;
+--error 34000
+FETCH NEXT FROM ck_probe;
+ROLLBACK;
+DROP SEQUENCE ck_ticks;
+DROP TABLE ck;

@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TEMP TABLE requests (a int, b int, c int, d int);
+CREATE TEMP TABLE queue (a int, b int, c int, d int);
+CREATE TEMP TABLE worklog (ab int, cd int);
+INSERT INTO queue VALUES(1,0,3,2),(2,1,3,1),(3,0,1,0);
+INSERT INTO requests VALUES(1,7,5,1),(2,6,3,2),(3,4,4,4);
+INSERT INTO worklog VALUES(8,4),(8,4),(8,1),(7,0);
+EXPLAIN (verbose, costs off)
+MERGE INTO queue o
+USING (SELECT *, (SELECT count(*) FROM worklog w
+                   WHERE w.ab = i.a + i.b
+                     AND w.cd = i.c - i.d) hits
+         FROM requests i) i
+ON o.a = i.a AND o.b <= i.hits
+WHEN MATCHED AND o.c >= i.hits THEN
+  UPDATE SET (b, c) = (SELECT i.b, i.hits);
+MERGE INTO queue o
+USING (SELECT *, (SELECT count(*) FROM worklog w
+                   WHERE w.ab = i.a + i.b
+                     AND w.cd = i.c - i.d) hits
+         FROM requests i) i
+ON o.a = i.a AND o.b <= i.hits
+WHEN MATCHED AND o.c >= i.hits THEN
+  UPDATE SET (b, c) = (SELECT i.b, i.hits);
+SELECT * FROM queue ORDER BY a;

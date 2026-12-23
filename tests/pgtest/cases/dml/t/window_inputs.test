@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TEMP TABLE w_l(k bigint, n int);
+CREATE TEMP TABLE w_r(k bigint, v int);
+INSERT INTO w_l VALUES (1,1),(1,2),(2,3),(3,4),(NULL,5);
+INSERT INTO w_r VALUES (1,10),(1,11),(2,12),(NULL,13);
+SELECT l.n,r.v,count(*) OVER (PARTITION BY l.k) c
+ FROM w_l l LEFT JOIN w_r r ON TRUE WHERE l.k=r.k ORDER BY l.n,r.v;
+SELECT l.n,r.v,count(*) OVER (PARTITION BY l.k) c
+ FROM w_l l LEFT JOIN w_r r ON l.k=r.k ORDER BY l.n,r.v;
+SELECT l.n,count(*) OVER () c
+ FROM w_l l LEFT JOIN w_r r ON l.k=r.k WHERE r.k IS NULL ORDER BY l.n;
+SELECT * FROM (SELECT ntile(s.b) OVER () n FROM (SELECT (SELECT 2) b) s) t WHERE n=1;
+SELECT * FROM (SELECT ntile(s.b) OVER () n FROM (SELECT (SELECT NULL::integer) b) s) t WHERE n=1;

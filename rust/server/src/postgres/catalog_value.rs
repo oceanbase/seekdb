@@ -17,11 +17,30 @@
 use bytes::{BufMut, BytesMut};
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
-use sql_types::postgres::Oid;
+use sql_types::postgres::integer;
 use std::error::Error;
 
-use sql_types::postgres::{Array, ArrayDimension};
-use super::numeric::Numeric;
+#[derive(Debug)]
+pub(super) struct NativeText<'a>(pub &'a [u8]);
+
+impl ToSql for NativeText<'_> {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.extend_from_slice(self.0);
+        Ok(IsNull::No)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::TEXT
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for NativeText<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        let len = self.0.iter().position(|b| *b == 0).unwrap_or(self.0.len());
+        out.extend_from_slice(&self.0[..len]);
+        Ok(IsNull::No)
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct InternalChar(pub u8);
@@ -40,6 +59,105 @@ impl ToSql for InternalChar {
 impl ToSqlText for InternalChar {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
         values::write_postgres_char(out, self.0)?;
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ClockField(pub sql_types::postgres::time::Time);
+
+impl ToSql for ClockField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_i64(self.0.micros);
+        if let Some(east) = self.0.east {
+            // The wire format uses seconds west of UTC.
+            out.put_i32(-east);
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::TIME | Type::TIMETZ)
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for ClockField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.extend_from_slice(self.0.to_string().as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct IntervalField(pub pg_interval::Interval);
+
+impl ToSql for IntervalField {
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Encoded {
+        ToSql::to_sql(&self.0, ty, out)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::INTERVAL
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for IntervalField {
+    fn to_sql_text(&self, _ty: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        let text = sql::interval::format(self.0, &options.interval_style);
+        out.extend_from_slice(text.as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct JsonField<'a>(pub &'a str);
+
+impl ToSql for JsonField<'_> {
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Encoded {
+        if *ty == Type::JSONB {
+            out.put_u8(1);
+        }
+        out.put_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::JSON | Type::JSONB)
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for JsonField<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.put_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct UuidField(pub sql_types::postgres::Uuid);
+
+impl ToSql for UuidField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::UUID
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for UuidField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.put_slice(self.0.hyphenated().encode_lower(&mut [0; 36]).as_bytes());
         Ok(IsNull::No)
     }
 }
@@ -96,6 +214,28 @@ impl ToSqlText for PointField {
 }
 
 #[derive(Debug)]
+pub(super) struct DateField(pub sql_types::postgres::DateValue);
+
+impl ToSql for DateField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_i32(self.0.wire_days());
+        Ok(IsNull::No)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::DATE
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for DateField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        let style = sql_types::postgres::DateStyle::parse(&options.date_style);
+        out.put_slice(self.0.text(style).as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct MoneyField(pub i64);
 
 impl ToSql for MoneyField {
@@ -119,6 +259,10 @@ impl ToSqlText for MoneyField {
 #[derive(Debug)]
 pub(super) struct SystemId(pub i64);
 
+fn is_unsigned_id(ty: &Type) -> bool {
+    *ty == Type::XID8 || ty.oid() == sql_types::Oid::OID8.0
+}
+
 impl SystemId {
     pub fn decode(ty: &Type, bytes: &[u8], binary: bool) -> Option<i64> {
         if *ty == Type::PG_LSN {
@@ -131,7 +275,10 @@ impl SystemId {
             return Some(value.packed());
         }
         if binary {
-            let len = match *ty { Type::TID => 6, Type::XID8 => 8, _ => 4 };
+            if is_unsigned_id(ty) {
+                return Some(integer::pack_unsigned(u64::from_be_bytes(bytes.try_into().ok()?)));
+            }
+            let len = if *ty == Type::TID { 6 } else { 4 };
             if bytes.len() != len {
                 return None;
             }
@@ -142,9 +289,6 @@ impl SystemId {
         let s = std::str::from_utf8(bytes).ok()?;
         if *ty == Type::TID {
             return Some(sql_types::postgres::TupleId::parse(s)?.packed());
-        }
-        if *ty == Type::XID8 {
-            return Some(s.trim().parse::<u64>().ok()? as i64);
         }
         let n = s.trim().parse::<i64>().ok()?;
         (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n).then_some(i64::from(n as u32))
@@ -157,15 +301,15 @@ impl ToSql for SystemId {
             out.put_slice(&self.0.to_be_bytes()[2..]);
         } else if *ty == Type::PG_LSN {
             out.put_u64(sql_types::postgres::Lsn::unpack(self.0).0);
-        } else if *ty == Type::XID8 {
-            out.put_i64(self.0);
+        } else if is_unsigned_id(ty) {
+            out.put_u64(integer::unpack_unsigned(self.0));
         } else {
             out.put_u32(self.0.try_into()?);
         }
         Ok(IsNull::No)
     }
     fn accepts(ty: &Type) -> bool {
-        matches!(*ty, Type::TID | Type::XID | Type::XID8 | Type::PG_LSN | Type::CID)
+        is_unsigned_id(ty) || matches!(*ty, Type::TID | Type::XID | Type::PG_LSN | Type::CID)
     }
     to_sql_checked!();
 }
@@ -174,8 +318,8 @@ impl ToSqlText for SystemId {
     fn to_sql_text(&self, ty: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
         let value = if *ty == Type::TID {
             sql_types::postgres::TupleId::unpack(self.0).ok_or("invalid tuple ID")?.to_string()
-        } else if *ty == Type::XID8 {
-            (self.0 as u64).to_string()
+        } else if is_unsigned_id(ty) {
+            integer::unpack_unsigned(self.0).to_string()
         } else if *ty == Type::PG_LSN {
             sql_types::postgres::Lsn::unpack(self.0).to_string()
         } else {
@@ -186,127 +330,7 @@ impl ToSqlText for SystemId {
     }
 }
 
-#[derive(Debug)]
-pub(super) struct ArrayField {
-    pub ty: Oid,
-    pub array: Array,
-}
-
 type Encoded = Result<IsNull, Box<dyn Error + Sync + Send>>;
-
-impl ArrayField {
-    /// Grow from the actual payload, never from the caller's element count.
-    pub(super) fn decode_binary(bytes: &[u8], element: Oid) -> Option<Array> {
-        use fallible_iterator::FallibleIterator;
-        let input = postgres_protocol::types::array_from_sql(bytes).ok()?;
-        if input.element_type() != element.0 {
-            return None;
-        }
-        let mut dimensions = input.dimensions();
-        let mut shape = Vec::new();
-        while let Some(dim) = dimensions.next().ok()? {
-            if shape.len() >= Array::MAX_DIMENSIONS {
-                return None;
-            }
-            shape.push(ArrayDimension {
-                lower: dim.lower_bound,
-                len: usize::try_from(dim.len).ok()?,
-            });
-        }
-        let mut values = input.values();
-        let mut elements = Vec::new();
-        while let Some(item) = values.next().ok()? {
-            let Some(raw) = item else {
-                elements.push(None);
-                continue;
-            };
-            let value = match element {
-                Oid::OID | Oid::REGCLASS => u32::from_be_bytes(raw.try_into().ok()?).to_string(),
-                Oid::INT2 => i16::from_be_bytes(raw.try_into().ok()?).to_string(),
-                Oid::NUMERIC => Numeric::decode(raw)?,
-                Oid::INT4 => i32::from_be_bytes(raw.try_into().ok()?).to_string(),
-                Oid::INT8 => i64::from_be_bytes(raw.try_into().ok()?).to_string(),
-                Oid::FLOAT4 => sql_types::postgres::FloatText(f32::from_be_bytes(raw.try_into().ok()?)).to_string(),
-                Oid::FLOAT8 => sql_types::postgres::FloatText(f64::from_be_bytes(raw.try_into().ok()?)).to_string(),
-                Oid::POINT => {
-                    let ([x, y], []) = raw.as_chunks::<8>() else { return None };
-                    sql_types::postgres::Point(f64::from_be_bytes(*x), f64::from_be_bytes(*y)).to_string()
-                }
-                Oid::TEXT | Oid::NAME if !raw.contains(&0) => std::str::from_utf8(raw).ok()?.to_owned(),
-                Oid::CHAR if raw == [0] => String::new(),
-                Oid::CHAR if raw.len() == 1 => std::str::from_utf8(raw).ok()?.to_owned(),
-                _ => return None,
-            };
-            elements.push(Some(value));
-        }
-        Array::new(shape, elements)
-    }
-}
-
-impl ToSql for ArrayField {
-    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
-        let element = self.ty.array_element().ok_or("expected array type")?;
-        let values = &self.array.elements;
-        out.put_i32(self.array.dimensions.len().try_into()?);
-        out.put_i32(i32::from(values.iter().any(Option::is_none)));
-        out.put_u32(element.0);
-        for dim in &self.array.dimensions {
-            out.put_i32(dim.len.try_into()?);
-            out.put_i32(dim.lower);
-        }
-        for value in values {
-            let Some(value) = value else {
-                out.put_i32(-1);
-                continue;
-            };
-            match element {
-                Oid::FLOAT4 => { out.put_i32(4); out.put_f32(value.parse()?); }
-                Oid::FLOAT8 => { out.put_i32(8); out.put_f64(value.parse()?); }
-                Oid::INT2 => { out.put_i32(2); out.put_i16(value.parse()?); }
-                Oid::NUMERIC => {
-                    let start = out.len();
-                    out.put_i32(0);
-                    Numeric(value.clone()).to_sql(&Type::NUMERIC, out)?;
-                    let len = i32::try_from(out.len() - start - 4)?;
-                    out[start..start + 4].copy_from_slice(&len.to_be_bytes());
-                }
-                Oid::INT4 => { out.put_i32(4); out.put_i32(value.parse()?); }
-                Oid::INT8 => { out.put_i32(8); out.put_i64(value.parse()?); }
-                Oid::OID | Oid::REGCLASS => { out.put_i32(4); out.put_u32(value.parse()?); }
-                Oid::POINT => {
-                    let point = sql_types::postgres::Point::parse(value).map_err(|_| "invalid point")?;
-                    out.put_i32(16);
-                    PointField(point).to_sql(&Type::POINT, out)?;
-                }
-                Oid::CHAR => { out.put_i32(1); out.put_u8(value.as_bytes().first().copied().unwrap_or(0)); }
-                Oid::TEXT | Oid::NAME => {
-                    out.put_i32(value.len().try_into()?);
-                    out.put_slice(value.as_bytes());
-                }
-                _ => return Err("unsupported array element".into()),
-            }
-        }
-        Ok(IsNull::No)
-    }
-    fn accepts(ty: &Type) -> bool {
-        Oid::as_builtin(Oid(ty.oid())).and_then(Oid::array_element).is_some()
-    }
-    to_sql_checked!();
-}
-
-impl ToSqlText for ArrayField {
-    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
-        if matches!(self.ty, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-            for (index, value) in self.array.elements.iter().flatten().enumerate() {
-                if index > 0 { out.put_u8(b' '); }
-                out.put_slice(value.as_bytes());
-            }
-        } else {
-            out.put_slice(self.array.to_string().as_bytes());
-        }
-        Ok(IsNull::No)
-    }
-}
 
 #[derive(Debug)]
 pub(super) struct Object(pub u32, pub String);
@@ -318,7 +342,7 @@ impl ToSql for Object {
     }
 
     fn accepts(ty: &Type) -> bool {
-        matches!(*ty, Type::REGCLASS | Type::REGPROC | Type::REGPROCEDURE | Type::REGOPERATOR | Type::REGROLE | Type::REGNAMESPACE | Type::REGTYPE)
+        matches!(*ty, Type::REGCLASS | Type::REGPROC | Type::REGPROCEDURE | Type::REGOPERATOR | Type::REGROLE | Type::REGCONFIG | Type::REGNAMESPACE | Type::REGTYPE)
     }
     to_sql_checked!();
 }
@@ -360,6 +384,111 @@ impl ToSql for GeometryField {
 impl ToSqlText for GeometryField {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
         out.put_slice(self.0.to_string().as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct SnapshotField(pub sql_types::postgres::PgSnapshot);
+
+impl ToSql for SnapshotField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_i32(i32::try_from(self.0.xip.len())?);
+        out.put_u64(self.0.xmin);
+        out.put_u64(self.0.xmax);
+        for &id in &self.0.xip {
+            out.put_u64(id);
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT)
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for SnapshotField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.extend_from_slice(self.0.to_string().as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct LineField(pub sql_types::postgres::Line);
+
+impl ToSql for LineField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        for coefficient in self.0.coefficients() {
+            out.put_f64(coefficient);
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::LINE
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for LineField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        out.put_u8(b'{');
+        for (i, coefficient) in self.0.coefficients().into_iter().enumerate() {
+            if i > 0 { out.put_u8(b','); }
+            super::numeric::Float(coefficient).to_sql_text(&Type::FLOAT8, out, options)?;
+        }
+        out.put_u8(b'}');
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct BitField<'a>(pub &'a [u8]);
+
+impl ToSql for BitField<'_> {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_i32(i32::try_from(self.0.len())?);
+        for chunk in self.0.chunks(8) {
+            let bits = chunk.iter().fold(0u8, |a, b| (a << 1) | (b & 1));
+            out.put_u8(bits << (8 - chunk.len()));
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::BIT | Type::VARBIT)
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for BitField<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.put_slice(self.0);
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct MacField<'a>(pub &'a [u8]);
+
+impl ToSql for MacField<'_> {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_slice(self.0);
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::MACADDR | Type::MACADDR8)
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for MacField<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.put_slice(sql_types::postgres::mac::MacAddress(self.0).to_string().as_bytes());
         Ok(IsNull::No)
     }
 }

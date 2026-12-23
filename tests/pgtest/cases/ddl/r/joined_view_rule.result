@@ -1,0 +1,20 @@
+pg_get_ruledef
+CREATE RULE revise AS
+    ON UPDATE TO pg_temp.tagged DO INSTEAD  UPDATE stocks SET qty = new.qty
+   FROM tags
+  WHERE ((stocks.code = tags.ref) AND (stocks.code = old.code))
+  RETURNING stocks.code,
+    stocks.qty,
+    stocks.label,
+    tags.category AS tag;
+code	qty	label	tag	code	qty	label	tag
+5	3	a	high	5	30	a	high
+5	4	b	high	5	30	b	high
+code	qty	label
+5	30	a
+5	30	b
+NULL	20	c
+2	1	d
+code	qty	label	tag
+remaining
+0

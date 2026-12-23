@@ -1,0 +1,13 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE ux_a(k int);
+CREATE TEMP TABLE ux_b(k int);
+CREATE TEMP TABLE ux_c(k int, v int);
+INSERT INTO ux_a VALUES (1),(1),(2),(3),(NULL);
+INSERT INTO ux_b VALUES (1),(1),(3),(NULL);
+INSERT INTO ux_c VALUES (1,10),(1,20),(1,NULL),(2,30);
+SELECT a.k,b.k,c.k,c.v FROM ux_a a LEFT JOIN (ux_b b LEFT JOIN ux_c c ON b.k=c.k) ON a.k=b.k WHERE b.k IS NULL AND c.v IS NULL ORDER BY 1;
+SELECT a.k,b.k,c.k,c.v FROM ux_a a LEFT JOIN (ux_b b LEFT JOIN ux_c c ON b.k=c.k) ON a.k=b.k WHERE c.v IS NULL ORDER BY 1,2,3;
+SELECT a.k,b.k,c.k,c.v FROM ux_a a LEFT JOIN (ux_b b LEFT JOIN ux_c c ON b.k=c.k) ON a.k=b.k WHERE b.k IS NULL AND c.v IS NOT NULL ORDER BY 1;
+SELECT a.k,b.k,c.k,d.v FROM ux_a a LEFT JOIN (ux_b b LEFT JOIN (ux_c c LEFT JOIN ux_c d ON d.k=c.k) ON b.k=c.k) ON c.k IS NULL AND d.v IS NULL ORDER BY 1,2;
+ROLLBACK;

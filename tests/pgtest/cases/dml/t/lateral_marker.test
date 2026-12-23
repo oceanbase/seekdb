@@ -1,0 +1,22 @@
+--disable_query_log
+create temporary table footprints(k int);
+create temporary table matches(k int);
+insert into footprints values (2),(5),(null);
+insert into matches values (4),(4);
+vacuum analyze footprints;
+vacuum analyze matches;
+explain (costs off)
+select 3 from footprints a
+  left join footprints b on true
+  left join lateral (select b.k, 7 from matches m) s(x,y) on true
+  left join footprints c on c.k=s.x
+  join footprints d on true
+where s.y is not null;
+select s.y from footprints a left join lateral (select a.k, 7 from matches) s(x,y) on true where s.y is not null;
+select s.y from footprints a left join lateral (select a.k, 7 from matches) s(x,y) on false where s.y is not null;
+set enable_memoize=off;
+select s.y from footprints a left join lateral (select a.k, 7 from matches) s(x,y) on true where s.y is not null;
+reset enable_memoize;
+truncate matches;
+select s.y from footprints a left join lateral (select a.k, 7 from matches) s(x,y) on true where s.y is not null;
+select s.y from footprints a left join lateral (select a.k, 7 from matches) s(x,y) on true where s.y is null;

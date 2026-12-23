@@ -1,0 +1,12 @@
+--disable_query_log
+select 'hello' similar to 'he(l|r)_o' as grouped, 'hey' not similar to '%x%' as negated, 'a_b' similar to 'a水_b' escape '水' as literal;
+select 'a\b' similar to 'a\%' escape '' as slash, 'x' similar to '%' escape null as unknown_result;
+select substring('abccde' similar 'a#"%#"e' escape '#') as middle, substring('abc' similar 'a#"%c' escape '#') as tail;
+select substring('abc' similar 'a*#"%#"c*' escape '#') as shortest, substring('abc' similar 'a%c' escape '#') as whole;
+select similar_to_escape('[_[:alpha:]%].%') as bracketed, similar_to_escape('a#"%#"b','#') as split;
+select s similar to pat as ok from (values ('a','a%'), ('abc','b%'), ('x',null)) t(s,pat);
+--error 22025
+select 'x' similar to 'x' escape 'aa';
+--error 2200C
+select substring('x' similar '#"x#"#"' escape '#');
+select substring('abc' similar '#"b#"%' escape '#') is null as no_match, substring('abc' similar '#"a#"%' escape '#') as initial;

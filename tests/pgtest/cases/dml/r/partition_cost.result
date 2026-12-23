@@ -1,0 +1,38 @@
+QUERY PLAN
+Append (actual rows=2.00 loops=1)
+  Output: l.i, r.k
+  ->  Nested Loop (actual rows=1.00 loops=1)
+        Output: l.k, l.i, r.k, r.i
+        Join Filter: ((l.k = r.k) AND (l.i = r.i))
+        ->  Seq Scan on public.pc_l1 l (actual rows=1.00 loops=1)
+              Output: l.k, l.i
+        ->  Materialize (actual rows=1.00 loops=1)
+              Output: r.k, r.i
+              ->  Seq Scan on public.pc_r1 r (actual rows=1.00 loops=1)
+                    Output: r.k, r.i
+  ->  Hash Join (actual rows=1.00 loops=1)
+        Output: l_1.k, l_1.i, r_1.k, r_1.i
+        Hash Cond: ((r_1.k = l_1.k) AND (r_1.i = l_1.i))
+        ->  Seq Scan on public.pc_r2 r_1 (actual rows=72.00 loops=1)
+              Output: r_1.k, r_1.i
+        ->  Hash (actual rows=1.00 loops=1)
+              Output: l_1.k, l_1.i
+              ->  Seq Scan on public.pc_l2 l_1 (actual rows=1.00 loops=1)
+                    Output: l_1.k, l_1.i
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Append","Output":["l.i","r.k"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Filter":"((l.k = r.k) AND (l.i = r.i))","Join Type":"Inner","Node Type":"Nested Loop","Output":["l.k","l.i","r.k","r.i"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"l","Node Type":"Seq Scan","Output":["l.k","l.i"],"Parent Relationship":"Outer","Relation Name":"pc_l1","Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Materialize","Output":["r.k","r.i"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"r","Node Type":"Seq Scan","Output":["r.k","r.i"],"Parent Relationship":"Outer","Relation Name":"pc_r1","Schema":"public"}]}],"Rows Removed by Join Filter":0.0},{"Actual Loops":1,"Actual Rows":1.0,"Hash Cond":"((r_1.k = l_1.k) AND (r_1.i = l_1.i))","Join Type":"Inner","Node Type":"Hash Join","Output":["l_1.k","l_1.i","r_1.k","r_1.i"],"Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":72.0,"Alias":"r_1","Node Type":"Seq Scan","Output":["r_1.k","r_1.i"],"Parent Relationship":"Outer","Relation Name":"pc_r2","Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Hash","Output":["l_1.k","l_1.i"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"l_1","Node Type":"Seq Scan","Output":["l_1.k","l_1.i"],"Parent Relationship":"Outer","Relation Name":"pc_l2","Schema":"public"}]}]}]}}]
+QUERY PLAN
+Append
+  ->  Nested Loop
+        Join Filter: ((l.k = r.k) AND (l.i = r.i))
+        ->  Seq Scan on pc_l1 l
+        ->  Materialize
+              ->  Seq Scan on pc_r1 r
+  ->  Hash Join
+        Hash Cond: ((r_1.k = l_1.k) AND (r_1.i = l_1.i))
+        ->  Seq Scan on pc_r2 r_1
+        ->  Hash
+              ->  Seq Scan on pc_l2 l_1
+i	k
+2	a
+19	b

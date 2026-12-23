@@ -1,0 +1,9 @@
+metadata	revision
+UPDATE 0
+metadata	revision
+{"owner": 42, "state": "done"}	8
+metadata	revision
+{"owner": 99, "state": "closed"}	10
+UPDATE 1
+metadata	revision
+{"owner": 99, "state": "closed"}	10

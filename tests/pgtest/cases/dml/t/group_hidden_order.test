@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE team_rank(team text, joined int, mark int);
+INSERT INTO team_rank VALUES('a',3,1),('b',1,NULL),('a',3,1),('c',2,5),('d',NULL,7);
+SELECT team,count(*) AS n FROM team_rank GROUP BY team,joined ORDER BY joined NULLS LAST;
+SELECT team,count(*)::int AS n,coalesce(array_agg(DISTINCT mark ORDER BY mark)
+ FILTER(WHERE mark IS NOT NULL),'{}'::int[]) AS marks
+ FROM team_rank GROUP BY team,joined ORDER BY joined DESC NULLS FIRST LIMIT 3;
+SELECT team FROM team_rank GROUP BY team,joined HAVING count(*)>0 ORDER BY joined DESC NULLS LAST;
+SELECT count(*) AS n FROM team_rank GROUP BY joined,team ORDER BY joined ASC NULLS LAST,team;
+DROP TABLE team_rank;

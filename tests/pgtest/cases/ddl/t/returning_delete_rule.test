@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create temp table archived(id int not null, label text, count bigint);
+create unique index archived_id on archived(id);
+insert into archived values(1,'blue',1),(2,'orange',3);
+create rule mark as on delete to archived do instead update archived set label=label||'!', count=-1 where id=old.id returning *;
+delete from archived where id=2 returning old.*,new.*, *;
+delete from archived where id=1;
+select * from archived order by id;
+rollback;
+begin;
+create temp table keep(k int, state text);
+create unique index keep_idx on keep(k);
+insert into keep values(1,'new'),(null,'unknown');
+create rule flag as on delete to keep do instead update keep set state='done' where k=old.k returning *;
+delete from keep returning old.*,new.*, *;
+select * from keep order by k;
+rollback;

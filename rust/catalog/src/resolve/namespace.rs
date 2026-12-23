@@ -17,6 +17,8 @@
 use super::*;
 
 mod lock;
+mod scan;
+pub use scan::{ScanDefinition, ScanSource};
 
 const SYSTEM: &str = "pg_catalog";
 
@@ -24,7 +26,7 @@ const SYSTEM: &str = "pg_catalog";
 pub struct SearchPath<'a> {
     configured: &'a [String],
     user: &'a str,
-    temporary: Option<&'a str>,
+    temporary: Option<&'a TemporaryNamespace>,
 }
 
 impl<'a> SearchPath<'a> {
@@ -33,16 +35,26 @@ impl<'a> SearchPath<'a> {
     }
 
     pub fn with_temporary(self, namespace: Option<&'a TemporaryNamespace>) -> Self {
-        Self { temporary: namespace.map(TemporaryNamespace::name), ..self }
+        Self { temporary: namespace, ..self }
+    }
+
+    fn temporary_name(self) -> Option<&'a str> {
+        self.temporary.map(TemporaryNamespace::name)
+    }
+
+    fn record_access(self, schema: &str) {
+        if let Some(namespace) = self.temporary.filter(|ns| ns.name() == schema) {
+            namespace.record_access();
+        }
     }
 
     pub(super) fn can_access(self, schema: &str) -> bool {
-        !temporary_schema(schema) || self.temporary == Some(schema)
+        !temporary_schema(schema) || self.temporary_name() == Some(schema)
     }
 
     fn accessible(self, schema: &'a str) -> Option<&'a str> {
         match schema {
-            "pg_temp" => self.temporary,
+            "pg_temp" => self.temporary_name(),
             _ if !self.can_access(schema) => None,
             _ => Some(schema),
         }
@@ -60,13 +72,13 @@ impl<'a> SearchPath<'a> {
 
     pub(super) fn lookup(self, schema: &'a str) -> impl Iterator<Item = &'a str> {
         self.relations(schema)
-            .filter(move |name| !schema.is_empty() || Some(*name) != self.temporary)
+            .filter(move |name| !schema.is_empty() || Some(*name) != self.temporary_name())
     }
 
     // Only relations and types include the implicit temporary namespace.
     fn relations(self, schema: &'a str) -> impl Iterator<Item = &'a str> {
         let qualified = !schema.is_empty();
-        let temp = self.temporary.filter(|t| !qualified && !self.explicit().any(|n| n == *t));
+        let temp = self.temporary_name().filter(|t| !qualified && !self.explicit().any(|n| n == *t));
         let system = !qualified && !self.explicit().any(|ns| ns == SYSTEM);
         self.accessible(schema).filter(move |_| qualified).into_iter()
             .chain(temp)
@@ -88,6 +100,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Resolver {
             reader: self.reader,
             date_style: self.date_style,
+            literal_output: self.literal_output,
             projected: self.projected,
             path,
         }
@@ -98,6 +111,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         match schema {
             None => Ok(true),
             Some(name) => {
+                let name = self.path.accessible(name).ok_or(Error::SchemaNotFound)?;
                 Ok(self.reader.namespace(name)?.ok_or(Error::SchemaNotFound)? == PG_CATALOG)
             }
         }
@@ -117,6 +131,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     /// Keep the expression on its type so DROP DEFAULT restores inheritance.
     pub fn domain_default(self, oid: Oid) -> Result<Option<query::Expr>> {
         let ty = self.reader.require::<TypeDefinition>(oid)?;
+        if ty.is_base_definition() { return Ok(None); }
         if ty.typtype != "d" {
             return Err(Error::WrongObjectType);
         }
@@ -128,7 +143,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     /// Resolve at execution time so stored views follow ALTER DOMAIN.
     pub fn domain_input_checks(self, oid: Oid) -> Result<Vec<crate::Check>> {
         let mut checks = Vec::new();
-        self.reader.append_domain_checks(oid, 0, &mut checks)?;
+        self.reader.append_domain_checks(self, oid, 0, &mut checks)?;
         Ok(checks)
     }
 
@@ -145,9 +160,17 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok((schema.nspname, self.resolve_type(oid, -1, row.typcollation)?))
     }
 
+    pub fn is_domain(self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<TypeDefinition>(oid)?.typtype == "d")
+    }
+
+    pub fn is_base_definition(self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<TypeDefinition>(oid)?.is_base_definition())
+    }
+
     pub fn domain_type(self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
         let row = self.reader.require::<TypeDefinition>(oid)?;
-        if row.typtype != "d" {
+        if row.typtype != "d" && !(row.is_base_definition() && row.typisdefined == 1) {
             return Ok(None);
         }
         self.resolve_type(oid, -1, row.typcollation).map(Some)
@@ -170,7 +193,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         // Retain its type in the stored expression and pg_depend. A constrained
         // domain must not bypass the normal volatility checks.
         if let query::Expr::Call { function, .. } = &mut value {
-            if let query::Function::DomainCast(oid) = *function {
+            if let query::Function::DomainCast(oid, _) = *function {
                 if self.domain_input_checks(oid)?.is_empty() {
                     *function = query::Function::Cast;
                 }
@@ -183,8 +206,61 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.user_name(self.reader.require::<Class>(table)?.relowner)
     }
 
-    pub fn index_expression(self, value: query::Expr) -> Result<crate::IndexPart> {
-        crate::IndexPart::expression(self.reader, value)
+    pub fn index_expression(self, relation: Oid, value: query::Expr, options: crate::ColumnKey) -> Result<crate::IndexPart> {
+        crate::IndexPart::expression(self.reader, relation, value, options)
+    }
+
+    pub fn view_source(self, view: Oid) -> Result<query::Query<'static>> {
+        let class = self.reader.require::<Class>(view)?;
+        self.reader.view_definition(&class).map(|(query, _)| query)
+    }
+
+    pub fn policy_predicate(
+        self, table: &Relation, row: &[values::ScalarValue], definition: &str,
+    ) -> error::Result<(query::Query<'static>, Vec<values::ScalarValue>)> {
+        let mut query = query::codec::decode(definition.as_bytes(), &self).map_err(|_| Error::InvalidCatalog)?;
+        let [query::RangeTableEntry::Table(source)] = query.relations.as_slice() else {
+            return Err(Error::InvalidCatalog.into());
+        };
+        if source.id != table.oid() || query.filter.is_empty() { return Err(Error::InvalidCatalog.into()); }
+        let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+        let mut args = Vec::new();
+        for mut expr in crate::view::update::parameterize_filter(&mut query) {
+            table.virtual_columns().expand_row(&mut expr);
+            let input = self.reader.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &slots)?;
+            args.push(input.evaluate(row)?);
+        }
+        query.relations.clear();
+        query.sources.nodes.clear();
+        query.sources.roots.clear();
+        Ok((query, args))
+    }
+
+    pub fn view_predicate(self, view: Oid) -> Result<query::Query<'static>> {
+        let mut query = self.view_source(view)?;
+        crate::view::update::parameterize_filter(&mut query);
+        query.relations.clear();
+        query.sources.nodes.clear();
+        query.sources.roots.clear();
+        query.order.clear();
+        query.projection = vec![query::TargetEntry {
+            expression: query::Expr::Boolean(true), sql_type: Some(Oid::BOOL.sql_type()),
+            source_name: Default::default(), original_name: None,
+            display_name: Default::default(), from_star: false,
+            explicit_alias: false, parameter_template: None,
+        }];
+        Ok(query)
+    }
+
+    pub fn relation_type_oid(self, relation: Oid) -> Result<Oid> {
+        Ok(self.reader.require::<Class>(relation)?.reltype)
+    }
+
+    pub fn temporary_type_dependency(self, schema: &str, oid: Oid) -> Result<bool> {
+        if temporary_schema(schema) || oid.is_builtin() { return Ok(false); }
+        let ty = self.reader.require::<TypeDefinition>(oid)?;
+        let namespace = self.reader.require::<Namespace>(ty.typnamespace)?;
+        Ok(temporary_schema(&namespace.nspname))
     }
 
     pub fn composite_fields(self, oid: Oid) -> Result<Vec<(String, sql_types::SqlType)>> {
@@ -296,13 +372,49 @@ impl<'s, 'p> Resolver<'s, 'p> {
         })
     }
 
+    pub fn operator_symbol(self, oid: Oid) -> Result<String> {
+        Ok(self.reader.require::<Operator>(oid)?.oprname)
+    }
+
+    pub fn operator_negator(self, oid: Oid) -> Result<Option<(Oid, String)>> {
+        let link = self.reader.require::<Operator>(oid)?.oprnegate;
+        if link == Oid::INVALID { return Ok(None); }
+        Ok(Some((link, self.reader.require::<Operator>(link)?.oprname)))
+    }
+
+    /// Only specialize the known int4 kernel. Other support functions can
+    /// define a different partition of the same physical representation.
+    pub fn int4_membership(self, ty: Oid, comparison: Oid, negated: bool) -> Result<Option<(Oid, Oid)>> {
+        let Some(class) = self.reader.all::<OperatorClass>()?.into_iter().find(|c|
+            c.opcintype == ty && c.opcmethod == crate::opclass::HASH && c.opcdefault != 0
+        ) else { return Ok(None) };
+        let Some(member) = class.hash_member(self.reader)? else { return Ok(None) };
+        let eq = self.reader.require::<Operator>(class.operator(self.reader, 1)?.amopopr)?;
+        let selected = if negated {
+            if eq.oprnegate == Oid::INVALID { return Ok(None); }
+            self.reader.require::<Operator>(eq.oprnegate)?.oprcode
+        } else { eq.oprcode };
+        let hash = self.reader.require::<Proc>(member.amproc)?;
+        use sql_types::postgres::routines::Volatility::Immutable;
+        Ok((selected == comparison && hash.prolang == Oid(12) && hash.prosrc == "hashint4"
+            && hash.proisstrict != 0 && hash.provolatile == Immutable
+            && self.reader.require::<Proc>(eq.oprcode)?.provolatile == Immutable)
+            .then_some((eq.oprcode, hash.oid)))
+    }
+
     pub fn operator_function(self, schema: Option<&str>, symbol: &str, left: Oid, right: Oid)
-        -> Result<Option<(Oid, std::sync::Arc<query::SqlFunction>)>> {
+        -> Result<Option<(Oid, query::Candidate)>> {
         let Some(oid) = self.operator_oid(schema, symbol, left, right)?.filter(|id| *id >= Oid(crate::FIRST)) else {
             return Ok(None);
         };
         let op = self.reader.require::<Operator>(oid)?;
-        self.load_function(self.reader.require::<Proc>(op.oprcode)?).map(|def| Some((oid, def)))
+        if op.oprcode == Oid::INVALID { return Err(Error::UnsupportedConstraint); }
+        let proc = self.reader.require::<Proc>(op.oprcode)?;
+        if proc.user_defined() {
+            self.candidate(proc).map(|c| Some((oid, c)))
+        } else {
+            self.operator_by_oid(oid).map(query::Candidate::Builtin).map(|c| Some((oid, c)))
+        }
     }
 
     pub(super) fn class_oid(self, method: Oid, name: TableName<'_>) -> Result<Option<Oid>> {
@@ -310,6 +422,132 @@ impl<'s, 'p> Resolver<'s, 'p> {
             let key = method_key(method, name.table, ns);
             Ok(self.reader.lookup::<OperatorClass>(Oid(2686), &key)?.map(|row| row.oid))
         })
+    }
+
+    pub fn gin_class(self, name: TableName<'_>, ty: Oid) -> Result<Option<(crate::IndexAccess, bool)>> {
+        let Some(oid) = self.class_oid(crate::opclass::GIN, name)? else {
+            return Ok(None);
+        };
+        let class = self.reader.require::<OperatorClass>(oid)?;
+        let access = if oid == crate::opclass::JSONB_PATH_OPS {
+            crate::IndexAccess::GinPath
+        } else if oid == crate::opclass::JSONB_OPS {
+            crate::IndexAccess::GinJsonb
+        } else if class.is_trigram() {
+            crate::IndexAccess::GinTrigram(oid)
+        } else {
+            return Err(Error::UnsupportedConstraint);
+        };
+        Ok(Some((access, class.accepts(ty))))
+    }
+
+    /// Attach policies only to this statement's relation, never to a
+    /// shared descriptor. RI actions use the owner's unfiltered relation.
+    pub fn secure_rows(self, table: Relation, actor: Option<Oid>) -> Result<Relation> {
+        self.attach_policies(table, actor, "r")
+    }
+
+    /// A failed dispatch may be several levels below the statement
+    /// target. Only grants on that particular relation protect its keys.
+    pub fn can_show_partition_key(self, oid: Oid) -> Result<bool> {
+        use sql_types::postgres::acl::Privileges;
+        let class = self.reader.require::<Class>(oid)?;
+        let actor = self.current_role()?;
+        let ns = self.reader.require::<Namespace>(class.relnamespace)?;
+        let name = class.relname.clone();
+        let relation = ResolvedRelation {
+            class, reader: self.reader, name: TableName { schema: &ns.nspname, table: &name },
+        };
+        if relation.policy_actor(actor, None)?.is_some() {
+            return Ok(false);
+        }
+        let Some(grants) = self.reader.column_grants(&relation.class, actor, Privileges::SELECT, false)? else {
+            return Ok(true);
+        };
+        let partitioned = self.reader.require::<crate::records::Partitioned>(oid)?;
+        for key in partitioned.key_definitions(self.reader)? {
+            let crate::partition::KeyDefinition::Column(num) = key.source else { return Ok(false) };
+            let column = self.reader.require::<Attribute>((i64::from(oid) << 16) | i64::from(num))?;
+            if !grants.allows(column._id.try_into()?, Privileges::SELECT) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn secure_write(self, table: Relation, actor: Option<Oid>, action: sql_types::postgres::acl::Privileges) -> Result<Relation> {
+        use sql_types::postgres::acl::Privileges;
+        let command = match action {
+            Privileges::UPDATE => "w",
+            Privileges::INSERT => "a",
+            Privileges::DELETE => "d",
+            _ => "*",
+        };
+        self.attach_policies(table, actor, command)
+    }
+
+    fn attach_policies(self, mut table: Relation, actor: Option<Oid>, command: &str) -> Result<Relation> {
+        let Some(actor) = actor else { return Ok(table) };
+        let mut policies = Vec::new();
+        let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+        let compile = |text: &str| -> Result<Option<row_store::RowExpression>> {
+            if text.is_empty() { return Ok(None); }
+            let (exprs, _) = query::codec::decode_expressions(table.oid(), text.as_bytes(), &self)
+                .map_err(|_| Error::InvalidCatalog)?;
+            let [mut expr] = exprs.try_into().map_err(|_| Error::InvalidCatalog)?;
+            for id in expr.called_functions() { self.require_execute(id)?; }
+            // Row policies are compiled per statement and evaluated by the
+            // storage expression evaluator, which has no session identity.
+            fn bind_identity(expr: &mut query::Expr, user: &str) {
+                use sql_types::postgres::routines::{Implementation,SessionFunction};
+                if let query::Expr::Call { function, return_type, .. } = expr {
+                    if matches!(function.implementation(), Some(Implementation::Session(SessionFunction::User))) {
+                        *expr = query::Expr::Literal(Box::new(query::Literal {
+                            bytes: user.as_bytes().into(), return_type: return_type.clone(), form: query::LiteralForm::Text,
+                        }));
+                        return;
+                    }
+                }
+                expr.for_each_child_mut(|child| bind_identity(child,user));
+            }
+            bind_identity(&mut expr,self.path.user);
+            table.virtual_columns().expand_row(&mut expr);
+            Ok(Some(self.reader.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &slots)?))
+        };
+        for policy in self.reader.children::<Policy>(Oid(3258), table.oid())? {
+            if policy.polcmd != "*" && policy.polcmd != command { continue; }
+            let mut applies = false;
+            for id in policy.polroles.trim_matches(['{', '}']).split(',') {
+                let role = Oid(id.parse().map_err(|_| Error::InvalidCatalog)?);
+                if role == Oid::INVALID || self.reader.role_privilege(actor, role, "USAGE")? {
+                    applies = true;
+                    break;
+                }
+            }
+            if applies {
+                let (check, check_query) = if query::codec::is_query_definition(policy.polwithcheck.as_bytes()) {
+                    (None, Some(policy.polwithcheck))
+                } else {
+                    (compile(&policy.polwithcheck)?, None)
+                };
+                policies.push(crate::relation::RowPolicy {
+                    name: policy.polname, permissive: policy.polpermissive != 0,
+                    using: compile(&policy.polqual)?, check, check_query,
+                });
+            }
+        }
+        policies.sort_by(|a, b| a.name.cmp(&b.name));
+        table.policies = Some(policies.into());
+        Ok(table)
+    }
+
+    pub fn native_btree_order(self, oid: Oid) -> Result<bool> {
+        if oid < Oid(crate::FIRST) { return Ok(false); }
+        let class = self.reader.require::<OperatorClass>(oid)?;
+        if class.opcmethod != crate::opclass::BTREE { return Ok(false); }
+        let support = class.support(self.reader)?.amproc;
+        Ok(crate::IndexMethod::native_integer_order(support)
+            || crate::IndexMethod::native_array_order(class.opcintype, &self.reader.require::<Proc>(support)?))
     }
 
     pub fn operator_class(
@@ -345,9 +583,26 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(self.reader.require::<TypeDefinition>(oid)?.typtype == "e")
     }
 
+    /// New values of an existing type cannot be used in indexes before
+    /// commit. A rename keeps its member OID, even when the label changed.
+    pub fn enum_value_safe(self, ty: Oid, member: Oid) -> Result<bool> {
+        let read = self.reader;
+        Ok(!read.snapshot.inserted_here(
+            EnumMember::DEF.tablet(read.db), &row_store::key(i64::from(member)),
+        )? || read.snapshot.inserted_here(
+            TypeDefinition::DEF.tablet(read.db), &row_store::key(i64::from(ty)),
+        )?)
+    }
+
     pub fn enum_position(self, oid: Oid, label: &str) -> Result<Option<u64>> {
         Ok(self.reader.lookup::<EnumMember>(Oid(3503), &relation_name_key(oid, label))?
             .map(|row| row.enumsortorder.value() as u64))
+    }
+
+    /// Function notation uses the routine search path, including when a
+    /// one-argument call resolves to a type coercion.
+    pub fn call_type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
+        self.find_in_path(schema, |ns| self.named_type(ns, name))
     }
 
     pub fn type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
@@ -392,6 +647,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             };
             if !self.searchable(ns, namespace, qualified)? { continue; }
             if let Some(oid) = lookup(ns)? {
+                self.path.record_access(namespace);
                 return Ok(Some(oid));
             }
         }
@@ -432,20 +688,57 @@ impl<'s, 'p> Resolver<'s, 'p> {
             self.reader.namespace(schema)?.ok_or(Error::SchemaNotFound)?;
             schema
         };
+        self.path.record_access(schema);
         Ok(TableName { schema, ..name })
+    }
+
+    pub fn temporary_view_dependency(
+        self, schema: &str, tree: &query::Query<'_>,
+    ) -> Result<Option<(&'p str, &'static str, String)>> {
+        let Some(temp) = self.path.temporary_name().filter(|&temp| temp != schema) else {
+            return Ok(None);
+        };
+        let mut sources = Vec::new();
+        tree.relation_sources(&mut sources);
+        for oid in sources.into_iter().map(|(id, _)| id).chain(tree.regclass_constants()) {
+            if let Some(class) = self.reader.get::<Class>(oid)?.filter(|c| c.relpersistence == "t") {
+                let kind = match class.relkind.as_str() {
+                    "v" => "view",
+                    "S" => "sequence",
+                    _ => "table",
+                };
+                return Ok(Some((temp, kind, class.relname)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolve at commit so a rename follows the original object and a
+    /// dropped temporary table never targets a replacement with the same name.
+    pub fn temporary_table_name(self, namespace: &crate::TemporaryNamespace, oid: Oid, storage_only: bool) -> Result<Option<String>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        if storage_only && class.relkind != "r" { return Ok(None); }
+        let schema = self.reader.require::<Namespace>(class.relnamespace)?;
+        Ok((schema.nspname == namespace.name()).then_some(class.relname))
     }
 
     /// A referential action already holds a write lock on the child by OID.
     /// Open its own trigger programs using the post-lock catalog snapshot.
     pub fn cascade_target(self, oid: Oid) -> Result<Relation> {
+        self.referential_target(oid).map(|(table, _)| table)
+    }
+
+    /// The internal referential command runs with the child owner's rights.
+    pub fn referential_target(self, oid: Oid) -> Result<(Relation, Oid)> {
         let class = self.reader.require::<Class>(oid)?;
+        let owner = class.relowner;
         let ns = self.reader.require::<Namespace>(class.relnamespace)?;
         let name = class.relname.clone();
         ResolvedRelation {
             reader: self.reader,
             class,
             name: TableName { schema: &ns.nspname, table: &name },
-        }.open_for_write(self.path)
+        }.open_for_write(self.path).map(|table| (table, owner))
     }
 
     /// A stored definition already resolved the object on the catalog snapshot.
@@ -465,6 +758,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             schema: std::str::from_utf8(&source.schema).map_err(|_| Error::InvalidCatalog)?,
             table: std::str::from_utf8(&source.name).map_err(|_| Error::InvalidCatalog)?,
         };
+        self.path.record_access(name.schema);
         Ok(ResolvedRelation { reader: self.reader, class, name })
     }
 
@@ -479,6 +773,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             };
             if !self.searchable(ns, schema, !name.schema.is_empty())? { continue; }
             if let Some(class) = self.reader.class(name.table, ns)? {
+                self.path.record_access(schema);
                 return Ok(Some(ResolvedRelation {
                     reader: self.reader,
                     name: TableName { schema, ..name },
@@ -491,6 +786,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
 }
 
 impl<'n> ResolvedRelation<'_, 'n> {
+    pub fn is_temporary(&self) -> bool {
+        temporary_schema(self.name.schema)
+    }
+
     pub fn name(&self) -> TableName<'n> {
         self.name
     }
@@ -515,10 +814,33 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.reader.column_access(&self.class, self.effective_actor(actor, via)?, required, check_reads)
     }
 
+    /// A RETURNING projection may have no references to the written
+    /// table. Defer the SELECT decision until the references are bound.
+    pub fn returning_grants(&self, actor: Oid) -> Result<Option<crate::ColumnAccess>> {
+        self.reader.column_grants(&self.class, actor, sql_types::postgres::acl::Privileges::SELECT, false)
+    }
+
+    /// A view update checks each mapped assignment as it descends
+    /// through the view chain, including when there are no grants.
+    pub fn mapped_update_grants(&self, actor: Oid, via: Oid) -> Result<Option<crate::ColumnAccess>> {
+        self.reader.column_grants(&self.class, self.effective_actor(actor, Some(via))?,
+            sql_types::postgres::acl::Privileges::UPDATE, true)
+    }
+
+    pub fn policy_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Option<Oid>> {
+        if self.class.relrowsecurity == 0 { return Ok(None); }
+        let user = self.effective_actor(actor, via)?;
+        if self.reader.superuser(user)? || (self.class.relforcerowsecurity == 0
+            && self.reader.role_privilege(user, self.class.relowner, "USAGE")?) {
+            return Ok(None);
+        }
+        Ok(Some(user))
+    }
+
     pub(super) fn effective_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Oid> {
         let role = if let Some(id) = via {
             let view = self.reader.require::<Class>(id)?;
-            if view.relkind != "v" {
+            if !matches!(view.relkind.as_str(), "v" | "m") {
                 return Err(Error::InvalidCatalog);
             }
             let invoker = view.enabled_option("security_invoker");
@@ -545,6 +867,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.relkind == "p"
     }
 
+    pub fn is_partitioned_index(&self) -> bool {
+        self.class.relkind == "I"
+    }
+
     pub fn is_index(&self) -> bool {
         matches!(self.class.relkind.as_str(), "i" | "I")
     }
@@ -553,8 +879,24 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.oid < Oid(crate::FIRST) && self.class.relnamespace == PG_CATALOG
     }
 
+    pub fn is_toast(&self) -> bool {
+        self.class.relkind == "t"
+    }
+
     pub fn is_sequence(&self) -> bool {
         self.class.relkind == "S"
+    }
+
+    pub fn is_materialized_view(&self) -> bool {
+        self.class.relkind == "m"
+    }
+
+    pub fn is_populated(&self) -> bool {
+        self.class.relispopulated != 0
+    }
+
+    pub fn is_foreign_table(&self) -> bool {
+        self.class.relkind == "f"
     }
 
     pub fn is_view(&self) -> bool {
@@ -582,6 +924,46 @@ impl<'n> ResolvedRelation<'_, 'n> {
         NonZeroU64::new(self.class._revision.try_into()?).ok_or(Error::InvalidCatalog)
     }
 
+    pub fn recursive_insert_rule(&self) -> Result<bool> {
+        if self.class.relhasrules != 0 && !self.is_view() {
+            for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
+                if rule.ev_type == "3" && rule.is_instead != 0 && rule.ev_action.starts_with("INSERT ") && crate::rule::InsertAction::decode(&rule)?.target == self.oid() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn has_write_rules(&self) -> Result<bool> {
+        Ok(self.class.relhasrules != 0 && self.reader.children::<Rewrite>(Oid(2693), self.oid())?
+            .iter().any(|rule| rule.ev_type != "1" && rule.ev_enabled == "O"))
+    }
+
+    pub fn view_rule_target(&self, rule: &crate::ViewRule) -> Result<crate::RuleTarget> {
+        let dest = self.reader.require::<Class>(rule.target)?;
+        Ok(crate::RuleTarget {
+            oid: dest.oid, owner: self.class.relowner,
+            schema: self.reader.require::<Namespace>(dest.relnamespace)?.nspname,
+            table: dest.relname, columns: rule.assignments.iter().map(|(id, _)| *id).collect(),
+        })
+    }
+
+    /// Resolve the function from the write snapshot so a replacement
+    /// takes effect even for an existing trigger.
+    pub fn view_rule(&self, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
+        let code = match event {
+            crate::TriggerEvent::Insert => "3", crate::TriggerEvent::Update => "2",
+            crate::TriggerEvent::Delete => "4", _ => return Ok(None),
+        };
+        for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
+            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("VIEW ") {
+                return Ok(Some(crate::rule::StoredViewRule::load(self.reader, &rule)?.0));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn insert_projection(&self) -> Result<Option<crate::InsertProjection>> {
         self.rule_projection("3")
     }
@@ -595,7 +977,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             return Err(Error::WrongObjectType);
         }
         for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
-            if rule.ev_type == event {
+            if rule.ev_type == event && rule.ev_action.starts_with("INSERT ") {
                 let action = crate::rule::InsertAction::decode(&rule)?;
                 return action.project(self.reader, self.oid()).map(Some);
             }
@@ -605,6 +987,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
 
     pub fn view_check_option(&self) -> Option<crate::ViewCheckOption> {
         self.class.view_check_value().and_then(crate::ViewCheckOption::parse)
+    }
+
+    pub fn view_source_has_rowid(&self, query: &query::Query<'_>) -> Result<bool> {
+        crate::ViewMapping::rowid_source(self.reader, query)
     }
 
     /// Read the stored rule with the same snapshot and cache as pg_class.
@@ -618,7 +1004,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
     }
 
     pub fn table(&self) -> Result<Table> {
-        if !matches!(self.class.relkind.as_str(), "r" | "m") {
+        if self.class.relkind == "f" {
+            return Err(self.reader.missing_foreign_handler(self.class.oid)?);
+        }
+        if self.class.relkind != "r" && !self.is_materialized_view() {
             return Err(Error::WrongObjectType);
         }
         if !self.is_system() {
@@ -668,13 +1057,14 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 _ => row_store::IndexEncoding::BigEndianPrefix,
             };
             indexes.push(Index {
+                timing: Default::default(),
                 access: crate::IndexAccess::Btree,
                 exclusion: false,
                 primary: index.primary,
                 parts: Vec::new(),
                 oid: index.oid,
                 predicate: None,
-                catalog_encoding: Some(encoding),
+                ready: true, catalog_encoding: Some(encoding),
                 tablet: d.index_tablet(reader.db, index),
                 column: column.storage.id,
                 name: index.name.as_bytes().to_vec(),
@@ -685,8 +1075,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(Table {
             index_owner: None,
             compiler: reader.compiler,
+            record_types: Vec::new(),
             name: d.name.into(),
             primary_name: None,
+            primary_index_oid: None,
             oid: d.oid,
             tablet,
             revision: NonZeroU64::MIN,
@@ -701,34 +1093,106 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// definitions must come from the updated snapshot.
     pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
         if self.class.relkind == "m" { return Err(Error::WrongObjectType); }
-        let mut table = self.open_with_path(Some(path))?;
-        self.reader.load_triggers(&self.class, path, &mut table)?;
+        let mut table = self.open_with(Some(path))?;
+        table.has_rules = self.class.relhasrules != 0;
+        if self.class.relhastriggers != 0 {
+            table.triggers = Some(self.trigger_descriptors(path, table.codec().columns())?.into());
+        }
         Ok(table)
     }
 
-    pub fn has_ordinary_children(&self) -> bool {
+    pub fn trigger_descriptors(
+        &self, path: SearchPath<'_>, attributes: &[catalog_types::Column],
+    ) -> Result<Vec<crate::TriggerDescriptor>> {
+        if self.class.relhastriggers == 0 { return Ok(Vec::new()); }
+        let resolver = self.reader.resolver().with_search_path(path);
+        let mut triggers = Vec::new();
+        for trigger in self.reader.children::<Trigger>(Oid(2701), self.oid())? {
+            if trigger.tgisinternal != 0 {
+                continue;
+            }
+            let function = self.reader.require::<Proc>(trigger.tgfoid)?;
+            let mut columns = Vec::new();
+            for attr in trigger.update_attributes(self.reader)? {
+                columns.push(if self.is_view() { attr.attnum as u64 } else { u64::try_from(attr._id)? });
+                if !attr.attgenerated.is_empty() {
+                    let value = self.reader.attribute_default(self.oid(), attr.attnum)?;
+                    let expr = resolver.generation_expression(self.oid(), value.adbin.as_bytes())?;
+                    for input in attributes {
+                        if expr.references_column(query::CatalogColumnId(input.id)) {
+                            columns.push(input.id);
+                        }
+                    }
+                }
+            }
+            triggers.push(crate::TriggerDescriptor {
+                oid: trigger.oid,
+                definer: (function.prosecdef != 0).then_some(function.proowner),
+                inherited: trigger.tgparentid != Oid::INVALID,
+                mode: sql_types::postgres::TriggerMode::from_code(&trigger.tgenabled).ok_or(Error::InvalidCatalog)?,
+                constraint: trigger.tgconstraint,
+                constraint_timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
+                    else if trigger.tgdeferrable != 0 { crate::ConstraintTiming::Deferrable }
+                    else { crate::ConstraintTiming::Immediate },
+                name: trigger.tgname.clone(),
+                kind: trigger.tgtype,
+                condition: trigger.qualification(self.reader)?.map(|(expr, _)| std::sync::Arc::new(expr)),
+                columns,
+                arguments: std::str::from_utf8(&trigger.tgargs)
+                    .map_err(|_| Error::InvalidCatalog)?
+                    .split_terminator('\0').map(str::to_owned).collect(),
+                function: trigger.tgfoid,
+                program: function.trigger_program()?,
+                old_table: trigger.tgoldtable.clone(),
+                new_table: trigger.tgnewtable.clone(),
+            });
+        }
+        triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Ok(triggers)
+    }
+
+    pub fn is_ordinary_child(&self) -> Result<bool> {
+        Ok(self.class.relispartition == 0 && !self.reader.inheritance_links(self.class.oid)?.is_empty())
+    }
+
+    /// PostgreSQL expands an inheritance target before discovering the
+    /// current set of members. The root remains a member after the last drop.
+    pub fn inheritance_target(&self) -> bool {
         self.class.relkind == "r" && self.class.relhassubclass != 0
+    }
+
+    pub fn has_ordinary_children(&self) -> Result<bool> {
+        // relhassubclass may remain set after the last child goes away.
+        // Binding and opening the scan must agree on the hidden key layout.
+        Ok(self.inheritance_target()
+            && !self.reader.children::<Inheritance>(Oid(2187), self.class.oid)?.is_empty())
     }
 
     pub fn open_for_scan(&self) -> Result<Relation> {
         if self.class.relispopulated == 0 {
             return Err(Error::UnpopulatedView(self.class.relname.clone()));
         }
-        let mut root = self.open()?;
-        if !self.has_ordinary_children() {
+        let root = self.open()?;
+        if !self.has_ordinary_children()? {
             return Ok(root);
         }
+        self.reader.with_descendants(root)
+    }
+}
+
+impl Reader<'_> {
+    fn with_descendants(self, mut root: Relation) -> Result<Relation> {
         let mut family = vec![root.clone()];
-        let mut seen = std::collections::BTreeSet::from([self.oid()]);
+        let mut seen = std::collections::BTreeSet::from([root.oid()]);
         let mut cursor = 0;
         while cursor < family.len() {
             let parent = family[cursor].oid();
             cursor += 1;
-            for edge in self.reader.children::<Inheritance>(Oid(2187),parent)? {
+            for edge in self.children::<Inheritance>(Oid(2187),parent)? {
                 if !seen.insert(edge.inhrelid) { continue; }
-                let class = self.reader.require::<Class>(edge.inhrelid)?;
-                let ns = self.reader.require::<Namespace>(class.relnamespace)?;
-                let child = self.reader.cached_relation(&class,||self.reader.open(&class))?.in_schema(&ns.nspname);
+                let class = self.require::<Class>(edge.inhrelid)?;
+                let ns = self.require::<Namespace>(class.relnamespace)?;
+                let child = self.cached_relation(&class,||self.open(&class))?.in_schema(&ns.nspname);
                 family.push(child.under_ancestor(root.codec())?);
             }
         }
@@ -738,13 +1202,26 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(root)
     }
 
+}
+
+impl ResolvedRelation<'_, '_> {
     pub fn open(&self) -> Result<Relation> {
-        self.open_with_path(None)
+        self.open_with(None)
     }
 
-    fn open_with_path(&self, write: Option<SearchPath<'_>>) -> Result<Relation> {
+    fn open_with(&self, write: Option<SearchPath<'_>>) -> Result<Relation> {
         let descriptor = if self.class.relkind == "p" {
-            self.reader.open_parent(&self.class, write)?
+            self.reader.open_parent_with(&self.class, |class, leaf| {
+                if let Some(path) = write.filter(|_| class.relhastriggers != 0) {
+                    let child = ResolvedRelation {
+                        reader: self.reader,
+                        class: class.clone(),
+                        name: TableName { schema: &leaf.schema_name, table: &class.relname },
+                    };
+                    leaf.triggers = Some(child.trigger_descriptors(path, leaf.codec().columns())?.into());
+                }
+                Ok(())
+            })?
         } else {
             self.reader.cached_relation(&self.class, || self.table())?
         };
@@ -771,36 +1248,65 @@ impl Class {
     }
 }
 
-impl Reader<'_> {
-    pub(crate) fn load_triggers(self, class: &Class, path: SearchPath<'_>, table: &mut Relation) -> Result<()> {
-        if class.relhastriggers != 0 {
-            let resolver = self.resolver().with_search_path(path);
-            let mut triggers = Vec::new();
-            for trigger in self.children::<Trigger>(Oid(2701), class.oid)? {
-                if trigger.tgisinternal != 0 || !matches!(trigger.tgenabled.as_str(), "O" | "A") {
-                    continue;
-                }
-                let function = self.require::<Proc>(trigger.tgfoid)?;
-                triggers.push(crate::StatementTrigger {
-                    deferred: trigger.tginitdeferred != 0,
-                    inherited: trigger.tgparentid != Oid::INVALID,
-                    kind: trigger.tgtype,
-                    name: trigger.tgname,
-                    transitions: crate::TransitionNames {
-                        old: trigger.tgoldtable,
-                        new: trigger.tgnewtable,
-                    },
-                    function_oid: trigger.tgfoid,
-                    arguments: std::str::from_utf8(&trigger.tgargs)
-                        .map_err(|_| Error::InvalidCatalog)?
-                        .split_terminator('\0').map(str::to_owned).collect(),
-                    function: resolver.function_label(trigger.tgfoid)?,
-                    source: function.trigger_source()?.to_owned(),
-                });
+impl Resolver<'_, '_> {
+    pub fn statement_rule(self, oid: Oid, event: crate::TriggerEvent) -> Result<Option<crate::StatementRule<Oid>>> {
+        let code = crate::rule::event_code(event)?;
+        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
+            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("STMT ") {
+                return Ok(Some(crate::rule::StoredStatementRule::load(self.reader, &rule)?.0));
             }
-            triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-            table.triggers = Some(triggers.into());
         }
-        Ok(())
+        Ok(None)
+    }
+
+    pub fn table_update_rule(self, oid: Oid, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
+        let code = match event {
+            crate::TriggerEvent::Delete => "4", crate::TriggerEvent::Insert => "3",
+            _ => return Ok(None),
+        };
+        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
+            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("VIEW ") {
+                let (action, _) = crate::rule::StoredViewRule::load(self.reader, &rule)?;
+                if action.target == oid { return Ok(Some(action)); }
+            }
+        }
+        Ok(None)
+    }
+
+    /// A rewrite action sees the proposed NEW values before BEFORE ROW
+    /// triggers or storage normalization. Both kinds of generated columns
+    /// are expressions over that input. OLD still reads stored values.
+    pub fn rule_new_columns(self, table: &Relation) -> Result<query::VirtualColumns> {
+        if table.generated_columns().is_empty() {
+            return Ok(table.virtual_columns().clone());
+        }
+        let class = self.reader.require::<Class>(table.oid())?;
+        let schema = self.reader.column_schema(&class)?;
+        let mut expressions = std::collections::BTreeMap::new();
+        for column in &schema.columns {
+            if column.lifetime.contains(schema.generation) && column.definition.generated {
+                let storage = &column.definition.storage;
+                let expr = self.generation_expression(table.oid(), &storage.current_default)?;
+                expressions.insert(storage.id, crate::expression::specialize_tableoid(&expr, table.oid()).into_owned());
+            }
+        }
+        Ok(query::VirtualColumns::new(expressions))
+    }
+
+    pub fn row_rules(self, oid: Oid, event: crate::TriggerEvent) -> Result<Vec<crate::RowRule>> {
+        let mut actions = Vec::new();
+        let code = match event {
+            crate::TriggerEvent::Delete => "4",
+            crate::TriggerEvent::Update => "2",
+            crate::TriggerEvent::Insert => "3",
+            crate::TriggerEvent::Truncate => return Ok(actions),
+        };
+        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
+            if rule.ev_type == code && rule.ev_enabled == "O"
+                && rule.ev_action.starts_with("ROW ") {
+                actions.push(crate::rule::StoredRowRule::load(self.reader, &rule)?.0);
+            }
+        }
+        Ok(actions)
     }
 }

@@ -17,20 +17,33 @@ use std::sync::{atomic::Ordering, Arc};
 
 use super::{
     insert_range, log, validate_savepoint_name, Engine, Error, Event, Outcome, OwnWrites, Result,
-    Savepoint, SavepointEntry, SavepointScope, Snapshot, State, Statement, Transaction,
+    Savepoint, SavepointEntry, SavepointScope, Snapshot, State, Statement, Transaction, TxId,
 };
 
 impl Engine {
     pub fn begin_statement(&self, tx: &Transaction) -> Result<Statement> {
+        self.begin_statement_with(tx, |state| self.snapshot_locked(state, Some(tx)))
+    }
+
+    /// For internal catalog changes serialized by the object's DDL lock.
+    /// A reservation may have committed independently of the SQL snapshot.
+    /// Check intervening writers against the same view as the catalog lookup.
+    pub fn begin_catalog_statement(&self, tx: &Transaction) -> Result<Statement> {
+        self.begin_statement_with(tx, |state| self.catalog_snapshot_locked(state, tx))
+    }
+
+    fn begin_statement_with(
+        &self, tx: &Transaction, snapshot: impl FnOnce(&State) -> Result<Snapshot>,
+    ) -> Result<Statement> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        self.pin_repeatable_read(&state, tx)?;
-        let mut snapshot = self.snapshot_locked(&state, Some(tx))?;
+        self.pin_transaction_snapshot(&state, tx)?;
+        let mut snapshot = snapshot(&state)?;
         let boundary = self.create_savepoint(&state, tx, None)?;
         snapshot.statement = Some(boundary.index);
-        Ok(Statement { snapshot, boundary })
+        Ok(Statement { snapshot, boundary, temporary: Default::default() })
     }
 
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot> {
@@ -167,6 +180,7 @@ impl Engine {
             || state.live.locks_by_transaction.contains_key(&tx.id)
             || state.live.schema_locks.contains_key(&tx.id)
             || state.live.transient_object_locks.contains_key(&tx.id)
+            || state.live.lock_waits.advisory.count(tx.id) != 0
             || state
                 .live
                 .tablet_write_reservations
@@ -259,6 +273,7 @@ impl Engine {
         points
             .boundaries
             .retain(|id, point| *id < scope.index || point.name.is_none());
+        points.restore_writer(tx);
         Ok(())
     }
 
@@ -285,7 +300,11 @@ impl Engine {
         {
             return Ok(());
         }
-        self.create_savepoint(&state, tx, Some(name)).map(|_| ())
+        drop(state);
+        let writer = TxId(self.allocate_object_id()?.get());
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        self.create_savepoint(&state, tx, Some((name, writer))).map(|_| ())
     }
 
     pub fn rollback_to_named(&self, tx: &Transaction, name: &[u8]) -> Result<()> {
@@ -304,7 +323,9 @@ impl Engine {
                 .and_then(|points| points.named_point(name))
                 .ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?
         };
-        self.rollback_to_locked(tx, index, false)
+        self.rollback_to_locked(tx, index, false)?;
+        tx.leave_read_only_scope(index);
+        Ok(())
     }
 
     pub fn release_savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<()> {
@@ -325,6 +346,8 @@ impl Engine {
         points
             .boundaries
             .retain(|id, point| *id < index || point.name.is_none());
+        points.restore_writer(tx);
+        tx.leave_read_only_scope(index);
         Ok(())
     }
 
@@ -332,7 +355,7 @@ impl Engine {
         &self,
         state: &State,
         tx: &Transaction,
-        name: Option<&[u8]>,
+        named: Option<(&[u8], TxId)>,
     ) -> Result<Savepoint> {
         let entry = &state.transactions[&tx.id];
         if entry.outcome() != Outcome::Active {
@@ -353,6 +376,7 @@ impl Engine {
                     .locks_by_transaction
                     .get(&tx.id)
                     .map_or(0, Vec::len),
+                advisory_lock_count: state.live.lock_waits.advisory.count(tx.id),
                 object_lock_count: state
                     .live
                     .transient_object_locks
@@ -363,9 +387,13 @@ impl Engine {
                     .effects
                     .as_deref()
                     .map_or(0, log::EffectBatch::len),
-                name: name.map(Box::from),
+                name: named.map(|(name, _)| Box::from(name)),
             },
         );
+        if let Some((_, writer)) = named {
+            points.children.insert(index, writer);
+            tx.writer_id.store(writer.0, Ordering::Release);
+        }
         Ok(Savepoint {
             owner: Arc::clone(&self.reader.owner),
             tx: tx.id,
@@ -390,8 +418,10 @@ impl Engine {
             through,
             row_lock_count,
             object_lock_count,
+            advisory_lock_count,
             effect_count,
             next_view_clock,
+            restart_child,
         ) = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
@@ -416,10 +446,13 @@ impl Engine {
                 entry.current_sequence(),
                 point.row_lock_count,
                 point.object_lock_count,
+                point.advisory_lock_count,
                 point.effect_count,
                 next_view_clock,
+                !release && point.name.is_some(),
             )
         };
+        let replacement = if restart_child { Some(TxId(self.allocate_object_id()?.get())) } else { None };
         let (part, apply) = if after == through {
             // A rollback with no row changes leaves the current durable part.
             (None, None)
@@ -437,6 +470,9 @@ impl Engine {
         let entry = state.transactions.get_mut(&tx.id).unwrap();
         if after < through {
             entry.undo(after, through);
+            if let Some(serial) = &entry.workspace().serial {
+                serial.rollback(after);
+            }
         }
         if let Some(part) = part {
             entry.part = part;
@@ -466,7 +502,17 @@ impl Engine {
         points
             .boundaries
             .retain(|id, _| *id < index || (!release && *id == index));
+        let discarded = points.children.split_off(&index);
+        if let Some(writer) = replacement {
+            points.children.insert(index, writer);
+        }
+        if !discarded.is_empty() {
+            points.restore_writer(tx);
+        }
         drop(read);
+        for writer in discarded.into_values() {
+            state.remember_xid(writer, Outcome::Aborted);
+        }
         if discarded_effects {
             state
                 .live
@@ -478,6 +524,7 @@ impl Engine {
                             .is_none_or(|first| first < effect_count)
                 });
         }
+        state.live.lock_waits.advisory.rollback(tx.id, advisory_lock_count);
         let released_object_locks =
             if let Some(locks) = state.live.transient_object_locks.get_mut(&tx.id) {
                 let released = locks.len() > object_lock_count;

@@ -1,0 +1,10 @@
+--disable_query_log
+select char(5) 'a' || varchar(3) 'abcd' as combined, character varying(3) 'abcd' as short;
+select numeric(6,2) '12.345' as amount, bit(3) '010' as flags;
+create table wide_strings (v char(4096), label varchar(70000));
+insert into wide_strings values ('目录',repeat('p',66000));
+select length(v) as nchars,octet_length(v) as bytes,length(label) as size,v::text as stripped from wide_strings;
+drop table wide_strings;
+select U&'good: !0061' UESCAPE '!' as decoded;
+--error 42601
+select U&'bad: !0061' UESCAPE +;

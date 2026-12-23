@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT jsonb_build_array() AS arr, jsonb_build_object() AS obj;
+SELECT jsonb_build_object('a', NULL,1,true,true,234,'a',false,'b','z') AS obj;
+SELECT jsonb_build_array(1, NULL, false, 'a"b', '{"a":[1,2]}'::jsonb, '[3]'::json,ARRAY[4,5]) AS arr;
+SELECT jsonb_build_object('a"b',jsonb_build_array(true,NULL),'c',jsonb_build_object('x',12.3400)) AS nested;
+CREATE TABLE build_test_doc (id uuid PRIMARY KEY, data jsonb);
+INSERT INTO build_test_doc VALUES ('00000000-0000-0000-0000-000000000011','{"a":1}'),('00000000-0000-0000-0000-000000000012',NULL);
+SELECT jsonb_build_object('id',id::text,'raw',id,'val',data) AS obj FROM build_test_doc ORDER BY id;
+DROP TABLE build_test_doc;
+--error 22023
+SELECT jsonb_build_object(NULL, 1);
+--error 22023
+SELECT jsonb_build_object('x');
+--error 22023
+SELECT jsonb_build_object(ARRAY[1],1);
+--error 22023
+SELECT jsonb_build_object('{}'::jsonb,1);

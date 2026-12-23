@@ -1,0 +1,29 @@
+QUERY PLAN
+Nested Loop
+  ->  Hash Join
+        Hash Cond: ((b.id = a.id) AND (b.child_group = a.parent_group))
+        ->  Seq Scan on chain_data b
+              Filter: (region = 4)
+        ->  Hash
+              ->  Seq Scan on chain_data a
+                    Filter: (region = 4)
+  ->  Index Scan using chain_key on chain_data c
+        Index Cond: (id = a.id)
+count	sum
+100	44950
+QUERY PLAN
+Hash Join
+  Hash Cond: ((b.id = a.id) AND (b.child_group = a.parent_group))
+  ->  Hash Join
+        Hash Cond: (c.id = b.id)
+        ->  Seq Scan on chain_data c
+        ->  Hash
+              ->  Seq Scan on chain_data b
+                    Filter: (region = 4)
+  ->  Hash
+        ->  Seq Scan on chain_data a
+              Filter: (region = 4)
+count	sum
+100	44950
+count	sum
+99	44509

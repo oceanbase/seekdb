@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE block_source(k int, v text);
+INSERT INTO block_source VALUES (1,'one');
+--delimiter //
+DO $outer$
+BEGIN
+  CREATE OR REPLACE FUNCTION block_read(p int) RETURNS text LANGUAGE SQL STABLE AS $inner$
+    SELECT v FROM block_source WHERE k = p
+  $inner$;
+END
+$outer$//
+--delimiter ;
+SELECT block_read(1) AS first_value;
+BEGIN;
+--delimiter //
+DO $outer$
+BEGIN
+  UPDATE block_source SET v = 'two' WHERE k = 1;
+  CREATE OR REPLACE FUNCTION block_read(p int) RETURNS text LANGUAGE SQL STABLE AS $inner$
+    SELECT upper(v) FROM block_source WHERE k = p
+  $inner$;
+END
+$outer$//
+--delimiter ;
+SELECT block_read(1) AS changed;
+ROLLBACK;
+SELECT block_read(1) AS original;
+--delimiter //
+DO $outer$
+BEGIN
+  EXECUTE 'DROP FUNCTION block_read(int)';
+END
+$outer$//
+--delimiter ;
+--error 42883
+SELECT block_read(1);
+DROP TABLE block_source;

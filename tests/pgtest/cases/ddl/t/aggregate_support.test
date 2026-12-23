@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE FUNCTION trans_w(int,int) RETURNS int LANGUAGE SQL STRICT AS 'SELECT $1+$2';
+CREATE AGGREGATE agg_w(int) (sfunc=trans_w, stype=int, msfunc=trans_w, minvfunc=int4mi, mstype=int, minitcond='1');
+SELECT p.proname,a.aggtransfn,a.aggmtransfn,a.aggminvtransfn,a.aggminitval
+ FROM pg_proc p JOIN pg_aggregate a ON p.oid=a.aggfnoid WHERE p.proname='agg_w';
+--error 2BP01
+DROP FUNCTION trans_w(int,int);
+DROP AGGREGATE agg_w(int);
+DROP FUNCTION trans_w(int,int);
+BEGIN;
+CREATE AGGREGATE agg_legacy (basetype=int, sfunc=int4pl, stype=int, initcond='0');
+SELECT count(*) FROM pg_proc WHERE proname='agg_legacy';
+ROLLBACK;
+SELECT count(*) FROM pg_proc WHERE proname IN ('agg_legacy','trans_w','agg_w');
+--error 42804
+CREATE AGGREGATE invalid_step(int) (sfunc=int8pl, stype=bigint);
+CREATE FUNCTION trans_drop(int,int) RETURNS int LANGUAGE SQL STRICT AS 'SELECT $1+$2';
+CREATE AGGREGATE agg_drop(int) (sfunc=trans_drop, stype=int);
+DROP FUNCTION trans_drop(int,int) CASCADE;
+SELECT count(*) FROM pg_proc WHERE proname IN ('agg_drop','trans_drop');

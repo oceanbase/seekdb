@@ -1,0 +1,36 @@
+QUERY PLAN
+Nested Loop Left Join
+  Output: n.v, d.x, d.y, kept.v, t.id
+  ->  Seq Scan on pg_temp.names kept
+        Output: kept.v
+  ->  Materialize
+        Output: d.x, d.y, t.id, n.v
+        ->  Nested Loop
+              Output: d.x, d.y, t.id, n.v
+              ->  Nested Loop Left Join
+                    Output: d.x, d.y, t.id
+                    Join Filter: (d.x = t.id)
+                    ->  Seq Scan on pg_temp.details d
+                          Output: d.x, d.y
+                          Filter: (d.y = 8)
+                    ->  Seq Scan on pg_temp.ids t
+                          Output: t.id
+              ->  Materialize
+                    Output: n.v
+                    ->  Seq Scan on pg_temp.names n
+                          Output: n.v
+                          Filter: (n.v = 'xyz'::text)
+v	x	y	v	id
+xyz	11	8	abc	11
+xyz	11	8	abc	11
+xyz	11	8	xyz	11
+xyz	11	8	xyz	11
+v	x	y	v	id
+NULL	NULL	NULL	abc	NULL
+NULL	NULL	NULL	xyz	NULL
+v	x	y	v	id
+abc	12	7	abc	NULL
+abc	12	7	xyz	NULL
+v	x	y	v	id
+NULL	NULL	NULL	abc	NULL
+NULL	NULL	NULL	xyz	NULL

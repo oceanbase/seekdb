@@ -1,0 +1,24 @@
+--disable_query_log
+SELECT gcd(0,0), lcm(0,0), gcd(-30,18), lcm(-30,-18), gcd(NULL,22) IS NULL AS strict;
+SELECT gcd('-9223372036854775808'::bigint, -8), lcm('-9223372036854775808'::bigint,0);
+SELECT lcm(50000::bigint, 50001), gcd(42::smallint, 36::integer);
+SELECT CAST('-9223372036854775808'::float8 AS int8), (-1)::int4::oid, 4294967295::int8::oid;
+SELECT CAST('-2.5'::float8 AS int4), CAST('3.5'::float4 AS int4);
+--error 22003
+SELECT gcd('-2147483648'::int,0);
+--error 22003
+SELECT lcm(50000, 50001);
+--error 22003
+SELECT gcd('-9223372036854775808'::bigint,0);
+--error 22003
+SELECT lcm(9223372036854775806::bigint, 9223372036854775807::bigint);
+--error 22003
+SELECT abs('-9223372036854775808'::int8);
+--error 22003
+SELECT CAST('9223372036854775808'::float8 AS int8);
+--error 22003
+SELECT CAST('NaN'::float8 AS int2);
+--error 22003
+SELECT CAST((-1)::int8 AS oid);
+--error 22003
+SELECT CAST(4294967296::int8 AS oid);
