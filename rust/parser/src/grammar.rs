@@ -3771,7 +3771,7 @@ peg::parser! {
                 if value.children.iter().any(|child| child.kind == Kind::Returning) { crate::fragment::Statement::Returning }
                 else { crate::fragment::Statement::Command }
             }
-            / _ (ddl() / pg_set_constraints()) { crate::fragment::Statement::Command }
+            / _ (ddl() / pg_set_constraints() / pg_maintenance()) { crate::fragment::Statement::Command }
 
         rule sql_body() -> Node = string()
 

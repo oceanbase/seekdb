@@ -155,7 +155,9 @@ impl Datum {
 impl Datum {
     pub(crate) fn into_domain(self, host: &dyn Host, domain: &SqlType) -> error::Result<Self> {
         let base = domain.base_type();
-        let value = self.assignment(host, base.oid())?;
+        let value = self
+            .assignment(host, base.oid())?
+            .apply_typmod(host.types(), base)?;
         let scalar = value.scalar()?;
         host.check_domain(domain.oid(), &scalar)?;
         Ok(value)

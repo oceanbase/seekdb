@@ -38,6 +38,7 @@ pub trait Types: TypeCatalog {
 }
 
 pub trait TypeCatalog {
+    fn declared_type(&self, spelling: &str) -> Result<SqlType>;
     fn type_oid(&self, schema: Option<&str>, name: &str) -> Result<Option<Oid>>;
     fn namespace_oid(&self, name: &str) -> Result<Option<Oid>>;
     fn is_composite(&self, oid: Oid) -> Result<bool>;

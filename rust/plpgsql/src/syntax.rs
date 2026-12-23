@@ -165,7 +165,7 @@ peg::parser! {
             }
         rule block_type_modifier() -> BlockTypeModifier
             = open:position!() "(" _ sign:(offset:position!() ("+" / "-") _ { offset })?
-              start:position!() size:type_size()? comma:position!() more:("," _ type_size())* ")" _ {
+              start:position!() size:type_size()? comma:position!() more:("," _ (("+" / "-") _)? type_size())* ")" _ {
                 let end = size.map_or(start, |n| n.end);
                 BlockTypeModifier { open, sign, size:Span { start, end }, comma:(!more.is_empty()).then_some(comma) }
             }
@@ -361,12 +361,12 @@ peg::parser! {
                 BlockAction::Diagnostics { stacked, items }
             }
             / kw("perform") action:embedded(Form::Perform) { action }
-            / kw("return") kw("next") value:block_expr()? { BlockAction::ReturnNext(value) }
+            / kw("return") kw("next") value:block_predicate()? { BlockAction::ReturnNext(value) }
             / kw("return") kw("query") kw("execute") query:block_expr() using:block_using()? {
                 BlockAction::ReturnQueryExecute { query, using:using.unwrap_or_default() }
             }
             / kw("return") kw("query") action:embedded(Form::ReturnQuery) { action }
-            / kw("return") value:block_expr()? { BlockAction::Return(value) }
+            / kw("return") value:block_predicate()? { BlockAction::Return(value) }
             / kw("assert") condition:block_expr() message:("," _ value:block_expr() { value })? {
                 BlockAction::Assert { condition, message }
             }

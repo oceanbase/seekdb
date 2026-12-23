@@ -126,7 +126,7 @@ impl<'p> Frame<'p> {
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         let mut value = value.cast(self.resolver, self.program.namespace.types[slot])?;
         if let Some(target) = self.program.namespace.declared.get(&slot) {
-            value = value.apply_character_typmod(self.resolver, target)?;
+            value = value.apply_typmod(self.resolver, target)?;
         }
         if matches!(value, Datum::Null) {
             if let Some(name) = self.program.namespace.not_null.get(&slot) {
@@ -145,22 +145,32 @@ impl<'p> Frame<'p> {
 }
 
 impl Datum {
-    fn apply_character_typmod(
+    pub(super) fn apply_typmod(
         self,
         resolver: Resolver<'_>,
         target: &SqlType,
     ) -> error::Result<Self> {
-        let (Self::Scalar(oid, value), Some(width)) = (&self, target.max_chars()) else {
+        let Self::Scalar(oid, value) = &self else {
             return Ok(self);
         };
-        let text = resolver.output(value, *oid)?;
-        if text.chars().skip(width as usize).any(|c| c != ' ') {
-            return Err(Diagnostic::error(
-                SqlState::STRING_DATA_RIGHT_TRUNCATION,
-                format!("value too long for type {}({width})", oid.display_name()),
-            )
-            .into());
+        if target.typmod() < 0 || target.is_domain() {
+            return Ok(self);
         }
+        let text = if let Some(width) = target.max_chars() {
+            let text = resolver.output(value, *oid)?;
+            if text.chars().skip(width as usize).any(|c| c != ' ') {
+                return Err(Diagnostic::error(
+                    SqlState::STRING_DATA_RIGHT_TRUNCATION,
+                    format!("value too long for type {}({width})", oid.display_name()),
+                )
+                .into());
+            }
+            text
+        } else if matches!(*oid, Oid::NUMERIC | Oid::NUMERIC_ARRAY) {
+            resolver.output(value, *oid)?
+        } else {
+            return Ok(self);
+        };
         Ok(Self::Scalar(
             *oid,
             resolver.input(text, *oid, target.typmod())?,
@@ -579,7 +589,7 @@ impl Execution<'_> {
     fn assign_field(&self, value: Datum, target: &SqlType) -> error::Result<Datum> {
         value
             .assignment(self.host, target.oid())?
-            .apply_character_typmod(self.host.types(), target)
+            .apply_typmod(self.host.types(), target)
     }
 
     fn assign_row(&mut self, target: &IntoTarget, row: Datum, present: bool) -> error::Result<()> {

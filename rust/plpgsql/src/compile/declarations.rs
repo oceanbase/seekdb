@@ -235,12 +235,16 @@ impl Compiler<'_, '_> {
                         .at_offset(start)
                     })?;
                 if let Some(modifier) = &var.modifier {
+                    if oid == Oid::NUMERIC && !rowtype {
+                        let spelling = std::str::from_utf8(&self.source[start..var.type_span.end])?;
+                        let declared = self.resolver.declared_type(spelling)?;
+                        return Ok((declared.oid(), Some(declared)));
+                    }
                     let spelling = std::str::from_utf8(&self.source[start..modifier.open])?;
                     if !crate::syntax::simple_type_name(spelling, name)
                         || matches!(
                             oid,
-                            Oid::NUMERIC
-                                | Oid::TIMESTAMP
+                            Oid::TIMESTAMP
                                 | Oid::TIMESTAMPTZ
                                 | Oid::TIME
                                 | Oid::INTERVAL

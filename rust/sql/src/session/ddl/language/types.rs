@@ -58,6 +58,13 @@ macro_rules! implement_types {
             }
         }
         impl sql_spi::TypeCatalog for $provider {
+            fn declared_type(&self, spelling: &str) -> error::Result<SqlType> {
+                self.lookup(|resolver| {
+                    let catalog = binding::state::Binder::simple(resolver);
+                    let (oid, modifier) = binding::input_type(&catalog, spelling)?;
+                    Ok(resolver.resolve_type(oid, modifier, oid.default_collation())?)
+                })
+            }
             fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
                 self.lookup(|r| Ok(r.type_oid(schema, name)?))
             }

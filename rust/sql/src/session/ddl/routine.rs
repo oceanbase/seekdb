@@ -688,6 +688,24 @@ impl Session {
                 parser::ParseMode::Sql, stack(),
             ).map_err(|_| sql_error::syntax())?;
             let Some(expr) = parsed.sql_function_body(&aliases) else { return Ok(None) };
+            // PL checks the returned row against the result descriptor at call
+            // time. An assignment cast would silently convert mismatched fields.
+            if target.is_composite() {
+                let binder = binding::state::Binder::simple(resolver);
+                let context = self.compile_settings().binding(name.schema.as_bytes(), false);
+                let value = binding::bind_table_expression(
+                    expr, scope.clone(), name.table.as_bytes(), context, &binder,
+                )?;
+                if let Some(ty) = value.sql_type() {
+                    if let Some(fields) = ty.record_fields() {
+                        let expected = resolver.composite_fields(target.oid())?;
+                        if fields.iter().map(|(_, ty)| ty.oid()).ne(expected.iter().map(|(_, ty)| ty.oid())) {
+                            return Ok(None);
+                        }
+                    }
+                }
+                return binding::assignment_expression(&binder, value, target.clone()).map(Some);
+            }
             self.bind_row_expression(name, resolver, scope.clone(), expr,
                 ddl::ExpressionUse::Assignment(target.clone())).map(Some)
         };
