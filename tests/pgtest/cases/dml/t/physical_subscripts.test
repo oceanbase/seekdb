@@ -1,0 +1,9 @@
+--disable_query_log
+begin;
+create table axis(k int, a int[], b int[][], d jsonb);
+insert into axis values (1,array[1,2,3],array[[3,4],[5,6]],'{"x":[10,11]}'),(2,array[2],array[[8,9]],'{}'),(3,null,null,null);
+select k, a[k], b[:1][2:], d['x'][0] from axis order by k;
+explain (verbose, costs off) select a[k], a[1:2], a[:2], a[2:], a[:], b[1:2][1], b[:1][2:], b[k][1] from axis;
+explain (format json, verbose, costs off) select d['x'], d['x'][0] from axis where d['x'][0]='10'::jsonb;
+explain (analyze, buffers off, timing off, summary off, costs off) select l.k,r.k from axis l full join axis r on l.a[1]=r.k order by 1,2;
+rollback;

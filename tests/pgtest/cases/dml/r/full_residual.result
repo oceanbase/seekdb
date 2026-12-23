@@ -1,0 +1,49 @@
+QUERY PLAN
+Sort
+  Sort Key: l.k, m.k
+  ->  Hash Full Join
+        Hash Cond: (l.k = r.k)
+        Join Filter: (m.k = l.k)
+        Filter: (COALESCE(m.k, l.k) = 2)
+        ->  Nested Loop
+              ->  Seq Scan on valueset l
+              ->  Materialize
+                    ->  Seq Scan on valueset m
+        ->  Hash
+              ->  Seq Scan on valueset r
+k	k	k
+1	2	NULL
+1	2	NULL
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	NULL	NULL
+2	NULL	NULL
+NULL	2	NULL
+NULL	2	NULL
+k	k	k
+1	1	NULL
+1	2	NULL
+1	2	NULL
+1	NULL	NULL
+2	1	NULL
+2	1	NULL
+2	2	NULL
+2	2	NULL
+2	2	NULL
+2	2	NULL
+2	NULL	NULL
+2	NULL	NULL
+NULL	1	NULL
+NULL	2	NULL
+NULL	2	NULL
+NULL	NULL	1
+NULL	NULL	2
+NULL	NULL	2
+NULL	NULL	NULL
+NULL	NULL	NULL

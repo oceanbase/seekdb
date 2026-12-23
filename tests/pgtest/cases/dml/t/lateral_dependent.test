@@ -1,0 +1,47 @@
+--disable_query_log
+create temp table dp (v int);
+create temp table dq (n bigint, k bigint);
+insert into dp values (1),(1),(2),(3),(5);
+insert into dq values (1,1),(2,1),(null,3),(4,5),(5,5);
+vacuum analyze dp;
+vacuum analyze dq;
+explain (costs off)
+select count(*) from dp t1 left join
+  (select b.n as bx, 1 as one from dp a left join dq b on a.v = b.k) t2
+    on true
+  left join lateral
+    (select c.v as cnt from dp c where c.v = t2.one offset 0) t3
+    on t2.bx = t3.cnt;
+
+select count(*) from dp t1 left join
+  (select b.n as bx, 1 as one from dp a left join dq b on a.v = b.k) t2
+    on true
+  left join lateral
+    (select c.v as cnt from dp c where c.v = t2.one offset 0) t3
+    on t2.bx = t3.cnt;
+explain (costs off)
+select count(*) from dp t1 left join
+  (select b.n as bx, 1 as one from dp a left join dq b on a.v = b.k) t2
+    on true
+  left join
+    (lateral (select c.v as cnt from dp c where c.v = t2.one offset 0) t3
+     join dp t4 on t3.cnt = t4.v)
+    on t2.bx = t3.cnt + t4.v;
+
+select count(*) from dp t1 left join
+  (select b.n as bx, 1 as one from dp a left join dq b on a.v = b.k) t2
+    on true
+  left join
+    (lateral (select c.v as cnt from dp c where c.v = t2.one offset 0) t3
+     join dp t4 on t3.cnt = t4.v)
+    on t2.bx = t3.cnt + t4.v;
+select count(*) from dp p left join
+ (select b.n as bx,1 as k from dp a left join dq b on a.v=b.k) s on true
+ left join lateral (select c.v from dp c where c.v=p.v offset 0) f on s.bx=f.v;
+create temp table dp_empty (v int);
+select count(*) from dp p left join
+ (select b.n as bx,1 as k from dp_empty a left join dq b on a.v=b.k) s on true
+ left join lateral (select c.v from dp c where c.v=s.k offset 0) f on s.bx=f.v;
+select count(*) from dp p left join
+ (select b.n as bx,1 as k from dp_empty a left join dq b on a.v=b.k) s on true
+ left join lateral (select c.v from dp c where c.v=coalesce(s.k,1) offset 0) f on s.bx is null;

@@ -1,0 +1,26 @@
+missing
+t
+changed	visible
+on	on
+reset
+t
+worker.Pause
+on
+nested
+nested
+worker.Pause
+on
+worker.Pause
+off
+session_value
+new
+local_value
+temporary
+worker.Pause
+new
+cleared
+t
+changed
+active
+cleared
+t

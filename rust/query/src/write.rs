@@ -18,25 +18,37 @@ use ::sql_types::SqlType;
 pub enum AssignmentValue {
     Default,
     Scalar(Expr),
-    /// Each write contributes its subscripts followed by its value. Keep
-    /// expressions contiguous for parameter binding and rewrite passes.
-    ArrayElements { ranks: Vec<usize>, inputs: Vec<Expr> },
+    /// Preserve unassigned fields and elements without adding SELECT references.
+    Partial(Vec<sql_types::postgres::PartialAssignment<Expr>>),
 }
 
 impl AssignmentValue {
-    pub fn expressions(&self) -> &[Expr] {
+    pub fn expressions(&self) -> Vec<&Expr> {
+        use sql_types::postgres::AssignmentStep;
         match self {
-            Self::Default => &[],
-            Self::Scalar(expr) => std::slice::from_ref(expr),
-            Self::ArrayElements { inputs, .. } => inputs,
+            Self::Default => Vec::new(),
+            Self::Scalar(expr) => vec![expr],
+            Self::Partial(changes) => changes.iter().flat_map(|change| {
+                change.path.iter().flat_map(|step| match step {
+                    AssignmentStep::Element { index, .. } => std::slice::from_ref(index),
+                    AssignmentStep::Subscripts { bounds, .. } | AssignmentStep::Jsonb { bounds } => bounds.as_slice(),
+                    AssignmentStep::Field { .. } => &[],
+                }).chain(std::iter::once(&change.value))
+            }).collect(),
         }
     }
-
-    pub fn expressions_mut(&mut self) -> &mut [Expr] {
+    pub fn expressions_mut(&mut self) -> Vec<&mut Expr> {
+        use sql_types::postgres::AssignmentStep;
         match self {
-            Self::Default => &mut [],
-            Self::Scalar(expr) => std::slice::from_mut(expr),
-            Self::ArrayElements { inputs, .. } => inputs,
+            Self::Default => Vec::new(),
+            Self::Scalar(expr) => vec![expr],
+            Self::Partial(changes) => changes.iter_mut().flat_map(|change| {
+                change.path.iter_mut().flat_map(|step| match step {
+                    AssignmentStep::Element { index, .. } => std::slice::from_mut(index),
+                    AssignmentStep::Subscripts { bounds, .. } | AssignmentStep::Jsonb { bounds } => bounds.as_mut_slice(),
+                    AssignmentStep::Field { .. } => &mut [],
+                }).chain(std::iter::once(&mut change.value))
+            }).collect(),
         }
     }
 }
@@ -48,7 +60,10 @@ pub struct Assignment {
 }
 
 pub enum BoundWrite {
-    Insert(Vec<Vec<Assignment>>),
+    Insert {
+        rows: Vec<Vec<Assignment>>,
+        on_conflict_do_nothing: bool,
+    },
     Update {
         filter: Vec<Predicate>,
         assignments: Vec<Assignment>,

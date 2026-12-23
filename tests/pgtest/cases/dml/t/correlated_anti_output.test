@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE subjects(k integer, other integer);
+CREATE TEMP TABLE witnesses(req integer NOT NULL, opt integer);
+INSERT INTO subjects VALUES (1,NULL),(2,2),(3,4),(NULL,7),(NULL,NULL);
+INSERT INTO witnesses VALUES (1,NULL),(2,NULL);
+EXPLAIN (COSTS OFF) SELECT * FROM subjects s WHERE COALESCE(k, -1) NOT IN (SELECT s.other FROM witnesses w WHERE w.req IS NOT NULL);
+SELECT * FROM subjects s WHERE COALESCE(k, -1) NOT IN (SELECT s.other FROM witnesses w WHERE w.req IS NOT NULL) ORDER BY 1,2;
+EXPLAIN (COSTS OFF) SELECT * FROM subjects s WHERE k NOT IN (SELECT s.other FROM witnesses w WHERE w.opt IS NOT NULL);
+SELECT * FROM subjects s WHERE k NOT IN (SELECT s.other FROM witnesses w WHERE w.opt IS NOT NULL) ORDER BY 1,2;
+UPDATE witnesses SET opt=3;
+SELECT * FROM subjects s WHERE k NOT IN (SELECT s.other FROM witnesses w WHERE w.opt IS NOT NULL) ORDER BY 1,2;
+SELECT * FROM subjects s WHERE k NOT IN (SELECT s.other FROM witnesses w WHERE s.other IS NOT NULL) ORDER BY 1,2;
+ROLLBACK;

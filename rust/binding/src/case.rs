@@ -23,64 +23,11 @@ use catalog_types::ColumnWidth;
 
 pub use query::CaseExpr;
 
-pub(crate) trait BindCase: Sized {
-    fn bind_parts<T>(
-        operand: Option<T>,
-        arms: impl ExactSizeIterator<Item = (T, T)>,
-        otherwise: Option<T>,
-        bind: impl FnMut(T) -> error::Result<Option<Expr>>,
-    ) -> error::Result<Option<Self>>;
-}
-
-impl BindCase for CaseExpr {
-    fn bind_parts<T>(
-        operand: Option<T>,
-        arms: impl ExactSizeIterator<Item = (T, T)>,
-        otherwise: Option<T>,
-        mut bind: impl FnMut(T) -> error::Result<Option<Expr>>,
-    ) -> error::Result<Option<Self>> {
-        let operand = if let Some(input) = operand {
-            let Some(value) = bind(input)? else {
-                return Ok(None);
-            };
-            Some(value)
-        } else {
-            None
-        };
-        let mut bound_arms = Vec::with_capacity(arms.len());
-        for (condition, value) in arms {
-            let Some(condition) = bind(condition)? else {
-                return Ok(None);
-            };
-            let Some(value) = bind(value)? else {
-                return Ok(None);
-            };
-            bound_arms.push([condition, value]);
-        }
-        let otherwise = if let Some(input) = otherwise {
-            let Some(value) = bind(input)? else {
-                return Ok(None);
-            };
-            value
-        } else {
-            Expr::Null
-        };
-        Ok(Some(Self {
-            operand,
-            comparisons: Vec::new(),
-            arms: bound_arms,
-            otherwise,
-            return_type: None,
-            nullable: true,
-            display_width: catalog_types::ColumnWidth::Default,
-        }))
-    }
-}
-
 pub(crate) struct CaseInput<'sql> {
     operand: Option<OperandInput<'sql>>,
-    arms: Vec<[OperandInput<'sql>; 2]>,
+    arms: Vec<(OperandInput<'sql>, usize, OperandInput<'sql>)>,
     otherwise: OperandInput<'sql>,
+    source: &'sql Node,
 }
 
 impl<'sql> CaseInput<'sql> {
@@ -93,7 +40,7 @@ impl<'sql> CaseInput<'sql> {
         };
         let arms = syntax
             .arms()
-            .map(|(condition, value)| Some([read(condition)?, read(value)?]))
+            .map(|(condition, value)| Some((read(condition)?, crate::boolean::offset(condition), read(value)?)))
             .collect::<Option<Vec<_>>>()?;
         let otherwise = match syntax.otherwise() {
             Some(value) => read(value)?,
@@ -103,6 +50,7 @@ impl<'sql> CaseInput<'sql> {
             operand,
             arms,
             otherwise,
+            source: node,
         })
     }
 
@@ -113,7 +61,7 @@ impl<'sql> CaseInput<'sql> {
     pub(crate) fn operands(&self) -> impl Iterator<Item = &OperandInput<'sql>> {
         self.operand
             .iter()
-            .chain(self.arms.iter().flatten())
+            .chain(self.arms.iter().flat_map(|(c, _, v)| [c, v]))
             .chain(std::iter::once(&self.otherwise))
     }
 
@@ -129,16 +77,27 @@ impl<'sql> CaseInput<'sql> {
                 .bind(scope, context, location, catalog)
                 .map(|value| value.filter(|expr| expr.value_width() == 1))
         };
-        let Some(mut bound) = CaseExpr::bind_parts(
-            self.operand.as_ref(),
-            self.arms
-                .iter()
-                .map(|[condition, value]| (condition, value)),
-            Some(&self.otherwise),
-            bind,
-        )?
-        else {
-            return Ok(None);
+        let operand = match &self.operand {
+            Some(input) => {
+                let Some(expr) = bind(input)? else { return Ok(None) };
+                Some(expr)
+            }
+            None => None,
+        };
+        let mut arms = Vec::with_capacity(self.arms.len());
+        for (condition, pos, result) in &self.arms {
+            let Some(mut test) = bind(condition)? else { return Ok(None) };
+            // Simple CASE compares the selector against each WHEN value.
+            if let (None, Some(builtins)) = (&operand, catalog.builtins()) {
+                test = crate::boolean::coerce(builtins, test, "CASE/WHEN", *pos)?;
+            }
+            let Some(value) = bind(result)? else { return Ok(None) };
+            arms.push([test, value]);
+        }
+        let Some(otherwise) = bind(&self.otherwise)? else { return Ok(None) };
+        let mut bound = CaseExpr {
+            operand, comparisons: Vec::new(), arms, otherwise, return_type: None,
+            nullable: true, display_width: ColumnWidth::Default,
         };
         if let Some(operand) = &mut bound.operand {
             if let Some(builtins) = catalog.builtins() {
@@ -155,7 +114,11 @@ impl<'sql> CaseInput<'sql> {
         if let Some(builtins) = catalog.builtins() {
             let values = std::iter::once(&mut bound.otherwise)
                 .chain(bound.arms.iter_mut().map(|arm| &mut arm[1]));
-            let result = crate::overload::common(builtins, values, "CASE")?;
+            let result = crate::overload::common_at(builtins, &mut values.collect::<Vec<_>>(), "CASE", |i| {
+                let syntax = self.source.case_expression()?;
+                let expr = if i == 0 { syntax.otherwise()? } else { syntax.arms().nth(i - 1)?.1 };
+                Some(crate::boolean::offset(expr))
+            })?;
             bound.return_type = Some(result.sql_type);
             bound.nullable = result.nullable;
             return Ok(Some(Expr::Case(Box::new(bound))));

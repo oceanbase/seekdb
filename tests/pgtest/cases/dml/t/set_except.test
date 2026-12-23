@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE src(k int, v text);
+CREATE TABLE exclusion(k int, v text);
+INSERT INTO src VALUES(1,'a'),(1,'a'),(1,'b'),(2,NULL),(NULL,'c'),(NULL,'c'),(3,'x');
+INSERT INTO exclusion VALUES(1,'b'),(2,NULL),(NULL,'other'),(3,'x'),(3,'x');
+SELECT k,v FROM src EXCEPT SELECT k,v FROM exclusion ORDER BY k,v;
+SELECT k FROM src EXCEPT SELECT k FROM exclusion ORDER BY k;
+SELECT v FROM src EXCEPT SELECT v FROM exclusion WHERE false ORDER BY v NULLS FIRST LIMIT 2;
+SELECT 1::bigint AS n EXCEPT SELECT 1::int;
+SELECT NULL::text AS s EXCEPT SELECT NULL::text;
+SELECT k FROM src EXCEPT SELECT k FROM exclusion WHERE k=2 EXCEPT SELECT 1 ORDER BY k;
+WITH removed AS MATERIALIZED (SELECT k,v FROM src EXCEPT SELECT k,v FROM exclusion) SELECT count(*) AS n FROM removed;
+BEGIN;
+WITH removed AS (SELECT k,v FROM src EXCEPT SELECT k,v FROM exclusion), dropped AS (DELETE FROM src USING removed WHERE src.k IS NOT DISTINCT FROM removed.k AND src.v IS NOT DISTINCT FROM removed.v RETURNING 1) SELECT count(*) AS n FROM dropped;
+SELECT count(*) AS remaining FROM src;
+ROLLBACK;
+SELECT count(*) AS restored FROM src;
+DROP TABLE src,exclusion;

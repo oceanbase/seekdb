@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+create sequence plan_seq;
+commit;
+prepare count_calls(int) as select nextval('plan_seq') as n, $1 as v;
+execute count_calls(10);
+execute count_calls(20);
+select generic_plans, custom_plans from pg_prepared_statements where name='count_calls';
+set plan_cache_mode='force_generic_plan';
+execute count_calls(30);
+select generic_plans, custom_plans from pg_prepared_statements where name='count_calls';
+deallocate count_calls;
+drop sequence plan_seq;

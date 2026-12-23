@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE base(k int);
+INSERT INTO base VALUES(5),(11);
+SELECT k, (WITH v(x) AS (VALUES(k)) SELECT (SELECT (SELECT x FROM v))) FROM base;
+SELECT k, (WITH v(x) AS (SELECT k+1) SELECT (SELECT x FROM v) FROM (VALUES(2)) t(k)) FROM base;
+SELECT k, (WITH v(x) AS (SELECT k+3 WHERE k>6) SELECT (SELECT x FROM v)) FROM base;
+--error 0A000
+SELECT k, (WITH v(x) AS (SELECT k) SELECT count((SELECT b.k FROM v))) FROM base b;
+SELECT k, (WITH v(x) AS (SELECT k) SELECT count((SELECT x FROM v))) FROM base b;
+SELECT k, (WITH v(x) AS (SELECT k) SELECT count(a+(SELECT b.k FROM v)) FROM (VALUES(2)) t(a)) FROM base b;
+--error 0A000
+SELECT k, (WITH v(x) AS (SELECT 1) SELECT count((SELECT b.k FROM v other_name))) FROM base b;
+SELECT k, (WITH v(x) AS (VALUES(k)) VALUES ((SELECT x FROM v))) AS result FROM base;
+DROP TABLE base;

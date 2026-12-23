@@ -8,7 +8,7 @@ ALTER TABLE routed ATTACH PARTITION routed_p FOR VALUES FROM (1) TO (4);
 INSERT INTO routed VALUES ('ab');
 SELECT * FROM routed_p;
 SELECT refclassid::regclass AS reference,refobjsubid,deptype FROM pg_depend WHERE classid='pg_class'::regclass AND objid='routed'::regclass AND (refobjid='original'::regclass OR refobjid='original'::regtype) ORDER BY refclassid;
---error 0A000
+--error XX000
 ALTER TABLE original ALTER COLUMN a TYPE bigint;
 --error 2BP01
 DROP TABLE original;

@@ -1,0 +1,22 @@
+--disable_query_log
+create temp table cache_dst(k int primary key, v int);
+prepare ins(int) as with input as materialized (select $1 as n) insert into cache_dst select n, n*10 from input returning k;
+set plan_cache_mode=force_custom_plan;
+explain(costs off,verbose) execute ins(1);
+select count(*) from cache_dst;
+explain(costs off,verbose,analyze,buffers off,timing off,summary off,format json) execute ins(1);
+set plan_cache_mode=force_generic_plan;
+explain(costs off,verbose,format json) execute ins(2);
+execute ins(2);
+select * from cache_dst order by k;
+prepare shifted(int) as with moved as (update cache_dst set v=v+1 where k=$1 returning k,v) insert into cache_dst select k+100,v from moved returning k;
+explain(costs off,verbose) execute shifted(1);
+explain(costs off,verbose,analyze,buffers off,timing off,summary off,format json) execute shifted(1);
+select * from cache_dst order by k;
+prepare joined(int) as merge into cache_dst t using (select $1 as a) s on t.k=s.a when matched then update set v=t.v+10 when not matched then insert values(s.a, 20);
+explain(costs off,verbose) execute joined(1);
+explain(costs off,verbose,analyze,buffers off,timing off,summary off,format json) execute joined(1);
+select * from cache_dst order by k;
+select name,generic_plans,custom_plans from pg_prepared_statements order by name;
+deallocate all;
+drop table cache_dst;

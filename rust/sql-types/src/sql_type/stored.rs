@@ -22,11 +22,12 @@ use std::fmt;
 
 // Domains have one concrete base. Keep it non-recursive on disk too.
 #[derive(Debug, Serialize, Deserialize)]
-enum DomainBase {
+enum DomainBase<Members> {
     Builtin(Oid, i32),
     Composite(Oid),
-    RecordArray(Oid, Oid),
+    RecordArray(Oid, Oid, Option<Oid>),
     Opaque(Oid, i32),
+    NamedEnum(Oid, Members),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -46,11 +47,15 @@ struct StoredType<Members> {
     #[serde(skip_serializing_if = "Option::is_none")]
     composite: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    record_element: Option<Oid>,
+    fields: Option<Vec<(String, SqlType)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     range_subtype: Option<Oid>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    domain_base: Option<DomainBase>,
+    record_element: Option<(Oid, Option<Oid>)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    domain_base: Option<DomainBase<Members>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enum_element: Option<(Oid, Members)>,
 }
 
 impl SqlType {
@@ -62,15 +67,19 @@ impl SqlType {
             width: self.0.width(),
             lob_size: self.lob_size(),
             members: self.enum_members(),
+            enum_element: self.enum_element().and_then(|ty| Some((ty.oid(), ty.enum_members()?))),
             composite: self.is_composite().then_some(true),
-            record_element: self.record_element(),
+            fields: self.record_fields().map(<[_]>::to_vec),
             range_subtype: self.range_subtype().filter(|_| self.builtin().is_none()),
+            record_element: self.record_element().map(|element| (element, self.domain_array_storage())),
             domain_base: self.is_domain().then(|| {
                 let base = self.base_type();
-                if base.is_composite() {
+                if let Some(members) = base.enum_members() {
+                    DomainBase::NamedEnum(base.oid(), members)
+                } else if base.is_composite() {
                     DomainBase::Composite(base.oid())
                 } else if let Some(element) = base.record_element() {
-                    DomainBase::RecordArray(base.oid(), element)
+                    DomainBase::RecordArray(base.oid(), element, base.domain_array_storage())
                 } else if matches!(base.type_info(), Some(TypeInfo::Opaque { .. })) {
                     DomainBase::Opaque(base.oid(), base.typmod())
                 } else {
@@ -107,8 +116,30 @@ impl StoredType<EnumMembers> {
             composite,
             record_element,
             range_subtype,
+            fields,
             domain_base,
+            enum_element,
         } = self;
+        if let Some((id, entries)) = enum_element {
+            if typmod != -1 || collation != Oid::INVALID || fields.is_some() || !info::user_defined(id)
+                || width.is_some() || lob_size.is_some() || members.is_some() || opaque.is_some()
+                || composite.is_some() || record_element.is_some() || range_subtype.is_some()
+                || domain_base.is_some() {
+                return None;
+            }
+            let ty = SqlType::shared(TypeInfo::NamedEnum { oid: id, members: entries });
+            return SqlType::enum_array(oid, ty);
+        }
+        if let Some(fields) = fields {
+            if fields.is_empty() || oid != Oid::RECORD || typmod != -1 || collation != Oid::INVALID
+                || width.is_some() || lob_size.is_some() || members.is_some()
+                || opaque.is_some() || composite.is_some() || domain_base.is_some()
+                || range_subtype.is_some() || record_element.is_some()
+            {
+                return None;
+            }
+            return SqlType::anonymous_record(fields);
+        }
         if composite.is_some() || record_element.is_some() || range_subtype.is_some() {
             if !matches!((composite, record_element, range_subtype),
                 (Some(true), None, None) | (None, Some(_), None) | (None, None, Some(_)))
@@ -126,7 +157,7 @@ impl StoredType<EnumMembers> {
                 return SqlType::range(oid, subtype);
             }
             return match record_element {
-                Some(element) => SqlType::record_array(oid, element),
+                Some((element, array)) => SqlType::named_array(oid, element, array),
                 None => SqlType::composite(oid),
             };
         }
@@ -138,8 +169,11 @@ impl StoredType<EnumMembers> {
             let base = match base {
                 DomainBase::Builtin(id, modifier) => SqlType::from_catalog(id, modifier, collation)?,
                 DomainBase::Opaque(id, modifier) => SqlType::opaque(id, modifier, collation)?,
+                DomainBase::NamedEnum(id, members) if info::user_defined(id) && collation == Oid::INVALID => {
+                    SqlType::shared(TypeInfo::NamedEnum { oid: id, members })
+                }
                 DomainBase::Composite(id) if collation == Oid::INVALID => SqlType::composite(id)?,
-                DomainBase::RecordArray(id, elem) if collation == Oid::INVALID => SqlType::record_array(id, elem)?,
+                DomainBase::RecordArray(id, elem, array) if collation == Oid::INVALID => SqlType::named_array(id, elem, array)?,
                 _ => return None,
             };
             return SqlType::domain(oid, base);

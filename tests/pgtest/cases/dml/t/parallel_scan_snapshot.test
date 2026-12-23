@@ -1,0 +1,12 @@
+--disable_query_log
+begin;
+create table parallel_images(id bigint primary key, ignored text, v int);
+insert into parallel_images values (-9223372036854775808,'one',1),(-1,'two',2),(0,'three',3),(1,'four',4),(9223372036854775807,'five',5);
+select /*+ PARALLEL(2) */ id, v from parallel_images order by id;
+savepoint s;
+update parallel_images set v = v + 10 where id = 0;
+delete from parallel_images where id = -1;
+select /*+ PARALLEL(2) */ id, v from parallel_images order by id;
+rollback to s;
+select /*+ PARALLEL(2) */ id, v from parallel_images order by id;
+rollback;

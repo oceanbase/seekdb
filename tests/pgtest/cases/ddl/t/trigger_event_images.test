@@ -1,0 +1,31 @@
+--disable_query_log
+create table item(id int primary key, label text);
+create table observed(seq serial, who text, prior text, current_label text);
+insert into item values (1,'initial'), (2,'other');
+--delimiter //
+create function inspect_version() returns trigger language plpgsql as $$
+begin
+  insert into observed(who,prior,current_label) values(tg_name,old.label,new.label);
+  old.label := 'changed inside trigger';
+  new.label := 'changed inside trigger';
+  return new;
+end; $$//
+--delimiter ;
+create trigger a after update on item for each row execute function inspect_version();
+create constraint trigger b after update on item deferrable initially deferred for each row execute function inspect_version();
+create constraint trigger c after update on item deferrable initially deferred for each row when (new.label <> 'last') execute function inspect_version();
+begin;
+update item set label='middle' where id=1;
+savepoint s;
+update item set label='abandoned' where id=2;
+set constraints c immediate;
+rollback to s;
+update item set label='last' where id=1;
+select who,prior,current_label from observed order by seq;
+set constraints b immediate;
+select who,prior,current_label from observed order by seq;
+commit;
+select who,prior,current_label from observed order by seq;
+select * from item order by id;
+drop table item,observed;
+drop function inspect_version();

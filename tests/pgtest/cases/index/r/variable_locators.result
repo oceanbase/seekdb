@@ -1,0 +1,27 @@
+length	n	note
+300	-2	aa
+300	1	bb
+301	-2	cc
+length	n	note
+300	-2	aa
+300	1	bb
+301	-2	cc
+length	n	note
+301	-2	cc
+length	n	note
+300	1	bb
+300	100	ff
+301	-2	cc
+length	n	note
+300	-2	aa
+300	1	gg
+count
+0
+n	tag
+-2	NULL
+length	n	tag	note
+0	1	2	dd
+1	0	NULL	ee
+300	-2	9	aa
+300	1	8	gg
+301	-2	NULL	cc

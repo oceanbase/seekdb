@@ -33,6 +33,16 @@ impl Resolver<'_, '_> {
         Ok(Some(row.oid))
     }
 
+    pub fn range_type(self, oid: Oid) -> Result<Option<SqlType>> {
+        if oid == Oid::INT4_RANGE {
+            return Ok(Some(oid.sql_type()));
+        }
+        if oid < Oid(crate::FIRST) || !self.type_definition(oid)?.is_some_and(|t| t.typtype == "r") {
+            return Ok(None);
+        }
+        self.resolve_type(oid, -1, Oid::INVALID).map(Some)
+    }
+
     pub fn type_preference(self, ty: Oid) -> Result<(u8, bool)> {
         let row = self.type_definition(ty)?.ok_or(Error::InvalidCatalog)?;
         let [category] = *row.typcategory.as_bytes() else {
@@ -115,6 +125,13 @@ impl Resolver<'_, '_> {
                 return Err(Error::InvalidCatalog);
             }
             SqlType::composite(oid)
+        } else if row.is_base_definition() && row.typisdefined == 1 {
+            let storage = self.reader.base_storage(&row)?;
+            if storage == Oid::BYTEA && row.typlen > 0 {
+                SqlType::native_fixed(oid, row.typlen.try_into()?)
+            } else {
+                SqlType::domain(oid, self.resolve_type(storage, typmod, collation)?)
+            }
         } else if row.typtype == "d" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);
@@ -123,15 +140,27 @@ impl Resolver<'_, '_> {
             let inner = domains.last().ok_or(Error::InvalidCatalog)?;
             let base = self.resolve_type(inner.typbasetype, inner.typtypmod.try_into()?, collation)?;
             SqlType::domain(oid, base)
-        } else if row.typelem != Oid::INVALID
-            && self.reader.require::<TypeDefinition>(row.typelem)?.typtype == "c"
-        {
-            if typmod != -1 || collation != Oid::INVALID {
-                return Err(Error::InvalidCatalog);
+        } else if row.typelem != Oid::INVALID {
+            let element = self.reader.require::<TypeDefinition>(row.typelem)?;
+            match element.typtype.as_str() {
+                "e" if typmod == -1 && collation == Oid::INVALID =>
+                    SqlType::enum_array(oid, self.reader.named_enum(row.typelem)?),
+                "c" | "d" if typmod == -1 && (collation == Oid::INVALID || collation == row.typcollation) => {
+                    // A domain uses its underlying scalar order. A domain
+                    // over a nested array has only a text image here.
+                    let storage = if element.typtype == "d" {
+                        let domains = self.reader.domain_chain(element)?;
+                        let base = domains.last().ok_or(Error::InvalidCatalog)?.typbasetype;
+                        Some(base.array_type().unwrap_or(Oid::TEXT_ARRAY))
+                    } else { None };
+                    SqlType::named_array(oid, row.typelem, storage)
+                }
+                "c" | "d" | "e" => return Err(Error::InvalidCatalog),
+                _ => SqlType::opaque(oid, typmod, collation),
             }
-            SqlType::record_array(oid, row.typelem)
-        } else if row.typtype == "r" && typmod == -1 && collation == Oid::INVALID {
-            SqlType::range(oid, self.reader.require::<RangeDefinition>(oid)?.rngsubtype)
+        } else if row.typtype == "r" {
+            let range = self.reader.require::<RangeDefinition>(oid)?;
+            SqlType::range(oid, range.rngsubtype)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);
@@ -185,9 +214,15 @@ impl TypeDefinition {
             if expected != *self {
                 return Err(Error::InvalidCatalog);
             }
+        } else if self.oid < Oid(FIRST) {
+            let mut expected = crate::bootstrap::information_types()
+                .find(|row| row.oid == self.oid).ok_or(Error::InvalidCatalog)?;
+            expected.typacl.clone_from(&self.typacl);
+            if expected != *self {
+                return Err(Error::InvalidCatalog);
+            }
         } else {
-            if self.oid < Oid(FIRST)
-                || !matches!(self.typtype.as_str(), "b" | "e" | "d" | "r" | "m" | "p")
+            if !matches!(self.typtype.as_str(), "b" | "e" | "d" | "r" | "m" | "p")
             {
                 return Err(Error::InvalidCatalog);
             }
@@ -208,7 +243,7 @@ impl Reader<'_> {
     fn named_enum(self, oid: Oid) -> Result<SqlType> {
         let load = || {
             let members = self.enum_members(oid)?;
-            SqlType::named_enum(oid, members.into_iter().map(|m| (m.oid, m.enumlabel)))
+            SqlType::ordered_enum(oid, members.into_iter().map(|m| (m.oid, m.enumlabel, m._created as u64)))
                 .ok_or(Error::InvalidCatalog)
         };
         let Some(cache) = self.cache else {

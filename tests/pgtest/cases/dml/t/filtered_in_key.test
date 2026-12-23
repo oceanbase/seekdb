@@ -1,0 +1,15 @@
+--disable_query_log
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+create temp table offers (token int, value int, ticket int unique);
+insert into offers values (1,8,1),(2,8,2),(3,null,3),(4,10,null),(5,10,null),(6,8,null);
+analyze offers;
+explain (verbose, costs off)
+select a.token from offers a where a.value in (
+  select b.value from offers b join offers c on b.ticket = c.ticket);
+select a.token from offers a where a.value in (
+  select b.value from offers b join offers c on b.ticket = c.ticket) order by a.token;
+select a.token from offers a where a.value not in (
+  select b.value from offers b join offers c on b.ticket = c.ticket) order by a.token;
+select a.token, a.value in (
+  select b.value from offers b join offers c on b.ticket = c.ticket) as present from offers a order by a.token;

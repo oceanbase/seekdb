@@ -24,13 +24,24 @@ pub(super) struct ArrayState {
     keys: Vec<SortRow>,
 }
 
+pub(super) fn reserve<T>(buffer: &mut Vec<T>, memory: &mut Reservation) -> Result<(), MemoryLimit> {
+    if buffer.len() == buffer.capacity() {
+        let before = buffer.capacity();
+        let extra = before.max(4);
+        memory.grow(extra.saturating_mul(size_of::<T>()))?;
+        buffer.try_reserve_exact(extra).map_err(|_| MemoryLimit)?;
+        memory.grow((buffer.capacity() - before - extra).saturating_mul(size_of::<T>()))?;
+    }
+    Ok(())
+}
+
 impl ArrayState {
     pub(super) fn push<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         item: Option<String>,
         row: &[ScalarValue],
         order: &[SortKey],
-        memory: &mut Reservation<'_>,
+        memory: &mut Reservation,
     ) -> Result<(), E> {
         if !order.is_empty() {
             let values = super::group_keys(row, order)?;
@@ -48,6 +59,7 @@ impl ArrayState {
     pub(super) fn sort<E: From<Error>>(
         &mut self,
         order: &[SortKey],
+        distinct: bool,
         layout: &RowLayout,
         check: &dyn Fn() -> Result<(), E>,
     ) -> Result<(), E> {
@@ -74,6 +86,19 @@ impl ArrayState {
                 self.items.swap(dest, src);
                 dest = src;
             }
+        }
+        if distinct {
+            // Keep the first row from each peer group, using every ORDER
+            // BY operator even if several keys name the same argument.
+            let mut end = 1;
+            for index in 1..self.keys.len() {
+                if index.is_multiple_of(1024) { check()?; }
+                if !crate::operators::compare(&self.keys[index-1], &self.keys[index], &keys)?.is_eq() {
+                    self.items.swap(end, index);
+                    end += 1;
+                }
+            }
+            self.items.truncate(end);
         }
         Ok(())
     }

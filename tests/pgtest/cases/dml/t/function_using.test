@@ -1,0 +1,10 @@
+--disable_query_log
+begin;
+create temp table func_input (a int);
+insert into func_input values (1), (2);
+select b, u.b, v.b from unnest(array[1,0,1]) as u(b) right join (values (1),(2)) v(b) using (b) order by 1;
+select b, u.b, v.b from (values (1),(2)) as v(b) left join unnest(array[2,0]) as u(b) using (b) order by 1;
+select b, u.b, v.b from unnest(array[1, (select sum(a) from func_input)]) as u(b) right join (values (1),(3),(4)) v(b) using (b) order by 1;
+select b, f from (values (1),(3)) u(b) full join (values (3),(4)) v(b) using (b), length(b::text) f order by 1;
+select j::text, f from (unnest(array[1,(select sum(a) from func_input)]) as u(b) right join (values (1)) as v(b) using(b) full join func_input i on true) as j, length(j::text) f order by 1;
+rollback;

@@ -1,0 +1,12 @@
+labels
+{slow,medium,"very,fast","NULL",NULL}
+first_value	absent	beyond
+slow	NULL	NULL
+found	missing	unknown
+t	NULL	NULL
+empty_any	empty_all	ordered
+f	t	t
+labels	bounded	prefix	suffix	reversed
+{slow,medium,fast,"very,fast","NULL"}	{medium,fast}	{slow,medium}	{fast,"very,fast","NULL"}	{}
+third
+fast

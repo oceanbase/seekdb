@@ -1,0 +1,13 @@
+new
+(1,x)
+new
+(2,y)
+new
+(3,z)
+old
+NULL
+a	b
+1	x
+2	y
+3	z
+4	other

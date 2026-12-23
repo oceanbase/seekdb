@@ -1,0 +1,9 @@
+--disable_query_log
+create table visits(event int, span interval);
+insert into visits values (8, 'infinity'), (2, '-infinity'), (4, '1 hour'), (5,NULL);
+select l.event, r.event, l.span, r.span from visits l cross join visits r where not isfinite(l.span);
+select l.event,r.event from visits l cross join visits r where l.event < 5;
+select l.event,r.event from visits l cross join visits r where l.span is null;
+select l.event,r.event from visits l cross join visits r where l.event < r.event order by 1,2;
+select l.event, r.event from visits l left join visits r on false where l.event<5 order by 1;
+drop table visits;

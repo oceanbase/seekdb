@@ -1,0 +1,100 @@
+QUERY PLAN
+Nested Loop
+  Output: (COALESCE((SubPlan expr_1).col1, b.v))
+  ->  Result
+        Output: COALESCE((SubPlan expr_1).col1, b.v)
+        ->  Hash Full Join
+              Output: (SubPlan expr_1).col1, b.v
+              Hash Cond: (b.v = (SubPlan expr_1).col1)
+              ->  Seq Scan on pg_temp.other b
+                    Output: b.v
+              ->  Hash
+                    Output: (SubPlan expr_1).col1
+                    ->  Result
+                          Output: (SubPlan expr_1).col1
+                          ->  Seq Scan on pg_temp.original a
+                                Output: a.k
+                          SubPlan expr_1
+                            ->  Result
+                                  Output: a.k
+  ->  Seq Scan on pg_temp.gate
+        Output: COALESCE((SubPlan expr_1).col1, b.v)
+v
+11
+22
+33
+33
+NULL
+NULL
+QUERY PLAN
+Result
+  Output: (SubPlan expr_1).col1
+  ->  Result
+        Output: COALESCE((SubPlan expr_2).col1, b.v)
+        ->  Hash Full Join
+              Output: (SubPlan expr_2).col1, b.v
+              Hash Cond: (b.v = (SubPlan expr_2).col1)
+              ->  Seq Scan on pg_temp.other b
+                    Output: b.v
+              ->  Hash
+                    Output: (SubPlan expr_2).col1
+                    ->  Result
+                          Output: (SubPlan expr_2).col1
+                          ->  Seq Scan on pg_temp.original a
+                                Output: a.k
+                          SubPlan expr_2
+                            ->  Result
+                                  Output: a.k
+  SubPlan expr_1
+    ->  Seq Scan on pg_temp.gate
+          Output: COALESCE((SubPlan expr_2).col1, b.v)
+v
+11
+22
+33
+33
+NULL
+NULL
+QUERY PLAN
+Nested Loop
+  Output: ((COALESCE((SubPlan expr_1).col1, 9)))
+  ->  Nested Loop Left Join
+        Output: d.slot, (COALESCE((SubPlan expr_1).col1, 9))
+        ->  Seq Scan on pg_temp.gate d
+              Output: d.slot
+        ->  Materialize
+              Output: COALESCE((SubPlan expr_1).col1, 9)
+              ->  Result
+                    Output: COALESCE((SubPlan expr_1).col1, 9)
+                    ->  Nested Loop Left Join
+                          Output: b.k, (SubPlan expr_1).col1
+                          ->  Seq Scan on pg_temp.other b
+                                Output: b.k
+                          ->  Materialize
+                                Output: (SubPlan expr_1).col1
+                                ->  Result
+                                      Output: (SubPlan expr_1).col1
+                                      ->  Seq Scan on pg_temp.original a
+                                            Output: a.k
+                                      SubPlan expr_1
+                                        ->  Result
+                                              Output: a.k
+  ->  Memoize
+        Output: (COALESCE((SubPlan expr_1).col1, 9))
+        Cache Key: (COALESCE((SubPlan expr_1).col1, 9))
+        Cache Mode: binary
+        ->  Seq Scan on pg_temp.gate
+              Output: (COALESCE((SubPlan expr_1).col1, 9))
+copy
+9
+9
+9
+9
+11
+11
+11
+11
+22
+22
+22
+22

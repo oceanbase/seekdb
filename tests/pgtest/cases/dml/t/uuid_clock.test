@@ -1,0 +1,18 @@
+--disable_query_log
+set time zone 'UTC';
+select uuid_extract_version(uuidv4()) as v4, uuid_extract_version(uuidv7()) as v7, uuid_extract_timestamp(uuidv4()) is null as no_clock;
+select uuid_extract_timestamp('C232AB00-9414-11EC-B3C8-9F6BDECED846') as v1, uuid_extract_timestamp('017F22E2-79B0-7CC3-98C4-DC0C0C07398F') as v7;
+select 'Tuesday, February 22, 2022 2:22:22.00 PM GMT+05:00'::timestamptz as english_date;
+select uuid_extract_version('11111111-1111-1111-1111-111111111111') is null as reserved, uuid_extract_timestamp('00000000-0000-7000-8000-000000000000') as epoch;
+select uuid_extract_version(uuidv7('8000 years')) as future_version, uuid_extract_timestamp(uuidv7(interval '1 day')) > now() as future;
+select count(distinct uuidv7()) as unique_values from generate_series(1,1024);
+create table ordered_uuid (id serial, v uuid);
+insert into ordered_uuid(v) select uuidv7() from generate_series(1,6);
+select array_agg(id order by v) as generated from ordered_uuid;
+drop table ordered_uuid;
+--error 22008
+select uuidv7('-1000 years');
+--error 22008
+select uuidv7('9000 years');
+--error 22008
+select uuidv7('infinity');

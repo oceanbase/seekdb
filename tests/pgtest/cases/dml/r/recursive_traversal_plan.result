@@ -1,0 +1,75 @@
+QUERY PLAN
+Limit
+  Output: steps.n, steps.level_order
+  CTE steps
+    ->  Recursive Union
+          Output: n, level_order
+          Distinct: false
+          Search Breadth First By: n
+          ->  Result
+                Output: 9
+          ->  Result
+                Output: (steps.n + 1), steps.level_order
+                ->  WorkTable Scan on steps
+                      Output: steps.n, steps.level_order
+  ->  CTE Scan on steps
+        Output: steps.n, steps.level_order
+QUERY PLAN
+CTE Scan on steps
+  Output: steps.n, steps.visited, steps.trail
+  CTE steps
+    ->  Recursive Union
+          Output: n, visited, trail
+          Distinct: false
+          Cycle: n
+          ->  Result
+                Output: 4
+          ->  Result
+                Output: ((steps.n + 1) % 7), steps.visited, steps.trail
+                ->  WorkTable Scan on steps
+                      Output: steps.n, steps.visited, steps.trail
+QUERY PLAN
+Sort
+  Output: links.src, links.dst, links.tag, links.seq
+  Sort Key: links.seq
+  CTE links
+    ->  Recursive Union
+          Output: src, dst, tag, seq
+          Distinct: false
+          Search Depth First By: dst
+          ->  Seq Scan on pg_temp.edges e
+                Output: e.src, e.dst, e.tag
+          ->  Merge Join
+                Output: e.src, e.dst, e.tag, prior.seq
+                Merge Cond: (e.src = prior.dst)
+                Filter: (e.src = prior.dst)
+                ->  Sort
+                      Output: e.src, e.dst, e.tag
+                      Sort Mode: If Needed
+                      Sort Key: e.src
+                      ->  Seq Scan on pg_temp.edges e
+                            Output: e.src, e.dst, e.tag
+                ->  Sort
+                      Output: prior.src, prior.dst, prior.tag, prior.seq
+                      Sort Mode: If Needed
+                      Sort Key: prior.dst
+                      ->  WorkTable Scan on links prior
+                            Output: prior.src, prior.dst, prior.tag, prior.seq
+  ->  CTE Scan on links
+        Output: links.src, links.dst, links.tag, links.seq
+QUERY PLAN
+Limit (actual rows=4.00 loops=1)
+  CTE steps
+    ->  Recursive Union (actual rows=4.00 loops=1)
+          Distinct: false
+          Search Breadth First By: n
+          ->  Result (actual rows=1.00 loops=1)
+          ->  Result (actual rows=1.00 loops=3)
+                ->  WorkTable Scan on steps (actual rows=1.00 loops=3)
+  ->  CTE Scan on steps (actual rows=4.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":8.0,"Alias":"steps","CTE Name":"steps","Node Type":"CTE Scan","Output":["steps.n","steps.visited","steps.trail"],"Plans":[{"Actual Loops":1,"Actual Rows":8.0,"Cycle":"n","Distinct":false,"Node Type":"Recursive Union","Output":["n","visited","trail"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["4"],"Parent Relationship":"Outer"},{"Actual Loops":7,"Actual Rows":1.0,"Node Type":"Result","Output":["((steps.n + 1) % 7)","steps.visited","steps.trail"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":7,"Actual Rows":1.0,"Alias":"steps","CTE Name":"steps","Node Type":"WorkTable Scan","Output":["steps.n","steps.visited","steps.trail"],"Parent Relationship":"Outer"}]}],"Subplan Name":"CTE steps"}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Sort","Output":["links.src","links.dst","links.tag"],"Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Distinct":false,"Node Type":"Recursive Union","Output":["src","dst","tag","seq"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"e","Node Type":"Seq Scan","Output":["e.src","e.dst","e.tag"],"Parent Relationship":"Outer","Relation Name":"edges","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":1.0,"Filter":"(e.src = prior.dst)","Join Type":"Inner","Merge Cond":"(e.src = prior.dst)","Node Type":"Merge Join","Output":["e.src","e.dst","e.tag","prior.seq"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":3.0,"Node Type":"Sort","Output":["e.src","e.dst","e.tag"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":3.0,"Alias":"e","Node Type":"Seq Scan","Output":["e.src","e.dst","e.tag"],"Parent Relationship":"Outer","Relation Name":"edges","Schema":"pg_temp"}],"Presorted Runs":3,"Sort Key":["e.src"],"Sort Mode":"If Needed","Sort Runs":0},{"Actual Loops":3,"Actual Rows":2.0,"Node Type":"Sort","Output":["prior.src","prior.dst","prior.tag","prior.seq"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":2.0,"Alias":"prior","CTE Name":"links","Node Type":"WorkTable Scan","Output":["prior.src","prior.dst","prior.tag","prior.seq"],"Parent Relationship":"Outer"}],"Presorted Runs":3,"Sort Key":["prior.dst"],"Sort Mode":"If Needed","Sort Runs":0}],"Rows Removed by Filter":0.0}],"Search Depth First By":"dst","Subplan Name":"CTE links"},{"Actual Loops":1,"Actual Rows":6.0,"Alias":"links","CTE Name":"links","Node Type":"CTE Scan","Output":["links.src","links.dst","links.tag","links.seq"],"Parent Relationship":"Outer"}],"Sort Key":["links.seq"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":2}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Alias":"r","CTE Name":"r","Node Type":"CTE Scan","Output":["r.n","r.cyc"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Cycle":"n","Distinct":false,"Node Type":"Recursive Union","Output":["n","cyc","trail"],"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["'yes'::text","'no'::text"],"Parent Relationship":"InitPlan","Subplan Name":"CYCLE values"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1"],"Parent Relationship":"Outer"},{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Result","Output":["((r.n + 1) % 3)","r.cyc","r.trail"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Alias":"r","CTE Name":"r","Node Type":"WorkTable Scan","Output":["r.n","r.cyc","r.trail"],"Parent Relationship":"Outer"}]}],"Subplan Name":"CTE r"}]}}]

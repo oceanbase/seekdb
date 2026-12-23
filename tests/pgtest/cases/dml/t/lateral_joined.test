@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table lp(x int);
+create temp table lr(y bigint);
+insert into lp values (1),(2),(null);
+insert into lr values (1),(1),(4),(null);
+select p.x,s.z,r.y from lp p,
+  lateral (select p.x as z offset 0) s full join lr r on s.z=r.y
+order by p.x,s.z,r.y;
+select p.x,s.z,r.y from lp p left join
+  (lateral (select t.x as z from lp t where t.x=p.x offset 0) s
+   join lr r on s.z=r.y)
+  on p.x+r.y=2 order by p.x,s.z,r.y;
+select p.x,s.z,r.y from lp p left join
+  (lateral (select p.x as z offset 0) s
+   full join lr r on s.z=r.y)
+  on r.y=4 order by p.x,s.z,r.y;
+delete from lp;
+select count(*) from lp p,
+  lateral (select p.x as z offset 0) s full join lr r on s.z=r.y;

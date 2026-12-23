@@ -5,14 +5,14 @@ BEGIN;
 INSERT INTO coffee VALUES (1,'a'),(2,'b');
 SAVEPOINT old;
 UPDATE coffee SET i = 100, label = 'c' WHERE i = 1;
-SELECT * FROM coffee;
+SELECT * FROM coffee ORDER BY label;
 SELECT * FROM coffee WHERE label = 'c';
 ROLLBACK TO old;
-SELECT * FROM coffee;
+SELECT * FROM coffee ORDER BY label;
 UPDATE coffee SET i = 100 WHERE i = 1;
 INSERT INTO coffee VALUES (3,'d');
 UPDATE coffee SET i = i+1 WHERE i=2;
-SELECT * FROM coffee;
+SELECT * FROM coffee ORDER BY label;
 COMMIT;
 SELECT * FROM coffee WHERE label = 'a';
 --error 23505

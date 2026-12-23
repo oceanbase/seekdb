@@ -1,0 +1,6 @@
+read_value	call_reader
+42	43
+read_value	call_reader
+42	43
+i
+42

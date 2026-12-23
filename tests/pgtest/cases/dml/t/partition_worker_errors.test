@@ -1,0 +1,20 @@
+--disable_query_log
+SET enable_partitionwise_aggregate = on;
+SET max_parallel_workers_per_gather = 2;
+SET parallel_setup_cost = 1;
+SET min_parallel_table_scan_size = '8kB';
+CREATE TABLE gw(k int, v int) PARTITION BY RANGE(k);
+CREATE TABLE gw_a PARTITION OF gw FOR VALUES FROM (0) TO (2);
+CREATE TABLE gw_b PARTITION OF gw FOR VALUES FROM (2) TO (5);
+CREATE TABLE gw_c PARTITION OF gw FOR VALUES FROM (5) TO (6);
+INSERT INTO gw SELECT i%6, i%7 FROM generate_series(1,6000) i;
+ANALYZE gw;
+INSERT INTO gw VALUES(0,NULL),(3,NULL),(5,NULL);
+INSERT INTO gw VALUES (4,2147483647);
+EXPLAIN (COSTS OFF) SELECT v,sum(k+v),count(*) FROM gw GROUP BY v ORDER BY 1,2;
+--error 22003
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) SELECT v,sum(k+v),count(*) FROM gw GROUP BY v ORDER BY 1,2;
+--error 22003
+SELECT v,sum(k+v),count(*) FROM gw GROUP BY v ORDER BY 1,2;
+SELECT count(*) FROM gw;
+DROP TABLE gw;

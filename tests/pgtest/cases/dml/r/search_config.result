@@ -1,0 +1,24 @@
+regconfig	regconfig	oid
+english	simple	3748
+regconfig	regconfig	text	int4
+simple	simple	english	13408
+tsquery
+'abc' & ( 'def' | 'xyz' ) | !'foo':*AD <-> 'aaa'
+tsquery
+'fat' <2> 'cat' & 'foo':*B
+tsquery
+'a' | !'b' & 'c'
+to_tsvector	ts_headline
+NULL	NULL
+default_text_search_config
+pg_catalog.english
+default_text_search_config
+pg_catalog.simple
+to_tsvector
+'frogs':3 'jumping':2 'the':1
+to_tsvector
+'frog':3 'jump':2
+to_tsvector
+'frogs':3 'jumping':2 'the':1
+default_text_search_config
+pg_catalog.english

@@ -1,0 +1,9 @@
+--disable_query_log
+SELECT extract(epoch from interval '1000000000 days') AS epoch, extract(second from interval '-1.234567s') AS signed_seconds, extract(quarter from interval '-3 months') AS quarter;
+SELECT date_part('week', interval '-11 days') AS weeks, date_part('hour', interval 'infinity') AS hours, date_part('minute', interval 'infinity') AS mins;
+SELECT date_trunc('quarter', interval '-1 year -8 months') AS calendar, date_trunc('hour', interval '-1 day 25:30:59.999') AS clock;
+SELECT interval_hash(interval '-1 day') AS hashed, interval_hash_extended(interval '3 mons', 42) AS seeded;
+--error 0A000
+SELECT date_trunc('week', interval 'infinity');
+--error 22023
+SELECT date_trunc('nonesuch', interval '1 hour');

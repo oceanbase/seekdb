@@ -113,12 +113,16 @@ pub fn assignment_expression(
     value: Expr,
     target: SqlType,
 ) -> error::Result<Expr> {
-    // A domain stores its length on the base type. Leave that length
-    // to the assignment step so the input cast cannot truncate it first.
+    let target = target.base_type().clone();
     crate::overload::coerce(
         catalog,
         value,
-        target.base_type().without_typmod(),
+        if matches!(target.builtin(), Some(Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::INTERVAL)) {
+            target
+        } else {
+            // Storage checks text length. A varchar(n) cast would silently truncate it.
+            target.without_typmod()
+        },
         sql_types::postgres::routines::Coercion::Assignment,
     )
 }

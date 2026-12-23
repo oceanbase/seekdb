@@ -1,0 +1,96 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE partitioned(k int, v text) PARTITION BY RANGE (k);
+--error 0A000
+CREATE INDEX CONCURRENTLY partitioned_idx ON partitioned(v);
+DROP TABLE partitioned;
+CREATE EXTENSION pg_trgm;
+CREATE TABLE posting(id int PRIMARY KEY, v text);
+INSERT INTO posting VALUES (1,'initial'), (2,'remove');
+BEGIN;
+--error 25001
+CREATE INDEX CONCURRENTLY posting_search ON posting USING gin (lower(v) gin_trgm_ops);
+ROLLBACK;
+BEGIN;
+UPDATE posting SET v='Alpha' WHERE id=1;
+--switch waiter
+SET lock_timeout='150ms';
+--error 55P03
+CREATE INDEX CONCURRENTLY posting_search ON posting USING gin (lower(v) gin_trgm_ops);
+SELECT count(*) AS missing FROM pg_class WHERE relname='posting_search';
+SET lock_timeout='8s';
+--send
+CREATE INDEX CONCURRENTLY posting_search ON posting USING gin (lower(v) gin_trgm_ops);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+SET lock_timeout='1500ms';
+INSERT INTO posting VALUES (3,'Alpha new');
+DELETE FROM posting WHERE id=2;
+--switch default
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT id FROM posting WHERE lower(v) LIKE '%alpha%';
+SELECT id FROM posting WHERE lower(v) LIKE '%alpha%' ORDER BY id;
+SELECT count(*) AS deleted FROM posting WHERE lower(v) LIKE '%remove%';
+BEGIN;
+UPDATE posting SET v='discard' WHERE id=1;
+--switch waiter
+--send
+CREATE INDEX CONCURRENTLY posting_v ON posting(v);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+UPDATE posting SET v='Alpha updated' WHERE id=3;
+--switch default
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT id FROM posting WHERE v='Alpha updated';
+SELECT id FROM posting WHERE v='Alpha';
+-- A writer starting after the first wait remains open past the scan.
+-- The second wait lets us commit a duplicate after the initial snapshot.
+BEGIN;
+UPDATE posting SET v='Alpha' WHERE id=1;
+--switch waiter
+--send
+CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+INSERT INTO posting VALUES (4,'temporary');
+--switch default
+COMMIT;
+--let $polls = 1000
+--let $blocked = f
+while ($blocked != t) {
+  --let $blocked = `SELECT pg_catalog.pg_isolation_test_session_is_blocked($waiter_pid,'{$observer_pid}')`
+  if ($blocked != t) {
+    --dec $polls
+    if ($polls == 0) {
+      --die expected the index builder to wait for the concurrent writer
+    }
+    --sleep 0.005
+  }
+}
+--switch observer
+UPDATE posting SET v='Alpha' WHERE id=4;
+COMMIT;
+--switch waiter
+--error 23505
+--reap
+--switch default
+SELECT count(*) AS failed_index FROM pg_class WHERE relname='posting_unique';
+DELETE FROM posting WHERE id=4;
+CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
+--error 23505
+INSERT INTO posting VALUES (5,'Alpha');
+--disconnect observer
+--disconnect waiter
+--kill
+--start
+SELECT id FROM posting WHERE lower(v) LIKE '%alpha%' ORDER BY id;
+DROP TABLE posting;
+DROP EXTENSION pg_trgm;

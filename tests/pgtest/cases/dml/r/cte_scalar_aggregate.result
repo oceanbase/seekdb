@@ -1,0 +1,28 @@
+QUERY PLAN
+Aggregate
+  Output: min((InitPlan expr_1).col1)
+  ->  Result
+        Output: (InitPlan expr_1).col1
+        InitPlan expr_1
+          ->  Aggregate
+                Output: max("*VALUES*".column1)
+                ->  Values Scan on "*VALUES*"
+                      Output: "*VALUES*".column1
+QUERY PLAN
+Aggregate
+  ->  Result
+        InitPlan expr_1
+          ->  Aggregate
+                ->  Values Scan on "*VALUES*"
+QUERY PLAN
+Aggregate
+  Output: min((InitPlan expr_1).col1)
+  ->  Result
+        Output: (InitPlan expr_1).col1
+        InitPlan expr_1
+          ->  Aggregate
+                Output: sum(orders.n)
+                ->  Seq Scan on pg_temp.orders
+                      Output: orders.n
+min
+7

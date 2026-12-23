@@ -51,13 +51,75 @@ pub struct ViewMapping {
     pub filter: Vec<query::Predicate>,
 }
 
+#[derive(Clone)]
 pub struct ViewColumn {
     pub expression: Expr,
     /// Catalog ID in the immediate source, or the reason this slot is read-only.
     pub target: std::result::Result<u64, &'static str>,
 }
 
+fn has_filter_subquery(query: &Query<'_>) -> bool {
+    fn nested(expr: &Expr) -> bool {
+        matches!(expr, Expr::Subquery { .. }) || expr.any_child(nested)
+    }
+    query.filter.iter().any(|p| p.any_child(nested))
+}
+
+/// Turn the current tuple's attributes into parameters in a standalone
+/// membership query. A correlated reference belongs to the candidate
+/// only if it crosses exactly the number of nested query levels.
+pub(crate) fn parameterize_filter(query: &mut Query<'_>) -> Vec<Expr> {
+    fn visit(query: &mut Query<'_>, depth: usize, args: &mut Vec<Expr>) {
+        let mut bind = |var: query::Var, levels| {
+            if levels != depth || var.relation.0 != 0 { return None; }
+            let ty = var.column_type.sql_type.clone();
+            let expr = Expr::Column(ColumnRef::Column(var));
+            let index = args.iter().position(|arg| arg == &expr).unwrap_or_else(|| {
+                args.push(expr);
+                args.len() - 1
+            });
+            Some(Expr::Parameter(query::BoundParameter::Prepare { index, sql_type: Some(ty) }))
+        };
+        for condition in &mut query.filter { condition.substitute_columns(&mut bind); }
+        if depth > 0 {
+            for entry in &mut query.projection { entry.expression.substitute_columns(&mut bind); }
+        }
+        for child in &mut query.subqueries { visit(child, depth + 1, args); }
+    }
+    // Projection-only subqueries do not participate in membership. Drop
+    // them before preparing probes and renumber the remaining references.
+    fn remap(expr: &mut Expr, slots: &mut Vec<usize>) {
+        if let Expr::Subquery { index, .. } = expr {
+            *index = slots.iter().position(|i| *i == *index).unwrap_or_else(|| {
+                slots.push(*index);
+                slots.len() - 1
+            });
+        } else {
+            expr.for_each_child_mut(|e| remap(e, slots));
+        }
+    }
+    let mut slots = Vec::new();
+    for predicate in &mut query.filter {
+        predicate.for_each_child_mut(|e| remap(e, &mut slots));
+    }
+    let mut children = std::mem::take(&mut query.subqueries).into_iter().map(Some).collect::<Vec<_>>();
+    query.subqueries = slots.into_iter().filter_map(|i| children.get_mut(i)?.take()).collect();
+    let mut args = Vec::new();
+    visit(query, 0, &mut args);
+    args
+}
+
 impl ViewMapping {
+    pub fn bind_filter(view: Oid, query: &mut Query<'_>) {
+        if !has_filter_subquery(query) { return; }
+        let operands = parameterize_filter(query);
+        query.filter = vec![query::Predicate::Truth(Expr::Call {
+            function: Function::ViewPredicate(view), return_type: Oid::BOOL.sql_type(),
+            operands: operands.into(), nullable: false, sql: None,
+        })];
+        query.subqueries.clear();
+    }
+
     pub const NO_SOURCE: &'static str =
         "Views that do not select from a single table or view are not automatically updatable.";
 
@@ -109,29 +171,46 @@ impl ViewMapping {
             );
         }
         if !matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
-            || !query.subqueries.is_empty()
+            || (!query.subqueries.is_empty() && !has_filter_subquery(query)
+                && (query.subqueries.len() != query.projection.iter()
+                .filter(|t| matches!(t.expression, Expr::Subquery { .. })).count()
+                || (0..query.projection.len()).any(|i| query.scalar_projection(i).is_none())))
         {
             return Err(Self::NO_SOURCE);
         }
         Ok(())
     }
 
-    pub(crate) fn validate_check(query: &Query<'_>) -> Result<()> {
+    // A stored view identifies its first output by attnum 1. Only a
+    // physical table can use that same ID for the hidden locator.
+    pub(crate) fn rowid_source(reader: Reader<'_>, query: &Query<'_>) -> Result<bool> {
+        let [RangeTableEntry::Table(source)] = query.relations.as_slice() else { return Ok(false) };
+        if !query.projection.iter().any(|t| matches!(&t.expression, Expr::Column(ColumnRef::Column(var))
+            if var.catalog_id() == Some(query::CatalogColumnId(ROWID_COLUMN)))) {
+            return Ok(false);
+        }
+        Ok(source.id >= Oid(crate::FIRST) && matches!(
+            reader.require::<Class>(source.id)?.relkind.as_str(), "r" | "p" | "m"))
+    }
+
+    pub(crate) fn validate_check(reader: Reader<'_>, query: &Query<'_>) -> Result<()> {
         Self::validate(query).map_err(Error::InvalidViewCheck)?;
+        let rowid = Self::rowid_source(reader, query)?;
         if !query
             .projection
             .iter()
-            .any(|t| Self::target(&t.expression).is_ok())
+            .any(|t| Self::target(&t.expression, rowid).is_ok())
         {
             return Err(Error::InvalidViewCheck(Self::NO_COLUMNS));
         }
         Ok(())
     }
 
-    fn target(expression: &Expr) -> std::result::Result<u64, &'static str> {
+    fn target(expression: &Expr, rowid: bool) -> std::result::Result<u64, &'static str> {
         match expression {
             Expr::Column(ColumnRef::Column(var)) if var.relation.0 == 0 => match var.catalog_id() {
-                Some(query::CatalogColumnId(TABLE_OID_COLUMN)) => {
+                Some(query::CatalogColumnId(id)) if matches!(id, TABLE_OID_COLUMN | XMIN_COLUMN | XMAX_COLUMN)
+                    || rowid && id == ROWID_COLUMN => {
                     Err("View columns that refer to system columns are not updatable.")
                 }
                 Some(id) => Ok(id.0),
@@ -140,15 +219,20 @@ impl ViewMapping {
                 ),
             },
             Expr::Call {
-                function: Function::WholeRow(_),
+                function: Function::WholeRow(..),
                 ..
             } => Err("View columns that return whole-row references are not updatable."),
             _ => Err("View columns that are not columns of their base relation are not updatable."),
         }
     }
 
-    pub fn analyze(mut query: Query<'static>) -> std::result::Result<Self, &'static str> {
+    pub fn analyze(mut query: Query<'static>, rowid: bool) -> std::result::Result<Self, &'static str> {
         Self::validate(&query)?;
+        if !query.subqueries.is_empty() && !has_filter_subquery(&query) {
+            for i in 0..query.projection.len() {
+                query.projection[i].expression = query.scalar_projection(i).ok_or(Self::NO_SOURCE)?;
+            }
+        }
         let Some(RangeTableEntry::Table(source)) = query.relations.pop() else {
             return Err(Self::NO_SOURCE);
         };
@@ -157,7 +241,7 @@ impl ViewMapping {
             .into_iter()
             .map(|entry| {
                 let expression = entry.expression;
-                let target = Self::target(&expression);
+                let target = Self::target(&expression, rowid);
                 ViewColumn { expression, target }
             })
             .collect();
@@ -289,7 +373,8 @@ impl WriteCapabilities {
             }
             let (query, _) = reader.view_definition(class)?;
             let mut columns = vec![writes.events; query.projection.len()];
-            if let Ok(mapping) = ViewMapping::analyze(query) {
+            let rowid = ViewMapping::rowid_source(reader, &query)?;
+            if let Ok(mapping) = ViewMapping::analyze(query, rowid) {
                 let base = reader.require::<Class>(mapping.source.id)?;
                 self.resolve(reader, &base, depth + 1)?;
                 let source = &self.relations[&base.oid];

@@ -1,0 +1,13 @@
+i	r	json_populate_recordset
+1	(0,2)	(42,2)
+1	(0,2)	(0,16)
+2	(3,4,5)	(42,4,7)
+2	(3,4,5)	(3,16,5)
+3	(6,7)	(42,7)
+3	(6,7)	(6,16)
+i	jsonb_populate_recordset
+1	(13,1)
+2	(13,t)
+i	json_populate_record
+1	(5,123,7)
+2	(0,123)

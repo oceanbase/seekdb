@@ -1,0 +1,12 @@
+--disable_query_log
+--error 42P18
+select array[];
+select array[]::int[];
+--error 42804
+select array[]::int2vector;
+select array[1,2]::int2vector;
+--error 42804
+select array[]::oidvector;
+select array[1,2]::oidvector;
+select array['11 22'::int2vector]::int2vector[];
+select array[array[1,2],array[3,4]]::int[];

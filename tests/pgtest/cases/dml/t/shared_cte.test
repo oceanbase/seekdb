@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE notes(k int PRIMARY KEY, title text, body text);
+INSERT INTO notes VALUES(1,'abc',NULL),(2,'x','yz');
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+WITH sizes AS (SELECT octet_length(title)+coalesce(octet_length(body),0) AS bytes FROM notes)
+SELECT pg_current_snapshot() IS NOT NULL AS valid, (SELECT count(*) FROM sizes)::bigint AS n, (SELECT coalesce(sum(bytes),0) FROM sizes)::bigint AS bytes;
+WITH sizes AS (SELECT k FROM notes WHERE k>5)
+SELECT (SELECT count(*) FROM sizes) AS n,(SELECT coalesce(sum(k),0) FROM sizes) AS total;
+COMMIT;
+WITH seed AS (SELECT gen_random_uuid() AS token)
+SELECT (SELECT token FROM seed)=(SELECT token FROM seed) AS once;
+DROP TABLE notes;

@@ -1,0 +1,8 @@
+typname	typnotnull
+amount	f
+parent_amount	t
+conname	contype	convalidated
+parent_amount_check	c	t
+parent_amount_not_null	n	t
+rows_total	populated
+2	1

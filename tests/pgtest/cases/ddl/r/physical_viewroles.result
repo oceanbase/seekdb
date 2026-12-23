@@ -1,0 +1,12 @@
+count
+0
+QUERY PLAN
+[{"Plan":{"Alias":"route","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Alias":"route","Node Type":"Subquery Scan","Output":["(route.k + 1)","route.*"],"Parent Relationship":"Outer","Plans":[{"Alias":"requests","Node Type":"Seq Scan","Output":["requests.k"],"Parent Relationship":"Outer","Relation Name":"requests","Schema":"public"}]}],"Relation Name":"route","Schema":"public"}}]
+QUERY PLAN
+Update on public.route (actual rows=0.00 loops=1)
+  ->  Subquery Scan on route (actual rows=1.00 loops=1)
+        Output: (route.k + 1), route.*
+        ->  Seq Scan on public.requests (actual rows=1.00 loops=1)
+              Output: requests.k
+k
+8

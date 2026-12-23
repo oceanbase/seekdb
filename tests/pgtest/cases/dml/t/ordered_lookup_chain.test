@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TEMP TABLE invoices(k int, ref int, grp int, subgrp int);
+CREATE TEMP TABLE groups(g int);
+CREATE TEMP TABLE kinds(h int);
+INSERT INTO invoices SELECT i,i+1,i%20,i%13 FROM generate_series(1,1000) i;
+INSERT INTO invoices VALUES (1001,9,1,3),(1002,9,1,3),(1003,NULL,1,3);
+INSERT INTO groups VALUES (1),(1),(NULL);
+INSERT INTO kinds VALUES (3),(99),(NULL);
+CREATE INDEX inv_k ON invoices(k);
+CREATE INDEX inv_ref ON invoices(ref);
+CREATE INDEX inv_ids ON invoices(grp,subgrp);
+ANALYZE invoices;
+ANALYZE groups;
+ANALYZE kinds;
+SELECT count(*) FROM invoices a JOIN invoices b ON a.k=b.ref
+ LEFT JOIN invoices c ON b.ref=9 AND c.grp=a.grp JOIN groups d ON b.grp=d.g;
+SELECT b.k,count(*),min(c.k),max(c.k) FROM invoices a JOIN invoices b ON a.k=b.ref
+ LEFT JOIN invoices c ON b.ref=9 AND c.grp=a.grp JOIN groups d ON b.grp=d.g
+ RIGHT JOIN kinds e ON e.h=b.subgrp GROUP BY 1 ORDER BY 1;
+SELECT b.k FROM invoices a JOIN invoices b ON a.k=b.ref
+ LEFT JOIN invoices c ON b.k=8 AND c.grp=a.grp JOIN groups d ON b.grp=d.g
+ RIGHT JOIN kinds e ON e.h=b.subgrp ORDER BY 1;
+SELECT count(c.k) FROM invoices a JOIN invoices b ON a.k=b.ref
+ LEFT JOIN invoices c ON b.ref=9 AND c.grp=a.grp JOIN groups d ON b.grp=d.g
+ RIGHT JOIN kinds e ON e.h=b.subgrp;

@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE param_jobs (id int PRIMARY KEY, tries int);
+INSERT INTO param_jobs VALUES(1,0),(2,1),(3,0);
+CREATE FUNCTION claim_page(int,bigint) RETURNS int LANGUAGE sql STABLE AS 'SELECT id FROM param_jobs ORDER BY id LIMIT $1::int OFFSET $2::bigint';
+SELECT claim_page(1,1) AS second_job, claim_page(NULL,2) AS last_job;
+CREATE FUNCTION can_run(boolean) RETURNS int LANGUAGE sql STABLE AS 'SELECT id FROM param_jobs WHERE tries=1 OR (id<3 AND $1) ORDER BY id LIMIT 1';
+SELECT can_run(true) AS enabled, can_run(false) AS disabled, can_run(NULL) AS unknown_flag;
+CREATE FUNCTION guard(boolean,boolean) RETURNS int LANGUAGE sql STABLE AS 'SELECT id FROM param_jobs WHERE NOT $1 AND $2 IS TRUE ORDER BY id LIMIT 1';
+SELECT guard(false,true) AS accepted, guard(true,true) AS rejected, guard(false,NULL) AS unknown_flag;
+DROP FUNCTION guard(boolean,boolean);
+DROP FUNCTION can_run(boolean);
+DROP FUNCTION claim_page(int,bigint);
+DROP TABLE param_jobs;

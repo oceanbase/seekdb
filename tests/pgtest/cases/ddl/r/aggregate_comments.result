@@ -1,0 +1,6 @@
+pg_get_function_arguments	obj_description
+	all rows
+"any"	non-null rows
+pg_get_function_arguments	obj_description
+	NULL
+"any"	non-null rows

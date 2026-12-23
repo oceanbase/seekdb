@@ -1,0 +1,10 @@
+typname	typbasetype	typarray	typcollation
+cardinal_number	integer	13470	0
+conname	pg_get_constraintdef
+cardinal_number_domain_check	CHECK ((VALUE >= 0))
+n	missing
+64	NULL
+id	n
+1	0
+2	64
+3	NULL

@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TEMP TABLE ledger(id int, total int);
+CREATE TEMP TABLE patches(k int, amount int);
+CREATE TEMP TABLE labels(event text, summary text);
+INSERT INTO labels VALUES ('UPDATE','up'),('DELETE','del'),('INSERT','add');
+INSERT INTO ledger VALUES (1,10),(2,20);
+INSERT INTO patches VALUES (1,5),(2,-1),(4,8);
+MERGE INTO ledger t USING patches p ON t.id=p.k
+ WHEN MATCHED AND p.amount>0 THEN UPDATE SET total=t.total+p.amount
+ WHEN MATCHED THEN DELETE
+ WHEN NOT MATCHED THEN INSERT VALUES(p.k,p.amount)
+ RETURNING (SELECT summary FROM labels WHERE event=merge_action()) AS event,
+ old.id,new.id,(SELECT new.total-old.total),t.*,p.amount,
+ CASE merge_action() WHEN 'INSERT' THEN 'new '||t WHEN 'DELETE' THEN 'del '||t ELSE 'change '||p.amount END AS line;
+SELECT * FROM ledger ORDER BY id;
+MERGE INTO ledger t USING patches p ON t.id=p.k
+ WHEN MATCHED THEN UPDATE SET total=t.total+p.amount
+ RETURNING (SELECT summary FROM labels WHERE event=merge_action()) AS event, (SELECT p.amount*2) AS amt, p.k, new.total;

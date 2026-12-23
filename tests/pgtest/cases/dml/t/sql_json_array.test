@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT json_array(), json_array(1, NULL, 'null'::json, true) AS a, json_array(NULL, NULL NULL ON NULL) AS b;
+SELECT json_array('one', NULL, 'two' ABSENT ON NULL RETURNING jsonb) AS words, json_array(1,2 RETURNING bytea FORMAT JSON ENCODING UTF8) AS bytes;
+SELECT pg_typeof(json_array(1)) AS plain, pg_typeof(json_array('{}'::jsonb)) AS binary_result, pg_typeof(json_array('{}'::jsonb RETURNING json)) AS explicit_result;
+SELECT json_array('{"a" : 1}' FORMAT JSON, NULL, ARRAY[[1,2],[3,NULL]] RETURNING text) AS embedded;
+CREATE TEMP TABLE ja_source(k int);
+INSERT INTO ja_source VALUES (1),(NULL);
+SELECT l.k,s.json_array FROM ja_source l LEFT JOIN (SELECT k,json_array(1,k) FROM ja_source r) s ON l.k=s.k ORDER BY l.k;
+EXPLAIN (VERBOSE,COSTS OFF) SELECT * FROM ja_source l LEFT JOIN (SELECT json_array(1,k) FROM ja_source r) s ON false;
+EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT * FROM ja_source l LEFT JOIN (SELECT json_array(1,k) FROM ja_source r) s ON false;
+SELECT * FROM ja_source l LEFT JOIN (SELECT json_array(1,k) FROM ja_source r) s ON false ORDER BY l.k;
+DROP TABLE ja_source;

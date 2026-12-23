@@ -12,9 +12,10 @@ create type shade as enum ('red','green');
 select 'red'::shade::text || '!' as color;
 select 1.1 as n union (select 2 union all select 2) order by 1;
 create function echo_i(int) returns int as 'SELECT $1' language sql;
---error 0A000
-create view unsupported_generator as select * from echo_i(1);
-select count(*) as leftovers from pg_class where relname='unsupported_generator';
+create view scalar_generator as select * from echo_i(1);
+select * from scalar_generator;
+drop view scalar_generator;
+select count(*) as leftovers from pg_class where relname='scalar_generator';
 drop function echo_i(int);
 drop type shade;
 drop table text_input;

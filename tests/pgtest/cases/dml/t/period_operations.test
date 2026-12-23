@@ -1,0 +1,20 @@
+--disable_query_log
+begin;
+set local timezone = 'America/New_York';
+set local datestyle = 'ISO, MDY';
+select date '2020-02-29' + time '23:56:00', time '23:56:00' + date '2020-02-29';
+select timestamptz(date '2020-07-31',time '11:23:45'), timestamptz(date '2020-07-31',timetz '11:23:45+02');
+select date 'infinity' + time '09:23', timetz '09:23-08' + date '2020-02-29';
+select timestamp '1999-12-01' + interval '1 month - 1 second', interval '2 days - 12:34:56';
+select timestamp 'Jan 1, 4713 BC' + interval '109203489 days';
+select (time '10:30',time '12:30') overlaps (time '12:30',time '14:00');
+select (time '12:00',time '10:30') overlaps (time '11:00',interval '2 hours');
+select (time '12:00',null::time) overlaps (time '11:00',time '14:00');
+select (null::time,time '12:00') overlaps (time '14:00',time '15:00');
+select (time '12:00',time '12:00') overlaps (time '12:00',time '15:00');
+select (timetz '10:30+05',timetz '12:00+05') overlaps (timetz '06:00+00',timetz '10:00+00');
+select (timestamp '2004-02-28',interval '2 days') overlaps (timestamp '2004-02-29',timestamp '2004-03-01');
+select (timestamptz '2021-03-14 00:00', interval '1 day') overlaps (timestamptz '2021-03-15 00:01',interval '3 hours');
+rollback;
+--error 22008
+select timestamp '2000-01-01' - interval '2483590 days';

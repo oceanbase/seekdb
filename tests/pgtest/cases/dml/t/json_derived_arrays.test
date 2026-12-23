@@ -1,0 +1,6 @@
+--disable_query_log
+SELECT row_to_json(q), to_json(q.items) FROM (
+  SELECT x, ARRAY[ROW(x,ARRAY[x,x+1]),ROW(3,ARRAY[6,7])] items
+  FROM generate_series(1,2) x
+) q;
+SELECT json_agg(q) FROM (SELECT ARRAY[ROW(1,true), ROW('x'::text,2)] AS items) q;

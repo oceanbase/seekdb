@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE wide_values(id int PRIMARY KEY,body text,raw bytea,short_value varchar(3));
+INSERT INTO wide_values(id,body) SELECT 1,string_agg('aaaaaaaaaaaaaaaa','') FROM generate_series(1,4096) g;
+INSERT INTO wide_values(id,body) SELECT 2,string_agg('汉abc汉abc汉abc汉abc','') FROM generate_series(1,25000) g;
+UPDATE wide_values SET raw=convert_to(body,'UTF8'),short_value='abc';
+SELECT id,octet_length(body) AS bytes,length(body) AS chars,octet_length(raw) AS raw_bytes,encode(sha256(raw),'hex') AS hash FROM wide_values ORDER BY id;
+--error 22001
+UPDATE wide_values SET short_value='abcd' WHERE id=2;
+ALTER TABLE wide_values ADD COLUMN extra text;
+UPDATE wide_values SET extra=body;
+CREATE TABLE copied_wide AS SELECT id,body,raw FROM wide_values;
+--kill
+--start
+SELECT id,octet_length(body) AS bytes,body=extra AS same,encode(sha256(raw),'hex') AS hash,short_value FROM wide_values ORDER BY id;
+SELECT id,octet_length(body) AS bytes,octet_length(raw) AS raw_bytes FROM copied_wide ORDER BY id;
+BEGIN;
+UPDATE wide_values SET body='changed',raw=NULL WHERE id=2;
+ROLLBACK;
+SELECT octet_length(body) AS bytes,octet_length(raw) AS raw_bytes FROM wide_values WHERE id=2;
+DROP TABLE copied_wide,wide_values;

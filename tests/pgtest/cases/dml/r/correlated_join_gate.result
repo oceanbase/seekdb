@@ -1,0 +1,33 @@
+QUERY PLAN
+Result
+  ->  Seq Scan on flags
+  SubPlan exists_1
+    ->  Nested Loop Left Join
+          Join Filter: (q.b = s.b)
+          ->  Nested Loop Left Join
+                Join Filter: (p.a = q.a)
+                ->  Seq Scan on pairs p
+                ->  Materialize
+                      ->  Result
+                            One-Time Filter: (flags.f = 1)
+                            ->  Nested Loop
+                                  ->  Seq Scan on pairs q
+                                  ->  Materialize
+                                        ->  Seq Scan on pairs r
+          ->  Materialize
+                ->  Seq Scan on pairs s
+f	n
+0	2
+1	8
+1	8
+NULL	2
+f	n
+0	2
+1	8
+1	8
+NULL	2
+f	found
+0	f
+1	t
+1	t
+NULL	f

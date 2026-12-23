@@ -1,0 +1,28 @@
+--disable_query_log
+create table counters(k int, qty int, stamp int);
+insert into counters values(1,5,2),(2,9,0);
+--delimiter //
+--error 42703
+create function advance_counters() returns void language sql begin atomic update counters set qty=missing+1; end//
+create function advance_counters() returns void language sql
+begin atomic
+  with changed as (update counters set qty=qty+10 where k=1 returning old.*,new.*)
+  update counters set qty=qty-2 where k=2 returning with (old as before, new as after) before.qty, after.qty, before, before.qty <> after.qty, (select count(*) from counters where k=after.stamp);
+end//
+--delimiter ;
+select * from counters order by k;
+select advance_counters();
+select * from counters order by k;
+alter table counters rename column qty to units;
+alter table counters rename to totals;
+--kill
+--start
+select prosrc = '' as analyzed, prosqlbody is not null as parsed, pg_get_functiondef(oid) as definition from pg_proc where proname='advance_counters';
+select advance_counters();
+select * from totals order by k;
+--error 2BP01
+alter table totals drop column units;
+--error 2BP01
+drop table totals;
+drop function advance_counters();
+drop table totals;

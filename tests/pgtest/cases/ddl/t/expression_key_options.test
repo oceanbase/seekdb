@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TEMP TABLE orchard(id int, label text);
+CREATE UNIQUE INDEX by_pattern ON orchard(id,label text_pattern_ops);
+CREATE UNIQUE INDEX by_locale ON orchard(id,label COLLATE "C");
+CREATE UNIQUE INDEX by_both ON orchard(id,label COLLATE "C" text_pattern_ops);
+CREATE UNIQUE INDEX by_lower ON orchard(id,lower(label) COLLATE "C" text_pattern_ops);
+CREATE UNIQUE INDEX by_mixed ON orchard(lower(label) COLLATE "C",upper(label) text_pattern_ops);
+SELECT c.relname, i.indcollation::text, i.indclass::text FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid WHERE i.indrelid='orchard'::regclass ORDER BY c.relname;
+SELECT pg_get_indexdef('by_lower'::regclass,2,true);
+INSERT INTO orchard VALUES(1,'Orange');
+INSERT INTO orchard VALUES(1,'Orange') ON CONFLICT (label,id) DO NOTHING;
+SELECT * FROM orchard;

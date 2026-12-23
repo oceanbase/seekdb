@@ -1,0 +1,22 @@
+singleton
+t
+unequal	different
+f	t
+unknown	missing
+NULL	NULL
+vacuous	no_match
+t	f
+x	largest
+1	f
+2	t
+NULL	NULL
+x	smaller
+1	t
+2	f
+NULL	f
+text_order	bool_eq
+t	f
+same_number
+t
+contains_false
+f

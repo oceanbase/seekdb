@@ -1,0 +1,18 @@
+--disable_query_log
+create temp table drivers(k int, label text);
+create temp table candidates(k int, ceiling bigint, ok boolean);
+create temp table checks(k bigint, ok boolean);
+insert into drivers values (1,'a'),(1,'b'),(2,'c'),(3,'d'),(4,'missing');
+insert into candidates values (1,7,true),(1,0,true),(2,7,false),(3,8,null),(5,9,true);
+insert into checks values (1,true),(2,true),(3,true),(5,true),(9,null);
+create index driver_key on drivers(k);
+select a.k,b.k from drivers a left join candidates b on a.k=b.k
+ where (b.k,b.ok)=any(select c.k,c.ok from checks c where c.k<b.ceiling);
+select a.label,b.k from drivers a left join candidates b on a.k=b.k
+ where (b.k,b.ok)=any(select c.k,c.ok from checks c where c.k<b.ceiling);
+select a.label,b.k from drivers a left join candidates b on a.k=b.k
+ where (coalesce(b.k,5),coalesce(b.ok,true))=any(select c.k,c.ok from checks c)
+ order by a.label;
+select a.label,b.k from drivers a left join candidates b on a.k=b.k
+ where (a.k,b.ok)=any(select c.k,c.ok from checks c where c.k<a.k+1)
+ order by a.label;

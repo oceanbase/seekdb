@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE DOMAIN positive_amount AS numeric CHECK (value>0);
+CREATE TABLE receipts(amounts positive_amount[] PRIMARY KEY, note text);
+INSERT INTO receipts VALUES ('{1.00,NULL,3.50}','first');
+--error 23514
+INSERT INTO receipts VALUES ('{0}','zero');
+--error 23505
+INSERT INTO receipts VALUES ('{1,NULL,3.5}','duplicate');
+CREATE TABLE totals(k int PRIMARY KEY, amounts positive_amount[]);
+INSERT INTO totals VALUES (1,'{8.00}');
+CREATE UNIQUE INDEX total_amounts ON totals(amounts);
+--error 23505
+INSERT INTO totals VALUES (2,'{8}');
+--kill
+--start
+SELECT amounts,note FROM receipts;
+SELECT k,amounts FROM totals;
+--error 23505
+INSERT INTO receipts VALUES ('{1.0,NULL,3.500}','duplicate');
+DROP TABLE receipts,totals;
+DROP DOMAIN positive_amount;

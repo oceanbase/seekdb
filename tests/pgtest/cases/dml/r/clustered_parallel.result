@@ -1,0 +1,16 @@
+QUERY PLAN
+Limit
+  ->  Unique
+        ->  Gather Merge
+              Workers Planned: 1
+              ->  Unique
+                    ->  Parallel Index Scan using ordered_keys_pkey on ordered_keys
+k
+-500
+-499
+-498
+-497
+n
+1000
+min	max	count	sum
+-500	499	1000	-500

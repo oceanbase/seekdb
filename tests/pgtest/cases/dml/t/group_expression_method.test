@@ -1,0 +1,16 @@
+--disable_query_log
+BEGIN;
+SET work_mem='64kB';
+CREATE TABLE expression_rows AS SELECT g FROM generate_series(0,599) g;
+ANALYZE expression_rows;
+SET enable_hashagg=false;
+EXPLAIN (costs off) SELECT g%80 AS c1,sum(g::numeric) AS c2,count(*) AS c3 FROM expression_rows GROUP BY g%80;
+CREATE TABLE sorted_groups AS SELECT g%80 AS c1,sum(g::numeric) AS c2,count(*) AS c3 FROM expression_rows GROUP BY g%80;
+SET enable_hashagg=true;
+SET enable_sort=false;
+EXPLAIN (costs off) SELECT g%80 AS c1,sum(g::numeric) AS c2,count(*) AS c3 FROM expression_rows GROUP BY g%80;
+CREATE TABLE hashed_groups AS SELECT g%80 AS c1,sum(g::numeric) AS c2,count(*) AS c3 FROM expression_rows GROUP BY g%80;
+SELECT count(*),sum(c2),sum(c3) FROM hashed_groups;
+SELECT * FROM sorted_groups EXCEPT ALL SELECT * FROM hashed_groups;
+SELECT * FROM hashed_groups EXCEPT ALL SELECT * FROM sorted_groups;
+ROLLBACK;

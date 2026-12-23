@@ -1,0 +1,18 @@
+--disable_query_log
+set timezone to 'UTC';
+create table local_clocks(id int primary key, t time with time zone);
+insert into local_clocks values (1,'18:00+02'),(2,'22:13:24.125-08'),(3,'01:10+11');
+create view clock_zones as select id, t, timezone(t) as local_call, t at local as local_syntax, t at time zone 'Asia/Kolkata' as india, t at time zone interval '-10:00' as shifted from local_clocks;
+select * from clock_zones order by id;
+select t at time zone 'UTC+10' = t at time zone interval '-10:00' as same_offset from local_clocks order by id;
+--error 22023
+select timetz '05:00-08' at time zone 'Invalid/Here';
+--error 22023
+select timetz '05:00-08' at time zone interval '1 day';
+--kill
+--start
+set timezone to 'Asia/Tokyo';
+select * from clock_zones order by id;
+select position('AT LOCAL' in pg_get_viewdef('clock_zones',true)) > 0 as has_local;
+drop view clock_zones;
+drop table local_clocks;

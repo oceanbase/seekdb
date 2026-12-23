@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE VIEW route AS SELECT 0 AS k;
+CREATE TABLE arguments (name text, args text[], seen text, previous_arg text, overflow_arg text, ran bool);
+--delimiter //
+CREATE FUNCTION collect_args() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  seq text := '';
+  i int := -1;
+BEGIN
+  FOR i IN 0..TG_NARGS - 1 LOOP
+    IF i > 0 THEN seq := seq || '/'; END IF;
+    seq := seq || TG_ARGV[i];
+  END LOOP;
+  INSERT INTO arguments VALUES (TG_NAME,TG_ARGV,seq,TG_ARGV[i],TG_ARGV[TG_NARGS],FOUND);
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER noargs INSTEAD OF INSERT ON route FOR EACH ROW EXECUTE FUNCTION collect_args();
+CREATE TRIGGER someargs INSTEAD OF INSERT ON route FOR EACH ROW EXECUTE FUNCTION collect_args('first', 'two,three', 'NULL', 'last');
+INSERT INTO route VALUES(7) RETURNING *;
+SELECT name,args,seen,previous_arg,overflow_arg,ran FROM arguments ORDER BY name;
+DROP VIEW route;
+DROP TABLE arguments;
+DROP FUNCTION collect_args();
+--delimiter //
+--error 22004
+DO $$ BEGIN FOR i IN NULL .. 2 LOOP NULL; END LOOP; END; $$//
+--delimiter ;

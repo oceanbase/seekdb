@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE DOMAIN json_required AS int NOT NULL;
+CREATE DOMAIN json_pair AS int[] CHECK(array_length(VALUE,1)=2);
+CREATE TYPE json_checked AS (id json_required, vals json_pair, c char(3)[]);
+SELECT * FROM json_populate_record(NULL::json_checked,'{"id":5,"vals":[1,2],"c":["a","b"]}');
+--error 23502
+SELECT * FROM json_populate_record(NULL::json_checked,'{}');
+--error 23502
+SELECT * FROM json_populate_record(NULL::json_checked,'{"id":null}');
+--error 23514
+SELECT * FROM json_populate_record(NULL::json_checked,'{"id":5,"vals":[1,2,3]}');
+--error 22P02
+SELECT * FROM json_populate_record(NULL::json_checked,'{"id":5,"vals":[[1],[2,3]]}');
+--error 22P02
+SELECT * FROM json_populate_record(NULL::json_checked,'{"id":5,"vals":[[1],2]}');
+--error 22001
+SELECT * FROM json_populate_record(NULL::json_checked,'{"id":5,"c":["too long"]}');
+DROP TYPE json_checked;
+DROP DOMAIN json_pair,json_required;

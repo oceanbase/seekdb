@@ -24,11 +24,11 @@ ROLLBACK;
 SELECT nextval('aborted');
 CREATE TABLE events(id int DEFAULT nextval('counters.visits') PRIMARY KEY, label text);
 INSERT INTO events(label) VALUES('one'),('two');
+SELECT nextval('decrement') AS n;
+SELECT nextval('decrement') AS n;
 --kill
 --start
 SELECT * FROM events ORDER BY id;
-SELECT nextval('decrement') AS n;
-SELECT nextval('decrement') AS n;
 --error 2200H
 SELECT nextval('decrement');
 --error 2BP01

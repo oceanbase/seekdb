@@ -1,0 +1,17 @@
+--disable_query_log
+create table gp(i int, j int, value text, primary key(i,j));
+create view g1 as select * from gp group by i,j;
+create view g2 as select from gp group by j,i having length(value)>0;
+create view g3 as select count(value) from gp group by i,j;
+--kill
+--start
+SELECT count(*) AS dependents FROM pg_depend d JOIN pg_rewrite r ON d.objid = r.oid WHERE d.refclassid = 2606 AND d.classid = 2618 AND r.ev_class IN ('g1'::regclass,'g2'::regclass,'g3'::regclass);
+--error 2BP01
+alter table gp drop constraint gp_pkey;
+drop view g1;
+--error 2BP01
+alter table gp drop constraint gp_pkey;
+drop view g2;
+alter table gp drop constraint gp_pkey;
+drop view g3;
+drop table gp;

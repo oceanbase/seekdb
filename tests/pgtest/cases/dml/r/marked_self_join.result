@@ -1,0 +1,22 @@
+QUERY PLAN
+Aggregate
+  ->  Sort
+        Sort Key: b.y
+        ->  Seq Scan on bucket b
+count	count	sum
+2	7	21
+count	count	sum
+2	7	21
+QUERY PLAN
+LockRows
+  Row Marks: b
+  Lock Mode: Update
+  Wait Policy: Wait
+  ->  Seq Scan on keyed b
+        Filter: (id IS NOT NULL)
+id
+1
+2
+id
+1
+2

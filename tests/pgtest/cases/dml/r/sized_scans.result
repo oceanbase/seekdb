@@ -1,0 +1,10 @@
+QUERY PLAN
+Append
+  ->  Index Only Scan using cargo_key on cargo
+  ->  Seq Scan on tag
+count	sum
+6000	9003000
+count	sum
+6004	9008998
+count	sum
+6004	9008998

@@ -1,0 +1,19 @@
+id	enabled	label
+1	t	initial
+id	enabled	label	score
+1	t	initial	42
+id	label	score
+1	initial	42
+id	label	score
+1	initial	42
+id	label	score
+400	initial	42
+id	label	score
+10	initial	42
+id	label	score
+10	initial	42
+400	initial	42
+id	label	score
+10	initial	42
+id	label	score
+400	initial	42

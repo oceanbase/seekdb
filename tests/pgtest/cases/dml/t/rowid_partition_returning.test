@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE events (k int, label text) PARTITION BY LIST (k);
+CREATE TABLE events_a PARTITION OF events FOR VALUES IN (1);
+CREATE TABLE events_b PARTITION OF events FOR VALUES IN (2);
+INSERT INTO events VALUES (1, 'start')
+  RETURNING old._rowid IS NULL AS fresh,new._rowid=_rowid AS current_id,tableoid::regclass;
+UPDATE events SET label='updated' WHERE k=1
+  RETURNING old.tableoid::regclass,new.tableoid::regclass,old._rowid=new._rowid AS stable;
+-- Across tablets, the tableoid is part of the locator. Row IDs may coincide.
+UPDATE events SET k=2 WHERE k=1
+  RETURNING old.tableoid::regclass,new.tableoid::regclass,
+    old._rowid IS NOT NULL AS has_old,new._rowid=_rowid AS current_id;
+DELETE FROM events WHERE k=2
+  RETURNING old.tableoid::regclass,old._rowid=_rowid AS deleted,new._rowid IS NULL AS gone;
+DROP TABLE events;

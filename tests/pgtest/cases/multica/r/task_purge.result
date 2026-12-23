@@ -1,0 +1,9 @@
+UPDATE 4
+id	result	error	work_dir	purged
+1	{"process_cleanup_pending": true, "process_cleanup_capability": "kill"}	NULL	NULL	t
+2	NULL	NULL	NULL	t
+3	NULL	NULL	NULL	t
+4	{"process_cleanup_pending": false}	NULL	NULL	t
+5	{"output": "other"}	e	dir	f
+preserved
+t

@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE rn_target (id int PRIMARY KEY, grp int, n int);
+INSERT INTO rn_target VALUES (1,1,0),(2,2,0),(3,1,0),(4,2,0),(5,2,0);
+SELECT id,ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id DESC) AS seq FROM rn_target ORDER BY id;
+WITH numbered AS (
+  SELECT id,ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id ASC) AS rn FROM rn_target
+)
+UPDATE rn_target SET n=numbered.rn FROM numbered WHERE rn_target.id=numbered.id;
+SELECT * FROM rn_target ORDER BY id;
+CREATE TABLE rn_total (id int PRIMARY KEY, total int);
+INSERT INTO rn_total VALUES (1,0),(2,0),(3,0);
+UPDATE rn_total SET total=coalesce((SELECT max(n) FROM rn_target WHERE grp=rn_total.id),0);
+SELECT * FROM rn_total ORDER BY id;
+WITH a AS (SELECT id FROM rn_total), b AS (SELECT grp,n FROM rn_target) SELECT a.id,b.n FROM b,a WHERE a.id=b.grp ORDER BY a.id,b.n;
+DROP TABLE rn_total;
+DROP TABLE rn_target;

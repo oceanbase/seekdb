@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE u_left(k int, a int);
+CREATE TABLE u_right(k int, b int);
+INSERT INTO u_left VALUES (1, 2);
+INSERT INTO u_right VALUES (1, 3);
+CREATE VIEW renamed_join AS SELECT * FROM (u_left JOIN u_right USING(k)) j;
+ALTER TABLE u_right RENAME COLUMN k TO old_key;
+ALTER TABLE u_right ADD COLUMN k int;
+ALTER TABLE u_left ADD COLUMN b int;
+--kill
+--start
+SELECT pg_get_viewdef('renamed_join',true) LIKE '%JOIN u_right u_right(k, b, k_1) USING (k)) j(k, a, b_1, b, k_1);' AS columns_preserved;
+SELECT * FROM renamed_join;
+DROP VIEW renamed_join;
+DROP TABLE u_left, u_right;

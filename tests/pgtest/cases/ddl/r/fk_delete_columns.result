@@ -1,0 +1,8 @@
+confdelsetcols	definition
+{2}	FOREIGN KEY (tenant, account) REFERENCES accounts(tenant, id) ON DELETE SET DEFAULT (account)
+tenant	account
+1	0
+2	4
+tenant	account
+1	0
+2	4

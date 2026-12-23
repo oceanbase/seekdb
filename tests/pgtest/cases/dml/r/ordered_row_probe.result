@@ -1,0 +1,26 @@
+QUERY PLAN
+Nested Loop Anti Join
+  Join Filter: CASE WHEN (lhs.a = rhs.x) THEN (lhs.b > rhs.y) ELSE (lhs.a > rhs.x) END
+  ->  Seq Scan on lhs
+  ->  Materialize
+        ->  Seq Scan on rhs
+a	b
+0	6
+1	0
+1	5
+a	b
+0	6
+1	0
+a	b
+0	6
+1	0
+a	b
+0	6
+a	b
+2	0
+a	b
+0	6
+1	0
+1	5
+1	6
+2	0

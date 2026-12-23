@@ -1,0 +1,44 @@
+QUERY PLAN
+Nested Loop
+  Disabled: true
+  Output: a.i, (a.i), b.k
+  ->  Seq Scan on pg_temp.anchors a
+        Output: a.i
+        Filter: (a.i = 2)
+  ->  Merge Join
+        Output: (a.i), b.k
+        Merge Cond: ((- a.i) = b.k)
+        ->  Sort
+              Output: a.i, (- a.i)
+              Sort Mode: If Needed
+              Sort Key: (- a.i)
+              ->  Sort
+                    Output: a.i, (- a.i)
+                    Sort Key: (- a.i)
+                    ->  Result
+                          Output: a.i, (- a.i)
+                          ->  Seq Scan on pg_temp.copies c
+                                Output: c.j
+                                Filter: (c.j = 0)
+        ->  Sort
+              Output: b.k
+              Sort Mode: If Needed
+              Sort Key: b.k
+              ->  Sort
+                    Output: b.k
+                    Sort Key: b.k
+                    ->  Seq Scan on pg_temp.labels b
+                          Output: b.k
+i	x	k
+2	2	-2
+2	2	-2
+count
+10
+count
+0
+count
+4
+count
+18
+count
+18

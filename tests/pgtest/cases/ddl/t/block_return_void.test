@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE early_exit(id int PRIMARY KEY);
+--delimiter //
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM early_exit LIMIT 1) THEN
+    INSERT INTO early_exit VALUES(1);
+    RETURN;
+  END IF;
+  RAISE EXCEPTION 'unexpected path';
+END $$//
+--error P0001
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM early_exit LIMIT 1) THEN RETURN; END IF;
+  INSERT INTO early_exit VALUES(2);
+  RAISE EXCEPTION 'state is stale';
+END $$//
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO early_exit VALUES(3);
+    RETURN;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE;
+  END;
+  INSERT INTO early_exit VALUES(4);
+END $$//
+--delimiter ;
+SELECT id FROM early_exit ORDER BY id;
+DROP TABLE early_exit;

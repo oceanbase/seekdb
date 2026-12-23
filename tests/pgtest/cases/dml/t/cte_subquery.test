@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE items (id int PRIMARY KEY, active boolean);
+INSERT INTO items VALUES (1,true),(2,false),(3,true),(4,NULL);
+WITH hits AS (SELECT id FROM items WHERE active) SELECT id FROM items WHERE id IN (SELECT id FROM hits) ORDER BY id;
+WITH hits AS (SELECT id FROM items WHERE active) SELECT x.id FROM items x WHERE EXISTS (SELECT 1 FROM hits h WHERE h.id=x.id) ORDER BY x.id;
+WITH hits AS (SELECT id FROM items WHERE active), alt AS (SELECT id FROM items WHERE NOT active), candidates AS (SELECT id FROM items x WHERE (x.id IN (SELECT id FROM hits) OR x.id IN (SELECT id FROM alt))) SELECT id FROM candidates ORDER BY id;
+WITH hits AS (SELECT id FROM items WHERE active) SELECT x.id FROM items x WHERE x.id IN (WITH hits AS (SELECT id FROM items WHERE NOT active) SELECT id FROM hits) ORDER BY x.id;
+WITH hits AS (SELECT id FROM items WHERE active) SELECT x.id FROM items x WHERE x.id IN (WITH local_ids AS (SELECT id FROM items WHERE id>1) SELECT h.id FROM hits h JOIN local_ids l ON l.id=h.id) ORDER BY x.id;
+WITH hits AS (SELECT id FROM items WHERE active) SELECT x.id FROM items x WHERE x.id NOT IN (SELECT id FROM hits) ORDER BY x.id;
+WITH hits AS (SELECT CASE WHEN active THEN id ELSE NULL END AS id FROM items) SELECT x.id FROM items x WHERE x.id NOT IN (SELECT id FROM hits) ORDER BY x.id;
+WITH hits AS (SELECT 1 / (id-1) AS val FROM items), hidden AS (SELECT val FROM hits) SELECT count(*) AS all_rows FROM items;
+--error 42703
+WITH hits AS (SELECT nonexistent FROM items) SELECT 1;
+WITH hits AS (SELECT id FROM items WHERE active) SELECT id FROM (SELECT id FROM hits) AS nested ORDER BY id;
+WITH hits AS (SELECT id FROM items WHERE active) SELECT id FROM hits UNION ALL SELECT 10 ORDER BY id;
+WITH hits AS (SELECT id FROM items WHERE active) SELECT x.id FROM items x WHERE EXISTS (SELECT 1 FROM items i WHERE i.id=x.id AND i.id IN (SELECT id FROM hits)) ORDER BY x.id;
+WITH hits AS (SELECT id FROM items WHERE active), matched AS (WITH src AS (SELECT id FROM hits) SELECT id FROM src) SELECT id FROM matched ORDER BY id;
+DROP TABLE items;

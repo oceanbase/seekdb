@@ -1,0 +1,21 @@
+--disable_query_log
+begin;
+create type tick;
+create function tick_in(cstring) returns tick strict immutable language internal as 'int4in';
+create function tick_out(tick) returns cstring strict immutable language internal as 'int4out';
+create function tick_hash(tick) returns int strict immutable language internal as 'hashint4';
+create type tick (input=tick_in,output=tick_out,like=int4);
+create cast (int4 as tick) without function;
+create cast (tick as int4) without function;
+create function tick_eq(tick,tick) returns bool language plpgsql strict immutable as 'begin return $1::int = $2::int + 0 / ($2::int - 1); end';
+create function tick_ne(tick,tick) returns bool language plpgsql strict immutable as 'begin return not tick_eq($1,$2); end';
+create operator = (leftarg=tick,rightarg=tick,procedure=tick_eq,commutator= =,negator= <>);
+create operator <> (leftarg=tick,rightarg=tick,procedure=tick_ne,commutator= <>,negator= =);
+create operator class tick_ops default for type tick using hash as operator 1 = (tick,tick), function 1 tick_hash(tick);
+create table ticks(k tick);
+insert into ticks values (10::tick),(9::tick),(null);
+select k,k in (1::tick,2::tick,3::tick,4::tick,5::tick,6::tick,7::tick,8::tick,9::tick) as matched,k not in (1::tick,2::tick,3::tick,4::tick,5::tick,6::tick,7::tick,8::tick,9::tick) as missed from ticks;
+select k,k in (1::tick,2::tick,3::tick,4::tick,5::tick,6::tick,7::tick,8::tick,null::tick) as matched from ticks;
+--error 22012
+select k,k in (1::tick,2::tick,3::tick,4::tick,5::tick,6::tick,7::tick,8::tick) from ticks;
+rollback;

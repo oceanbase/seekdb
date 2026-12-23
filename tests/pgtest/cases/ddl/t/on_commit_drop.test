@@ -1,0 +1,66 @@
+--disable_query_log
+CREATE TEMP TABLE ephemeral(id int) ON COMMIT DROP;
+--error 42P01
+SELECT * FROM ephemeral;
+BEGIN;
+CREATE TEMP TABLE ephemeral(id int) ON COMMIT DROP;
+INSERT INTO ephemeral VALUES (23);
+SELECT id FROM ephemeral;
+ALTER TABLE ephemeral RENAME TO renamed_tmp;
+CREATE TEMP TABLE ephemeral(id int);
+INSERT INTO ephemeral VALUES (42);
+CREATE TEMP TABLE IF NOT EXISTS ephemeral(id int) ON COMMIT DROP;
+CREATE TEMP TABLE copies ON COMMIT DROP AS SELECT * FROM ephemeral;
+SELECT id FROM copies;
+COMMIT;
+--error 42P01
+SELECT * FROM renamed_tmp;
+--error 42P01
+SELECT * FROM copies;
+SELECT id FROM ephemeral;
+BEGIN;
+CREATE TEMP TABLE transient_a(id int) ON COMMIT DROP;
+SAVEPOINT mark;
+CREATE TEMP TABLE first_try(id int) ON COMMIT DROP;
+ROLLBACK TO mark;
+CREATE TEMP TABLE first_try(id int);
+INSERT INTO first_try VALUES (10);
+COMMIT;
+--error 42P01
+SELECT * FROM transient_a;
+SELECT id FROM first_try;
+BEGIN;
+CREATE TEMP TABLE transient_b(id int) ON COMMIT DROP;
+DROP TABLE transient_b;
+CREATE TEMP TABLE transient_b(id int);
+INSERT INTO transient_b VALUES (17);
+COMMIT;
+SELECT id FROM transient_b;
+--error 42P16
+CREATE TABLE non_temp_on_commit(id int) ON COMMIT DROP;
+DROP TABLE ephemeral, first_try, transient_b;
+CREATE TEMP TABLE feed(i int);
+--delimiter //
+CREATE FUNCTION allocate_scratch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'CREATE TEMP TABLE scratch(i int) ON COMMIT DROP';
+  RETURN NULL;
+END $$//
+--delimiter ;
+CREATE TRIGGER allocation AFTER INSERT ON feed FOR EACH STATEMENT EXECUTE FUNCTION allocate_scratch();
+BEGIN;
+INSERT INTO feed VALUES (1);
+INSERT INTO scratch VALUES (42);
+SELECT i FROM scratch;
+COMMIT;
+--error 42P01
+SELECT i FROM scratch;
+INSERT INTO feed VALUES (2);
+--error 42P01
+SELECT i FROM scratch;
+DROP TABLE feed;
+DROP FUNCTION allocate_scratch();
+--error 42P16
+CREATE SCHEMA commit_schema CREATE TABLE foo(i int) ON COMMIT DROP;
+--error 42P16
+CREATE SCHEMA commit_schema CREATE TEMP TABLE foo(i int) ON COMMIT DROP;

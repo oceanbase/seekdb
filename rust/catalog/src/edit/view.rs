@@ -59,6 +59,11 @@ impl CatalogEdit<'_> {
         options: &[crate::RelationOption<'_>],
     ) -> Result<Option<RecordChange>, Error> {
         let w = self.writer();
+        if query.projection.iter().any(|t| t.sql_type.as_ref().is_some_and(|ty| ty.record_fields().is_some())) {
+            // Anonymous descriptors can live inside the definition, but
+            // pg_attribute requires a named type for each exported field.
+            return Err(Error::UnsupportedView);
+        }
         let previous = match self.require_vacant_table(name) {
             Ok(()) => None,
             Err(Error::TableExists) if replace => {
@@ -93,7 +98,7 @@ impl CatalogEdit<'_> {
         }
         class.reloptions = super::options::apply(None, options)?;
         if class.view_check_value().is_some() {
-            crate::ViewMapping::validate_check(&query)?;
+            crate::ViewMapping::validate_check(w.read, &query)?;
         }
         class.relnatts = query.projection.len().try_into()?;
         let attributes = query
@@ -111,7 +116,9 @@ impl CatalogEdit<'_> {
                 let width = columns.len();
                 let mut projection: Vec<_> = (0..width).map(Some).collect();
                 projection.resize(attributes.len(), None);
-                change = Some(self.plan_records(old, width, projection, false)?);
+                let fields = attributes.iter().map(|a| a.type_ref(w.read))
+                    .collect::<Result<Vec<_>, _>>()?;
+                change = Some(self.plan_records(old, width, projection, false, &fields)?);
             }
             w.change(Some(old), Some(&class))?;
             Some(w.read.select_rule(old)?)
@@ -175,7 +182,7 @@ impl CatalogEdit<'_> {
         for edge in rule.dependencies(&refs)? {
             w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         }
-        Ok(())
+        w.invalidate_relation(class.oid)
     }
 
     pub fn refresh_target(&self, name: TableName<'_>, concurrently: bool)
@@ -189,11 +196,6 @@ impl CatalogEdit<'_> {
         let (definition, _) = self.writer().read.view_definition(&class)?;
         let populated = class.relispopulated != 0;
         Ok((self.open_locked(class, name.schema)?, owner, definition, populated))
-    }
-
-    pub fn lock_materialized_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
-        let class = self.lock_class(name, "m", catalog_storage::ObjectLockMode::AccessExclusive)?;
-        Ok(ObjectAddress::relation(class.oid))
     }
 
     pub fn stage_alter_view(
@@ -255,6 +257,11 @@ impl CatalogEdit<'_> {
             w.rename_row_type(&new)?;
         }
         w.change(Some(&old), Some(&new))
+    }
+
+    pub fn lock_materialized_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
+        let class = self.lock_class(name, "m", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        Ok(ObjectAddress::relation(class.oid))
     }
 
     pub fn lock_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {

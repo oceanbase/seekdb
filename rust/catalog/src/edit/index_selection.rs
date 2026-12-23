@@ -64,6 +64,9 @@ impl CatalogEdit<'_> {
         if entry.indpred.is_some() {
             return Err(Error::PartialClusterIndex(name.into()));
         }
+        if mode == AccessExclusive && index.relam != crate::IndexAccess::Btree.oid() {
+            return Err(Error::UnsupportedConstraint);
+        }
         Ok((entry.indexrelid, entry.is_clustered_key(&index)))
     }
 
@@ -89,8 +92,13 @@ impl CatalogEdit<'_> {
         };
         let (target, clustered_key) = self.cluster_index(&class, index, AccessExclusive)?;
         let edit = self.open_locked(class, name.schema)?;
+        let secondary = !clustered_key;
+        // Only a heap can receive new row IDs in secondary-key order.
+        if secondary && !edit.table().schema().columns.first().is_some_and(|c| !c.definition.visible) {
+            return Err(Error::UnsupportedConstraint);
+        }
         self.select_index(edit.table().oid, Some(target), |e| &mut e.indisclustered)?;
-        Ok((edit, (!clustered_key).then_some(target)))
+        Ok((edit, secondary.then_some(target)))
     }
 
     pub fn set_cluster_index(
@@ -128,7 +136,7 @@ impl CatalogEdit<'_> {
                     (entry.indimmediate == 0, "non-immediate"),
                     (entry.indexprs.is_some(), "expression"),
                     (entry.indpred.is_some(), "partial"),
-                    (entry.indisvalid == 0, "invalid"),
+                    (entry.indisvalid == 0 && class.relkind != "p", "invalid"),
                 ] {
                     if invalid {
                         return Err(Error::InvalidReplicaIndex(reason, name.into()));

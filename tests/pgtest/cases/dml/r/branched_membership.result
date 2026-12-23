@@ -1,0 +1,37 @@
+QUERY PLAN
+Hash Right Semi Join
+  Hash Cond: (b.k = a.k)
+  ->  Hash Left Join
+        Hash Cond: (c.k = d.k)
+        Filter: (COALESCE(e.n, 0) = b.n)
+        ->  Merge Left Join
+              Merge Cond: (b.k = c.k)
+              ->  Sort
+                    Sort Mode: If Needed
+                    Sort Key: b.k
+                    ->  Index Only Scan using count_pairs on counts b
+              ->  Sort
+                    Sort Mode: If Needed
+                    Sort Key: c.k
+                    ->  Index Only Scan using count_pairs on counts c
+        ->  Hash
+              ->  Hash Left Join
+                    Hash Cond: (d.k = e.k)
+                    ->  Index Only Scan using count_pairs on counts d
+                    ->  Hash
+                          ->  Index Only Scan using count_pairs on counts e
+  ->  Hash
+        ->  Index Only Scan using count_pairs on counts a
+k	payload
+1	another
+1	one
+2	two
+count
+3
+k	payload
+1	another
+1	one
+k
+7
+7
+4294967296

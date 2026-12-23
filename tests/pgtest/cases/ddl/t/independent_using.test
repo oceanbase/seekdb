@@ -1,0 +1,9 @@
+--disable_query_log
+create table ll(x int);
+create table rr(x int);
+insert into ll values(1);
+insert into rr values(2);
+create view merged(a,b) as select * from ll full join rr using(x), ll l2 left join rr r2 using(x);
+select * from merged order by a,b;
+drop view merged;
+drop table ll,rr;

@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE elements (a integer, b integer);
+INSERT INTO elements VALUES (1,5),(1,6),(2,5),(NULL,5);
+SELECT a,b,grouping(a,b) AS mask,count(*) FROM elements GROUP BY GROUPING SETS ((a),()), GROUPING SETS ((b),()) ORDER BY 3,1,2;
+SELECT a,count(*) FROM elements GROUP BY GROUPING SETS ((a),GROUPING SETS((),())) ORDER BY 1,2;
+SELECT a,b,count(*) FROM elements GROUP BY DISTINCT GROUPING SETS ((a,b),(b,a),(),()) ORDER BY 1,2,3;
+SELECT a,b,grouping(a,b) AS mask,count(*) FROM elements GROUP BY ROLLUP (a,b) ORDER BY 3,1,2;
+SELECT count(*) FROM elements GROUP BY GROUPING SETS (()), GROUPING SETS (());
+SELECT count(*) FROM elements WHERE false GROUP BY DISTINCT GROUPING SETS ((),());

@@ -1,0 +1,19 @@
+--disable_query_log
+create temp table work(k int primary key,v int);
+create temp table audit(k int,v int);
+create rule logwork as on insert to work do insert into audit values(new.k,new.v+1);
+explain(costs off,verbose) insert into work values(1,10),(2,20);
+explain(costs off,verbose,format json) insert into work values(1,10),(2,20);
+select * from audit order by k;
+begin;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) insert into work values(1,10),(2,20);
+select * from work order by k;
+select * from audit order by k;
+rollback;
+explain(analyze,buffers off,timing off,summary off,costs off,verbose) insert into work values(1,10),(2,20);
+select * from work order by k;
+select * from audit order by k;
+create rule edits as on update to work do also insert into audit values(old.k,new.v);
+explain(analyze,buffers off,timing off,summary off,costs off,verbose,format json) update work set v=v+3 where k=1;
+select * from work order by k;
+select * from audit order by k,v;

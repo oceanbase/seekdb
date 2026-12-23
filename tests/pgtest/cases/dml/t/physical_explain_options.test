@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create temp table demo(k int);
+insert into demo values(1),(2);
+explain (costs off,format json) select * from demo;
+explain (format json,costs false) select * from demo;
+explain (format json,costs 0,verbose true) select * from demo;
+explain (format json,analyze true,verbose on,buffers false,costs false,timing false,summary false) select * from demo;
+explain (costs off,format text,verbose 0) select * from demo;
+explain (timing off,format text,analyze 1,buffers off,summary off,costs off) select * from demo;
+create temp sequence ticks;
+explain (analyze,format json,analyze false) select nextval('ticks');
+select is_called from ticks;
+explain (format json,analyze false,analyze) select nextval('ticks');
+select nextval('ticks');
+--error 22023
+explain (format json,timing on) select * from demo;
+rollback;

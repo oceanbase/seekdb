@@ -1,0 +1,25 @@
+QUERY PLAN
+Insert on pg_temp.sink
+  Output: sink.k, (SubPlan expr_1)
+  CTE added
+    ->  Insert on pg_temp.src
+          Output: src.k, src.v
+          ->  Result
+                Output: 3, 40
+  ->  CTE Scan on added
+        Output: added.k, added.v
+  SubPlan expr_1
+    ->  Aggregate
+          Output: count(*)
+          ->  Seq Scan on pg_temp.src s
+                Output: s.k, s.v
+                Filter: (s.k = sink.k)
+QUERY PLAN
+[{"Plan":{"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["sink.k","(SubPlan expr_1)"],"Parallel Aware":false,"Plans":[{"Alias":"src","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["src.k","src.v"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["3","40"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"src","Schema":"pg_temp","Subplan Name":"CTE added"},{"Alias":"added","CTE Name":"added","Node Type":"CTE Scan","Output":["added.k","added.v"],"Parent Relationship":"Outer"},{"Node Type":"Aggregate","Output":["count(*)"],"Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Alias":"s","Filter":"(s.k = sink.k)","Node Type":"Seq Scan","Output":["s.k","s.v"],"Parent Relationship":"Outer","Relation Name":"src","Schema":"pg_temp"}],"Strategy":"Plain","Subplan Name":"SubPlan expr_1"}],"Relation Name":"sink","Schema":"pg_temp"}}]
+k	v
+1	10
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["sink.k","(SubPlan expr_1)"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"src","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["src.k","src.v"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["3","40"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"src","Schema":"pg_temp","Subplan Name":"CTE added"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"added","CTE Name":"added","Node Type":"CTE Scan","Output":["added.k","added.v"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"s","Filter":"(s.k = sink.k)","Node Type":"Seq Scan","Output":["s.k","s.v"],"Parent Relationship":"Outer","Relation Name":"src","Rows Removed by Filter":2.0,"Schema":"pg_temp"}],"Strategy":"Plain","Subplan Name":"SubPlan expr_1"}],"Relation Name":"sink","Schema":"pg_temp"}}]
+k	v
+1	10
+3	40

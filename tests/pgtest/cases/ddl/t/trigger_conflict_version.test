@@ -1,0 +1,50 @@
+--disable_query_log
+begin;
+set local statement_timeout='5s';
+create table same_key(k int primary key, v int);
+--delimiter //
+create function make_peer() returns trigger language plpgsql as $$
+begin
+ if pg_trigger_depth()=1 and new.v=1 then
+   insert into same_key values(new.k,90);
+ elsif pg_trigger_depth()=1 and new.v=2 then
+   update same_key set v=v+1 where k=new.k;
+ elsif pg_trigger_depth()=1 and new.v=3 then
+   delete from same_key where k=new.k;
+   insert into same_key values(new.k,99);
+ end if;
+ return new;
+end; $$//
+--delimiter ;
+create trigger a before insert on same_key for each row execute function make_peer();
+insert into same_key values(2,21),(3,31);
+savepoint s;
+--error 21000
+insert into same_key values(1,1) on conflict(k) do update set v=excluded.v where false returning *;
+rollback to s;
+insert into same_key values(1,1) on conflict(k) do select returning *;
+select * from same_key order by k;
+rollback to s;
+--error 21000
+insert into same_key values(1,1) on conflict(k) do select for update returning *;
+rollback to s;
+--error 21000
+insert into same_key values(2,2) on conflict(k) do update set v=excluded.v returning *;
+rollback to s;
+insert into same_key values(2,2) on conflict(k) do select returning *;
+rollback to s;
+--error 21000
+insert into same_key values(3,3) on conflict(k) do update set v=excluded.v returning *;
+rollback to s;
+insert into same_key values(3,3) on conflict(k) do select returning *;
+rollback to s;
+insert into same_key values(1,1) on conflict(k) do nothing;
+select * from same_key order by k;
+rollback to s;
+insert into same_key values(4,10),(4,20) on conflict(k) do select returning *;
+--error 21000
+insert into same_key values(5,10),(5,20) on conflict(k) do select for update returning *;
+rollback to s;
+insert into same_key values(2,10),(2,20) on conflict(k) do update set k=excluded.k+10,v=excluded.v returning *;
+select * from same_key order by k;
+rollback;

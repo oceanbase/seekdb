@@ -1,0 +1,20 @@
+--disable_query_log
+SHOW plan_cache_mode;
+SET plan_cache_mode = FORCE_CUSTOM_PLAN;
+SHOW plan_cache_mode;
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+SET LOCAL plan_cache_mode = force_generic_plan;
+SHOW plan_cache_mode;
+SELECT current_setting('plan_cache_mode') AS cache_mode;
+COMMIT;
+SHOW plan_cache_mode;
+BEGIN;
+SET LOCAL plan_cache_mode = auto;
+SHOW plan_cache_mode;
+ROLLBACK;
+SHOW plan_cache_mode;
+--error 22023
+SET plan_cache_mode = invalid;
+RESET plan_cache_mode;
+SHOW plan_cache_mode;

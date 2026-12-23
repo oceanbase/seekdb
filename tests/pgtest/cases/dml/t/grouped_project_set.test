@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE TEMP TABLE observations (v int);
+INSERT INTO observations VALUES (1),(1),(2),(5),(NULL);
+SELECT v, generate_series(1,4)/2 AS g FROM observations GROUP BY v ORDER BY v,g;
+SELECT v, count(*) AS n, generate_series(1,2) AS i FROM observations GROUP BY v HAVING count(*) > 1 ORDER BY v,i;
+SELECT v FROM observations WHERE (v,v) IN
+ (SELECT v,generate_series(1,4)/2 FROM observations GROUP BY v) ORDER BY v;
+SELECT v, generate_series(1,2) AS short, generate_series(3,5) AS long FROM observations GROUP BY v ORDER BY v,long;

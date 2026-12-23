@@ -1,0 +1,34 @@
+QUERY PLAN
+Result
+  Filter: (ANY (((lhs.a)::text = rhs.b) AND (((lhs.a + 1))::text = rhs.b)))
+  ->  Seq Scan on lhs
+  SubPlan any_1
+    ->  Hash
+          ->  Seq Scan on rhs
+a
+QUERY PLAN
+Result
+  Filter: (ANY ((lhs.a)::text = rhs.b))
+  ->  Seq Scan on lhs
+  SubPlan any_1
+    ->  Hash
+          ->  Seq Scan on rhs
+a
+1
+2
+QUERY PLAN
+Result
+  Filter: (ANY (rhs.b = (lhs.a)::text))
+  ->  Seq Scan on lhs
+  SubPlan any_1
+    ->  Materialize
+          ->  Seq Scan on rhs
+a
+1
+2
+a
+NULL
+1
+2
+3
+-1

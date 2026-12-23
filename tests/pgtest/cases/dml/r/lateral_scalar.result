@@ -1,0 +1,85 @@
+id	val
+1	1
+2	2
+3	3
+4	4
+id	val
+1	4
+2	4
+3	4
+4	4
+id	val
+1	2
+2	1
+3	0
+4	0
+id	val
+1	1
+2	2
+3	3
+4	4
+id	val
+1	2
+2	0
+3	0
+4	0
+id	val
+1	2
+2	1
+3	0
+4	0
+id	val
+1	2
+2	1
+3	0
+4	0
+id	v
+1	1
+2	2
+3	3
+4	4
+id	v
+1	3
+2	4
+3	NULL
+4	NULL
+id	v
+1	3
+2	4
+3	3
+4	NULL
+id	v
+1	5
+2	5
+3	5
+4	5
+QUERY PLAN
+Sort
+  Output: p.id, d.v
+  Sort Key: p.id
+  ->  Nested Loop Left Join
+        Output: p.id, d.v
+        ->  Seq Scan on public.items p
+              Output: p.id, p.parent_id
+        ->  Limit
+              Output: d.v
+              ->  Sort
+                    Output: d.v, d.pr
+                    Sort Key: d.pr DESC
+                    ->  Append
+                          Output: d.v, d.pr
+                          ->  Limit
+                                Output: i.id, 1
+                                ->  Sort
+                                      Output: i.id, 1
+                                      Sort Key: i.id DESC
+                                      ->  Seq Scan on public.items i
+                                            Output: i.id, NULL::integer
+                                            Filter: (i.parent_id = p.id)
+                          ->  Limit
+                                Output: i_1.id, 0
+                                ->  Seq Scan on public.items i_1
+                                      Output: i_1.id, 0
+                                      Filter: ((i_1.id = p.id) AND (i_1.id <> 4))
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["p.id","d.v"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Join Type":"Left","Node Type":"Nested Loop","Output":["p.id","d.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"p","Node Type":"Seq Scan","Output":["p.id","p.parent_id"],"Parent Relationship":"Outer","Relation Name":"items","Schema":"public"},{"Actual Loops":4,"Actual Rows":0.75,"Node Type":"Limit","Output":["d.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":4,"Actual Rows":0.75,"Node Type":"Sort","Output":["d.v","d.pr"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":1.25,"Node Type":"Append","Output":["d.v","d.pr"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":0.5,"Node Type":"Limit","Output":["i.id","1"],"Parent Relationship":"Member","Plans":[{"Actual Loops":4,"Actual Rows":0.5,"Node Type":"Sort","Output":["i.id","1"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":0.75,"Alias":"i","Filter":"(i.parent_id = p.id)","Node Type":"Seq Scan","Output":["i.id","NULL::integer"],"Parent Relationship":"Outer","Relation Name":"items","Rows Removed by Filter":3.25,"Schema":"public"}],"Sort Key":["i.id DESC"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}]},{"Actual Loops":4,"Actual Rows":0.75,"Node Type":"Limit","Output":["i_1.id","0"],"Parent Relationship":"Member","Plans":[{"Actual Loops":4,"Actual Rows":0.75,"Alias":"i_1","Filter":"((i_1.id = p.id) AND (i_1.id <> 4))","Node Type":"Seq Scan","Output":["i_1.id","0"],"Parent Relationship":"Outer","Relation Name":"items","Rows Removed by Filter":1.75,"Schema":"public"}]}]}],"Sort Key":["d.pr DESC"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}]}]}],"Sort Key":["p.id"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]

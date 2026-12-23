@@ -1,0 +1,28 @@
+--disable_query_log
+SELECT string_to_array('1.02.10','.') AS parts,string_to_array('1.02.10','.')::int[] AS numbers;
+SELECT string_to_array('a||b||||c||','||') AS parts,string_to_array('中文🚀',NULL) AS chars,string_to_array('xy','') AS one;
+SELECT string_to_array('',',') AS empty_values,string_to_array(NULL,',') AS missing,string_to_array('abc',NULL,'b') AS missing_char;
+SELECT string_to_array('a,NA,c,',',','NA') AS items,string_to_array('a,b,c','',NULL) AS literal,string_to_array('a,,b',',','') AS blanks;
+SELECT '[0:2]={-2,NULL,03}'::text[]::int[] AS bounds,ARRAY['1','-5']::text[]::smallint[] AS small_numbers,ARRAY['9223372036854775807']::text[]::bigint[] AS large_numbers;
+SELECT ARRAY[1,2,10]<ARRAY[1,10,1] AS numeric_order,ARRAY[10]>ARRAY[2] AS high,ARRAY[2]<=ARRAY[2,0] AS prefix,ARRAY[1,2]>=ARRAY[1,2] AS same;
+SELECT ARRAY[1,NULL] > ARRAY[1,20] AS nulls_last,'[0:1]={1,2}'::int[]<ARRAY[1,2] AS bounds,ARRAY[2] < NULL::int[] AS missing;
+CREATE TABLE version_steps(id int PRIMARY KEY,version text);
+INSERT INTO version_steps VALUES(1,NULL),(2,'1.2.9'),(3,'1.10.0'),(4,'1.11.1');
+UPDATE version_steps SET version='1.10.0' WHERE version IS NULL OR string_to_array(version,'.')::int[] < string_to_array('1.10.0','.')::int[];
+SELECT id,version FROM version_steps ORDER BY id;
+SELECT version FROM version_steps WHERE string_to_array(version,'.')::int[] > ARRAY[1,10,0] ORDER BY id;
+--error 22P02
+SELECT string_to_array('1.rc1.0','.')::int[];
+--error 22003
+SELECT string_to_array('1.2147483648.0','.')::int[];
+SELECT array_lt(ARRAY[1,9],ARRAY[1,10]) AS less, array_ge(ARRAY[2],ARRAY[2]) AS same;
+SELECT ARRAY[1,10]::bigint[] AS promoted, ARRAY[1::bigint,2::bigint]::smallint[] AS narrowed;
+--error 42883
+SELECT ARRAY[2] < ARRAY[10]::bigint[];
+--error 22003
+SELECT ARRAY[40000]::smallint[];
+CREATE TABLE ordered_versions(id int PRIMARY KEY,k int[]);
+INSERT INTO ordered_versions VALUES(1,ARRAY[1,10]),(2,ARRAY[1,2]),(3,ARRAY[1,2,3]),(4,ARRAY[1,NULL]);
+SELECT id FROM ordered_versions ORDER BY k;
+DROP TABLE ordered_versions;
+DROP TABLE version_steps;

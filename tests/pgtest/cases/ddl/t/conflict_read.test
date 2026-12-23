@@ -1,0 +1,16 @@
+--disable_query_log
+create table clash(a int primary key,b text,active boolean default true);
+insert into clash(a,b,active) values(1,'x',true),(2,'secret',false);
+create view visible as select b as label,a as key,upper(b) as tag from clash where active;
+insert into visible values('y',1) on conflict(key) do select where visible.label='x' returning old,new;
+--error 55000
+insert into visible values('y',2) on conflict(key) do select returning *;
+insert into visible values('x',1) on conflict(key) do update set label=excluded.tag returning *;
+insert into visible values('z',1) on conflict(key) do select where excluded.tag='Z' returning *;
+insert into visible values('z',1) on conflict(key) do select for update returning *;
+select * from clash order by a;
+--error 42601
+insert into clash values(1,'y') on conflict(a) do select;
+insert into clash values(1,'y'),(1,'z') on conflict(a) do select returning *;
+drop view visible;
+drop table clash;

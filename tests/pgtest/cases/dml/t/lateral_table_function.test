@@ -1,0 +1,6 @@
+--disable_query_log
+CREATE TABLE records (id int PRIMARY KEY, attrs jsonb);
+INSERT INTO records VALUES (1,'{"name":"one","name2":"two"}'), (2,'{}'), (3,NULL);
+SELECT r.id,attr.k,attr.v FROM records r CROSS JOIN LATERAL jsonb_each_text(r.attrs) AS attr(k,v) ORDER BY r.id,attr.k;
+SELECT r.id,attr.key,attr.value FROM records r LEFT JOIN LATERAL jsonb_each_text(r.attrs) attr ON true ORDER BY r.id,attr.key;
+DROP TABLE records;

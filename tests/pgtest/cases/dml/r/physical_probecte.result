@@ -1,0 +1,44 @@
+QUERY PLAN
+[{"Plan":{"Alias":"inbox","Async Capable":false,"Conflict Arbiter Indexes":["inbox_pkey"],"Conflict Filter":"EXISTS(SubPlan guard_1)","Conflict Resolution":"UPDATE","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["inbox.k","inbox.v"],"Parallel Aware":false,"Plans":[{"Node Type":"Result","Output":["1"],"Parent Relationship":"InitPlan","Subplan Name":"CTE accepted"},{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["1","17"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Filter":"(inbox.k = (SubPlan expr_1).col1)","Node Type":"Result","Output":["1"],"Parent Relationship":"SubPlan","Plans":[{"Node Type":"Result","Output":["inbox.k","inbox.v"],"Parent Relationship":"Outer"},{"Node Type":"Scalar Lookup","Output":["accepted.id"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"accepted","CTE Name":"accepted","Node Type":"CTE Scan","Output":["accepted.id"],"Parent Relationship":"Outer"}],"Probe Cond":"(accepted.id = inbox.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan guard_1"},{"Node Type":"Result","Output":["((InitPlan expr_1).col1 + excluded.v)"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"accepted","CTE Name":"accepted","Node Type":"CTE Scan","Output":["accepted.id"],"Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Node Type":"Result","Output":["inbox.k","inbox.v"],"Parent Relationship":"Outer"}],"Subplan Name":"SubPlan set_1"}],"Relation Name":"inbox","Schema":"pg_temp"}}]
+?column?	k	v
+plain	1	10
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"inbox","Async Capable":false,"Conflict Arbiter Indexes":["inbox_pkey"],"Conflict Filter":"EXISTS(SubPlan guard_1)","Conflict Resolution":"UPDATE","Conflicting Tuples":1,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["inbox.k","inbox.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["1"],"Parent Relationship":"InitPlan","Subplan Name":"CTE accepted"},{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["1","17"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":1.0,"Filter":"(inbox.k = (SubPlan expr_1).col1)","Node Type":"Result","Output":["1"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["inbox.k","inbox.v"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":1.0,"Cache Hits":0,"Cache Misses":1,"Cache Overflows":0,"Node Type":"Scalar Lookup","Output":["accepted.id"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"accepted","CTE Name":"accepted","Node Type":"CTE Scan","Output":["accepted.id"],"Parent Relationship":"Outer"}],"Probe Cond":"(accepted.id = inbox.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Rows Removed by Filter":0.0,"Subplan Name":"SubPlan guard_1"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["((InitPlan expr_1).col1 + excluded.v)"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"accepted","CTE Name":"accepted","Node Type":"CTE Scan","Output":["accepted.id"],"Parent Relationship":"InitPlan","Subplan Name":"InitPlan expr_1"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["inbox.k","inbox.v"],"Parent Relationship":"Outer"}],"Subplan Name":"SubPlan set_1"}],"Relation Name":"inbox","Rows Removed by Conflict Filter":0,"Schema":"pg_temp","Tuples Inserted":0}}]
+?column?	k	v
+accepted	1	18
+QUERY PLAN
+Insert on pg_temp.inbox (actual rows=1.00 loops=1)
+  Output: inbox.k, inbox.v
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: inbox_pkey
+  Tuples Inserted: 0
+  Conflicting Tuples: 1
+  CTE u
+    ->  Insert on pg_temp.events (actual rows=1.00 loops=1)
+          Output: events.k, events.d
+          ->  Result (actual rows=1.00 loops=1)
+                Output: 1, 42
+  ->  Result (actual rows=1.00 loops=1)
+        Output: 1, 90
+  SubPlan set_1
+    ->  Result (actual rows=1.00 loops=1)
+          Output: (SubPlan expr_1).col1
+          ->  Result (actual rows=1.00 loops=1)
+                Output: inbox.k, inbox.v
+          SubPlan expr_1
+            ->  Scalar Lookup (actual rows=1.00 loops=1)
+                  Output: u.d
+                  Strategy: Single Row
+                  Probe Cond: (u.k = inbox.k)
+                  Hits: 0  Misses: 1  Overflows: 0
+                  ->  CTE Scan on u (actual rows=1.00 loops=1)
+                        Output: u.k, u.d
+?column?	k	v
+applied	1	42
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"inbox","Async Capable":false,"Conflict Arbiter Indexes":["inbox_pkey"],"Conflict Filter":"false","Conflict Resolution":"UPDATE","Conflicting Tuples":1,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["inbox.k","inbox.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"events","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["events.k","events.d"],"Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["2","41"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"events","Schema":"pg_temp","Subplan Name":"CTE u"},{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["1","90"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Output":["(SubPlan expr_1).col1"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Output":["inbox.k","inbox.v"],"Parent Relationship":"Outer"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Scalar Lookup","Output":["u.d"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"u","CTE Name":"u","Node Type":"CTE Scan","Output":["u.k","u.d"],"Parent Relationship":"Outer"}],"Probe Cond":"(u.k = inbox.k)","Strategy":"Single Row","Subplan Name":"SubPlan expr_1"}],"Subplan Name":"SubPlan set_1"}],"Relation Name":"inbox","Rows Removed by Conflict Filter":1,"Schema":"pg_temp","Tuples Inserted":0}}]
+?column?	k	v
+skipped	1	42
+?column?	k	d
+events	1	42
+events	2	41

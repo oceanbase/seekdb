@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE guarded(id int PRIMARY KEY, flag boolean, n int);
+INSERT INTO guarded VALUES (1,true,0),(2,NULL,0),(3,false,0);
+--delimiter //
+CREATE FUNCTION adjust_guarded() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.n := OLD.n + 1;
+    RETURN NEW;
+END;
+$$//
+CREATE FUNCTION stop_guarded() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RETURN NULL;
+END;
+$$//
+--delimiter ;
+--error 42804
+CREATE TRIGGER wrong_type BEFORE UPDATE ON guarded FOR EACH ROW WHEN (NEW.n) EXECUTE FUNCTION adjust_guarded();
+CREATE TRIGGER adjust BEFORE UPDATE OF flag ON guarded FOR EACH ROW WHEN (NEW.flag AND OLD.flag IS DISTINCT FROM NEW.flag) EXECUTE FUNCTION adjust_guarded();
+CREATE TRIGGER protect BEFORE DELETE ON guarded FOR EACH ROW WHEN (current_setting('worker.cleanup',true) IS DISTINCT FROM 'on') EXECUTE FUNCTION stop_guarded();
+SELECT tgname,tgqual IS NOT NULL AS qualified, pg_get_triggerdef(oid) LIKE '% WHEN (%' AS guarded FROM pg_trigger WHERE tgname IN ('adjust','protect') ORDER BY tgname;
+UPDATE guarded SET flag=true;
+UPDATE guarded SET flag=NULL WHERE id=3;
+SELECT * FROM guarded ORDER BY id;
+DELETE FROM guarded WHERE id=1;
+SELECT id FROM guarded ORDER BY id;
+BEGIN;
+SELECT set_config('worker.cleanup','on',true) AS cleanup;
+DELETE FROM guarded WHERE id=2;
+SELECT id FROM guarded ORDER BY id;
+COMMIT;
+--kill
+--start
+DELETE FROM guarded WHERE id=3;
+SELECT id FROM guarded ORDER BY id;
+DROP TABLE guarded;
+DROP FUNCTION stop_guarded();
+DROP FUNCTION adjust_guarded();

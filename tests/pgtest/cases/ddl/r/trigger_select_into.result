@@ -1,0 +1,6 @@
+merge_action	balance	balance
+UPDATE	10	15
+line	changed
+AFTER UPDATE ROW (1,10) -> (1,15)	t
+AFTER UPDATE STATEMENT	f
+AFTER INSERT STATEMENT	f

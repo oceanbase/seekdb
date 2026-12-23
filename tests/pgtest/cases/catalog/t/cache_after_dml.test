@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE inventory(id int primary key, n int);
+INSERT INTO inventory VALUES(1,2);
+BEGIN;
+UPDATE inventory SET n=3 WHERE id=1;
+SELECT * FROM inventory;
+SAVEPOINT before_schema;
+ALTER TABLE inventory ADD COLUMN enabled boolean DEFAULT true;
+SELECT * FROM inventory;
+UPDATE inventory SET enabled=false;
+SELECT * FROM inventory;
+ROLLBACK TO SAVEPOINT before_schema;
+SELECT * FROM inventory;
+ALTER TABLE inventory RENAME COLUMN n TO total;
+SELECT id,total FROM inventory;
+ROLLBACK;
+SELECT * FROM inventory;
+BEGIN;
+UPDATE inventory SET n=4;
+ALTER TABLE inventory RENAME COLUMN n TO total;
+COMMIT;
+SELECT id,total FROM inventory;
+DROP TABLE inventory;

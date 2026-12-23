@@ -1,0 +1,20 @@
+--disable_query_log
+begin;
+create table scores(a int primary key,b text);
+insert into scores values(1,'first'),(2,'second');
+savepoint s;
+with q as (select 1 as a,'bar' as b) insert into scores values(1,'none') on conflict(a) do update set (b,a)=(select b,a from q) returning *;
+rollback to s;
+insert into scores values(1,'x'),(2,'y') on conflict(a) do update set (b,a)=(select b || '!',a from scores i where i.a=scores.a) returning *;
+rollback to s;
+insert into scores values(1,'x'),(2,'y') on conflict(a) do update set (b,a)=(select b || '?',a from scores i where i.a=excluded.a) returning *;
+rollback to s;
+insert into scores values(3,'new') on conflict(a) do update set (b,a)=(select b,a from scores) returning *;
+rollback to s;
+insert into scores values(1,'no') on conflict(a) do update set (b,a)=(select b,a from scores) where false returning *;
+rollback to s;
+--error 21000
+insert into scores values(1,'bad') on conflict(a) do update set (b,a)=(select b,a from scores) returning *;
+rollback to s;
+select * from scores order by a;
+rollback;

@@ -1,0 +1,5 @@
+--disable_query_log
+select pg_typeof(tid_block('(1,1)')), pg_typeof(tid_offset('(1,1)'));
+select t,tid_block(t),tid_offset(t),t > '(0,2)'::tid,t <= '(1,0)'::tid,bttidcmp(t,'(0,2)'::tid) from (values('(0,1)'::tid),('(0,2)'),('(1,0)'),('(4294967295,65535)'),(null)) a(t) order by t;
+select min(t),max(t) from (values ('(65535,5)'::tid),('(1,20)'),(null),('(1,2)')) a(t);
+select min(null::tid),max(null::tid);

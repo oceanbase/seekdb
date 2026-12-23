@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE samples (area int, seq int, kind text, qty int);
+CREATE TABLE weights (code text, weight int, region int, units int);
+INSERT INTO samples VALUES (2,3,'e',7),(1,4,'b',2),(2,5,'e',7),(1,2,'a',2),(1,1,'a',2),(1,6,'b',2),(NULL,3,'c',1),(1,7,NULL,2),(1,9,'a',NULL),(1,12,'a',3);
+INSERT INTO weights VALUES ('a',5,1,2),('a',8,1,2),('e',6,2,7),('b',1,1,2),('f',7,1,2),('c',2,NULL,1),(NULL,3,1,2),('a',7,1,NULL),('a',9,1,3);
+CREATE INDEX samples_by_area ON samples(area,seq);
+CREATE INDEX weights_by_region ON weights(region,weight);
+SET enable_seqscan=off;
+SET enable_hashagg=off;
+SET enable_hashjoin=off;
+SET enable_nestloop=off;
+SELECT s.area,s.qty,s.kind,count(*),sum(w.weight) FROM samples s JOIN weights w ON w.units=s.qty AND s.area=w.region AND s.kind=w.code GROUP BY s.qty,s.kind,s.area;
+SELECT s.kind,s.area,count(*),sum(w.weight) FROM samples s JOIN weights w ON w.code=s.kind AND s.area=w.region GROUP BY s.kind,s.area ORDER BY s.kind,s.area;
+RESET enable_nestloop;
+RESET enable_hashjoin;
+RESET enable_hashagg;
+RESET enable_seqscan;
+DROP TABLE samples,weights;

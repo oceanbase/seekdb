@@ -1,0 +1,6 @@
+Warnings:
+NOTICE	00000	found 2 names: a, z
+NOTICE	00000	no row <NULL>
+id	label
+1	z
+2	a

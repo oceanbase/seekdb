@@ -15,7 +15,7 @@ use std::ops::Bound;
 
 use transaction::{FrozenTabletData, ScanRange, Snapshot, TabletId, TabletPublication};
 
-use super::{Error, PhysicalRow, TabletRestorePoint, TabletStore, sequence};
+use super::{Error, PhysicalRow, TabletRestorePoint, TabletStore, counter};
 
 impl TabletStore {
     /// Copy one committed source view into a new, independently writable root.
@@ -46,7 +46,8 @@ impl TabletStore {
             let pinned = self.pin(source)?;
             Ok((pinned.view, pinned.snapshot))
         })?;
-        let sequence = sequence::Counter::read(&metadata, source)?;
+        let base = counter::initial_bound(&metadata, source)?;
+        let sequence = self.row_id_bound(&committed, source, base)?;
         let rows = read.scan(ScanRange {
             lower: Bound::Unbounded,
             upper: Bound::Unbounded,

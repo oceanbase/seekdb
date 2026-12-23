@@ -1,0 +1,11 @@
+--disable_query_log
+create temp table pairs_a(a int,b int,c int,d int, primary key(a,b));
+create temp table pairs_b(x int,y int,z int);
+insert into pairs_a values(1,1,10,100),(1,2,20,200),(2,1,30,null),(3,3,40,400);
+insert into pairs_b values(1,1,1),(1,2,2),(1,2,2),(2,1,0),(9,9,1),(1,null,0),(null,1,0);
+explain (costs off) select a,b,c,d from pairs_a group by a,b,c,d;
+explain (costs off) select a,b,c,d,x,y,z from pairs_a join pairs_b on x=a and b=y group by a,b,c,d,x,y,z;
+select * from (select a,b,c,d,x,y,z,count(*) n from pairs_a join pairs_b on x=a and b=y group by a,b,c,d,x,y,z) r order by a,b;
+select * from (select x,y,a,b,count(*) n from pairs_b join pairs_a on x=a and y=b and c>z group by x,y,a,b) r order by a,b;
+select * from (select a,b,x,y,count(*) n from pairs_a full join pairs_b on x=a and b=y group by a,b,x,y) r order by a,b,x,y;
+select * from (select a,b,x,y,count(*) n from pairs_a left join pairs_b on x=a and b=y group by a,b,x,y) r order by a,b,x,y;

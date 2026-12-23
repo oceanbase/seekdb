@@ -24,6 +24,7 @@ pub mod hash;
 pub mod mutation;
 mod decimal;
 pub mod path;
+pub mod postgres;
 mod search;
 pub mod schema;
 pub mod sql_path;

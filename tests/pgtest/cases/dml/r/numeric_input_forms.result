@@ -1,0 +1,13 @@
+v
+-218
+65
+1200.300123
+12379813738877118345
+length	length
+402	403
+pg_input_is_valid	pg_input_is_valid	pg_input_is_valid	pg_input_is_valid
+f	f	f	f
+message	detail	hint	sql_error_code
+invalid input syntax for type numeric: "0x1.e"	NULL	NULL	22P02
+message	detail	hint	sql_error_code
+value overflows numeric format	NULL	NULL	22003

@@ -1,0 +1,23 @@
+token
+10
+20
+id	remaining
+100	0
+200	0
+batch
+100
+id
+20
+id
+10
+id	token	finished
+1	10	t
+2	20	f
+3	30	f
+id	batch	used
+10	100	f
+20	100	f
+30	200	f
+id	remaining
+100	2
+200	0

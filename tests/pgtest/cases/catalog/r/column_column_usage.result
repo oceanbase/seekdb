@@ -1,0 +1,10 @@
+table_name	column_name	dependent_column
+usage_source	a	c
+usage_source	b	c
+usage_source	b	d
+visible
+0
+column_name	dependent_column
+amount	c
+b	c
+b	d

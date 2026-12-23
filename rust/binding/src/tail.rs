@@ -19,6 +19,7 @@ use parser::{
 };
 
 use crate::namespace::Namespace;
+use crate::scalar::ExpressionScope;
 use crate::{ColumnScope, Expr, OperandInput, BindingContext};
 
 #[derive(Clone, Copy)]
@@ -33,6 +34,49 @@ pub use query::SortKey;
 pub use query::Limit;
 
 pub use query::LimitValue;
+
+/// A DISTINCT ON key may match any position in the leading ORDER BY keys.
+/// Resolve ordinal and alias references to the projected expression first.
+pub(crate) fn distinct_prefix(
+    order: &mut Vec<SortKey>,
+    keys: Vec<SortKey>,
+    offsets: impl Iterator<Item = usize>,
+    projection: &[query::TargetEntry<'_>],
+) -> error::Result<usize> {
+    fn resolved<'a>(expr: &'a Expr, projection: &'a [query::TargetEntry<'_>]) -> &'a Expr {
+        if let Expr::OutputRef { index, .. } = expr {
+            &projection[index.0].expression
+        } else {
+            expr
+        }
+    }
+    let same = |a: &SortKey, b: &SortKey| {
+        resolved(&a.expression, projection) == resolved(&b.expression, projection)
+    };
+    let mut remaining = Vec::new();
+    for (key, offset) in keys.into_iter().zip(offsets) {
+        if !remaining.iter().any(|(other, _)| same(&key, other)) {
+            remaining.push((key, offset));
+        }
+    }
+    let mut prefix = 0;
+    for (i, key) in order.iter().enumerate() {
+        if remaining.is_empty() { break; }
+        if let Some(index) = remaining.iter().position(|(other, _)| same(key, other)) {
+            remaining.remove(index);
+        } else if !order[..i].iter().any(|other| same(key, other)) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+                "SELECT DISTINCT ON expressions must match initial ORDER BY expressions")
+                .at_offset(remaining[0].1).into());
+        }
+        prefix += 1;
+    }
+    // With no tie breakers PostgreSQL supplies the remaining keys in
+    // declaration order, using the default direction and null placement.
+    prefix += remaining.len();
+    order.extend(remaining.into_iter().map(|(key, _)| key));
+    Ok(prefix)
+}
 
 pub struct BoundTail {
     pub order: Vec<SortKey>,
@@ -51,11 +95,14 @@ pub(crate) struct TailInput<'sql> {
 }
 
 struct LimitInput<'sql> {
+    with_ties: bool,
     count: Option<OperandInput<'sql>>,
     offset: Option<OperandInput<'sql>>,
 }
 
 pub(crate) struct SortInput<T> {
+    pub(crate) offset: usize,
+    comparison: sql_types::query::SortComparison,
     pub(crate) value: T,
     descending: bool,
     nulls_first: bool,
@@ -71,17 +118,17 @@ impl<T> SortInput<T> {
             NullPlacement::Default if context.catalog_types => descending,
             NullPlacement::Default => !descending,
         };
-        Self { value, descending, nulls_first }
+        Self { value, offset: key.expression.span().start, comparison: key.comparison, descending, nulls_first }
     }
 
     pub(crate) fn bound(&self, expression: Expr) -> SortKey {
-        SortKey { expression, descending: self.descending, nulls_first: self.nulls_first }
+        SortKey { expression, comparison: self.comparison, descending: self.descending, nulls_first: self.nulls_first }
     }
 }
 
 enum OrderInput<'sql> {
     RowStar(&'sql [parser::Node]),
-    Position(i32),
+    Position(i64, usize),
     Expression(OperandInput<'sql>),
 }
 
@@ -125,7 +172,7 @@ impl<'sql> TailInput<'sql> {
                     if scope == TailScope::Write {
                         return None;
                     }
-                    OrderInput::Position(literal.integer as i32)
+                    OrderInput::Position(literal.integer as i64, sort.expression.span().start)
                 }
                 Some(literal)
                     if literal.kind == LiteralKind::Placeholder
@@ -150,10 +197,10 @@ impl<'sql> TailInput<'sql> {
                 return None;
             }
             let operand = |node: &'sql parser::Node| {
-                matches!(
+                (context.catalog_types && scope == TailScope::Select || matches!(
                     node.kind(),
-                    NodeKind::Int | NodeKind::Uint | NodeKind::Parameter
-                )
+                    NodeKind::Int | NodeKind::Uint | NodeKind::Parameter | NodeKind::Cast
+                ))
                 // LIMIT/OFFSET use the host's limit expression context, which permits markers.
                 .then(|| OperandInput::read(node, BindingContext { view_definition: false, ..context }))
                 .flatten()
@@ -166,7 +213,7 @@ impl<'sql> TailInput<'sql> {
                 Some(count) => Some(operand(count)?),
                 None => None,
             };
-            Some(LimitInput { count, offset })
+            Some(LimitInput { count, offset, with_ties: limit.ties_at.is_some() })
         } else {
             None
         };
@@ -199,9 +246,12 @@ impl<'sql> TailInput<'sql> {
                     }
                     continue;
                 }
-                OrderInput::Position(pos) => {
+                OrderInput::Position(pos, offset) => {
                     let index = (*pos as usize).wrapping_sub(1);
                     let Some(column) = output.get(index) else {
+                        if context.catalog_types {
+                            return Err(crate::diagnostic::sort_position("ORDER BY", *pos, *offset));
+                        }
                         return Err(LookupError::UnknownColumn(pos.to_string().into_bytes(),
                             ColumnScope::Order, None).into());
                     };
@@ -212,7 +262,7 @@ impl<'sql> TailInput<'sql> {
                         OperandInput::Column([name]) => {
                             catalog_output_column(scope, name.as_text(), ColumnScope::Order, parameters)?
                         }
-                        OperandInput::PlVariable { path: [name], .. } => {
+                        OperandInput::ParameterCandidate { path: [name], .. } => {
                             find_output_column(scope, name.as_text(), ColumnScope::Order,
                                 |left, right| parameters.identifier_names_equal(left, right), false)?
                         }
@@ -241,44 +291,78 @@ impl<'sql> TailInput<'sql> {
             };
             order.push(key.bound(expression));
         }
-        let limit = if let Some(LimitInput { count, offset }) = &self.limit {
-            let value = |input: &OperandInput<'sql>| {
-                input
-                    .bind(scope, context, ColumnScope::Order, parameters)
-                    .map(|bound| {
-                        bound.map(|expression| {
-                            let cast_signed = expression
-                                .operand_type()
-                                .is_none_or(|column_type| !column_type.is_signed_integer());
-                            LimitValue {
-                                expression,
-                                cast_signed,
-                            }
-                        })
-                    })
-            };
+        let limit = if let Some(LimitInput { count, offset, with_ties }) = &self.limit {
             let count = match count {
                 Some(count) => {
-                    let Some(count) = value(count)? else { return Ok(None) };
+                    let Some(count) = bind_page_value(count, "LIMIT", scope, context, parameters)? else { return Ok(None) };
                     Some(count)
                 }
                 None => None,
             };
             let offset = match offset {
                 Some(offset) => {
-                    let Some(offset) = value(offset)? else {
+                    let Some(offset) = bind_page_value(offset, "OFFSET", scope, context, parameters)? else {
                         return Ok(None);
                     };
                     Some(offset)
                 }
                 None => None,
             };
-            Some(Limit { count, offset })
+            if *with_ties && count.as_ref().is_some_and(|value| matches!(value.expression, Expr::Null)) {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE,
+                    "row count cannot be null in FETCH FIRST ... WITH TIES clause").into());
+            }
+            Some(Limit { count, offset, with_ties: *with_ties })
         } else {
             None
         };
         Ok(Some(BoundTail { order, limit }))
     }
+}
+
+fn bind_page_value<'sql>(
+    input: &OperandInput<'sql>,
+    clause: &str,
+    scope: &Namespace<'_, 'sql>,
+    context: BindingContext<'_>,
+    parameters: &impl crate::BindingCatalog,
+) -> error::Result<Option<LimitValue>> {
+    let Some(mut expression) = input.bind(scope, context, ColumnScope::Order, parameters)? else {
+        return Ok(None);
+    };
+    if context.catalog_types {
+        use sql_error::{Diagnostic, SqlState};
+        use sql_types::{Oid, postgres::routines::Coercion};
+        if expression.has_window(scope) {
+            return Err(Diagnostic::error(SqlState::WINDOWING_ERROR,
+                format!("window functions are not allowed in {clause}")).into());
+        }
+        if expression.has_aggregate(scope) {
+            return Err(Diagnostic::error(SqlState::GROUPING_ERROR,
+                format!("aggregate functions are not allowed in {clause}")).into());
+        }
+        if expression.references_local_input() {
+            return Err(Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                format!("argument of {clause} must not contain variables")).into());
+        }
+        if matches!(&expression, Expr::UnsignedInteger { value, .. } if *value > i64::MAX as u64) {
+            return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                "bigint out of range").into());
+        }
+        // Retain the direct constant and integer marker paths. All other
+        // bounds use PostgreSQL's assignment conversion to bigint.
+        let direct = match &expression {
+            Expr::UnsignedInteger { .. } | Expr::SignedInteger { .. } | Expr::Null => true,
+            Expr::Parameter(_) => expression.try_return_type().is_none_or(|ty| ty.is_signed_integer()),
+            _ => false,
+        };
+        if !direct {
+            let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+            expression = crate::overload::coerce(catalog, expression, Oid::INT8.sql_type(), Coercion::Assignment)?;
+        }
+    }
+    let cast_signed = expression.operand_type().is_none_or(|ty| !ty.is_signed_integer());
+    Ok(Some(LimitValue { expression, cast_signed }))
 }
 
 pub(crate) fn output_column(
@@ -328,8 +412,7 @@ fn find_output_column(
             {
                 return Ok(OutputReference::NeedsParameterEquality);
             }
-            return Err(LookupError::AmbiguousColumn(name.to_vec(),
-                location).into());
+            return Err(LookupError::AmbiguousColumn(name.to_vec(), location, None).into());
         }
     }
     let found = first.or_else(|| {

@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE agg_keys(k float8, label text);
+INSERT INTO agg_keys VALUES ('-0','orange'),('0','Orange'),('0',NULL),('-0','orange'),(1,'pear');
+CREATE TEMP VIEW ordered_labels AS SELECT array_agg(DISTINCT label ORDER BY label USING ~>~ NULLS LAST) AS names FROM agg_keys;
+SELECT * FROM ordered_labels;
+SELECT replace(pg_get_viewdef('ordered_labels'::regclass),chr(10),' ');
+SELECT array_agg(DISTINCT r ORDER BY r, r USING *<) FROM (SELECT ROW(k) r FROM agg_keys) q;
+SELECT array_agg(DISTINCT k ORDER BY k DESC),array_agg(DISTINCT label ORDER BY label) FROM agg_keys;
+SET enable_presorted_aggregate = off;
+SELECT array_agg(DISTINCT r ORDER BY r, r USING *<) FROM (SELECT ROW(k) r FROM agg_keys) q;
+SELECT array_agg(DISTINCT label ORDER BY label),array_agg(DISTINCT label ORDER BY label DESC) FROM agg_keys;
+SELECT array_agg(r ORDER BY r USING *>) FROM (VALUES (ROW(0::int)),(ROW(-2)),(ROW(3)),(ROW(NULL::int))) q(r);
+ROLLBACK;

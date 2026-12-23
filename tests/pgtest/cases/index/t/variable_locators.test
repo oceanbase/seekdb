@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE wide(k text, n int, tag int, note text, PRIMARY KEY(k,n));
+INSERT INTO wide VALUES (repeat('x',300),-2,1,'aa'),(repeat('x',300),1,1,'bb'),
+ (repeat('x',301),-2,1,'cc'),('',1,2,'dd'),('a',0,NULL,'ee');
+CREATE INDEX tags ON wide(tag,k,n) INCLUDE(note);
+CREATE INDEX partial_note ON wide(lower(note)) WHERE tag IS NOT NULL;
+CREATE UNIQUE INDEX notes ON wide(note);
+SET enable_indexscan=off;
+SET enable_indexonlyscan=off;
+SET enable_bitmapscan=off;
+SELECT length(k),n,note FROM wide WHERE tag=1 ORDER BY k,n;
+RESET enable_indexscan;
+RESET enable_indexonlyscan;
+RESET enable_bitmapscan;
+SET enable_seqscan=off;
+SELECT length(k),n,note FROM wide WHERE tag=1 ORDER BY k,n;
+SELECT length(k),n,note FROM wide WHERE tag IS NOT NULL AND lower(note)='cc';
+BEGIN;
+UPDATE wide SET n=100, note='ff' WHERE note='aa';
+SELECT length(k),n,note FROM wide WHERE tag=1 ORDER BY k,n;
+ROLLBACK;
+UPDATE wide SET note='gg' WHERE note='bb';
+UPDATE wide SET tag=NULL WHERE note='cc';
+--kill
+--start
+SET enable_seqscan=off;
+SELECT length(k),n,note FROM wide WHERE tag=1 ORDER BY k,n;
+SELECT count(*) FROM wide WHERE tag IS NOT NULL AND lower(note)='cc';
+SELECT n,tag FROM wide WHERE note='cc';
+CREATE VIEW narrow AS SELECT tag,note FROM wide;
+MERGE INTO narrow t USING (VALUES ('aa',9),('gg',8)) s(v,x) ON t.note=s.v
+ WHEN MATCHED THEN UPDATE SET tag=s.x;
+SELECT length(k),n,tag,note FROM wide ORDER BY k,n;
+DROP VIEW narrow;
+DROP TABLE wide;

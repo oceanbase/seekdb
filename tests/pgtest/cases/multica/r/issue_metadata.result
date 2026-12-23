@@ -1,0 +1,13 @@
+UPDATE 0
+UPDATE 1
+metadata	revision
+{"keep": true, "state": null}	8
+UPDATE 0
+UPDATE 1
+UPDATE 0
+metadata	revision	active
+{"keep": true, "state": {"open": true, "priority": 1}}	9	t
+UPDATE 1
+UPDATE 0
+metadata	revision
+{"keep": true}	10

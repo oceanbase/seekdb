@@ -1,0 +1,21 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: ((d.parent_id = i.id) AND d.ok)
+  ->  Nested Loop
+        ->  Index Scan using request_pkey on request r
+              Index Cond: (id = 31)
+        ->  Index Scan using detail_pkey on detail d
+              Index Cond: (id = r.item_id)
+  ->  Index Scan using item_pkey on item i
+        Index Cond: (id = d.parent_id)
+id
+31
+id
+id
+id
+id
+id
+33
+id
+31
+31

@@ -1,0 +1,18 @@
+g	kept	total
+1	{9,NULL,7}	4
+2	NULL	2
+quotients
+{NULL,7,9}
+none
+t
+first_id
+6
+a	b
+{7,NULL,9}	2
+kept
+{6,1,2,4,5,3}
+evaluations
+6
+g	kept
+1	{7,NULL,9}
+2	NULL

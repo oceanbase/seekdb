@@ -97,7 +97,7 @@ pub fn visit_altered_rows<T>(
             }
             &values
         };
-        if let Some(&slot) = required.iter().find(|&&i| matches!(projected[i], ScalarValue::NULL)) {
+        if let Some(&slot) = required.iter().find(|&&i| projected[i].is_null()) {
             return Err(Error::NotNull { slot }.into());
         }
         visit(projected)?;

@@ -18,6 +18,11 @@ v
 3
 k
 2
+k	v
+1	2
+2	3
+k
+1
 relname	attname	atttypid
 aliasless	v	23
 call_names	count	20
@@ -53,4 +58,6 @@ nums	k	23
 subt	v	23
 relname	attname	atttypid
 converted	id	23
+Warnings:
+NOTICE	00000	drop cascades to 6 other objects
 relname	attname	atttypid

@@ -1,0 +1,28 @@
+--disable_query_log
+set enable_hashjoin to off;
+set enable_mergejoin to off;
+create temp table inputs (val int);
+create temp table matches (k int, id int primary key);
+create index matches_key on matches(k);
+insert into inputs values (2),(3),(null),(5);
+select 1 from inputs a left join
+  (select 8 marker, k, id from matches b) m join (select id from matches c) n on n.id=m.id
+on true where m.marker = 8;
+select count(*) from inputs a left join
+  (select 8 marker, k, id from matches b) m join (select id from matches c) n on n.id=m.id
+on true where m.marker is null;
+insert into matches values (0,1),(1,2),(1,3),(null,4);
+select 1 from inputs a left join
+  (select 8 marker, k, id from matches b) m join (select id from matches c) n on n.id=m.id
+on true where m.marker = 9;
+select a.val from inputs a left join
+  (select 8 marker, k, id from matches b) m join (select id from matches c) n on n.id=m.id
+on true where m.marker is not null and m.k = a.val % 2;
+select 1 from inputs a left join
+  (select 8 marker, k, id from matches b) m join (select id from matches c) n on n.id=m.id
+on true where m.marker = 8;
+create temp table pairs (k int, id int unique);
+insert into pairs values (10,null),(20,1);
+select 1 from inputs a left join
+  (select 8 marker, * from pairs b) m join (select id from pairs c) n on n.id=m.id
+on true where m.marker = 8;

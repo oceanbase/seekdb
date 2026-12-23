@@ -1,0 +1,55 @@
+--disable_query_log
+SELECT setting, boot_val, reset_val FROM pg_settings WHERE name='TimeZone';
+SELECT now()::timestamp = localtimestamp AS same_local, current_timestamp = now() AS same_instant;
+SELECT '2025-01-01 12:00:00'::timestamptz AS default_zone;
+SET TIME ZONE '+8:00';
+SHOW TIME ZONE;
+SET TIME ZONE '+05:00';
+SELECT '2025-01-01 12:00:00'::timestamptz AS west;
+SET TIME ZONE '-05:45';
+SELECT '2025-07-01 12:00:00'::timestamptz AS quarter_hour;
+SET TIME ZONE '00:30';
+SELECT '2025-07-01 12:00:00'::timestamptz AS half_hour;
+SELECT set_config('TimeZone',current_setting('TimeZone'),false) AS roundtrip;
+SET TIME ZONE 'gmt';
+SHOW TIME ZONE;
+BEGIN;
+SET LOCAL TIME ZONE '-13:00';
+SELECT '2025-01-01 12:00:00'::timestamptz AS local_zone;
+ROLLBACK;
+SHOW TIME ZONE;
+SET TIME ZONE '-12:59';
+SHOW TIME ZONE;
+SET TIME ZONE '-13:00';
+SELECT to_char(now(),'OF') AS east;
+SET TIME ZONE '+13:01';
+SELECT to_char(now(),'OF') AS west;
+SET TIME ZONE 5.75;
+SHOW TIME ZONE;
+SELECT to_char(now(),'OF') AS east;
+SET TIME ZONE '-12:59';
+--error 22023
+SET TIME ZONE '-168:00';
+--error 22023
+SET TIME ZONE '+168:01';
+--error 22023
+SET TIME ZONE '+01:60';
+--error 22023
+SET TIME ZONE 'Unknown/Shanghai';
+--error 22023
+SET TIME ZONE 'America/Missing';
+--error 22023
+SET TIME ZONE '+8:00junk';
+--error 22023
+SET TIME ZONE '+999999999:00';
+SHOW TIME ZONE;
+RESET TIME ZONE;
+SHOW TIME ZONE;
+ALTER SYSTEM SET timezone = '-03:30';
+--kill
+--start
+SHOW TIME ZONE;
+ALTER SYSTEM RESET timezone;
+--kill
+--start
+SHOW TIME ZONE;

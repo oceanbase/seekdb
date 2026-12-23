@@ -1,0 +1,31 @@
+--disable_query_log
+BEGIN;
+--delimiter //
+CREATE FUNCTION batch_step(state anyarray, items anyarray) RETURNS anyarray LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  RETURN array_fill(items[1],ARRAY[3]);
+END;
+$$//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION batch_finish(a anyarray) RETURNS anyarray LANGUAGE plpgsql STRICT IMMUTABLE AS $$
+DECLARE copy a%TYPE;
+BEGIN
+  copy := array_fill(a[1], ARRAY[2]);
+  RETURN copy;
+END;
+$$//
+--delimiter ;
+CREATE AGGREGATE batch_items(anyarray) (SFUNC=batch_step, STYPE=anyarray, FINALFUNC=batch_finish);
+--delimiter //
+CREATE FUNCTION add_first(a real[]) RETURNS real[] LANGUAGE plpgsql STRICT IMMUTABLE AS $$
+BEGIN
+  a[1] := a[1] + 1;
+  RETURN a;
+END;
+$$//
+--delimiter ;
+SELECT add_first(batch_items(ARRAY[4.5::real])),add_first(batch_items(ARRAY[4.5::real])),batch_items(ARRAY[4.5::real]);
+SELECT batch_items(ARRAY[3,8]),batch_items(ARRAY['a','b']),batch_items(ARRAY[NULL,4]);
+SELECT batch_items(ARRAY[1]) WHERE false;
+ROLLBACK;

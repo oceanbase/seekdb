@@ -1,0 +1,18 @@
+QUERY PLAN
+Index Scan using hits_key on hits h
+  Index Cond: (k = 3)
+  Filter: (v = 3)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Alias":"h","Filter":"(v = 3)","Index Cond":"(k = 3)","Index Name":"hits_key","Node Type":"Index Scan","Relation Name":"hits","Rows Removed by Filter":1.0,"Scan Direction":"Forward"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Alias":"h","Filter":"(v = 1)","Index Cond":"(k >= 4999)","Index Name":"hits_key","Node Type":"Index Scan","Relation Name":"hits","Rows Removed by Filter":2.0,"Scan Direction":"Forward"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Alias":"hits","Index Cond":"((k >= 4998) AND (k <= 4998))","Index Name":"hits_key","Node Type":"Index Scan","Relation Name":"hits","Scan Direction":"Forward"}}]
+k	v
+3	3
+k	v
+4998	1
+4998	4
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Alias":"edges","Filter":"(k > 9223372036854775807)","Index Cond":"(k >= 9223372036854775807)","Index Name":"edges_k","Node Type":"Index Scan","Relation Name":"edges","Rows Removed by Filter":1.0,"Scan Direction":"Forward"}}]
+v

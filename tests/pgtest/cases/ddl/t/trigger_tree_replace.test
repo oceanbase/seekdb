@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE parent(i int) PARTITION BY LIST(i);
+CREATE TABLE child PARTITION OF parent FOR VALUES IN(1);
+CREATE TABLE log(n serial, tag text, rel text, kind text);
+--delimiter //
+CREATE FUNCTION old_action() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO log(tag,rel,kind) VALUES('old',TG_TABLE_NAME,TG_LEVEL); RETURN NULL; END; $$//
+CREATE FUNCTION new_action() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO log(tag,rel,kind) VALUES('new',TG_TABLE_NAME,TG_LEVEL); RETURN NULL; END; $$//
+--delimiter ;
+CREATE CONSTRAINT TRIGGER trig AFTER INSERT ON child FOR EACH ROW EXECUTE FUNCTION old_action();
+--error 42710
+CREATE OR REPLACE TRIGGER trig AFTER INSERT ON parent FOR EACH ROW EXECUTE FUNCTION new_action();
+DROP TRIGGER trig ON child;
+CREATE TRIGGER trig AFTER INSERT ON child FOR EACH ROW EXECUTE FUNCTION old_action();
+COMMENT ON TRIGGER trig ON child IS 'owned locally';
+--error 42710
+CREATE TRIGGER trig AFTER INSERT ON parent FOR EACH ROW EXECUTE FUNCTION new_action();
+INSERT INTO parent VALUES(1);
+CREATE OR REPLACE TRIGGER trig AFTER INSERT ON parent FOR EACH ROW EXECUTE FUNCTION new_action();
+--kill
+--start
+SELECT tgrelid::regclass,tgparentid<>0 AS inherited,tgfoid::regproc,obj_description(oid,'pg_trigger') FROM pg_trigger WHERE tgname='trig' ORDER BY 1;
+INSERT INTO parent VALUES(1);
+CREATE OR REPLACE TRIGGER trig AFTER INSERT ON parent FOR EACH STATEMENT EXECUTE FUNCTION old_action();
+CREATE TABLE sibling PARTITION OF parent FOR VALUES IN(2);
+ALTER TRIGGER trig ON parent RENAME TO renamed;
+--kill
+--start
+INSERT INTO parent VALUES(1),(2);
+ALTER TABLE parent DISABLE TRIGGER renamed;
+INSERT INTO parent VALUES(1);
+SELECT tgrelid::regclass,tgname,tgfoid::regproc,tgenabled FROM pg_trigger WHERE tgname='renamed' ORDER BY 1;
+DROP TRIGGER renamed ON parent;
+INSERT INTO parent VALUES(1);
+SELECT tag,rel,kind FROM log ORDER BY n;
+DROP TABLE log,parent;
+DROP FUNCTION old_action(),new_action();

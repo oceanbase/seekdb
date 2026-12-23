@@ -1,0 +1,16 @@
+--disable_query_log
+begin;
+create table a(i int, c int);
+create table b(k int, d int);
+insert into a values (1,10),(2,20),(3,30);
+insert into b values (3,20),(2,5),(4,40),(null,2);
+analyze a;
+set enable_mergejoin=off;
+set enable_nestloop=off;
+explain (analyze,format json) select a.i,b.k from a left join b on i=k;
+explain (analyze,format json) select * from a full join b on k=i and c>d;
+explain (analyze,format json) select * from a full join b on k=i limit 1;
+explain (analyze,format json) select * from a full join b on k=i limit 0;
+explain (analyze, costs off, timing off, buffers off, summary off) select * from a full join b on k=i and c>d;
+select * from a full join b on k=i and c>d order by 1,2,3,4;
+rollback;

@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE driver(k int);
+--delimiter //
+CREATE FUNCTION build_log() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  CREATE TABLE staging(k serial, v int);
+  INSERT INTO staging(v) VALUES(NEW.k);
+  CREATE INDEX staging_v ON staging(v);
+  CREATE VIEW current_items AS SELECT * FROM staging;
+  CREATE TABLE materialized_items AS SELECT * FROM current_items;
+  TRUNCATE staging;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER setup BEFORE INSERT ON driver FOR EACH ROW EXECUTE FUNCTION build_log();
+BEGIN;
+INSERT INTO driver VALUES (91);
+SELECT * FROM materialized_items;
+SELECT count(*) FROM current_items;
+ROLLBACK;
+SELECT count(*) FROM pg_class WHERE relname IN ('staging','staging_v','current_items','materialized_items','staging_k_seq');
+INSERT INTO driver VALUES (92);
+--kill
+--start
+SELECT * FROM materialized_items;
+SELECT count(*) FROM current_items;
+DROP VIEW current_items;
+DROP TABLE staging,materialized_items,driver;
+DROP FUNCTION build_log();

@@ -15,7 +15,9 @@
 //! CREATE TABLE AS streams a normal read plan into a new heap in the
 //! caller's transaction. The read snapshot predates target publication.
 use super::{Ddl, Session};
-use crate::{catalog::Parameters, ddl::CreateAsStatement, TableReference};
+use super::super::explain;
+use binding::state::Parameters;
+use crate::{QuerySource, TableReference};
 use catalog_types::{
     change::FIRST_USER_COLUMN_ID,
     column_history::{ColumnDefinition, ColumnKind},
@@ -27,22 +29,44 @@ use values::ScalarValue;
 impl Session {
     pub(super) fn create_as(
         &self,
-        ddl: Ddl<'_>,
-        statement: CreateAsStatement<'_>,
+        ddl: &Ddl<'_>,
+        target: TableReference<'_>,
+        query: QuerySource<'_>,
+        aliases: &[parser::Node],
+        data: bool,
+        materialized: bool,
+        if_not_exists: bool,
+        unlogged: bool,
+        options: &[catalog::RelationOption<'_>],
         notices: &mut super::Notices,
-        settings: &super::super::functions::AttemptSettings,
+        settings: &mut Option<Box<variables::SessionSettings>>,
+        relations: &[crate::rows::CommonRows],
+        explain: Option<(parser::query::PgExplainOptions, &mut super::super::QueryRows)>,
     ) -> error::Result<u64> {
-        let CreateAsStatement {
-            target, query, aliases, materialized, data, if_not_exists, unlogged, storage,
-        } = statement;
-        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let tx = ddl.storage().transaction();
         let engine = self.instance.engine();
-        let access = self.read_access()?;
+        let mut access = self.access_for(Some(tx), None)?;
+        access.transition_tables = relations;
         let resolver = access.resolver()?;
-        let name = resolver.creation_target(crate::rows::table_name(target)?)?;
+        let target = crate::rows::table_name(target)?;
+        // A plain EXPLAIN may be the first reference to pg_temp. Resolve
+        // existing targets for IF NOT EXISTS without creating a namespace.
+        let name = if target.schema == "pg_temp" && explain.as_ref().is_some_and(|(options, _)| !options.analyze) {
+            target
+        } else {
+            resolver.creation_target(target)?
+        };
         // CTAS analyzes its query even when creation will be skipped.
         // Execution and volatile expressions still require a new target.
-        let statement = query.node.named_execution().map(|name| self.require_statement(name, 0)).transpose()?;
+        let args = query.node.execution_arguments();
+        if (args.is_some() || explain.is_some()) && if_not_exists && resolver.relation(name)?.is_some() {
+            super::relation_exists(name.table, true, notices)?;
+            if let Some((options, rows)) = explain {
+                if options.json { *rows = explain::json_rows(r#"["CREATE TABLE AS"]"#)?; }
+            }
+            return Ok(0);
+        }
+        let statement = args.map(|args| self.require_statement(query.node.as_text(), args.len())).transpose()?;
         let parsed;
         let query = if let Some(saved) = &statement {
             parsed = saved.parse(query.settings)?;
@@ -50,15 +74,48 @@ impl Session {
         } else {
             query
         };
-        let plan = super::super::compile_read(&access, query, Parameters::Simple)?;
-        if let Some(saved) = &statement {
-            saved.validate_result(plan.columns())?;
-        }
+        // The stored rule keeps the unexpanded view references. Planning
+        // consumes a separate tree and may inline and rewrite them.
+        let definition = if materialized {
+            Some(crate::select::analyze_select(resolver, b"", query, crate::select::SelectPurpose::View, || Ok(&access))?.query)
+        } else {
+            None
+        };
+        let (parameters, values) = if let Some(saved) = &statement {
+            let values = self.execute_arguments(&access, &saved.metadata, args.unwrap_or_default())?;
+            (Parameters::Prepared(saved.metadata.parameters.as_slice()), values)
+        } else {
+            (Parameters::Simple, Vec::new())
+        };
+        let values = crate::relation_names::bind(&access, parameters, &values)?;
+        let display = explain.as_ref().map(|(options, _)| *options).unwrap_or_default();
+        let mut summary = display.summary.then(explain::Summary::default);
+        let planning = explain::Summary::start(&summary);
+        let (plan, origins) = match explain {
+            Some(_) => {
+                let (plan, origins) = explain::plan_input(&access, query, parameters, &values)?;
+                (plan, Some(origins))
+            }
+            None => {
+                let scans = crate::select::ScanParameters::Execute(&values);
+                (super::super::plan_read(&access, query, parameters, scans)?, None)
+            }
+        };
+        explain::Summary::planned(&mut summary, planning);
+        let display_values = if let Some(saved) = &statement {
+            saved.metadata.validate_result(plan.columns())?;
+            let generic = saved.metadata.parameters.is_empty() || self.force_generic_plan();
+            saved.metadata.usage.record(generic);
+            if generic { &[][..] } else { &values[..] }
+        } else {
+            &[]
+        };
         if if_not_exists && resolver.relation(name)?.is_some() {
             return super::relation_exists(name.table, true, notices).map(|()| 0);
         }
         if aliases.len() > plan.columns().len() {
-            return Err(sql_error::syntax());
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "too many column names were specified").into());
         }
         let mut columns = vec![row_id()];
         let mut seen = BTreeSet::new();
@@ -92,38 +149,53 @@ impl Session {
         }
         row_store::RowCodec::validate_layout(&columns)?;
         let schema = VersionedColumns::initial(columns);
+        // Resolve the source against its original snapshot, before publishing
+        // the target. WITH NO DATA keeps the plan and opens no read cursors.
+        let description = origins.as_ref().map(|origins| {
+            origins.bound(&access, &plan, display.verbose, display_values).ok_or_else(sql_error::unsupported)
+        }).transpose()?;
+        let render = |metrics: Option<&executor::PlanMetrics>, reads, summary| {
+            let mut description = description.ok_or_else(sql_error::invalid_row)?;
+            if let Some(metrics) = metrics { description.attach(metrics); }
+            description.finish().rows(display.json, reads, summary)
+        };
+        if !display.analyze {
+            if let Some((_, rows)) = explain {
+                *rows = render(None, None, summary.as_ref())?;
+                return Ok(0);
+            }
+        }
+        let metrics = explain.as_ref().map(|_| executor::PlanMetrics::with_timing(display.timing));
+        let execution = explain::Summary::start(&summary);
         let result = engine.with_savepoint(tx, || -> error::Result<u64> {
             ddl.create_table(
                 name,
                 catalog::TableDefinition {
                     unlogged,
-                    options: &storage,
+                    options,
                     ..(&schema).into()
                 },
             )?;
-            if materialized {
-                let definition = crate::select::analyze_select(
-                    resolver, b"", query, crate::select::SelectPurpose::View, || Ok(&access),
-                )?;
-                ddl.materialize_view(name, definition.query, data)?;
+            if let Some(definition) = definition {
+                ddl.materialize_view(name, definition, data)?;
             }
-            if !data {
-                return Ok(0);
+            let start = (display.json && display.buffers).then(engine::thread_block_reads);
+            let count = if data {
+                let current = engine.catalog_snapshot(tx)?;
+                let table = self.instance.catalog()?.resolver(&current)
+                    .with_search_path(self.search_path())
+                    .relation(name)?.ok_or(catalog::Error::InvalidCatalog)?.open()?;
+                let mut populate = || self.populate_heap(
+                    &table, &plan, &access, &values, materialized, settings, metrics.as_ref(),
+                );
+                if materialized { self.restricted_operation(populate)? } else { populate()? }
+            } else { 0 };
+            if let Some((_, rows)) = explain {
+                let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
+                explain::Summary::executed(&mut summary, execution);
+                *rows = render(metrics.as_ref(), reads, summary.as_ref())?;
             }
-            let current = engine.catalog_snapshot(tx)?;
-            let table = self
-                .instance
-                .catalog()?
-                .resolver(&current)
-                .with_search_path(self.search_path())
-                .relation(name)?
-                .ok_or(catalog::Error::InvalidCatalog)?
-                .open()?;
-            if materialized {
-                self.restricted_operation(|| self.populate(&access, &table, plan, &Default::default()))
-            } else {
-                self.populate(&access, &table, plan, settings)
-            }
+            Ok(count)
         });
         match result {
             Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
@@ -133,71 +205,74 @@ impl Session {
         }
     }
 
-    pub(super) fn refresh_view(
-        &self, ddl: &Ddl<'_>, target: TableReference<'_>, data: bool, concurrently: bool,
+    pub(super) fn refresh_materialized_view(
+        &self, ddl: &Ddl<'_>, name: catalog::TableName<'_>, data: bool, concurrently: bool,
     ) -> error::Result<()> {
         use sql_error::{Diagnostic, SqlState};
-        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
-        let engine = self.instance.engine();
-        let name = self.existing_name(target)?;
-        engine.with_savepoint(tx, || -> error::Result<()> {
-            let (owner, query, mut target, populated) = ddl.prepare_refresh(name, data, concurrently)?;
-            if concurrently && !populated {
-                return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
-                    "CONCURRENTLY cannot be used when the materialized view is not populated").into());
-            }
-            if concurrently && !data {
-                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
-                    "REFRESH options CONCURRENTLY and WITH NO DATA cannot be used together").into());
-            }
-            if !data { return Ok(()); }
-            let outer = self.read_access()?;
-            // As in RestrictSearchPath(), run the stored query and any nested
-            // routines with the owner's identity and a private search path.
-            let mut settings = self.routine_settings(&outer, owner)?;
-            let key = variables::Key::SearchPath;
-            let path = settings.parse(key, "pg_catalog, pg_temp").map_err(crate::diagnostic::configuration)?;
-            settings.assign(key, Some(path), false, false);
+        let tx = ddl.storage().transaction();
+        let (owner, query, mut target, populated) = ddl.prepare_refresh(name, data, concurrently)?;
+        if concurrently && !populated {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                "CONCURRENTLY cannot be used when the materialized view is not populated").into());
+        }
+        if concurrently && !data {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "REFRESH options CONCURRENTLY and WITH NO DATA cannot be used together").into());
+        }
+        if !data { return Ok(()); }
+        self.with_execution_role(tx, owner, || self.restricted_operation(|| {
+            let mut settings = self.execution_settings().clone();
+            let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
+            settings.assign(variables::Key::SearchPath, Some(path), true, true);
             let access = crate::rows::Access {
-                path: catalog::SearchPath::new(settings.search_path(), settings.current_user()),
-                settings: Some((self.config.as_ref(), &settings)), ..outer
+                path: self.path_for(&settings),
+                settings: Some((self.config.as_ref(), &settings)),
+                ..self.access_for(Some(tx), None)?
             };
-            self.restricted_operation(|| {
-                // Simplify a private executable copy, preserving the catalog
-                // expression and its dependencies for future refreshes.
-                for index in &mut target.indexes {
-                    self.simplify_predicate(&access, &mut index.predicate)?;
-                }
-                if concurrently && !target.indexes.iter().any(usable_unique_index) {
-                    let mut error = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                        format!(r#"cannot refresh materialized view "{}.{}" concurrently"#, name.schema, name.table));
-                    error.hint = Some("Create a unique index with no WHERE clause on one or more columns of the materialized view.".into());
-                    return Err(error.into());
-                }
-                let table = target.into_descriptor()?;
-                let plan = crate::select::plan_stored(access.resolver()?, query, &access)?;
-                self.populate(&access, &table, plan, &Default::default())
-            })?;
+            // Simplify a private copy. The catalog retains the original expression and dependencies.
+            for index in &mut target.indexes {
+                self.simplify_predicate(&access, &mut index.predicate)?;
+            }
+            if concurrently && !target.indexes.iter().any(|index| {
+                index.ready && index.unique && !index.exclusion && index.predicate.is_none()
+                    && !index.parts.iter().any(|part| matches!(part, catalog::IndexPart::Expression(..)))
+            }) {
+                let mut error = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                    format!(r#"cannot refresh materialized view "{}.{}" concurrently"#, name.schema, name.table));
+                error.hint = Some("Create a unique index with no WHERE clause on one or more columns of the materialized view.".into());
+                return Err(error.into());
+            }
+            let plan = crate::select::plan_stored(access.resolver()?, &access, target.oid, query)?;
+            self.populate_heap(&target.into_descriptor()?, &plan, &access, &[], true, &mut None, None)?;
             Ok(())
-        })
+        }))
     }
 
-    fn populate(
-        &self, access: &crate::rows::Access<'_>, table: &catalog::Relation, plan: super::super::ReadPlan,
-        settings: &super::super::functions::AttemptSettings,
+    fn populate_heap(
+        &self, table: &catalog::Relation, plan: &super::super::ReadPlan, access: &crate::rows::Access<'_>,
+        values: &[ScalarValue], materialized: bool, settings: &mut Option<Box<variables::SessionSettings>>,
+        metrics: Option<&executor::PlanMetrics>,
     ) -> error::Result<u64> {
-        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         let statement = engine.begin_statement(tx)?;
-        let writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement));
+        let place = self.heap_placement(engine, tx, table)?;
+        let mut writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement))
+            .as_role(self.execution_settings().current_user());
         let mut count = 0;
-        let functions = super::super::functions::Calls::new(self, access).with_settings(settings);
+        let attempt = super::super::AttemptSettings::from(if materialized { None } else { settings.take() });
+        let functions = super::super::functions::Calls::new(self, access).with_settings(&attempt);
+        if materialized {
+            functions.restrict_search_path();
+        }
         let result = functions.evaluate(|eval| {
-            plan.execute(&[], access, Default::default(), eval, |mut batches| {
+            let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
+            plan.execute(values, access, control, eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
+                    if place.is_none() { writer.reserve_hidden_ids(table.leaf()?.base.tablet, batch.len())?; }
                     for mut row in batch {
                         row.insert(0, ScalarValue::NULL);
-                        writer.insert(table.leaf()?, &row)?;
+                        writer.insert_returning_key(table.leaf()?, &row, place.as_ref().map(|f| f as &_))?;
                         count += 1;
                     }
                 }
@@ -206,12 +281,9 @@ impl Session {
         });
         engine.end_statement(tx, &statement, result.is_err())?;
         result?;
+        if !materialized {
+            *settings = attempt.take();
+        }
         Ok(count)
     }
-}
-
-
-fn usable_unique_index(index: &catalog::Index) -> bool {
-    index.unique && !index.exclusion && index.predicate.is_none()
-        && index.parts.iter().all(|part| !matches!(part, catalog::IndexPart::Expression(_)))
 }

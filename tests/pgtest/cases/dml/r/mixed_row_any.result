@@ -1,0 +1,16 @@
+id	ok
+1	t
+2	f
+id	ok
+1	f
+4	t
+id	ok
+1	t
+2	f
+id	ok
+1	f
+1	t
+2	f
+3	NULL
+4	t
+NULL	t

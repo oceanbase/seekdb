@@ -123,7 +123,7 @@ impl<'a> Reader<'a> {
         if !members.is_sorted_by(|a, b| a.enumsortorder.value() < b.enumsortorder.value())
             || members
                 .iter()
-                .any(|m| m.enumtypid != oid || m.oid < Oid(FIRST))
+                .any(|m| m.enumtypid != oid || m.oid < Oid(FIRST) || m._created <= 0 || m._created as usize > members.len())
         {
             return Err(Error::InvalidCatalog);
         }

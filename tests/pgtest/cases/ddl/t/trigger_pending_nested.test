@@ -1,0 +1,64 @@
+--disable_query_log
+create table source(i int);
+create table target(i int);
+create table relay(i int);
+create table audit(i int);
+--delimiter //
+create function delayed() returns trigger language plpgsql as $$
+begin
+ insert into audit values(new.i);
+ return null;
+end; $$//
+create function touch_relay() returns trigger language plpgsql as $$
+begin
+ execute 'truncate table target';
+ return new;
+end; $$//
+create function touch() returns trigger language plpgsql as $$
+begin
+ if new.i=3 then
+  begin
+   insert into target values(new.i);
+   raise exception 'undo the insert';
+  exception when raise_exception then
+   alter table target add column extra int;
+  end;
+ else
+  insert into target values(new.i);
+  if new.i=1 then
+   execute 'alter table target add column extra int';
+  elsif new.i=2 then
+   insert into relay values(new.i);
+  end if;
+ end if;
+ return new;
+end; $$//
+--delimiter ;
+create constraint trigger c after insert on target deferrable initially deferred for each row execute function delayed();
+create trigger t before insert on source for each row execute function touch();
+create trigger r before insert on relay for each row execute function touch_relay();
+--error 55006
+insert into source values(1);
+--error 55006
+insert into source values(2);
+insert into source values(3);
+select i,extra from target;
+begin;
+savepoint clear;
+insert into source values(4);
+savepoint busy;
+set constraints c immediate;
+select * from audit;
+alter table target drop column extra;
+rollback to busy;
+--error 55006
+alter table target drop column extra;
+rollback to clear;
+alter table target drop column extra;
+insert into source values(5);
+commit;
+select * from target;
+select * from source order by i;
+select * from audit;
+drop table source,target,relay,audit;
+drop function delayed(),touch(),touch_relay();

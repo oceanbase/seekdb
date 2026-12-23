@@ -1,0 +1,21 @@
+id	state	count_value	extra
+1	done	3	NULL
+id
+1
+id	state	count_value	extra
+1	ready	1	{"a": 1}
+2	ready	4	{"b": 1}
+id	state	count_value	extra
+1	done	3	NULL
+id	state	count_value	extra
+1	done	3	{}
+id	state	count_value	extra
+1	closed	2	{}
+id	state	count_value	extra
+1	closed	2	{}
+2	ready	4	{"d": 1}
+id	state	count_value
+1	again	1
+id	state	count_value	extra
+1	again	1	{}
+2	ready	4	{"d": 1}

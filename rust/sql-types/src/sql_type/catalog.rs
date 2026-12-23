@@ -19,7 +19,6 @@ use crate::Oid;
 use charset::TextCollation;
 
 const VAR_HEADER: i32 = 4;
-const MAX_CHARACTERS: i32 = 10_485_760;
 
 /// PostgreSQL NUMERIC accepts negative scales and scales greater than precision.
 /// This declaration range is wider than the current arithmetic implementation.
@@ -61,9 +60,16 @@ impl NumericSpec {
 
 impl Oid {
     pub fn declared(self, size: u32) -> Option<SqlType> {
-        if self == Self::TIMESTAMP && size <= 6 {
+        if self == Self::INTERVAL {
+            let n = i32::try_from(size).ok()?;
+            let modifier = if n <= 6 { crate::postgres::interval::Range::Full.typmod(Some(n))? } else { n };
+            return SqlType::from_catalog(self, modifier, self.default_collation());
+        }
+        if matches!(self, Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::TIMESTAMP | Self::TIMESTAMPTZ) && size <= 6 {
             SqlType::from_catalog(self, size as i32, Oid::INVALID)
-        } else if matches!(self, Self::VARCHAR | Self::BPCHAR) {
+        } else if matches!(self, Self::BIT | Self::VARBIT) {
+            SqlType::from_catalog(self, size.try_into().ok()?, Oid::INVALID)
+        } else if matches!(self, Self::VARCHAR | Self::BPCHAR | Self::VARCHAR_ARRAY | Self::BPCHAR_ARRAY) {
             let typmod = i32::try_from(size).ok()?.checked_add(VAR_HEADER)?;
             SqlType::from_catalog(self, typmod, self.default_collation())
         } else {
@@ -73,6 +79,9 @@ impl Oid {
 }
 
 impl SqlType {
+    pub const MAX_CHARACTERS: i32 = 10_485_760;
+    pub const MAX_BITS: i32 = 8 * Self::MAX_CHARACTERS;
+
     pub(crate) const fn unmodified(builtin: Oid) -> Self {
         Self(Repr::catalog(builtin, -1, builtin.default_collation()))
     }
@@ -81,10 +90,12 @@ impl SqlType {
     /// catalog resolution.
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         let valid = match oid {
-            Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
+            Oid::INTERVAL => crate::postgres::interval::Range::decode(typmod).is_some(),
+            Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
+            Oid::BIT | Oid::VARBIT => typmod == -1 || (1..=Self::MAX_BITS).contains(&typmod),
             Oid::NUMERIC | Oid::NUMERIC_ARRAY => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
-            Oid::VARCHAR | Oid::BPCHAR => {
-                typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + MAX_CHARACTERS).contains(&typmod)
+            Oid::VARCHAR | Oid::BPCHAR | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY => {
+                typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + Self::MAX_CHARACTERS).contains(&typmod)
             }
             _ => oid.is_builtin() && typmod == -1,
         };
@@ -102,7 +113,7 @@ impl SqlType {
         let collation = match collation {
             TextCollation::C => Oid::C_COLLATION,
         };
-        if (1..=MAX_CHARACTERS as u32).contains(&length) {
+        if (1..=Self::MAX_CHARACTERS as u32).contains(&length) {
             Self(Repr::catalog(oid, length as i32 + VAR_HEADER, collation))
         } else {
             // An empty literal or an expression result may have a width
@@ -150,7 +161,8 @@ impl SqlType {
     #[inline]
     pub fn oid(&self) -> Oid {
         match self.type_info() {
-            Some(TypeInfo::Composite { oid } | TypeInfo::Range { oid, .. } | TypeInfo::RecordArray { oid, .. } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
+            Some(TypeInfo::AnonymousRecord(_)) => Oid::RECORD,
+            Some(TypeInfo::Range { oid, .. } | TypeInfo::Composite { oid } | TypeInfo::RecordArray { oid, .. } | TypeInfo::EnumArray { oid, .. } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
             None => self.0.inline_oid().expect("inline type"),
         }
     }

@@ -15,7 +15,7 @@
 //! Resolve keys against the new parent, and evaluate bounds exactly once
 //! against the locked partition map for CREATE and ATTACH alike.
 use super::{Ddl, Session};
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::Binder;
 use catalog::{
     partition::{Bound, Conflict, Datum, PartitionMap, Strategy},
     Resolver, TableName,
@@ -83,11 +83,7 @@ impl Session {
         // stage_parent has made the table's named row type visible in this transaction.
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-        let lookup = Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            Parameters::Simple,
-            resolver,
-        );
+        let lookup = Binder::simple(resolver);
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);
@@ -145,12 +141,13 @@ impl Session {
                 }) {
                     return Err(pseudo(Oid::UNKNOWN).into());
                 }
-                let expr = binding::bind_partition_key(
+                let expr = binding::bind_row_expression(
                     node,
                     table.clone(),
                     name.table.as_bytes(),
                     context,
                     &lookup,
+                    query::RowExpressionKind::PartitionKey,
                 )?;
                 if let Some(ty) = expr
                     .sql_type()
@@ -165,6 +162,15 @@ impl Session {
                         "cannot use constant expression as partition key",
                     )
                     .into());
+                }
+                for generated in table.columns.iter().filter(|column| column.generated) {
+                    if expr.references_column(query::CatalogColumnId(generated.id)) {
+                        let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                            "cannot use generated column in partition key");
+                        report.detail = Some(format!("Column \"{}\" is a generated column.",
+                            std::str::from_utf8(&generated.name)?));
+                        return Err(report.at_offset(node.span().start).into());
+                    }
                 }
                 let mut logical = expr.sql_type().ok_or_else(sql_error::unsupported)?;
                 if let Some(collate) = collate {
@@ -212,12 +218,12 @@ impl Session {
             let child = resolver.relation(name)?
                 .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
             Ddl::in_transaction(session.instance.catalog()?, writer.engine.catalog_transaction(writer.tx))
-                .as_role(catalog::Oid(session.settings.current_role()))
+                .as_role(catalog::Oid(session.execution_settings().current_role()))
                 .begin_detach(parent.name(), child.name())
         })?;
         self.with_statement(true, |session, _, writer, _, _| {
             Ddl::in_transaction(session.instance.catalog()?, writer.engine.catalog_transaction(writer.tx))
-                .as_role(catalog::Oid(session.settings.current_role()))
+                .as_role(catalog::Oid(session.execution_settings().current_role()))
                 .finish_detach(parent_id, child_id)
         })?;
         Ok(crate::session::Reply::Command("ALTER TABLE", None))
@@ -229,18 +235,33 @@ impl Session {
         parent: TableName<'_>,
         target: TableName<'_>,
         action: Action<'_>,
-        settings: &super::super::functions::AttemptSettings,
+        settings: &mut Option<Box<variables::SessionSettings>>,
         notices: &mut super::Notices,
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
-        let env = self.environment(tx, settings);
-        let access = env.access()?;
+        let access = crate::rows::Access {
+            memory: &self.memory,
+            statement: None,
+            path: self.search_path(),
+            prepared: Some(&self.statements),
+            cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
+            commands: Some(&self.commands),
+            settings: Some((self.config.as_ref(), self.execution_settings())),
+            statement_settings: None,
+            bindings: Default::default(),
+            common: &[], transition_tables: &[],
+            owner: Some(tx),
+            reads: None,
+            instance: &self.instance,
+            snapshot: self.instance.engine().catalog_snapshot(tx)?,
+        };
         let resolver = access.resolver()?;
         let target = match action {
             Action::Create { .. } => resolver.creation_target(target)?,
             Action::Attach(_) | Action::Detach => target,
         };
-        let functions = super::super::functions::Calls::new(self, &access).with_settings(settings);
+        let attempt = super::super::AttemptSettings::from(settings.take());
+        let functions = super::super::functions::Calls::new(self, &access).with_settings(&attempt);
         functions.evaluate(|eval| {
             let (node, create) = match action {
                 Action::Create {
@@ -254,16 +275,13 @@ impl Session {
                 Action::Detach => return ddl.alter_partition(parent, target, |_| Ok(None)),
             };
             let bind = |map: &PartitionMap| {
-                let lookup = Snapshot::new(
-                    |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-                    Parameters::Simple,
-                    resolver,
-                );
-                let context = Self::compile_settings_for(env.settings())
+                let lookup = Binder::simple(resolver);
+                let context = self
+                    .compile_settings()
                     .binding(parent.schema.as_bytes(), false);
                 let eval_datum = |item: &Node, i: usize| {
                     let ty = map.key_type(i);
-                    let value = binding::bind_partition_bound(item, context, &lookup)?;
+                    let value = binding::bind_scalar_expression(item, context, &lookup, binding::ScalarUse::PartitionBound)?;
                     if matches!(value, query::Expr::Null) {
                         return Ok(Datum::Null);
                     }
@@ -277,17 +295,23 @@ impl Session {
                 bind_bound(node, map, target.table, eval_datum)
             };
             let result = if let Some((unlogged, options, partition, storage)) = create {
-                ddl.create_partition(target, parent, unlogged, storage, bind, |schema| {
-                    let mut options = self.partition_options(target, resolver, schema, options)?;
+                ddl.create_partition(target, parent, unlogged, storage, bind, |schema, parent| {
+                    let mut options = self.partition_options(target, resolver, schema, parent, options)?;
                     options.partition = self.prepare_partition_key(tx, target, unlogged, partition)?;
                     Ok(options)
                 })
-                .map(|merged| super::merged_constraints(notices, merged))
+                .and_then(|merged| {
+                    super::merged_constraints(notices, merged);
+                    let keys = options.iter().filter_map(Node::foreign_key)
+                        .map(|key| crate::ddl::definition::ForeignKey { inline: None, key }).collect();
+                    self.add_foreign_keys(ddl, target, keys)
+                })
             } else {
                 ddl.alter_partition(parent, target, |map| bind(map).map(Some))
             };
             result.map_err(|error| diagnostic::partition(error, resolver, target.table, node))
         })?;
+        *settings = attempt.take();
         Ok(())
     }
 }
@@ -354,6 +378,20 @@ fn bind_bound(
             }
             let lower = tuple(lo)?;
             let upper = tuple(hi)?;
+            for (values, items) in [(&lower, lo), (&upper, hi)] {
+                for (pair, item) in values.windows(2).zip(&items[1..]) {
+                    let label = match pair[0] {
+                        Datum::Min => "MINVALUE",
+                        Datum::Max => "MAXVALUE",
+                        _ => continue,
+                    };
+                    if pair[0] != pair[1] {
+                        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                            format!("every bound following {label} must also be {label}"))
+                            .at_offset(item.span().start).into());
+                    }
+                }
+            }
             if !map.compare(&lower, &upper)?.is_lt() {
                 return Err(diagnostic::empty_range(
                     child,

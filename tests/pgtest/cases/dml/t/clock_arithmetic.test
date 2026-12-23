@@ -1,0 +1,12 @@
+--disable_query_log
+SET timezone TO 'UTC';
+SELECT time '23:45' + interval '1 hour' AS later, interval '1.5 hours' + timetz '23:00-05' AS zoned, time '10:10' - time '21:15' AS diff;
+SELECT interval '-25 hours'::time AS wrap, time '12:01:13.31'::interval AS duration;
+SELECT timezone(interval '-03:30',timestamp '2020-02-01 03:00') AS instant, timezone(interval '02:30',timestamptz '2020-02-01 08:00 UTC') AS wall;
+--error 22008
+SELECT timetz '11:27:42-04' - interval 'infinity';
+--error 22008
+SELECT interval '-infinity'::time;
+--error 22023
+SELECT timezone(interval '2 days', timestamp '2020-01-01');
+RESET timezone;

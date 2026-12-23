@@ -1,0 +1,70 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (NOT (a.k = ANY (ARRAY(InitPlan array_1))))
+  InitPlan array_1
+    ->  Seq Scan on lookup
+  ->  Seq Scan on lhs a
+  ->  Materialize
+        ->  Seq Scan on rhs b
+k	v	k	v
+1	1	NULL	NULL
+2	2	NULL	NULL
+3	1	NULL	NULL
+k	v	k	v
+1	1	4	1
+2	2	4	1
+3	1	4	1
+k	v	k	v
+1	1	4	1
+2	2	1	2
+2	2	2	2
+3	1	NULL	NULL
+k	v	k	v
+1	1	1	2
+2	2	2	2
+3	1	1	2
+k	v	k	v
+1	1	2	2
+2	2	2	2
+3	1	2	2
+k	v	k	v
+1	1	4	1
+2	2	1	2
+2	2	2	2
+3	1	NULL	NULL
+k	v	k	v
+1	1	4	1
+2	2	1	2
+2	2	2	2
+3	1	NULL	NULL
+k	v	k	v
+1	1	1	2
+2	2	2	2
+3	1	NULL	NULL
+k	k
+1	4
+2	1
+2	2
+3	NULL
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"(NOT (a.k = ANY (ARRAY(InitPlan array_1))))","Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","a.v","b.k","b.v"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"lookup","Node Type":"Seq Scan","Output":["lookup.k"],"Parent Relationship":"InitPlan","Relation Name":"lookup","Schema":"pg_temp","Subplan Name":"InitPlan array_1"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Output":["a.k","a.v"],"Parent Relationship":"Outer","Relation Name":"lhs","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":3.0,"Node Type":"Materialize","Output":["b.k","b.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"b","Node Type":"Seq Scan","Output":["b.k","b.v"],"Parent Relationship":"Outer","Relation Name":"rhs","Schema":"pg_temp"}]}],"Rows Removed by Join Filter":9.0}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["a.k","a.v","b.k","b.v"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Join Filter":"(a.k = ANY (ARRAY(SubPlan array_1)))","Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","a.v","b.k","b.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Output":["a.k","a.v"],"Parent Relationship":"Outer","Relation Name":"lhs","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":3.0,"Node Type":"Materialize","Output":["b.k","b.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"b","Node Type":"Seq Scan","Output":["b.k","b.v"],"Parent Relationship":"Outer","Relation Name":"rhs","Schema":"pg_temp"}]},{"Actual Loops":9,"Actual Rows":1.6666666666666667,"Alias":"c","Filter":"(c.v = b.v)","Node Type":"Seq Scan","Output":["c.k"],"Parent Relationship":"SubPlan","Relation Name":"lookup","Rows Removed by Filter":1.3333333333333333,"Schema":"pg_temp","Subplan Name":"SubPlan array_1"}],"Rows Removed by Join Filter":6.0}],"Sort Key":["a.k","b.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["a.k","a.v","b.k","b.v"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"(b.k = ANY (ARRAY(SubPlan array_1)))","Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","a.v","b.k","b.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Output":["a.k","a.v"],"Parent Relationship":"Outer","Relation Name":"lhs","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":3.0,"Node Type":"Materialize","Output":["b.k","b.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"b","Node Type":"Seq Scan","Output":["b.k","b.v"],"Parent Relationship":"Outer","Relation Name":"rhs","Schema":"pg_temp"}]},{"Actual Loops":9,"Actual Rows":1.3333333333333333,"Alias":"c","Filter":"(c.v = a.v)","Node Type":"Seq Scan","Output":["c.k"],"Parent Relationship":"SubPlan","Relation Name":"lookup","Rows Removed by Filter":1.6666666666666667,"Schema":"pg_temp","Subplan Name":"SubPlan array_1"}],"Rows Removed by Join Filter":6.0}],"Sort Key":["a.k","b.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+QUERY PLAN
+Sort (actual rows=3.00 loops=1)
+  Sort Key: a.k, b.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Nested Loop Left Join (actual rows=3.00 loops=1)
+        Join Filter: CASE WHEN (a.k > 9) THEN ((InitPlan expr_1).col1 = 1) ELSE (a.k = b.k) END
+        Rows Removed by Join Filter: 7
+        InitPlan expr_1
+          ->  Seq Scan on lookup (never executed)
+        ->  Seq Scan on lhs a (actual rows=3.00 loops=1)
+        ->  Materialize (actual rows=3.00 loops=3)
+              ->  Seq Scan on rhs b (actual rows=3.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["a.k","a.v","b.k","b.v"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"CASE WHEN (a.k > 9) THEN ((InitPlan expr_1).col1 = 1) ELSE (a.k = b.k) END","Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","a.v","b.k","b.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"lookup","Node Type":"Seq Scan","Output":["lookup.k"],"Parent Relationship":"InitPlan","Relation Name":"lookup","Schema":"pg_temp","Subplan Name":"InitPlan expr_1"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Output":["a.k","a.v"],"Parent Relationship":"Outer","Relation Name":"lhs","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":3.0,"Node Type":"Materialize","Output":["b.k","b.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"b","Node Type":"Seq Scan","Output":["b.k","b.v"],"Parent Relationship":"Outer","Relation Name":"rhs","Schema":"pg_temp"}]}],"Rows Removed by Join Filter":7.0}],"Sort Key":["a.k","b.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["a.k","b.k"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Join Filter":"((a.k = ANY (ARRAY(InitPlan array_1))) AND (b.v = (SubPlan expr_2).col1))","Join Type":"Left","Node Type":"Nested Loop","Output":["a.k","b.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"lookup","Node Type":"Seq Scan","Output":["lookup.k"],"Parent Relationship":"InitPlan","Relation Name":"lookup","Schema":"pg_temp","Subplan Name":"InitPlan array_1"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"a","Node Type":"Seq Scan","Output":["a.k","a.v"],"Parent Relationship":"Outer","Relation Name":"lhs","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":3.0,"Node Type":"Materialize","Output":["b.k","b.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"b","Node Type":"Seq Scan","Output":["b.k","b.v"],"Parent Relationship":"Outer","Relation Name":"rhs","Schema":"pg_temp"}]},{"Actual Loops":6,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["max(c.v)"],"Parent Relationship":"SubPlan","Partial Mode":"Simple","Plans":[{"Actual Loops":6,"Actual Rows":1.0,"Alias":"c","Filter":"(c.k = a.k)","Node Type":"Seq Scan","Output":["c.v"],"Parent Relationship":"Outer","Relation Name":"lookup","Rows Removed by Filter":2.0,"Schema":"pg_temp"}],"Strategy":"Plain","Subplan Name":"SubPlan expr_2"}],"Rows Removed by Join Filter":6.0}],"Sort Key":["a.k","b.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]

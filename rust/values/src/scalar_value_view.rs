@@ -63,15 +63,35 @@ pub enum ScalarValueView<'a> {
     },
     #[non_exhaustive]
     Binary {
+        storage: ByteStorage,
         bytes: &'a [u8],
         declaration: &'a SqlType,
     },
     #[non_exhaustive]
     Text {
+        storage: ByteStorage,
         bytes: &'a [u8],
         collation: TextCollation,
         declaration: &'a SqlType,
     },
+}
+
+/// Keep the physical width in the spare bytes of a borrowed scalar.
+/// A negative width denotes pglz, and zero denotes newly formed bytes.
+/// Representation metadata is never part of SQL value equality.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ByteStorage(pub(crate) i32);
+
+impl ByteStorage {
+    // Reserved for text returned by an extension outside the database
+    // encoding. Its bytes must not be treated as a Rust string.
+    pub(crate) const NATIVE_TEXT: Self = Self(i32::MIN);
+}
+
+impl PartialEq for ByteStorage {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,7 +103,7 @@ pub enum NullOrder {
 impl<'a> ScalarValueView<'a> {
     pub fn try_bytes(declaration: &'a SqlType, bytes: &'a [u8]) -> Result<Self, Error> {
         ScalarValue::validate_bytes(declaration, bytes)?;
-        Self::from_bytes(declaration, bytes)
+        Self::from_bytes(declaration, bytes, ByteStorage::default())
     }
 
     pub const fn float32(value: f32) -> Self {
@@ -112,10 +132,10 @@ impl<'a> ScalarValueView<'a> {
     pub fn signed_with_type(declaration: &'a SqlType, value: i64) -> Result<Self, Error> {
         let valid = match declaration.oid() {
             Oid::BOOL => matches!(value, 0 | 1),
-            Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::XID | Oid::CID => u32::try_from(value).is_ok(),
+            Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGCONFIG | Oid::XID | Oid::CID => u32::try_from(value).is_ok(),
             Oid::INT2 => i16::try_from(value).is_ok(),
             Oid::INT4 => i32::try_from(value).is_ok(),
-            Oid::INT8 | Oid::XID8 | Oid::PG_LSN | Oid::TID | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::MONEY => true,
+            Oid::INT8 | Oid::XID8 | Oid::OID8 | Oid::PG_LSN | Oid::TID | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::MONEY => true,
             _ => false,
         };
         if !valid {
@@ -169,15 +189,20 @@ impl<'a> ScalarValueView<'a> {
     }
 
     #[inline]
-    pub(crate) fn from_bytes(declaration: &'a SqlType, bytes: &'a [u8]) -> Result<Self, Error> {
+    pub(crate) fn from_bytes(
+        declaration: &'a SqlType,
+        bytes: &'a [u8],
+        storage: ByteStorage,
+    ) -> Result<Self, Error> {
         if let Some(collation) = declaration.text_collation() {
             Ok(Self::Text {
+                storage,
                 bytes,
                 collation,
                 declaration,
             })
         } else if declaration.is_binary_string() {
-            Ok(Self::Binary { bytes, declaration })
+            Ok(Self::Binary { storage, bytes, declaration })
         } else {
             Err(Error::TypeMismatch)
         }
@@ -237,11 +262,13 @@ impl<'a> ScalarValueView<'a> {
                 bytes: a,
                 collation: left_rule,
                 declaration: left_type,
+                ..
             },
             ScalarValueView::Text {
                 bytes: b,
                 collation: right_rule,
                 declaration: right_type,
+                ..
             },
         ) = (self, right)
         else {
@@ -250,11 +277,35 @@ impl<'a> ScalarValueView<'a> {
         if left_rule.charset() != rule.charset() || right_rule.charset() != rule.charset() {
             return Err(Error::TypeMismatch);
         }
-        if let Some(order) = crate::order_key::ArrayOrder::new(left_type.oid()) {
-            if left_type.oid() != right_type.oid() {
-                return Err(Error::TypeMismatch);
-            }
-            return order.compare(a, b);
+        let ty = left_type.oid();
+        if ty == Oid::TSVECTOR && ty == right_type.oid() {
+            let parse = |bytes: &[u8]| {
+                std::str::from_utf8(bytes).ok()
+                    .and_then(|s| sql_types::postgres::TsVector::parse(s).ok())
+                    .ok_or(Error::TypeMismatch)
+            };
+            return Ok(parse(a)?.compare(&parse(b)?));
+        }
+        if ty == Oid::INTERVAL && ty == right_type.oid() {
+            let key = |bytes: &[u8]| {
+                std::str::from_utf8(bytes).ok()
+                    .and_then(sql_types::postgres::interval::Interval::from_storage)
+                    .map(|span| span.key())
+                    .ok_or(Error::InvalidTemporal)
+            };
+            return Ok(key(a)?.cmp(&key(b)?));
+        }
+        if ty == Oid::TIME_WITH_TIME_ZONE && ty == right_type.oid() {
+            let key = |bytes: &[u8]| {
+                let value = std::str::from_utf8(bytes).map_err(|_| Error::InvalidTemporal)?;
+                sql_types::postgres::time::Time::from_storage(value, true)
+                    .map(|clock| clock.order_key())
+                    .map_err(|_| Error::InvalidTemporal)
+            };
+            return Ok(key(a)?.cmp(&key(b)?));
+        }
+        if ty == right_type.oid() && crate::array::supports_order(left_type) {
+            return crate::array::compare(left_type, a, b).ok_or(Error::TypeMismatch);
         }
         let padding = if left_type.is_char() && right_type.is_char() {
             Padding::TrimTrailingSpaces

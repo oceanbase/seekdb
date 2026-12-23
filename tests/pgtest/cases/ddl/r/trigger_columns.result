@@ -1,0 +1,5 @@
+tgattr	def
+3 2	CREATE TRIGGER watch_row AFTER UPDATE OF cost, qty ON watched FOR EACH ROW EXECUTE FUNCTION watch_change()
+r
+(1,2,3,noop)
+(1,4,9,skipped)

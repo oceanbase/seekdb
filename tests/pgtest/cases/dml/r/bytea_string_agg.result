@@ -1,0 +1,14 @@
+string_agg	pg_typeof
+x	text
+string_agg	string_agg
+\x00805c80ff	\x5c00ff00
+n	string_agg
+1	\x00
+2	\x0000ff
+3	\x0000ff
+4	\x0000ff0000
+5	\x0000ff0000005c
+string_agg
+\000\200\377\200\000\200\\
+all_null	min	max
+t	\000	\377

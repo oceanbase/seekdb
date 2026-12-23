@@ -1,0 +1,8 @@
+--disable_query_log
+create temp table t(k int);
+insert into t values (1),(2),(3),(4),(5);
+vacuum t;
+explain (verbose,costs off) select p.j from t a left join (t b cross join t c) j on true, lateral (select j union all select null) p;
+explain (verbose,costs off) select p.j from t a left join (t b cross join t c) j on true, lateral (select * from ((select j offset 0) union all select null) u) p;
+explain (verbose,costs off) select p.n from t a left join ((select k+2 as n from t) s full join t b(n) using(n)) j on true, lateral (select j.n union all select -1) p;
+select p.n,count(*) from t a left join ((select k+2 as n from t) s full join t b(n) using(n)) j on true, lateral (select j.n union all select -1) p group by p.n order by p.n;

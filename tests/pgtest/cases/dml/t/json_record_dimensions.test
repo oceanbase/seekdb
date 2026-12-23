@@ -1,0 +1,13 @@
+--disable_query_log
+--error 22P02
+SELECT * FROM jsonb_to_record('{"a":[[1,2],[[3,4],[5,6]]]}') AS t(a int[]);
+--error 22P02
+SELECT * FROM json_to_record('{"a":[[1,2],[[3,4],[5,6]]]}') AS t(a int[]);
+SELECT * FROM jsonb_to_record('{"a":[[1,2],[[3,4],[5,6]]]}') AS t(a jsonb[]);
+SELECT * FROM json_to_record('{"a":[[1,2],[[3,4],[5,6]]]}') AS t(a json[]);
+--error 22P02
+SELECT * FROM jsonb_to_record('{"a":[[[1],[2]],[3,4]]}') AS t(a int[]);
+--error 22P02
+SELECT * FROM jsonb_to_record('{"a":[[1,2],[3]]}') AS t(a int[]);
+SELECT * FROM jsonb_to_record('{"a":[[1,null],[3,4]]}') AS t(a int[]);
+SELECT * FROM jsonb_to_record('{"a":[[],[]]}') AS t(a int[]);

@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TEMP SEQUENCE visits;
+CREATE FUNCTION pg_temp.every_other(n int) RETURNS int LANGUAGE SQL VOLATILE AS
+$$SELECT CASE WHEN nextval('visits') % 2 = 0 THEN n END$$;
+SELECT pg_temp.every_other(7), pg_temp.every_other(8);
+ALTER SEQUENCE visits RESTART;
+SELECT x, first_value(pg_temp.every_other(x)) IGNORE NULLS OVER (ORDER BY x ROWS UNBOUNDED PRECEDING) FROM generate_series(1,5) g(x);
+SELECT last_value FROM visits;
+ALTER SEQUENCE visits RESTART;
+SELECT x, lead(pg_temp.every_other(x), 1) IGNORE NULLS OVER (ORDER BY x) FROM generate_series(1,5) g(x);
+SELECT last_value FROM visits;
+ALTER SEQUENCE visits RESTART;
+SELECT x, first_value((SELECT CASE WHEN nextval('visits')%2=0 THEN x END)) IGNORE NULLS OVER (ORDER BY x ROWS UNBOUNDED PRECEDING) FROM generate_series(1,5) g(x);
+SELECT last_value FROM visits;
+ALTER SEQUENCE visits RESTART;
+SELECT x,lag(x,1,nextval('visits')::int) OVER (ORDER BY x) FROM generate_series(2,4) g(x);
+SELECT last_value FROM visits;

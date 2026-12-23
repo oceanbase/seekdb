@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TEMP TABLE stock(sku int, qty int);
+CREATE TEMP TABLE adjustments(code int, delta int);
+INSERT INTO stock VALUES (1,3),(2,7),(3,2);
+INSERT INTO adjustments VALUES (2,-7),(3,5),(4,8),(5,-1);
+--delimiter //
+CREATE FUNCTION trace_plan(cmd text) RETURNS SETOF text
+LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  FOR line IN EXECUTE 'EXPLAIN (BUFFERS OFF, TIMING FALSE, COSTS OFF, ANALYZE, SUMMARY OFF) ' || cmd LOOP
+    line := regexp_replace(line,'Memory: [0-9]+kB','Memory: variable');
+    RETURN NEXT line;
+  END LOOP;
+END;
+$$//
+--delimiter ;
+BEGIN;
+SELECT trace_plan('MERGE INTO stock t USING adjustments s ON t.sku=s.code
+WHEN MATCHED AND t.qty+s.delta=0 THEN DELETE
+WHEN MATCHED THEN UPDATE SET qty=t.qty+s.delta
+WHEN NOT MATCHED AND s.delta>0 THEN INSERT VALUES (s.code,s.delta)');
+SELECT * FROM stock ORDER BY sku;
+ROLLBACK;
+SELECT * FROM stock ORDER BY sku;
+SELECT trace_plan('MERGE INTO stock t USING adjustments s ON s.code=t.sku AND t.qty < -2
+WHEN MATCHED AND t.sku>1 THEN DO NOTHING');
+DROP FUNCTION trace_plan(text);

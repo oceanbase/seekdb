@@ -1,0 +1,19 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE nc_a(k int primary key);
+CREATE TEMP TABLE nc_b(k int primary key);
+CREATE TEMP TABLE nc_c(k int primary key);
+CREATE TEMP TABLE nc_d(k int primary key);
+INSERT INTO nc_a VALUES (-7),(2);
+INSERT INTO nc_b VALUES (-7),(2);
+INSERT INTO nc_c VALUES (2);
+INSERT INTO nc_d VALUES (-7),(2);
+SELECT * FROM nc_a a LEFT JOIN nc_b b ON a.k=b.k LEFT JOIN nc_c c ON b.k=c.k LEFT JOIN nc_d d ON c.k=d.k WHERE a.k=-7;
+SELECT * FROM nc_a a LEFT JOIN nc_b b ON a.k=b.k LEFT JOIN nc_c c ON b.k=c.k LEFT JOIN nc_d d ON c.k=d.k WHERE 2=a.k;
+DELETE FROM nc_a WHERE k=2;
+SELECT * FROM nc_a a LEFT JOIN nc_b b ON a.k=b.k AND b.k=-7 LEFT JOIN (nc_c c LEFT JOIN nc_d d ON c.k=d.k) ON b.k=c.k;
+INSERT INTO nc_a VALUES (2);
+DELETE FROM nc_b WHERE k=2;
+SELECT * FROM nc_a a LEFT JOIN nc_b b ON a.k=b.k LEFT JOIN nc_c c ON b.k=c.k LEFT JOIN nc_d d ON c.k=d.k WHERE a.k=2;
+SELECT * FROM nc_a a LEFT JOIN nc_b b ON b.k=a.k LEFT JOIN (nc_c c LEFT JOIN nc_d d ON d.k=c.k) ON c.k=b.k WHERE a.k=3;
+ROLLBACK;

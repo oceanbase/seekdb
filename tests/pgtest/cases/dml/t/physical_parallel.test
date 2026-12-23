@@ -1,0 +1,28 @@
+--disable_query_log
+-- Worker ranges split on hidden row IDs allocated per database.
+-- Start with an independent ID range so earlier cases cannot change partial group counts.
+CREATE DATABASE physical_parallel_db;
+--connect (isolated,,,,physical_parallel_db)
+begin;
+create table shard_groups(k int, v int);
+insert into shard_groups select i%7, i%3 from generate_series(1,10000) as i;
+insert into shard_groups values (null,1),(null,2),(null,1);
+analyze shard_groups;
+set max_parallel_workers_per_gather = 2;
+set parallel_tuple_cost = 0;
+set parallel_setup_cost = 0;
+set min_parallel_table_scan_size = 0;
+explain (costs off) select distinct k from shard_groups;
+explain (format json) select distinct k from shard_groups;
+explain (analyze,format json) select distinct k from shard_groups;
+explain (analyze, timing off, costs off, summary off, buffers off) select distinct k from shard_groups;
+explain (analyze,format json) select distinct k from shard_groups where k=12;
+select distinct k from shard_groups;
+set debug_parallel_query = on;
+explain (costs off) select k from shard_groups limit 2;
+explain (analyze,format json) select k from shard_groups limit 2;
+select k from shard_groups limit 2;
+rollback;
+--disconnect isolated
+--switch default
+DROP DATABASE physical_parallel_db;

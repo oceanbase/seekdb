@@ -1,0 +1,23 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Result
+  ->  Materialize
+        ->  Result
+              ->  Nested Loop Left Join
+                    ->  Seq Scan on points b
+                          Filter: (id IS NOT NULL)
+                    ->  Materialize
+                          ->  Seq Scan on notes n
+column1	coalesce
+10	3
+10	4
+10	3
+10	4
+code	mark	id
+3	11	1
+4	12	2
+column1	coalesce
+10	5
+10	5
+column1	coalesce
+10	NULL

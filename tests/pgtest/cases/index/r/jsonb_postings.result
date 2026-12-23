@@ -1,0 +1,112 @@
+QUERY PLAN
+Index Scan using jdocs_pkey on jdocs (actual rows=2.00 loops=1)
+  Index Cond: (id >= 1)
+  Filter: ((id > 1) AND ((j -> 'array'::text) ? 'a'::text))
+  Rows Removed by Filter: 4
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Alias":"jdocs","Filter":"((jdocs.id > 1) AND ((jdocs.j -> 'array'::text) ? 'a'::text))","Index Cond":"(jdocs.id >= 1)","Index Name":"jdocs_pkey","Node Type":"Index Scan","Output":["jdocs.id"],"Relation Name":"jdocs","Rows Removed by Filter":4.0,"Scan Direction":"Forward","Schema":"pg_temp"}}]
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Bitmap Heap Scan on jdocs (actual rows=1.00 loops=1)
+        Recheck Cond: (j @@ '($."v" == null)'::jsonpath)
+        ->  Bitmap Index Scan on gin_docs (actual rows=5.00 loops=1)
+              Index Cond: (j @@ '($."v" == null)'::jsonpath)
+QUERY PLAN
+Index Scan using jdocs_pkey on jdocs (actual rows=1.00 loops=1)
+  Index Cond: (id <= 3)
+  Filter: ((j @@ '($."v" == null)'::jsonpath) AND (id < 3))
+  Rows Removed by Filter: 2
+QUERY PLAN
+Index Scan using jdocs_pkey on jdocs (actual rows=1.00 loops=1)
+  Index Cond: (id <= 3)
+  Filter: ((id < 3) AND (j @@ '($."v" == null)'::jsonpath))
+  Rows Removed by Filter: 2
+QUERY PLAN
+Bitmap Heap Scan on jdocs (actual rows=2.00 loops=1)
+  Recheck Cond: ((j -> 'array'::text) ? 'a'::text)
+  Rows Removed by Index Recheck: 1
+  Filter: ((id + 0) > 1)
+  Rows Removed by Filter: 1
+  ->  Bitmap Index Scan on gin_arr (actual rows=4.00 loops=1)
+        Index Cond: ((j -> 'array'::text) ? 'a'::text)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Alias":"jdocs","Filter":"((jdocs.id + 0) > 1)","Node Type":"Bitmap Heap Scan","Output":["jdocs.id"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Index Cond":"((jdocs.j -> 'array'::text) ? 'a'::text)","Index Name":"gin_arr","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"((jdocs.j -> 'array'::text) ? 'a'::text)","Relation Name":"jdocs","Rows Removed by Filter":1.0,"Rows Removed by Index Recheck":1.0,"Schema":"pg_temp"}}]
+QUERY PLAN
+Bitmap Heap Scan on jdocs (actual rows=1.00 loops=1)
+  Recheck Cond: (j @@ '($."v" == null)'::jsonpath)
+  Rows Removed by Index Recheck: 4
+  Filter: ((id + 0) < 3)
+  ->  Bitmap Index Scan on gin_docs (actual rows=5.00 loops=1)
+        Index Cond: (j @@ '($."v" == null)'::jsonpath)
+QUERY PLAN
+Bitmap Heap Scan on jdocs (actual rows=1.00 loops=1)
+  Recheck Cond: (j @@ '($."v" == null)'::jsonpath)
+  Rows Removed by Index Recheck: 1
+  Filter: ((id + 0) < 3)
+  Rows Removed by Filter: 3
+  ->  Bitmap Index Scan on gin_docs (actual rows=5.00 loops=1)
+        Index Cond: (j @@ '($."v" == null)'::jsonpath)
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on jdocs
+        Recheck Cond: (j @@ '($."v" == null)'::jsonpath)
+        ->  Bitmap Index Scan on gin_docs
+              Index Cond: (j @@ '($."v" == null)'::jsonpath)
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on jdocs
+        Recheck Cond: (j @? '$."v"?(@ == null)'::jsonpath)
+        ->  Bitmap Index Scan on gin_docs
+              Index Cond: (j @? '$."v"?(@ == null)'::jsonpath)
+QUERY PLAN
+Bitmap Heap Scan on jdocs
+  Recheck Cond: ((j -> 'array'::text) ? 'a'::text)
+  ->  Bitmap Index Scan on gin_arr
+        Index Cond: ((j -> 'array'::text) ? 'a'::text)
+id
+1
+id
+2
+3
+id
+2
+3
+5
+id
+1
+2
+3
+4
+5
+6
+id
+1
+id
+1
+2
+3
+5
+id
+1
+2
+5
+id
+2
+id
+5
+id
+2
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on jdocs
+        Recheck Cond: (j @@ '($."v" == null)'::jsonpath)
+        ->  Bitmap Index Scan on gin_paths
+              Index Cond: (j @@ '($."v" == null)'::jsonpath)
+id
+2
+3
+id
+2
+3
+id
+2

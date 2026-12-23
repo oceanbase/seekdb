@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE vacant(k int NOT NULL) PARTITION BY RANGE(k);
+CREATE VIEW vacant_view AS SELECT _rowid, k FROM vacant;
+--error 2BP01
+ALTER TABLE vacant ADD PRIMARY KEY (k);
+CREATE TABLE attached(k int PRIMARY KEY);
+--error 2BP01
+ALTER TABLE vacant ATTACH PARTITION attached FOR VALUES FROM (0) TO (100);
+CREATE TABLE physical PARTITION OF vacant FOR VALUES FROM (0) TO (100);
+INSERT INTO vacant VALUES (10);
+SELECT _rowid > 0 AS allocated, k FROM vacant_view;
+DROP TABLE physical;
+--kill
+--start
+SELECT count(*) AS gone FROM vacant_view;
+DROP VIEW vacant_view;
+ALTER TABLE vacant ADD PRIMARY KEY (k);
+--error 42703
+SELECT _rowid FROM vacant;
+DROP TABLE attached,vacant;
+CREATE TABLE origin(k int NOT NULL);
+CREATE VIEW family AS SELECT _rowid,k FROM origin;
+CREATE TABLE branch(k int PRIMARY KEY);
+--error 2BP01
+ALTER TABLE branch INHERIT origin;
+DROP VIEW family;
+ALTER TABLE branch INHERIT origin;
+--error 42703
+SELECT _rowid FROM origin;
+ALTER TABLE branch NO INHERIT origin;
+INSERT INTO origin VALUES (20);
+SELECT _rowid > 0 AS allocated, k FROM origin;
+DROP TABLE origin,branch;

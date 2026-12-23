@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TEMP TABLE items(k int, v int, a int, b int, c int, d int, e int, f int, g int, h int, j int, m int, n int, p int, padding text);
+INSERT INTO items SELECT i,i+10,i,i,i,i,i,i,i,i,i,i,i,i,repeat('x',200) FROM generate_series(1,10000) i;
+VACUUM ANALYZE items;
+CREATE INDEX item_key ON items(k);
+CREATE FUNCTION label_key(i int) RETURNS int LANGUAGE sql IMMUTABLE AS 'select $1';
+EXPLAIN (COSTS OFF) SELECT k,x FROM items LEFT JOIN label_key(7) x ON x=k;
+EXPLAIN (COSTS OFF) SELECT k,x FROM items RIGHT JOIN label_key(8) x ON x=k;
+EXPLAIN (COSTS OFF) SELECT k,x FROM items FULL JOIN label_key(9) x ON x=k;
+EXPLAIN (VERBOSE,COSTS OFF) SELECT k,x.* FROM items,(SELECT *, random() AS r FROM label_key(13) x) x WHERE x=k;
+INSERT INTO items(k,v) VALUES (7,7),(NULL,8),(9,7);
+SELECT k,x FROM items RIGHT JOIN label_key(7) x ON x=k;
+SELECT count(*),count(x),count(k) FROM (SELECT k,x FROM items LEFT JOIN label_key(7) x ON x=k) j;
+SELECT count(*),count(x),count(k) FROM (SELECT k,x FROM items FULL JOIN label_key(9) x ON x=k) j;
+SELECT count(*),count(x),count(k) FROM (SELECT k,x FROM items FULL JOIN label_key(19999) x ON x=k) j;
+SELECT count(*), count(distinct r) FROM (SELECT k,x.* FROM items,(SELECT *, random() AS r FROM label_key(7) x) x WHERE x=k) j;
+DROP FUNCTION label_key(int);

@@ -79,7 +79,7 @@ impl Resolver<'_, '_> {
                         continue;
                     }
                     let parts = self.reader.index_parts(&index)?.parts;
-                    if matches!(parts.as_slice(), [IndexPart::Expression(e)] if &e.value == expression)
+                    if matches!(parts.as_slice(), [IndexPart::Expression(e, _)] if &e.value == expression)
                     {
                         matched = Some(-i64::from(index.indexrelid));
                         break;

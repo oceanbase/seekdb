@@ -14,7 +14,7 @@
 
 use crate::scalar::ExpressionScope;
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     ops::Range,
 };
 
@@ -36,11 +36,15 @@ pub(crate) enum LookupError {
     #[error("unresolved column in {1:?}")]
     UnknownColumn(Vec<u8>, ColumnScope, Option<usize>),
     #[error("ambiguous column in {1:?}")]
-    AmbiguousColumn(Vec<u8>, ColumnScope),
+    AmbiguousColumn(Vec<u8>, ColumnScope, Option<usize>),
     #[error("missing column of a resolved table")]
-    MissingField(Vec<u8>, usize),
+    MissingField(Vec<u8>, usize, Option<String>),
     #[error("ambiguous table")]
-    AmbiguousTable(Vec<u8>),
+    AmbiguousTable(Vec<u8>, usize),
+    #[error("illegal lateral reference")]
+    IllegalLateral(Vec<u8>, usize),
+    #[error("illegal lateral join reference")]
+    IllegalJoin(Vec<u8>, usize),
     #[error("unresolved table")]
     MissingTable(Vec<u8>, Option<usize>),
     #[error("qualified USING column")]
@@ -67,18 +71,39 @@ pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
             crate::diagnostic::unknown_column(&name).at_offset(offset).into()
         }
         Ok(LookupError::UnknownColumn(name, _, None)) => sql_error::undefined_column(&name),
-        Ok(LookupError::MissingField(name, offset)) => Diagnostic::error(
-            SqlState::UNDEFINED_COLUMN,
-            format!("column {} does not exist", String::from_utf8_lossy(&name)),
-        ).at_offset(offset).into(),
-        Ok(LookupError::AmbiguousColumn(name, _)) => Diagnostic::error(
-            SqlState::AMBIGUOUS_COLUMN,
-            format!("column reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
-        ).into(),
-        Ok(LookupError::AmbiguousTable(name)) => Diagnostic::error(
+        Ok(LookupError::MissingField(name, offset, hint)) => {
+            let mut report = Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+                format!("column {} does not exist", String::from_utf8_lossy(&name)));
+            report.hint = hint;
+            report.at_offset(offset).into()
+        }
+        Ok(LookupError::AmbiguousColumn(name, _, offset)) => crate::diagnostic::locate(
+            Diagnostic::error(
+                SqlState::AMBIGUOUS_COLUMN,
+                format!("column reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
+            ).into(),
+            offset,
+        ),
+        Ok(LookupError::IllegalJoin(name, offset)) => {
+            let name = String::from_utf8_lossy(&name);
+            let mut report = Diagnostic::error(
+                SqlState::INVALID_COLUMN_REFERENCE,
+                format!(r#"invalid reference to FROM-clause entry for table "{name}""#),
+            );
+            report.detail = Some("The combining JOIN type must be INNER or LEFT for a LATERAL reference.".into());
+            report.at_offset(offset).into()
+        }
+        Ok(LookupError::IllegalLateral(name,offset)) => {
+            let name=String::from_utf8_lossy(&name);
+            let mut report=Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                format!(r#"invalid reference to FROM-clause entry for table "{name}""#));
+            report.hint=Some(format!(r#"There is an entry for table "{name}", but it cannot be referenced from this part of the query."#));
+            report.at_offset(offset).into()
+        }
+        Ok(LookupError::AmbiguousTable(name, offset)) => Diagnostic::error(
             SqlState::AMBIGUOUS_ALIAS,
             format!("table reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
-        ).into(),
+        ).at_offset(offset).into(),
         Ok(LookupError::MissingTable(name, offset)) => {
             let report = crate::diagnostic::undefined_table(&name);
             match offset {
@@ -100,10 +125,9 @@ pub(crate) struct QueryScope<'scope, 'sql> {
     pub(crate) depth: usize,
     pub(crate) deferred_child_checks: &'scope Cell<bool>,
     pub(crate) deferred_fulltext_checks: &'scope Cell<bool>,
-    pub(crate) fulltext: &'scope Cell<FulltextMatches>,
+    pub(crate) state: &'scope crate::ParseState<'sql>,
     pub(crate) parent: Option<ParentScope<'scope, 'sql>>,
     pub(crate) ctes: Option<&'scope CteScope<'scope, 'sql>>,
-    pub(crate) subqueries: &'scope RefCell<Vec<Query<'sql>>>,
     pub(crate) view: crate::ViewScope<'scope, 'sql>,
 }
 
@@ -117,9 +141,9 @@ pub(crate) enum FulltextMatches {
 
 impl QueryScope<'_, '_> {
     pub(crate) fn register_fulltext(self, kind: FulltextMatches) -> bool {
-        match (self.fulltext.get(), kind) {
+        match (self.state.fulltext.get(), kind) {
             (FulltextMatches::None, _) | (FulltextMatches::Against, FulltextMatches::Against) => {
-                self.fulltext.set(kind);
+                self.state.fulltext.set(kind);
                 // The physical index lookup may fail before later clauses report diagnostics.
                 self.deferred_fulltext_checks.set(true);
                 true
@@ -151,6 +175,10 @@ impl ParentScope<'_, '_> {
 
 #[derive(Clone)]
 pub(crate) struct RowColumn {
+    /// One member of this join input, retained when USING turns the
+    /// column into a coalesced expression without a Var of its own.
+    pub(crate) source: RelationIndex,
+    pub(crate) using_aliases: Vec<Vec<u8>>,
     pub(crate) name: Vec<u8>,
     pub(crate) value: ColumnRef,
     pub(crate) star_value: ColumnRef,
@@ -174,7 +202,8 @@ impl FullJoinKeys {
 pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) tables: &'scope Scope<'sql>,
     pub(crate) hidden_tables: Option<(usize, usize)>,
-    pub(crate) join_alias: Option<&'sql [u8]>,
+    pub(crate) write_target: bool,
+    pub(crate) lateral_limits: &'scope [crate::sources::LateralLimit],
     pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
     pub(crate) full_keys: &'scope [FullJoinKeys],
     pub(crate) output: Option<&'scope [TargetEntry<'sql>]>,
@@ -192,7 +221,8 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
         Self {
             tables,
             hidden_tables: None,
-            join_alias: None,
+            write_target: false,
+            lateral_limits: &[],
             rows: None,
             full_keys: &[],
             output: None,
@@ -204,6 +234,22 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             duplicate_key: None,
             query: None,
         }
+    }
+
+    pub(crate) fn check_lateral(&self, index: usize, offset: usize) -> Result<(), LookupError> {
+        self.check_named_lateral(index, offset, None)
+    }
+
+    fn check_named_lateral(&self, index: usize, offset: usize, alias: Option<&[u8]>) -> Result<(), LookupError> {
+        if self.lateral_limits.iter().any(|join| join.blocks(index, self.tables.len())) {
+            let name = alias.unwrap_or_else(|| self.tables[index].relation.visible_name());
+            return Err(LookupError::IllegalJoin(name.to_vec(), offset));
+        }
+        if self.write_target && index == 0 {
+            let name = self.tables[index].relation.visible_name();
+            return Err(LookupError::IllegalLateral(name.to_vec(), offset));
+        }
+        Ok(())
     }
 
     pub(crate) fn target<'a>(&'a self, expression: &'a Expr) -> &'a Expr {
@@ -266,6 +312,10 @@ pub(crate) fn bind_subquery<'sql>(
     let width = query.projection.len();
     if let Some(expected) = expected {
         if width != expected {
+            if expected == 1 && context.catalog_types && usage == QueryUse::Scalar {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                    "subquery must return only one column").at_offset(syntax.span().start).into());
+            }
             let unit = if expected == 1 { "column" } else { "columns" };
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::SYNTAX_ERROR,
@@ -280,12 +330,13 @@ pub(crate) fn bind_subquery<'sql>(
         projected.and_then(|column| column.sql_type.clone().or_else(|| column.expression.sql_type()))
     };
     let display_width = projected.map_or(catalog_types::ColumnWidth::Default, |c| c.expression.width());
-    let mut children = frame.subqueries.borrow_mut();
+    let mut children = frame.state.subqueries.borrow_mut();
     let index = children.len();
     children.push(query);
     Ok(Some(Expr::Subquery {
         index,
-        width,
+        // EXISTS exposes one boolean regardless of the child projection.
+        width: if usage == QueryUse::Exists { 1 } else { width },
         nullable: true,
         display_width,
         return_type,
@@ -330,9 +381,59 @@ pub(crate) fn qualified_table<'a, 'sql>(
         .filter(|table| matches_qualifiers(qualifier, &table.relation, context));
     let first = tables.next();
     if let Some(other) = tables.next() {
-        return Err(LookupError::AmbiguousTable(other.relation.visible_name().to_vec()));
+        return Err(LookupError::AmbiguousTable(other.relation.visible_name().to_vec(), qualifier[0].span().start));
     }
     Ok(first)
+}
+
+// Only diagnose hidden names after normal lookup has exhausted all
+// enclosing scopes. A visible outer relation can still satisfy the reference.
+pub(super) fn missing_from_entry(
+    qualifier: &[Node],
+    scope: &Namespace<'_, '_>,
+    context: BindingContext<'_>,
+) -> error::Error {
+    use sql_error::{Diagnostic, SqlState};
+    let (name, schema) = qualifier.split_last().expect("qualified column reference");
+    let matches = |a, b| crate::table_name_matches(a, b, context);
+    let label = String::from_utf8_lossy(name.as_text());
+    let offset = qualifier[0].span().start;
+    let mut namespace = Some(scope);
+    while let Some(current) = namespace {
+        for source in current.tables {
+            let relation = &source.relation;
+            let table = relation.named_table();
+            let hidden = table.filter(|table| {
+                matches(&table.name, name.as_text())
+                    && schema.first().is_none_or(|s| matches(&table.schema, s.as_text()))
+            });
+            let inside_join = matches!(relation, crate::RangeTableEntry::Derived { joined:true, query, .. }
+                if query.relations.iter().any(|input| matches(input.visible_name(), name.as_text())));
+            if hidden.is_none() && !inside_join && !matches(relation.visible_name(), name.as_text()) {
+                continue;
+            }
+            let mut report = Diagnostic::error(
+                SqlState::UNDEFINED_TABLE,
+                format!(r#"invalid reference to FROM-clause entry for table "{label}""#),
+            );
+            let visible = current.hidden_tables.is_none_or(|(start, end)| !(start..end).contains(&source.id.0));
+            if let Some(alias) = hidden.and_then(|t| t.alias.as_deref()).filter(|_| visible) {
+                report.hint = Some(format!(
+                    r#"Perhaps you meant to reference the table alias "{}"."#, String::from_utf8_lossy(alias),
+                ));
+            } else {
+                report.detail = Some(format!(
+                    r#"There is an entry for table "{label}", but it cannot be referenced from this part of the query."#,
+                ));
+            }
+            return report.at_offset(offset).into();
+        }
+        namespace = current.query.and_then(|q| q.parent).map(|parent| parent.namespace);
+    }
+    Diagnostic::error(
+        SqlState::UNDEFINED_TABLE,
+        format!(r#"missing FROM-clause entry for table "{label}""#),
+    ).at_offset(offset).into()
 }
 
 pub(crate) fn bind_outer_column(
@@ -348,7 +449,7 @@ pub(crate) fn bind_outer_column(
     let mut parent = scope.query.and_then(|frame| frame.parent);
     let mut levels = 1;
     while let Some(current) = parent {
-        if current.location == ColumnScope::Having {
+        if current.location == ColumnScope::Having && !context.catalog_types {
             return Ok(None);
         }
         let binding = if context.unicode_column_names || location == ColumnScope::Order {
@@ -360,6 +461,14 @@ pub(crate) fn bind_outer_column(
             Ok(value) => return Ok(Some(Expr::OuterColumn { levels, value })),
             Err(LookupError::UnknownColumn(..)) => (),
             Err(error) => return Err(error.into()),
+        }
+        if let (true, [name], Some(builtins)) = (context.catalog_types, path, catalog.builtins()) {
+            if let Some(row) = using_row(current.namespace, name, levels, context)? {
+                return Ok(Some(row));
+            }
+            if let Some(row) = whole_row_at(current.namespace, name, builtins, levels)? {
+                return Ok(Some(row));
+            }
         }
         if let (false, [name]) = (context.catalog_types, path) {
             match output_column(current.namespace, name.as_text(), location)? {
@@ -392,9 +501,28 @@ pub(crate) fn bind_outer_column(
         levels += 1;
     }
     if qualified {
-        return Err(LookupError::MissingTable(qualified_name(qualifier, 0, context), None).into());
+        return Err(missing_from_entry(qualifier, scope, context));
     }
     let missing = missing.into();
+    if context.catalog_types && !qualified {
+        if let Some(name) = LookupError::missing(&missing) {
+            let mut matches = scope.tables.iter().filter(|t| t.columns.iter().any(|c|
+                t.requires_qualifier(c) && c.name == name));
+            if let Some(first) = matches.next() {
+                let mut report = crate::diagnostic::unknown_column(name);
+                let column = String::from_utf8_lossy(name);
+                if matches.next().is_some() {
+                    report.detail = Some(format!(r#"There are columns named "{column}", but they are in tables that cannot be referenced from this part of the query."#));
+                    report.hint = Some("Try using a table-qualified name.".into());
+                } else {
+                    let table = String::from_utf8_lossy(first.relation.visible_name());
+                    report.detail = Some(format!(r#"There is a column named "{column}" in table "{table}", but it cannot be referenced from this part of the query."#));
+                    report.hint = Some("To reference that column, you must use a table-qualified name.".into());
+                }
+                return Err(report.at_offset(path[0].span().start).into());
+            }
+        }
+    }
     if context.catalog_types && !context.view_definition && scope.query.is_some() && levels == 1 {
         if let Some(name) = LookupError::missing(&missing) {
             if let Some(hint) = crate::diagnostic::column_hint(name, scope.tables) {
@@ -435,6 +563,23 @@ fn bind_column_matching(
     location: ColumnScope,
     names_equal: &impl Fn(&[u8], &[u8]) -> bool,
 ) -> Result<ColumnRef, LookupError> {
+    let value = resolve_column(path, scope, context, location, names_equal)?;
+    match &value {
+        ColumnRef::Column(var) => scope.check_lateral(var.relation.0, path[0].span().start)?,
+        ColumnRef::Coalesced { .. } => {
+            if let Some(column) = scope.rows.into_iter().flatten().flatten().find(|c| c.value == value) {
+                let name = if path.len() == 1 { &b"unnamed_join"[..] } else { path[0].as_text() };
+                scope.check_named_lateral(column.source.0, path[0].span().start, Some(name))?;
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn resolve_column(
+    path: &[Node], scope: &Namespace<'_, '_>, context: BindingContext<'_>,
+    location: ColumnScope, names_equal: &impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<ColumnRef, LookupError> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
@@ -460,9 +605,7 @@ fn bind_column_matching(
             context,
         )
     };
-    if qualifier.is_empty() || matches!((scope.join_alias, qualifier),
-        (Some(alias), [q]) if names_equal(alias, q.as_text()))
-    {
+    if qualifier.is_empty() {
         if let Some(rows) = scope.rows {
             return unique(
                 rows.into_iter()
@@ -475,13 +618,37 @@ fn bind_column_matching(
             );
         }
     }
+    if let ([alias], Some(rows)) = (qualifier, scope.rows) {
+        let matches = |column: &&RowColumn| column.using_aliases.iter()
+            .any(|a| crate::table_name_matches(a, alias.as_text(), context));
+        let mut columns = rows.into_iter().flatten().filter(matches).peekable();
+        if columns.peek().is_some() {
+            return unique(columns.filter(|c| names_equal(&c.name, name)).map(|c| c.value.clone()),
+                diagnostic, location, Some(path[0].span().start)).map_err(|error| match error {
+                    LookupError::UnknownColumn(name, _, _) => LookupError::MissingField(name, path[0].span().start, None),
+                    other => other,
+                });
+        }
+    }
     if context.catalog_types && !qualifier.is_empty() {
         let table = qualified_table(qualifier, scope, context)?
             .ok_or_else(|| LookupError::UnknownColumn(diagnostic(), location, Some(path[0].span().start)))?;
         let value = unique(table.columns.iter().filter(|column| names_equal(&column.name, name))
             .map(|column| table.column_ref(column)), diagnostic, location, Some(path[0].span().start))
             .map_err(|error| match error {
-                LookupError::UnknownColumn(name, _, _) => LookupError::MissingField(name, path[0].span().start),
+                LookupError::UnknownColumn(full, _, _) => {
+                    let hint = if scope.query.is_some() && !context.view_definition {
+                        let visible = scope.tables.iter().filter(|t| scope.hidden_tables
+                            .is_none_or(|(start,end)| !(start..end).contains(&t.id.0)));
+                        crate::diagnostic::suggest_qualified(Some(table.relation.visible_name()), name,
+                            visible.flat_map(|t| t.columns.iter()
+                                .filter(|c| c.visibility == crate::ColumnVisibility::Visible)
+                                .map(move |c| (t.relation.visible_name(), c.name.as_slice()))))
+                    } else { None };
+                    LookupError::MissingField(full, path[0].span().start, hint)
+                }
+                LookupError::AmbiguousColumn(_, scope, offset) =>
+                    LookupError::AmbiguousColumn(name.to_vec(), scope, offset),
                 other => other,
             })?;
         return Ok(ColumnRef::Column(value));
@@ -491,11 +658,15 @@ fn bind_column_matching(
             .filter(|table| scope.hidden_tables.is_none_or(|(start, end)| {
                 !(start..end).contains(&table.id.0)
             }))
+            .filter(|table| !table.qualified_only || !qualifier.is_empty())
             .filter(|table| matches_qualifiers(qualifier, &table.relation, context))
             .flat_map(|table| {
                 table.columns.iter()
-                    .filter(move |column| names_equal(&column.name, name))
-                    .take(1)
+                    .filter(move |column| names_equal(&column.name, name)
+                        && (!qualifier.is_empty() || !table.requires_qualifier(column)))
+                    .take(if context.catalog_types && matches!(table.relation, crate::RangeTableEntry::Derived { .. }) {
+                        2
+                    } else { 1 })
                     .filter_map(move |column| {
                         let reference = table.column_ref(column);
                         if matches!(&table.relation, crate::RangeTableEntry::Generator { function_source: false, .. }) {
@@ -531,7 +702,121 @@ pub(crate) fn unique<T>(
         .next()
         .ok_or_else(|| LookupError::UnknownColumn(name(), location, offset))?;
     if matches.next().is_some() {
-        return Err(LookupError::AmbiguousColumn(name(), location));
+        return Err(LookupError::AmbiguousColumn(name(), location, offset));
     }
     Ok(first)
+}
+
+/// An explicit r.* in an expression selects the relation even if one of
+/// its columns has the same name. Preserve the level on each whole-row field.
+/// USING AS names the merged keys only. Keep their labels and bound
+/// expressions, including coalesced keys and nullable outer-join inputs.
+pub(crate) fn using_row(
+    scope: &Namespace<'_, '_>, alias: &Node, levels: usize, context: BindingContext<'_>,
+) -> error::Result<Option<Expr>> {
+    let name = alias.as_text();
+    let Some(rows) = scope.rows else { return Ok(None) };
+    let mut fields = Vec::new();
+    let mut operands = Vec::new();
+    for col in rows.into_iter().flatten() {
+        if !col.using_aliases.iter().any(|a| crate::table_name_matches(a, name, context)) { continue; }
+        scope.check_named_lateral(col.source.0, alias.span().start, Some(name))?;
+        fields.push((String::from_utf8(col.name.clone())?, col.value.descriptor().sql_type.clone()));
+        operands.push(if levels == 0 { Expr::Column(col.value.clone()) }
+            else { Expr::OuterColumn { levels, value: col.value.clone() } });
+    }
+    if fields.is_empty() { return Ok(None); }
+    Ok(Some(Expr::Call {
+        function: query::Function::Record, operands: operands.into(), sql: None, nullable: false,
+        return_type: sql_types::SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?,
+    }))
+}
+
+pub(crate) fn whole_row_at(
+    scope: &Namespace<'_, '_>, name: &Node, builtins: &dyn crate::catalog::Builtins, levels: usize,
+) -> error::Result<Option<Expr>> {
+    let Some(mut row) = crate::overload::whole_row(scope.tables, name.as_text(), builtins)? else { return Ok(None) };
+    if let Expr::Call { function: query::Function::WholeRow(range, _), .. } = &row {
+        scope.check_lateral(range.0, name.span().start)?;
+    }
+    if levels != 0 {
+        let Expr::Call { function: query::Function::WholeRow(_, depth), operands, .. } = &mut row else {
+            return Ok(None);
+        };
+        *depth = levels;
+        for field in operands {
+            let Expr::Column(value) = field else {return Ok(None)};
+            *field = Expr::OuterColumn { levels, value: value.clone() };
+        }
+    }
+    Ok(Some(row))
+}
+
+/// A non-lateral FROM item has no sibling namespace for name resolution.
+/// Only after lookup has failed, consult that namespace for diagnostics.
+/// Never suggest LATERAL for the target of UPDATE FROM or DELETE USING.
+pub(super) fn hidden_source(
+    error: error::Error,
+    query: &Node,
+    scope: &Namespace<'_, '_>,
+    context: BindingContext<'_>,
+    catalog: &impl crate::BindingCatalog,
+) -> error::Error {
+    use sql_error::{Diagnostic, LocatedDiagnostic, SqlState};
+    let offset = if let Some(report) = error.downcast_ref::<LocatedDiagnostic>() {
+        if !matches!(
+            report.diagnostic.state,
+            SqlState::UNDEFINED_COLUMN | SqlState::UNDEFINED_TABLE
+        ) {
+            return error;
+        }
+        report.offset
+    } else if let Some(
+        LookupError::UnknownColumn(_, _, Some(pos)) | LookupError::MissingTable(_, Some(pos)),
+    ) = error.downcast_ref::<LookupError>()
+    {
+        *pos
+    } else {
+        return error;
+    };
+    let Some(path) = query
+        .find_column_reference(|parts| parts.first().is_some_and(|p| p.span().start == offset))
+        .and_then(Node::column_path)
+    else {
+        return error;
+    };
+    let Ok(ColumnRef::Column(var)) =
+        resolve_column(path, scope, context, ColumnScope::From, &|a, b| {
+            catalog.identifier_names_equal(a, b)
+        })
+    else {
+        return error;
+    };
+    let Some(source) = scope.tables.iter().find(|t| t.id == var.relation) else {
+        return error;
+    };
+    let name = String::from_utf8_lossy(source.relation.visible_name());
+    let (mut report, kind) = if let [field] = path {
+        let mut report = crate::diagnostic::unknown_column(field.as_text());
+        let column = String::from_utf8_lossy(field.as_text());
+        report.detail = Some(format!(
+            r#"There is a column named "{column}" in table "{name}", but it cannot be referenced from this part of the query."#
+        ));
+        (report, "column")
+    } else {
+        let mut report = Diagnostic::error(
+            SqlState::UNDEFINED_TABLE,
+            format!(r#"invalid reference to FROM-clause entry for table "{name}""#),
+        );
+        report.detail = Some(format!(
+            r#"There is an entry for table "{name}", but it cannot be referenced from this part of the query."#
+        ));
+        (report, "table")
+    };
+    if !scope.write_target || var.relation.0 != 0 {
+        report.hint = Some(format!(
+            "To reference that {kind}, you must mark this subquery with LATERAL."
+        ));
+    }
+    report.at_offset(offset).into()
 }

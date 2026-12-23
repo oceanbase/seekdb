@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TABLE registered (name text primary key);
+SELECT EXISTS (SELECT 1 FROM registered WHERE name = 'one') AS present;
+INSERT INTO registered VALUES ('one');
+SELECT EXISTS (SELECT 1 / 0 FROM registered WHERE name = 'one') AS present;
+SELECT EXISTS (SELECT 1 FROM registered WHERE name = 'two') AS absent;
+SELECT EXISTS (SELECT 1) AS one_row, EXISTS (SELECT 1 LIMIT 0) AS no_rows;
+SELECT 10 AS value WHERE EXISTS (SELECT 1 FROM registered);
+SELECT 11 AS value WHERE NOT EXISTS (SELECT 1 FROM registered);
+EXPLAIN (VERBOSE, COSTS OFF) SELECT 10 AS value WHERE EXISTS (SELECT 1 FROM registered);
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) SELECT 11 AS value WHERE NOT EXISTS (SELECT 1 FROM registered);
+DROP TABLE registered;

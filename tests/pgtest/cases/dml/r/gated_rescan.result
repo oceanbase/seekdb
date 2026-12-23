@@ -1,0 +1,13 @@
+count	count	sum	sum
+42004	42000	147021000	7140000
+QUERY PLAN
+Nested Loop Left Join
+  ->  Nested Loop Left Join
+        Join Filter: (d.x > 0)
+        ->  Seq Scan on drivers d
+        ->  Materialize
+              ->  Seq Scan on palette p
+  ->  Materialize
+        ->  Seq Scan on colors
+count	count	sum	sum
+42004	42000	147021000	7140000

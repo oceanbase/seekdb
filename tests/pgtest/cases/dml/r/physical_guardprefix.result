@@ -1,0 +1,108 @@
+QUERY PLAN
+Insert on pg_temp.stocks
+  Output: stocks.id, stocks.price
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: stock_key
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1, "*VALUES*".column2, "*VALUES*".column3
+  SubPlan exists_1
+    ->  Index Only Scan using stock_folded on pg_temp.stocks s
+          Index Cond: (s.id = excluded.price)
+id	label	price
+1	a	7
+2	b	10
+3	c	20
+QUERY PLAN
+[{"Plan":{"Alias":"stocks","Async Capable":false,"Conflict Arbiter Indexes":["stock_key"],"Conflict Filter":"EXISTS(SubPlan exists_1)","Conflict Resolution":"UPDATE","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["stocks.id","stocks.price"],"Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2","\"*VALUES*\".column3"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Alias":"s","Index Cond":"(s.id = excluded.price)","Index Name":"stock_folded","Node Type":"Index Only Scan","Parent Relationship":"SubPlan","Relation Name":"stocks","Scan Direction":"Forward","Schema":"pg_temp","Subplan Name":"SubPlan exists_1"}],"Relation Name":"stocks","Schema":"pg_temp"}}]
+id	label	price
+1	a	7
+2	b	10
+3	c	20
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"stocks","Async Capable":false,"Conflict Arbiter Indexes":["stock_key"],"Conflict Filter":"EXISTS(SubPlan exists_1)","Conflict Resolution":"UPDATE","Conflicting Tuples":3,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["stocks.id","stocks.price"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2","\"*VALUES*\".column3"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":0.5,"Alias":"s","Index Cond":"(s.id = excluded.price)","Index Name":"stock_folded","Node Type":"Index Only Scan","Parent Relationship":"SubPlan","Relation Name":"stocks","Scan Direction":"Forward","Schema":"pg_temp","Subplan Name":"SubPlan exists_1"}],"Relation Name":"stocks","Rows Removed by Conflict Filter":2,"Schema":"pg_temp","Tuples Inserted":1}}]
+id	label	price
+1	a	2
+2	b	10
+3	c	20
+4	d	1
+QUERY PLAN
+Insert on pg_temp.stocks (actual rows=2.00 loops=1)
+  Output: stocks.id, stocks.price
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: stock_key
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  Rows Removed by Conflict Filter: 2
+  Tuples Inserted: 1
+  Conflicting Tuples: 3
+  ->  Values Scan on "*VALUES*" (actual rows=4.00 loops=1)
+        Output: "*VALUES*".column1, "*VALUES*".column2, "*VALUES*".column3
+  SubPlan exists_1
+    ->  Index Only Scan using stock_folded on pg_temp.stocks s (actual rows=0.50 loops=2)
+          Index Cond: (s.id = excluded.price)
+id	label	price
+1	a	2
+2	b	10
+3	c	20
+4	d	1
+id	price
+1	2
+4	1
+id	label	price
+1	a	2
+2	b	10
+3	c	20
+4	d	1
+QUERY PLAN
+Insert on pg_temp.stocks
+  Output: stocks.id, stocks.price
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: stock_key
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  ->  Result
+        Output: 5, 'e'::text, 1
+  SubPlan exists_1
+    ->  Index Only Scan using stock_folded on pg_temp.stocks s
+          Index Cond: (s.id = excluded.price)
+id	label	price
+1	a	7
+2	b	10
+3	c	20
+QUERY PLAN
+[{"Plan":{"Alias":"stocks","Async Capable":false,"Conflict Arbiter Indexes":["stock_key"],"Conflict Filter":"EXISTS(SubPlan exists_1)","Conflict Resolution":"UPDATE","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["stocks.id","stocks.price"],"Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["5","'e'::text","1"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Alias":"s","Index Cond":"(s.id = excluded.price)","Index Name":"stock_folded","Node Type":"Index Only Scan","Parent Relationship":"SubPlan","Relation Name":"stocks","Scan Direction":"Forward","Schema":"pg_temp","Subplan Name":"SubPlan exists_1"}],"Relation Name":"stocks","Schema":"pg_temp"}}]
+id	label	price
+1	a	7
+2	b	10
+3	c	20
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"stocks","Async Capable":false,"Conflict Arbiter Indexes":["stock_key"],"Conflict Filter":"EXISTS(SubPlan exists_1)","Conflict Resolution":"UPDATE","Conflicting Tuples":0,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["stocks.id","stocks.price"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["5","'e'::text","1"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":0,"Actual Rows":0,"Alias":"s","Index Cond":"(s.id = excluded.price)","Index Name":"stock_folded","Node Type":"Index Only Scan","Parent Relationship":"SubPlan","Relation Name":"stocks","Scan Direction":"Forward","Schema":"pg_temp","Subplan Name":"SubPlan exists_1"}],"Relation Name":"stocks","Rows Removed by Conflict Filter":0,"Schema":"pg_temp","Tuples Inserted":1}}]
+id	label	price
+1	a	7
+2	b	10
+3	c	20
+5	e	1
+QUERY PLAN
+Insert on pg_temp.stocks (actual rows=1.00 loops=1)
+  Output: stocks.id, stocks.price
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: stock_key
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  ->  Result (actual rows=1.00 loops=1)
+        Output: 5, 'e'::text, 1
+  SubPlan exists_1
+    ->  Index Only Scan using stock_folded on pg_temp.stocks s (never executed)
+          Index Cond: (s.id = excluded.price)
+id	label	price
+1	a	7
+2	b	10
+3	c	20
+5	e	1
+id	price
+5	1
+id	label	price
+1	a	7
+2	b	10
+3	c	20
+5	e	1

@@ -84,7 +84,7 @@ impl CatalogEdit<'_> {
             .lookup::<Attribute>(Oid(2658), &relation_name_key(old.attrelid, to))?
             .is_some()
         {
-            return Err(Error::DuplicateColumn);
+            return Err(Error::ColumnNameCollision(edit.owner.relname.clone(), to.into()));
         }
         let mut next = old.clone();
         next.attname = to.into();
@@ -142,7 +142,13 @@ impl CatalogEdit<'_> {
         &self,
         edit: AttributeEdit,
     ) -> Result<Option<(TabletId, std::num::NonZeroU64)>, Error> {
-        let class = edit.owner;
+        self.publish_column_revision(edit.owner)
+    }
+
+    pub(super) fn publish_column_revision(
+        &self,
+        class: Class,
+    ) -> Result<Option<(TabletId, std::num::NonZeroU64)>, Error> {
         if matches!(class.relkind.as_str(), "p" | "v") {
             let mut next = class.clone();
             next._revision = next._revision.checked_add(1).ok_or(Error::IdExhausted)?;

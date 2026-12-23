@@ -1,0 +1,16 @@
+--disable_query_log
+create temp table l(k int);
+create temp table r(a bigint,b bigint);
+insert into l values (1),(2),(3),(null);
+insert into r values (1,1),(1,2),(2,null),(null,2);
+vacuum l;
+vacuum r;
+explain (verbose, costs off) select * from l x left join lateral
+ (select * from r y where x.k=y.a) s on true;
+explain (verbose, costs off) select * from l x left join lateral
+ (select coalesce(x,x) from r y where x.k=y.a) s on true;
+explain (verbose, costs off) select * from l x, lateral
+ (select * from l y left join r z on y.k=z.a and x.k=z.b) s;
+explain (verbose, costs off) select * from r x left join lateral
+ (select y.a as left_key,z.a,greatest(x.a,y.a,z.a) as m from r y cross join r z) s
+ on x.b=s.left_key;

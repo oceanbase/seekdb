@@ -14,6 +14,7 @@
 
 //! Exact decimal arithmetic, SQL scalars and rows.
 
+pub mod array;
 pub mod decimal;
 pub mod order_key;
 pub mod record;
@@ -30,7 +31,15 @@ mod scalar_value_view;
 pub use decimal::{Decimal, DecimalError};
 pub use row::{Row, RowAccess};
 pub use scalar_value::ScalarValue;
-pub use scalar_value_view::{NullOrder, ScalarValueView, Truth};
+pub use scalar_value_view::{ByteStorage, NullOrder, ScalarValueView, Truth};
+
+/// PostgreSQL equality merges both signed zeros and all NaN payloads.
+/// Widen real values before comparison with double precision.
+pub fn float_key(value: f64) -> i64 {
+    if value == 0.0 { 0 }
+    else if value.is_nan() { f64::NAN.to_bits() as i64 }
+    else { value.to_bits() as i64 }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -76,20 +85,5 @@ pub fn write_postgres_float<T>(out: &mut impl std::fmt::Write, number: T) -> std
 where
     T: std::fmt::Display + std::fmt::LowerExp + Into<f64> + Copy,
 {
-    let value = number.into();
-    let fixed = if std::mem::size_of::<T>() == 4 {
-        f64::from(1e-4_f32)..1e6
-    } else {
-        1e-4..1e15
-    };
-    if value.is_infinite() {
-        return out.write_str(if value.is_sign_negative() { "-Infinity" } else { "Infinity" });
-    }
-    if value == 0.0 || value.is_nan() || fixed.contains(&value.abs()) {
-        return write!(out, "{number}");
-    }
-    let scientific = format!("{number:e}");
-    let (mantissa, exponent) = scientific.split_once('e').ok_or(std::fmt::Error)?;
-    let exponent = exponent.parse::<i32>().map_err(|_| std::fmt::Error)?;
-    write!(out, "{mantissa}e{exponent:+03}")
+    write!(out, "{}", sql_types::postgres::FloatText(number))
 }

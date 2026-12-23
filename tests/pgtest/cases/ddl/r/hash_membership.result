@@ -1,0 +1,14 @@
+Warnings:
+NOTICE	00000	return type tick is only a shell
+Warnings:
+NOTICE	00000	argument type tick is only a shell
+Warnings:
+NOTICE	00000	argument type tick is only a shell
+k	matched	missed
+10	f	t
+9	t	f
+NULL	NULL	NULL
+k	matched
+10	NULL
+9	NULL
+NULL	NULL

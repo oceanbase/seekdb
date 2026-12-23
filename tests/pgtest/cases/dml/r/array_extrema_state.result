@@ -1,0 +1,14 @@
+audit_high	audit_low
+{11,4}	{9,2}
+audit_high	audit_low
+{"(11,6)","(7,8)"}	{"(9,2)","(3,4)"}
+audit_high	audit_low
+{4,NULL}	{4}
+audit_high	audit_low
+{}	NULL
+audit_high	audit_low
+{plum}	{pear}
+audit_high	audit_low
+{3,4}	[0:1]={3,4}
+audit_high
+{t}

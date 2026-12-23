@@ -38,6 +38,7 @@ fn text_search(
             return Err(sql_error::syntax());
         }
     }
+    let copying = fields.contains_key("copy");
     let mut required = |key: &str| fields.remove(key).ok_or_else(sql_error::syntax);
     let internal = Oid(2281);
     let definition = match kind {
@@ -48,7 +49,11 @@ fn text_search(
             types: resolver.callback_oid(required("lextypes")?, "2281", internal)?,
         },
         SupportKind::Configuration => SupportDefinition::Configuration {
-            parser: resolver.support_oid(SupportKind::Parser, required("parser")?)?,
+            parser: if copying {
+                resolver.text_config_parser(required("copy")?)?
+            } else {
+                resolver.support_oid(SupportKind::Parser, required("parser")?)?
+            },
         },
         SupportKind::Template => SupportDefinition::Template {
             lexize: resolver.callback_oid(required("lexize")?, "2281 2281 2281 2281", internal)?,
@@ -58,9 +63,18 @@ fn text_search(
                 .transpose()?
                 .unwrap_or(Oid::INVALID),
         },
-        SupportKind::Dictionary => SupportDefinition::Dictionary {
-            template: resolver.support_oid(SupportKind::Template, required("template")?)?,
-        },
+        SupportKind::Dictionary => {
+            let template = resolver.support_oid(SupportKind::Template, required("template")?)?;
+            let mut options = Vec::new();
+            for (key, value) in std::mem::take(&mut fields) {
+                if !value.schema.is_empty() { return Err(sql_error::syntax()); }
+                options.push(format!("{key} = '{}'", value.table.replace('\'', "''")));
+            }
+            SupportDefinition::Dictionary {
+                template,
+                options: (!options.is_empty()).then(|| options.join(", ")),
+            }
+        }
         SupportKind::Conversion => return Err(sql_error::syntax()),
     };
     if !fields.is_empty() {
@@ -68,6 +82,8 @@ fn text_search(
     }
     Ok(definition)
 }
+
+mod aggregate;
 
 pub(super) fn execute(
     ddl: &Ddl<'_>,
@@ -77,6 +93,51 @@ pub(super) fn execute(
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
     let name = object(syntax.name)?;
+    if let SupportCommand::RenameAggregate(options, _) | SupportCommand::CommentAggregate(options, _) = &syntax.command {
+        use catalog::FunctionChange;
+        let types = aggregate::signature(resolver, options)?.inputs.into_iter()
+            .map(|ty| resolver.aggregate_type(ty)).collect::<Result<Vec<_>, _>>()?;
+        let oid = super::routine::resolve_routine(
+            resolver, name, &types, false, false, notices, parser::RoutineTarget::Aggregate, &[],
+        )?.ok_or_else(sql_error::invalid_row)?;
+        let (tag, change) = match syntax.command {
+            SupportCommand::RenameAggregate(_, dest) =>
+                ("ALTER AGGREGATE", FunctionChange::RenameAggregate(std::str::from_utf8(dest)?)),
+            SupportCommand::CommentAggregate(_, text) =>
+                ("COMMENT", FunctionChange::CommentAggregate(text.map(std::str::from_utf8).transpose()?)),
+            _ => unreachable!(),
+        };
+        ddl.alter_function(oid, change)?;
+        return Ok(tag);
+    }
+    if let SupportCommand::Aggregate(options, names) = &syntax.command {
+        let target = resolver.creation_target(name)?;
+        ddl.create_aggregate(target, aggregate::bind(resolver, options, names)?)?;
+        return Ok("CREATE AGGREGATE");
+    }
+    if let SupportCommand::Drop { if_exists, .. } = syntax.command {
+        if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+            super::missing_object("schema", name.schema, sql_error::SqlState::INVALID_SCHEMA_NAME, if_exists, notices)?;
+            return Ok("DROP");
+        }
+        let builtin = match syntax.kind {
+            b"access method" => Some(("DROP ACCESS METHOD", resolver.access_method_oid(name.table)?)),
+            b"language" => Some(("DROP LANGUAGE", resolver.language_oid(name.table)?)),
+            b"collation" => Some(("DROP COLLATION", resolver.collation_oid(
+                (!name.schema.is_empty()).then_some(name.schema), name.table,
+            )?)),
+            _ => None,
+        };
+        if let Some((tag, oid)) = builtin {
+            let kind = std::str::from_utf8(syntax.kind)?;
+            if oid.is_some() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST,
+                    format!("cannot drop {kind} {} because it is required by the database system", name.table)).into());
+            }
+            super::missing_object(kind, name.table, sql_error::SqlState::UNDEFINED_OBJECT, if_exists, notices)?;
+            return Ok(tag);
+        }
+    }
     let (kind, create, alter, drop) = match syntax.kind {
         b"conversion" => (
             SupportKind::Conversion,
@@ -111,6 +172,7 @@ pub(super) fn execute(
         _ => return Err(sql_error::syntax()),
     };
     let definition = match syntax.command {
+        SupportCommand::Aggregate(..) | SupportCommand::RenameAggregate(..) | SupportCommand::CommentAggregate(..) => unreachable!("aggregate options handled before support objects"),
         SupportCommand::Move(schema) => {
             let oid = resolver.support_oid(kind, name)?;
             ddl.transfer(
@@ -119,8 +181,15 @@ pub(super) fn execute(
             )?;
             return Ok(alter);
         }
-        SupportCommand::Drop { cascade } => {
-            let oid = resolver.support_oid(kind, name)?;
+        SupportCommand::Drop { cascade, if_exists } => {
+            let oid = match resolver.support_oid(kind, name) {
+                Ok(oid) => oid,
+                Err(catalog::Error::MissingMember(label, object)) if if_exists => {
+                    super::missing_object(label, &object, sql_error::SqlState::UNDEFINED_OBJECT, true, notices)?;
+                    return Ok(drop);
+                }
+                Err(error) => return Err(error.into()),
+            };
             let behavior = if cascade {
                 ddl::DropBehavior::Cascade
             } else {

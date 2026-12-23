@@ -1,0 +1,15 @@
+--disable_query_log
+SELECT encode('\x005c7f8081ff'::bytea,'hex') AS hex, encode('\x005c7f8081ff'::bytea,'base64') AS encoded;
+SELECT encode('\x005c8081ff414243'::bytea,'escape') AS escaped, length(encode(''::bytea,'base64')) AS empty_length;
+SELECT encode(NULL::bytea,'invalid') AS null_value, encode('abc'::bytea,NULL) AS null_format;
+SELECT encode('abc'::bytea,'HeX') AS mixed_case, encode('ab'::bytea,'BASE64') AS padded;
+CREATE TABLE payloads(id int PRIMARY KEY, value bytea);
+INSERT INTO payloads VALUES (1,'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234'),
+ (2,'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ12345'),
+ (3,'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ123456');
+SELECT id, length(encode(value,'base64')) AS bytes,
+       replace(encode(value,'base64'), E'\n','-') AS wrapped FROM payloads ORDER BY id;
+SELECT id, jsonb_build_object('value',replace(encode(value,'base64'), E'\n','')) AS data FROM payloads WHERE id=3;
+--error 22023
+SELECT encode('abc'::bytea, 'unknown');
+DROP TABLE payloads;

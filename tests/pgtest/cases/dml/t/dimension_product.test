@@ -1,0 +1,25 @@
+--disable_query_log
+begin;
+create temp table fact (n int,x int,y int);
+create temp table first_dim (k bigint,v int);
+create temp table second_dim (k bigint,v int);
+create temp table extra (a int);
+create temp table other (b int);
+insert into fact values (1,1,5),(2,2,7),(3,3,7),(4,null,7),(5,1,null);
+insert into first_dim values (1,3),(1,3),(2,4),(3,3),(null,3);
+insert into second_dim values (5,4),(7,4),(7,5),(null,4);
+insert into extra values (1);
+insert into other values (2);
+analyze fact;
+analyze first_dim;
+analyze second_dim;
+analyze extra;
+analyze other;
+select * from fact f join first_dim d on f.x=d.k, extra e, other o where e.a=f.x or o.b=f.x order by 1;
+select * from fact f join first_dim d on f.x=d.k, extra e, other o where f.x=(e.a+o.b);
+select * from fact f, first_dim a, second_dim b where f.x=a.k and f.y=b.k and a.v=3 and b.v=4 order by 1;
+insert into extra values (1),(3),(null);
+select * from fact f join first_dim d on f.x=d.k, extra e, other o where e.a=f.x or o.b=f.x order by 1,6 nulls last;
+delete from other;
+select * from fact f join first_dim d on f.x=d.k, extra e, other o where e.a=f.x or o.b=f.x;
+rollback;

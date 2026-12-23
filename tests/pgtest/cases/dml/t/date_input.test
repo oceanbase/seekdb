@@ -1,0 +1,21 @@
+--disable_query_log
+SET DateStyle TO 'ISO, MDY';
+SELECT date '12/11/04' AS slash, '05-Jul-68'::date AS summer, date 'July 8, 70' AS pivot, date 'January 2, 11 BC' AS bc;
+SET DateStyle TO 'ISO, DMY';
+SELECT date '12/11/04' AS slash, '05/06/2025'::date AS dmy, date '23 Mar 1997' AS spring;
+SET DateStyle TO 'ISO, YMD';
+SELECT date '12/11/04' AS slash, date '1994 23 Mar' AS spring, date '2000.060' AS leap, date '991231' AS compact;
+SELECT date 'J0' AS first, date '5874897-12-31' AS last, date '-infinity' AS early, date '+infinity' AS late;
+SELECT pg_input_is_valid('2024-02-29','date') AS leap, pg_input_is_valid('2023-02-29','date') AS common;
+SELECT message, hint, sql_error_code FROM pg_input_error_info('12/31/2020','date');
+--error 22008
+SELECT date '1900-02-29';
+--error 22008
+SELECT '5874898-01-01'::date;
+--error 22007
+SELECT date 'not-a-date';
+CREATE TABLE date_input_log (d date);
+INSERT INTO date_input_log VALUES ('0001-02-29 BC'),('infinity'),('-infinity'),('20311231');
+SELECT d, d::text AS rendered FROM date_input_log ORDER BY d;
+DROP TABLE date_input_log;
+RESET DateStyle;

@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TEMP TABLE data (i int, k text);
+INSERT INTO data VALUES (42,'ok'),(5,NULL);
+CREATE TEMP VIEW v AS SELECT * FROM data;
+SELECT (SELECT (a.*)::text) FROM v a ORDER BY 1;
+SELECT (SELECT (a.*)::text) FROM data a ORDER BY 1;
+SELECT (SELECT a::text) FROM v a ORDER BY 1;
+SELECT (a.*)::text FROM v a ORDER BY 1;
+--error 42601
+SELECT (SELECT a.*) FROM v a ORDER BY 1;
+SELECT (SELECT (a.*)::text) FROM (SELECT * FROM data) a ORDER BY 1;
+EXPLAIN (COSTS OFF) SELECT (1 = ANY(array_agg(i))) = ANY (SELECT false) FROM data;
+SELECT (1 = ANY(array_agg(i))) = ANY (SELECT false) FROM data;
+CREATE TEMP TABLE onefield (n int);
+INSERT INTO onefield VALUES(7),(8);
+CREATE TEMP TABLE pairfields (p int, q text);
+INSERT INTO pairfields VALUES(3,'z');
+SELECT (SELECT a.*) FROM onefield a ORDER BY 1;
+SELECT (SELECT (SELECT a.*)) FROM onefield a ORDER BY 1;
+SELECT (a.*) FROM pairfields a;
+SELECT (a.*)::text FROM pairfields a;
+SELECT (SELECT (a.*)::text) FROM pairfields a;
+SELECT (SELECT (a.*)::text) FROM pairfields a(p,a);
+CREATE TEMP TABLE lhs(value bigint);
+CREATE TEMP TABLE rhs(item text);
+--error 42883
+SELECT * FROM lhs WHERE value IN (SELECT item FROM rhs);
+--error 42883
+SELECT * FROM lhs WHERE value NOT IN (SELECT item FROM rhs);

@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE ct(i int PRIMARY KEY DEFERRABLE, j int UNIQUE DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE part(n int) PARTITION BY LIST(n);
+CREATE TABLE k PARTITION OF part FOR VALUES IN (1,2,3);
+ALTER TABLE part ADD CONSTRAINT uq UNIQUE(n) DEFERRABLE;
+CREATE TABLE k2 PARTITION OF part FOR VALUES IN (4,5);
+--kill
+--start
+SELECT tgrelid::regclass, rtrim(tgname,'0123456789') AS name, tgtype,
+       tgfoid::regproc, tgenabled, tgparentid=0 AS root, tgconstrrelid=0 AS local_key,
+       tgconstrindid::regclass, tgdeferrable, tginitdeferred
+  FROM pg_trigger
+ WHERE tgrelid IN ('ct'::regclass,'part'::regclass,'k'::regclass,'k2'::regclass)
+ ORDER BY tgrelid,tgname;
+SELECT relname,relhastriggers FROM pg_class WHERE relname IN ('ct','part','k','k2') ORDER BY relname;
+ALTER TABLE part DISABLE TRIGGER ALL;
+SELECT tgrelid::regclass,tgenabled FROM pg_trigger
+ WHERE tgrelid IN ('part'::regclass,'k'::regclass,'k2'::regclass) ORDER BY tgrelid;
+ALTER TABLE part DROP CONSTRAINT uq;
+SELECT count(*) FROM pg_trigger WHERE tgrelid='k'::regclass;
+DROP TABLE part,ct;

@@ -1,0 +1,10 @@
+indisvalid	indisready
+t	t
+id	first_dispatched_at
+1	NULL
+id	restored
+1	t
+id	legacy
+2	f
+3	t
+4	f

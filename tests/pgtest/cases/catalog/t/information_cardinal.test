@@ -1,0 +1,18 @@
+--disable_query_log
+select typname, typbasetype::regtype, typarray,typcollation from pg_type where typname='cardinal_number';
+select conname,pg_get_constraintdef(oid) from pg_constraint where contypid='information_schema.cardinal_number'::regtype;
+select 64::information_schema.cardinal_number as n, null::information_schema.cardinal_number as missing;
+--error 23514
+select (-1)::information_schema.cardinal_number;
+create type card_entry as (n information_schema.cardinal_number, label information_schema.character_data);
+create table card_values(id int primary key,n information_schema.cardinal_number);
+insert into card_values values (1,0),(2,64),(3,null);
+--error 23514
+insert into card_values values (4,-1);
+--kill
+--start
+--error 23514
+update card_values set n=-5 where id=1;
+select * from card_values order by id;
+drop table card_values;
+drop type card_entry;

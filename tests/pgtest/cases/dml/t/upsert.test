@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TABLE up_items (id int PRIMARY KEY, label text UNIQUE, n int NOT NULL CHECK(n>=0));
+INSERT INTO up_items VALUES (1,'a',10),(2,'b',20);
+INSERT INTO up_items AS t VALUES (1,'c',4),(3,'d',6) ON CONFLICT(id) DO UPDATE SET n = t.n + excluded.n;
+INSERT INTO up_items VALUES (4,'b',9) ON CONFLICT(label) DO UPDATE SET n = excluded.n;
+INSERT INTO up_items VALUES (5,'a',0) ON CONFLICT(label) DO NOTHING;
+SELECT * FROM up_items ORDER BY id;
+--error 42P10
+INSERT INTO up_items VALUES (5,'c',9) ON CONFLICT(n) DO NOTHING;
+-- Index inference does not create a stored index expression.
+--error 42P10
+INSERT INTO up_items VALUES (5,'c',9) ON CONFLICT ((random())) DO NOTHING;
+INSERT INTO up_items VALUES (1,'c',9) ON CONFLICT (id) WHERE now() IS NOT NULL DO NOTHING;
+--error 23505
+INSERT INTO up_items VALUES (5,'a',9) ON CONFLICT(id) DO UPDATE SET n = excluded.n;
+--error 23514
+INSERT INTO up_items VALUES (1,'a',-1) ON CONFLICT(id) DO NOTHING;
+--error 21000
+INSERT INTO up_items VALUES (1,'x',11),(1,'y',12) ON CONFLICT(id) DO UPDATE SET n = excluded.n;
+--error 21000
+INSERT INTO up_items VALUES (7,'x',11),(7,'y',12) ON CONFLICT(id) DO UPDATE SET n = excluded.n;
+SELECT * FROM up_items ORDER BY id;
+CREATE TABLE up_total (bucket int, label text, n bigint, PRIMARY KEY(bucket,label));
+INSERT INTO up_total VALUES (1,'a',0);
+WITH chosen AS (SELECT id,label,n FROM up_items)
+INSERT INTO up_total AS d (bucket,label,n) SELECT id,label,n FROM chosen ON CONFLICT(label,bucket) DO UPDATE SET n = excluded.n;
+SELECT * FROM up_total ORDER BY bucket;
+BEGIN;
+INSERT INTO up_total VALUES(2,'b',777) ON CONFLICT(bucket,label) DO UPDATE SET n=excluded.n;
+SELECT * FROM up_total ORDER BY bucket;
+ROLLBACK;
+SELECT * FROM up_total ORDER BY bucket;
+DROP TABLE up_total;
+DROP TABLE up_items;

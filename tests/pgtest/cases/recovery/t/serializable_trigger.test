@@ -1,0 +1,52 @@
+--disable_query_log
+CREATE TABLE seats(id int PRIMARY KEY, reserved bool NOT NULL);
+CREATE TABLE bookings(id int PRIMARY KEY);
+INSERT INTO seats VALUES(1,false),(2,false);
+--delimiter //
+CREATE FUNCTION reserve_seat() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE used int;
+BEGIN
+  SELECT count(*) INTO used FROM seats WHERE reserved;
+  IF used = 0 THEN
+    UPDATE seats SET reserved=true WHERE id=NEW.id;
+    RETURN NEW;
+  END IF;
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER booking BEFORE INSERT ON bookings FOR EACH ROW EXECUTE FUNCTION reserve_seat();
+--connect peer
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+INSERT INTO bookings VALUES(1);
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+INSERT INTO bookings VALUES(2);
+--switch peer
+COMMIT;
+--switch default
+--error 40001
+COMMIT;
+--disconnect peer
+--kill
+--start
+SELECT id FROM bookings;
+SELECT id,reserved FROM seats ORDER BY id;
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+DELETE FROM bookings;
+UPDATE seats SET reserved=false;
+INSERT INTO bookings VALUES(2);
+SELECT id FROM bookings;
+--kill
+--start
+SELECT id FROM bookings;
+SELECT id,reserved FROM seats ORDER BY id;
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+INSERT INTO bookings VALUES(2);
+COMMIT;
+--shutdown
+--start
+SELECT id FROM bookings;
+SELECT id,reserved FROM seats ORDER BY id;
+DROP TABLE bookings,seats;
+DROP FUNCTION reserve_seat();

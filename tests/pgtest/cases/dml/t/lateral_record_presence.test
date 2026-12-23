@@ -1,0 +1,10 @@
+--disable_query_log
+create temp table flags(k int);
+insert into flags values (1),(2);
+create temp table payload(x int);
+insert into payload values (null);
+select row(2,3) as r union all select null;
+select null as r union all select row(2,3);
+select f.k,s.r from flags f left join (payload a cross join payload b) j on f.k=1, lateral(select j union all select null) s(r);
+select f.k,s.r from flags f left join (payload a cross join payload b) j on f.k=1, lateral(select * from ((select j offset 0) union all select null) u) s(r);
+select f.k,s.r from flags f left join (payload a cross join payload b) j on f.k=1, lateral(select j union all select j) s(r);

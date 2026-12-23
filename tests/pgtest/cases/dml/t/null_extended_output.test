@@ -1,0 +1,21 @@
+--disable_query_log
+create temp table vals (id int, n text);
+create temp table optional(id int primary key);
+create temp table preserved (k int);
+create temp table drivers (num int);
+insert into vals values (1,'foo'),(2,'bar');
+insert into preserved values (1),(2),(3);
+insert into drivers values (13),(21);
+explain (verbose, costs off)
+select v.n from (select n, 'tag'::text as label from vals left join optional using(id)) v right join preserved p on null
+where v.label>=v.label;
+select v.n from (select n, 'tag'::text as label from vals left join optional using(id)) v right join preserved p on null
+where v.label>=v.label;
+select v.n, v.label, p.k from (select n, 'tag'::text as label from vals left join optional using(id)) v right join preserved p on null
+where v.label is null order by p.k;
+select d.num, p.k, v.n, v.label from drivers d
+join ((select n, 1 as label from vals left join optional using(id)) v right join preserved p on null)
+on p.k=v.label or p.k=2 order by d.num;
+select d.num, p.k, v.n, v.label from drivers d
+join ((select n, 1 as label from vals left join optional using(id)) v right join preserved p on false)
+on p.k=v.label or d.num=21 order by p.k;

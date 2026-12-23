@@ -24,7 +24,7 @@ use sql_types::SqlType;
 use super::{Lowering, LoweringError};
 
 pub struct WriteColumn {
-    pub primary: bool,
+    pub key_position: Option<usize>,
     pub id: u64,
     pub sql_type: SqlType,
     pub default: ColumnDefault,
@@ -54,7 +54,7 @@ pub fn generate_write(
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
     let operation = match write {
-        BoundWrite::Insert(rows) => {
+        BoundWrite::Insert { rows, on_conflict_do_nothing } => {
             let mut compiled = Vec::with_capacity(rows.len());
             for row in rows {
                 let mut row = row
@@ -70,13 +70,13 @@ pub fn generate_write(
                 }
                 compiled.push(row);
             }
-            WriteOperation::Insert(compiled)
+            WriteOperation::Insert { rows: compiled, on_conflict_do_nothing }
         }
         BoundWrite::Update {
             filter,
             assignments,
         } => {
-            let rows = select_rows(&mut lowering, &filter, selection)?;
+            let rows = select_rows(&mut lowering, &filter, selection, columns)?;
             let updates = assignments
                 .into_iter()
                 .map(|assignment| lower(&mut lowering, columns, assignment))
@@ -87,7 +87,7 @@ pub fn generate_write(
             }
         }
         BoundWrite::Delete { filter } => {
-            WriteOperation::Delete(select_rows(&mut lowering, &filter, selection)?)
+            WriteOperation::Delete(select_rows(&mut lowering, &filter, selection, columns)?)
         }
     };
     Ok(LoweredWrite {
@@ -100,12 +100,19 @@ fn select_rows(
     lowering: &mut Lowering<'_>,
     filter: &[query::Predicate],
     selection: PrimaryKeySelection,
+    columns: &[WriteColumn],
 ) -> Result<WriteRows, LoweringError> {
+    let point = if matches!(selection, PrimaryKeySelection::Full) && !filter.is_empty() {
+        let mut ordered = columns.iter().filter_map(|column| Some((column.key_position?, column))).collect::<Vec<_>>();
+        ordered.sort_unstable_by_key(|&(position, _)| position);
+        crate::access::point_arguments(filter, ordered.iter().map(|(_, c)| (c.id, &c.sql_type)))
+    } else { None };
     let condition = filter
         .iter()
         .map(|test| lowering.predicate(test))
         .collect::<Result<_, _>>()?;
     Ok(WriteRows {
+        point,
         selection,
         condition,
     })
@@ -143,19 +150,28 @@ fn lower(
     let column = &columns[slot];
     let value = match assignment.value {
         AssignmentValue::Default => lower_default(lowering, column)?,
-        AssignmentValue::ArrayElements { ranks, inputs } => {
-            let ty = assignment.target_type.base_type().oid();
-            let element = ty.array_element().ok_or(LoweringError::Unsupported)?;
-            let mut inputs = inputs.iter();
-            let mut changes = Vec::with_capacity(ranks.len());
-            for rank in ranks {
-                let keys = inputs.by_ref().take(rank)
-                    .map(|key| lowering.assignment(key, sql_types::Oid::INT4.sql_type()))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let value = inputs.next().ok_or(LoweringError::Unsupported)?;
-                changes.push((keys, lowering.assignment(value, element.sql_type())?));
-            }
-            WriteValue::ArrayElements { ty, changes }
+        AssignmentValue::Partial(edits) => {
+            use sql_types::postgres::{AssignmentStep, PartialAssignment};
+            let changes = edits.into_iter().map(|edit| {
+                let path = edit.path.into_iter().map(|step| Ok(match step {
+                    AssignmentStep::Field { slot, fields } => AssignmentStep::Field { slot, fields },
+                    AssignmentStep::Jsonb { bounds } => AssignmentStep::Jsonb {
+                        bounds: bounds.iter().map(|key| lowering.expression(key)).collect::<Result<_, _>>()?,
+                    },
+                    AssignmentStep::Subscripts { array, spec, bounds } => AssignmentStep::Subscripts {
+                        array, spec,
+                        bounds: bounds.iter().map(|key| lowering.assignment(key, sql_types::Oid::INT4.sql_type()))
+                            .collect::<Result<_, _>>()?,
+                    },
+                    AssignmentStep::Element { array, index } => AssignmentStep::Element {
+                        array,
+                        index: lowering.assignment(&index, sql_types::Oid::INT4.sql_type())?,
+                    },
+                })).collect::<Result<_, LoweringError>>()?;
+                let value = lowering.assignment(&edit.value, edit.target.base_type().clone())?;
+                Ok(PartialAssignment { path, target: edit.target, value })
+            }).collect::<Result<_, LoweringError>>()?;
+            WriteValue::Partial(changes)
         }
         AssignmentValue::Scalar(expr) => WriteValue::Expression(column.assignment(lowering, &expr, assignment.target_type)?),
     };

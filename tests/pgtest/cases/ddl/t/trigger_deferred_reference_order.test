@@ -1,0 +1,49 @@
+--disable_query_log
+create table ref_parent(i int primary key);
+create table ref_child(i int primary key constraint ref_fk references ref_parent(i) deferrable initially deferred);
+--delimiter //
+create function ref_repair() returns trigger language plpgsql as $$
+begin
+ if tg_op='INSERT' then
+  insert into ref_parent values(new.i);
+ else
+  delete from ref_child where i=old.i;
+ end if;
+ return null;
+end; $$//
+--delimiter ;
+create constraint trigger "A" after insert on ref_child deferrable initially deferred for each row execute function ref_repair();
+begin;
+insert into ref_child values(1);
+select * from ref_parent order by 1;
+commit;
+select * from ref_parent order by 1;
+alter trigger "A" on ref_child rename to z;
+begin;
+insert into ref_child values(2);
+--error 23503
+commit;
+select * from ref_parent order by 1;
+begin;
+insert into ref_child values(3);
+set constraints "A" immediate;
+select * from ref_parent order by 1;
+commit;
+begin;
+insert into ref_child values(4);
+--error 23503
+set constraints all immediate;
+rollback;
+create constraint trigger "A" after delete on ref_parent deferrable initially deferred for each row execute function ref_repair();
+begin;
+delete from ref_parent where i=1;
+commit;
+select * from ref_child order by 1;
+alter trigger "A" on ref_parent rename to z;
+begin;
+delete from ref_parent where i=3;
+--error 23503
+commit;
+select * from ref_child order by 1;
+drop table ref_child,ref_parent;
+drop function ref_repair();

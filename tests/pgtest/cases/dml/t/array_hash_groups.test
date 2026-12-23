@@ -1,0 +1,12 @@
+--disable_query_log
+EXPLAIN (COSTS OFF) SELECT x FROM (VALUES (ARRAY[1,2]),(ARRAY[1,3])) a(x) UNION SELECT y FROM (VALUES (ARRAY[1,2]),(ARRAY[1,4])) b(y);
+SELECT x FROM (VALUES (ARRAY[1,2]),(ARRAY[1,3])) a(x) UNION SELECT y FROM (VALUES (ARRAY[1,2]),(ARRAY[1,4])) b(y);
+EXPLAIN (COSTS OFF) SELECT x FROM (VALUES (ARRAY[1,2]),(ARRAY[1,3])) a(x) INTERSECT SELECT y FROM (VALUES (ARRAY[1,2]),(ARRAY[1,4])) b(y);
+SELECT x FROM (VALUES (ARRAY[1,2]),(ARRAY[1,3])) a(x) INTERSECT SELECT y FROM (VALUES (ARRAY[1,2]),(ARRAY[1,4])) b(y);
+SELECT x FROM (VALUES (ARRAY[1,2]),(ARRAY[1,3])) a(x) EXCEPT SELECT y FROM (VALUES (ARRAY[1,2]),(ARRAY[1,4])) b(y);
+SELECT v FROM (VALUES ('[0:1]={1,NULL}'::int[]), ('{1,NULL}'::int[]), ('{01,NULL}'::int[]), (NULL)) t(v)
+INTERSECT ALL SELECT k FROM (VALUES ('{1,NULL}'::int[]), ('[0:1]={1,NULL}'::int[]), (NULL)) s(k) ORDER BY 1;
+SELECT count(*) FROM (SELECT ARRAY[i,i%3] FROM generate_series(-200,200) g(i) UNION SELECT ARRAY[i,i%3] FROM generate_series(0,300) g(i)) s;
+SET enable_hashagg TO off;
+EXPLAIN (COSTS OFF) SELECT '123'::xid UNION SELECT '123'::xid;
+RESET enable_hashagg;

@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TEMP TABLE docs (id int, v jsonb);
+INSERT INTO docs VALUES (1,NULL),(2,'{}'),(3,'[]');
+UPDATE docs SET v['1']['0']['k']='123456789123456789123456789.00' WHERE id=1;
+UPDATE docs SET v['list'][3]['item']='true' WHERE id=2;
+UPDATE docs SET v[3]['nested']['k']=NULL WHERE id=3;
+SELECT id,v FROM docs ORDER BY id;
+SELECT v['1'][0]['k'],v['list'][-1]['item'],v[3]['nested']['k'] IS NULL FROM docs ORDER BY id;
+UPDATE docs SET v['list'][-1]['item']='false' WHERE id=2;
+--error 22023
+UPDATE docs SET v['list'][0]['v']='2' WHERE id=2;
+--error 22004
+UPDATE docs SET v[NULL]='3' WHERE id=1;
+--error 22023
+UPDATE docs SET v[-10]='null' WHERE id=3;
+--error 22P02
+UPDATE docs SET v['oops']='4' WHERE id=3;
+SELECT id,v FROM docs ORDER BY id;
+SELECT ('{"0": 9, "a": [12]}'::jsonb)[0], ('[5]'::jsonb)['-1'];
+--error 42804
+SELECT ('1'::jsonb)[true];
+--error 42804
+SELECT ('1'::jsonb)[2::bigint];
+CREATE TEMP VIEW extracted AS SELECT id, v['list'][3]['item'] AS leaf FROM docs;
+SELECT * FROM extracted ORDER BY id;
+DROP VIEW extracted;
+DROP TABLE docs;
+--error 42804
+SELECT ('[1,2]'::jsonb)[1:2];

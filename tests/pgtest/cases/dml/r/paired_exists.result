@@ -1,0 +1,64 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (seeds.id = marks.id)
+  ->  Nested Loop
+        Join Filter: (marks.id = candidates_1.id)
+        ->  Nested Loop Semi Join
+              ->  Nested Loop
+                    ->  HashAggregate
+                          Group Key: marks.id
+                          ->  Nested Loop
+                                ->  Seq Scan on extras
+                                ->  Materialize
+                                      ->  Bitmap Heap Scan on marks
+                                            Recheck Cond: (flag = 1)
+                                            ->  Bitmap Index Scan on marks_flag_id_idx
+                                                  Index Cond: (flag = 1)
+                    ->  Index Only Scan using candidates_id_idx on candidates
+                          Index Cond: (id = marks.id)
+              ->  Nested Loop
+                    ->  Index Only Scan using marks_flag_id_idx on marks marks_1
+                          Index Cond: ((flag = 2) AND (id = marks.id))
+                    ->  Seq Scan on extras extras_1
+        ->  Index Only Scan using candidates_id_idx on candidates candidates_1
+              Index Cond: (id = candidates.id)
+  ->  Materialize
+        ->  Seq Scan on seeds
+QUERY PLAN
+Nested Loop (actual rows=2.00 loops=1)
+  Join Filter: (seeds.id = marks.id)
+  Rows Removed by Join Filter: 4
+  ->  Nested Loop (actual rows=1.00 loops=1)
+        Join Filter: (marks.id = candidates_1.id)
+        ->  Nested Loop Semi Join (actual rows=1.00 loops=1)
+              ->  Nested Loop (actual rows=2.00 loops=1)
+                    ->  HashAggregate (actual rows=3.00 loops=1)
+                          Group Key: marks.id
+                          ->  Nested Loop (actual rows=6.00 loops=1)
+                                ->  Seq Scan on extras (actual rows=2.00 loops=1)
+                                ->  Materialize (actual rows=3.00 loops=2)
+                                      ->  Bitmap Heap Scan on marks (actual rows=3.00 loops=1)
+                                            Recheck Cond: (flag = 1)
+                                            ->  Bitmap Index Scan on marks_flag_id_idx (actual rows=3.00 loops=1)
+                                                  Index Cond: (flag = 1)
+                    ->  Index Only Scan using candidates_id_idx on candidates (actual rows=0.67 loops=3)
+                          Index Cond: (id = marks.id)
+              ->  Nested Loop (actual rows=1.00 loops=2)
+                    ->  Index Only Scan using marks_flag_id_idx on marks marks_1 (actual rows=0.50 loops=2)
+                          Index Cond: ((flag = 2) AND (id = marks.id))
+                    ->  Seq Scan on extras extras_1 (actual rows=2.00 loops=1)
+        ->  Index Only Scan using candidates_id_idx on candidates candidates_1 (actual rows=1.00 loops=1)
+              Index Cond: (id = candidates.id)
+  ->  Materialize (actual rows=6.00 loops=1)
+        ->  Seq Scan on seeds (actual rows=6.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Join Filter":"(seeds.id = marks.id)","Join Type":"Inner","Node Type":"Nested Loop","Output":["seeds.id","seeds.payload","candidates_1.id","candidates.id"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Inner Unique":true,"Join Filter":"(marks.id = candidates_1.id)","Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Semi","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["marks.id","candidates.id","2"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Group Key":["marks.id"],"Node Type":"Aggregate","Output":["marks.id"],"Parent Relationship":"Outer","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"extras","Node Type":"Seq Scan","Output":["extras.x"],"Parent Relationship":"Outer","Relation Name":"extras","Schema":"pg_temp"},{"Actual Loops":2,"Actual Rows":3.0,"Node Type":"Materialize","Output":["marks.id"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"marks","Node Type":"Bitmap Heap Scan","Output":["marks.id"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Index Cond":"(marks.flag = 1)","Index Name":"marks_flag_id_idx","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"(marks.flag = 1)","Relation Name":"marks","Schema":"pg_temp"}]}]}],"Strategy":"Hashed"},{"Actual Loops":3,"Actual Rows":0.6666666666666666,"Alias":"candidates","Index Cond":"(candidates.id = marks.id)","Index Name":"candidates_id_idx","Node Type":"Index Only Scan","Output":["candidates.id"],"Parent Relationship":"Inner","Relation Name":"candidates","Scan Direction":"Forward","Schema":"pg_temp"}]},{"Actual Loops":2,"Actual Rows":1.0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["marks_1.flag","marks_1.id","extras_1.x"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":0.5,"Alias":"marks_1","Index Cond":"((marks_1.flag = 2) AND (marks_1.id = marks.id))","Index Name":"marks_flag_id_idx","Node Type":"Index Only Scan","Output":["marks_1.flag","marks_1.id"],"Parent Relationship":"Outer","Relation Name":"marks","Scan Direction":"Forward","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":2.0,"Alias":"extras_1","Node Type":"Seq Scan","Output":["extras_1.x"],"Parent Relationship":"Inner","Relation Name":"extras","Schema":"pg_temp"}]}]},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"candidates_1","Index Cond":"(candidates_1.id = candidates.id)","Index Name":"candidates_id_idx","Node Type":"Index Only Scan","Output":["candidates_1.id"],"Parent Relationship":"Inner","Relation Name":"candidates","Scan Direction":"Forward","Schema":"pg_temp"}],"Rows Removed by Join Filter":0.0},{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Materialize","Output":["seeds.id","seeds.payload"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"seeds","Node Type":"Seq Scan","Output":["seeds.id","seeds.payload"],"Parent Relationship":"Outer","Relation Name":"seeds","Schema":"pg_temp"}]}],"Rows Removed by Join Filter":4.0}}]
+id	payload	id	id
+5	55	5	5
+5	66	5	5
+id	payload	id	id
+id	payload	id	id
+id	payload	id	id
+id	payload	id	id
+5	55	5	5
+5	66	5	5

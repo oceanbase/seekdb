@@ -1,0 +1,51 @@
+--disable_query_log
+CREATE TABLE rel(a int) PARTITION BY LIST(a);
+CREATE TABLE leaf PARTITION OF rel FOR VALUES IN (1);
+CREATE TABLE linked(a int);
+CREATE TABLE audit(a int);
+CREATE ROLE maker;
+GRANT TRIGGER ON rel TO maker;
+--delimiter //
+CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit VALUES(NEW.a);
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+SET ROLE maker;
+--error 42501
+CREATE CONSTRAINT TRIGGER ct AFTER INSERT ON rel FROM linked FOR EACH ROW EXECUTE FUNCTION f();
+RESET ROLE;
+GRANT TRIGGER ON linked TO maker;
+SET ROLE maker;
+--error 42501
+CREATE CONSTRAINT TRIGGER ct AFTER INSERT ON rel FROM linked FOR EACH ROW EXECUTE FUNCTION f();
+RESET ROLE;
+SELECT count(*) FROM pg_trigger WHERE tgname='ct';
+GRANT TRIGGER ON leaf TO maker;
+SET ROLE maker;
+CREATE CONSTRAINT TRIGGER ct AFTER INSERT ON rel FROM linked DEFERRABLE INITIALLY DEFERRED ENFORCED FOR EACH ROW EXECUTE FUNCTION f();
+RESET ROLE;
+CREATE TABLE late PARTITION OF rel FOR VALUES IN (2);
+CREATE CONSTRAINT TRIGGER selfref AFTER UPDATE ON linked FROM linked FOR EACH ROW EXECUTE FUNCTION f();
+--kill
+--start
+SELECT t.tgrelid::regclass,t.tgconstrrelid::regclass,c.conrelid::regclass,c.confrelid::regclass,pg_get_triggerdef(t.oid)
+  FROM pg_trigger t JOIN pg_constraint c ON c.oid=t.tgconstraint WHERE t.tgname='ct' ORDER BY t.tgrelid::regclass::text;
+SELECT count(*) FROM pg_depend WHERE classid='pg_trigger'::regclass AND refobjid='linked'::regclass AND deptype='a';
+BEGIN;
+INSERT INTO rel VALUES(1),(2);
+SELECT count(*) FROM audit;
+COMMIT;
+SELECT * FROM audit ORDER BY a;
+DROP TABLE linked;
+--kill
+--start
+SELECT count(*) FROM pg_trigger WHERE tgname IN ('ct','selfref');
+SELECT count(*) FROM pg_constraint WHERE conname IN ('ct','selfref');
+INSERT INTO rel VALUES (1);
+SELECT count(*) FROM audit;
+DROP TABLE rel,audit;
+DROP FUNCTION f();
+DROP ROLE maker;

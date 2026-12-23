@@ -13,13 +13,13 @@ n
 -1
 n
 1
-id	label
-4	one
-7	two
 n
 -3
 n
 -5
+id	label
+4	one
+7	two
 Warnings:
 NOTICE	00000	drop cascades to default value for column id of table events
 atthasdef

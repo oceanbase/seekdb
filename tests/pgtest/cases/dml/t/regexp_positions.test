@@ -1,0 +1,21 @@
+--disable_query_log
+select regexp_count('水abc日ABC水', 'abc', 3, 'i') as count_after, regexp_count('水abc','^a',2) as anchored;
+select regexp_instr('水abc日abc','(a)(bc)',2,2,0,'',2) as pos, regexp_instr('水abc日abc','(a)(bc)',2,2,1,'',2) as after_pos;
+select regexp_substr('水abc日ABC','(a)(b.)',2,2,'i',2) as part, regexp_substr('a','a(b)?',1,1,'',1) as absent;
+select regexp_replace('ab ab ab','(a)b','\1x',2,1,'g') as second, regexp_replace('éaa','a','b',2,0) as both;
+select regexp_like('X' || chr(10) || 'z', '^z', 'm') as multiline, regexp_like('a.b','a.b','q') as literal;
+select regexp_count('甲乙','') as empty_hits, regexp_count('甲','',3) as past_end, regexp_instr('a','a(b)?',1,1,0,'',1) as no_group;
+select regexp_split_to_array('a  日','\s*') as chars, regexp_split_to_array(',x,,',',') as empty_fields;
+select token, length(token) from regexp_split_to_table('é日','') as token;
+--error 22023
+select regexp_instr('abc','.',1,1,2);
+--error 22023
+select regexp_substr('abc','.',2,0);
+--error 22023
+select regexp_replace('abc','.','z','2');
+--error 22023
+select regexp_like('abc','.','g');
+--error 22023
+select regexp_split_to_table('abc','b','g');
+--error 2201B
+select regexp_count('abc','a{3,2}');

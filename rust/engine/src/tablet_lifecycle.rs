@@ -115,6 +115,28 @@ impl StorageEngine {
         Ok(())
     }
 
+    /// Allow the deferred worker to group row-only commits. This engine
+    /// publishes a decision only after WAL flush, so even a caller permitting
+    /// asynchronous durability must wait for publication before acknowledging.
+    pub fn commit_grouped(&self, tx: &Transaction) -> Result<u64, Error> {
+        let (send, recv) = std::sync::mpsc::sync_channel(1);
+        let submitted = self.engine.submit_row_commit(&tx.0, move |outcome| {
+            let _ = send.send(outcome);
+        }).map_err(Error::transaction)?;
+        if !submitted {
+            // No ownership transfer for DDL, read-only transactions, large
+            // batches or a full queue. Use normal admission exactly once.
+            return self.commit(tx);
+        }
+        match recv.recv() {
+            Ok(Ok(transaction::Outcome::Committed { version })) => Ok(version),
+            Ok(Err(error)) => Err(Error::transaction(error)),
+            _ => Err(Error::transaction(transaction::Error::Outcome(
+                error::transaction::Failure::CommitUnknown,
+            ))),
+        }
+    }
+
     /// Commit a transaction and install its durable storage effects before visibility.
     pub fn commit(&self, tx: &Transaction) -> Result<u64, Error> {
         match self.engine.commit_with_storage(&tx.0).map_err(Error::transaction)? {
@@ -155,7 +177,7 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
                 if ids.iter().any(|id| id.0 <= METADATA_TABLET.0) {
                     return Err(Error::InvalidTabletEffect);
                 }
-                tablets.register_batch(&ids).map_err(Error::Tablet)?;
+                tablets.register_logical(&ids).map_err(Error::Tablet)?;
             }
             // The transaction engine publishes retirement at the commit version.
             EffectKind::DropTablets => {
@@ -167,7 +189,7 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
             EffectKind::External(_) => tablets
                 .install_tablet_effect(effect, version, lsn, &mut source_rows)
                 .map_err(Error::Tablet)?,
-            EffectKind::WriteSchema | EffectKind::DdlSignal | EffectKind::SnapshotRetention
+            EffectKind::RowIdBound | EffectKind::WriteSchema | EffectKind::DdlSignal | EffectKind::SnapshotRetention
                 | EffectKind::WriteReservation | EffectKind::ObjectLocks => {}
         }
     }

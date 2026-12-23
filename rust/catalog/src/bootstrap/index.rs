@@ -48,6 +48,26 @@ const MEMBERS: &[([Oid; 2], [u32; 5])] = &[
     ([Oid::INT4, Oid::INT2], [10020, 10021, 10022, 10023, 10024]),
 ];
 
+pub(super) fn comparison_links(name: OperatorName, left: Oid, right: Oid) -> (Oid, Oid, i64) {
+    use Comparison::*;
+    let OperatorName::Comparison(op) = name else { return (Oid::INVALID, Oid::INVALID, 0) };
+    let (commuted, negated) = match op {
+        Eq => (Eq, Ne),
+        Ne => (Ne, Eq),
+        Lt => (Gt, Ge),
+        Le => (Ge, Gt),
+        Gt => (Lt, Le),
+        Ge => (Le, Lt),
+        NullSafeEq => return (Oid::INVALID, Oid::INVALID, 0),
+    };
+    let find = |cmp, args: [Oid; 2]| OPERATORS.iter()
+        .find(|entry| matches!(entry.name, OperatorName::Comparison(c) if c == cmp)
+            && entry.procedure.args == args)
+        .map_or(Oid::INVALID, |entry| entry.oid);
+    let merge = op == Eq && MEMBERS.iter().any(|(types, _)| *types == [left, right]);
+    (find(commuted, [right, left]), find(negated, [left, right]), merge.into())
+}
+
 pub(super) fn members() -> impl Iterator<Item = AccessOperator> {
     OPERATORS.iter().filter_map(|operator| {
         let OperatorName::Comparison(operation) = operator.name else { return None };

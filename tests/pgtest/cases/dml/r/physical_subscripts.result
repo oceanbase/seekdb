@@ -1,0 +1,21 @@
+k	a	b	d
+1	1	{{4}}	10
+2	NULL	{{9}}	NULL
+3	NULL	NULL	NULL
+QUERY PLAN
+Result
+  Output: (axis.a)[axis.k], (axis.a)[1:2], (axis.a)[:2], (axis.a)[2:], (axis.a)[:], (axis.b)[1:2][1], (axis.b)[:1][2:], (axis.b)[axis.k][1]
+  ->  Seq Scan on public.axis
+        Output: k, a, b, d
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Output":["(axis.d)['x'::text]","((axis.d)['x'::text])[0]"],"Plans":[{"Alias":"axis","Filter":"(((axis.d)['x'::text])[0] = '10'::jsonb)","Node Type":"Seq Scan","Output":["k","a","b","d"],"Parent Relationship":"Outer","Relation Name":"axis","Schema":"public"}]}}]
+QUERY PLAN
+Sort (actual rows=4.00 loops=1)
+  Sort Key: l.k, r.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Nested Loop Full Join (actual rows=4.00 loops=1)
+        Join Filter: ((l.a)[1] = r.k)
+        Rows Removed by Join Filter: 7
+        ->  Seq Scan on axis l (actual rows=3.00 loops=1)
+        ->  Materialize (actual rows=3.00 loops=3)
+              ->  Seq Scan on axis r (actual rows=3.00 loops=1)

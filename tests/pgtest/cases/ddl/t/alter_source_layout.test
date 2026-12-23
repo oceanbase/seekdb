@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE src_layout(id int PRIMARY KEY, a int UNIQUE, b int);
+INSERT INTO src_layout VALUES (1,2,5),(2,4,0);
+ALTER TABLE src_layout ADD tag varchar(4) DEFAULT 'old';
+ALTER TABLE src_layout ALTER tag SET DEFAULT 'new';
+BEGIN;
+SAVEPOINT before_type;
+--error 22012
+ALTER TABLE src_layout ALTER a TYPE bigint USING a+b, ALTER b TYPE bigint USING 12/b;
+ROLLBACK TO before_type;
+SELECT id,a,b,tag,pg_typeof(a),pg_typeof(b) FROM src_layout ORDER BY id;
+ALTER TABLE src_layout ALTER tag TYPE varchar(20);
+INSERT INTO src_layout(id,a,b) VALUES (3,7,2);
+SELECT * FROM src_layout ORDER BY id;
+ROLLBACK;
+--error 23505
+INSERT INTO src_layout(id,a,b) VALUES (4,2,8);
+ALTER TABLE src_layout ALTER a TYPE bigint USING a+b, ALTER b TYPE bigint USING a*b, ALTER tag TYPE varchar(20);
+INSERT INTO src_layout(id,a,b) VALUES (3,9,9);
+--error 23505
+INSERT INTO src_layout(id,a,b) VALUES (4,7,8);
+--kill
+--start
+SELECT id,a,b,tag,pg_typeof(a),pg_typeof(b) FROM src_layout ORDER BY id;
+SELECT id,tag FROM src_layout WHERE a=7;
+DROP TABLE src_layout;

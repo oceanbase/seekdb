@@ -1,0 +1,61 @@
+--disable_query_log
+create table facts(a int primary key, b text default 'none');
+insert into facts values(1,'x'),(-1,'hidden');
+create view writable as select * from facts where a>0 offset 0;
+create view nested as select * from writable where a<10;
+create rule ir as on insert to writable do instead insert into facts values(new.a,new.b) returning *;
+create rule ur as on update to writable do instead update facts set b=new.b where a=old.a returning new.*;
+create rule dr as on delete to writable do instead delete from facts where a=old.a returning old.*;
+--kill
+--start
+select table_name,is_updatable,is_insertable_into from information_schema.views where table_name in ('writable','nested') order by 1;
+insert into nested values(2,'y') returning old.*,new.*;
+update nested set b='z' where a=2 returning old.*,new.*;
+delete from nested where a=2 returning old.*,new.*;
+select * from facts order by 1;
+--error 0A000
+merge into nested t using (values(5)) s(k) on t.a=s.k when not matched then insert(a) values (s.k);
+select pg_get_ruledef(oid,true) from pg_rewrite where ev_class='writable'::regclass and rulename = 'ur';
+drop view nested,writable;
+drop table facts;
+create table facts(a int primary key,b text);
+create view writable as select * from facts;
+create rule ir as on insert to writable where new.a>0 do instead insert into facts values(new.a,new.b);
+create rule ur as on update to writable where old.a>0 do instead update facts set b=new.b where a=old.a;
+create rule dr as on delete to writable where old.a>0 do instead delete from facts where a=old.a;
+--error 55000
+insert into writable values(1,'x');
+--error 55000
+update writable set b='z';
+--error 55000
+delete from writable;
+--error 0A000
+merge into writable t using (values(5)) s(k) on t.a=s.k when not matched then insert(a) values (s.k);
+drop view writable;
+drop table facts;
+create table facts(a int primary key, b text default 'none');
+create view writable as select * from facts;
+create table audit(ts timestamptz default now(), a int unique, b text);
+create rule ir as on insert to writable do also insert into audit(a,b) values(new.a,new.b);
+insert into writable values(1,DEFAULT),(2,'hi') returning *;
+select * from facts order by a;
+select ts is not null,a,b from audit order by a;
+delete from facts where a=1;
+--error 23505
+insert into writable values(1,'again');
+select * from facts order by a;
+drop rule ir on writable;
+insert into writable values(1,default);
+drop view writable;
+drop table facts,audit;
+create table dest(n int, note text default 'base', tag text);
+create view source_rows as select * from dest;
+alter view source_rows alter tag set default 'via view';
+create rule paired as on insert to source_rows do also insert into dest values(new.n,new.note,new.tag);
+insert into source_rows(n) values (1);
+drop rule paired on source_rows;
+create rule paired as on insert to source_rows do also insert into dest(n,tag) select new.n,'copy';
+insert into source_rows(n) values (2),(3);
+select * from dest order by n, note nulls last, tag;
+drop view source_rows;
+drop table dest;

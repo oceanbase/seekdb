@@ -4,5 +4,6 @@ id	n	a	b
 conname	convalidated
 c1	t
 ca	t
+cardinal_number_domain_check	t
 cb	t
 cn	t

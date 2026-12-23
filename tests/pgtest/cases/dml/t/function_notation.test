@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT ('abc'::text).upper, (-12).abs, ('json'::text).length;
+SELECT (42).text, ('3.14'::jsonb).numeric, pg_typeof(1.0::float);
+SELECT ('{"k":1,"abc":2}'::jsonb).jsonb_object_keys;
+SELECT ('[1,2]'::jsonb).jsonb_array_length;
+--error 42809
+SELECT (1).foo;

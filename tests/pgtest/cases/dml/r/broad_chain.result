@@ -1,0 +1,25 @@
+QUERY PLAN
+Hash Left Join
+  Hash Cond: ((c.k = d.k) AND (b.v = d.v))
+  ->  Hash Left Join
+        Hash Cond: (b.k = c.k)
+        ->  Hash Left Join
+              Hash Cond: (a.k = b.k)
+              ->  Seq Scan on chain_keys a
+              ->  Hash
+                    ->  Seq Scan on chain_keys b
+        ->  Hash
+              ->  Seq Scan on chain_keys c
+  ->  Hash
+        ->  Seq Scan on chain_keys d
+count	count	count	count
+1015	1014	1014	1010
+k	v	v	v
+2	998	998	998
+2	998	998	998
+2	998	NULL	998
+2	998	NULL	998
+2	NULL	998	NULL
+2	NULL	998	NULL
+2	NULL	NULL	NULL
+2	NULL	NULL	NULL

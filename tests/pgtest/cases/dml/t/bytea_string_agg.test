@@ -1,0 +1,9 @@
+--disable_query_log
+select string_agg('x', 'y'), pg_typeof(string_agg('x', 'y'));
+create temp table bytes as select n,decode(hex, 'hex') as v from (values(1,'00'),(2,'ff'),(3,NULL),(4,'00'),(5,'5c')) x(n,hex);
+select string_agg(distinct v, decode('80','hex') order by v), string_agg(v,null order by n desc) from bytes;
+select n,string_agg(v,decode('00','hex')) over(order by n) from bytes order by n;
+set bytea_output='escape';
+select string_agg(v, decode('80','hex') order by n)::text from bytes;
+SELECT string_agg(v, NULL) FILTER (WHERE n=3) IS NULL AS all_null, min(v), max(v) FROM bytes;
+RESET bytea_output;

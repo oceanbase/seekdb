@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::postgres::routines::RoutineTarget;
+pub use sql_types::postgres::routines::RoutineTarget;
 use crate::{
     ast::{ViewCheck, ViewDefinition},
     node::Node,
 };
 
 pub(crate) struct View {
+    pub recursive: bool,
     pub temporary: bool,
     pub options: Option<Node>,
     pub relation: Node,
@@ -33,6 +34,7 @@ pub(crate) struct View {
 impl View {
     pub fn into_node(self) -> Node {
         let mut children = vec![self.relation, self.query];
+        if self.recursive { children.push(Node::new(Kind::RecursiveView, vec![])); }
         if self.temporary { children.push(Node::new(Kind::Temporary, vec![])); }
         children.extend(self.options);
         children.extend(self.definer);
@@ -50,6 +52,7 @@ impl View {
 
 pub(crate) fn view_definition(node: &Node) -> ViewDefinition<'_> {
     ViewDefinition {
+        recursive: child(node, Kind::RecursiveView).is_some(),
         temporary: child(node, Kind::Temporary).is_some(),
         options: list(node, Kind::PgRelationOptions),
         relation: child(node, Kind::Relation).unwrap(),
@@ -257,8 +260,25 @@ impl CreateTable {
 }
 
 impl Node {
-    pub fn exclusion(&self) -> Option<(Option<&[u8]>, Vec<IndexColumnSyntax<'_>>, &[Node], Option<&Node>)> {
+    pub fn key_timing(&self) -> ConstraintTiming {
+        ConstraintProperties::parse(&self.children, false).timing.unwrap_or_default()
+    }
+
+    pub fn key_property_error(&self) -> Option<(usize, &'static str)> {
+        let properties = ConstraintProperties::parse(&self.children, false);
+        properties.conflict.or_else(|| self.children.iter().find_map(|node| {
+            let message = match node.kind {
+                Kind::Enforced => "misplaced ENFORCED clause",
+                Kind::NotEnforced => "misplaced NOT ENFORCED clause",
+                _ => return None,
+            };
+            Some((node.span().start, message))
+        }))
+    }
+
+    pub fn exclusion(&self) -> Option<(IndexMethod, Option<&[u8]>, Vec<IndexColumnSyntax<'_>>, &[Node], Option<&Node>)> {
         (self.kind == Kind::PgExclusion).then(|| (
+            if self.value == 1 { IndexMethod::Gist } else { IndexMethod::Default },
             (self.children[0].kind != Kind::Missing).then(|| self.children[0].as_text()),
             index_key_parts(list(self, Kind::IndexColumns)).collect(),
             list(self, Kind::IndexInclude),
@@ -281,19 +301,48 @@ impl Node {
             .then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
     }
 
+    pub fn attach_index(&self) -> Option<(&[Node], bool)> {
+        (self.kind == Kind::AttachIndex).then_some((&self.children, self.value != 0))
+    }
+
+    pub fn materialized_view(&self) -> Option<(TableNameSyntax<'_>, &Node, &[Node], bool, bool)> {
+        (self.kind == Kind::CreateMaterializedView).then(|| (
+            TableNameSyntax::from_relation(&self.children[0]), &self.children[1], &self.children[2..],
+            self.value & 1 != 0, self.value & 2 != 0,
+        ))
+    }
+
+    pub fn refresh_materialized_view(&self) -> Option<(TableNameSyntax<'_>, bool, bool)> {
+        (self.kind == Kind::RefreshMaterializedView).then(|| (
+            TableNameSyntax::from_relation(&self.children[0]), self.value & 1 != 0, self.value & 2 != 0,
+        ))
+    }
+
+    pub fn reindex_table(&self) -> Option<TableNameSyntax<'_>> {
+        (self.kind == Kind::ReindexTable).then(|| TableNameSyntax::from_relation(&self.children[0]))
+    }
+
+    pub fn reindex_index(&self) -> Option<(TableNameSyntax<'_>, bool)> {
+        (self.kind == Kind::ReindexIndex).then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
+    }
+
     pub fn prepared_types(&self) -> Option<&[Node]> {
         let (body, types) = self.children.split_last()?;
         (self.kind == Kind::Prepare && matches!(body.kind,
-            Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete)).then_some(types)
+            Kind::Select | Kind::CreateTable | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge)).then_some(types)
+    }
+
+    pub fn explained_execution(&self) -> Option<(&Node, crate::query::PgExplainOptions)> {
+        let [format, query] = self.children.as_slice() else { return None };
+        if self.kind != Kind::Explain || query.kind != Kind::Execute {
+            return None;
+        }
+        Some((query, format.pg_explain_options()?))
     }
 
     pub fn execution_arguments(&self) -> Option<&[Node]> {
         (self.kind == Kind::Execute && (self.value == 1 || self.children.is_empty()))
             .then_some(&self.children)
-    }
-
-    pub fn named_execution(&self) -> Option<&[u8]> {
-        (self.kind == Kind::Execute && self.children.is_empty()).then(|| self.as_text())
     }
 
     pub fn alter_column_compression(&self) -> Option<(&[u8], &[u8])> {
@@ -321,18 +370,32 @@ impl Node {
         (self.kind == Kind::PgRelationOptions).then_some((self.value != 0, &self.children))
     }
 
+    pub fn copy_arguments(&self) -> &[Node] {
+        if self.kind == Kind::PgCopyOption { &self.children } else { &[] }
+    }
+
+    pub fn pg_copy_query(&self) -> Option<CopyQuerySyntax<'_>> {
+        (self.kind == Kind::PgCopyQuery).then(|| CopyQuerySyntax {
+            query: &self.children[0],
+            options: &self.children[2].children,
+            path: (self.children[1].kind != Kind::Missing).then(|| self.children[1].as_text()),
+        })
+    }
+
     pub fn pg_copy(&self) -> Option<CopySyntax<'_>> {
         let direction = match self.kind {
             Kind::PgCopyFrom if self.children[1].kind == Kind::Missing => CopyDirection::FromStdin,
             Kind::PgCopyFrom => CopyDirection::FromFile(self.children[1].as_text()),
-            Kind::PgCopyTo => CopyDirection::ToStdout,
+            Kind::PgCopyTo if self.children[1].kind == Kind::Missing => CopyDirection::ToStdout,
+            Kind::PgCopyTo => CopyDirection::ToFile(self.children[1].as_text()),
             _ => return None,
         };
         Some(CopySyntax {
             table: TableNameSyntax::from_relation(&self.children[0]),
-            columns: &self.children[2..],
-            csv: self.value != 0,
-            header: self.value == 2,
+            columns: &self.children[4..],
+            options: &self.children[3].children,
+            filter: self.children[2].children.first(),
+            where_offset: self.children[2].start,
             direction,
         })
     }
@@ -342,7 +405,27 @@ impl Node {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OnCommit {
+    Default,
+    Drop,
+    DeleteRows,
+    PreserveRows,
+}
+
+impl Node {
+    pub fn on_commit(&self) -> OnCommit {
+        match (self.value >> 1) & 3 {
+            1 => OnCommit::Drop,
+            2 => OnCommit::DeleteRows,
+            3 => OnCommit::PreserveRows,
+            _ => OnCommit::Default,
+        }
+    }
+}
+
 pub struct CreateTableSyntax<'a> {
+    pub on_commit: OnCommit,
     pub inherits: &'a [Node],
     pub storage: &'a [Node],
     pub unlogged: bool,
@@ -364,6 +447,12 @@ pub struct CreateTableQuery<'a> {
 }
 
 impl Node {
+    pub fn explained_creation(&self) -> Option<(&Node, crate::query::PgExplainOptions)> {
+        let [format, creation] = self.children.as_slice() else { return None };
+        if self.kind != Kind::ExplainCreateAs { return None }
+        Some((creation, format.pg_explain_options()?))
+    }
+
     pub fn create_table(&self) -> Option<CreateTableSyntax<'_>> {
         if self.kind != Kind::CreateTable {
             return None;
@@ -372,7 +461,8 @@ impl Node {
         Some(CreateTableSyntax {
             inherits: list(self, Kind::Inherits),
             storage: list(self, Kind::PgRelationOptions),
-            unlogged: self.value != 0,
+            unlogged: self.value & 1 != 0,
+            on_commit: self.on_commit(),
             name: TableNameSyntax::from_relation(definition.relation),
             elements: definition.elements,
             options: definition.options,
@@ -430,17 +520,6 @@ pub enum StatisticsCommand<'a> {
 }
 
 impl Node {
-    pub fn materialized_view(&self) -> Option<(&[Node], bool, bool)> {
-        matches!(self.kind, Kind::PgCreateMaterializedView | Kind::PgRefreshMaterializedView
-            | Kind::PgDropMaterializedView).then_some((&self.children, self.value & 1 != 0, self.value & 2 != 0))
-    }
-
-    pub fn create_policy(&self) -> Option<(&[u8], TableNameSyntax<'_>, &Node)> {
-        (self.kind == Kind::PgCreatePolicy).then(|| (
-            self.children[0].as_text(), TableNameSyntax::from_relation(&self.children[1]), &self.children[2]
-        ))
-    }
-
     pub fn statistics_command(&self) -> Option<StatisticsCommand<'_>> {
         let name = |index: usize| TableNameSyntax::from_relation(&self.children[index]);
         Some(match self.kind {
@@ -557,7 +636,7 @@ impl ColumnTail {
             GeneratedColumn {
                 expression: children.next().expect("generation expression"),
                 storage: children.next(),
-                always: true,
+                always: clause.value != 0,
                 offset,
             }
         });
@@ -650,6 +729,16 @@ impl Node {
         (self.kind == Kind::IdentityColumn).then(|| {
             (self.value != 0, self.identity_settings())
         })
+    }
+
+    pub fn partition_generation(&self) -> Option<(ColumnGeneration, &Node)> {
+        if self.kind != Kind::GeneratedColumn { return None; }
+        let kind = if child(self, Kind::StoredColumn).is_some() {
+            ColumnGeneration::Stored
+        } else {
+            ColumnGeneration::Virtual
+        };
+        Some((kind, self.children.first()?))
     }
 
     pub fn generation_offset(&self) -> Option<usize> {
@@ -1046,8 +1135,9 @@ impl Node {
         })
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub enum ConstraintTiming {
+    #[default]
     Immediate,
     Deferrable,
     Deferred,
@@ -1183,7 +1273,7 @@ impl<'a> ForeignKeySyntax<'a> {
         self.parent_columns.iter().map(Node::as_text)
     }
 
-    pub fn actions(&self) -> impl ExactSizeIterator<Item = (ReferenceEvent, ReferenceAction)> + '_ {
+    pub fn actions(&self) -> impl ExactSizeIterator<Item = (ReferenceEvent, ReferenceAction, usize, &'a [Node])> + '_ {
         self.actions.iter().map(|node| {
             let event = if node.value != 0 {
                 ReferenceEvent::Delete
@@ -1198,7 +1288,7 @@ impl<'a> ForeignKeySyntax<'a> {
                 Kind::SetDefault => ReferenceAction::SetDefault,
                 _ => unreachable!(),
             };
-            (event, action)
+            (event, action, node.start, node.children[0].children.as_slice())
         })
     }
 }
@@ -1347,6 +1437,7 @@ pub(crate) fn database_name(node: &Node) -> &Node {
     }]
 }
 pub struct DropDatabaseSyntax<'a> {
+    pub force: bool,
     pub name: &'a [u8],
     pub if_exists: bool,
 }
@@ -1432,7 +1523,7 @@ impl Node {
                 TableNameSyntax::from_relation(&self.children[0]),
                 TableNameSyntax::from_relation(&self.children[1]),
                 &self.children[2],
-                self.value != 0,
+                self.value & 1 != 0,
                 self.children[4].kind == Kind::Temporary,
                 &self.children[6..],
             )
@@ -1492,10 +1583,14 @@ impl Node {
         })
     }
 
+    pub fn enum_add_options(&self) -> Option<(bool, bool)> {
+        (self.kind == Kind::AddEnumValue).then_some((self.value & 1 != 0, self.value & 2 != 0))
+    }
+
     pub fn type_statement(&self) -> Option<(TableNameSyntax<'_>, &[Node])> {
         matches!(
             self.kind,
-            Kind::CreateEnum
+            Kind::CreateEnum | Kind::CreateBaseType | Kind::AddEnumValue | Kind::RenameEnumValue
                 | Kind::CreateRange
                 | Kind::CreateDomain
                 | Kind::AlterDomain
@@ -1564,6 +1659,28 @@ impl Node {
         ))
     }
 
+    pub fn foreign_server(&self) -> Option<&[u8]> {
+        child(self, Kind::ForeignServerName).map(Node::as_text)
+    }
+
+    pub fn drop_foreign_table(&self) -> bool {
+        self.kind == Kind::DropTable && self.value & 4 != 0
+    }
+
+    pub fn server_wrapper(&self) -> Option<&[u8]> {
+        (self.kind == Kind::CreateServer).then(|| self.children[0].as_text())
+    }
+
+    pub fn drop_foreign_if_exists(&self) -> bool {
+        matches!(self.kind, Kind::DropForeignDataWrapper | Kind::DropServer) && self.value & 1 != 0
+    }
+
+    pub fn extension_options(&self) -> Option<(bool, Option<&[u8]>)> {
+        matches!(self.kind, Kind::CreateExtension | Kind::DropExtension).then(|| {
+            (self.value & 1 != 0, self.children.first().filter(|n| n.kind != Kind::Missing).map(Node::as_text))
+        })
+    }
+
     pub fn schema_change(&self) -> Option<(&[u8], Option<&[u8]>, bool)> {
         matches!(self.kind,Kind::CreateSchema|Kind::RenameSchema|Kind::PgSchemaOwner|Kind::PgRenameRole)
             .then(|| (self.children[0].as_text(),self.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), self.value & 1 != 0))
@@ -1577,6 +1694,7 @@ impl Node {
         Some(match self.kind {
             Kind::CreateSequence => TableNameSyntax::from_relation(&self.children[0]),
             Kind::CreateTable => self.create_table()?.name,
+            Kind::CreatePartition => self.create_partition()?.0,
             Kind::CreateIndex => self.create_index()?.table,
             Kind::CreateView => TableNameSyntax::from_relation(self.view_definition()?.relation),
             Kind::CreateStatementTrigger => match self.statement_trigger()? {
@@ -1605,12 +1723,25 @@ impl Node {
             .then(|| (&self.children[..], self.value & 1 != 0))
     }
 
+    pub fn drop_index_concurrently(&self) -> bool {
+        self.kind == Kind::DropNamedIndex && self.value & 4 != 0
+    }
+
     pub fn drop_cascade(&self) -> bool {
         self.value & 2 != 0
     }
 
+    pub fn tablespace_location(&self) -> Option<&[u8]> {
+        (self.kind == Kind::CreateTablespace).then(|| self.children[0].as_text())
+    }
+
+    pub fn drop_tablespace_if_exists(&self) -> bool {
+        self.kind == Kind::DropTablespace && self.value != 0
+    }
+
     pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
         (self.kind == Kind::DropDatabase).then(|| DropDatabaseSyntax {
+            force: self.value != 0,
             name: database_name(self).as_text(),
             if_exists: drop_if_exists(self),
         })
@@ -1676,7 +1807,7 @@ pub(crate) fn drop_temporary(node: &Node) -> bool {
     child(node, Kind::Temporary).is_some()
 }
 pub(crate) fn drop_relations(node: &Node) -> &[Node] {
-    if node.kind == Kind::DropView {
+    if matches!(node.kind, Kind::DropView | Kind::DropMaterializedView) {
         &node.children[2].children
     } else {
         list(node, Kind::TableList)
@@ -1698,6 +1829,7 @@ impl<'a> TableNameSyntax<'a> {
 }
 
 pub struct CreateIndexSyntax<'a> {
+    pub only: bool,
     pub concurrently: bool,
     pub include: &'a [Node],
     pub predicate: Option<&'a Node>,
@@ -1714,27 +1846,58 @@ pub struct CreateIndexSyntax<'a> {
 }
 
 pub struct IndexColumnSyntax<'a> {
+    pub exclusion_operator: &'a [u8],
+    pub collation: Option<&'a Node>,
     pub class: Option<TableNameSyntax<'a>>,
     pub expression: &'a Node,
     pub plain_name: Option<&'a [u8]>,
     pub prefix: Option<u64>,
     pub explicit_direction: bool,
+    pub descending: bool,
+    pub nulls_first: bool,
+}
+
+impl Node {
+    /// Inference elements have index syntax, but describe equality rather
+    /// than ordering, and cannot carry operator class parameters.
+    pub fn inference_element(&self) -> Result<IndexColumnSyntax<'_>, &'static str> {
+        if self.children.iter().any(|n| n.kind == Kind::PgRelationOptions) {
+            return Err("operator class options are not allowed in ON CONFLICT clause");
+        }
+        if index_column_has_direction(self) {
+            return Err("ASC/DESC is not allowed in ON CONFLICT clause");
+        }
+        if self.value != 0 {
+            return Err("NULLS FIRST/LAST is not allowed in ON CONFLICT clause");
+        }
+        Ok(index_key_parts(std::slice::from_ref(self)).next().expect("one inference element"))
+    }
 }
 
 fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
     columns.iter().map(|column| {
         let expression = index_column_expression(column);
         IndexColumnSyntax {
-            class: column.children.get(3).map(TableNameSyntax::from_relation),
+            exclusion_operator: column.as_text(),
+            class: column.children.get(3).filter(|n| n.kind != Kind::Collation).map(TableNameSyntax::from_relation),
+            collation: column.children.get(3..).and_then(|nodes| nodes.iter().find(|n| n.kind == Kind::Collation)),
             expression,
             plain_name: (expression.kind == Kind::Ident).then(|| expression.as_text()),
             prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
-            explicit_direction: index_column_has_direction(column),
+            explicit_direction: index_column_has_direction(column) || column.value != 0,
+            descending: column.children[2].kind == Kind::Desc,
+            nulls_first: match column.value {
+                1 => true,
+                2 => false,
+                _ => column.children[2].kind == Kind::Desc,
+            },
         }
     })
 }
 
 pub struct TableIndexSyntax<'a> {
+    pub timing: ConstraintTiming,
+    pub property_error: Option<(usize, &'static str)>,
     pub include: &'a [Node],
     pub name: Option<&'a [u8]>,
     pub kind: IndexKind,
@@ -1787,6 +1950,7 @@ impl Node {
     fn table_index(&self) -> TableIndexSyntax<'_> {
         let definition = index_definition(self);
         TableIndexSyntax {
+            timing: self.key_timing(), property_error: self.key_property_error(),
             include: list(self, Kind::IndexInclude),
             name: definition.has_name.then(|| index_definition_name(self).as_text()),
             kind: definition.kind,
@@ -1822,6 +1986,7 @@ impl Node {
         }
         let definition = index_definition(self);
         Some(CreateIndexSyntax {
+            only: self.value & 32 != 0,
             concurrently: self.value & 16 != 0,
             include: list(self, Kind::IndexInclude),
             predicate: list(self, Kind::IndexPredicate).first(),
@@ -1959,7 +2124,7 @@ pub enum TableMutationSyntax<'a> {
 impl Node {
     pub fn table_mutation(&self) -> Option<TableMutationSyntax<'_>> {
         match self.kind {
-            Kind::DropView | Kind::DropTable => Some(TableMutationSyntax::Drop {
+            Kind::DropView | Kind::DropMaterializedView | Kind::DropTable => Some(TableMutationSyntax::Drop {
                 relations: drop_relations(self),
                 view: self.kind == Kind::DropView,
                 temporary: self.kind == Kind::DropTable && drop_temporary(self),
@@ -2101,6 +2266,7 @@ impl Node {
     }
 }
 pub enum AlterConstraintSyntax<'a> {
+    NotValid(usize),
     Rename(&'a [u8], &'a [u8]),
     AddCheck(CheckConstraintSyntax<'a>),
     Validate(&'a [u8]),
@@ -2119,6 +2285,10 @@ pub enum AlterConstraintSyntax<'a> {
 }
 
 impl Node {
+    pub fn domain_default(&self) -> Option<&Self> {
+        (self.kind == Kind::ColumnDefault).then(|| self.children.first()).flatten()
+    }
+
     pub fn not_null_column(&self) -> Option<&[u8]> {
         (self.kind == Kind::NotNull).then(|| self.children.first().map(Node::as_text)).flatten()
     }
@@ -2141,6 +2311,7 @@ impl Node {
         match (self.kind, self.children.as_slice()) {
             (Kind::RenameConstraint, [src, dest]) => Some(Rename(src.as_text(), dest.as_text())),
             (Kind::ConstraintInheritance, [name]) => Some(Inheritance(name.as_text(), self.value != 0)),
+            (Kind::AlterConstraintProperties, []) => Some(NotValid(self.span().start)),
             (Kind::AlterConstraintProperties, nodes) => {
                 let properties = ConstraintProperties::parse(nodes, true);
                 Some(Properties {
@@ -2224,6 +2395,12 @@ pub(crate) fn optimize_relations(node: &Node) -> &[Node] {
 impl Node {
     pub fn support_object(&self) -> Option<SupportSyntax<'_>> {
         let command = match self.kind {
+            Kind::PgSupportCreate if self.as_text() == b"aggregate" => SupportCommand::Aggregate(
+                self.children[1..].iter().map(|option| (option.as_text(), &option.children[0])).collect(),
+                self.children[1..].iter().filter(|opt| matches!(opt.as_text(),
+                    b"argument" | b"variadic" | b"ordered" | b"ordered_variadic"))
+                    .map(|arg| arg.children.get(1).map(Node::as_text).unwrap_or_default()).collect(),
+            ),
             Kind::PgSupportCreate if self.as_text() == b"conversion" => SupportCommand::Conversion {
                 from: self.children[1].as_text(), to: self.children[2].as_text(),
                 proc: TableNameSyntax::from_relation(&self.children[3]),
@@ -2231,25 +2408,82 @@ impl Node {
             Kind::PgSupportCreate => SupportCommand::TextSearch(self.children[1..].iter().map(|n| {
                 (n.as_text(), TableNameSyntax::from_relation(&n.children[0]))
             }).collect()),
+            Kind::PgAggregateComment => SupportCommand::CommentAggregate(
+                self.children[2..].iter().map(|arg| (arg.as_text(), &arg.children[0])).collect(),
+                (self.children[1].kind != Kind::Missing).then(|| self.children[1].as_text()),
+            ),
+            Kind::PgSupportMove if self.as_text() == b"aggregate" => SupportCommand::RenameAggregate(
+                self.children[2..].iter().map(|arg| (arg.as_text(), &arg.children[0])).collect(),
+                self.children[1].as_text(),
+            ),
             Kind::PgSupportMove => SupportCommand::Move(self.children[1].as_text()),
-            Kind::PgSupportDrop => SupportCommand::Drop { cascade: self.value == 2 },
+            Kind::PgSupportDrop => SupportCommand::Drop { cascade: self.value & 2 != 0, if_exists: self.value & 4 != 0 },
             _ => return None,
         };
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
     }
 
-    pub fn pg_rule(&self) -> Option<(TableNameSyntax<'_>, Option<TableNameSyntax<'_>>, bool)> {
+    pub fn view_rule(&self) -> Option<ViewRuleSyntax<'_>> {
+        let [view, action, condition, output] = self.children.as_slice() else { return None };
+        (self.kind == Kind::PgViewRule).then(|| ViewRuleSyntax {
+            name: self.as_text(), view: TableNameSyntax::from_relation(view),
+            replace: self.value & 8 != 0, select: self.value & 4 != 0, instead: self.value & 1 != 0, table_update: self.value & 2 != 0, action,
+            condition: (condition.kind != Kind::Missing).then_some(condition),
+            output: &output.children,
+        })
+    }
+
+    pub fn statement_rule(&self) -> Option<StatementRuleSyntax<'_>> {
+        if self.kind != Kind::PgRule || self.value & 32 == 0 { return None; }
+        let [target, filter, actions @ ..] = self.children.as_slice() else { return None };
+        Some(StatementRuleSyntax {
+            replace: self.value & 2 != 0,
+            name: self.as_text(),
+            relation: TableNameSyntax::from_relation(&target.children[0]),
+            event: target.kind,
+            instead: self.value & 1 != 0,
+            condition: (filter.kind != Kind::Missing).then_some(filter),
+            actions,
+        })
+    }
+
+    pub fn rule_action_target(&self) -> Option<TableNameSyntax<'_>> {
+        self.children.first().map(TableNameSyntax::from_relation)
+    }
+
+    pub fn delete_rule_column(&self) -> Option<&[u8]> {
+        (self.kind == Kind::PgRule && self.value & 16 != 0).then(|| self.children[2].as_text())
+    }
+
+    pub fn rule_values(&self) -> &[Node] {
+        if self.delete_rule_column().is_some() { return &self.children[3..]; }
+        if self.value & 8 != 0 {
+            &self.children[1..]
+        } else {
+            self.children.get(2..).unwrap_or_default()
+        }
+    }
+
+    pub fn row_rule(&self) -> bool {
+        self.kind == Kind::PgRule && self.value & 4 != 0
+    }
+
+    pub fn rule_cascade(&self) -> bool {
+        self.kind == Kind::PgRule && self.children.len() == 1 && self.value & 64 != 0
+    }
+
+    pub fn pg_rule(&self) -> Option<(TableNameSyntax<'_>, Option<TableNameSyntax<'_>>, bool, bool)> {
         (self.kind == Kind::PgRule).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
-            self.children.get(1).map(TableNameSyntax::from_relation),
-            self.value != 0,
+            self.children.get(1).filter(|_| self.value & 8 == 0).map(TableNameSyntax::from_relation),
+            self.value & 1 != 0, self.value & 2 != 0,
         ))
     }
 
-    pub fn pg_maintenance(&self) -> Option<(TableNameSyntax<'_>, bool, bool, &[Node])> {
+    pub fn pg_maintenance(&self) -> Option<(Option<TableNameSyntax<'_>>, bool, bool, bool, &[Node])> {
         (self.kind == Kind::PgMaintenance).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), self.value & 1 != 0,
-            self.value & 2 != 0, &self.children[1..],
+            self.children.first().filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),
+            self.value & 1 != 0, self.value & 2 != 0, self.value & 4 != 0, &self.children[1..],
         ))
     }
 
@@ -2393,6 +2627,7 @@ pub struct CastSyntax<'a> {
 }
 
 pub enum CastAction<'a> {
+    WithoutRoutine { binary: bool, context: sql_types::postgres::routines::Coercion },
     Create {
         function: TableNameSyntax<'a>,
         signature: Option<&'a [Node]>,
@@ -2409,9 +2644,9 @@ pub struct OperatorSyntax<'a> {
 }
 
 pub enum OperatorAction<'a> {
-    Create(TableNameSyntax<'a>, Option<TableNameSyntax<'a>>),
+    Create { function: TableNameSyntax<'a>, commutes: bool, merges: bool, restrict: Option<TableNameSyntax<'a>>, negator: Option<TableNameSyntax<'a>> },
     Transfer(&'a [u8]),
-    Drop,
+    Drop { if_exists: bool },
 }
 
 pub struct OperatorClassSyntax<'a> {
@@ -2421,12 +2656,16 @@ pub struct OperatorClassSyntax<'a> {
 }
 
 pub enum OperatorClassAction<'a> {
-    Create { input: &'a Node, default: bool, members: Vec<MemberSyntax<'a>> },
+    CreateFamily,
+    AddMembers(Vec<MemberSyntax<'a>>),
+    DropOperator { number: u64, left: &'a Node, right: &'a Node },
+    Create { input: &'a Node, family: Option<TableNameSyntax<'a>>, default: bool, members: Vec<MemberSyntax<'a>> },
     Transfer { family: bool, dest: &'a [u8] },
     Drop { family: bool, if_exists: bool },
 }
 
 pub struct MemberSyntax<'a> {
+    pub pair: Option<(&'a Node, &'a Node)>,
     pub number: u64,
     pub left: &'a Node,
     pub right: &'a Node,
@@ -2673,11 +2912,13 @@ impl Node {
 }
 
 pub enum CommentTarget<'a> {
+    Domain,
     Table,
     View,
     Sequence,
     Column(&'a str),
     Index,
+    Trigger(&'a str),
     Constraint(&'a str),
     DomainConstraint(&'a str),
 }
@@ -2690,9 +2931,11 @@ impl Node {
         let target = match self.value {
             0 => CommentTarget::Table,
             6 => CommentTarget::View,
+            7 => CommentTarget::Trigger(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             4 => CommentTarget::Sequence,
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,
+            8 => CommentTarget::Domain,
             5 => CommentTarget::DomainConstraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             3 => CommentTarget::Constraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             _ => return None,
@@ -2702,6 +2945,12 @@ impl Node {
 
     pub fn cast_ddl(&self) -> Option<CastSyntax<'_>> {
         let action = match self.kind {
+            Kind::CreateCast if self.children.len() == 2 => CastAction::WithoutRoutine { binary: self.value & 4 != 0, context: match self.value & 3 {
+                0 => sql_types::postgres::routines::Coercion::Explicit,
+                1 => sql_types::postgres::routines::Coercion::Assignment,
+                2 => sql_types::postgres::routines::Coercion::Implicit,
+                _ => return None,
+            }},
             Kind::CreateCast => CastAction::Create {
                 function: TableNameSyntax::from_relation(&self.children[2]),
                 signature: self.children.get(3).map(|args| args.children.as_slice()),
@@ -2720,33 +2969,44 @@ impl Node {
 
     pub fn binary_operator_ddl(&self) -> Option<OperatorSyntax<'_>> {
         let action = match self.kind {
-            Kind::CreateOperator => OperatorAction::Create(
-                TableNameSyntax::from_relation(&self.children[3]),
-                self.children.get(4).map(TableNameSyntax::from_relation),
-            ),
+            Kind::CreateOperator => OperatorAction::Create {
+                function: TableNameSyntax::from_relation(&self.children[3]),
+                commutes: self.value & 1 != 0,
+                merges: self.value & 2 != 0,
+                restrict: self.children.get(5).filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),
+                negator: self.children.get(4).filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),
+            },
             Kind::TransferOperator => OperatorAction::Transfer(self.children[3].as_text()),
-            Kind::DropOperator => OperatorAction::Drop,
+            Kind::DropOperator => OperatorAction::Drop { if_exists: self.value & 4 != 0 },
             _ => return None,
         };
         Some(OperatorSyntax { name: TableNameSyntax::from_relation(&self.children[0]),
             left: (self.children[1].kind != Kind::Missing).then_some(&self.children[1]), right: &self.children[2], action })
     }
 
-    pub fn operator_class(&self) -> Option<OperatorClassSyntax<'_>> {
+    pub fn operator_class<'a>(&'a self) -> Option<OperatorClassSyntax<'a>> {
+        let member = |m: &'a Node| {
+            let (object, types) = if m.kind == Kind::OperatorMember {
+                (MemberObject::Operator(TableNameSyntax::from_relation(&m.children[0])), &m.children[1..])
+            } else {
+                (MemberObject::Function(TableNameSyntax::from_relation(&m.children[2])), &m.children[..2])
+            };
+            MemberSyntax { number: m.value, object,
+                pair: m.children.get(3).zip(m.children.get(4)),
+                left: types.first().unwrap_or(&self.children[2]),
+                right: types.get(1).unwrap_or(&self.children[2]) }
+        };
         let action = match self.kind {
+            Kind::CreateOperatorFamily => OperatorClassAction::CreateFamily,
+            Kind::AddOperatorFamily => OperatorClassAction::AddMembers(self.children[2..].iter().map(member).collect()),
+            Kind::DropFamilyOperator => OperatorClassAction::DropOperator {
+                number: self.value, left: &self.children[2], right: &self.children[3],
+            },
             Kind::CreateOperatorClass => OperatorClassAction::Create {
                 input: &self.children[2],
+                family: (self.children[3].kind != Kind::Missing).then(|| TableNameSyntax::from_relation(&self.children[3])),
                 default: self.value != 0,
-                members: self.children[3..].iter().map(|m| {
-                    let (object, types) = if m.kind == Kind::OperatorMember {
-                        (MemberObject::Operator(TableNameSyntax::from_relation(&m.children[0])), &m.children[1..])
-                    } else {
-                        (MemberObject::Function(TableNameSyntax::from_relation(&m.children[2])), &m.children[..2])
-                    };
-                    MemberSyntax { number: m.value, object,
-                        left: types.first().unwrap_or(&self.children[2]),
-                        right: types.get(1).unwrap_or(&self.children[2]) }
-                }).collect(),
+                members: self.children[4..].iter().map(member).collect(),
             },
             Kind::TransferOperatorClass | Kind::TransferOperatorFamily => OperatorClassAction::Transfer {
                 family: self.kind == Kind::TransferOperatorFamily, dest: self.children[2].as_text(),
@@ -2773,23 +3033,115 @@ pub enum PartitionAction<'a> {
     Finalize,
 }
 
-pub enum StatementTrigger<'a> {
-    Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, deferred: bool, transitions: Vec<(bool, &'a [u8])>, arguments: &'a [Node] },
-    Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
+pub enum PolicyAction<'a> {
+    Enable(bool),
+    Force(bool),
+    Drop(&'a [u8]),
+    Create { command: &'static str, permissive: bool, name: &'a [u8], roles: &'a [Node], using: Option<&'a Node>, check: Option<&'a Node> },
 }
 
 impl Node {
+    pub fn row_security(&self) -> Option<(TableNameSyntax<'_>, PolicyAction<'_>)> {
+        let action = match self.kind {
+            Kind::RowSecurity if self.value >= 2 => PolicyAction::Force(self.value == 3),
+            Kind::RowSecurity => PolicyAction::Enable(self.value != 0),
+            Kind::DropPolicy => PolicyAction::Drop(self.children[1].as_text()),
+            Kind::CreatePolicy => PolicyAction::Create {
+                command: match self.value & 7 { 0 => "*", 1 => "r", 2 => "w", 3 => "a", 4 => "d", _ => return None },
+                permissive: self.value & 8 == 0,
+                name: self.children[1].as_text(), roles: &self.children[2].children,
+                using: self.children.get(3).filter(|n| n.kind != Kind::Missing),
+                check: self.children.get(4).filter(|n| n.kind != Kind::Missing),
+            },
+            _ => return None,
+        };
+        Some((TableNameSyntax::from_relation(&self.children[0]), action))
+    }
+}
+
+pub enum TransitionName<'a> {
+    Old(&'a [u8]),
+    New(&'a [u8]),
+    Row,
+}
+
+pub struct ConstraintTrigger<'a> {
+    pub from: Option<TableNameSyntax<'a>>,
+    pub timing: ConstraintTiming,
+    pub conflict: Option<(usize, &'static str)>,
+    pub unsupported: Option<(usize, &'static str)>,
+}
+
+pub enum TriggerBody<'a> {
+    Block { language: &'a [u8], source: &'a [u8] },
+    Native { library: &'a [u8], symbol: Option<&'a [u8]> },
+}
+
+pub enum StatementTrigger<'a> {
+    Rename { name: &'a [u8], table: TableNameSyntax<'a>, dest: &'a [u8] },
+    Function { name: TableNameSyntax<'a>, body: TriggerBody<'a>, replace: bool, definer: bool },
+    Create { constraint: Option<ConstraintTrigger<'a>>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], references: Vec<TransitionName<'a>>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
+    Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
+}
+
+// The low seven bits carry PostgreSQL's tgtype event mask.
+pub(crate) const TRIGGER_REPLACE: u64 = 1 << 7;
+
+impl Node {
+    pub fn trigger_mode(&self) -> Option<(sql_types::postgres::TriggerMode, Option<&[u8]>, bool)> {
+        if self.kind != Kind::AlterTriggerMode { return None; }
+        let mode = sql_types::postgres::TriggerMode::from_code(std::str::from_utf8(self.as_text()).ok()?)?;
+        Some((mode, self.children.first().map(Node::as_text), self.value != 0))
+    }
+
+    pub fn inline_language(&self) -> Option<&[u8]> {
+        debug_assert!(self.kind == Kind::PgDo);
+        self.children.first().map(Node::as_text)
+    }
+
     pub fn statement_trigger(&self) -> Option<StatementTrigger<'_>> {
         let relation = |i: usize| TableNameSyntax::from_relation(&self.children[i]);
         Some(match self.kind {
             Kind::CreateTriggerFunction => StatementTrigger::Function {
-                name: relation(0), source: self.children[1].as_text(), replace: self.value != 0,
+                name: relation(0), replace: self.value & 1 != 0, definer: self.value & 2 != 0,
+                body: if self.value & 4 == 0 {
+                    TriggerBody::Block { language: self.children[2].as_text(), source: self.children[1].as_text() }
+                } else {
+                    TriggerBody::Native { library: self.children[1].as_text(), symbol: self.children.get(2).map(Node::as_text) }
+                },
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
-                name: self.children[0].as_text(), table: relation(1), function: relation(2), event: (self.value & 63) as i64, deferred: self.value & 64 != 0,
-                transitions: self.children[3].children.iter().map(|n| (n.value != 0, n.as_text())).collect(),
-                arguments: &self.children[4..],
+                name: self.children[0].as_text(), table: relation(1), function: relation(2),
+                replace: self.value & TRIGGER_REPLACE != 0, event: (self.value & !TRIGGER_REPLACE) as i64,
+                references: self.children[3].children.iter().map(|entry| match entry.value {
+                    0 => TransitionName::Old(entry.as_text()),
+                    1 => TransitionName::New(entry.as_text()),
+                    _ => TransitionName::Row,
+                }).collect(),
+                columns: &self.children[4].children,
+                condition: (self.children[5].kind == Kind::Where).then(|| (self.children[5].as_text(), &self.children[5].children[0])),
+                constraint: (self.children[7].kind == Kind::ConstraintTiming).then(|| {
+                    let nodes = &self.children[7].children;
+                    let props = ConstraintProperties::parse(nodes, true);
+                    ConstraintTrigger {
+                        from: (self.children[6].kind != Kind::Missing).then(|| relation(6)),
+                        timing: props.timing.unwrap_or_default(),
+                        conflict: props.conflict,
+                        unsupported: nodes.iter().find_map(|property| {
+                            let name = match property.kind {
+                                Kind::ConstraintNoInherit => "NO INHERIT",
+                                Kind::ConstraintNotValid => "NOT VALID",
+                                Kind::NotEnforced => "NOT ENFORCED",
+                                _ => return None,
+                            };
+                            Some((property.span().start, name))
+                        }),
+                    }
+                }),
+                arguments: &self.children[8].children,
+            },
+            Kind::RenameTrigger => StatementTrigger::Rename {
+                name: self.children[0].as_text(), table: relation(1), dest: self.children[2].as_text(),
             },
             Kind::DropStatementTrigger => StatementTrigger::Drop {
                 name: self.children[0].as_text(), table: relation(1), if_exists: self.children.len() > 2,
@@ -2799,13 +3151,19 @@ impl Node {
     }
 }
 
+pub enum FunctionAlter<'a> {
+    Strict(bool),
+    Volatility(FunctionVolatility),
+    SetSchema(&'a [u8]),
+    Owner(&'a [u8]),
+    Security(bool),
+}
+
 pub struct FunctionSyntax<'a> {
-    pub kind: RoutineTarget,
     parameters: &'a [Node],
+    pub target: RoutineTarget,
     pub omitted_signature: bool,
-    pub alter_strict: Option<bool>,
-    pub set_owner: Option<&'a [u8]>,
-    pub set_schema: Option<&'a [u8]>,
+    pub alter: Option<FunctionAlter<'a>>,
     pub name: TableNameSyntax<'a>,
     pub args: Vec<(Option<&'a [u8]>, &'a Node)>,
     pub body: Option<SqlBodySyntax<'a>>,
@@ -2814,26 +3172,34 @@ pub struct FunctionSyntax<'a> {
 
 impl<'a> FunctionSyntax<'a> {
     pub fn parameter_types(&self) -> impl Iterator<Item = (&'a Node, bool, bool)> {
-        self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, matches!(arg.value, 1 | 2)))
+        self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, matches!(arg.value, 1 | 3)))
     }
 }
 
 pub struct SqlBodySyntax<'a> {
     pub security_definer: bool,
     pub errors_only: bool,
-    pub internal: bool,
-    pub parallel: &'static str,
+    pub settings: &'a [Node],
+    pub cost: Option<&'a [u8]>,
     pub leakproof: bool,
-    pub variadic: Option<usize>,
     pub defaults: Vec<Option<&'a Node>>,
+    pub variadic: Option<usize>,
     pub standard: bool,
     pub atomic: bool,
-    pub outputs: Vec<(usize, bool, &'a [u8], &'a Node)>,
+    pub source_offset: usize,
+    pub outputs: Vec<(&'a [u8], &'a Node)>,
     pub replace: bool,
     pub strict: bool,
     pub plpgsql: bool,
+    pub internal: bool,
+    pub window: bool,
+    pub language_c: bool,
+    pub symbol: Option<&'a [u8]>,
+    pub parallel: &'static str,
     pub source: &'a [u8],
     pub source_span: crate::Span,
+    pub language: Option<&'a [u8]>,
+    pub output_bindings: Vec<(usize, bool)>,
     pub result: &'a Node,
     pub returns_set: bool,
     pub volatility: FunctionVolatility,
@@ -2846,13 +3212,6 @@ pub enum FunctionVolatility {
 }
 
 impl Node {
-    pub fn pg_aggregate(&self) -> Option<(TableNameSyntax<'_>, &Node, TableNameSyntax<'_>, &Node)> {
-        (self.kind == Kind::PgCreateAggregate).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), &self.children[1],
-            TableNameSyntax::from_relation(&self.children[2]), &self.children[3],
-        ))
-    }
-
     pub fn pg_call(&self) -> Option<(TableNameSyntax<'_>, &[Node])> {
         (self.kind == Kind::PgCall).then(|| (TableNameSyntax::from_relation(&self.children[0]), self.children[1].children.as_slice()))
     }
@@ -2881,42 +3240,61 @@ impl Node {
             return None;
         }
         Some(FunctionSyntax {
-            kind: match self.text.as_str() {
-                "aggregate" => RoutineTarget::Aggregate,
-                "procedure" => RoutineTarget::Procedure,
-                _ if self.value & 8192 != 0 => RoutineTarget::Procedure,
+            parameters: &self.children[1].children,
+            target: match self.as_text() {
+                b"procedure" => RoutineTarget::Procedure,
+                b"routine" => RoutineTarget::Routine,
+                b"aggregate" => RoutineTarget::Aggregate,
                 _ => RoutineTarget::Function,
             },
-            parameters: &self.children[1].children,
             omitted_signature: self.children[1].kind == Kind::Missing,
-            alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
-            set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3
-                && self.children[2].kind != Kind::PgOwner).then(|| self.children[2].as_text()),
-            set_owner: self.children.get(2).filter(|n| n.kind == Kind::PgOwner).map(Node::as_text),
+            alter: (self.kind == Kind::AlterSqlFunction).then(|| match self.value {
+                2 => FunctionAlter::SetSchema(self.children[2].as_text()),
+                3 => FunctionAlter::Owner(self.children[2].as_text()),
+                4 | 5 => FunctionAlter::Security(self.value == 5),
+                6 => FunctionAlter::Volatility(FunctionVolatility::Immutable),
+                7 => FunctionAlter::Volatility(FunctionVolatility::Stable),
+                8 => FunctionAlter::Volatility(FunctionVolatility::Volatile),
+                _ => FunctionAlter::Strict(self.value != 0),
+            }),
             name: TableNameSyntax::from_relation(&self.children[0]),
             args: self.children[1].children.iter().filter(|arg| arg.value != 1).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
-                security_definer: self.value & 2048 != 0,
-                errors_only: self.value & 4096 != 0,
-                internal: self.value & 1024 != 0,
-                parallel: match (self.value >> 7) & 3 { 1 => "r", 2 => "s", _ => "u" },
-                leakproof: self.value & 512 != 0,
-                variadic: self.children[1].children.iter().filter(|arg| arg.value != 1)
-                    .position(|arg| arg.value == 3),
+                variadic: self.children[1].children.iter().filter(|arg| arg.value != 1).position(|arg| arg.value == 2),
                 defaults: self.children[1].children.iter().filter(|arg| arg.value != 1)
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
-                outputs: self.children[1].children.iter().enumerate().filter(|(_,arg)| matches!(arg.value, 1 | 2))
-                    .map(|(index,arg)| (index, arg.value == 2, arg.children.get(1).map_or(&[][..], Node::as_text), &arg.children[0])).collect(),
+                security_definer: self.value & (1 << 13) != 0,
+                errors_only: self.value & (1 << 14) != 0,
+                source_offset: self.children[3].start,
+                language: match self.value {
+                    v if v & 16 != 0 => Some(self.children[3].children.first().map_or(&b"plpgsql"[..], Node::as_text)),
+                    v if v & 128 != 0 => Some(b"internal"),
+                    v if v & 256 != 0 => Some(b"c"),
+                    _ => Some(b"sql"),
+                },
+                output_bindings: self.children[1].children.iter().enumerate()
+                    .filter_map(|(i, arg)| matches!(arg.value, 1 | 3).then_some((i, arg.value == 3))).collect(),
+                outputs: self.children[1].children.iter().filter(|arg| matches!(arg.value, 1 | 3))
+                    .map(|arg| (arg.children[1].as_text(), &arg.children[0])).collect(),
                 replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
                 source_span: self.children[3].span(),
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
                 plpgsql: self.value & 16 != 0,
+                internal: self.value & 128 != 0,
+                window: self.value & 4096 != 0,
+                language_c: self.value & 256 != 0,
+                symbol: (self.value & 256 != 0).then(|| self.children[3].children.first().map(Node::as_text)).flatten(),
+                parallel: match (self.value >> 10) & 3 { 1 => "s", 2 => "r", _ => "u" },
+                leakproof: self.value & 512 != 0,
+                cost: self.children.get(4).filter(|n| n.kind != Kind::SetParameter).map(Node::as_text),
+                settings: &self.children[self.children.iter().position(|n| n.kind == Kind::SetParameter)
+                    .unwrap_or(self.children.len())..],
                 strict: self.value & 32 != 0,
                 volatility: match (self.value >> 1) & 7 {
                     2 => FunctionVolatility::Immutable,
@@ -2933,14 +3311,22 @@ pub enum CopyDirection<'a> {
     FromStdin,
     FromFile(&'a [u8]),
     ToStdout,
+    ToFile(&'a [u8]),
+}
+
+pub struct CopyQuerySyntax<'a> {
+    pub query: &'a Node,
+    pub path: Option<&'a [u8]>,
+    pub options: &'a [Node],
 }
 
 pub struct CopySyntax<'a> {
     pub table: TableNameSyntax<'a>,
     pub columns: &'a [Node],
     pub direction: CopyDirection<'a>,
-    pub csv: bool,
-    pub header: bool,
+    pub where_offset: usize,
+    pub filter: Option<&'a Node>,
+    pub options: &'a [Node],
 }
 
 pub struct SupportSyntax<'a> {
@@ -2950,10 +3336,13 @@ pub struct SupportSyntax<'a> {
 }
 
 pub enum SupportCommand<'a> {
+    CommentAggregate(Vec<(&'a [u8], &'a Node)>, Option<&'a [u8]>),
+    RenameAggregate(Vec<(&'a [u8], &'a Node)>, &'a [u8]),
+    Aggregate(Vec<(&'a [u8], &'a Node)>, Vec<&'a [u8]>),
     Conversion { from: &'a [u8], to: &'a [u8], proc: TableNameSyntax<'a> },
     TextSearch(Vec<(&'a [u8], TableNameSyntax<'a>)>),
     Move(&'a [u8]),
-    Drop { cascade: bool },
+    Drop { cascade: bool, if_exists: bool },
 }
 
 pub enum RangeOption<'a> {
@@ -2962,4 +3351,26 @@ pub enum RangeOption<'a> {
     OperatorClass(TableNameSyntax<'a>),
     Collation(TableNameSyntax<'a>),
     Multirange(TableNameSyntax<'a>),
+}
+
+pub struct StatementRuleSyntax<'a> {
+    pub replace: bool,
+    pub name: &'a [u8],
+    pub relation: TableNameSyntax<'a>,
+    pub event: Kind,
+    pub instead: bool,
+    pub condition: Option<&'a Node>,
+    pub actions: &'a [Node],
+}
+
+pub struct ViewRuleSyntax<'a> {
+    pub replace: bool,
+    pub select: bool,
+    pub table_update: bool,
+    pub name: &'a [u8],
+    pub view: TableNameSyntax<'a>,
+    pub instead: bool,
+    pub action: &'a Node,
+    pub condition: Option<&'a Node>,
+    pub output: &'a [Node],
 }

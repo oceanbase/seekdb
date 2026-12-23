@@ -46,8 +46,8 @@ impl Budget {
 
     pub(crate) fn failure(&self) -> Option<usize> { self.failure.get() }
 
-    pub(crate) fn block_depth(&self, level: usize, offset: usize) -> Result<(), &'static str> {
-        if level >= 64 {
+    pub(crate) fn check_depth(&self, level: usize, max: usize, offset: usize) -> Result<(), &'static str> {
+        if level >= max {
             self.failure.set(Some(offset));
         }
         self.checkpoint(offset)

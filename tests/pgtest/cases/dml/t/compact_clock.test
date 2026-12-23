@@ -1,0 +1,23 @@
+--disable_query_log
+begin;
+set local timezone='America/Los_Angeles';
+set local datestyle='ISO, MDY';
+select time 'T090823.12345-07',time 'T0910',time 'T09:08:07', time '090800.5',time '0908';
+select timetz 'T090823.12345+03',timetz 'T0910 -06',timetz 'T09:08:07+05:30';
+select timetz 'J2452271 T040506.789 America/Los_Angeles';
+select timestamptz '19960229 090823-07',timestamptz '19960229T090823.123-07';
+select timestamptz 'J2452271.25-08',timestamptz 'J2452271.25+08',timestamptz 'J2452271T040506.789-08';
+select timestamptz '2001-12-27 04:05:06.789 MET DST',timestamptz '2001-12-27 allballs';
+select timestamp 'today 10:30' - timestamp 'today', timestamp '23:45 yesterday' - timestamp 'tomorrow';
+set local DateStyle='European, Postgres';
+show datestyle;
+select timestamp '13/06/1957';
+set local DateStyle='US, SQL';
+show datestyle;
+select date '1997-09-23';
+rollback;
+--error 22007
+select time 'T04';
+select time '0405.12';
+--error 22007
+select time 'T040506.789 America/Los_Angeles';

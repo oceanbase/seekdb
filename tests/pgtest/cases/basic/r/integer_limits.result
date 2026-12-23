@@ -1,0 +1,10 @@
+gcd	lcm	gcd	lcm	strict
+0	0	6	90	t
+gcd	lcm
+8	0
+lcm	gcd
+2500050000	6
+int8	oid	oid
+-9223372036854775808	4294967295	4294967295
+int4	int4
+-2	4

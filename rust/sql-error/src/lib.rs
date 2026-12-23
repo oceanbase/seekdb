@@ -18,6 +18,7 @@
 pub struct SqlState([u8; 5]);
 
 impl SqlState {
+    pub const UNDEFINED_CURSOR: Self = Self::INVALID_CURSOR_NAME;
     pub const fn from_code(code: &str) -> Option<Self> {
         let bytes = code.as_bytes();
         if bytes.len() != 5 {
@@ -33,9 +34,6 @@ impl SqlState {
         Some(Self([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]]))
     }
 
-    pub fn code(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("SQLSTATE contains only ASCII letters and digits")
-    }
 }
 
 // Generate both the typed codes used by SQL and the names used in server
@@ -44,6 +42,23 @@ macro_rules! sql_states {
     ($($name:ident => $code:literal;)+) => {
         impl SqlState {
             $(pub const $name: Self = Self::from_code($code).expect("invalid SQLSTATE");)+
+
+            pub fn code(&self) -> &str {
+                std::str::from_utf8(&self.0).expect("SQLSTATE is ASCII")
+            }
+
+            /// Resolve registered PostgreSQL condition names and SQLSTATE literals.
+            pub fn from_condition(value: &str) -> Option<Self> {
+                // PL functions can raise application-defined codes. Keep
+                // them inline so user input never needs to be interned.
+                if let Some(code) = Self::from_code(value) {
+                    return Some(code);
+                }
+                match value.to_ascii_uppercase().as_str() {
+                    $(stringify!($name) => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
 
             #[deny(unreachable_patterns)]
             pub fn condition(code: &str) -> Option<&'static str> {
@@ -60,30 +75,51 @@ sql_states! {
     SUCCESSFUL_COMPLETION => "00000";
     WARNING => "01000";
     PROTOCOL_VIOLATION => "08P01";
+    TRIGGERED_DATA_CHANGE_VIOLATION => "27000";
+    READING_SQL_DATA_NOT_PERMITTED => "2F004";
+    FUNCTION_EXECUTED_NO_RETURN_STATEMENT => "2F005";
+    EXTERNAL_ROUTINE_EXCEPTION => "38000";
     TRIGGER_PROTOCOL_VIOLATED => "39P01";
     FEATURE_NOT_SUPPORTED => "0A000";
+    TOO_MANY_ROWS => "P0003";
     CARDINALITY_VIOLATION => "21000";
     ERROR_IN_ASSIGNMENT => "22005";
     NO_DATA_FOUND => "P0002";
-    TOO_MANY_ROWS => "P0003";
+    ASSERT_FAILURE => "P0004";
     STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER => "0Z002";
     DATA_EXCEPTION => "22000";
+    NAME_TOO_LONG => "42622";
     STRING_DATA_RIGHT_TRUNCATION => "22001";
     NUMERIC_VALUE_OUT_OF_RANGE => "22003";
     INVALID_DATETIME_FORMAT => "22007";
     DATETIME_FIELD_OVERFLOW => "22008";
+    INVALID_TIME_ZONE_DISPLACEMENT_VALUE => "22009";
     SUBSTRING_ERROR => "22011";
+    STRING_DATA_LENGTH_MISMATCH => "22026";
     DIVISION_BY_ZERO => "22012";
+    INVALID_PRECEDING_OR_FOLLOWING_SIZE => "22013";
+    INVALID_ARGUMENT_FOR_NTILE => "22014";
+    INVALID_ARGUMENT_FOR_NTH_VALUE => "22016";
+    INVALID_ARGUMENT_FOR_LOG => "2201E";
     INVALID_ARGUMENT_FOR_POWER_FUNCTION => "2201F";
+    INVALID_ARGUMENT_FOR_WIDTH_BUCKET_FUNCTION => "2201G";
+    INTERVAL_FIELD_OVERFLOW => "22015";
     NULL_VALUE_NOT_ALLOWED => "22004";
     CHARACTER_NOT_IN_REPERTOIRE => "22021";
+    DUPLICATE_JSON_OBJECT_KEY_VALUE => "22030";
+    INVALID_USE_OF_ESCAPE_CHARACTER => "2200C";
     INVALID_ESCAPE_SEQUENCE => "22025";
+    INVALID_ROW_COUNT_IN_LIMIT_CLAUSE => "2201W";
+    INVALID_ROW_COUNT_IN_RESULT_OFFSET_CLAUSE => "2201X";
     INVALID_REGULAR_EXPRESSION => "2201B";
-    INVALID_PARAMETER_VALUE => "22023";
     ARRAY_SUBSCRIPT_ERROR => "2202E";
+    INVALID_TABLESAMPLE_ARGUMENT => "2202H";
+    INVALID_TABLESAMPLE_REPEAT => "2202G";
+    INVALID_PARAMETER_VALUE => "22023";
     SEQUENCE_GENERATOR_LIMIT_EXCEEDED => "2200H";
     BAD_COPY_FILE_FORMAT => "22P04";
     INVALID_TEXT_REPRESENTATION => "22P02";
+    UNTRANSLATABLE_CHARACTER => "22P05";
     INVALID_BINARY_REPRESENTATION => "22P03";
     NOT_NULL_VIOLATION => "23502";
     FOREIGN_KEY_VIOLATION => "23503";
@@ -105,10 +141,9 @@ sql_states! {
     PRIVILEGE_NOT_REVOKED => "01006";
     INVALID_GRANT_OPERATION => "0LP01";
     DEPENDENT_OBJECTS_STILL_EXIST => "2BP01";
-    FUNCTION_EXECUTED_NO_RETURN_STATEMENT => "2F005";
     RAISE_EXCEPTION => "P0001";
-    UNDEFINED_CURSOR => "34000";
     INVALID_SAVEPOINT_SPECIFICATION => "3B001";
+    INVALID_CURSOR_NAME => "34000";
     INVALID_CATALOG_NAME => "3D000";
     INVALID_SCHEMA_NAME => "3F000";
     INVALID_SCHEMA_DEFINITION => "42P15";
@@ -116,11 +151,13 @@ sql_states! {
     STATEMENT_COMPLETION_UNKNOWN => "40003";
     DEADLOCK_DETECTED => "40P01";
     INSUFFICIENT_PRIVILEGE => "42501";
+    INVALID_COLUMN_REFERENCE => "42P10";
     SYNTAX_ERROR => "42601";
     DUPLICATE_COLUMN => "42701";
     AMBIGUOUS_ALIAS => "42P09";
     AMBIGUOUS_COLUMN => "42702";
     UNDEFINED_COLUMN => "42703";
+    RESERVED_NAME => "42939";
     INVALID_NAME => "42602";
     UNDEFINED_OBJECT => "42704";
     DUPLICATE_FUNCTION => "42723";
@@ -144,8 +181,6 @@ INVALID_FUNCTION_DEFINITION => "42P13";
     DUPLICATE_TABLE => "42P07";
     INVALID_COLUMN_DEFINITION => "42611";
     INVALID_TABLE_DEFINITION => "42P16";
-    ASSERT_FAILURE => "P0004";
-    INVALID_COLUMN_REFERENCE => "42P10";
     INVALID_CURSOR_DEFINITION => "42P11";
     INVALID_OBJECT_DEFINITION => "42P17";
     INDETERMINATE_DATATYPE => "42P18";
@@ -153,6 +188,7 @@ INVALID_FUNCTION_DEFINITION => "42P13";
     WINDOWING_ERROR => "42P20";
     COLLATION_MISMATCH => "42P21";
     DISK_FULL => "53100";
+    INSUFFICIENT_RESOURCES => "53000";
     OUT_OF_MEMORY => "53200";
     PROGRAM_LIMIT_EXCEEDED => "54000";
     STATEMENT_TOO_COMPLEX => "54001";
@@ -161,9 +197,11 @@ INVALID_FUNCTION_DEFINITION => "42P13";
     OBJECT_IN_USE => "55006";
     CANT_CHANGE_RUNTIME_PARAM => "55P02";
     LOCK_NOT_AVAILABLE => "55P03";
+    UNSAFE_NEW_ENUM_VALUE_USAGE => "55P04";
     QUERY_CANCELED => "57014";
     IO_ERROR => "58030";
     INTERNAL_ERROR => "XX000";
+    DATA_CORRUPTED => "XX001";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +229,14 @@ impl Severity {
     }
 }
 
+/// One-based character location inside a command submitted by a routine.
+/// This is independent of the client statement's error position.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InternalQuery {
+    pub sql: String,
+    pub position: usize,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{message}")]
 pub struct Diagnostic {
@@ -200,9 +246,9 @@ pub struct Diagnostic {
     pub detail: Option<String>,
     pub hint: Option<String>,
     pub context: Option<String>,
-    pub internal_query: Option<(String, usize)>,
     /// One-based character offset in the original statement.
     pub position: Option<usize>,
+    pub internal_query: Option<Box<InternalQuery>>,
     pub schema: Option<String>,
     pub table: Option<String>,
     pub column: Option<String>,
@@ -222,9 +268,13 @@ pub struct LocatedDiagnostic {
 }
 
 impl Diagnostic {
+    /// Inspect a binding error before the parser resolves its byte offset.
+    /// The offset carries no change of outcome. Other error wrappers, such
+    /// as transaction failures, must still take precedence over their cause.
     pub fn from_error(error: &error::Error) -> Option<&Self> {
-        error.downcast_ref::<Self>()
-            .or_else(|| error.downcast_ref::<LocatedDiagnostic>().map(|located| &located.diagnostic))
+        error.downcast_ref::<Self>().or_else(|| {
+            error.downcast_ref::<LocatedDiagnostic>().map(|located| &located.diagnostic)
+        })
     }
 
     pub fn at_offset(self, offset: usize) -> LocatedDiagnostic {
@@ -243,8 +293,8 @@ impl Diagnostic {
             detail: None,
             hint: None,
             context: None,
-            internal_query: None,
             position: None,
+            internal_query: None,
             schema: None,
             table: None,
             column: None,
@@ -292,6 +342,14 @@ pub fn generated_column(column: &[u8], insert: bool) -> Diagnostic {
     let mut report = Diagnostic::error(SqlState::GENERATED_ALWAYS, message);
     report.detail = Some(format!(r#"Column "{name}" is a generated column."#));
     report
+}
+
+pub fn missing_record_field(record: &str, field: &str) -> error::Error {
+    Diagnostic::error(
+        SqlState::UNDEFINED_COLUMN,
+        format!(r#"record "{record}" has no field "{field}""#),
+    )
+    .into()
 }
 
 pub fn undefined_column(name: &[u8]) -> error::Error {

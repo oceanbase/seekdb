@@ -1,0 +1,10 @@
+QUERY PLAN
+[{"Plan":{"Join Filter":"(r.k = l.k)","Join Type":"Inner","Merge Cond":"(l.k = r.k)","Node Type":"Merge Join","Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Alias":"l","Index Name":"li9","Node Type":"Index Only Scan","Parent Relationship":"Outer","Relation Name":"l9","Scan Direction":"Forward"}],"Sort Key":["l.k"],"Sort Mode":"If Needed"},{"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Alias":"r","Index Name":"ri9","Node Type":"Index Only Scan","Parent Relationship":"Outer","Relation Name":"r9","Scan Direction":"Forward"}],"Sort Key":["r.k"],"Sort Mode":"If Needed"}]}}]
+QUERY PLAN
+[{"Plan":{"Join Filter":"(l.k = r.k)","Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Alias":"l","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"l9"},{"Alias":"r","Index Cond":"(k = l.k)","Index Name":"ri9","Node Type":"Index Only Scan","Parent Relationship":"Inner","Relation Name":"r9","Scan Direction":"Forward"}]}}]
+QUERY PLAN
+[{"Plan":{"Join Filter":"(((a.k = 1) AND (b.k = 2)) OR ((a.v = 3) AND (b.k = 4)))","Join Type":"Inner","Node Type":"Nested Loop","Plans":[{"Alias":"b","Filter":"((k = 2) OR (k = 4))","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"b9"},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"a","Filter":"((k = 1) OR (v = 3))","Node Type":"Bitmap Heap Scan","Parent Relationship":"Outer","Plans":[{"Node Type":"BitmapOr","Parent Relationship":"Outer","Plans":[{"Index Cond":"(k = 1)","Index Name":"a9_k","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"},{"Index Cond":"(v = 3)","Index Name":"a9_v","Node Type":"Bitmap Index Scan","Parent Relationship":"Member"}]}],"Recheck Cond":"((k = 1) OR (v = 3))","Relation Name":"a9"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Alias":"a9","Node Type":"Bitmap Heap Scan","Plans":[{"Index Cond":"(k < 3)","Index Name":"a9_k","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"(k < 3)","Relation Name":"a9"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"a9","Index Cond":"(k = 4)","Index Name":"a9_k","Node Type":"Index Scan","Relation Name":"a9","Scan Direction":"Forward"}}]

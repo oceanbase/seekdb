@@ -1,0 +1,12 @@
+first_count	second_count
+2	2
+first_count	second_count
+1	0
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"s","Filter":"(s.properties <> '{}'::jsonb)","Node Type":"Subquery Scan","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"i","Filter":"(workspace_id = '00000000-0000-0000-0000-000000000001'::uuid)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"issue","Rows Removed by Filter":1.0}]}],"Rows Removed by Filter":1.0}]}],"Strategy":"Plain"}}]
+option_id	usage_count
+blue	1
+red	2
+option_id	usage_count
+green	1
+option_id	usage_count

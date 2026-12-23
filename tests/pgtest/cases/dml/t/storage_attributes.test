@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE long_attrs(id int PRIMARY KEY, a text, b bytea);
+ALTER TABLE long_attrs SET (toast_tuple_target = 128);
+ALTER TABLE long_attrs ALTER a SET STORAGE MAIN;
+ALTER TABLE long_attrs ALTER b SET STORAGE EXTERNAL;
+INSERT INTO long_attrs VALUES(1,repeat('1234',1024),decode(repeat('ff00',500),'hex'));
+SELECT id, pg_column_compression(a) AS method, pg_column_size(a) AS packed, length(a) AS chars, pg_column_compression(b) AS binary_method, pg_column_size(b) AS bytes, get_byte(b,2) AS octet FROM long_attrs;
+ALTER TABLE long_attrs ALTER a SET STORAGE EXTENDED;
+INSERT INTO long_attrs VALUES(2,repeat('1234',10240),'\xff544f000301ff');
+--kill
+--start
+SELECT id, pg_column_compression(a) AS method, pg_column_size(a) AS packed, length(a) AS chars, md5(a) AS digest, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
+BEGIN;
+UPDATE long_attrs SET a='short' WHERE id=1;
+SELECT id, pg_column_compression(a) AS method, length(a) AS chars, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
+ROLLBACK;
+SELECT id, pg_column_compression(a) AS method, length(a) AS chars, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
+SELECT pg_relation_size(reltoastrelid) AS toast_size FROM pg_class WHERE oid='long_attrs'::regclass;
+TRUNCATE long_attrs;
+SELECT pg_relation_size(reltoastrelid) AS empty_size FROM pg_class WHERE oid='long_attrs'::regclass;
+DROP TABLE long_attrs;

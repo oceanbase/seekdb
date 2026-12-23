@@ -1,0 +1,16 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (x.b = y.b)
+  ->  Seq Scan on di y
+        Filter: (a = 3)
+  ->  Materialize
+        ->  Seq Scan on di x
+              Filter: (a IS NOT NULL)
+a	c	ya
+2	1	3
+3	3	3
+a	a
+2	2
+2	3
+count
+9

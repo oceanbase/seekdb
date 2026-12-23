@@ -1,0 +1,39 @@
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on events e
+        Filter: (e.code = 3)
+  ->  Index Scan using visits_k on visits a
+        Index Cond: (k = e.k)
+        Filter: (id < 10)
+id	code	target	k
+3	3	3	3
+3	3	3	3
+7	3	3	3
+7	3	3	3
+8	3	3	3
+8	3	3	3
+id	k
+3	3
+3	3
+7	3
+7	3
+8	3
+8	3
+id	code	target	k
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+3	3	3	3
+3	3	3	3
+4	NULL	NULL	NULL
+5	NULL	NULL	NULL
+6	NULL	NULL	NULL
+7	3	3	3
+7	3	3	3
+7	NULL	NULL	NULL
+8	3	3	3
+8	3	3	3
+8	NULL	NULL	NULL
+9	NULL	NULL	NULL
+9	NULL	NULL	NULL
+id
+9

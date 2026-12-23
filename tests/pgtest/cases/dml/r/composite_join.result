@@ -1,0 +1,32 @@
+QUERY PLAN
+Merge Join
+  Merge Cond: (l.k = r.k)
+  Join Filter: (r.k = l.k)
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: l.k
+        ->  Index Only Scan using pair_left_k_idx on pair_left l
+  ->  Sort
+        Sort Mode: If Needed
+        Sort Key: r.k
+        ->  Index Only Scan using pair_right_k_idx on pair_right r
+k	k
+(-3,8)	(-3,8)
+(2,9)	(2,9)
+(2,9)	(2,9)
+(2,9)	(2,9)
+(2,9)	(2,9)
+(,)	(,)
+QUERY PLAN
+Nested Loop
+  Join Filter: (l.k = r.k)
+  ->  Seq Scan on pair_left l
+  ->  Index Only Scan using pair_right_k_idx on pair_right r
+        Index Cond: (k = l.k)
+k	k
+(-3,8)	(-3,8)
+(2,9)	(2,9)
+(2,9)	(2,9)
+(2,9)	(2,9)
+(2,9)	(2,9)
+(,)	(,)

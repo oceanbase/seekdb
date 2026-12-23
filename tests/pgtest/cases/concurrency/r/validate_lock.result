@@ -1,12 +1,14 @@
 id	n
 1	2
 conname	convalidated
+cardinal_number_domain_check	t
 positive	f
 upper_n	f
 id	n	extra
 1	2	4
 2	3	4
 conname	convalidated
+cardinal_number_domain_check	t
 positive	t
 upper_n	f
 relname	convalidated

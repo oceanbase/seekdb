@@ -1,0 +1,11 @@
+--disable_query_log
+create table p(k int, x int) partition by range(k);
+create index before_children on only p(x);
+create table p1 partition of p for values from (0) to (10);
+create index root_key on only p(k);
+--kill
+--start
+select c.relname,i.indisvalid,i.indisready from pg_index i join pg_class c on i.indexrelid=c.oid
+where i.indrelid in ('p'::regclass,'p1'::regclass) order by c.relname;
+drop index root_key;
+drop table p;

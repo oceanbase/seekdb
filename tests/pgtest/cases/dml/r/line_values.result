@@ -1,0 +1,12 @@
+l	diagonal
+{2,-2,0}	t
+{0,-1,5}	f
+{-1,0,4}	f
+rising	same
+{1,-1,1}	t
+degenerate	valid
+f	t
+message	sql_error_code
+invalid line specification: must be two distinct points	22P02
+rounded
+{1.23456789012,1,0}

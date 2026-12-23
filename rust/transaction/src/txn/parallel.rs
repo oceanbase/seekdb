@@ -570,7 +570,7 @@ impl Engine {
         statement: &Statement,
     ) -> Result<ParallelStatement> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let mut operation = self.lock_active_operation(tx)?;
@@ -591,6 +591,8 @@ impl Engine {
                 id: tx.id,
                 isolation: tx.isolation,
                 read_only: tx.read_only,
+                read_only_scope: std::sync::atomic::AtomicU64::new(u64::MAX),
+                writer_id: std::sync::atomic::AtomicU64::new(tx.writer_id.load(std::sync::atomic::Ordering::Acquire)),
                 deadline: tx.deadline,
                 lock_timeout: tx.lock_timeout,
                 cancelled: tx.cancelled.clone(),
@@ -598,6 +600,7 @@ impl Engine {
                 operation: Arc::clone(&tx.operation),
             },
             statement: Statement {
+                temporary: Default::default(),
                 snapshot: statement.snapshot.clone(),
                 boundary: Savepoint {
                     owner: Arc::clone(&statement.boundary.owner),

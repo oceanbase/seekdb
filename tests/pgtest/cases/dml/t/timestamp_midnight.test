@@ -1,0 +1,7 @@
+--disable_query_log
+SELECT timestamp '2026-01-31' AS midnight,timestamp '2024-02-29' = '2024-02-29 00:00:00'::timestamp AS leap;
+SET DateStyle TO 'ISO, DMY';
+SELECT timestamp '03/07/2025' AS literal, timestamp '03/07/2025 12:13:14.005' AS with_clock;
+--error 22008
+SELECT timestamp '2025-02-29';
+RESET DateStyle;

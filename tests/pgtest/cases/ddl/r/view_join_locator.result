@@ -1,0 +1,16 @@
+old	new
+(1,a)	(1,x)
+(1,a)	(1,x)
+id	txt	active
+1	a	f
+1	x	t
+1	x	t
+2	c	t
+3	d	NULL
+num	label
+1	x
+1	x
+id	txt	active
+1	a	f
+2	c	t
+3	d	NULL

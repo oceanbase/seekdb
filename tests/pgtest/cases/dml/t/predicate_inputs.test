@@ -1,0 +1,112 @@
+--disable_query_log
+--enable_command_tag
+-- Expected failures include both SQLSTATE and the primary diagnostic in the result.
+--disable_abort_on_error
+create temp table sem_probe(i int, t text, b bool);
+insert into sem_probe values (1,'t',true), (0,'f',null);
+select relname from pg_class where relname;
+
+--let $predicate = true
+--source include/predicate_contexts.inc
+--let $predicate = null
+--source include/predicate_contexts.inc
+--let $predicate = 'true'
+--source include/predicate_contexts.inc
+--let $predicate = 'x'
+--source include/predicate_contexts.inc
+--let $predicate = 'o'
+--source include/predicate_contexts.inc
+--let $predicate = 1
+--source include/predicate_contexts.inc
+--let $predicate = 0
+--source include/predicate_contexts.inc
+--let $predicate = i
+--source include/predicate_contexts.inc
+--let $predicate = t
+--source include/predicate_contexts.inc
+--let $predicate = b
+--source include/predicate_contexts.inc
+--let $predicate = 'true'::text
+--source include/predicate_contexts.inc
+--let $predicate = 1.2
+--source include/predicate_contexts.inc
+--let $predicate = null::int
+--source include/predicate_contexts.inc
+
+select absent_a from sem_probe where absent_b;
+select 'a'::text is not false;
+select 1 where (1);
+select '字' where 1;
+select 1 where true and (false or 1);
+select 1 where 1 and false;
+select 1 where (1,2);
+select 1 where (select 1);
+select 1 where (select true);
+select 1 where 'on';
+select 1 where 1::boolean;
+
+create temp table sem_check(i int check(i));
+
+create temp table sem_check_null(i int check(null));
+create index sem_filter on sem_probe(i) where t;
+create index sem_null on sem_probe(i) where null;
+
+prepare sem_p as select 1 where $1;
+prepare sem_q as select $1 is null;
+prepare sem_r as select $1, $1::integer;
+prepare sem_s as select $1::integer, $1;
+prepare sem_t(text) as select 1 where $1;
+select i,t,b from sem_probe order by i;
+select 'true'::boolean is not unknown;
+select 1 where 1::int::boolean;
+select 1 where (true and null) is unknown;
+select true is not false;
+select 'oui' is false;
+select 1 where 'tr';
+select 1 where 'of';
+select 1 where ' t ';
+select 'true' collate "C" is true;
+select count(*) filter (where t is not null) from sem_probe;
+select 1 where false and 1/0=0;
+select null::boolean is false;
+select null::boolean is not true;
+select 1 where null::boolean;
+select i from sem_probe where b is not false order by i;
+
+prepare sem_b(bool) as select 1 where $1;
+execute sem_b('yes');
+execute sem_b(null);
+select 'true'::text collate "C" is true;
+select null collate "C" is true;
+select 'x'::bool where false;
+select 1 where true or 'x'::bool;
+select 1 where false and 'f'::text;
+select 1 where ('f' collate "C");
+select 1 where 'x' collate "C";
+
+create temp table sem_deep(i int, b bool, t text);
+insert into sem_deep values(1,true,'yes'),(2,false,'no'),(3,null,null);
+create temp view sem_ist as select i,b is not false as test from sem_deep where b is true;
+select * from sem_ist;
+create temp view sem_isu as select i from sem_deep where b is unknown;
+select * from sem_isu;
+select 1 where null collate "C";
+select 1 where (1::int+1);
+select 1 where 1+1;
+select 'zz' where -1;
+select 1 where CAST('t' AS text);
+select 1 where 1::integer < 2 and 'foo';
+select i from sem_deep where b IS NOT UNKNOWN order by i;
+select 1 from sem_deep where t::bool;
+select bool_and(b) filter(where i) from sem_deep;
+select b from sem_deep where int4 '1';
+select 1 where 1.23::numeric;
+select 1 where 9999999999;
+select 1 where exists(select 1 where 5);
+select 1 where (select null);
+select 1 where (select 't');
+select true and null;
+select 't' and 'f';
+select (1,2) is true;
+select 1 where 'nonsense'::bool;
+--enable_abort_on_error

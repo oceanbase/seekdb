@@ -19,7 +19,7 @@ use query::{codec, Query, TargetEntry};
 
 use sql_types::SqlType;
 
-mod update;
+pub(crate) mod update;
 pub use update::{ViewCheckOption, ViewColumn, ViewMapping};
 pub(crate) use update::WriteCapabilities;
 
@@ -59,6 +59,20 @@ macro_rules! system_views {
     }
 }
 
+impl SystemView {
+    pub(crate) const SQL_IDENTIFIER: Oid = Oid(13476);
+
+    /// Catalog attributes and virtual row layouts must retain the same
+    /// domain identity, even when their physical representation is NAME.
+    pub fn field_type(ty: Oid) -> SqlType {
+        if ty == Self::SQL_IDENTIFIER {
+            SqlType::domain(ty, Oid::NAME.sql_type()).expect("registered identifier domain")
+        } else {
+            ty.sql_type()
+        }
+    }
+}
+
 // View OID, name, row type OID, namespace OID and column definitions.
 impl SystemView {
     pub(crate) fn restricted_stats(self) -> bool {
@@ -90,6 +104,10 @@ system_views! {
         ("length", Oid::INT8, true), ("target", Oid::TEXT, true), ("handle_data_len", Oid::INT2, true),
         ("raw_result", Oid::INT4, true), ("result", Oid::TEXT, true), ("target_desc", Oid::TEXT, true),
         ("f_sync", Oid::BOOL, true), ("f_localmem", Oid::BOOL, true), ("f_buffered", Oid::BOOL, true),
+    ];
+    AvailableExtensions 12086 "pg_available_extensions" 12088 11 [
+        ("name", Oid::NAME, false), ("default_version", Oid::TEXT, false),
+        ("installed_version", Oid::TEXT, true), ("comment", Oid::TEXT, true),
     ];
     Locks 12078 "pg_locks" 12080 11 [
         ("locktype", Oid::TEXT, false), ("database", Oid::OID, true), ("relation", Oid::OID, true),
@@ -146,20 +164,6 @@ system_views! {
         ("tablespace", Oid::NAME, true),
         ("indexdef", Oid::TEXT, false),
     ];
-    Statistic 2619 "pg_statistic" 10029 11 [
-        ("starelid", Oid::OID, false), ("staattnum", Oid::INT2, false), ("stainherit", Oid::BOOL, false),
-        ("stanullfrac", Oid::FLOAT4, false), ("stawidth", Oid::INT4, false), ("stadistinct", Oid::FLOAT4, false),
-        ("stakind1", Oid::INT2, false), ("stakind2", Oid::INT2, false), ("stakind3", Oid::INT2, false),
-        ("stakind4", Oid::INT2, false), ("stakind5", Oid::INT2, false),
-        ("staop1", Oid::OID, false), ("staop2", Oid::OID, false), ("staop3", Oid::OID, false),
-        ("staop4", Oid::OID, false), ("staop5", Oid::OID, false),
-        ("stacoll1", Oid::OID, false), ("stacoll2", Oid::OID, false), ("stacoll3", Oid::OID, false),
-        ("stacoll4", Oid::OID, false), ("stacoll5", Oid::OID, false),
-        ("stanumbers1", Oid::FLOAT4_ARRAY, true), ("stanumbers2", Oid::FLOAT4_ARRAY, true), ("stanumbers3", Oid::FLOAT4_ARRAY, true),
-        ("stanumbers4", Oid::FLOAT4_ARRAY, true), ("stanumbers5", Oid::FLOAT4_ARRAY, true),
-        ("stavalues1", Oid::ANYARRAY, true), ("stavalues2", Oid::ANYARRAY, true), ("stavalues3", Oid::ANYARRAY, true),
-        ("stavalues4", Oid::ANYARRAY, true), ("stavalues5", Oid::ANYARRAY, true),
-    ];
     Stats 12053 "pg_stats" 12055 11 [
         ("schemaname", Oid::NAME, false), ("tablename", Oid::NAME, false), ("attname", Oid::NAME, false),
         ("inherited", Oid::BOOL, false), ("null_frac", Oid::FLOAT4, true), ("avg_width", Oid::INT4, true),
@@ -168,9 +172,29 @@ system_views! {
         ("correlation", Oid::FLOAT4, true), ("most_common_elems", Oid::ANYARRAY, true),
         ("most_common_elem_freqs", Oid::FLOAT4_ARRAY, true), ("elem_count_histogram", Oid::FLOAT4_ARRAY, true),
     ];
+    Cursors 12082 "pg_cursors" 12084 11 [
+        ("name", Oid::TEXT, false), ("statement", Oid::TEXT, false),
+        ("is_holdable", Oid::BOOL, false), ("is_binary", Oid::BOOL, false),
+        ("is_scrollable", Oid::BOOL, false), ("creation_time", Oid::TIMESTAMPTZ, false),
+    ];
+    PreparedStatements 12095 "pg_prepared_statements" 12097 11 [
+        ("name", Oid::TEXT, false), ("statement", Oid::TEXT, false),
+        ("parameter_types", Oid::REGTYPE_ARRAY, false), ("result_types", Oid::REGTYPE_ARRAY, true),
+        ("from_sql", Oid::BOOL, false), ("generic_plans", Oid::INT8, false),
+        ("custom_plans", Oid::INT8, false),
+    ];
+    CopyProgress 12360 "pg_stat_progress_copy" 12362 11 [
+        ("pid", Oid::INT4, false), ("datid", Oid::OID, false), ("datname", Oid::NAME, false),
+        ("relid", Oid::OID, true), ("command", Oid::TEXT, true), ("type", Oid::TEXT, true),
+        ("bytes_processed", Oid::INT8, true), ("bytes_total", Oid::INT8, true),
+        ("tuples_processed", Oid::INT8, true), ("tuples_excluded", Oid::INT8, true),
+        ("tuples_skipped", Oid::INT8, true),
+    ];
     Activity 12083 "pg_stat_activity" 12085 11 [
         ("datid", Oid::OID, false), ("datname", Oid::NAME, false), ("pid", Oid::INT4, false),
-        ("usesysid", Oid::OID, false), ("usename", Oid::NAME, false), ("state", Oid::TEXT, true),
+        ("usesysid", Oid::OID, false), ("usename", Oid::NAME, false),
+        ("wait_event_type", Oid::TEXT, true), ("wait_event", Oid::TEXT, true),
+        ("state", Oid::TEXT, true), ("query", Oid::TEXT, true),
         ("backend_type", Oid::TEXT, false),
     ];
     UserMappings 12094 "pg_user_mappings" 12096 11 [
@@ -189,6 +213,69 @@ system_views! {
         ("rolvaliduntil", Oid::TIMESTAMPTZ, true),
         ("rolbypassrls", Oid::BOOL, false),
         ("oid", Oid::OID, false),
+    ];
+    InfoCheckConstraints 13510 "check_constraints" 13512 13207 [
+        ("constraint_catalog", Oid::NAME, false),
+        ("constraint_schema", Oid::NAME, false),
+        ("constraint_name", Oid::NAME, false),
+        ("check_clause", Oid::VARCHAR, false),
+    ];
+    InfoColumnDomainUsage 13530 "column_domain_usage" 13532 13207 [
+        ("domain_catalog", Oid::NAME, false),
+        ("domain_schema", Oid::NAME, false),
+        ("domain_name", Oid::NAME, false),
+        ("table_catalog", Oid::NAME, false),
+        ("table_schema", Oid::NAME, false),
+        ("table_name", Oid::NAME, false),
+        ("column_name", Oid::NAME, false),
+    ];
+    InfoColumnUdtUsage 13540 "column_udt_usage" 13542 13207 [
+        ("udt_catalog", SystemView::SQL_IDENTIFIER, false),
+        ("udt_schema", SystemView::SQL_IDENTIFIER, false),
+        ("udt_name", SystemView::SQL_IDENTIFIER, false),
+        ("table_catalog", SystemView::SQL_IDENTIFIER, false),
+        ("table_schema", SystemView::SQL_IDENTIFIER, false),
+        ("table_name", SystemView::SQL_IDENTIFIER, false),
+        ("column_name", SystemView::SQL_IDENTIFIER, false),
+    ];
+    InfoDomainConstraints 13560 "domain_constraints" 13562 13207 [
+        ("constraint_catalog", Oid::NAME, false),
+        ("constraint_schema", Oid::NAME, false),
+        ("constraint_name", Oid::NAME, false),
+        ("domain_catalog", Oid::NAME, false),
+        ("domain_schema", Oid::NAME, false),
+        ("domain_name", Oid::NAME, false),
+        ("is_deferrable", Oid::VARCHAR, false),
+        ("initially_deferred", Oid::VARCHAR, false),
+    ];
+    InfoDomains 13569 "domains" 13571 13207 [
+        ("domain_catalog", Oid::NAME, false),
+        ("domain_schema", Oid::NAME, false),
+        ("domain_name", Oid::NAME, false),
+        ("data_type", Oid::VARCHAR, false),
+        ("character_maximum_length", Oid::INT4, true),
+        ("character_octet_length", Oid::INT4, true),
+        ("character_set_catalog", Oid::NAME, true),
+        ("character_set_schema", Oid::NAME, true),
+        ("character_set_name", Oid::NAME, true),
+        ("collation_catalog", Oid::NAME, true),
+        ("collation_schema", Oid::NAME, true),
+        ("collation_name", Oid::NAME, true),
+        ("numeric_precision", Oid::INT4, true),
+        ("numeric_precision_radix", Oid::INT4, true),
+        ("numeric_scale", Oid::INT4, true),
+        ("datetime_precision", Oid::INT4, true),
+        ("interval_type", Oid::VARCHAR, true),
+        ("interval_precision", Oid::INT4, true),
+        ("domain_default", Oid::VARCHAR, true),
+        ("udt_catalog", Oid::NAME, false),
+        ("udt_schema", Oid::NAME, false),
+        ("udt_name", Oid::NAME, false),
+        ("scope_catalog", Oid::NAME, true),
+        ("scope_schema", Oid::NAME, true),
+        ("scope_name", Oid::NAME, true),
+        ("maximum_cardinality", Oid::INT4, true),
+        ("dtd_identifier", Oid::NAME, false),
     ];
     InfoSchemata 13631 "schemata" 13633 13207 [
         ("catalog_name", Oid::NAME, false),
@@ -230,6 +317,17 @@ system_views! {
         ("table_type", Oid::TEXT, false),
         ("is_insertable_into", Oid::TEXT, false),
     ];
+    InfoTriggers 13689 "triggers" 13691 13207 [
+        ("trigger_catalog", Oid::NAME, false), ("trigger_schema", Oid::NAME, false),
+        ("trigger_name", Oid::NAME, false), ("event_manipulation", Oid::TEXT, false),
+        ("event_object_catalog", Oid::NAME, false), ("event_object_schema", Oid::NAME, false),
+        ("event_object_table", Oid::NAME, false), ("action_order", Oid::INT4, false),
+        ("action_condition", Oid::TEXT, true), ("action_statement", Oid::TEXT, false),
+        ("action_orientation", Oid::TEXT, false), ("action_timing", Oid::TEXT, false),
+        ("action_reference_old_table", Oid::NAME, true), ("action_reference_new_table", Oid::NAME, true),
+        ("action_reference_old_row", Oid::NAME, true), ("action_reference_new_row", Oid::NAME, true),
+        ("created", Oid::TIMESTAMPTZ, true),
+    ];
     InfoViews 13732 "views" 13734 13207 [
         ("table_catalog", Oid::NAME, false),
         ("table_schema", Oid::NAME, false),
@@ -241,6 +339,13 @@ system_views! {
         ("is_trigger_updatable", Oid::TEXT, false),
         ("is_trigger_deletable", Oid::TEXT, false),
         ("is_trigger_insertable_into", Oid::TEXT, false),
+    ];
+    InfoColumnColumnUsage 13525 "column_column_usage" 13527 13207 [
+        ("table_catalog", Oid::NAME, false),
+        ("table_schema", Oid::NAME, false),
+        ("table_name", Oid::NAME, false),
+        ("column_name", Oid::NAME, false),
+        ("dependent_column", Oid::NAME, false),
     ];
     InfoColumns 13545 "columns" 13547 13207 [
         ("table_catalog", Oid::NAME, false),
@@ -273,6 +378,14 @@ system_views! {
 pub(crate) const RETURN: &str = "_RETURN";
 
 impl Rewrite {
+    pub(crate) fn view_kind(&self, reader: Reader<'_>) -> Result<&'static str> {
+        Ok(match reader.require::<Class>(self.ev_class)?.relkind.as_str() {
+            "m" => "materialized view",
+            "v" => "view",
+            _ => return Err(Error::InvalidCatalog),
+        })
+    }
+
     pub(crate) fn select(oid: Oid, view: Oid, action: String) -> Self {
         Self {
             oid,
@@ -335,10 +448,11 @@ impl Attribute {
             atttypmod: ty.typmod().into(),
             attcollation: ty.collation_oid(),
             attlen: ty.builtin().map_or(-1, |t| i64::from(t.len_bytes())),
-            attstorage: ty.builtin().map_or("p", |t| t.storage()).into(),
+            attstorage: ty.builtin().map_or(if ty.is_composite() { "x" } else { "p" }, |t| t.storage()).into(),
             attcompression: String::new(),
             attstattarget: None,
             attoptions: None,
+            attfdwoptions: None,
             attacl: None,
             attnotnull: 0,
             atthasdef: 0,

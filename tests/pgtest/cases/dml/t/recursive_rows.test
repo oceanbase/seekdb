@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE links(id int PRIMARY KEY, parent int, depth int);
+INSERT INTO links VALUES (1,NULL,NULL),(2,1,NULL),(3,2,NULL),(4,2,NULL),(5,6,NULL),(6,5,NULL);
+WITH RECURSIVE branch(k,path) AS (
+  SELECT id,ARRAY[id] FROM links WHERE id=1
+  UNION ALL
+  SELECT l.id,b.path || l.id FROM branch b JOIN links l ON l.parent=b.k
+)
+SELECT k,path FROM branch ORDER BY k;
+WITH RECURSIVE branch(k,path) AS (
+  SELECT id,ARRAY[id] FROM links WHERE id=5
+  UNION ALL
+  SELECT l.id,b.path || l.id FROM branch b JOIN links l ON l.parent=b.k WHERE NOT l.id=ANY(b.path)
+), changed AS (
+  UPDATE links SET depth=cardinality(b.path) FROM branch b WHERE links.id=b.k RETURNING links.id
+)
+SELECT count(*) AS changed FROM changed;
+SELECT id,depth FROM links WHERE depth IS NOT NULL ORDER BY id;
+WITH RECURSIVE zero(n) AS (SELECT id FROM links WHERE id=42 UNION ALL SELECT n+1 FROM zero WHERE n<3)
+SELECT count(*) AS n FROM zero;
+CREATE FUNCTION root_link(start_id int) RETURNS int LANGUAGE sql STABLE AS $$
+  WITH RECURSIVE path(k,p) AS (
+    SELECT id,parent FROM links WHERE id=start_id
+    UNION ALL
+    SELECT l.id,l.parent FROM links l JOIN path ON l.id=path.p
+  )
+  SELECT k FROM path WHERE p IS NULL
+$$;
+SELECT root_link(3) AS root_id,root_link(10) AS missing;
+DROP FUNCTION root_link(int);
+DROP TABLE links;
+--error 42P19
+WITH RECURSIVE r(n) AS (SELECT 1::bigint UNION ALL SELECT count(*) FROM r) SELECT n FROM r;

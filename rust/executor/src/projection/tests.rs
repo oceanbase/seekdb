@@ -73,7 +73,6 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
             0,
         )
         .unwrap();
-        let project = Project::new(&projection);
         let inputs = [
             number("123.45"),
             number("8"),
@@ -90,7 +89,7 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
             let data = (0..rows)
                 .map(|i| vec![inputs[i % inputs.len()].clone()])
                 .collect();
-            let output = project
+            let output = projection
                 .apply(data, &[], context)
                 .unwrap();
             assert_eq!(output.len(), rows);
@@ -106,7 +105,7 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
         let bad = number("50000000");
         let data = vec![vec![number("1")], vec![bad.clone()]];
         assert_eq!(
-            project.apply(data, &[], context).unwrap_err(),
+            projection.apply(data, &[], context).unwrap_err(),
             cast.evaluate_with_context(&[bad], context).unwrap_err()
         );
     })
@@ -139,7 +138,7 @@ fn collate_preserves_source_identity_and_selected_rows() {
             vec![value.clone()],
             vec![value],
         ];
-        let output = Project::new(&projection)
+        let output = projection
             .apply(rows, &[], context)
             .unwrap();
         for (slot, ty) in [source, target].iter().enumerate() {
@@ -161,14 +160,13 @@ fn multiply_reports_first_overflow_and_keeps_nulls() {
         let batch = rows;
         for reversed in [false, true] {
             let projection = double(reversed);
-            let p = Project::new(&projection);
             let (left, right) = if reversed {
                 (2, i64::MIN)
             } else {
                 (i64::MIN, 2)
             };
             assert_eq!(
-                p.apply(batch.clone(), &[], context).unwrap_err(),
+                projection.apply(batch.clone(), &[], context).unwrap_err(),
                 Error::Overflow {
                     operation: Arithmetic::Multiply,
                     left,
@@ -180,7 +178,7 @@ fn multiply_reports_first_overflow_and_keeps_nulls() {
                 .map(|i| batch[i].clone())
                 .collect();
             assert_eq!(
-                p.apply(selected, &[], context)
+                projection.apply(selected, &[], context)
                     .unwrap(),
                 vec![vec![ScalarValue::bigint(6)]; 3]
             );
@@ -189,7 +187,7 @@ fn multiply_reports_first_overflow_and_keeps_nulls() {
                 vec![ScalarValue::NULL],
             ];
             assert_eq!(
-                p.apply(nullable, &[], context)
+                projection.apply(nullable, &[], context)
                     .unwrap(),
                 [
                     vec![ScalarValue::bigint(-6)],
@@ -231,10 +229,9 @@ fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
             0,
         )
         .unwrap();
-        let project = Project::new(&projection);
         let evaluate = |indices: &[usize]| {
             let selected = indices.iter().map(|&index| input[index].clone()).collect();
-            project.apply(selected, &[], context)
+            projection.apply(selected, &[], context)
         };
         let result = evaluate(&[3, 0, 3, 2]).unwrap();
         let expected = [(4, Some(60)), (1, Some(20)), (4, Some(60)), (3, None)];
@@ -269,7 +266,7 @@ fn forwarding_checks_slot_types_when_binding() {
         let unknown = PhysicalExpr::input(InputSlot(0), SqlType::NULL);
         let projection = Projection::bind(vec![unknown], &output, 0).unwrap();
         assert_eq!(
-            Project::new(&projection)
+            projection
                 .apply(vec![vec![ScalarValue::NULL]], &[], context)
                 .unwrap(),
             [vec![ScalarValue::NULL]]

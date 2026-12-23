@@ -1,0 +1,22 @@
+--disable_query_log
+select oprcom=oid as symmetric, oprnegate=518 as negated, oprcanmerge from pg_operator where oid=96;
+create domain rating as int;
+create function match_rating(rating,rating) returns boolean language sql as 'select $1::int = $2::int';
+create function differ_rating(rating,rating) returns boolean language sql as 'select $1::int <> $2::int';
+create operator = (leftarg=rating,rightarg=rating,procedure=match_rating,commutator= =,negator= <>,merges);
+select oprname,oprcode::oid=0 as pending,oprnegate<>0 as linked,oprcom=oid as symmetric,oprcanmerge from pg_operator where oprleft='rating'::regtype order by oprname;
+--kill
+--start
+create operator <> (leftarg=rating,rightarg=rating,procedure=differ_rating,commutator= <>,negator= =,merges);
+select oprname,oprcode::oid=0 as pending,oprnegate<>0 as linked,oprcom=oid as symmetric,oprcanmerge from pg_operator where oprleft='rating'::regtype order by oprname;
+--kill
+--start
+select 1::rating = 2::rating, 2::rating <> 1::rating;
+drop operator <> (rating,rating);
+--kill
+--start
+select oprname,oprnegate=0 as unlinked from pg_operator where oprleft='rating'::regtype;
+drop operator = (rating,rating);
+drop function differ_rating(rating,rating);
+drop function match_rating(rating,rating);
+drop domain rating;

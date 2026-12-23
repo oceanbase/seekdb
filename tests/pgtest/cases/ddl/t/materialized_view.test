@@ -1,0 +1,39 @@
+--disable_query_log
+create schema saved;
+set search_path = saved;
+create table source_data(k int, label text);
+insert into source_data values (1, 'one');
+create materialized view cached(id, label) as select k,label from source_data with no data;
+select relkind,relispopulated,relhasrules from pg_class where oid='cached'::regclass;
+--error 55000
+select * from cached;
+refresh materialized view cached;
+create unique index cached_id on cached(id);
+insert into source_data values (2, 'two');
+select count(*) as old_rows from cached;
+begin;
+refresh materialized view cached;
+select count(*) as new_rows from cached;
+rollback;
+--kill
+--start
+create table source_data(k int, label text);
+insert into source_data values (10, 'unrelated');
+select * from saved.cached;
+--error 42809
+insert into saved.cached values(3, 'three');
+refresh materialized view saved.cached;
+insert into saved.source_data values (2, 'bad');
+--error 23505
+refresh materialized view saved.cached;
+select * from saved.cached order by id;
+--error 2BP01
+drop table saved.source_data;
+refresh materialized view saved.cached with no data;
+--kill
+--start
+--error 55000
+select * from saved.cached;
+drop materialized view saved.cached;
+drop table saved.source_data,source_data;
+drop schema saved;

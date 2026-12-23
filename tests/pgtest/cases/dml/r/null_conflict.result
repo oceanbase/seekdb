@@ -1,0 +1,14 @@
+QUERY PLAN
+Result
+  Replaces: Join on a, b
+  One-Time Filter: false
+id	id	label
+id	id
+1	NULL
+2	NULL
+id	id
+2	2
+NULL	4
+id	id
+2	2
+NULL	4

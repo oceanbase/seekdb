@@ -1,0 +1,18 @@
+avg	var_pop	stddev_samp
+7000000000006	1	1.4142135623730951
+avg	stddev	var_samp	var_pop
+3	1.4142135623730951	2	1
+var_pop	var_samp	stddev_pop
+NaN	NULL	NaN
+any_value	any_value	regr_count	regr_slope	regr_intercept	corr
+1	10	2	2	0	1
+regr_count	regr_sxx	regr_avgx	covar_samp	regr_slope
+3	152	10	-7	0.5
+corr	regr_r2	corr	regr_r2
+NULL	1	NULL	NULL
+float8_accum	float8_combine
+{3,6,2}	{2,3,0.5}
+float8_regr_combine
+{2,12,2,24,8,4,NaN,NaN}
+float8_regr_combine
+{2,Infinity,NaN,2,0,NaN,NaN,1}

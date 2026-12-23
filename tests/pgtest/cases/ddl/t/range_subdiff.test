@@ -1,0 +1,22 @@
+--disable_query_log
+--error 42883
+CREATE TYPE invalid_diff AS RANGE (subtype=int, subtype_diff=float8mi);
+--error 42P17
+CREATE TYPE invalid_diff AS RANGE (subtype=int, subtype_diff=int4mi);
+--error 42601
+CREATE TYPE invalid_diff AS RANGE (subtype=float8, subtype_diff=float8mi, subtype_diff=float8pl);
+CREATE FUNCTION delta(float8, float8) RETURNS float8 LANGUAGE SQL STABLE AS 'select $1 - $2';
+--error 42P17
+CREATE TYPE invalid_diff AS RANGE (subtype=float8, subtype_diff=delta);
+DROP FUNCTION delta(float8, float8);
+CREATE FUNCTION delta(float8, float8) RETURNS float8 LANGUAGE SQL IMMUTABLE AS 'select $1 - $2';
+CREATE TYPE measured AS RANGE (subtype_diff=public.delta, subtype=float8);
+CREATE TYPE measured2 AS RANGE (subtype=float8, subtype_diff=pg_catalog.float8mi);
+--kill
+--start
+SELECT rngtypid::regtype AS typ, rngsubdiff::regproc AS diff FROM pg_range
+WHERE rngtypid IN ('measured'::regtype, 'measured2'::regtype) ORDER BY rngtypid::regtype::text;
+--error 2BP01
+DROP FUNCTION delta(float8,float8);
+DROP TYPE measured, measured2;
+DROP FUNCTION delta(float8,float8);

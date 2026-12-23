@@ -1,0 +1,20 @@
+QUERY PLAN
+[{"Plan":{"Alias":"demo","Node Type":"Seq Scan","Relation Name":"demo"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"demo","Node Type":"Seq Scan","Relation Name":"demo"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"demo","Node Type":"Seq Scan","Output":["demo.k"],"Relation Name":"demo","Schema":"pg_temp"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Alias":"demo","Node Type":"Seq Scan","Output":["demo.k"],"Relation Name":"demo","Schema":"pg_temp"}}]
+QUERY PLAN
+Seq Scan on demo
+QUERY PLAN
+Seq Scan on demo (actual rows=2.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+is_called
+f
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}}]
+nextval
+2

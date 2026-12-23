@@ -1,0 +1,17 @@
+--disable_query_log
+create temp table input_rows(a int,b int);
+select 17 as c from input_rows group by a;
+select 17 as c from input_rows group by ();
+insert into input_rows values (1,2);
+create statistics input_stats (ndistinct) on a,b from input_rows;
+analyze input_rows;
+explain (costs off) select 3 from input_rows p left join (select a x, coalesce(a,a) y from input_rows r) s on true group by x,y;
+insert into input_rows values (1,2),(1,4),(null,2),(null,2),(2,3);
+select 17 as c from input_rows group by a;
+select 18 as c from input_rows group by a,b;
+select 19 as c from input_rows group by a+1;
+select 20 as c from input_rows group by a having count(*)>1;
+select 3 as c from input_rows p left join (select a x, coalesce(a,a) y from input_rows r) s on true group by x,y;
+select 4 as c from input_rows p left join (select a x, coalesce(a,a) y from input_rows r where false) s on true group by x,y;
+select x,y,count(*) from input_rows p left join (select a x, coalesce(a,a) y from input_rows r) s on true group by x,y order by x,y;
+drop table input_rows;

@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+values = { workspace = true }
 catalog-storage = { workspace = true }
 sql-types = { workspace = true }
 error = { workspace = true }

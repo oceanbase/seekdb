@@ -1,0 +1,15 @@
+--disable_query_log
+select length((1e308)::text), (1e308)::float8;
+select length((1e308+1)::text);
+select length(('1e308'::numeric)::text), (1e308::numeric) > 100;
+select (1e308 + 1) - 1e308;
+--error 22003
+select 1e308::numeric(65,0);
+create table decimal_wide(n numeric);
+insert into decimal_wide values(1e308);
+--kill
+--start
+select length(n::text) from decimal_wide;
+drop table decimal_wide;
+--error 22003
+select make_interval(secs := 1e308);

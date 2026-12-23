@@ -1,0 +1,47 @@
+QUERY PLAN
+ProjectSet
+  Output: generate_series(0, 2), generate_series(int4((random() * float8('0.1'::numeric))), 2)
+  ->  Result
+QUERY PLAN
+Sort
+  Output: generate_series(0, 2), generate_series(int4((random() * float8('0.1'::numeric))), 2)
+  Sort Key: (generate_series(int4((random() * float8('0.1'::numeric))), 2)) DESC
+  ->  ProjectSet
+        Output: generate_series(0, 2), generate_series(int4((random() * float8('0.1'::numeric))), 2)
+        ->  Result
+QUERY PLAN
+Limit
+  Output: sum(cross_key.k), ((sum(cross_key.k))::double precision + (random() * '0'::double precision))
+  ->  Result
+        Output: sum(cross_key.k), ((sum(cross_key.k))::double precision + (random() * '0'::double precision)), cross_key.g
+        ->  GroupAggregate
+              Output: sum(cross_key.k), sum(cross_key.k), cross_key.g
+              Group Key: cross_key.g
+              ->  Index Only Scan using ix_cross_key on public.cross_key
+                    Output: cross_key.g, cross_key.k, cross_key.k
+QUERY PLAN
+Limit
+  Output: cross_key.g, cross_key.k, nextval('scans'::regclass)
+  ->  Result
+        Output: cross_key.g, cross_key.k, nextval('scans'::regclass)
+        ->  Index Scan using ix_cross_k on public.cross_key
+              Output: cross_key.g, cross_key.k, NULL
+QUERY PLAN
+Limit
+  Output: cross_key.g, cross_key.k, generate_series(1, 5)
+  ->  ProjectSet
+        Output: cross_key.g, cross_key.k, generate_series(1, 5)
+        ->  Index Scan using ix_cross_k on public.cross_key
+              Output: k, g
+QUERY PLAN
+Limit
+  Output: cross_key.k, nextval('scans'::regclass)
+  ->  Result
+        Output: cross_key.k, nextval('scans'::regclass), (cross_key.g + cross_key.k)
+        ->  Sort
+              Output: cross_key.k, NULL::bigint, (cross_key.g + cross_key.k)
+              Sort Key: (cross_key.g + cross_key.k)
+              ->  Result
+                    Output: cross_key.k, NULL::bigint, (cross_key.g + cross_key.k)
+                    ->  Seq Scan on public.cross_key
+                          Output: k, g

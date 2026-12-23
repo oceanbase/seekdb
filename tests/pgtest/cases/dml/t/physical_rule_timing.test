@@ -1,0 +1,31 @@
+--disable_query_log
+begin;
+create temp table orig(i int);
+create temp table audit(i int);
+create rule dup as on insert to orig do also insert into audit values(new.i);
+--replace_regex /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(costs off, summary on) insert into orig values(1);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(format json,costs off, summary on) insert into orig values(1);
+--replace_regex /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,buffers off,timing off,costs off,summary on) insert into orig values(2);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,buffers off,timing on,costs off,summary on) insert into orig values(3);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,buffers off,timing on,costs off,summary off) insert into orig values(4);
+create rule changed as on update to orig do also insert into audit values(new.i);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,buffers off,timing off,costs off,summary on) update orig set i=i+10 where i=2;
+select * from orig order by i;
+select * from audit order by i;
+create table feed(i int);
+create table called(n int default 11);
+create rule track as on insert to feed where new.i>0 do also insert into called default values;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(costs off,summary on,format json) insert into feed values(1),(-1),(null),(2);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,costs off,buffers off,summary on,timing on,format json) insert into feed values(1),(-1),(null),(2);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,costs off,buffers off,summary on,timing on,format json) insert into feed values(-1);
+select count(*) as calls from called;
+rollback;

@@ -1,0 +1,18 @@
+--disable_query_log
+create role pub_owner superuser;
+set role pub_owner;
+create publication owner_test for all tables;
+reset role;
+--error 2BP01
+drop role pub_owner;
+begin;
+drop publication owner_test;
+rollback;
+--kill
+--start
+select pubname, pg_get_userbyid(pubowner) as owner_name from pg_publication where pubname='owner_test';
+drop publication owner_test;
+--kill
+--start
+drop role pub_owner;
+select count(*) as roles_left from pg_roles where rolname='pub_owner';

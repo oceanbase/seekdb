@@ -1,0 +1,86 @@
+QUERY PLAN
+Merge Full Join
+  ->  Merge Left Join
+        Merge Cond: (a.k = b.m)
+        Filter: (b.m = 6)
+        ->  Sort
+              Sort Mode: If Needed
+              Sort Key: a.k
+              ->  Seq Scan on src a
+        ->  Sort
+              Sort Mode: If Needed
+              Sort Key: b.m
+              ->  Seq Scan on matches b
+  ->  Materialize
+        ->  Seq Scan on extra c
+              Filter: (n = 6)
+k	m	n
+NULL	NULL	6
+k	m	n
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+k	n
+NULL	7
+k	n
+k	n
+5	NULL
+5	NULL
+QUERY PLAN
+Result
+  ->  Merge Full Join
+        ->  Merge Full Join
+              ->  Result
+                    Filter: (COALESCE(src.k, 0) = 0)
+                    ->  Result
+                          ->  Seq Scan on src
+              ->  Materialize
+                    ->  Seq Scan on src b
+                          Filter: (k = 0)
+        ->  Materialize
+              ->  Seq Scan on src c
+                    Filter: (k = 0)
+k
+0
+QUERY PLAN
+Sort
+  Sort Key: (COALESCE("*VALUES*".column1, 0)), "*VALUES*_1".column1
+  ->  Merge Full Join
+        ->  Result
+              Filter: ((COALESCE("*VALUES*".column1, 0) + 0) = 0)
+              ->  Result
+                    ->  Values Scan on "*VALUES*"
+        ->  Materialize
+              ->  Values Scan on "*VALUES*_1"
+                    Filter: ("*VALUES*_1".column1 = 0)
+x	x
+0	NULL
+QUERY PLAN
+Merge Full Join
+  ->  Result
+        Filter: ((COALESCE("*VALUES*".column1, '{0}'::integer[]))[1] = 0)
+        ->  Result
+              ->  Values Scan on "*VALUES*"
+  ->  Materialize
+        ->  Values Scan on "*VALUES*_1"
+              Filter: ("*VALUES*_1".column1 = 0)
+x	x
+{0}	NULL
+QUERY PLAN
+Merge Full Join (actual rows=1.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+        Filter: ((COALESCE("*VALUES*".column1, '{0}'::integer[]))[1] = 0)
+        Rows Removed by Filter: 1
+        ->  Result (actual rows=2.00 loops=1)
+              ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+  ->  Materialize (actual rows=0.00 loops=1)
+        ->  Values Scan on "*VALUES*_1" (actual rows=0.00 loops=1)
+              Filter: ("*VALUES*_1".column1 = 0)
+              Rows Removed by Filter: 2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Full","Node Type":"Merge Join","Output":["(COALESCE(\"*VALUES*\".column1, '{0}'::integer[]))","\"*VALUES*_1\".column1"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Filter":"((COALESCE(\"*VALUES*\".column1, '{0}'::integer[]))[1] = 0)","Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Output":["COALESCE(\"*VALUES*\".column1, '{0}'::integer[])"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1"],"Parent Relationship":"Outer"}]}],"Rows Removed by Filter":1.0},{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Materialize","Output":["\"*VALUES*_1\".column1"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":0.0,"Alias":"*VALUES*_1","Filter":"(\"*VALUES*_1\".column1 = 0)","Node Type":"Values Scan","Output":["\"*VALUES*_1\".column1"],"Parent Relationship":"Outer","Rows Removed by Filter":2.0}]}]}}]

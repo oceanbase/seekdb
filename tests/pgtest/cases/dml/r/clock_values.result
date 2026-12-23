@@ -1,0 +1,21 @@
+id	wall	zoned
+4	12:00:00	02:00:00+11
+3	15:12:03.33	10:12:20.001-05
+2	01:22:33.34	12:00:00-04
+1	24:00:00	12:00:00-05
+midnight	rounded	wall
+24:00:00	04:33:21	13:00:00
+elapsed	local_clock
+12:34:56	23:59:59+00
+mins	epoch
+-30	-39540.000000
+sec	ms	hour
+0.000000	0.000	24
+id	wall	zoned
+1	24:00:00	12:00:00-05
+3	15:12:03.33	10:12:20.001-05
+4	12:00:00	02:00:00+11
+attname	decl
+id	integer
+wall	time(2) without time zone
+zoned	time(3) with time zone

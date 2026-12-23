@@ -1,0 +1,12 @@
+kind	bound
+pg_snapshot	xid8
+canonical	empty
+2:8:2,3,7	4:4:
+upper_bound	high_xid
+18446744073709551615	t
+xmin	xmax
+4	9
+before_xmin	running	finished	after_xmax
+t	f	t	f
+nil_xid	nil_snapshot
+t	t

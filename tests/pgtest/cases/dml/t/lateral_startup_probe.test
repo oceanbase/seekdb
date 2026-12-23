@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table startup_values(k int);
+insert into startup_values values (1),(2),(3);
+select p.v,s.k from (values (1),(null),(2),(1)) p(v),
+ lateral(select k from startup_values where (select p.v=1)) s
+ order by p.v,s.k;
+select p.v,s.k from (values (1),(null),(2)) p(v)
+ left join lateral(select k from startup_values where (select p.v=k)) s on true
+ order by p.v,s.k;
+select p.v,s.k from (values (1),(null),(2)) p(v),
+ lateral(select k from startup_values where k=2 or (select p.v=1)) s
+ order by p.v,s.k;
+select p.v,s.k from (values (1),(null),(2)) p(v),
+ lateral(select k from startup_values where k=(select p.v+1) and (select p.v=1)) s
+ order by p.v,s.k;

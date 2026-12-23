@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod advisory;
+pub use advisory::{AdvisoryKey, AdvisoryScope};
+
 use error::transaction::Failure as TxFailure;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -48,6 +51,7 @@ pub(super) enum WaitEnd {
 
 struct WaitEdge {
     holder: TxId,
+    since: std::time::SystemTime,
     released: Arc<LockReleaseSignal>,
     cancelled: AtomicBool,
 }
@@ -109,6 +113,7 @@ struct ObjectWait {
 // Process-local wait graph and object-lock queue, protected by the transaction State lock.
 #[derive(Default)]
 pub(super) struct LockWaits {
+    pub(super) advisory: advisory::AdvisoryLocks,
     object_lock_waiters: BTreeMap<(u8, u64), ObjectWait>,
     object_lock_ticket: u64,
     object_locks_changed: Arc<LockReleaseSignal>,
@@ -145,6 +150,7 @@ impl LockWaits {
     }
 
     pub(super) fn wake_all(&mut self) {
+        self.advisory.notify();
         self.waits.clear();
         for watch in std::mem::take(&mut self.release_watches).into_values() {
             if let Some(signal) = watch.upgrade() {
@@ -170,6 +176,7 @@ impl LockWaits {
     }
 
     pub(super) fn finish(&mut self, tx: TxId, reason: WaitEnd) {
+        self.advisory.finish(tx);
         let edge = self.waits.remove(&tx);
         if let (WaitEnd::Cancelled, Some(edge)) = (reason, edge.and_then(|edge| edge.upgrade())) {
             // Synchronize cancellation with the transition into Condvar::wait.
@@ -182,6 +189,7 @@ impl LockWaits {
 
     pub(super) fn needs_finish(&self, tx: TxId) -> bool {
         !self.object_lock_waiters.is_empty()
+            || self.advisory.count(tx) != 0
             || self.schema_lock_waiters.contains(&tx)
             || self.release_watches.contains_key(&tx)
             || self.waits.contains_key(&tx)
@@ -214,6 +222,7 @@ impl LockWaits {
         });
         let edge = Arc::new(WaitEdge {
             holder,
+            since: std::time::SystemTime::now(),
             released,
             cancelled: AtomicBool::new(false),
         });
@@ -240,6 +249,7 @@ impl State {
 
     // Report immediate owners from the same graph used by deadlock detection.
     fn blockers(&self, id: TxId, owners: &mut Vec<TxId>) {
+        self.advisory_blockers(id, owners);
         let waits = &self.live.lock_waits;
         if let Some(child) = self.suspended_child(id) {
             owners.push(child);
@@ -276,7 +286,7 @@ impl State {
     fn reaches_waiter(&self, target: TxId, first: TxId) -> bool {
         // Without queued object locks the live wait graph consists of acyclic
         // chains. Follow the single blocker without allocating a traversal set.
-        if self.live.lock_waits.objects_idle() {
+        if self.live.lock_waits.objects_idle() && self.live.lock_waits.advisory.idle() {
             let mut id = first;
             while id != target {
                 if let Some(child) = self.suspended_child(id) {
@@ -321,7 +331,8 @@ impl super::Snapshot {
             if client_id == 0 || entry.outcome() != Outcome::Active {
                 continue;
             }
-            snapshot.owners.push((id, client_id));
+            let waiting_for = state.live.lock_waits.waiting_edge(id).map(|edge| (edge.holder, edge.since));
+            snapshot.owners.push(super::LockOwner { id, client_id, waiting_for });
             let mut record = |object, mode, fast_path, waiting_since| {
                 snapshot.objects.push(super::LockActivity {
                     id, client_id, object, mode, fast_path, waiting_since,
@@ -350,26 +361,63 @@ impl super::Snapshot {
                 });
             }
         }
+        snapshot.advisory = state.live.lock_waits.advisory.activity();
         Ok(snapshot)
     }
 
 }
 
 impl Engine {
-    pub fn client_is_blocked_by(&self, client: u32, candidates: &[u32]) -> bool {
+    /// Take one consistent snapshot of queued lock requests. A release watch
+    /// without a waiting transaction is not a lock wait.
+    pub fn lock_waiting_clients(&self) -> BTreeMap<u32, super::LockWaitKind> {
+        use super::LockWaitKind;
         let state = self.reader.state.read().unwrap();
+        let waits = &state.live.lock_waits;
+        let mut clients = BTreeMap::new();
+        let mut record = |id: TxId, kind| {
+            if let Some(entry) = state.transactions.get(&id).filter(|e| e.outcome() == Outcome::Active) {
+                let client = entry.workspace().client_id;
+                if client != 0 {
+                    clients.insert(client, kind);
+                }
+            }
+        };
+        for &id in waits.waits.keys() {
+            if waits.waiting_edge(id).is_some() {
+                record(id, LockWaitKind::Transaction);
+            }
+        }
+        for wait in waits.object_lock_waiters.values() {
+            let relation = wait.claims.iter().all(|(obj, _)| obj.kind == ObjectLockKind::Table);
+            record(wait.tx, if relation { LockWaitKind::Relation } else { LockWaitKind::Object });
+        }
+        for &id in &waits.schema_lock_waiters {
+            record(id, LockWaitKind::Object);
+        }
+        for id in waits.advisory.waiting_transactions() {
+            record(id, LockWaitKind::Advisory);
+        }
+        clients
+    }
+
+    pub fn blocking_clients(&self, client: u32) -> BTreeSet<u32> {
+        let state = self.reader.state.read().unwrap();
+        let mut clients = BTreeSet::new();
         let mut owners = Vec::new();
         for (&id, entry) in state.transactions.active_entries() {
             if entry.outcome() == Outcome::Active && entry.workspace().client_id == client {
+                // Session advisory locks can survive their granting transaction.
+                clients.extend(state.live.lock_waits.advisory.blocking_clients(id));
                 state.blockers(id, &mut owners);
             }
         }
-        owners.into_iter().any(|owner| {
-            state.transactions.get(&owner).is_some_and(|entry| {
-                let holder = entry.workspace().client_id;
-                holder != client && candidates.contains(&holder)
-            })
-        })
+        clients.extend(owners.into_iter().filter_map(|owner| {
+            state.transactions.get(&owner).map(|entry| entry.workspace().client_id)
+        }));
+        clients.remove(&client);
+        clients.remove(&0);
+        clients
     }
 
     /// Reserve a schema resource until the transaction is decided, waiting at
@@ -382,7 +430,7 @@ impl Engine {
         timeout: Duration,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let started = Instant::now();
@@ -464,6 +512,72 @@ impl Engine {
             .unwrap()
             .workspace_mut()
             .suspended_on = Some(child.id);
+        Ok(())
+    }
+
+    /// Wait for the current conflicting holders without queuing a lock
+    /// request that would prevent new compatible work from passing.
+    pub fn wait_for_relation_holders(
+        &self, tx: &Transaction, relation: std::num::NonZeroU64, mode: ObjectLockMode,
+    ) -> Result<()> {
+        self.wait_for_holders(tx, relation, mode, None)
+    }
+
+    pub(super) fn wait_for_holders(
+        &self, tx: &Transaction, relation: std::num::NonZeroU64, mode: ObjectLockMode,
+        source: Option<crate::mvcc::TabletId>,
+    ) -> Result<()> {
+        let start = Instant::now();
+        self.reader.check_owner(&tx.owner)?;
+        let object = LockObject { kind: ObjectLockKind::Table, id: relation };
+        let wait_for_readers = !mode.compatible(ObjectLockMode::AccessShare);
+        let conflicts = |&(held, granted): &(LockObject, ObjectLockMode)| held == object && !mode.compatible(granted);
+        let holders = {
+            let state = self.reader.state.read().unwrap();
+            state.running()?;
+            let mut holders = BTreeSet::new();
+            if wait_for_readers {
+                holders.extend(state.first_readers(object));
+            }
+            for (&owner, locks) in &state.live.transient_object_locks {
+                if locks.iter().any(conflicts) {
+                    holders.insert(owner);
+                }
+            }
+            // Storage writers may not own SQL relation locks. Their changes
+            // before registration must be visible in the initial snapshot.
+            if let Some(tablet) = source {
+                for (&id, entry) in state.transactions.active_entries() {
+                    if entry.workspace().writer.lock().unwrap().tablets.contains_key(&tablet) {
+                        holders.insert(id);
+                    }
+                }
+            }
+            holders.remove(&tx.id);
+            holders
+        };
+        for holder in holders {
+            while let Some(watch) = self.watch_row_blocker(tx, |state| {
+                state.running()?;
+                let held = state.live.transient_object_locks.get(&holder)
+                    .is_some_and(|locks| locks.iter().any(conflicts))
+                    || source.is_some_and(|tablet| state.transactions.get(&holder).is_some_and(|entry| {
+                        entry.outcome() == Outcome::Active &&
+                            entry.workspace().writer.lock().unwrap().tablets.contains_key(&tablet)
+                    }))
+                    || wait_for_readers && state.transactions.get(&holder).is_some_and(|entry| {
+                        entry.outcome() == Outcome::Active
+                            && entry.workspace().first_relation.load(Ordering::Acquire) == relation.get()
+                    });
+                Ok(held.then_some(holder))
+            })? {
+                let (timeout, expired) = tx.wait_limit(start);
+                let remaining = timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() || !tx.wait_interruptible(remaining, |duration| watch.wait(duration))? {
+                    return Err(expired);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -552,7 +666,7 @@ impl Engine {
         timeout: Duration,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only
+        if tx.is_read_only()
             && (durable.is_some()
                 || locks
                     .iter()

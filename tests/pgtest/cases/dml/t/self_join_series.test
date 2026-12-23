@@ -1,0 +1,12 @@
+--disable_query_log
+create temp table limits(n int unique, g int);
+insert into limits values (1,10),(null,20),(2,30);
+analyze limits;
+explain (verbose, costs off)
+select 1 from (select l.* from limits l, limits r where l.n=r.n) q,
+lateral generate_series(1,q.n) span(i);
+explain (verbose, costs off)
+select 1 from (select r.* from limits l, limits r where l.n=r.n) q,
+lateral generate_series(1,q.n) span(i);
+select q.g,span.i from (select l.* from limits l, limits r where l.n=r.n) q,
+lateral generate_series(1,q.n) span(i);

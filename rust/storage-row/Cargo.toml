@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+smallvec = "1.16.2"
 error = { workspace = true }
 
 [features]

@@ -1,0 +1,28 @@
+--disable_query_log
+SET enable_partitionwise_join=on;
+CREATE TABLE global_a(k bigint, v varchar) PARTITION BY RANGE(k);
+CREATE TABLE global_a0 PARTITION OF global_a FOR VALUES FROM (0) TO (10);
+CREATE TABLE global_a1 PARTITION OF global_a DEFAULT;
+CREATE TABLE global_b(k bigint, v text) PARTITION BY RANGE(k);
+CREATE TABLE global_b0 PARTITION OF global_b FOR VALUES FROM (0) TO (4);
+CREATE TABLE global_b1 PARTITION OF global_b DEFAULT;
+CREATE INDEX global_b0_i ON global_b0(k);
+CREATE INDEX global_b1_i ON global_b1(k);
+CREATE TABLE global_c(k bigint, v text) PARTITION BY RANGE(k);
+CREATE TABLE global_c0 PARTITION OF global_c FOR VALUES FROM (0) TO (10);
+CREATE TABLE global_c1 PARTITION OF global_c DEFAULT;
+INSERT INTO global_a VALUES (1,'a'),(5,'b'),(11,'c'),(12,'d'),(9223372036854775807,'end'),(NULL,'null');
+INSERT INTO global_b VALUES (1,'a'),(3,'c'),(5,'b'),(5,'b2'),(7,NULL),(11,'x'),(13,'d'),(9223372036854775807,'last'),(NULL,'null');
+INSERT INTO global_c VALUES (5,'b'),(6,'c'),(11,'c'),(12,'d');
+ANALYZE global_a;
+ANALYZE global_b;
+ANALYZE global_c;
+SELECT a.k,a.v,b.k,b.v FROM global_a a LEFT JOIN global_b b ON a.k=b.k ORDER BY a.k,b.v;
+SELECT a.k,a.v,b.k,b.v FROM global_a a FULL JOIN global_b b ON a.v=b.v ORDER BY a.k,b.k,a.v;
+SELECT a.k,b.v,c.v FROM global_a a,global_b b,global_c c WHERE a.k=b.k AND a.k=c.k ORDER BY a.k,b.v;
+SELECT a.k,b.v,c.v FROM global_a a JOIN global_b b ON a.v=b.v JOIN global_c c ON a.v=c.v ORDER BY a.k,b.v;
+SELECT a.k,b.k,b.v FROM global_a a LEFT JOIN global_b b ON a.k<b.k ORDER BY a.k,b.k,b.v;
+SELECT a.k,b.k,b.v FROM global_a a LEFT JOIN global_b b ON b.k<=a.k ORDER BY a.k,b.k,b.v;
+SELECT a.k,b.k,b.v FROM global_a a JOIN global_b b ON a.k=b.k/2 ORDER BY a.k,b.k;
+DROP TABLE global_a,global_b,global_c;
+RESET enable_partitionwise_join;

@@ -15,6 +15,7 @@
 use parser::{BinaryOperator, Node};
 
 use crate::namespace::Namespace;
+use crate::boolean::offset;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range, membership_comparison_type};
 use crate::{
@@ -75,6 +76,7 @@ pub(crate) trait BindPredicate: Sized {
         escape: Option<Expr>,
         negated: bool,
         binary_pattern: bool,
+        insensitive: bool,
         context: BindingContext<'_>,
     ) -> Option<Self>;
     fn null_test(
@@ -89,6 +91,7 @@ impl BindPredicate for Predicate {
         escape: Option<Expr>,
         negated: bool,
         binary_pattern: bool,
+        insensitive: bool,
         context: BindingContext<'_>,
     ) -> Option<Self> {
         let literal = |bytes: &'static [u8]| {
@@ -107,7 +110,7 @@ impl BindPredicate for Predicate {
         if [&subject, &pattern, &escape].iter().any(|value| value.value_width() != 1) {
             return None;
         }
-        let predicate = Self::Like([subject, pattern, escape]);
+        let predicate = Self::Like { operands: [subject, pattern, escape], insensitive };
         Some(if negated {
             Self::Not(Expr::Predicate(Box::new(predicate)))
         } else {
@@ -135,7 +138,7 @@ impl BindPredicate for Predicate {
         // Stored predicates can run without a session or catalog at evaluation time.
         let row_width = match &operand {
             Expr::Call {
-                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(_),
+                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(..),
                 operands, ..
             } => Some(operands.len()),
             _ => match operand.sql_type() {
@@ -151,24 +154,68 @@ impl BindPredicate for Predicate {
 
 }
 
+// PostgreSQL resolves row membership as a disjunction of row equalities.
+// Keep each comparison scalar so mixed types, collations and NULL fields
+// behave the same in stored expressions and in ordinary query predicates.
+fn row_membership(
+    catalog: &dyn crate::catalog::Builtins,
+    subject: &[Expr],
+    values: Vec<Expr>,
+    negated: bool,
+) -> error::Result<Option<Predicate>> {
+    let (comparison, inner, outer) = if negated {
+        (Comparison::Ne, LogicalOperator::Or, LogicalOperator::And)
+    } else {
+        (Comparison::Eq, LogicalOperator::And, LogicalOperator::Or)
+    };
+    let mut rows = Vec::with_capacity(values.len());
+    for value in values {
+        let Expr::Row(fields) = value else { return Ok(None) };
+        if subject.len() != fields.len() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "unequal number of entries in row expressions").into());
+        }
+        let mut operands = Vec::with_capacity(fields.len());
+        for (mut left, mut right) in subject.iter().cloned().zip(fields) {
+            crate::type_rules::explicit_collation([&left, &right])?;
+            let operator = crate::overload::comparison(catalog, comparison, &mut left, &mut right)?;
+            operands.push(Expr::Predicate(Box::new(Predicate::Compare {
+                operator,
+                comparison_type: crate::type_rules::postgres_comparison_type(&left, &right),
+                left,
+                right,
+            })));
+        }
+        rows.push(Expr::Predicate(Box::new(Predicate::Logical { operator: inner, operands })));
+    }
+    Ok(Some(Predicate::Logical { operator: outer, operands: rows }))
+}
+
+pub(crate) enum QuantifiedOperator<'sql> {
+    Comparison(Comparison),
+    Membership(Comparison),
+    Named(Option<&'sql str>, &'sql str),
+}
+
 pub(crate) enum PredicateInput<'sql> {
     NullTest(OperandInput<'sql>, bool),
     RowNullTest(&'sql [Node], bool),
-    BooleanTest(OperandInput<'sql>, bool, bool),
-    Compare(Comparison, [OperandInput<'sql>; 2]),
+    BooleanTest(OperandInput<'sql>, Option<bool>, bool, usize),
+    Compare(Comparison, [OperandInput<'sql>; 2], Option<usize>),
     Like {
         operands: [OperandInput<'sql>; 2],
         escape: Option<OperandInput<'sql>>,
         negated: bool,
         binary_pattern: bool,
+        insensitive: bool,
     },
-    Logical(LogicalOperator, Vec<OperandInput<'sql>>),
-    Not(OperandInput<'sql>),
-    Between([OperandInput<'sql>; 3], bool),
-    Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool),
+    Logical(LogicalOperator, Vec<(OperandInput<'sql>, usize)>),
+    Not(OperandInput<'sql>, usize),
+    Between([OperandInput<'sql>; 3], bool, bool),
+    Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool, Option<usize>),
     Exists(&'sql Node),
-    QueryComparison(Comparison, OperandInput<'sql>, &'sql Node, bool),
-    Truth(OperandInput<'sql>),
+    QueryComparison(QuantifiedOperator<'sql>, OperandInput<'sql>, &'sql Node, bool, Option<usize>),
+    Truth(OperandInput<'sql>, usize),
 }
 
 impl<'sql> PredicateInput<'sql> {
@@ -186,6 +233,7 @@ impl<'sql> PredicateInput<'sql> {
                 },
                 negated: like.negated,
                 binary_pattern: like.binary_pattern,
+                insensitive: like.insensitive,
             });
         }
         if let Some(query) = node.exists_query() {
@@ -193,9 +241,9 @@ impl<'sql> PredicateInput<'sql> {
         }
         if let Some((subject, query, negated)) = node.membership_subquery() {
             return Some(Self::QueryComparison(
-                if negated { Comparison::Ne } else { Comparison::Eq },
+                QuantifiedOperator::Membership(if negated { Comparison::Ne } else { Comparison::Eq }),
                 OperandInput::read_membership_operand(subject, context, depth + 1)?,
-                query, !negated,
+                query, !negated, node.membership_offset(),
             ));
         }
         if let Some((subject, negated)) = node.null_test() {
@@ -208,57 +256,67 @@ impl<'sql> PredicateInput<'sql> {
         }
         if context.catalog_types {
             if let Some((subject, expected, negated)) = node.boolean_test() {
-                return Some(Self::BooleanTest(read(subject)?, expected, negated));
+                return Some(Self::BooleanTest(read(subject)?, Some(expected), negated, offset(subject)));
             }
             if node.kind() == parser::NodeKind::Is && parser::expression::is_test(node).kind() == parser::NodeKind::DefaultNull {
-                return Some(Self::NullTest(read(parser::expression::predicate_subject(node))?, parser::expression::predicate_negated(node)));
+                let subject = parser::expression::predicate_subject(node);
+                return Some(Self::BooleanTest(read(subject)?, None,
+                    parser::expression::predicate_negated(node), offset(subject)));
             }
         }
         if let Some(operand) = node.logical_negation() {
-            return Some(Self::Not(read(operand)?));
+            return Some(Self::Not(read(operand)?, offset(operand)));
         }
         if let Some((subject, lower, upper, negated)) = node.between_expression() {
             return Some(Self::Between(
                 [read(subject)?, read(lower)?, read(upper)?],
-                negated,
+                negated, parser::expression::between_symmetric(node),
             ));
         }
         if let Some((subject, values, negated)) = node.membership_list() {
             let read = |operand| OperandInput::read_membership_operand(operand, context, depth + 1);
             let values = values.iter().map(read).collect::<Option<Vec<_>>>()?;
             let subject = read(subject)?;
-            return (!values.is_empty()).then_some(Self::Membership(subject, values, negated));
+            return (!values.is_empty()).then_some(Self::Membership(subject, values, negated, node.membership_offset()));
+        }
+        if let Some((schema, symbol, [left, right])) = node.qualified_operator() {
+            let (query, any, offset) = right.quantified_subquery()?;
+            return Some(Self::QueryComparison(
+                QuantifiedOperator::Named((!schema.is_empty()).then_some(schema), symbol),
+                OperandInput::read_membership_operand(left, context, depth + 1)?,
+                query, any, Some(offset),
+            ));
         }
         let (operator, left, right) = node.binary_expression()?;
         if let Some((logical, inputs)) = logical_operands(operator, left, right) {
-            let operands = inputs.map(read).collect::<Option<Vec<_>>>()?;
+            let operands = inputs.map(|arg| Some((read(arg)?, offset(arg)))).collect::<Option<Vec<_>>>()?;
             return Some(Self::Logical(logical, operands));
         }
         let comparison = comparison(operator)?;
-        if let Some((query, any)) = right.quantified_subquery() {
+        if let Some((query, any, offset)) = right.quantified_subquery() {
             Some(Self::QueryComparison(
-                comparison, OperandInput::read_membership_operand(left, context, depth + 1)?,
-                query, any,
+                QuantifiedOperator::Comparison(comparison), OperandInput::read_membership_operand(left, context, depth + 1)?,
+                query, any, Some(offset),
             ))
         } else if left.scalar_query().is_some() || right.scalar_query().is_some() {
             let operand = |node| OperandInput::read_membership_operand(node, context, depth + 1);
-            Some(Self::Compare(comparison, [operand(left)?, operand(right)?]))
+            Some(Self::Compare(comparison, [operand(left)?, operand(right)?], node.binary_operator_offset()))
         } else {
-            Some(Self::Compare(comparison, [read(left)?, read(right)?]))
+            Some(Self::Compare(comparison, [read(left)?, read(right)?], node.binary_operator_offset()))
         }
     }
 
     pub(crate) fn any_operand(&self, test: impl Fn(&OperandInput<'sql>) -> bool) -> bool {
         match self {
-            Self::BooleanTest(operand, ..) | Self::NullTest(operand, _) | Self::Not(operand) | Self::Truth(operand) => test(operand),
             Self::RowNullTest(path, _) => test(&OperandInput::Column(path)),
-            Self::Compare(_, operands) => operands.iter().any(test),
+            Self::BooleanTest(operand, ..) | Self::NullTest(operand, _) | Self::Not(operand, _) | Self::Truth(operand, _) => test(operand),
+            Self::Compare(_, operands, _) => operands.iter().any(test),
             Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
-            Self::Logical(_, operands) => operands.iter().any(test),
-            Self::Between(operands, _) => operands.iter().any(test),
-            Self::Membership(subject, values, _) => test(subject) || values.iter().any(test),
+            Self::Logical(_, operands) => operands.iter().any(|(arg, _)| test(arg)),
+            Self::Between(operands, ..) => operands.iter().any(test),
+            Self::Membership(subject, values, ..) => test(subject) || values.iter().any(test),
             Self::Exists(_) => false,
-            Self::QueryComparison(_, subject, _, _) => test(subject),
+            Self::QueryComparison(_, subject, _, _, _) => test(subject),
         }
     }
 
@@ -268,8 +326,8 @@ impl<'sql> PredicateInput<'sql> {
 
     pub(crate) fn membership_size(&self) -> usize {
         match self {
-            Self::Membership(_, values, _) => values.len(),
-            Self::Logical(_, operands) => operands.iter().map(OperandInput::membership_size).sum(),
+            Self::Membership(_, values, ..) => values.len(),
+            Self::Logical(_, operands) => operands.iter().map(|(arg, _)| arg.membership_size()).sum(),
             _ => 0,
         }
     }
@@ -289,6 +347,12 @@ impl<'sql> PredicateInput<'sql> {
                 }
             };
         }
+        let boolean = |expr: Expr, label: &str, position: usize| {
+            match parameters.builtins() {
+                Some(catalog) => crate::boolean::coerce(catalog, expr, label, position),
+                None => Ok(expr),
+            }
+        };
         let predicate = match self {
             Self::RowNullTest(path, negated) => {
                 // Row IS NULL and IS NOT NULL both require every field to
@@ -296,11 +360,7 @@ impl<'sql> PredicateInput<'sql> {
                 let test = |column| Expr::Predicate(Box::new(Predicate::NullTest {
                     operand: Expr::Column(column), negated: *negated, row_width: None,
                 }));
-                let operands: Vec<_> = if let (Some(alias), [q]) = (scope.join_alias, *path) {
-                    if !parameters.identifier_names_equal(alias, q.as_text()) { return Ok(None); }
-                    scope.rows.ok_or_else(sql_error::unsupported)?.into_iter().flatten()
-                        .filter(|c| c.visible).map(|c| test(c.star_value.clone())).collect()
-                } else {
+                let operands: Vec<_> = {
                     let Some(table) = crate::namespace::qualified_table(path, scope, context)? else {
                         return Ok(None);
                     };
@@ -313,16 +373,19 @@ impl<'sql> PredicateInput<'sql> {
             Self::NullTest(value, negated) => {
                 Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null, parameters)?
             }
-            Self::BooleanTest(value, expected, negated) => {
-                let left = bind!(value);
-                if let Some(actual) = left.sql_type().and_then(|ty| ty.builtin()) {
-                    if actual != sql_types::postgres::Oid::BOOL {
-                        let test = if *expected { "TRUE" } else { "FALSE" };
-                        let not = if *negated { " NOT" } else { "" };
-                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
-                            format!("argument of IS{not} {test} must be type boolean, not type {}", actual.display_name())).into());
-                    }
-                }
+            Self::BooleanTest(value, expected, negated, pos) => {
+                let label = match (expected, negated) {
+                    (Some(true), false) => "IS TRUE",
+                    (Some(true), true) => "IS NOT TRUE",
+                    (Some(false), false) => "IS FALSE",
+                    (Some(false), true) => "IS NOT FALSE",
+                    (None, false) => "IS UNKNOWN",
+                    (None, true) => "IS NOT UNKNOWN",
+                };
+                let left = boolean(bind!(value), label, *pos)?;
+                let Some(expected) = expected else {
+                    return Ok(Some(Predicate::null_test(left, *negated, location, scope, context.sql_auto_is_null, parameters)?));
+                };
                 let test = Predicate::Compare {
                     operator: query::ComparisonOperator::Native(Comparison::NullSafeEq),
                     comparison_type: query::ComparisonType::Value,
@@ -331,9 +394,16 @@ impl<'sql> PredicateInput<'sql> {
                 };
                 if *negated { Predicate::Not(Expr::Predicate(Box::new(test))) } else { test }
             }
-            Self::Truth(value) => Predicate::Truth(bind!(value)),
-            Self::Not(value) => {
-                let value = bind!(value);
+            Self::Truth(value, pos) => {
+                let label = match location {
+                    ColumnScope::On => "JOIN/ON",
+                    ColumnScope::Having => "HAVING",
+                    _ => "WHERE",
+                };
+                Predicate::Truth(boolean(bind!(value), label, *pos)?)
+            }
+            Self::Not(value, pos) => {
+                let value = boolean(bind!(value), "NOT", *pos)?;
                 if let Expr::Predicate(test) = &value {
                     if let Predicate::Exists { query, negated } = test.as_ref() {
                         return Ok(Some(Predicate::Exists { query: query.clone(), negated: !negated }));
@@ -347,18 +417,87 @@ impl<'sql> PredicateInput<'sql> {
                 )? else { return Ok(None); };
                 Predicate::Exists { query, negated: false }
             }
-            Self::QueryComparison(operator, subject, syntax, any) => {
+            Self::QueryComparison(operator, subject, syntax, any, offset) => {
                 let Some(mut left) = subject.bind_comparison_operand(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
                 let Some(mut query) = crate::namespace::bind_subquery(
-                    syntax, scope, context, location, parameters, crate::QueryUse::Set, Some(left.value_width()),
+                    syntax, scope, context, location, parameters, crate::QueryUse::Set,
+                    (!context.catalog_types).then(|| left.value_width()),
                 )? else { return Ok(None); };
-                let operator = match parameters.builtins() {
-                    Some(catalog) if left.value_width() == 1 && *operator != Comparison::NullSafeEq => {
-                        crate::overload::comparison(catalog, *operator, &mut left, &mut query)?
+                if query.value_width() != left.value_width() {
+                    let message = if query.value_width() < left.value_width() {
+                        "subquery has too few columns"
+                    } else {
+                        "subquery has too many columns"
+                    };
+                    let error = sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR, message);
+                    return Err(crate::diagnostic::locate(error.into(), *offset));
+                }
+                // A one-field ROW compares its field with the only output
+                // column. That field may itself be a composite value.
+                if let Expr::Row(fields) = &mut left {
+                    if fields.len() == 1 {
+                        left = fields.remove(0);
                     }
-                    _ => crate::comparison::resolve(parameters, *operator, &left, &query)?,
+                }
+                let operator = match operator {
+                    QuantifiedOperator::Named(schema, symbol) => {
+                        let Some(catalog) = parameters.builtins() else { return Ok(None) };
+                        let (Some(a), Some(b)) = (left.sql_type(), query.sql_type()) else { return Ok(None) };
+                        let Some((operator, query::Candidate::Sql(def))) =
+                            catalog.operator_function(*schema, symbol, a.oid(), b.oid())? else { return Ok(None) };
+                        if def.returns_set || def.result.oid() != sql_types::Oid::BOOL { return Ok(None); }
+                        catalog.require_execute(def.oid)?;
+                        query::ComparisonOperator::NamedComparison { operator, procedure: def.oid }
+                    }
+                    QuantifiedOperator::Comparison(op) | QuantifiedOperator::Membership(op) => match parameters.builtins() {
+                        Some(catalog) if left.value_width() == 1 && *op != Comparison::NullSafeEq => {
+                            // NOT IN first resolves the equality of the original
+                            // IN test, before lowering to its negated ALL form.
+                            if matches!(operator, QuantifiedOperator::Membership(Comparison::Ne)) {
+                                crate::overload::comparison(catalog, Comparison::Eq, &mut left, &mut query)
+                                    .map_err(|err| crate::diagnostic::locate(err, *offset))?;
+                            }
+                            crate::overload::comparison(catalog, *op, &mut left, &mut query)
+                                .map_err(|err| crate::diagnostic::locate(err, *offset))?
+                        }
+                        Some(catalog) if matches!(left, Expr::Row(_)) => {
+                            // Keep a common catalog procedure when possible.
+                            // For mixed builtins the row executor compares each
+                            // field in its own domain. Ordered rows still require
+                            // signed keys for the lexicographic comparison.
+                            let Expr::Row(fields) = &left else { unreachable!() };
+                            let Expr::Subquery { index, .. } = &query else { return Ok(None) };
+                            let Some(frame) = scope.query else { return Ok(None) };
+                            let children = frame.state.subqueries.borrow();
+                            let output = &children[*index].projection;
+                            let mut common = None;
+                            let mut uniform = true;
+                            let mut native = true;
+                            for (field, target) in fields.iter().zip(output) {
+                                let pair = [field.sql_type(), target.sql_type.clone()].map(|t| t.map(|t| t.oid()));
+                                let selected = crate::overload::comparison_routine(catalog, *op, pair)?;
+                                let procedure = query::ProcedureRef::from(selected);
+                                let integers = pair.iter().all(|ty| matches!(ty,
+                                    Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)));
+                                let booleans = matches!(op, Comparison::Eq | Comparison::Ne)
+                                    && pair == [Some(sql_types::Oid::BOOL); 2];
+                                native &= (integers || booleans)
+                                    && procedure.operator.and_then(sql_types::postgres::builtins::operator)
+                                        .is_some_and(|o| o.procedure.oid == procedure.oid && o.procedure.comparison == Some(*op));
+                                uniform &= common.replace(procedure).is_none_or(|prev| prev == procedure);
+                            }
+                            if uniform {
+                                query::ComparisonOperator::Catalog(common.ok_or_else(sql_error::unsupported)?)
+                            } else if native {
+                                query::ComparisonOperator::Native(*op)
+                            } else {
+                                return Ok(None);
+                            }
+                        }
+                        _ => crate::comparison::resolve(parameters, *op, &left, &query)?,
+                    },
                 };
                 Predicate::Compare {
                     operator,
@@ -367,7 +506,7 @@ impl<'sql> PredicateInput<'sql> {
                     right: Expr::Quantified { query: Box::new(query), any: *any },
                 }
             }
-            Self::Compare(operator, [left, right]) => {
+            Self::Compare(operator, [left, right], offset) => {
                 let row_comparison = matches!(left, OperandInput::Subquery(_) | OperandInput::Row(_))
                     && matches!(right, OperandInput::Subquery(_) | OperandInput::Row(_));
                 let (mut left, mut right) = if row_comparison {
@@ -377,6 +516,41 @@ impl<'sql> PredicateInput<'sql> {
                     let Some(right) = right.bind_comparison_operand(scope, context, location, parameters)? else {
                         return Ok(None);
                     };
+                    if let (Some(catalog), Expr::Row(fields), Expr::Subquery { index, .. }) =
+                        (parameters.builtins(), &left, &right)
+                    {
+                        let Some(frame) = scope.query else { return Ok(None) };
+                        let children = frame.state.subqueries.borrow();
+                        let output = &children[*index].projection;
+                        if fields.len() != output.len() {
+                            let count = if output.len() > fields.len() { "many" } else { "few" };
+                            return Err(crate::diagnostic::locate(sql_error::Diagnostic::error(
+                                sql_error::SqlState::SYNTAX_ERROR, format!("subquery has too {count} columns"),
+                            ).into(), *offset));
+                        }
+                        let Expr::Row(fields) = left else { unreachable!() };
+                        let (left, right) = if fields.len() == 1 {
+                            (fields.into_iter().next().unwrap(), right)
+                        } else {
+                            // The subplan runs once. Field references read the same
+                            // result slot, including a NULL slot for an empty result.
+                            let mut row = right;
+                            let Expr::Subquery { width, return_type, .. } = &mut row else { unreachable!() };
+                            let types = output.iter().map(|column| {
+                                column.sql_type.clone().or_else(|| column.expression.sql_type())
+                                    .ok_or_else(sql_error::unsupported)
+                            }).collect::<error::Result<Vec<_>>>()?;
+                            *width = 1;
+                            *return_type = sql_types::SqlType::anonymous_record(types.iter().enumerate()
+                                .map(|(i, ty)| (format!("f{}", i + 1), ty.clone())).collect());
+                            let values = types.into_iter().enumerate().map(|(i, ty)|
+                                crate::overload::call(query::Function::Field(i), vec![row.clone()], ty)
+                            ).collect::<error::Result<Vec<_>>>()?;
+                            (crate::overload::anonymous_record(fields)?, crate::overload::anonymous_record(values)?)
+                        };
+                        return catalog_comparison(catalog, *operator, left, right)
+                            .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
+                    }
                     if left.value_width() != right.value_width() {
                         return Ok(None);
                     }
@@ -385,7 +559,8 @@ impl<'sql> PredicateInput<'sql> {
                     (bind!(left), bind!(right))
                 };
                 if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison && *operator != Comparison::NullSafeEq) {
-                    return catalog_comparison(catalog, *operator, left, right).map(Some);
+                    return catalog_comparison(catalog, *operator, left, right)
+                        .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
                 }
                 crate::type_rules::explicit_collation([&left, &right])?;
                 let Some(comparison_type) = bind_comparison(&mut left, &mut right) else { return Ok(None) };
@@ -398,15 +573,20 @@ impl<'sql> PredicateInput<'sql> {
             }
             Self::Logical(operator, values) => {
                 let mut operands = Vec::with_capacity(values.len());
-                for value in values {
-                    operands.push(bind!(value));
+                let label = match operator {
+                    LogicalOperator::And => "AND",
+                    LogicalOperator::Or => "OR",
+                    LogicalOperator::Xor => "XOR",
+                };
+                for (value, pos) in values {
+                    operands.push(boolean(bind!(value), label, *pos)?);
                 }
                 Predicate::Logical {
                     operator: *operator,
                     operands,
                 }
             }
-            Self::Membership(subject, list, negated) => {
+            Self::Membership(subject, list, negated, pos) => {
                 let mut subject = bind!(subject);
                 let mut values = Vec::with_capacity(list.len());
                 for input in list {
@@ -414,10 +594,36 @@ impl<'sql> PredicateInput<'sql> {
                     crate::type_rules::explicit_collation([&subject, &value])?;
                     values.push(value);
                 }
+                if let (Some(catalog), Expr::Row(fields)) = (parameters.builtins(), &subject) {
+                    return row_membership(catalog, fields, values, *negated);
+                }
                 crate::type_rules::explicit_collation(std::iter::once(&subject).chain(&values))?;
                 let op = if *negated { Comparison::Ne } else { Comparison::Eq };
                 let operator = if let Some(catalog) = parameters.builtins() {
-                    crate::overload::membership(catalog, op, &mut subject, &mut values)?
+                    let Some(operator) = crate::overload::membership(catalog, op, &mut subject, &mut values)
+                        .map_err(|err| crate::diagnostic::locate(err, *pos))? else {
+                        let mut comparisons = values.into_iter().map(|item| {
+                            catalog_comparison(catalog, op, subject.clone(), item)
+                                .map_err(|err| crate::diagnostic::locate(err, *pos))
+                        });
+                        if comparisons.len() == 1 {
+                            let comparison = comparisons.next().unwrap()?;
+                            // The stored-query codec validates the original IN
+                            // before the rewrite pass simplifies a singleton.
+                            return Ok(Some(match comparison {
+                                Predicate::Compare { operator, comparison_type, left, right }
+                                    if context.defer_predicate_rewrite => Predicate::Membership {
+                                        operator, comparison_type, subject: left, values: vec![right], negated: *negated,
+                                    },
+                                other => other,
+                            }));
+                        }
+                        let operands = comparisons.map(|p| p.map(|p| Expr::Predicate(Box::new(p))))
+                            .collect::<error::Result<Vec<_>>>()?;
+                        let operator = if *negated { LogicalOperator::And } else { LogicalOperator::Or };
+                        return Ok(Some(Predicate::Logical { operator, operands }));
+                    };
+                    operator
                 } else {
                     for item in &mut values {
                         if !bind_membership_item(&subject, item) {
@@ -434,15 +640,15 @@ impl<'sql> PredicateInput<'sql> {
                     Predicate::membership(subject, values, comparison_type, operator, *negated)
                 }
             }
-            Self::Like { operands: [subject, pattern], escape, negated, binary_pattern } => {
+            Self::Like { operands: [subject, pattern], escape, negated, binary_pattern, insensitive } => {
                 let operands = [bind!(subject), bind!(pattern)];
                 let escape = match escape {
                     Some(escape) => Some(bind!(escape)),
                     None => None,
                 };
-                return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, context));
+                return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, *insensitive, context));
             }
-            Self::Between([subject, lower, upper_input], negated) => {
+            Self::Between([subject, lower, upper_input], negated, symmetric) => {
                 let mut subject = bind!(subject);
                 let mut lower = bind!(lower);
                 let [first, second] = if *negated {
@@ -451,6 +657,23 @@ impl<'sql> PredicateInput<'sql> {
                     [Comparison::Ge, Comparison::Le]
                 };
                 let (upper, operators, comparison_types) = if let Some(catalog) = parameters.builtins() {
+                    if *symmetric {
+                        let upper = bind!(upper_input);
+                        // Each direction resolves its own comparison operators. This
+                        // also preserves SQL three-valued logic with NULL bounds.
+                        let pair = |lo: Expr, hi: Expr| -> error::Result<Expr> {
+                            let a = catalog_comparison(catalog, first, subject.clone(), lo)?;
+                            let b = catalog_comparison(catalog, second, subject.clone(), hi)?;
+                            Ok(Expr::Predicate(Box::new(Predicate::Logical {
+                                operator: if *negated { LogicalOperator::Or } else { LogicalOperator::And },
+                                operands: vec![Expr::Predicate(Box::new(a)), Expr::Predicate(Box::new(b))],
+                            })))
+                        };
+                        return Ok(Some(Predicate::Logical {
+                            operator: if *negated { LogicalOperator::And } else { LogicalOperator::Or },
+                            operands: vec![pair(lower.clone(), upper.clone())?, pair(upper, lower)?],
+                        }));
+                    }
                     // Bare literals have no type until placed in a comparison.
                     // Each occurrence receives the type chosen for its bound.
                     if matches!(subject, Expr::Null)
@@ -510,6 +733,9 @@ fn catalog_comparison(
     mut right: Expr,
 ) -> error::Result<Predicate> {
     crate::type_rules::explicit_collation([&left, &right])?;
+    if let Some(def) = crate::overload::exact_comparison(catalog, comparison, &left, &right)? {
+        return Ok(Predicate::Truth(crate::overload::sql_call(catalog, def, vec![left, right])?));
+    }
     let operator = crate::overload::comparison(catalog, comparison, &mut left, &mut right)?;
     Ok(Predicate::Compare {
         operator,
@@ -528,14 +754,14 @@ impl<'sql> Conditions<'sql> {
         let mut pending = Vec::new();
         pending.extend(node);
         while let Some(node) = pending.pop() {
-            if let Some((BinaryOperator::LogicalAnd, left, right)) = node.binary_expression() {
+            if let Some((BinaryOperator::LogicalAnd, left, right)) = node.binary_expression().filter(|_| !context.catalog_types) {
                 pending.extend([right, left]);
                 continue;
             }
             let input = if let Some(input) = PredicateInput::read(node, context, 0) {
                 input
             } else {
-                PredicateInput::Truth(OperandInput::read(node, context)?)
+                PredicateInput::Truth(OperandInput::read(node, context)?, offset(node))
             };
             conditions.push(input);
         }
@@ -564,7 +790,7 @@ impl<'sql> Conditions<'sql> {
             let Some(predicate) = input.bind(scope, context, location, parameters)? else {
                 return Ok(None);
             };
-            if context.defer_predicate_rewrite {
+            if context.defer_predicate_rewrite && !context.catalog_types {
                 result.push(predicate);
                 continue;
             }

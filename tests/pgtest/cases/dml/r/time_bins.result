@@ -1,0 +1,10 @@
+forward	exact
+2024-05-01 12:00:00	2024-05-01 11:25:00
+before_era	pre_epoch
+0001-12-31 23:00:00 BC	1999-12-31 00:00:00
+borrowed	less_one_hour
+1 mon 1 day	1 mon 23:00:00
+positive	negative	finite
+infinity	-infinity	f
+infinite
+infinity

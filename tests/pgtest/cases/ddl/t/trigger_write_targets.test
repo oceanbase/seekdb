@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE input(k int, v int);
+CREATE TABLE totals(k int, v int, bucket int[]);
+--delimiter //
+CREATE FUNCTION store_input() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v int;
+  bucket int;
+  pos int;
+BEGIN
+  SELECT NEW.v+1, NEW.v+2, NEW.k INTO v,bucket,pos;
+  INSERT INTO totals(k,v,bucket) VALUES(NEW.k, v, ARRAY[bucket,bucket]);
+  UPDATE totals SET v=totals.v+NEW.v, bucket[pos]=NEW.v+5 WHERE k=NEW.k;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER save_row BEFORE INSERT ON input FOR EACH ROW EXECUTE FUNCTION store_input();
+INSERT INTO input VALUES(1,10),(2,20);
+SELECT * FROM totals ORDER BY k;
+DROP TABLE input,totals;
+DROP FUNCTION store_input();

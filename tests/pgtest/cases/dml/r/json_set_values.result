@@ -1,0 +1,31 @@
+key	value
+a	1
+a	2
+b	[1, 3]
+j	null
+key	value	missing
+k	null	f
+q	NULL	t
+arr	[3, 2]	f
+k
+b
+a
+b
+value	t	missing
+true	json	f
+null	json	f
+"x"	json	f
+[1, 2]	json	f
+{"n":3}	json	f
+value
+1
+null
+NULL
+{"b": 3}
+value
+1
+hello
+NULL
+{"k": true}
+empty_set
+0

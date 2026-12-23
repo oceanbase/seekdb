@@ -1,0 +1,6 @@
+--disable_query_log
+explain(verbose,costs off) select * from (select 4 as x offset 0) a cross join (select 6 as y offset 0) b left join lateral (select * from (select 5 as z offset 0) c where c.z=a.x) d on d.z=b.y;
+select * from (select 4 as x offset 0) a cross join (select 6 as y offset 0) b left join lateral (select * from (select 6 as z offset 0) c where c.z=a.x) d on d.z=b.y;
+select * from (select 4 as x offset 0) a cross join (select 6 as y offset 0) b left join lateral (select * from (select 4 as z offset 0) c where c.z=a.x) d on d.z=b.y;
+select * from (select 4 as x offset 0) a cross join (select 4 as y offset 0) b left join lateral (select * from (select 4 as z offset 0) c where c.z=a.x) d on d.z=b.y;
+select * from (select 4 as x offset 0) a cross join (select 6 as y offset 0) b left join lateral (select * from (select 5 as z offset 0) c where c.z>a.x) d on d.z<b.y;

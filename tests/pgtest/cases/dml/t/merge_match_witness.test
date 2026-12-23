@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TEMP TABLE mt(k int,v text);
+INSERT INTO mt VALUES (NULL,'missing'),(2,'match1'),(2,'match2');
+MERGE INTO mt AS t USING (VALUES(2)) s(k) ON t.k=s.k WHEN NOT MATCHED THEN INSERT VALUES(s.k,'duplicate');
+MERGE INTO mt AS t USING (VALUES(4)) s(k) ON t.k=s.k WHEN NOT MATCHED AND s.k>3 THEN INSERT VALUES(s.k,'new');
+MERGE INTO mt AS t USING (VALUES(NULL::int)) s(k) ON t.k=s.k WHEN NOT MATCHED THEN INSERT VALUES(s.k,'null');
+SELECT k,v FROM mt ORDER BY k,v;

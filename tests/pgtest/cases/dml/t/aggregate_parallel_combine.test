@@ -1,0 +1,24 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE pieces(v int) WITH (parallel_workers=4);
+INSERT INTO pieces SELECT i FROM generate_series(1,1000)i;
+ANALYZE pieces;
+DELETE FROM pieces WHERE v BETWEEN 220 AND 650;
+INSERT INTO pieces SELECT i FROM generate_series(1001,3100)i;
+INSERT INTO pieces VALUES(NULL),(NULL);
+CREATE FUNCTION clear_total(bigint,bigint) RETURNS bigint LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS 'SELECT NULL::bigint';
+CREATE AGGREGATE sum_plus_one(int) (SFUNC=int4_sum, STYPE=bigint, COMBINEFUNC=int8pl, FINALFUNC=int8inc, PARALLEL=SAFE);
+CREATE AGGREGATE cleared_sum(int) (SFUNC=int4_sum, STYPE=bigint, COMBINEFUNC=clear_total, INITCOND='0', PARALLEL=SAFE);
+SET LOCAL parallel_setup_cost=0;
+SET LOCAL parallel_tuple_cost=0;
+SET LOCAL max_parallel_workers_per_gather=4;
+EXPLAIN (COSTS OFF) SELECT sum_plus_one(v) FROM pieces;
+SELECT sum_plus_one(v),cleared_sum(v) FROM pieces;
+SET LOCAL parallel_leader_participation=off;
+SET LOCAL max_parallel_workers_per_gather=3;
+EXPLAIN (COSTS OFF) SELECT sum_plus_one(v) FROM pieces;
+SELECT sum_plus_one(v),cleared_sum(v) FROM pieces;
+ALTER TABLE pieces SET (parallel_workers=0);
+EXPLAIN (COSTS OFF) SELECT sum_plus_one(v) FROM pieces;
+SELECT sum_plus_one(v),cleared_sum(v) FROM pieces;
+ROLLBACK;

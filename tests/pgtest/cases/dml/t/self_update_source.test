@@ -1,0 +1,14 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table copy_rows(id serial primary key, points int);
+explain(costs off) with src as (select * from copy_rows) update copy_rows set points=src.points+4 from src where src.id=copy_rows.id returning copy_rows.id,copy_rows.points,src.points;
+insert into copy_rows values(1,9),(2,6);
+with src as (select * from copy_rows) update copy_rows set points=src.points+4 from src where src.id=copy_rows.id returning copy_rows.id,copy_rows.points,src.points;
+with src as materialized (select * from copy_rows) update copy_rows set points=src.points+1 from src where src.id=copy_rows.id returning copy_rows.id,copy_rows.points,src.points;
+create temp table pairs(k int unique, v int);
+insert into pairs values(2,10),(NULL,20),(4,30);
+analyze pairs;
+explain(costs off) update pairs dst set v=0 from pairs as rhs where dst.k=rhs.k;
+update pairs dst set v=rhs.v+1 from pairs as rhs where dst.k=rhs.k returning dst.k,dst.v,rhs.v;
+select * from pairs order by k;

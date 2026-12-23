@@ -1,0 +1,23 @@
+quote_nullable	quote_nullable	quote_nullable	quote_nullable
+NULL	NULL	'can''t'	'42'
+i	trace_values	retry_sum	trace_values
+1	seed+'2'	2	seed+'2'
+2	seed+'2'+NULL	2	seed+'2'+NULL
+3	seed+'2'+NULL+'3'	5	seed+'2'+NULL
+4	seed+'2'+NULL+'3'-'2'+'4'	7	seed+'2'+NULL-'2'+'4'
+5	seed+'2'+NULL+'3'-'2'+'4'-NULL+'5'	12	seed+'2'+NULL-'2'+'4'-NULL+'5'
+6	seed+'2'+NULL+'3'-'2'+'4'-NULL+'5'-'3'+'6'	15	seed+'2'+NULL-'2'+'4'-NULL+'5'
+i	trace_values	retry_sum
+1	seed+'2'+NULL+'3'+'4'+'5'+'6'	20
+2	seed+'2'+NULL+'3'+'4'+'5'+'6'-'2'	18
+3	seed+'2'+NULL+'3'+'4'+'5'+'6'-'2'-NULL	18
+4	seed+'2'+NULL+'3'+'4'+'5'+'6'-'2'-NULL-'3'	15
+5	seed+'2'+NULL+'3'+'4'+'5'+'6'-'2'-NULL-'3'-'4'	11
+6	seed+'2'+NULL+'3'+'4'+'5'+'6'-'2'-NULL-'3'-'4'-'5'	6
+i	trace_values
+1	seed+'2'
+2	seed+NULL
+3	seed+'3'
+4	seed+'4'
+5	seed+'5'
+6	seed+'6'

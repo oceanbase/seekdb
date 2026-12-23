@@ -1,0 +1,6 @@
+ids
+{12345678-90ab-cdef-1234-567890abcdef,NULL,12345678-90ab-cdef-1234-567890abcdef}
+nums	kind
+{1,-2,NULL}	uuid[]
+empty_ids	labels
+{}	{x,NULL}

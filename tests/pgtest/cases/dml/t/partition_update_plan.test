@@ -1,0 +1,8 @@
+--disable_query_log
+create table measurements(key int, n numeric) partition by range(key);
+create table m_high partition of measurements for values from(20) to (100);
+create table m_low partition of measurements for values from(0) to (20);
+explain(costs off) update measurements set n=n+1 where n>43;
+explain(costs off, verbose) update measurements set n=n+1 where n>43;
+explain(costs off) update measurements m set n=3 where n>0;
+drop table measurements;

@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE do_rows (id int PRIMARY KEY, grp int, rank_value int, label text);
+INSERT INTO do_rows VALUES (1,1,NULL,'a'), (2,1,6,'b'), (3,1,6,'c'), (4,2,2,'d'), (5,2,3,'e'), (6,NULL,1,'f'), (7,NULL,2,'g');
+SELECT DISTINCT ON (grp) grp,id FROM do_rows ORDER BY grp NULLS FIRST, rank_value DESC NULLS LAST,id;
+SELECT DISTINCT ON (1) grp AS g,id FROM do_rows ORDER BY g DESC,id LIMIT 2;
+SELECT DISTINCT ON (grp,rank_value) grp,id FROM do_rows ORDER BY rank_value,grp,id;
+SELECT DISTINCT ON (grp) grp FROM do_rows;
+--error 42P10
+SELECT DISTINCT ON (grp) grp,id FROM do_rows ORDER BY id,grp;
+CREATE TABLE do_targets (id int PRIMARY KEY, label text);
+INSERT INTO do_targets VALUES (1,NULL),(2,NULL),(3,NULL);
+UPDATE do_targets t SET label = s.label FROM (SELECT DISTINCT ON (grp) grp,label FROM do_rows ORDER BY grp,coalesce(rank_value,0) DESC,id) s WHERE s.grp = t.id;
+SELECT * FROM do_targets ORDER BY id;
+DROP TABLE do_targets;
+DROP TABLE do_rows;

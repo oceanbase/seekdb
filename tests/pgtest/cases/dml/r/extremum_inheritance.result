@@ -1,0 +1,120 @@
+min	max
+NULL	NULL
+QUERY PLAN
+Result
+  Replaces: MinMaxAggregate
+  InitPlan minmax_1
+    ->  Limit
+          ->  Merge Append
+                Sort Key: base_values.k
+                ->  Merge Append
+                      Sort Key: base_values.k
+                      ->  Index Only Scan using base_key on base_values
+                            Index Cond: (k IS NOT NULL)
+                      ->  Index Only Scan using asc_key on ascending_values base_values_1
+                            Index Cond: (k IS NOT NULL)
+                ->  Merge Append
+                      Sort Key: base_values_2.k
+                      ->  Index Only Scan Backward using rev_key on reversed_values base_values_2
+                            Index Cond: (k IS NOT NULL)
+                      ->  Index Only Scan using filter_key on filtered_values base_values_3
+  InitPlan minmax_2
+    ->  Limit
+          ->  Merge Append
+                Sort Key: base_values_4.k DESC NULLS LAST
+                ->  Merge Append
+                      Sort Key: base_values_4.k DESC NULLS LAST
+                      ->  Index Only Scan Backward using base_key on base_values base_values_4
+                            Index Cond: (k IS NOT NULL)
+                      ->  Index Only Scan Backward using asc_key on ascending_values base_values_5
+                            Index Cond: (k IS NOT NULL)
+                ->  Merge Append
+                      Sort Key: base_values_6.k DESC NULLS LAST
+                      ->  Index Only Scan using rev_key on reversed_values base_values_6
+                            Index Cond: (k IS NOT NULL)
+                      ->  Index Only Scan Backward using filter_key on filtered_values base_values_7
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  Replaces: MinMaxAggregate
+  InitPlan minmax_1
+    ->  Limit (actual rows=1.00 loops=1)
+          ->  Merge Append (actual rows=1.00 loops=1)
+                Sort Key: base_values.k
+                ->  Merge Append (actual rows=1.00 loops=1)
+                      Sort Key: base_values.k
+                      ->  Index Only Scan using base_key on base_values (actual rows=1.00 loops=1)
+                            Index Cond: (k IS NOT NULL)
+                      ->  Index Only Scan using asc_key on ascending_values base_values_1 (actual rows=1.00 loops=1)
+                            Index Cond: (k IS NOT NULL)
+                ->  Merge Append (actual rows=1.00 loops=1)
+                      Sort Key: base_values_2.k
+                      ->  Index Only Scan Backward using rev_key on reversed_values base_values_2 (actual rows=1.00 loops=1)
+                            Index Cond: (k IS NOT NULL)
+                      ->  Index Only Scan using filter_key on filtered_values base_values_3 (actual rows=1.00 loops=1)
+  InitPlan minmax_2
+    ->  Limit (actual rows=1.00 loops=1)
+          ->  Merge Append (actual rows=1.00 loops=1)
+                Sort Key: base_values_4.k DESC NULLS LAST
+                ->  Merge Append (actual rows=1.00 loops=1)
+                      Sort Key: base_values_4.k DESC NULLS LAST
+                      ->  Index Only Scan Backward using base_key on base_values base_values_4 (actual rows=1.00 loops=1)
+                            Index Cond: (k IS NOT NULL)
+                      ->  Index Only Scan Backward using asc_key on ascending_values base_values_5 (actual rows=1.00 loops=1)
+                            Index Cond: (k IS NOT NULL)
+                ->  Merge Append (actual rows=1.00 loops=1)
+                      Sort Key: base_values_6.k DESC NULLS LAST
+                      ->  Index Only Scan using rev_key on reversed_values base_values_6 (actual rows=1.00 loops=1)
+                            Index Cond: (k IS NOT NULL)
+                      ->  Index Only Scan Backward using filter_key on filtered_values base_values_7 (actual rows=1.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["(InitPlan minmax_1).col1","(InitPlan minmax_2).col1"],"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Merge Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Merge Append","Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_values","Index Cond":"(base_values.k IS NOT NULL)","Index Name":"base_key","Node Type":"Index Only Scan","Output":["base_values.k"],"Parent Relationship":"Member","Relation Name":"base_values","Scan Direction":"Forward","Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_values_1","Index Cond":"(base_values_1.k IS NOT NULL)","Index Name":"asc_key","Node Type":"Index Only Scan","Output":["base_values_1.k"],"Parent Relationship":"Member","Relation Name":"ascending_values","Scan Direction":"Forward","Schema":"public"}],"Sort Key":["base_values.k"]},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Merge Append","Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_values_2","Index Cond":"(base_values_2.k IS NOT NULL)","Index Name":"rev_key","Node Type":"Index Only Scan","Output":["base_values_2.k"],"Parent Relationship":"Member","Relation Name":"reversed_values","Scan Direction":"Backward","Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_values_3","Index Name":"filter_key","Node Type":"Index Only Scan","Output":["base_values_3.k"],"Parent Relationship":"Member","Relation Name":"filtered_values","Scan Direction":"Forward","Schema":"public"}],"Sort Key":["base_values_2.k"]}],"Sort Key":["base_values.k"]}],"Subplan Name":"InitPlan minmax_1"},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Limit","Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Merge Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Merge Append","Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_values_4","Index Cond":"(base_values_4.k IS NOT NULL)","Index Name":"base_key","Node Type":"Index Only Scan","Output":["base_values_4.k"],"Parent Relationship":"Member","Relation Name":"base_values","Scan Direction":"Backward","Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_values_5","Index Cond":"(base_values_5.k IS NOT NULL)","Index Name":"asc_key","Node Type":"Index Only Scan","Output":["base_values_5.k"],"Parent Relationship":"Member","Relation Name":"ascending_values","Scan Direction":"Backward","Schema":"public"}],"Sort Key":["base_values_4.k DESC NULLS LAST"]},{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Merge Append","Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_values_6","Index Cond":"(base_values_6.k IS NOT NULL)","Index Name":"rev_key","Node Type":"Index Only Scan","Output":["base_values_6.k"],"Parent Relationship":"Member","Relation Name":"reversed_values","Scan Direction":"Forward","Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_values_7","Index Name":"filter_key","Node Type":"Index Only Scan","Output":["base_values_7.k"],"Parent Relationship":"Member","Relation Name":"filtered_values","Scan Direction":"Backward","Schema":"public"}],"Sort Key":["base_values_6.k DESC NULLS LAST"]}],"Sort Key":["base_values_4.k DESC NULLS LAST"]}],"Subplan Name":"InitPlan minmax_2"}],"Replaces":"MinMaxAggregate"}}]
+min	max
+-9223372036854775808	9223372036854775807
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: (InitPlan minmax_1).col1, (InitPlan minmax_2).col1
+        ->  Result
+              Replaces: MinMaxAggregate
+              InitPlan minmax_1
+                ->  Limit
+                      ->  Merge Append
+                            Sort Key: base_values.k
+                            ->  Merge Append
+                                  Sort Key: base_values.k
+                                  ->  Index Only Scan using base_key on base_values
+                                        Index Cond: (k IS NOT NULL)
+                                  ->  Index Only Scan using asc_key on ascending_values base_values_1
+                                        Index Cond: (k IS NOT NULL)
+                            ->  Merge Append
+                                  Sort Key: base_values_2.k
+                                  ->  Index Only Scan Backward using rev_key on reversed_values base_values_2
+                                        Index Cond: (k IS NOT NULL)
+                                  ->  Index Only Scan using filter_key on filtered_values base_values_3
+              InitPlan minmax_2
+                ->  Limit
+                      ->  Merge Append
+                            Sort Key: base_values_4.k DESC NULLS LAST
+                            ->  Merge Append
+                                  Sort Key: base_values_4.k DESC NULLS LAST
+                                  ->  Index Only Scan Backward using base_key on base_values base_values_4
+                                        Index Cond: (k IS NOT NULL)
+                                  ->  Index Only Scan Backward using asc_key on ascending_values base_values_5
+                                        Index Cond: (k IS NOT NULL)
+                            ->  Merge Append
+                                  Sort Key: base_values_6.k DESC NULLS LAST
+                                  ->  Index Only Scan using rev_key on reversed_values base_values_6
+                                        Index Cond: (k IS NOT NULL)
+                                  ->  Index Only Scan Backward using filter_key on filtered_values base_values_7
+min	max
+11	18
+min	max
+11	12
+min	max
+-3	10
+min	max
+-33	20
+min	max
+-3	20
+min	max
+-3	10

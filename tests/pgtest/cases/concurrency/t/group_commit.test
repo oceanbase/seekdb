@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE TABLE commit_jobs (id int PRIMARY KEY, n int);
+--connect peer
+--switch default
+SHOW synchronous_commit;
+BEGIN;
+SELECT set_config('lock_timeout','500ms',true) AS timeout, set_config('synchronous_commit','off',true) AS mode;
+INSERT INTO commit_jobs VALUES(1,5);
+--switch peer
+SELECT count(*) AS pending FROM commit_jobs;
+--switch default
+COMMIT;
+SHOW synchronous_commit;
+--switch peer
+SELECT * FROM commit_jobs;
+--switch default
+BEGIN;
+SET LOCAL synchronous_commit=off;
+UPDATE commit_jobs SET n=7 WHERE id=1;
+ROLLBACK;
+SHOW synchronous_commit;
+SET synchronous_commit='false';
+SHOW synchronous_commit;
+INSERT INTO commit_jobs VALUES(2,9);
+--switch peer
+SELECT * FROM commit_jobs ORDER BY id;
+--disconnect peer
+--switch default
+BEGIN;
+CREATE TABLE commit_ddl(id int PRIMARY KEY);
+INSERT INTO commit_ddl VALUES(1);
+COMMIT;
+SELECT * FROM commit_ddl;
+DROP TABLE commit_ddl;
+--error 22023
+SET synchronous_commit='invalid';
+RESET synchronous_commit;
+SHOW synchronous_commit;
+DROP TABLE commit_jobs;

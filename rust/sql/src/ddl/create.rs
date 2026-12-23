@@ -13,10 +13,11 @@
 // limitations under the License.
 
 use crate::TableReference;
-use catalog_types::column_history::ColumnDefinition;
 use parser::Node;
 
 pub(crate) struct CreateTable<'sql> {
+    pub foreign_server: Option<&'sql str>,
+    pub on_commit: parser::OnCommit,
     pub storage: Vec<catalog::RelationOption<'sql>>,
     pub inherits: Vec<TableReference<'sql>>,
     pub target: TableReference<'sql>,
@@ -59,6 +60,8 @@ pub(super) fn prepare(node: &Node) -> error::Result<CreateTable<'_>> {
     })?;
     let syntax = ddl.syntax;
     Ok(CreateTable {
+        foreign_server: node.foreign_server().map(std::str::from_utf8).transpose()?,
+        on_commit: syntax.on_commit,
         storage: super::options::bind(syntax.storage, false, syntax.partition.is_some())?,
         inherits: syntax.inherits.iter().map(|parent| {
             let name = parser::TableNameSyntax::from_relation(parent);
@@ -79,14 +82,14 @@ impl CreateTable<'_> {
     pub(crate) fn resolve_types(
         &self,
         resolver: catalog::Resolver<'_, '_>,
-        columns: &mut [ColumnDefinition],
+        bound: &mut super::definition::TableElements<'_>,
         context: binding::BindingContext<'_>,
     ) -> error::Result<()> {
         for column in self.elements.iter().filter_map(Node::as_column_definition) {
             let [name] = parser::name_parts(column.name) else { return Err(sql_error::syntax()) };
-            let def = columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
+            let def = bound.columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
             super::definition::resolve_column(resolver, context, column, def, None)?;
         }
-        Ok(())
+        bound.validate_index_types()
     }
 }

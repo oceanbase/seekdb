@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE src(i int);
+CREATE TABLE dst(i int);
+CREATE TABLE extra(i int);
+CREATE TABLE actions(n serial, rel text, timing text, i int);
+--delimiter //
+CREATE FUNCTION log_step() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO actions(rel,timing,i) VALUES (TG_TABLE_NAME, TG_WHEN, coalesce(NEW.i, OLD.i));
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  IF TG_OP = 'UPDATE' AND OLD.i = 2 THEN RETURN NULL; END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER before_step BEFORE INSERT OR UPDATE OR DELETE ON src FOR EACH ROW EXECUTE FUNCTION log_step();
+CREATE TRIGGER after_step AFTER INSERT OR UPDATE OR DELETE ON src FOR EACH ROW EXECUTE FUNCTION log_step();
+CREATE TRIGGER after_all AFTER INSERT OR UPDATE OR DELETE ON src EXECUTE FUNCTION log_step();
+CREATE TRIGGER before_step BEFORE INSERT ON dst FOR EACH ROW EXECUTE FUNCTION log_step();
+CREATE TRIGGER after_step AFTER INSERT ON dst FOR EACH ROW EXECUTE FUNCTION log_step();
+CREATE TRIGGER after_all AFTER INSERT ON dst EXECUTE FUNCTION log_step();
+WITH x AS (INSERT INTO src SELECT i FROM generate_series(1,3) i RETURNING i),
+     y AS (INSERT INTO extra SELECT i+20 FROM x)
+INSERT INTO dst SELECT i+10 FROM x WHERE i <> 2 RETURNING i;
+SELECT rel,timing,i FROM actions ORDER BY n;
+SELECT * FROM extra ORDER BY i;
+TRUNCATE actions;
+WITH x AS (UPDATE src SET i=i+100 RETURNING i)
+INSERT INTO dst SELECT i+10 FROM x RETURNING i;
+SELECT rel,timing,i FROM actions ORDER BY n;
+TRUNCATE actions;
+WITH x AS (DELETE FROM src WHERE i>100 RETURNING i)
+INSERT INTO dst SELECT i+20 FROM x RETURNING i;
+SELECT rel,timing,i FROM actions ORDER BY n;
+TRUNCATE actions;
+WITH x AS (UPDATE src SET i=i+200 WHERE i=0 RETURNING i)
+INSERT INTO dst SELECT i FROM x RETURNING i;
+SELECT rel,timing,i FROM actions ORDER BY n;
+SELECT * FROM src;
+SELECT * FROM dst ORDER BY i;
+DROP TABLE src,dst,extra,actions;
+DROP FUNCTION log_step();

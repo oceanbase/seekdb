@@ -1,0 +1,22 @@
+QUERY PLAN
+Index Only Scan using item_key on items
+  Index Cond: (k = 7)
+k	x
+7	7
+k	x
+17	17
+k	x
+21	21
+k	x
+23	23
+k	x
+4	4
+6	NULL
+k	x
+NULL	1001
+k	x
+18	18
+count	count
+1000	1
+k	x
+5	5

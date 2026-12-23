@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE alias_src (k int, v text);
+INSERT INTO alias_src VALUES (7, 'seven');
+SELECT f.* FROM alias_src AS f("key");
+SELECT a.x, b.y, a.v FROM alias_src a(x) JOIN alias_src b(y) ON a.x=b.y;
+SELECT s.* FROM (TABLE alias_src) s("Key");
+WITH input AS (SELECT k, v FROM alias_src) SELECT i.n, i.v FROM input i(n);
+SELECT k, v FROM alias_src;
+--error 42P10
+SELECT * FROM alias_src AS f(a,b,c);
+--error 42P10
+SELECT * FROM (TABLE alias_src) AS s(a,b,c);
+DROP TABLE alias_src;

@@ -1,0 +1,32 @@
+--disable_query_log
+-- pgcli pairs the two sides of a foreign key with parallel set-returning functions.
+CREATE TABLE cli_parent(a int, b int, PRIMARY KEY (b,a));
+CREATE TABLE cli_child(c int, d int, FOREIGN KEY(c,d) REFERENCES cli_parent(b,a));
+SELECT unnest((SELECT array_agg(attname ORDER BY i)
+               FROM (SELECT unnest(confkey) AS attnum, generate_subscripts(confkey,1) AS i) x
+               JOIN pg_catalog.pg_attribute a USING(attnum) WHERE a.attrelid=fk.confrelid)) AS parent_column,
+       unnest((SELECT array_agg(attname ORDER BY i)
+               FROM (SELECT unnest(conkey) AS attnum, generate_subscripts(conkey,1) AS i) x
+               JOIN pg_catalog.pg_attribute a USING(attnum) WHERE a.attrelid=fk.conrelid)) AS child_column
+FROM pg_catalog.pg_constraint fk WHERE fk.contype='f' AND fk.conrelid='cli_child'::regclass;
+DROP TABLE cli_child;
+DROP TABLE cli_parent;
+
+-- Functions with IN, OUT and VARIADIC arguments expose different signatures.
+SELECT p.proname, COALESCE(p.proallargtypes::regtype[], p.proargtypes::regtype[])::text[] AS types,
+       p.proargmodes, p.prorettype::regtype AS result, p.proretset
+FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON p.pronamespace=n.oid
+WHERE n.nspname='pg_catalog' AND p.proname IN ('generate_subscripts','pg_options_to_table','jsonb_each','int4pl')
+ORDER BY p.proname,p.pronargs;
+SELECT proargmodes FROM pg_proc WHERE proname='concat_ws' AND provariadic <> 0;
+SELECT '{integer,text,NULL}'::regtype[] AS types, '{integer,text}'::regtype[]::oid[] AS ids;
+SELECT '[0:1]={23,25}'::oid[]::regtype[]::text[] AS labels;
+SELECT typname, typelem FROM pg_type WHERE oid='regtype[]'::regtype;
+SELECT 'regtype[]'::regtype AS array_type;
+CREATE TYPE cli_status AS ENUM ('opened', 'closed');
+SELECT '{cli_status,NULL}'::regtype[]::text[] AS enum_labels;
+DROP TYPE cli_status;
+SELECT array[23,25]::regtype[] AS types, array['integer','text']::regtype[]::text[] AS labels;
+SELECT proargnames, proargmodes FROM pg_proc WHERE proname='jsonb_each';
+SELECT proargtypes::regtype[] AS input_types FROM pg_proc WHERE proname='int4pl';
+SELECT ('{integer,text}'::regtype[])[2] AS second_type;

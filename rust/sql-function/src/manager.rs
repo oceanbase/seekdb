@@ -42,6 +42,7 @@ impl FunctionManager {
         Ok(FunctionInfo {
             entry: entry.function,
             implementation: entry.implementation,
+            stored_input: false,
             pattern: Default::default(),
             description,
         })
@@ -53,6 +54,12 @@ impl ScalarEntry {
         let signature = self.signature;
         let arguments = &description.argument_types;
         let variadic = description.operator_oid.is_none() && signature.variadic != Oid::INVALID;
+        if description.variadic_array && (!variadic
+            || arguments.len() != signature.args.len()
+            || arguments.last().and_then(|ty| ty.base_type().oid().array_element()).is_none())
+        {
+            return Err(PrepareError::ArgumentCount);
+        }
         if arguments.len() < signature.args.len()
             || (!variadic && arguments.len() != signature.args.len())
         {
@@ -70,19 +77,52 @@ impl ScalarEntry {
                         && cast.target == result
                 })
         });
-        if !shared_cast && !matches_type(result, signature.result) {
+        let enum_type = signature.args.iter().zip(arguments.iter())
+            .find(|(arg, _)| **arg == Oid::ANYENUM)
+            .map(|(_, ty)| ty.base_type()).filter(|ty| ty.is_named_enum());
+        if signature.result == Oid::ANYENUM {
+            if !description.return_type.is_named_enum() || enum_type.map(SqlType::oid) != Some(result) {
+                return Err(PrepareError::ReturnType);
+            }
+        } else if signature.result == Oid::ANYARRAY && enum_type.is_some() {
+            if description.return_type.enum_element().map(SqlType::oid) != enum_type.map(SqlType::oid) {
+                return Err(PrepareError::ReturnType);
+            }
+        } else if signature.result == Oid::ANYCOMPATIBLEARRAY && description.return_type.record_element().is_some() {
+            let element = description.return_type.record_element().unwrap();
+            for (index, (argument, &declared)) in arguments.iter().zip(signature.args).enumerate() {
+                let expected = match declared {
+                    Oid::ANYCOMPATIBLEARRAY => result,
+                    Oid::ANYCOMPATIBLE => element,
+                    _ => declared,
+                };
+                if argument.oid() != expected { return Err(PrepareError::ArgumentType(index)); }
+            }
+            return Ok(());
+        } else if !shared_cast && !matches_type(result, signature.result) {
             return Err(PrepareError::ReturnType);
         }
         for (index, argument) in arguments.iter().enumerate() {
             if shared_cast && index == 0 {
                 continue;
             }
-            let expected = if variadic && index + 1 >= signature.args.len() {
+            let expected = if variadic && !description.variadic_array && index + 1 >= signature.args.len() {
                 signature.variadic
             } else {
                 signature.args[index]
             };
             if expected == Oid::ANY_RANGE && argument.range_subtype() == Some(result) {
+                continue;
+            }
+            if expected == Oid::RECORD && argument.base_type().is_composite() {
+                continue;
+            }
+            if expected == Oid::ANYENUM {
+                if !argument.base_type().is_named_enum()
+                    || enum_type.map(SqlType::oid) != Some(argument.base_type().oid())
+                {
+                    return Err(PrepareError::ArgumentType(index));
+                }
                 continue;
             }
             if !matches_type(argument.base_type().oid(), expected)
@@ -106,11 +146,10 @@ fn matches_type(actual: Oid, expected: Oid) -> bool {
         }
 }
 
-/// The predicate binder has already checked literal ranges, byte lengths and
-/// column provenance. These are only the payload representations it may keep.
+/// The predicate binder has already checked literal ranges and byte lengths.
 fn comparison_layout(source: &SqlType, target: Oid) -> bool {
     match (source.oid(), target) {
-        (Oid::VARCHAR, Oid::TEXT | Oid::BPCHAR)
+        (Oid::VARCHAR, Oid::TEXT)
         | (
             Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::INT4,
             Oid::OID,

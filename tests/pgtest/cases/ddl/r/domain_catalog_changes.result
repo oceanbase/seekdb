@@ -1,0 +1,8 @@
+pg_basetype	pg_basetype
+text	text
+pg_basetype	pg_basetype	pg_basetype	pg_basetype
+integer	integer[]	NULL	NULL
+conname	pg_get_constraintdef	pg_get_constraintdef	obj_description
+z	CHECK ((VALUE <> 0))	CHECK (VALUE <> 0)	nonzero
+x
+0

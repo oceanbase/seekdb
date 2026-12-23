@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TYPE k_t AS (i int, v text);
+CREATE TYPE k_nested AS (k k_t, n int);
+CREATE TABLE all_key(k k_t PRIMARY KEY, n int UNIQUE, nested k_nested);
+INSERT INTO all_key VALUES
+  (ROW(1,'a')::k_t,42,ROW(ROW(11,'b')::k_t,5)::k_nested),
+  (ROW(1,'c')::k_t,18,NULL),
+  (ROW(2,'q')::k_t,30,NULL);
+--error 23505
+ALTER TYPE k_t DROP ATTRIBUTE v;
+SELECT k,n FROM all_key ORDER BY n;
+DELETE FROM all_key WHERE n=18;
+BEGIN;
+ALTER TYPE k_t DROP ATTRIBUTE v;
+SELECT k,n FROM all_key ORDER BY n;
+ROLLBACK;
+SELECT k,n FROM all_key ORDER BY n;
+ALTER TYPE k_t DROP ATTRIBUTE v;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT k,n FROM all_key WHERE k=ROW(2)::k_t;
+SELECT k,n,nested FROM all_key WHERE n=42;
+ALTER TYPE k_t ADD ATTRIBUTE extra text;
+SELECT k,n FROM all_key ORDER BY n;
+DROP TABLE all_key;
+DROP TYPE k_nested;
+DROP TYPE k_t;

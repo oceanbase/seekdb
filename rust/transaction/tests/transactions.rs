@@ -34,8 +34,12 @@ fn new_wal() -> (TempDir, Stream) {
 }
 
 fn recover(wal: Stream) -> Engine {
+    recover_from(wal, None)
+}
+
+fn recover_from(wal: Stream, checkpoint: Option<&[u8]>) -> Engine {
     let log = RecoveryLog::open(&wal).unwrap();
-    let mut recovery = Recovery::open(wal.clone(), None).unwrap();
+    let mut recovery = Recovery::open(wal.clone(), checkpoint).unwrap();
     recovery.validate_physical_coverage(&[]).unwrap();
     let end = log
         .replay_from(recovery.required_wal_lsn(), |entry| {
@@ -91,6 +95,33 @@ fn write(
     let result = engine.write_statement_batch(tx, &stmt, tablet, rows);
     engine.end_statement(tx, &stmt, result.is_err())?;
     result
+}
+
+#[test]
+fn row_writes_preserve_catalog_cache_visibility_until_catalog_changes() {
+    let (_dir, engine) = new_engine();
+    let initial = engine.snapshot(None).unwrap();
+    let generation = initial.cache_generation(7).unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, TabletId(20), &[Mutation::put(b"k", b"v")]).unwrap();
+    let after_dml = engine.snapshot(Some(&tx)).unwrap();
+    assert_eq!(after_dml.cache_generation(7), Some(generation));
+    assert_eq!(engine.catalog_snapshot(&tx).unwrap().cache_generation(7), Some(generation));
+
+    engine.invalidate_on_commit(&tx, &[7]).unwrap();
+    let private = engine.catalog_snapshot(&tx).unwrap();
+    assert_eq!(private.cache_generation(7), None);
+    assert_eq!(engine.snapshot(Some(&tx)).unwrap().cache_generation(7), None);
+    assert_eq!(after_dml.cache_generation(7), Some(generation));
+    assert_eq!(engine.snapshot(None).unwrap().cache_generation(7), Some(generation));
+
+    engine.commit(&tx).unwrap();
+    assert_eq!(private.cache_generation(7), None);
+    assert_eq!(after_dml.cache_generation(7), None);
+    assert_eq!(initial.cache_generation(7), None);
+    let now = engine.snapshot(None).unwrap();
+    assert!(now.cache_generation(7).unwrap() > generation);
+    assert_eq!(after_dml.cache_generation(8), now.cache_generation(8));
 }
 
 #[test]
@@ -693,8 +724,8 @@ fn change_stream_recovers_the_catalog_at_the_delivery_boundary() {
 }
 
 #[test]
-fn read_committed_refreshes_between_statements_while_repeatable_read_keeps_its_view() {
-    for isolation in [Isolation::ReadCommitted, Isolation::RepeatableRead] {
+fn only_read_committed_refreshes_between_statements() {
+    for isolation in [Isolation::ReadCommitted, Isolation::RepeatableRead, Isolation::Serializable] {
         let (_dir, engine) = new_engine();
         let tablet = TabletId(1);
         let update = |value: &[u8]| {
@@ -730,7 +761,7 @@ fn read_committed_refreshes_between_statements_while_repeatable_read_keeps_its_v
         let next = engine.begin_statement(&reader).unwrap();
         let expected: &[u8] = match isolation {
             Isolation::ReadCommitted => b"new",
-            Isolation::RepeatableRead => b"initial",
+            Isolation::RepeatableRead | Isolation::Serializable => b"initial",
         };
         assert_eq!(get(&next), expected);
         engine.end_statement(&reader, &next, false).unwrap();
@@ -967,4 +998,250 @@ fn freeze_with_an_apply_gap_keeps_earlier_redo_and_defers_only_uncovered_tablets
     assert_eq!(pin.outcome_at(engine.decision_boundary().unwrap()), Outcome::Committed { version: commit });
     let (_, mut rows) = engine.freeze_for_publication(later, 0).unwrap();
     assert_eq!(rows.next().unwrap().unwrap().version, FrozenRowVersion::Committed { version: last });
+}
+
+#[test]
+fn buffered_rows_share_the_effect_commit_application_boundary() {
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tablet = TabletId(70);
+    write(&engine, &tx, tablet, &[Mutation::put(b"key", b"value")]).unwrap();
+    engine.stage_storage_effect(&tx, StorageEffect {
+        kind: EffectKind::DdlSignal,
+        payload: &1u64.to_be_bytes(),
+    }).unwrap();
+    let before = wal.applied_tail().unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("expected an installation receipt");
+    };
+    assert_eq!(wal.applied_boundary().unwrap(), before);
+    assert_eq!(engine.transaction_outcome(&tx), Ok(Outcome::Active));
+    let version = receipt.publish().unwrap();
+    assert_eq!(wal.applied_tail().unwrap().prev_scn, version);
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(view.reader().read_batch(&view, tablet, &[b"key"]).unwrap(), [Some(b"value".to_vec())]);
+}
+
+#[test]
+fn large_effect_commit_can_still_follow_buffered_rows() {
+    let (_dir, engine) = new_engine();
+    let engine = Arc::new(engine);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, TabletId(70), &[Mutation::put(b"k", b"v")]).unwrap();
+    let payload = vec![1u8; wal::MAX_APPEND_BATCH_BYTES];
+    engine.stage_storage_effect(&tx, StorageEffect {
+        kind: EffectKind::External(transaction::ExternalEffectId::new(8).unwrap()),
+        payload: &payload,
+    }).unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("expected an installation receipt");
+    };
+    assert_eq!(receipt.effects()[0].payload.as_ref(), payload);
+    receipt.publish().unwrap();
+}
+
+#[test]
+fn serial_redo_spills_do_not_wait_for_wal_but_commit_does() {
+    use std::sync::{mpsc, Mutex};
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let blocker = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tablet = TabletId(80);
+    write(&engine, &blocker, tablet, &[Mutation::put(b"x", b"seed")]).unwrap();
+    let (entered, ready) = mpsc::channel();
+    let (release, stop) = mpsc::channel();
+    let gate = Mutex::new(Some(stop));
+    wal.set_flush_callback(move |_, _| {
+        if let Some(stop) = gate.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            let _ = stop.recv_timeout(Duration::from_secs(10));
+        }
+    }).unwrap();
+    engine.commit(&blocker).unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let before = wal.applied_tail().unwrap();
+    thread::scope(|scope| {
+        let (sent, progress) = mpsc::channel();
+        let writer = Arc::clone(&engine);
+        let worker = scope.spawn(move || {
+            let data = vec![42; 40_000];
+            for key in [b"a", b"b", b"c"] {
+                write(&writer, &tx, tablet, &[Mutation::put(key, &data)]).unwrap();
+            }
+            write(&writer, &tx, tablet, &[Mutation::put(b"d", &vec![7; 96_000])]).unwrap();
+            write(&writer, &tx, tablet, &[Mutation::put(b"e", b"tail")]).unwrap();
+            sent.send(()).unwrap();
+            writer.commit(&tx).unwrap()
+        });
+        let staged = progress.recv_timeout(Duration::from_secs(3));
+        assert_eq!(wal.applied_boundary().unwrap(), before);
+        assert!(wal.apply_progress().unwrap().has_pending);
+        assert!(matches!(engine.checkpoint(), Err(Error::Wal(wal::Error::ApplyPending))));
+        assert!(!worker.is_finished());
+        release.send(()).unwrap();
+        staged.expect("WAL writer was blocked, statements must still finish");
+        let version = worker.join().unwrap();
+        assert_eq!(wal.applied_tail().unwrap().prev_scn, version);
+    });
+}
+
+#[test]
+fn spill_checkpoint_replays_private_tail_and_savepoint_undo() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tablet = TabletId(81);
+    let data = vec![3; 40_000];
+    write(&engine, &tx, tablet, &[Mutation::put(b"a", &data)]).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"b", &data)]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wal.apply_progress().unwrap().has_pending {
+        assert!(Instant::now() < deadline, "idle writer pinned WAL application");
+        thread::yield_now();
+    }
+    let checkpoint = engine.checkpoint().unwrap();
+    let keep = engine.savepoint(&tx).unwrap();
+    for key in [b"c", b"d", b"e"] {
+        write(&engine, &tx, tablet, &[Mutation::put(key, &data)]).unwrap();
+    }
+    engine.rollback_to(&tx, &keep).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"f", &vec![9; 80_000])]).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"g", b"tail")]).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    assert!(engine.submit_row_commit(&tx, move |r| send.send(r).unwrap()).unwrap());
+    assert!(matches!(recv.recv_timeout(Duration::from_secs(5)), Ok(Ok(Outcome::Committed { .. }))));
+    drop((tx, engine, wal));
+
+    let engine = recover_from(Stream::open(dir.path()).unwrap(), Some(checkpoint.bytes()));
+    let view = engine.snapshot(None).unwrap();
+    let keys: &[&[u8]] = &[b"a", b"b", b"c", b"d", b"e", b"f", b"g"];
+    let rows = view.reader().read_batch(&view, tablet, keys).unwrap();
+    assert_eq!(rows[0].as_ref(), Some(&data));
+    assert_eq!(rows[1].as_ref(), Some(&data));
+    assert_eq!(&rows[2..5], &[None, None, None]);
+    assert_eq!(rows[5], Some(vec![9; 80_000]));
+    assert_eq!(rows[6], Some(b"tail".to_vec()));
+}
+
+#[test]
+fn failed_spill_admission_preserves_the_private_tail_for_retry() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tablet = TabletId(82);
+    let data = vec![3; 40_000];
+    write(&engine, &tx, tablet, &[Mutation::put(b"a", &data)]).unwrap();
+    wal.set_local_append_enabled(false).unwrap();
+    assert_eq!(write(&engine, &tx, tablet, &[Mutation::put(b"b", &data)]),
+        Err(Error::Wal(wal::Error::LocalAppendDisabled)));
+    wal.set_local_append_enabled(true).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"b", &data)]).unwrap();
+    engine.commit(&tx).unwrap();
+    drop((tx, engine, wal));
+
+    let engine = recover(Stream::open(dir.path()).unwrap());
+    let view = engine.snapshot(None).unwrap();
+    let rows = view.reader().read_batch(&view, tablet, &[b"a", b"b"]).unwrap();
+    assert_eq!(rows[0].as_ref(), Some(&data));
+    assert_eq!(rows[1].as_ref(), Some(&data));
+}
+
+#[test]
+fn metadata_redo_waits_for_a_normal_commit_on_both_change_cursors() {
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let start = wal.applied_tail().unwrap().curr_lsn;
+    let stage = |version: u64| engine.stage_storage_effect(&tx, StorageEffect {
+        kind: EffectKind::DdlSignal, payload: &version.to_be_bytes(),
+    }).unwrap();
+    stage(15);
+    let point = engine.savepoint(&tx).unwrap();
+    stage(42);
+    engine.rollback_to(&tx, &point).unwrap();
+    let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("metadata must be installed before publication");
+    };
+    let version = commit.publish().unwrap();
+    let mut catalog = ChangeStream::open_catalog(wal.clone(), start).unwrap();
+    let budget = NonZeroUsize::new(64).unwrap();
+    assert_eq!(catalog.poll(version - 1, budget), Ok(ChangePoll::CaughtUp));
+    assert_eq!(catalog.catalog_version(), None);
+    let cp = catalog.checkpoint().unwrap();
+    assert!(cp.replay_lsn < cp.delivered_through_lsn);
+    catalog.confirm_checkpoint(cp).unwrap();
+    let mut resumed = ChangeStream::open_catalog(wal.clone(), cp.replay_lsn).unwrap();
+    for reader in [&mut catalog, &mut resumed] {
+        let ChangePoll::Ready(change) = reader.poll(version, budget).unwrap() else { panic!() };
+        assert_eq!(change.version, version);
+        assert_eq!(reader.schema_version().unwrap().get(), 15);
+        reader.acknowledge_catalog(change).unwrap();
+        assert_eq!(reader.poll(version, budget), Ok(ChangePoll::CaughtUp));
+    }
+    let mut all = ChangeStream::open(wal, cp).unwrap();
+    assert!(matches!(all.poll(version, budget), Ok(ChangePoll::Ready(_))));
+    assert_eq!(all.catalog_version().unwrap().get(), 15);
+}
+
+#[test]
+fn bootstrap_metadata_keys_cannot_be_forged_by_normal_writers() {
+    let (_dir, engine) = new_engine();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let key = transaction::MetadataKey::Tablet(TabletId(42)).encode();
+    assert_eq!(write(&engine, &tx, storage_row::METADATA_TABLET,
+        &[Mutation::put(&key, &[1])]), Err(Error::InvalidBatch));
+    engine.abort(&tx).unwrap();
+}
+
+#[test]
+fn a_durable_metadata_prefix_cannot_publish_without_the_decision_or_installer() {
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let id = TabletId(73);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.stage_tablet_creation(&tx, &[id]).unwrap();
+    write(&engine, &tx, id, &[Mutation::put(b"k", b"data")]).unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("expected a durable receipt");
+    };
+    let decision = receipt.lsn();
+    let version = receipt.publish().unwrap();
+    drop((tx, engine));
+
+    // Copy the intact WAL prefix to another instance, stopping exactly
+    // between the last metadata row and the transaction decision.
+    let (_other, prefix) = new_wal();
+    let mut recovery = Recovery::open(wal.clone(), None).unwrap();
+    recovery.validate_physical_coverage(&[]).unwrap();
+    let log = RecoveryLog::open(&wal).unwrap();
+    let end = log.replay_from(0, |entry| {
+        if entry.lsn < decision {
+            prefix.submit_for_apply(entry.payload, 0)?.wait()?.mark_applied()?;
+            recovery.apply_record(entry.lsn, entry.scn, entry.payload).unwrap();
+        } else {
+            assert_eq!(entry.lsn, decision);
+            assert_eq!(entry.scn, version);
+            assert!(recovery.live_tablets().is_empty());
+            let result = recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |_| Err(()));
+            assert!(matches!(result, Err(transaction::EffectCommitError::Install(()))));
+            assert!(recovery.live_tablets().is_empty());
+            recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |pending| {
+                assert_eq!(pending.effects[0].created_tablets().unwrap().collect::<Vec<_>>(), [id]);
+                Ok::<_, ()>(())
+            }).unwrap();
+        }
+        Ok::<_, wal::Error>(())
+    }).unwrap();
+    recovery.seal(end).unwrap();
+    assert_eq!(recovery.live_tablets(), [id]);
+    let key = transaction::MetadataKey::Tablet(id).encode();
+    for (db, published) in [(recover(prefix), false), (recovery.promote().unwrap(), true)] {
+        let view = db.snapshot(None).unwrap();
+        let data = view.reader().read_batch(&view, id, &[b"k"]).unwrap();
+        let meta = view.reader().read_batch(&view, storage_row::METADATA_TABLET, &[&key]).unwrap();
+        assert_eq!(data, [published.then(|| b"data".to_vec())]);
+        assert_eq!(meta, [published.then(|| vec![1])]);
+    }
 }

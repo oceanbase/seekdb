@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TYPE doc_leaf AS (a text,b int);
+CREATE TYPE doc_branch AS (n int[],x doc_leaf, children doc_leaf[],s char(3),raw json,packed jsonb);
+SELECT * FROM json_populate_record(ROW('fallback',9)::doc_leaf,'{"a":"q","a":"last","extra": 4}');
+SELECT * FROM jsonb_populate_record(ROW('fallback',9)::doc_leaf,'{"a":null}');
+SELECT * FROM json_populate_recordset(NULL::doc_leaf,'[{"a":"one","b":1},{"a":true,"b":"2"}]');
+SELECT jsonb_populate_record(NULL::doc_leaf,'{"b":42,"a":"red,blue"}') AS composite;
+SELECT jsonb_populate_record_valid(NULL::doc_leaf,'{"b":"bad"}') AS bad, jsonb_populate_record_valid(NULL::doc_leaf,'{"b":"5"}') AS good;
+SELECT n,x,children,s,raw,packed FROM json_populate_record(NULL::doc_branch,'{"n":[[1,"2"],[3,null]],"x":{"a":"ok","b":7},"children":[{"a":"child"},null],"s":"xy","raw":"q","packed":{"z":3,"a":4}}');
+--error 22023
+SELECT * FROM json_populate_record(NULL::doc_leaf,'[]');
+--error 22P02
+SELECT * FROM json_populate_record(NULL::doc_leaf,'{"b":"abc"}');
+DROP TYPE doc_branch,doc_leaf;

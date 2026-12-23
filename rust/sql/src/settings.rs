@@ -105,6 +105,7 @@ impl SqlMode {
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
         parser::SqlMode {
             postgres: false,
+            plpgsql: false,
             ansi_quotes: self.has(2),
             no_backslash_escapes: self.has(20),
             pipes_as_concat: self.has(1),
@@ -117,24 +118,59 @@ impl SqlMode {
 /// The parser consumes lexical modes. The binder applies the parse snapshot
 /// to literal types and coercions, including in statements kept for EXECUTE.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CollapseLimits {
+    pub from: usize,
+    pub join: usize,
+    pub geqo_threshold: Option<usize>,
+}
+
+impl Default for CollapseLimits {
+    fn default() -> Self { Self { from: 8, join: 8, geqo_threshold: Some(12) } }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompileSettings {
+    pub explain_write: Option<parser::query::PgExplainOptions>,
+    pub index_scan: bool,
+    pub index_only_scan: bool,
+    pub bitmap_scan: bool,
+    pub sequential_scan: bool,
+    pub joins: codegen::JoinMethods,
+    pub collapse: CollapseLimits,
+    pub parallel_scan: bool,
     pub sql_mode: SqlMode,
     pub connection_collation: TextCollation,
+    pub has_zone_history: bool,
     pub date_order: crate::temporal::DateOrder,
 }
 
 impl Default for CompileSettings {
     fn default() -> Self {
         Self {
+            explain_write: None,
+            index_scan: true,
+            index_only_scan: true,
+            bitmap_scan: true,
+            sequential_scan: true,
+            joins: codegen::JoinMethods::default(),
+            collapse: CollapseLimits::default(),
+            parallel_scan: true,
             sql_mode: SqlMode::default(),
-            connection_collation: TextCollation::DEFAULT,date_order:crate::temporal::DateOrder::Mdy,
+            connection_collation: TextCollation::DEFAULT,
+            has_zone_history: false,
+            date_order: crate::temporal::DateOrder::Mdy,
         }
     }
 }
 
 impl CompileSettings {
     pub fn same_plan_inputs(self, previous: Self) -> bool {
-        self.date_order==previous.date_order && self.connection_collation == previous.connection_collation
+        self.index_scan == previous.index_scan && self.index_only_scan == previous.index_only_scan
+            && self.bitmap_scan == previous.bitmap_scan && self.sequential_scan == previous.sequential_scan
+            && self.parallel_scan == previous.parallel_scan
+            && self.joins == previous.joins && self.collapse == previous.collapse
+            && self.has_zone_history == previous.has_zone_history
+            && self.date_order == previous.date_order && self.connection_collation == previous.connection_collation
             && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
     }
 
@@ -145,7 +181,7 @@ impl CompileSettings {
         context.cast_default_collation = context.connection_collation;
 
 
-        context.temporal_converter = Some(self.date_order.converter());
+        context.temporal_converter = Some(crate::temporal::converter(self.date_order, self.has_zone_history));
         context
     }
 }

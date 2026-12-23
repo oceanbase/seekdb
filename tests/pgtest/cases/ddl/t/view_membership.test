@@ -1,0 +1,26 @@
+--disable_query_log
+create table permitted(k int primary key);
+insert into permitted values(1),(2),(5);
+create table facts(k int primary key, label text);
+create view allowed as select * from facts f where exists(select 1 from permitted p where p.k=f.k) with check option;
+insert into allowed values(1,'one'),(2,'two');
+--error 44000
+insert into allowed values(3,'three');
+update allowed set k=k+4 where k=1;
+--error 44000
+update allowed set k=4 where k=2;
+select * from facts order by k;
+insert into facts values(8,'eight');
+create view listed as select * from facts where k in (select k from permitted);
+--kill
+--start
+--error 55000
+insert into listed values(8,'x') on conflict(k) do update set label='bad';
+insert into listed values(5,'x') on conflict(k) do update set label='ok' returning *;
+select * from facts order by k;
+delete from permitted where k=2;
+--error 55000
+insert into listed values(2,'x') on conflict(k) do update set label='no';
+select * from listed;
+drop view listed, allowed;
+drop table permitted, facts;

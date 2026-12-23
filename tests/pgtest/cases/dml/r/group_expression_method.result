@@ -1,0 +1,16 @@
+QUERY PLAN
+GroupAggregate
+  Group Key: (g % 80)
+  ->  Sort
+        Sort Key: (g % 80)
+        ->  Result
+              ->  Seq Scan on expression_rows
+QUERY PLAN
+HashAggregate
+  Group Key: (g % 80)
+  ->  Result
+        ->  Seq Scan on expression_rows
+count	sum	sum
+80	179700	600
+c1	c2	c3
+c1	c2	c3

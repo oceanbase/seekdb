@@ -1,0 +1,162 @@
+a	b
+1	1
+1	2
+2	3
+QUERY PLAN
+Result
+  Filter: (ANY (l.a = r.x))
+  ->  Seq Scan on l
+  SubPlan any_1
+    ->  Hash
+          ->  Seq Scan on r
+QUERY PLAN
+Result (actual rows=3.00 loops=1)
+  Filter: (ANY (l.a = r.x))
+  Rows Removed by Filter: 2
+  ->  Seq Scan on l (actual rows=5.00 loops=1)
+  SubPlan any_1
+    ->  Hash (actual rows=2.00 loops=1)
+          ->  Seq Scan on r (actual rows=4.00 loops=1)
+a	b
+QUERY PLAN
+Result
+  Filter: (ALL (l.a <> r.x))
+  ->  Seq Scan on l
+  SubPlan all_1
+    ->  Hash
+          ->  Seq Scan on r
+QUERY PLAN
+Result (actual rows=0.00 loops=1)
+  Filter: (ALL (l.a <> r.x))
+  Rows Removed by Filter: 5
+  ->  Seq Scan on l (actual rows=5.00 loops=1)
+  SubPlan all_1
+    ->  Hash (actual rows=2.00 loops=1)
+          ->  Seq Scan on r (actual rows=4.00 loops=1)
+a	b
+1	2
+2	3
+QUERY PLAN
+Result
+  Filter: (ANY ((l.a = r.x) AND (l.b = r.y)))
+  ->  Seq Scan on l
+  SubPlan any_1
+    ->  Hash
+          ->  Seq Scan on r
+QUERY PLAN
+Result (actual rows=2.00 loops=1)
+  Filter: (ANY ((l.a = r.x) AND (l.b = r.y)))
+  Rows Removed by Filter: 3
+  ->  Seq Scan on l (actual rows=5.00 loops=1)
+  SubPlan any_1
+    ->  Hash (actual rows=3.00 loops=1)
+          ->  Seq Scan on r (actual rows=4.00 loops=1)
+a	b
+1	1
+3	4
+NULL	1
+QUERY PLAN
+Result
+  Filter: (ALL ((l.a <> r.x) OR (l.b <> r.y)))
+  ->  Seq Scan on l
+  SubPlan all_1
+    ->  Hash
+          ->  Seq Scan on r
+QUERY PLAN
+Result (actual rows=3.00 loops=1)
+  Filter: (ALL ((l.a <> r.x) OR (l.b <> r.y)))
+  Rows Removed by Filter: 2
+  ->  Seq Scan on l (actual rows=5.00 loops=1)
+  SubPlan all_1
+    ->  Hash (actual rows=3.00 loops=1)
+          ->  Seq Scan on r (actual rows=4.00 loops=1)
+a	b
+1	1
+1	2
+NULL	1
+QUERY PLAN
+Result
+  SubPlan Filter: (r.y > l.b)
+  Filter: EXISTS(SubPlan exists_1)
+  ->  Seq Scan on l
+  SubPlan exists_1
+    ->  Materialize
+          ->  Seq Scan on r
+                Filter: (r.x > 1)
+QUERY PLAN
+Result (actual rows=3.00 loops=1)
+  SubPlan Filter: (r.y > l.b)
+  Filter: EXISTS(SubPlan exists_1)
+  Rows Removed by Filter: 2
+  ->  Seq Scan on l (actual rows=5.00 loops=1)
+  SubPlan exists_1
+    ->  Materialize (actual rows=1.00 loops=5)
+          ->  Seq Scan on r (actual rows=1.00 loops=1)
+                Filter: (r.x > 1)
+                Rows Removed by Filter: 3
+a	b
+QUERY PLAN
+Result
+  SubPlan Filter: (r.y > 6)
+  Filter: EXISTS(SubPlan exists_1)
+  ->  Seq Scan on l
+  SubPlan exists_1
+    ->  Seq Scan on r
+QUERY PLAN
+Result (actual rows=0.00 loops=1)
+  SubPlan Filter: (r.y > 6)
+  Filter: EXISTS(SubPlan exists_1)
+  Rows Removed by Filter: 5
+  ->  Seq Scan on l (actual rows=5.00 loops=1)
+  SubPlan exists_1
+    ->  Seq Scan on r (actual rows=4.00 loops=1)
+a	b
+3	4
+QUERY PLAN
+Result
+  SubPlan Filter: (r.y < 4)
+  Filter: (ALL (l.a > r.x))
+  ->  Seq Scan on l
+  SubPlan all_1
+    ->  Seq Scan on r
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  SubPlan Filter: (r.y < 4)
+  Filter: (ALL (l.a > r.x))
+  Rows Removed by Filter: 4
+  ->  Seq Scan on l (actual rows=5.00 loops=1)
+  SubPlan all_1
+    ->  Seq Scan on r (actual rows=2.00 loops=5)
+a	b
+1	1
+1	2
+QUERY PLAN
+Result
+  Filter: (ANY (l.a < r.x))
+  ->  Seq Scan on l
+  SubPlan any_1
+    ->  Seq Scan on r
+QUERY PLAN
+Result (actual rows=2.00 loops=1)
+  Filter: (ANY (l.a < r.x))
+  Rows Removed by Filter: 3
+  ->  Seq Scan on l (actual rows=5.00 loops=1)
+  SubPlan any_1
+    ->  Seq Scan on r (actual rows=3.60 loops=5)
+a	b
+QUERY PLAN
+Limit
+  ->  Result
+        Filter: (ANY (l.a = r.x))
+        ->  Seq Scan on l
+        SubPlan any_1
+          ->  Hash
+                ->  Seq Scan on r
+QUERY PLAN
+Limit (actual rows=0.00 loops=1)
+  ->  Result (never executed)
+        Filter: (ANY (l.a = r.x))
+        ->  Seq Scan on l (never executed)
+        SubPlan any_1
+          ->  Hash (never executed)
+                ->  Seq Scan on r (never executed)

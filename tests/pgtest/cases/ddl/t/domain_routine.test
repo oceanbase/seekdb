@@ -1,0 +1,19 @@
+--disable_query_log
+create domain pair_value as int[] check (array_length(value,1) = 2);
+create function make_pair(int,int) returns pair_value language plpgsql as 'declare v pair_value; begin v := array[$1,$2]; return v; end';
+create function same_pair(pair_value,pair_value) returns boolean language plpgsql as 'begin return array_eq($1,$2); end';
+create function reject_pair() returns pair_value language plpgsql as 'begin return array[1]; end';
+create function reject_local() returns int language plpgsql as 'declare v pair_value; begin v := array[1]; return 9; end';
+--kill
+--start
+select make_pair(2,3) as pair, same_pair(make_pair(3,5),make_pair(3,5)) as equal;
+select pg_typeof(make_pair(1,2)) as declared;
+--error 23514
+select reject_pair();
+--error 23514
+select reject_local();
+drop function reject_local();
+drop function reject_pair();
+drop function same_pair(pair_value,pair_value);
+drop function make_pair(int,int);
+drop domain pair_value;

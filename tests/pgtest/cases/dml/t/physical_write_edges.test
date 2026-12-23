@@ -1,0 +1,13 @@
+--disable_query_log
+-- One command has a writable definition, an outer source and a correlated RETURNING probe.
+begin;
+create temp table sink(k int primary key,v int);
+create temp table src(k int,v int);
+insert into sink values(1,10);
+insert into src values(1,20),(2,30);
+explain(verbose,costs off) with added as (insert into src values(3,40) returning k,v) insert into sink select k,v from added returning k,(select count(*) from src s where s.k=sink.k);
+explain(verbose,costs off,format json) with added as (insert into src values(3,40) returning k,v) insert into sink select k,v from added returning k,(select count(*) from src s where s.k=sink.k);
+select * from sink order by k;
+explain(verbose,analyze,costs off,buffers off,timing off,summary off,format json) with added as (insert into src values(3,40) returning k,v) insert into sink select k,v from added returning k,(select count(*) from src s where s.k=sink.k);
+select * from sink order by k;
+rollback;

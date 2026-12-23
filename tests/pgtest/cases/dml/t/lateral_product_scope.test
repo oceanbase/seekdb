@@ -1,0 +1,22 @@
+--disable_query_log
+begin;
+create temp table products (n int);
+insert into products values (1),(2),(null);
+select ss.z, g.u from (select 0) s1 left join
+  ((select 8) s2 left join (select 7 as x) v on true
+   cross join (lateral (select coalesce(v.x, 0) as z, n from products) ss
+               cross join lateral (select ss.n + v.x as u offset 0) g))
+  on true order by g.u nulls last;
+select a.n,s.z,g.u from products a cross join
+  (lateral (select a.n + 4 as z) s cross join lateral (select a.n + s.z as u offset 0) g)
+  order by a.n nulls last;
+select s.z,g.u from (values (3)) a(x) join (values (3)) b(x) using(x)
+  cross join (lateral (select x+1 as z) s cross join lateral (select s.z+x as u offset 0) g);
+select a.n,b.n,s.z from products a cross join (products b cross join lateral (select a.n + b.n as z offset 0) s) order by 1,2;
+delete from products;
+select ss.z from (select 0) s1 left join
+  ((select 8) s2 left join (select 7 as x) v on true
+   cross join (lateral (select coalesce(v.x, 0) as z, n from products) ss
+               cross join lateral (select ss.n offset 0) g))
+  on true;
+rollback;

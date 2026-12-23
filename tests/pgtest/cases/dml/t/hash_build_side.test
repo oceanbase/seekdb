@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE hs_base(k int,score int);
+CREATE TEMP TABLE hs_small(k int);
+INSERT INTO hs_base SELECT n%20,n%5 FROM generate_series(1,1000) n;
+INSERT INTO hs_small VALUES(1),(21),(NULL);
+ANALYZE hs_base;
+ANALYZE hs_small;
+SELECT count(*) FROM hs_base a JOIN hs_base b ON a.k=b.k WHERE a.score=2;
+SELECT a.k,count(*) FROM hs_base a JOIN hs_base b ON a.k=b.k WHERE a.score=2 GROUP BY 1 ORDER BY 1;
+SELECT a.k FROM hs_small a LEFT JOIN (SELECT b.k FROM hs_base b LEFT JOIN hs_base c ON b.k=c.k WHERE coalesce(c.k,0)=0) d ON d.k=a.k WHERE coalesce(d.k,0)=0 ORDER BY 1;
+INSERT INTO hs_small VALUES(0);
+SELECT a.k,count(*) FROM hs_small a LEFT JOIN (SELECT b.k FROM hs_base b LEFT JOIN hs_base c ON b.k=c.k WHERE coalesce(c.k,0)=0) d ON d.k=a.k GROUP BY a.k ORDER BY 1;
+ROLLBACK;

@@ -1,0 +1,42 @@
+a	j
+1	(4,5)
+2	(4,6)
+NULL	(4,)
+a	j
+1	NULL
+2	(2,3)
+NULL	NULL
+a	j
+1	(1,1)
+2	NULL
+NULL	NULL
+a	?column?
+1	t
+2	t
+NULL	t
+a	x
+1	NULL
+2	NULL
+NULL	NULL
+QUERY PLAN
+Result
+  Output: i.a, (CASE WHEN ((true) IS NOT NULL) THEN ROW(v.b, (i.a)) ELSE NULL::record END IS NULL)
+  ->  Sort
+        Output: i.a, NULL::boolean, (true), v.b, (i.a)
+        Sort Key: i.a
+        ->  Nested Loop Left Join
+              Output: i.a, NULL::boolean, (true), v.b, (i.a)
+              Join Filter: false
+              ->  Seq Scan on pg_temp.alias_input i
+                    Output: i.a
+              ->  Result
+                    Output: v.b, (i.a), true
+                    One-Time Filter: false
+                    ->  Nested Loop
+                          Output: v.b, (i.a), true
+                          ->  Seq Scan on pg_temp.alias_values v
+                                Output: v.b
+                          ->  Result
+                                Output: i.a
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Output":["i.a","(CASE WHEN ((true) IS NOT NULL) THEN ROW(v.b, (i.a)) ELSE NULL::record END IS NULL)"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["i.a","NULL::boolean","(true)","v.b","(i.a)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Join Filter":"false","Join Type":"Left","Node Type":"Nested Loop","Output":["i.a","NULL::boolean","(true)","v.b","(i.a)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"i","Node Type":"Seq Scan","Output":["i.a"],"Parent Relationship":"Outer","Relation Name":"alias_input","Schema":"pg_temp"},{"Actual Loops":3,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Output":["v.b","(i.a)","true"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":0,"Actual Rows":0,"Join Type":"Inner","Node Type":"Nested Loop","Output":["v.b","(i.a)","true"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"v","Node Type":"Seq Scan","Output":["v.b"],"Parent Relationship":"Outer","Relation Name":"alias_values","Schema":"pg_temp"},{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result","Output":["i.a"],"Parent Relationship":"Inner"}]}]}],"Rows Removed by Join Filter":0.0}],"Sort Key":["i.a"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}]}}]

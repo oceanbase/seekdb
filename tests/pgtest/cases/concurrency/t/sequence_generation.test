@@ -1,0 +1,38 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE part_identity(id bigint GENERATED ALWAYS AS IDENTITY (CACHE 4), n int) PARTITION BY LIST(n);
+CREATE TABLE part_leaf PARTITION OF part_identity FOR VALUES IN (1);
+--switch waiter
+INSERT INTO part_leaf(n) VALUES(1);
+--switch default
+BEGIN;
+ALTER SEQUENCE part_identity_id_seq RESTART WITH 100 CACHE 2;
+INSERT INTO part_leaf(n) VALUES(1);
+--switch waiter
+--send
+INSERT INTO part_leaf(n) VALUES(1);
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+-- The original generation still owns this session's cached 2, 3, 4.
+SELECT id FROM part_identity ORDER BY id;
+--switch default
+BEGIN;
+ALTER SEQUENCE part_identity_id_seq RESTART WITH 200 CACHE 2;
+INSERT INTO part_leaf(n) VALUES(1);
+--switch waiter
+--send
+INSERT INTO part_leaf(n) VALUES(1);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+-- The committed replacement owns 200 and 201. Discard cached 3 and 4.
+SELECT id FROM part_identity ORDER BY id;
+--switch default
+INSERT INTO part_leaf(n) VALUES(1);
+SELECT id FROM part_identity ORDER BY id;
+--disconnect waiter
+--disconnect observer
+DROP TABLE part_identity;

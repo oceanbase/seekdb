@@ -12,72 +12,108 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Catalog definition of a permissive FOR ALL policy for PUBLIC.
-//! Defining a policy does not enable row security on a table.
-
 use super::*;
 use crate::DependencyEdge;
-use catalog_storage::ObjectLockMode;
-use query::{Expr, codec};
-
-impl Policy {
-    pub(crate) fn dependencies(
-        &self,
-        refs: &codec::References,
-    ) -> Result<Vec<DependencyEdge>, Error> {
-        let dependent = ObjectAddress::whole(Self::DEF.oid, self.oid);
-        // The policy belongs to the table, but a referenced column or type
-        // can only be dropped with CASCADE while the policy still uses it.
-        let mut edges = DependencyEdge::references(dependent, refs, None)?;
-        edges.push(DependencyEdge {
-            dependent,
-            referenced: ObjectAddress::relation(self.polrelid),
-            kind: DependencyKind::Auto,
-        });
-        Ok(edges)
-    }
-}
+use catalog_storage::ObjectLockMode::AccessExclusive;
+use query::codec;
 
 impl CatalogEdit<'_> {
+    pub fn set_row_security(&self, table: TableName<'_>, enabled: bool) -> Result<(), Error> {
+        let class = self.lock_definition(table, &["r", "p"], AccessExclusive)?;
+        let mut next = class.clone();
+        next.relrowsecurity = enabled.into();
+        self.writer().change(Some(&class), Some(&next))
+    }
+
+    pub fn force_row_security(&self, table: TableName<'_>, forced: bool) -> Result<(), Error> {
+        let class = self.lock_definition(table, &["r", "p"], AccessExclusive)?;
+        let mut next = class.clone();
+        next.relforcerowsecurity = forced.into();
+        self.writer().change(Some(&class), Some(&next))
+    }
+
     pub fn create_policy(
         &self,
         table: TableName<'_>,
-        version: RelationVersion,
         name: &str,
-        condition: Expr,
+        roles: &[Oid],
+        command: &str,
+        permissive: bool,
+        using: Option<query::Expr>,
+        check: Option<crate::PolicyCheck<'_>>,
     ) -> Result<(), Error> {
-        check_name(name)?;
-        let class = self.lock_alteration_root(table, version, ObjectLockMode::AccessExclusive)?;
+        let class = self.lock_definition(table, &["r", "p"], AccessExclusive)?;
         let w = self.writer();
+        check_name(name)?;
         if w.read
-            .lookup::<Policy>(Oid(3258), &relation_name_key(class.oid, name))?
-            .is_some()
+            .children::<Policy>(Oid(3258), class.oid)?
+            .iter()
+            .any(|p| p.polname == name)
         {
             return Err(Error::MemberExists("policy", name.into()));
         }
-        let mut refs = codec::References::default();
-        let predicate = crate::expression::store_expressions(
-            &w.read.resolver(),
-            class.oid,
-            vec![condition],
-            &mut refs,
-        )?
-        .ok_or(Error::InvalidCatalog)?;
-        self.lock_references(&refs)?;
-        let policy = Policy {
-            oid: w.oid()?,
-            polrelid: class.oid,
-            polname: name.into(),
-            polcmd: "*".into(),
-            polpermissive: 1,
-            polroles: "{0}".into(),
-            polqual: predicate,
-            polwithcheck: None,
+        let oid = w.oid()?;
+        let object = ObjectAddress::whole(Policy::DEF.oid, oid);
+        let mut dependencies = std::collections::BTreeSet::new();
+        let mut encode = |check: Option<crate::PolicyCheck<'_>>| -> Result<String, Error> {
+            let (bytes, refs) = match check {
+                None => return Ok(String::new()),
+                Some(crate::PolicyCheck::Expression(expr)) =>
+                    codec::encode_expressions(class.oid, vec![expr], &w.read.resolver()),
+                Some(crate::PolicyCheck::Query(query)) => codec::encode_definition(*query, &w.read.resolver()),
+            }.map_err(|_| Error::UnsupportedConstraint)?;
+            self.lock_references(&refs)?;
+            for edge in DependencyEdge::references(object, &refs, Some(class.oid))? {
+                dependencies.insert(edge.referenced);
+            }
+            String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)
         };
-        w.change(None, Some(&policy))?;
-        for edge in policy.dependencies(&refs)? {
-            w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
+        w.insert(&Policy {
+            oid,
+            polname: name.into(),
+            polrelid: class.oid,
+            polcmd: command.into(),
+            polpermissive: permissive.into(),
+            polroles: format!(
+                "{{{}}}",
+                roles
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            polqual: encode(using.map(crate::PolicyCheck::Expression))?,
+            polwithcheck: encode(check)?,
+        })?;
+        let members = roles
+            .iter()
+            .copied()
+            .filter(|id| *id != Oid::INVALID)
+            .collect();
+        w.add_role_edges(w.read.db, object, members, "r")?;
+        let owner = ObjectAddress::relation(class.oid);
+        w.record_dependency(object, owner, DependencyKind::Auto)?;
+        for reference in dependencies {
+            if reference != owner {
+                w.record_dependency(object, reference, DependencyKind::Normal)?;
+            }
         }
         Ok(())
+    }
+
+    pub fn policy_for_drop(
+        &self,
+        table: TableName<'_>,
+        name: &str,
+    ) -> Result<ObjectAddress, Error> {
+        let class = self.lock_definition(table, &["r", "p"], AccessExclusive)?;
+        let row = self
+            .writer()
+            .read
+            .children::<Policy>(Oid(3258), class.oid)?
+            .into_iter()
+            .find(|p| p.polname == name)
+            .ok_or_else(|| Error::MissingMember("policy", name.into()))?;
+        Ok(ObjectAddress::whole(Policy::DEF.oid, row.oid))
     }
 }

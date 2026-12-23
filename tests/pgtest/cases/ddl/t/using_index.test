@@ -11,8 +11,10 @@ DELETE FROM items WHERE id IS NULL;
 BEGIN;
 SAVEPOINT s;
 ALTER TABLE items ADD PRIMARY KEY USING INDEX items_id;
---eval SELECT relname FROM pg_class WHERE oid=$key AND relfilenode=$root
+-- Adoption preserves the index OID and retires its independent root.
+--eval SELECT relname FROM pg_class WHERE oid=$key AND relfilenode=0
 ROLLBACK TO s;
+--eval SELECT relname FROM pg_class WHERE oid=$key AND relfilenode=$root
 ALTER TABLE items ADD PRIMARY KEY USING INDEX items_id, ALTER id TYPE bigint;
 COMMIT;
 --eval SELECT relname FROM pg_class WHERE oid=$key AND relfilenode<>$root

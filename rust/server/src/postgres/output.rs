@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use pgwire::api::portal::Format;
-use pgwire::api::results::DataRowEncoder;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
 use values::ScalarValue;
@@ -26,15 +25,28 @@ use sql::SelectColumn;
 
 use super::types;
 
+// An executor batch can be a single row. Bound buffering across batches of one statement.
+const ROW_BUFFER_LIMIT: usize = 32 * 1024;
+
+pub(super) fn notice_message(notice: sql::Notice) -> pgwire::messages::response::NoticeResponse {
+    let sql::Notice { severity, state, message, detail, context, position } = notice;
+    let mut info = pgwire::error::ErrorInfo::new(severity.into(), state.code().into(), message);
+    info.severity_nonlocalized = Some(severity.into());
+    info.detail = detail;
+    info.where_context = context;
+    info.position = position.map(|p| p.to_string());
+    info.into()
+}
+
 pub(super) struct Rows<'a> {
     socket: &'a TcpStream,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
-    encoder: Option<DataRowEncoder>,
-    frame: BytesMut,
+    encoder: Option<types::RowEncoder>,
+    pending: BytesMut,
     count: usize,
-    temporal_formats: Option<pgwire::types::format::FormatOptions>,
-    zone: chrono_tz::Tz,
+    formats: Option<pgwire::types::format::FormatOptions>,
+    zone: sql::StatementClock,
 }
 
 impl<'a> Rows<'a> {
@@ -48,34 +60,57 @@ impl<'a> Rows<'a> {
             format,
             expected,
             encoder: None,
-            frame: BytesMut::new(),
+            pending: BytesMut::new(),
             count: 0,
-            temporal_formats: None,
-            zone: chrono_tz::UTC,
+            formats: None,
+            zone: sql::StatementClock::UTC,
         }
     }
 
-    pub(super) fn notice(&mut self, mut notice: sql::Notice) -> error::Result<()> {
-        let info = super::errors::take_info(&mut notice);
-        self.send(&pgwire::messages::response::NoticeResponse::from(info))
+    pub(super) fn notice(&mut self, notice: sql::Notice) -> error::Result<()> {
+        self.send(&notice_message(notice))
     }
 
-    pub(super) fn set_temporal_format(&mut self, style: &str, interval: &str, zone: chrono_tz::Tz) {
-        self.temporal_formats = (style != "ISO, MDY" || interval != "postgres").then(|| {
+    pub(super) fn set_format(&mut self, session: &sql::Session) {
+        let style = session.date_style();
+        let interval = session.interval_style();
+        let extra = session.extra_float_digits();
+        let bytea = session.bytea_output();
+        self.formats = (style != "ISO, MDY" || interval != "postgres" || extra != 1 || bytea != "hex").then(|| {
             let mut options = pgwire::types::format::FormatOptions::default();
+            options.bytea_output = bytea.to_owned();
             options.date_style = style.to_owned();
+            options.extra_float_digits = extra;
             options.interval_style = interval.to_owned();
             options
         });
-        self.zone = zone;
+        self.zone = session.statement_clock();
     }
 
     pub(super) fn report(&mut self, session: &mut sql::Session) -> error::Result<()> {
         for (name, value) in session.parameter_changes() {
-            self.send(&pgwire::messages::startup::ParameterStatus::new(
-                name.to_owned(),
-                value,
-            ))?;
+            if value.is_ascii() {
+                self.send(&pgwire::messages::startup::ParameterStatus::new(name.to_owned(), value))?;
+                continue;
+            }
+            let bytes = match session.encode_parameter(name, &value) {
+                Ok(bytes) => bytes,
+                Err(warning) => {
+                    self.notice(warning)?;
+                    continue;
+                }
+            };
+            // ParameterStatus takes two C strings in the client encoding.
+            // pgwire's String fields only support UTF-8.
+            use bytes::BufMut;
+            let len = i32::try_from(6 + name.len() + bytes.len()).map_err(|_| sql_error::invalid_row())?;
+            self.pending.put_u8(b'S');
+            self.pending.put_i32(len);
+            self.pending.extend_from_slice(name.as_bytes());
+            self.pending.put_u8(0);
+            self.pending.extend_from_slice(&bytes);
+            self.pending.put_u8(0);
+            self.flush()?;
         }
         Ok(())
     }
@@ -92,7 +127,7 @@ impl<'a> Rows<'a> {
     ) -> error::Result<()> {
         if self.encoder.is_none() {
             let mut fields = types::fields(columns, self.format)?;
-            if let Some(options) = self.temporal_formats.take() {
+            if let Some(options) = self.formats.take() {
                 let options = Arc::new(options);
                 fields = fields
                     .into_iter()
@@ -117,24 +152,44 @@ impl<'a> Rows<'a> {
                     fields.iter().map(Into::into).collect(),
                 ))?;
             }
-            self.encoder = Some(DataRowEncoder::new(Arc::new(fields)));
+            self.encoder = Some(types::RowEncoder::new(columns, fields));
         }
         for row in batch {
-            let frame = types::encode(self.encoder.as_mut().unwrap(), columns, &row,names,self.zone,self.format)?;
-            self.send(&frame)?;
+            let row = self.encoder.as_mut().unwrap().encode(columns, &row, names, &self.zone)?;
+            self.append(&row)?;
             self.count += 1;
+            // Let the client consume the first row even if producing the next
+            // row blocks. Batch only the remainder of the result.
+            if self.count == 1 || self.pending.len() >= ROW_BUFFER_LIMIT {
+                self.flush()?;
+            }
         }
         Ok(())
     }
 
+    pub(super) fn send(&mut self, message: &impl Message) -> error::Result<()> {
+        self.append(message)?;
+        self.flush()
+    }
+
+    fn append(&mut self, message: &impl Message) -> error::Result<()> {
+        let start = self.pending.len();
+        // pgwire can append the message tag before rejecting an oversized frame.
+        message.encode(&mut self.pending).map_err(|_| {
+            self.pending.truncate(start);
+            sql_error::invalid_row().into()
+        })
+    }
+
     // The handler flushes pgwire before entering SQL execution. It is the only
     // writer on this worker until the synchronous executor returns.
-    fn send(&mut self, message: &impl Message) -> error::Result<()> {
-        self.frame.clear();
-        message
-            .encode(&mut self.frame)
-            .map_err(|_| sql_error::invalid_row())?;
-        if let Err(error) = write_frame(self.socket, &self.frame) {
+    pub(super) fn flush(&mut self) -> error::Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let result = write_frame(self.socket, &self.pending);
+        self.pending.clear();
+        if let Err(error) = result {
             // A partial frame cannot be followed by a protocol error response.
             let _ = self.socket.shutdown(Shutdown::Both);
             return Err(sql::OutputError(error).into());
@@ -143,7 +198,7 @@ impl<'a> Rows<'a> {
     }
 }
 
-fn write_frame(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
+pub(super) fn write_frame(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !frame.is_empty() {
         if crate::shutdown::requested() {

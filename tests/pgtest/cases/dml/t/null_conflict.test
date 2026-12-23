@@ -1,0 +1,12 @@
+--disable_query_log
+create temp table anchor (id int);
+create temp table branch (id int, label text);
+create temp table leaf (weight int) inherits (branch);
+insert into anchor values (1),(2);
+insert into branch values (1,'a'),(2,null);
+insert into leaf values (3,'b',9),(4,null,7);
+explain (costs off) select a.id,b.id,b.label from anchor a right join branch b on a.id=b.id where b.label<b.label and b.label is null;
+select a.id,b.id,b.label from anchor a right join branch b on a.id=b.id where b.label<b.label and b.label is null;
+select a.id,b.id from anchor a left join branch b on a.id=b.id and b.label is null and b.label='a' order by a.id;
+select a.id,b.id from anchor a right join branch b on a.id=b.id where b.label is null and b.id>0 order by b.id;
+select a.id,b.id from anchor a right join branch b on a.id=b.id where b.label is null and b.label is not distinct from null order by b.id;

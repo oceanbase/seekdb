@@ -1,0 +1,33 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Values Scan on "*VALUES*"
+  ->  Hash Right Join
+        Hash Cond: (expanded.code = "*VALUES*_1".column2)
+        Filter: ("*VALUES*_1".column1 = "*VALUES*".column1)
+        ->  Function Scan on unnest expanded
+        ->  Hash
+              ->  Values Scan on "*VALUES*_1"
+keyid	tags	ref	tag	code
+1	{5,6}	1	5	5
+2	{6,7}	2	6	6
+2	{6,7}	2	NULL	NULL
+id	bid	val	v
+1	1	7	7
+1	1	7	7
+1	1	7	7
+1	1	7	7
+1	1	9	NULL
+2	2	1	NULL
+3	NULL	NULL	NULL
+4	4	2	NULL
+5	5	2	2
+5	5	NULL	NULL
+id	bid	val	v
+1	1	7	7
+2	2	1	NULL
+3	NULL	NULL	NULL
+id	bid	v
+1	1	1
+2	2	NULL
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Join Type":"Left","Node Type":"Nested Loop","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2","\"*VALUES*_1\".column1","\"*VALUES*_1\".column2","expanded.code"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":1.5,"Filter":"(\"*VALUES*_1\".column1 = \"*VALUES*\".column1)","Hash Cond":"(expanded.code = \"*VALUES*_1\".column2)","Join Type":"Right","Node Type":"Hash Join","Output":["\"*VALUES*_1\".column1","\"*VALUES*_1\".column2","expanded.code"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":2.0,"Alias":"expanded","Function Call":"unnest(\"*VALUES*\".column2)","Function Name":"unnest","Node Type":"Function Scan","Output":["expanded.code"],"Parent Relationship":"Outer","Schema":"pg_catalog"},{"Actual Loops":2,"Actual Rows":3.0,"Node Type":"Hash","Output":["\"*VALUES*_1\".column1","\"*VALUES*_1\".column2"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":2,"Actual Rows":3.0,"Alias":"*VALUES*_1","Node Type":"Values Scan","Output":["\"*VALUES*_1\".column1","\"*VALUES*_1\".column2"],"Parent Relationship":"Outer"}]}],"Rows Removed by Filter":1.5}]}}]

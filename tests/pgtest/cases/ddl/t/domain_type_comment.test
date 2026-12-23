@@ -1,0 +1,9 @@
+--disable_query_log
+create domain price_value as int constraint pos check(value>0);
+comment on domain price_value is 'source price';
+comment on constraint pos on domain price_value is 'positive';
+select obj_description('price_value'::regtype, 'pg_type');
+select obj_description(oid,'pg_constraint') from pg_constraint where contypid='price_value'::regtype;
+comment on domain price_value is null;
+select obj_description('price_value'::regtype, 'pg_type') is null;
+drop domain price_value;

@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE parts(k int, v int);
+INSERT INTO parts VALUES (1,12),(1,14),(1,12),(2,NULL);
+CREATE VIEW part_values AS
+  SELECT k, unnest(a) AS v, unnest(regexp_split_to_array(s, ','))::int AS parsed
+  FROM (SELECT k, array_agg(v ORDER BY v) a, string_agg(v::text, ',' ORDER BY v) s
+        FROM parts GROUP BY k) grouped;
+SELECT * FROM part_values ORDER BY k,v;
+SELECT k,count(DISTINCT v),min(parsed),max(parsed) FROM part_values GROUP BY k ORDER BY k;
+DROP VIEW part_values;
+DROP TABLE parts;

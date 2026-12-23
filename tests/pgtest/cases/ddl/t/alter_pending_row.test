@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE revision_data (id int PRIMARY KEY, n int);
+INSERT INTO revision_data VALUES (1, 11);
+BEGIN;
+ALTER TABLE revision_data ADD COLUMN label text DEFAULT 'old';
+INSERT INTO revision_data VALUES (2, 22, 'added');
+UPDATE revision_data SET label = 'changed' WHERE id = 1;
+SELECT * FROM revision_data ORDER BY id;
+ROLLBACK;
+SELECT * FROM revision_data ORDER BY id;
+BEGIN;
+ALTER TABLE revision_data ADD COLUMN label text DEFAULT 'old';
+INSERT INTO revision_data VALUES (2, 22, 'added');
+COMMIT;
+SELECT * FROM revision_data ORDER BY id;
+DROP TABLE revision_data;

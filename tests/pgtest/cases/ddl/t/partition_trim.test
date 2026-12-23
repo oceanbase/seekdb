@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT ltrim('  abc  ') || '!' AS l, '!' || rtrim('  abc  ') AS r,
+       btrim('  abc  ') AS b, btrim('a字ba字', '字a') AS multibyte,
+       btrim('abc','') AS no_chars, ltrim('abc', NULL) IS NULL AS strict;
+CREATE TABLE strip_list (id int, s text) PARTITION BY LIST (ltrim(s, '界A'));
+CREATE TABLE strip_match PARTITION OF strip_list FOR VALUES IN ('B界', 'C');
+CREATE TABLE strip_null PARTITION OF strip_list FOR VALUES IN (NULL);
+--kill
+--start
+INSERT INTO strip_list VALUES (1, 'A界AB界'), (2, '界C'), (3, NULL);
+SELECT id, tableoid::regclass AS part FROM strip_list ORDER BY id;
+CREATE TABLE strip_hash (id int, s text) PARTITION BY HASH (rtrim(btrim(s), '界A'));
+CREATE TABLE strip_even PARTITION OF strip_hash FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+CREATE TABLE strip_odd PARTITION OF strip_hash FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+INSERT INTO strip_hash VALUES (1, 'CAT'), (2, '  CAT界A  '), (3, 'CAT界界'), (4, 'DOG'), (5, 'BIRD');
+SELECT id, tableoid::regclass AS part FROM strip_hash ORDER BY id;
+DROP TABLE strip_list, strip_hash;

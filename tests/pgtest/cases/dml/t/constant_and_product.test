@@ -1,0 +1,20 @@
+--disable_query_log
+create table choices(i int);
+insert into choices values(2),(5);
+--error 22012
+select case when i>100 then 1/0 else 0 end from choices;
+select case when false then 1/0 when true then i else 2/0 end from choices order by 1;
+explain (costs off) select * from choices where nullif(3,3) is not null;
+select * from choices where nullif(3,3) is not null;
+select * from choices where nullif(2,3)=2 order by i;
+drop table choices;
+begin;
+create table wide_side(a int,b float8);
+create table narrow_side(n int,m int);
+insert into wide_side values(1,2.5),(2,null);
+insert into narrow_side values(3,6),(1,2),(2,3);
+select a,b,n,m from wide_side,narrow_side;
+select a,b,n,m from narrow_side,wide_side;
+select w.a,v.a from wide_side w,wide_side v;
+select a,b,n,m from wide_side,narrow_side where a=n order by 1;
+rollback;

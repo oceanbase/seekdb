@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE nodes (id int PRIMARY KEY, v int);
+INSERT INTO nodes VALUES (1,10),(2,NULL),(3,30);
+EXPLAIN (COSTS OFF) SELECT 1 FROM nodes a LEFT JOIN (nodes b LEFT JOIN nodes c ON b.id=2) ON b.id=2;
+SELECT count(*) FROM nodes a LEFT JOIN (nodes b LEFT JOIN nodes c ON b.id=2) ON b.id=2;
+SELECT count(*) FROM nodes a LEFT JOIN (nodes b LEFT JOIN nodes c ON b.id=1) ON b.id=2;
+SELECT count(*) FROM nodes a LEFT JOIN (nodes b LEFT JOIN nodes c ON b.id=2) ON b.id=5;
+SELECT a.id,b.v,c.id FROM nodes a LEFT JOIN (nodes b LEFT JOIN nodes c ON b.id=1) ON b.id=1 ORDER BY 1,2,3;
+SELECT count(*) FROM nodes a LEFT JOIN (nodes b LEFT JOIN nodes c ON b.v IS NULL) ON b.id=2;

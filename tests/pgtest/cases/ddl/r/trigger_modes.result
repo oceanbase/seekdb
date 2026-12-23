@@ -1,0 +1,28 @@
+tgname	tgenabled
+a	O
+x	O
+id
+3
+id
+6
+id
+1
+2
+4
+5
+tgname	tgenabled	def
+a	A	CREATE TRIGGER a AFTER INSERT ON target FOR EACH ROW EXECUTE FUNCTION observe()
+c	R	CREATE TRIGGER c AFTER INSERT ON target FOR EACH ROW EXECUTE FUNCTION observe()
+vr	O	CREATE TRIGGER vr INSTEAD OF INSERT ON v FOR EACH ROW EXECUTE FUNCTION observe()
+session_replication_role
+local
+id	name
+2	c
+4	a
+4	c
+5	a
+6	vr
+7	a
+7	c
+session_replication_role
+origin

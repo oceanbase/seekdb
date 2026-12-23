@@ -1,0 +1,30 @@
+QUERY PLAN
+Aggregate
+  ->  Sort
+        Sort Key: y
+        ->  Seq Scan on agg_stream
+QUERY PLAN
+GroupAggregate
+  Group Key: g
+  ->  Sort
+        Sort Key: g, x, y
+        ->  Seq Scan on agg_stream
+g	string_agg	string_agg	sum
+1	a,z,a	a:z:a	3
+2	x,b	b:x	1
+NULL	n	n	3
+string_agg	string_agg
+n,a,z,b	a,z,a,x,b,n
+QUERY PLAN
+Aggregate
+  ->  Sort
+        Sort Key: label
+        ->  Result
+              ->  Seq Scan on agg_stream
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on agg_stream
+g	string_agg	string_agg
+1	a,z,a	a:z:a
+2	x,b	b:x
+NULL	n	n

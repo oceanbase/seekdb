@@ -1,0 +1,9 @@
+--disable_query_log
+select width_bucket(2, array[0,2,2,5]), width_bucket(0, '{}'), width_bucket(1.000000001, array[1.000000002,1.000000003]);
+select width_bucket('NaN'::float8, array[2,3,'NaN','NaN']::float8[]), width_bucket(99, array[3,5,6]);
+--error 42883
+select width_bucket('5'::text,array[3,4]::int[]);
+--error 22004
+select width_bucket(5,array[3,4,null]);
+--error 2202E
+select width_bucket(5,array[[1,2],[3,4]]);

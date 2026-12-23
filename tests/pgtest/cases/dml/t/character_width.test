@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE fixed_width(id int PRIMARY KEY, c character(4), v character varying(4));
+INSERT INTO fixed_width VALUES (1, '猫', '猫'), (2, '', ''), (3, 'ab   ', 'ab   '), (4, 'abcd'::character(2), 'abcde'::varchar(4));
+--error 22001
+INSERT INTO fixed_width VALUES (5, '猫1234', 'a');
+--error 22001
+INSERT INTO fixed_width VALUES (5, 'a', 'abcd猫');
+SELECT id, octet_length(c) AS bytes, length(c) AS chars, octet_length(v) AS variable_bytes, c::text = v AS same_text FROM fixed_width ORDER BY id;
+UPDATE fixed_width SET c='叶子' WHERE id=1 RETURNING octet_length(c) AS updated;
+--kill
+--start
+SELECT id, octet_length(c) AS bytes, c::text AS trimmed FROM fixed_width WHERE c = '叶子  ';
+DROP TABLE fixed_width;

@@ -1,0 +1,14 @@
+_rowid
+1
+_rowid	_rowid
+1	2
+?column?
+t
+?column?
+t
+QUERY PLAN
+Result
+  Output: 1
+  Replaces: Scan on bounded
+  One-Time Filter: false
+?column?

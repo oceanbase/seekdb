@@ -1,0 +1,7 @@
+b	c	a	ax
+3	8	2	12
+attname	atttypid
+b	integer
+c	numeric
+a	integer
+ax	bigint

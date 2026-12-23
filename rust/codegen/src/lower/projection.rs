@@ -22,6 +22,84 @@ use scalar::{Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValueView;
 
+/// ProjectSet evaluates sibling sets together. Pull innermost calls
+/// into a lower ProjectSet until only top-level set calls remain. Raw
+/// input references must survive each expansion for the outer expressions.
+pub(super) fn expand_sets<T, I>(
+    mut root: executor::plan::PhysicalNode<T, I>,
+    mut targets: Vec<Arc<PhysicalExpr>>,
+    output: &[ColumnDesc],
+) -> Result<executor::plan::PhysicalNode<T, I>, Error> {
+    use executor::plan::PhysicalNode;
+    fn extract(
+        expr: Arc<PhysicalExpr>,
+        lower: &mut Vec<Arc<PhysicalExpr>>,
+    ) -> Result<Arc<PhysicalExpr>, Error> {
+        let ty = expr.result_type().clone();
+        if let Some(input) = expr.input_slot() {
+            if let Some(slot) = lower.iter().position(|v| v.input_slot() == Some(input)) {
+                return Ok(PhysicalExpr::input(InputSlot(slot), ty));
+            }
+        } else if !expr.returns_set() || expr.has_set_argument() {
+            let kind = expr.kind().clone().try_map_children(|child| extract(child, lower))?;
+            return PhysicalExpr::try_new(kind, ty);
+        }
+        let slot = lower.len();
+        lower.push(expr);
+        Ok(PhysicalExpr::input(InputSlot(slot), ty))
+    }
+    // The expansion level emits set calls in evaluation order followed
+    // by carried inputs. The upper scalar projection retains SQL order.
+    fn rebind(expr: Arc<PhysicalExpr>, positions: &[usize]) -> Result<Arc<PhysicalExpr>, Error> {
+        let ty = expr.result_type().clone();
+        if let Some(slot) = expr.input_slot() {
+            return Ok(PhysicalExpr::input(InputSlot(positions[slot.0]), ty));
+        }
+        let kind = expr.kind().clone().try_map_children(|child| rebind(child, positions))?;
+        PhysicalExpr::try_new(kind, ty)
+    }
+    while targets.iter().any(|e| e.has_set_argument()) {
+        let mut lower = Vec::new();
+        targets = targets.into_iter().map(|e| extract(e, &mut lower)).collect::<Result<_, _>>()?;
+        if !lower.is_sorted_by_key(|e| !e.returns_set()) {
+            let mut positions = vec![0; lower.len()];
+            let mut items = lower.into_iter().enumerate().collect::<Vec<_>>();
+            items.sort_by_key(|(_, e)| !e.returns_set());
+            lower = items.into_iter().enumerate().map(|(new, (old, expr))| {
+                positions[old] = new;
+                expr
+            }).collect();
+            targets = targets.into_iter().map(|e| rebind(e, &positions)).collect::<Result<_, _>>()?;
+        }
+        root = PhysicalNode::ProjectSet { input: Box::new(root), targets: lower };
+    }
+    Ok(if targets.iter().any(|e| e.returns_set()) {
+        PhysicalNode::ProjectSet { input: Box::new(root), targets }
+    } else {
+        PhysicalNode::Projection { input: Box::new(root), expressions: share_projection(targets, output)? }
+    })
+}
+
+/// Keep the source columns in the sort tuple and evaluate the expression
+/// later using its new input positions.
+pub(super) fn rebase(
+    expression: Arc<PhysicalExpr>,
+    slots: &mut Vec<Arc<PhysicalExpr>>,
+    columns: &mut Vec<ColumnDesc>,
+) -> Result<Arc<PhysicalExpr>, Error> {
+    let result = expression.result_type().clone();
+    if let Some(input) = expression.input_slot() {
+        let slot = slots.iter().position(|slot| slot.input_slot() == Some(input)).unwrap_or_else(|| {
+            slots.push(expression);
+            columns.push(ColumnDesc::new(result.clone(), true));
+            slots.len() - 1
+        });
+        return Ok(PhysicalExpr::input(InputSlot(slot), result));
+    }
+    let kind = expression.kind().clone().try_map_children(|child| rebase(child, slots, columns))?;
+    PhysicalExpr::try_new(kind, result)
+}
+
 /// Pass the raw input columns of a delayed output through the sort. Other
 /// targets and sort keys retain their original slot numbers.
 pub(super) fn defer_outputs(
@@ -29,25 +107,7 @@ pub(super) fn defer_outputs(
     columns: &mut Vec<ColumnDesc>,
     output: &[ColumnDesc],
     delayed: Vec<usize>,
-) -> Result<Projection, Error> {
-    fn rebase(
-        expression: Arc<PhysicalExpr>,
-        slots: &mut Vec<Arc<PhysicalExpr>>,
-        columns: &mut Vec<ColumnDesc>,
-    ) -> Result<Arc<PhysicalExpr>, Error> {
-        let result = expression.result_type().clone();
-        if let Some(input) = expression.input_slot() {
-            let slot = slots.iter().position(|slot| slot.input_slot() == Some(input)).unwrap_or_else(|| {
-                slots.push(expression);
-                columns.push(ColumnDesc::new(result.clone(), true));
-                slots.len() - 1
-            });
-            return Ok(PhysicalExpr::input(InputSlot(slot), result));
-        }
-        let kind = expression.kind().clone().try_map_children(|child| rebase(child, slots, columns))?;
-        PhysicalExpr::try_new(kind, result)
-    }
-
+) -> Result<Vec<Arc<PhysicalExpr>>, Error> {
     let mut targets: Vec<_> = output.iter().enumerate()
         .map(|(index, column)| PhysicalExpr::input(InputSlot(index), column.sql_type.clone()))
         .collect();
@@ -57,7 +117,7 @@ pub(super) fn defer_outputs(
         let expression = std::mem::replace(&mut slots[index], placeholder);
         targets[index] = rebase(expression, slots, columns)?;
     }
-    share_projection(targets, output)
+    Ok(targets)
 }
 
 /// Each child was already interned using its own operation and inputs.

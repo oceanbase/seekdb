@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE page_locks(id int PRIMARY KEY);
+INSERT INTO page_locks VALUES(1),(2),(3),(4),(5);
+--connect peer
+SET lock_timeout='300ms';
+--switch default
+BEGIN;
+SELECT id FROM page_locks ORDER BY id OFFSET 3-1 LIMIT NULLIF(1,0) FOR UPDATE;
+--switch peer
+--error 55P03
+SELECT id FROM page_locks WHERE id=1 FOR UPDATE NOWAIT;
+--error 55P03
+SELECT id FROM page_locks WHERE id=3 FOR UPDATE NOWAIT;
+SELECT id FROM page_locks ORDER BY id LIMIT 1+1 FOR UPDATE SKIP LOCKED;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT id FROM page_locks ORDER BY id OFFSET 3-1 LIMIT 1-1 FOR UPDATE;
+--switch peer
+SELECT id FROM page_locks ORDER BY id FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+DROP TABLE page_locks;

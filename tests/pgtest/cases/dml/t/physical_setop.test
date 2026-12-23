@@ -1,0 +1,26 @@
+--disable_query_log
+begin;
+create table set_left(k int);
+create table set_right(v int);
+insert into set_left values(1),(1),(1),(2),(null);
+insert into set_right values(1),(1),(null),(4);
+set local enable_hashagg=on;
+explain (costs off) select k from set_left except all select v from set_right;
+explain (format json) select k from set_left except all select v from set_right;
+explain (analyze,format json) select k from set_left except all select v from set_right;
+select k from set_left except all select v from set_right order by 1;
+explain (analyze,format json) select k from set_left intersect all select v from set_right;
+select k from set_left intersect all select v from set_right order by 1;
+set local enable_hashagg=off;
+explain (costs off) select k from set_left intersect all select v from set_right;
+explain (analyze, timing off, costs off, summary off, buffers off) select k from set_left intersect all select v from set_right;
+explain (format json) select k from set_left intersect all select v from set_right;
+explain (analyze,format json) select k from set_left intersect all select v from set_right;
+select k from set_left intersect all select v from set_right order by 1;
+explain (analyze,format json) select k from set_left except select v from set_right;
+select k from set_left except select v from set_right order by 1;
+explain (costs off) select * from (values (1),(2),(3)) as stuff(id) where id>1;
+explain (analyze,format json) select * from (values (1),(2),(3)) as stuff(id) where id>1;
+explain (analyze,format json) select * from (values (1),(2),(3)) as stuff(id) order by 1;
+select * from (values (1),(2),(3)) as stuff(id) where id>1 order by 1;
+rollback;

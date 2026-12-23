@@ -1,0 +1,327 @@
+QUERY PLAN
+Sort (actual rows=4.00 loops=1)
+  Output: l.k, l.i, r.v, r.j
+  Sort Key: l.k, r.j
+  Sort Method: heapsort  Memory: 1kB
+  ->  Append (actual rows=4.00 loops=1)
+        Output: l.k, l.i, r.v, r.j
+        ->  Hash Join (actual rows=3.00 loops=1)
+              Output: l.k, l.i, r.j, r.v
+              Hash Cond: (r.v = l.k)
+              ->  Seq Scan on public.pr_lo r (actual rows=3.00 loops=1)
+                    Output: r.j, r.v
+              ->  Hash (actual rows=2.00 loops=1)
+                    Output: l.k, l.i
+                    ->  Seq Scan on public.pl_lo l (actual rows=2.00 loops=1)
+                          Output: l.k, l.i
+                          Filter: (l.i = 0)
+                          Rows Removed by Filter: 1
+        ->  Hash Join (actual rows=1.00 loops=1)
+              Output: l_1.k, l_1.i, r_1.j, r_1.v
+              Hash Cond: (r_1.v = l_1.k)
+              ->  Seq Scan on public.pr_hi r_1 (actual rows=4.00 loops=1)
+                    Output: r_1.j, r_1.v
+              ->  Hash (actual rows=1.00 loops=1)
+                    Output: l_1.k, l_1.i
+                    ->  Seq Scan on public.pl_hi l_1 (actual rows=1.00 loops=1)
+                          Output: l_1.k, l_1.i
+                          Filter: (l_1.i = 0)
+                          Rows Removed by Filter: 2
+QUERY PLAN
+Sort (actual rows=2.00 loops=1)
+  Output: l_1.k, r_1.v
+  Sort Key: l_1.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Hash Join (actual rows=2.00 loops=1)
+        Output: l_1.k, r_1.v
+        Hash Cond: (r_1.v = l_1.k)
+        ->  Seq Scan on public.pr_hi r_1 (actual rows=4.00 loops=1)
+              Output: r_1.j, r_1.v
+              Filter: (r_1.v < 20)
+        ->  Hash (actual rows=3.00 loops=1)
+              Output: l_1.k, l_1.i
+              ->  Seq Scan on public.pl_hi l_1 (actual rows=3.00 loops=1)
+                    Output: l_1.k, l_1.i
+                    Filter: (l_1.k >= 10)
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: count(*)
+  ->  Append (actual rows=12.00 loops=1)
+        ->  Hash Left Join (actual rows=9.00 loops=1)
+              Output: l.k, l.i, m.k, m.i, r.k, r.i
+              Hash Cond: (m.k = r.k)
+              ->  Hash Left Join (actual rows=5.00 loops=1)
+                    Output: l.k, l.i, m.k, m.i
+                    Hash Cond: (l.k = m.k)
+                    ->  Seq Scan on public.pl_lo l (actual rows=3.00 loops=1)
+                          Output: l.k, l.i
+                    ->  Hash (actual rows=3.00 loops=1)
+                          Output: m.k, m.i
+                          ->  Seq Scan on public.pl_lo m (actual rows=3.00 loops=1)
+                                Output: m.k, m.i
+              ->  Hash (actual rows=3.00 loops=1)
+                    Output: r.k, r.i
+                    ->  Seq Scan on public.pl_lo r (actual rows=3.00 loops=1)
+                          Output: r.k, r.i
+        ->  Hash Left Join (actual rows=3.00 loops=1)
+              Output: l_1.k, l_1.i, m_1.k, m_1.i, r_1.k, r_1.i
+              Hash Cond: (m_1.k = r_1.k)
+              ->  Hash Left Join (actual rows=3.00 loops=1)
+                    Output: l_1.k, l_1.i, m_1.k, m_1.i
+                    Hash Cond: (l_1.k = m_1.k)
+                    ->  Seq Scan on public.pl_hi l_1 (actual rows=3.00 loops=1)
+                          Output: l_1.k, l_1.i
+                    ->  Hash (actual rows=3.00 loops=1)
+                          Output: m_1.k, m_1.i
+                          ->  Seq Scan on public.pl_hi m_1 (actual rows=3.00 loops=1)
+                                Output: m_1.k, m_1.i
+              ->  Hash (actual rows=3.00 loops=1)
+                    Output: r_1.k, r_1.i
+                    ->  Seq Scan on public.pl_hi r_1 (actual rows=3.00 loops=1)
+                          Output: r_1.k, r_1.i
+QUERY PLAN
+Sort (actual rows=10.00 loops=1)
+  Output: l.k, l.i, r.v, r.j
+  Sort Key: l.k, r.v, l.i, r.j
+  Sort Method: heapsort  Memory: 2kB
+  ->  Append (actual rows=10.00 loops=1)
+        Output: l.k, l.i, r.v, r.j
+        ->  Hash Full Join (actual rows=5.00 loops=1)
+              Output: l.k, l.i, r.j, r.v
+              Hash Cond: (l.k = r.v)
+              ->  Seq Scan on public.pl_lo l (actual rows=3.00 loops=1)
+                    Output: l.k, l.i
+              ->  Hash (actual rows=3.00 loops=1)
+                    Output: r.j, r.v
+                    ->  Seq Scan on public.pr_lo r (actual rows=3.00 loops=1)
+                          Output: r.j, r.v
+        ->  Hash Full Join (actual rows=5.00 loops=1)
+              Output: l_1.k, l_1.i, r_1.j, r_1.v
+              Hash Cond: (r_1.v = l_1.k)
+              ->  Seq Scan on public.pr_hi r_1 (actual rows=4.00 loops=1)
+                    Output: r_1.j, r_1.v
+              ->  Hash (actual rows=3.00 loops=1)
+                    Output: l_1.k, l_1.i
+                    ->  Seq Scan on public.pl_hi l_1 (actual rows=3.00 loops=1)
+                          Output: l_1.k, l_1.i
+QUERY PLAN
+Sort
+  Sort Key: l.k, r.j
+  ->  Append
+        ->  Hash Join
+              Hash Cond: (r.v = l.k)
+              ->  Seq Scan on pr_lo r
+              ->  Hash
+                    ->  Seq Scan on pl_lo l
+                          Filter: (i = 0)
+        ->  Hash Join
+              Hash Cond: (r_1.v = l_1.k)
+              ->  Seq Scan on pr_hi r_1
+              ->  Hash
+                    ->  Seq Scan on pl_hi l_1
+                          Filter: (i = 0)
+QUERY PLAN
+Sort
+  Sort Key: l_1.k
+  ->  Hash Join
+        Hash Cond: (r_1.v = l_1.k)
+        ->  Seq Scan on pr_hi r_1
+              Filter: (v < 20)
+        ->  Hash
+              ->  Seq Scan on pl_hi l_1
+                    Filter: (k >= 10)
+k	v
+10	10
+13	13
+k	v
+2	2
+2	2
+2	2
+2	2
+8	8
+10	NULL
+13	NULL
+29	NULL
+QUERY PLAN
+Aggregate
+  ->  Append
+        ->  Hash Left Join
+              Hash Cond: (m.k = r.k)
+              ->  Hash Left Join
+                    Hash Cond: (l.k = m.k)
+                    ->  Seq Scan on pl_lo l
+                    ->  Hash
+                          ->  Seq Scan on pl_lo m
+              ->  Hash
+                    ->  Seq Scan on pl_lo r
+        ->  Hash Left Join
+              Hash Cond: (m_1.k = r_1.k)
+              ->  Hash Left Join
+                    Hash Cond: (l_1.k = m_1.k)
+                    ->  Seq Scan on pl_hi l_1
+                    ->  Hash
+                          ->  Seq Scan on pl_hi m_1
+              ->  Hash
+                    ->  Seq Scan on pl_hi r_1
+k	i	v	k	i
+2	0	2	2	0
+2	0	2	2	0
+2	0	2	2	1
+2	0	2	2	1
+2	1	2	2	0
+2	1	2	2	0
+2	1	2	2	1
+2	1	2	2	1
+8	0	8	8	0
+10	1	10	10	1
+13	0	13	13	0
+29	NULL	NULL	NULL	NULL
+k	i	v	k	i
+2	0	2	2	0
+2	0	2	2	0
+2	0	2	2	1
+2	0	2	2	1
+2	1	2	2	0
+2	1	2	2	0
+2	1	2	2	1
+2	1	2	2	1
+8	0	8	8	0
+10	1	10	10	1
+13	0	13	13	0
+29	NULL	NULL	29	NULL
+l	r
+(2,0)	(2,2)
+(2,0)	(4,2)
+(8,0)	(8,8)
+(13,0)	(13,13)
+l	r
+(2,0)	(2,2)
+(2,0)	(4,2)
+(2,1)	(2,2)
+(2,1)	(4,2)
+(8,0)	(8,8)
+(10,1)	(8,10)
+(13,0)	(13,13)
+(29,)	NULL
+k	p	v	p
+NULL	NULL	16	16
+k	p	v	p
+2	2	2	16
+2	2	2	16
+NULL	NULL	16	16
+k	p	v	p
+10	10	NULL	NULL
+k	i	v
+2	0	NULL
+8	0	NULL
+13	0	13
+k	i	v
+2	0	NULL
+8	0	NULL
+NULL	NULL	16
+k	i	v
+2	0	NULL
+8	0	NULL
+10	1	10
+k	i	v	j
+2	0	2	2
+2	0	2	4
+8	0	8	8
+13	0	13	13
+k	i	v	j
+2	0	2	2
+2	1	2	2
+8	0	8	8
+13	0	13	13
+k	i	v	j
+2	0	2	2
+2	1	2	2
+8	0	NULL	NULL
+10	1	NULL	NULL
+13	0	NULL	NULL
+29	NULL	NULL	NULL
+k	i	v	j
+8	0	8	8
+10	1	10	8
+k	i	v	j
+2	0	2	2
+2	0	2	4
+2	1	2	2
+2	1	2	4
+8	0	8	8
+10	1	10	8
+13	0	13	13
+29	NULL	NULL	NULL
+NULL	NULL	16	16
+NULL	NULL	19	NULL
+k	j	v
+2	2	2
+2	2	2
+8	8	8
+8	8	10
+13	13	13
+k	i	v	j
+2	0	2	2
+2	1	2	2
+k	i	v	j
+NULL	NULL	16	16
+k	i	v	j
+8	0	8	8
+10	1	10	8
+k	i
+2	1
+k	i
+2	0
+2	1
+8	0
+10	1
+13	0
+k	i
+29	NULL
+k	i
+2	0
+2	1
+8	0
+10	1
+13	0
+count
+0
+count
+1
+k	v	j
+13	13	13
+k	v	j
+2	2	2
+2	2	2
+2	2	4
+2	2	4
+8	8	8
+10	10	8
+13	13	13
+count
+3
+count
+4
+v	k	i	low
+2	2	0	2
+2	2	0	2
+2	2	1	2
+2	2	1	2
+v	k	i	low
+16	NULL	NULL	NULL
+v	k	i	low
+2	2	0	2
+2	2	0	2
+2	2	1	2
+2	2	1	2
+k	i	v	j
+2	0	2	2
+2	0	2	4
+8	0	8	8
+13	0	13	13
+k	i	k
+2	0	2
+2	1	2
+10	1	10
+13	0	13
+29	NULL	29

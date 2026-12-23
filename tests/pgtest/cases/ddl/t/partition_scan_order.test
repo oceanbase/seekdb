@@ -1,0 +1,18 @@
+--disable_query_log
+create table bucket(k text,n int) partition by list(k);
+create table empty_key partition of bucket for values in (null);
+create table span_z partition of bucket for values in ('z','m');
+create table misc partition of bucket default;
+create table span_d partition of bucket for values in ('x','d');
+insert into bucket values ('z',1),(null,2),('q',3),('x',4);
+select tableoid::regclass,* from bucket;
+create table span(k int,m int) partition by range(k,m);
+--error 42804
+create table bad_span partition of span for values from (minvalue,0) to (10,20);
+--error 42804
+create table bad_span partition of span for values from (1,2) to (maxvalue,minvalue);
+create table end_span partition of span for values from (10,10) to (maxvalue,maxvalue);
+create table start_span partition of span for values from (minvalue,minvalue) to (10,10);
+insert into span values(20,42),(1,2);
+select tableoid::regclass,* from span;
+drop table bucket, span;

@@ -1,0 +1,72 @@
+--disable_query_log
+create domain pos_int as int4 check (value > 0) not null;
+--delimiter //
+create function doubledecrement(p1 pos_int) returns pos_int as $$
+declare v pos_int;
+begin
+    return p1;
+end$$ language plpgsql//
+--delimiter ;
+--error 23502
+select doubledecrement(3);
+--delimiter //
+create or replace function doubledecrement(p1 pos_int) returns pos_int as $$
+declare v pos_int := 0;
+begin
+    return p1;
+end$$ language plpgsql//
+--delimiter ;
+--error 23514
+select doubledecrement(3);
+--delimiter //
+create or replace function doubledecrement(p1 pos_int) returns pos_int as $$
+declare v pos_int := 1;
+begin
+    v := p1 - 1;
+    return v - 1;
+end$$ language plpgsql//
+--delimiter ;
+--error 23502
+select doubledecrement(null);
+--error 23514
+select doubledecrement(0);
+--error 23514
+select doubledecrement(1);
+--error 23514
+select doubledecrement(2);
+select doubledecrement(3); -- good
+drop function doubledecrement(pos_int);
+drop domain pos_int;
+create domain di as int;
+--delimiter //
+create function dom_check(int) returns di as $$
+declare d di;
+begin
+  d := $1::di;
+  return d;
+end
+$$ language plpgsql immutable//
+--delimiter ;
+select dom_check(0);
+alter domain di add constraint pos check (value > 0);
+--error 23514
+select dom_check(0);
+alter domain di drop constraint pos;
+select dom_check(0);
+--delimiter //
+create or replace function dom_check(int) returns di as $$
+declare d di;
+begin
+  d := $1;
+  return d;
+end
+$$ language plpgsql immutable//
+--delimiter ;
+select dom_check(0);
+alter domain di add constraint pos check (value > 0);
+--error 23514
+select dom_check(0);
+alter domain di drop constraint pos;
+select dom_check(0);
+drop function dom_check(int);
+drop domain di;

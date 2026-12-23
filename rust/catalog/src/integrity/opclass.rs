@@ -29,7 +29,17 @@ impl Reader<'_> {
         for op in self.all::<Operator>()?.into_iter().filter(|op| op.oid >= first) {
             self.verify_owner(&op)?;
             self.require::<Namespace>(op.oprnamespace)?;
-            ensure(op.accepts(&self.require::<Proc>(op.oprcode)?))?;
+            if op.oprcode == Oid::INVALID {
+                ensure(op.oprresult == Oid::INVALID && op.oprcom == Oid::INVALID && op.oprcanmerge == 0)?;
+            } else {
+                ensure(op.accepts(&self.require::<Proc>(op.oprcode)?))?;
+            }
+            ensure(op.oprcom == Oid::INVALID || (op.oprcom == op.oid && op.oprleft == op.oprright))?;
+            if op.oprnegate != Oid::INVALID {
+                let peer = self.require::<Operator>(op.oprnegate)?;
+                ensure(peer.oid != op.oid && peer.oprnegate == op.oid
+                    && peer.oprleft == op.oprleft && peer.oprright == op.oprright)?;
+            }
             for target in op.references() {
                 consume(op.address(), target, Normal)?;
             }
@@ -41,7 +51,12 @@ impl Reader<'_> {
             .filter(|f| f.oid >= first)
         {
             self.require::<Namespace>(family.opfnamespace)?;
-            IndexMethod::from_oid(family.opfmethod)?;
+            if family.opfmethod == crate::opclass::GIN {
+                ensure(family.opfname == crate::opclass::TRIGRAM_NAME
+                    && self.outgoing(Address::opfamily(family.oid))?.iter().any(|d| d.deptype == "e"))?;
+            } else {
+                IndexMethod::from_oid(family.opfmethod)?;
+            }
             consume(
                 Address::opfamily(family.oid),
                 Address::namespace(family.opfnamespace),
@@ -61,7 +76,7 @@ impl Reader<'_> {
                 class.opcmethod == family.opfmethod
                     && family.oid >= first
                     && (class.opcdefault == 0 || defaults.insert((class.opcmethod,class.opcintype)))
-                    && class.opckeytype == Oid::INVALID,
+                    && (class.opckeytype == Oid::INVALID || class.is_trigram()),
             )?;
             let owner = Address::opclass(class.oid);
             consume(owner, Address::namespace(class.opcnamespace), Normal)?;
@@ -69,6 +84,10 @@ impl Reader<'_> {
             if class.opcintype >= first {
                 self.require::<TypeDefinition>(class.opcintype)?;
                 consume(owner, Address::row_type(class.opcintype), Normal)?;
+            }
+            if class.is_trigram() {
+                ensure(self.outgoing(owner)?.iter().any(|d| d.deptype == "e"))?;
+                continue;
             }
             let method = IndexMethod::from_oid(class.opcmethod)?;
             for strategy in 1..=method.strategies() as i64 {
@@ -92,18 +111,20 @@ impl Reader<'_> {
                 }
                 operators += 1;
             }
-            let Some(support) = class.support_member(self)? else {
-                ensure(method == IndexMethod::Hash)?;
-                continue;
-            };
-            let function = self.require::<Proc>(support.amproc)?;
-            let input = sql_types::postgres::Oid::as_builtin(class.opcintype)
-                .ok_or(Error::InvalidCatalog)?;
-            ensure(method.accepts_support(input, &function))?;
-            let member = Address::whole(AccessProcedure::DEF.oid, support.oid);
-            consume(member, owner, Internal)?;
-            consume(member, Address::procedure(support.amproc), Normal)?;
-            procedures += 1;
+            let partition = class.support_member(self)?;
+            ensure(partition.is_some() || method == IndexMethod::Hash)?;
+            for support in partition.into_iter().chain(class.hash_member(self)?) {
+                let function = self.require::<Proc>(support.amproc)?;
+                if method == IndexMethod::Hash && support.amprocnum == 1 {
+                    ensure(method.accepts_hash(class.opcintype, &function))?;
+                } else {
+                    ensure(class.opcintype.is_builtin() && method.accepts_support(class.opcintype, &function))?;
+                }
+                let member = Address::whole(AccessProcedure::DEF.oid, support.oid);
+                consume(member, owner, Internal)?;
+                consume(member, Address::procedure(support.amproc), Normal)?;
+                procedures += 1;
+            }
         }
         ensure(
             self.all::<AccessOperator>()?.iter().filter(|member| member.oid >= first).count() == operators

@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE joined_keys(a int,b text,qty int, PRIMARY KEY(a,b));
+CREATE TABLE joined_delta(id int PRIMARY KEY,a int,b text, delta int);
+INSERT INTO joined_keys VALUES (1,'a',1),(1,'b',2),(2,'a',3),(2,'b',4);
+INSERT INTO joined_delta VALUES(10,1,'a',7),(11,1,'a',7),(12,1,'b',9),(13,2,'b',6);
+UPDATE joined_keys k SET qty=k.qty+d.delta FROM joined_delta d WHERE k.a=d.a AND k.b=d.b;
+SELECT * FROM joined_keys ORDER BY a,b;
+BEGIN;
+DELETE FROM joined_keys k USING joined_delta d WHERE k.a=d.a AND k.b=d.b AND d.id<12 RETURNING k.a,k.b,qty;
+SELECT * FROM joined_keys ORDER BY a,b;
+ROLLBACK;
+DELETE FROM joined_keys k USING joined_delta d WHERE k.a=d.a AND k.b=d.b;
+SELECT * FROM joined_keys ORDER BY a,b;
+DROP TABLE joined_delta;
+DROP TABLE joined_keys;

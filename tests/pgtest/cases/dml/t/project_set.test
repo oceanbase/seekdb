@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT 9 AS label, unnest('{first,second,third}'::text[]) AS v, unnest('{8,NULL}'::int4[]) AS n;
+SELECT unnest('{2,NULL,4}'::int4[]) AS n, unnest('{}'::text[]) AS empty_values, unnest(NULL::uuid[]) AS absent;
+SELECT unnest('{}'::int4[]) AS empty_values, unnest(NULL::text[]) AS absent;
+SELECT unnest('{1.5,NULL,-2.25}'::float8[]) AS f;
+SELECT unnest('{0.25,3}'::float4[]) AS f, 2 AS k;
+SELECT unnest('{a,b,c}'::text[]) AS v, generate_series(8,9) AS i OFFSET 1 LIMIT 2;
+CREATE TABLE batches(id int PRIMARY KEY, vals int[], labels text[]);
+INSERT INTO batches VALUES(1, '{3,4}', '{x}'),(2,'{}','{y,z}'),(3,NULL,NULL),(4,'{8}','{a}');
+SELECT id, unnest(vals) AS n, unnest(labels) AS label FROM batches WHERE id<4 ORDER BY id,n,label;
+CREATE TABLE expanded(id int, msg text, UNIQUE(id,msg));
+INSERT INTO expanded SELECT 7,unnest('{a,b,b}'::text[]) ON CONFLICT (id,msg) DO NOTHING;
+INSERT INTO expanded SELECT 9,unnest('{}'::text[]) ON CONFLICT (id,msg) DO NOTHING;
+SELECT * FROM expanded ORDER BY msg;
+SELECT b.id, u.msg FROM batches b JOIN (SELECT unnest('{1,4}'::int[]) AS id, unnest('{a,b}'::text[]) AS msg) u ON b.id=u.id ORDER BY b.id;
+DROP TABLE expanded;
+DROP TABLE batches;

@@ -265,6 +265,83 @@ pub(crate) fn quoted_end(input: &[u8], start: usize, backslash_escapes: bool) ->
     None
 }
 
+/// PostgreSQL escape strings use octal or hexadecimal bytes, independent
+/// of the session's ordinary string literal mode.
+pub(crate) fn decode_pg_escape(text: &[u8], start: usize) -> Result<Vec<u8>, (crate::Span, &'static str)> {
+    let mut result = Vec::with_capacity(text.len() - 2);
+    let mut bytes = text[1..text.len() - 1].iter().copied().peekable();
+    let mut high = None;
+    while let Some(c) = bytes.next() {
+        let pos = start + text.len() - 2 - bytes.len();
+        if high.is_some() && (c != b'\\' || !matches!(bytes.peek(), Some(b'u' | b'U'))) {
+            return Err((crate::Span { start: pos, end: pos + 1 }, "invalid Unicode surrogate pair"));
+        }
+        if c == b'\'' {
+            bytes.next(); // doubled quote
+            result.push(c);
+        } else if c == b'\\' {
+            let Some(code) = bytes.next() else { break };
+            let byte = match code {
+                b'u' | b'U' => {
+                    let width = if code == b'u' { 4 } else { 8 };
+                    let mut scalar = 0u32;
+                    for _ in 0..width {
+                        let digit = bytes.next().and_then(|b| (b as char).to_digit(16))
+                            .ok_or((crate::Span { start: pos, end: pos + 2 }, "invalid Unicode escape in E string"))?;
+                        scalar = (scalar << 4) | digit;
+                    }
+                    let span = crate::Span { start: pos, end: pos + width + 2 };
+                    if scalar == 0 || scalar > 0x10ffff {
+                        return Err((span, "invalid Unicode escape value"));
+                    }
+                    if let Some(lead) = high.take() {
+                        if !(0xdc00..=0xdfff).contains(&scalar) {
+                            return Err((span, "invalid Unicode surrogate pair"));
+                        }
+                        scalar = 0x10000u32 + ((lead - 0xd800) << 10) + (scalar - 0xdc00);
+                    } else if (0xd800..=0xdbff).contains(&scalar) {
+                        high = Some(scalar);
+                        continue;
+                    }
+                    let ch = char::from_u32(scalar).ok_or((span, "invalid Unicode surrogate pair"))?;
+                    result.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                    continue;
+                }
+                b'b' => 8,
+                b'f' => 12,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'0'..=b'7' => {
+                    let mut value = code - b'0';
+                    for _ in 0..2 {
+                        let Some(d) = bytes.next_if(|b| matches!(b, b'0'..=b'7')) else { break };
+                        value = (value << 3) | (d - b'0');
+                    }
+                    value
+                }
+                b'x' if bytes.peek().is_some_and(u8::is_ascii_hexdigit) => {
+                    let mut value = 0;
+                    for _ in 0..2 {
+                        let Some(d) = bytes.next_if(u8::is_ascii_hexdigit) else { break };
+                        value = (value << 4) | (d as char).to_digit(16).unwrap() as u8;
+                    }
+                    value
+                }
+                byte => byte,
+            };
+            result.push(byte);
+        } else {
+            result.push(c);
+        }
+    }
+    if high.is_some() {
+        let pos = start + text.len() - 1;
+        return Err((crate::Span { start: pos, end: pos + 1 }, "invalid Unicode surrogate pair"));
+    }
+    Ok(result)
+}
+
 pub(crate) fn decode_string(text: &[u8], no_backslash_escapes: bool) -> Vec<u8> {
     let mut result = Vec::with_capacity(text.len() - 2);
     decode_string_into(text, no_backslash_escapes, &mut result);

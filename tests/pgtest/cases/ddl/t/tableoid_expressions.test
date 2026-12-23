@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE parent_oid (
+  a int,
+  own bool GENERATED ALWAYS AS (tableoid = 'parent_oid'::regclass) VIRTUAL,
+  stored_id regclass GENERATED ALWAYS AS (tableoid) STORED,
+  virtual_id regclass GENERATED ALWAYS AS (tableoid) VIRTUAL,
+  CHECK (a > 0 OR tableoid::regclass::text <> 'parent_oid')
+);
+--error 23514
+INSERT INTO parent_oid VALUES (-1);
+INSERT INTO parent_oid VALUES (1);
+CREATE TABLE copied_oid (LIKE parent_oid INCLUDING ALL);
+INSERT INTO copied_oid VALUES (-1);
+CREATE TABLE child_oid () INHERITS (parent_oid);
+INSERT INTO child_oid VALUES (-2);
+SELECT * FROM parent_oid ORDER BY a;
+ALTER TABLE parent_oid RENAME TO renamed_oid;
+INSERT INTO renamed_oid VALUES (-3);
+--kill
+--start
+SELECT * FROM renamed_oid ORDER BY a;
+SELECT * FROM copied_oid;
+SELECT column_name, generation_expression FROM information_schema.columns
+  WHERE table_name='renamed_oid' AND is_generated='ALWAYS' ORDER BY column_name;
+DROP TABLE copied_oid, child_oid;
+DROP TABLE renamed_oid;
+CREATE TABLE oid_checks(a boolean, CHECK(a OR tableoid::regclass::text = 'oid_checks'), CHECK(tableoid IS NOT NULL));
+SELECT conname, conkey FROM pg_constraint WHERE conrelid='oid_checks'::regclass ORDER BY conname;
+DROP TABLE oid_checks;

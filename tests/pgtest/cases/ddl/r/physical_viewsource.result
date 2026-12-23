@@ -1,0 +1,99 @@
+QUERY PLAN
+Insert on pg_temp.endpoint
+  Output: endpoint.k, endpoint.n
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1, "*VALUES*".column2
+kind	k	n
+QUERY PLAN
+[{"Plan":{"Alias":"endpoint","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["endpoint.k","endpoint.n"],"Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"endpoint","Schema":"pg_temp"}}]
+kind	k	n
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"endpoint","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["endpoint.k","endpoint.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"endpoint","Schema":"pg_temp"}}]
+kind	k	n
+INSERT	4	40
+INSERT	5	50
+QUERY PLAN
+Insert on pg_temp.endpoint (actual rows=2.00 loops=1)
+  Output: endpoint.k, endpoint.n
+  ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+        Output: "*VALUES*".column1, "*VALUES*".column2
+kind	k	n
+INSERT	4	40
+INSERT	5	50
+k	n
+4	140
+5	150
+kind	k	n
+INSERT	4	40
+INSERT	5	50
+QUERY PLAN
+Update on pg_temp.endpoint e
+  Output: e.k, e.n
+  ->  Subquery Scan on e
+        Output: (e.n + 1), e.*
+        Filter: (e.k = 2)
+        ->  Seq Scan on pg_temp.base
+              Output: base.k, base.n
+              Filter: (base.n > 0)
+kind	k	n
+QUERY PLAN
+[{"Plan":{"Alias":"e","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["e.k","e.n"],"Parallel Aware":false,"Plans":[{"Alias":"e","Filter":"(e.k = 2)","Node Type":"Subquery Scan","Output":["(e.n + 1)","e.*"],"Parent Relationship":"Outer","Plans":[{"Alias":"base","Filter":"(base.n > 0)","Node Type":"Seq Scan","Output":["base.k","base.n"],"Parent Relationship":"Outer","Relation Name":"base","Schema":"pg_temp"}]}],"Relation Name":"endpoint","Schema":"pg_temp"}}]
+kind	k	n
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"e","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["e.k","e.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"e","Filter":"(e.k = 2)","Node Type":"Subquery Scan","Output":["(e.n + 1)","e.*"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"base","Filter":"(base.n > 0)","Node Type":"Seq Scan","Output":["base.k","base.n"],"Parent Relationship":"Outer","Relation Name":"base","Rows Removed by Filter":1.0,"Schema":"pg_temp"}],"Rows Removed by Filter":1.0}],"Relation Name":"endpoint","Schema":"pg_temp"}}]
+kind	k	n
+UPDATE	2	21
+QUERY PLAN
+Update on pg_temp.endpoint e (actual rows=1.00 loops=1)
+  Output: e.k, e.n
+  ->  Subquery Scan on e (actual rows=1.00 loops=1)
+        Output: (e.n + 1), e.*
+        Filter: (e.k = 2)
+        Rows Removed by Filter: 1
+        ->  Seq Scan on pg_temp.base (actual rows=2.00 loops=1)
+              Output: base.k, base.n
+              Filter: (base.n > 0)
+              Rows Removed by Filter: 1
+kind	k	n
+UPDATE	2	21
+k	n
+2	121
+kind	k	n
+UPDATE	2	21
+QUERY PLAN
+Delete on pg_temp.endpoint
+  Output: endpoint.k, endpoint.n
+  ->  Subquery Scan on endpoint
+        Output: endpoint.*
+        Filter: (endpoint.k < 3)
+        ->  Seq Scan on pg_temp.base
+              Output: base.k, base.n
+              Filter: (base.n > 0)
+kind	k	n
+QUERY PLAN
+[{"Plan":{"Alias":"endpoint","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["endpoint.k","endpoint.n"],"Parallel Aware":false,"Plans":[{"Alias":"endpoint","Filter":"(endpoint.k < 3)","Node Type":"Subquery Scan","Output":["endpoint.*"],"Parent Relationship":"Outer","Plans":[{"Alias":"base","Filter":"(base.n > 0)","Node Type":"Seq Scan","Output":["base.k","base.n"],"Parent Relationship":"Outer","Relation Name":"base","Schema":"pg_temp"}]}],"Relation Name":"endpoint","Schema":"pg_temp"}}]
+kind	k	n
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"endpoint","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["endpoint.k","endpoint.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"endpoint","Filter":"(endpoint.k < 3)","Node Type":"Subquery Scan","Output":["endpoint.*"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"base","Filter":"(base.n > 0)","Node Type":"Seq Scan","Output":["base.k","base.n"],"Parent Relationship":"Outer","Relation Name":"base","Rows Removed by Filter":1.0,"Schema":"pg_temp"}],"Rows Removed by Filter":0.0}],"Relation Name":"endpoint","Schema":"pg_temp"}}]
+kind	k	n
+DELETE	1	10
+DELETE	2	20
+QUERY PLAN
+Delete on pg_temp.endpoint (actual rows=2.00 loops=1)
+  Output: endpoint.k, endpoint.n
+  ->  Subquery Scan on endpoint (actual rows=2.00 loops=1)
+        Output: endpoint.*
+        Filter: (endpoint.k < 3)
+        ->  Seq Scan on pg_temp.base (actual rows=2.00 loops=1)
+              Output: base.k, base.n
+              Filter: (base.n > 0)
+              Rows Removed by Filter: 1
+kind	k	n
+DELETE	1	10
+DELETE	2	20
+k	n
+1	10
+2	20
+kind	k	n
+DELETE	1	10
+DELETE	2	20

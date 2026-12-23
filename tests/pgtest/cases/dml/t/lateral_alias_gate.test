@@ -1,0 +1,11 @@
+--disable_query_log
+create temp table keys1(id int, val int);
+create temp table keys2(k bigint, v bigint);
+insert into keys1 values(1,10),(1,1234),(2,null),(3,99);
+insert into keys2 values(0,9),(1,10),(22,11);
+vacuum keys1;
+vacuum keys2;
+select a.val, b.k, s.f from keys1 a, keys2 b left join lateral (select 7 from ((select a.val) t left join (select 5) u on false) j where length(j::text)>5) s(f) on true where a.id=1 order by a.id,b.k,a.val;
+select a.val, b.k, s.f from keys1 a, keys2 b left join lateral (select 7 from ((select b.k) t left join (select 5) u on false) j where length(j::text)>4) s(f) on true where a.id=1 order by a.id,b.k,a.val;
+select a.id, a.val, s.f, b.k from keys1 a, lateral (select (j is null)::int from ((select a.val) t left join (select 8) u on false) j) s(f) left join keys2 b on s.f=b.k order by a.id,a.val;
+select a.id, a.val, s.f, b.k from keys1 a, lateral (select (j is null)::int from ((select a.val) t left join (select 8) u on true) j) s(f) left join keys2 b on s.f=b.k order by a.id,a.val;

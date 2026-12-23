@@ -1,0 +1,18 @@
+--disable_query_log
+create table pair_sample (j int, k int);
+insert into pair_sample values (0,1),(0,1),(1,1),(1,3),(2,2),(2,3),(3,0),(null,1),(2,null),(3,3);
+create index on pair_sample(j,k);
+analyze pair_sample;
+select x.j,x.k,y.j,y.k from pair_sample x,pair_sample y where (x.j,y.j) in (select j,k from pair_sample z) order by x.j,y.j,x.k,y.k;
+select x.j,x.k,y.j,y.k from pair_sample x,pair_sample y where (x.j,y.j) in (select j+1,k+1 from pair_sample z) order by x.j,y.j,x.k,y.k;
+select x.j,y.j from pair_sample x,pair_sample y where (x.j,y.j) in (select j%2,k%2 from pair_sample z) order by x.j,y.j;
+set parallel_setup_cost=0;
+set parallel_tuple_cost=0;
+set min_parallel_table_scan_size=0;
+set max_parallel_workers_per_gather=3;
+set enable_indexscan=off;
+select x.j,x.k,y.j,y.k from pair_sample x,pair_sample y where (x.j,y.j) in (select j,k from pair_sample z) order by x.j,y.j,x.k,y.k;
+set enable_memoize=off;
+set parallel_leader_participation=off;
+select x.j,y.j from pair_sample x,pair_sample y where (x.j,y.j) in (select j,k from pair_sample z) order by x.j,y.j;
+drop table pair_sample;

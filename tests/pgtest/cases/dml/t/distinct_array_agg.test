@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TABLE series(k int PRIMARY KEY);
+CREATE TABLE parts(id int PRIMARY KEY, k int, label text, keep boolean);
+INSERT INTO series VALUES(1),(2),(3);
+INSERT INTO parts VALUES(1,1,'b',true),(2,1,NULL,true),(3,1,'b',true),(4,1,'a',true),(5,1,NULL,true),(6,1,'z',false),(7,2,'c',true),(8,2,'c',true);
+SELECT k, array_agg(DISTINCT label ORDER BY label) AS labels, count(*) AS n FROM parts GROUP BY k ORDER BY k;
+SELECT array_agg(DISTINCT label ORDER BY label DESC NULLS LAST) FILTER(WHERE keep) AS labels FROM parts;
+SELECT array_agg(DISTINCT k) AS numbers FROM parts;
+SELECT s.k, (SELECT array_agg(DISTINCT p.label ORDER BY p.label) FROM parts p WHERE p.k=s.k AND p.keep)::text[] AS labels FROM series s ORDER BY s.k;
+--error 42P10
+SELECT array_agg(DISTINCT label ORDER BY id) FROM parts;
+DROP TABLE parts,series;

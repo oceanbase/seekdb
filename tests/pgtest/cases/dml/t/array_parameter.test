@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE candidates (id int PRIMARY KEY, v text);
+INSERT INTO candidates VALUES (1,'blue'),(2,'red'),(3,NULL);
+CREATE FUNCTION is_member(v text, a text[]) RETURNS boolean LANGUAGE sql AS 'SELECT $1 = ANY($2)';
+SELECT id, is_member(v,'{blue,blue,NULL}'::text[]) AS first_match, is_member(v,'{red}'::text[]) AS second_match FROM candidates ORDER BY id;
+SELECT id, is_member(v,'{red}'::text[]) AS first_match, is_member(v,'{blue,NULL}'::text[]) AS second_match FROM candidates ORDER BY id;
+SELECT id, is_member(v,'{}'::text[]) AS first_match, is_member(v,NULL::text[]) AS second_match FROM candidates ORDER BY id;
+DROP FUNCTION is_member(text,text[]);
+DROP TABLE candidates;

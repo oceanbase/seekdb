@@ -88,6 +88,7 @@ impl CatalogEdit<'_> {
         let mut next = stored.row.clone();
         let check = crate::Check::compile(
             w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
+            table.oid(),
             table.codec(),
             table.virtual_columns(),
             next.conname.clone(),
@@ -164,11 +165,24 @@ impl CatalogEdit<'_> {
         }
         let mut check = crate::Check::compile(
             w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
+            table.oid(),
             table.codec(),
             table.virtual_columns(),
             String::new(),
             &expression,
         )?;
+        // Expanded whole-row fields are storage dependencies, but pg_constraint
+        // represents the original row variable by attribute zero.
+        fn check_inputs(expr: &Expr, columns: &mut std::collections::BTreeSet<u64>) {
+            match expr {
+                Expr::Call { function: query::Function::WholeRow(..), .. } => { columns.insert(0); }
+                Expr::Column(_) => expr.read_columns(columns),
+                _ => { expr.any_child(|child| { check_inputs(child, columns); false }); }
+            }
+        }
+        let mut inputs = std::collections::BTreeSet::new();
+        check_inputs(&expression, &mut inputs);
+        let has_tableoid = inputs.contains(&crate::TABLE_OID_COLUMN);
         let (bytes, refs) =
             codec::encode_expressions(class.oid, vec![expression], &w.read.resolver()).map_err(
                 |e| match e {
@@ -176,12 +190,24 @@ impl CatalogEdit<'_> {
                     _ => Error::UnsupportedConstraint,
                 },
             )?;
-        let generated = match refs.relations[&class.oid].len() {
-            1 => {
-                let num = i64::from(*refs.relations[&class.oid].first().unwrap());
-                let attr = w
-                    .read
-                    .require::<Attribute>((i64::from(class.oid) << 16) | num)?;
+        // System attributes participate in conkey and automatic naming
+        // even though they have no independently droppable storage column.
+        let mut keys: Vec<_> = refs.relations[&class.oid].iter().copied().collect();
+        if inputs.contains(&0) {
+            keys.clear();
+            keys.push(0);
+            for attr in w.read.attributes(class.oid)? {
+                if attr.attnum > 0 && attr.attisdropped == 0 && inputs.contains(&(attr._id as u64)) {
+                    keys.push(attr.attnum.try_into().map_err(|_| Error::InvalidCatalog)?);
+                }
+            }
+        }
+        if has_tableoid {
+            keys.push(crate::descriptor::TABLE_OID_ATTRIBUTE);
+        }
+        let generated = match keys.as_slice() {
+            [num] if *num != 0 => {
+                let attr = w.read.require::<Attribute>(Attribute::key_for(class.oid, *num))?;
                 format!("{}_{}_check", class.relname, attr.attname)
             }
             _ => format!("{}_check", class.relname),
@@ -205,9 +231,9 @@ impl CatalogEdit<'_> {
             conperiod: 0,
             conparentid: Oid::INVALID,
             confrelid: Oid::INVALID,
-                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confdelsetcols: None, confmatchtype: String::new(),
             connoinherit: no_inherit.into(),
-            contypid: Oid::INVALID, conexclop: None, conkey: format!("{{{}}}", refs.relations[&class.oid].iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
+            contypid: Oid::INVALID, conexclop: None, conkey: format!("{{{}}}", keys.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
             conislocal: (!inherited).into(),
             coninhcount: inherited.into(),
             conenforced: state.enforced().into(),
@@ -311,6 +337,7 @@ impl CatalogEdit<'_> {
         let (expr, _) = w.read.check_expression(&row)?;
         Ok(Some(crate::Check::compile(
             w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
+            table.oid(),
             table.codec(),
             table.virtual_columns(),
             row.conname,

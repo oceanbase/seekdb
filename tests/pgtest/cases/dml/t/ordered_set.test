@@ -1,0 +1,33 @@
+--disable_query_log
+select percentile_disc(0.5) within group (order by x), percentile_cont(0.5) within group (order by x),mode() within group (order by x desc) from (values (1),(1),(4),(4),(null)) a(x);
+select rank(3) within group (order by x), dense_rank(3) within group (order by x),percent_rank(3) within group (order by x),cume_dist(3) within group (order by x) from (values (1),(1),(2),(3),(3),(4),(null)) a(x);
+select percentile_cont(array[0,0.25,0.5,1]) within group (order by x),percentile_disc(array[0,0.25,0.5,1]) within group (order by x) from generate_series(1,6) x;
+select percentile_cont(0.5) within group (order by span) from (values (interval '1 day'), (interval '2 days')) s(span);
+select mode() within group (order by x) filter(where x>1) from generate_series(1,5) x;
+select percentile_cont(0.5) within group (order by x), percent_rank(0) within group (order by x), rank(1) within group (order by x) from generate_series(1,0) x;
+select rank() over(order by x), dense_rank() over(order by x) from generate_series(1,3) x;
+create temporary table quantiles(k int, x int, y text);
+insert into quantiles values (1,1,'b'),(1,3,'c'),(1,4,'a'),(1,null,'a'),(2,7,'z'),(2,9,'a');
+select k, percentile_cont(k/4.0) within group(order by x), rank(null,'a') within group(order by x nulls first, y desc) from quantiles group by k order by k;
+select percentile_disc(array[[null,0.25],[0.5,1]]) within group(order by y desc), percentile_cont(array[0,0.5,1]) within group(order by x desc) from quantiles;
+select percentile_disc(array[]::float8[]) within group(order by x) from quantiles;
+--error 22003
+select percentile_disc(2) within group(order by x) from quantiles where false;
+select percentile_disc(array[2]) within group(order by x) from quantiles where false;
+--error 22003
+select percentile_cont(1.1) within group(order by x) from quantiles;
+--error 22003
+select percentile_disc('NaN') within group(order by x) from quantiles;
+create temporary view quant_view as select k, mode() within group(order by x desc) as m, percentile_cont(0.5) within group(order by x) filter(where x>1) as p,rank(3,'d') within group(order by x,y) as r from quantiles group by k;
+select replace(pg_get_viewdef('quant_view'::regclass,true),chr(10),' ');
+select * from quant_view order by k;
+prepare quant(float8) as select percentile_cont($1) within group (order by x) from quantiles;
+execute quant(0.25);
+deallocate quant;
+--error 42803
+select rank(x) within group(order by x) from quantiles;
+--error 42883
+select rank(1) within group(order by x,y) from quantiles;
+--error 42P21
+select rank('adam'::text collate "C") within group(order by y collate "POSIX") from quantiles;
+select count(*) from quantiles;

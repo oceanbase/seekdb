@@ -23,8 +23,7 @@ impl Session {
         resolver: Resolver<'_, '_>,
         target: crate::TableReference<'_>,
         base: &parser::Node,
-        default: Option<&parser::Node>,
-        checks: &[parser::Node],
+        attributes: &[parser::Node],
     ) -> error::Result<()> {
         let name = resolver.creation_target(table_name(target)?)?;
         // The domain depends on its declared base type. Creating it
@@ -33,7 +32,15 @@ impl Session {
             let row = resolver
                 .type_definition(oid)?
                 .ok_or(catalog::Error::InvalidCatalog)?;
-            (row.typtype == "d" || row.typelem != catalog::Oid::INVALID)
+            if row.typtype == "p" {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                    format!(r#""{}" is not a valid base type for a domain"#, row.typname))
+                    .at_offset(base.span().start).into());
+            }
+            // Built-in character and numeric arrays need the element typmod
+            // from the declaration. Do not replace it with an unbounded OID.
+            (row.typtype == "d" || (row.typelem != catalog::Oid::INVALID
+                && !matches!(oid, catalog::Oid::BPCHAR_ARRAY | catalog::Oid::VARCHAR_ARRAY | catalog::Oid::NUMERIC_ARRAY)))
                 .then(|| resolver.resolve_type(oid, -1, row.typcollation))
                 .transpose()?
         } else {
@@ -45,19 +52,95 @@ impl Session {
             let mut column = binding::ddl::bind_column_type(1, target.name, base, true, true)
                 .map_err(crate::ddl::column_error)?;
             crate::ddl::resolve_column_type(resolver, base, &mut column)?;
-            column.sql_type.ok_or_else(sql_error::unsupported)?
+            let declared = column.sql_type.ok_or_else(sql_error::unsupported)?;
+            // PostgreSQL stores the base OID, typmod and collation. The LOB
+            // storage tier of a table column is not part of a domain type.
+            resolver.resolve_type(declared.oid(), declared.typmod(), declared.collation_oid())?
         };
+        use parser::NodeKind as K;
+        use sql_error::{Diagnostic, SqlState};
+        let mut default = None;
+        let mut nullability = None;
+        let mut checks = Vec::new();
+        for attr in attributes {
+            let invalid = SqlState::INVALID_OBJECT_DEFINITION;
+            let syntax = SqlState::SYNTAX_ERROR;
+            let unsupported = SqlState::FEATURE_NOT_SUPPORTED;
+            let (state, message) = match attr.kind() {
+                K::ColumnDefault => {
+                    if default.is_none() {
+                        default = attr.domain_default();
+                        continue;
+                    }
+                    (syntax, "multiple default expressions")
+                }
+                K::Nullable | K::NotNull => {
+                    let not_null = attr.kind() == K::NotNull;
+                    match nullability.replace(not_null) {
+                        Some(previous) if previous != not_null => (syntax, "conflicting NULL/NOT NULL constraints"),
+                        Some(true) => (invalid, "redundant NOT NULL constraint definition"),
+                        _ if attr.not_null_no_inherit() => (invalid, "not-null constraints for domains cannot be marked NO INHERIT"),
+                        _ => {
+                            if not_null { checks.push(attr); }
+                            continue;
+                        }
+                    }
+                }
+                K::CheckConstraint => {
+                    if !attr.check_constraint().ok_or_else(sql_error::syntax)?.no_inherit {
+                        checks.push(attr);
+                        continue;
+                    }
+                    (invalid, "check constraints for domains cannot be marked NO INHERIT")
+                }
+                K::UniqueKey => (syntax, "unique constraints not possible for domains"),
+                K::ColumnPrimaryKey => (syntax, "primary key constraints not possible for domains"),
+                K::ForeignKey => (syntax, "foreign key constraints not possible for domains"),
+                K::IdentityColumn => (unsupported, "specifying GENERATED not supported for domains"),
+                K::ConstraintTiming | K::ConstraintInitially =>
+                    (unsupported, "specifying constraint deferrability not supported for domains"),
+                K::Enforced | K::NotEnforced =>
+                    (invalid, "specifying constraint enforceability not supported for domains"),
+                K::Collation if ty.collation_oid() == catalog::Oid::INVALID => {
+                    return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        format!("collations are not supported by type {}", resolver.format_type(ty.oid(), None)?))
+                        .at_offset(base.span().start).into());
+                }
+                _ => return Err(sql_error::unsupported()),
+            };
+            return Err(Diagnostic::error(state, message).at_offset(attr.span().start).into());
+        }
         let default = default.filter(|n| n.kind() != parser::NodeKind::Null || ty.is_domain());
         if !ty.supports_value() && (default.is_some() || !checks.is_empty()) {
             return Err(sql_error::unsupported());
         }
-        let default = default
+        let default = self.bind_domain_default(name, resolver, &ty, default)?;
+
+        let checks = checks
+            .iter()
+            .map(|node| {
+                if node.kind() == parser::NodeKind::NotNull {
+                    let name = std::str::from_utf8(node.as_text())?;
+                    let name = (!name.is_empty()).then(|| name.to_owned());
+                    return Ok(catalog::DomainCheck { name, expression: None, validated: true });
+                }
+                let check = node.check_constraint().ok_or_else(sql_error::syntax)?;
+                self.bind_domain_check(name, resolver, &ty, check)
+            })
+            .collect::<error::Result<Vec<_>>>()?;
+        ddl.create_domain(name, ty, default, checks)
+    }
+
+    fn bind_domain_default(
+        &self, name: TableName<'_>, resolver: Resolver<'_, '_>,
+        ty: &sql_types::SqlType, default: Option<&parser::Node>,
+    ) -> error::Result<Option<query::Expr>> {
+        default
             .map(|expr| {
                 let scope = catalog_types::Table {
                     id: catalog::Oid::INVALID,
                     schema: name.schema.as_bytes().to_vec(),
                     version: std::num::NonZeroU64::MIN,
-                    has_triggers: false,
                     columns: Vec::new(),
                 };
                 let value = self.bind_row_expression(
@@ -76,16 +159,7 @@ impl Session {
                 }
                 Ok::<_, error::Error>(value)
             })
-            .transpose()?;
-
-        let checks = checks
-            .iter()
-            .map(|node| {
-                let check = node.check_constraint().ok_or_else(sql_error::syntax)?;
-                self.bind_domain_check(name, resolver, &ty, check)
-            })
-            .collect::<error::Result<Vec<_>>>()?;
-        ddl.create_domain(name, ty, default, checks)
+            .transpose()
     }
 
     pub(super) fn alter_domain(
@@ -101,11 +175,34 @@ impl Session {
         let (schema, ty) = resolver.resolve_domain(name)?;
         let name = TableName { schema: &schema, ..name };
         let oid = ty.oid();
+        if action.kind() == parser::NodeKind::ColumnDefault {
+            let default = action.domain_default().filter(|n| n.kind() != parser::NodeKind::Null);
+            let value = self.bind_domain_default(name, resolver, ty.base_type(), default)?;
+            return ddl.change_domain_default(oid, value);
+        }
+        if action.kind() == parser::NodeKind::NotNull {
+            let name = std::str::from_utf8(action.as_text())?;
+            return ddl.add_domain_check(oid, catalog::DomainCheck {
+                name: (!name.is_empty()).then(|| name.to_owned()),
+                expression: None, validated: true,
+            });
+        }
+        if action.kind() == parser::NodeKind::Nullable {
+            return ddl.drop_domain_not_null(oid);
+        }
+        if matches!(action.kind(), parser::NodeKind::Enforced | parser::NodeKind::NotEnforced) {
+            let property = if action.kind() == parser::NodeKind::Enforced { "ENFORCED" } else { "NOT ENFORCED" };
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!("CHECK constraints cannot be marked {property}")).at_offset(action.span().start).into());
+        }
         match action.alter_constraint() {
             Some(AddCheck(check)) => {
                 let check = self.bind_domain_check(name, resolver, &ty, check)?;
                 ddl.add_domain_check(oid, check)
             }
+            Some(Rename(from, to)) => ddl.rename_domain_constraint(
+                oid, std::str::from_utf8(from)?, std::str::from_utf8(to)?,
+            ),
             Some(Validate(raw)) => ddl.validate_domain_check(oid, std::str::from_utf8(raw)?),
             Some(DropNamed {
                 name: raw,
@@ -137,11 +234,26 @@ impl Session {
         if !check.enforced || check.no_inherit || check.duplicate_enforcement.is_some() {
             return Err(sql_error::unsupported());
         }
+        let expression = self.bind_domain_predicate(name, resolver, ty, check.expression)?;
+        Ok(catalog::DomainCheck {
+            name: check
+                .name
+                .map(std::str::from_utf8)
+                .transpose()?
+                .map(str::to_owned),
+            expression: Some(expression),
+            validated: !check.not_valid,
+        })
+    }
+
+    pub(super) fn bind_domain_predicate(
+        &self, name: TableName<'_>, resolver: Resolver<'_, '_>, ty: &sql_types::SqlType,
+        expression: &parser::Node,
+    ) -> error::Result<query::Expr> {
         let scope = catalog_types::Table {
             id: catalog::Oid::INVALID,
             schema: name.schema.as_bytes().to_vec(),
             version: std::num::NonZeroU64::MIN,
-            has_triggers: false,
             columns: vec![catalog_types::Column {
                 id: 1,
                 name: b"value".to_vec(),
@@ -154,21 +266,6 @@ impl Session {
             }],
         };
 
-        let expression = self.bind_row_expression(
-            name,
-            resolver,
-            scope,
-            check.expression,
-            ddl::ExpressionUse::Check,
-        )?;
-        Ok(catalog::DomainCheck {
-            name: check
-                .name
-                .map(std::str::from_utf8)
-                .transpose()?
-                .map(str::to_owned),
-            expression,
-            validated: !check.not_valid,
-        })
+        self.bind_row_expression(name, resolver, scope, expression, ddl::ExpressionUse::Check)
     }
 }

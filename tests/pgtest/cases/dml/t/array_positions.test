@@ -1,0 +1,12 @@
+--disable_query_log
+select array_positions('[0:5]={1,2,3,1,2,3}'::int[], 1),array_positions(array[1],null), array_positions(null,1);
+select array_positions(array[null,2,null,2], null),array_position(array[null,2,null,2],2,3);
+--error 0A000
+select array_positions(array[[1,2]],2);
+--error 0A000
+select array_position(array[[1,2]],1);
+select v, v is null as n from string_to_table('x|a||pa|','|','a') s(v);
+select v from string_to_table('月λb',null) t(v);
+select v from string_to_table('abc','') t(v);
+select v from string_to_table(null,',') t(v);
+select v from string_to_table('',',') t(v);

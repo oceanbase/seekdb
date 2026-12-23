@@ -1,0 +1,18 @@
+QUERY PLAN
+Insert on zentry
+  CTE vals
+    ->  Result
+  ->  CTE Scan on vals
+QUERY PLAN
+Insert on zentry
+  CTE stage
+    ->  Insert on zstage
+          ->  Result
+  ->  CTE Scan on stage
+count
+0
+count
+0
+name	generic_plans	custom_plans
+grouprep	0	1
+rep	0	1

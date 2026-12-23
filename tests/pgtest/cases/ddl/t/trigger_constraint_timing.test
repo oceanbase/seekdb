@@ -1,0 +1,62 @@
+--disable_query_log
+begin;
+create table events(i int);
+--delimiter //
+create function postpone() returns trigger language plpgsql as $$
+begin
+ if new.i=2 then set constraints all deferred; end if;
+ if new.i=4 then set constraints all immediate; end if;
+ return new;
+end; $$//
+create function log_insert() returns trigger language plpgsql as $$
+begin insert into events values(new.i);return null; end; $$//
+--delimiter ;
+create table source(i int);
+create trigger a before insert on source for each row execute function postpone();
+create constraint trigger c after insert on source deferrable initially immediate for each row execute function log_insert();
+insert into source values(1),(2);
+select i from events order by i;
+insert into source values(3),(4);
+select i from events order by i;
+create table parent(i int primary key);
+create table child(i int references parent(i) deferrable initially immediate);
+create trigger a before insert on child for each row execute function postpone();
+savepoint s;
+insert into child values(1),(2);
+insert into parent values(1),(2);
+set constraints all immediate;
+rollback to s;
+set constraints all deferred;
+--error 23503
+insert into child values(3),(4);
+rollback to s;
+create table unique_key(i int,k int unique deferrable initially immediate);
+create trigger a before insert on unique_key for each row execute function postpone();
+savepoint q;
+insert into unique_key values(1,1),(2,1);
+update unique_key set k=i;
+set constraints all immediate;
+rollback to q;
+set constraints all deferred;
+--error 23505
+insert into unique_key values(3,1),(4,1);
+rollback to q;
+insert into parent values(1),(2),(3),(4);
+insert into child values(1),(2),(3),(4);
+set constraints all immediate;
+--delimiter //
+create function postpone_parent() returns trigger language plpgsql as $$
+begin
+  if old.i=2 then set constraints all deferred; end if;
+  if old.i=4 then set constraints all immediate; end if;
+  return old;
+end; $$//
+--delimiter ;
+create trigger a before delete on parent for each row execute function postpone_parent();
+delete from parent where i<=2;
+insert into parent values(1),(2);
+set constraints all immediate;
+set constraints all deferred;
+--error 23503
+delete from parent where i>2;
+rollback;

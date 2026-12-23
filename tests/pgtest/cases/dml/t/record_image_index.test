@@ -1,0 +1,14 @@
+--disable_query_log
+create type keyed_pair as (n numeric, label text);
+create temp table records (a keyed_pair);
+create unique index image_key on records (a record_image_ops);
+insert into records values (row(1.0,'ab')::keyed_pair),(row(1.00,'ab')::keyed_pair),(row(1.0,null)::keyed_pair),(null),(null);
+--error 23505
+insert into records values (row(1.0,'ab')::keyed_pair);
+--error 23505
+insert into records values (row(1.0,null)::keyed_pair);
+select count(*) from records;
+select a,a *= any (array[row(1.0,'ab')::keyed_pair]), a *<> all (array[row(1.00,'ab')::keyed_pair]) from records order by a::text;
+select a from records group by a order by a::text;
+drop table records;
+drop type keyed_pair;

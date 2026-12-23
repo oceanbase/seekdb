@@ -1,0 +1,19 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE batch_keys(k integer);
+CREATE TABLE batch_items(bucket integer, k integer, active integer);
+INSERT INTO batch_keys VALUES (3), (NULL), (1), (2), (1), (5);
+INSERT INTO batch_items VALUES (1,1,1), (0,1,0), (1,3,1), (0,2,1), (1,NULL,1), (2,6,1);
+CREATE INDEX batch_key_index ON batch_keys(k);
+CREATE INDEX batch_item_index ON batch_items(bucket,k);
+SELECT b.k, count(*) OVER (ORDER BY b.k)
+FROM batch_keys b JOIN batch_items i ON i.k = b.k LIMIT 3;
+SELECT count(*) OVER () FROM batch_keys b JOIN batch_items i ON b.k = i.k
+WHERE i.active = 1 LIMIT 1;
+SELECT b.k, count(*) OVER (ORDER BY b.k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM batch_keys b JOIN batch_items i ON b.k = i.k LIMIT 4 OFFSET 2;
+SELECT b.k, sum(i.k) OVER (ORDER BY b.k ROWS BETWEEN CURRENT ROW AND 2 FOLLOWING)
+FROM batch_keys b JOIN batch_items i ON b.k = i.k LIMIT 4 OFFSET 2;
+SELECT count(*) OVER () FROM batch_keys b JOIN batch_items i ON b.k = i.k
+WHERE i.active = 3 LIMIT 1;
+ROLLBACK;

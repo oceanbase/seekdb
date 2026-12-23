@@ -1,0 +1,16 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE wp_l(id int);
+CREATE TEMP TABLE wp_r(x int,y int);
+INSERT INTO wp_l VALUES (1),(2);
+INSERT INTO wp_r VALUES (NULL,NULL),(NULL,NULL);
+SELECT l.id,count(r.*),count(r.x) FROM wp_l l LEFT JOIN wp_r r ON l.id=1 GROUP BY 1 ORDER BY 1;
+SELECT l.id,count(r),count(r.x) FROM wp_l l LEFT JOIN (SELECT x,y FROM wp_r OFFSET 0) r ON l.id=1 GROUP BY 1 ORDER BY 1;
+SELECT l.id,count(j) FROM wp_l l LEFT JOIN (wp_r r CROSS JOIN wp_r s) j ON l.id=1 GROUP BY 1 ORDER BY 1;
+SELECT l.id,r::text FROM wp_l l LEFT JOIN (SELECT x,y FROM wp_r) r ON l.id=1 ORDER BY 1;
+SELECT l.id,(SELECT r::text) FROM wp_l l LEFT JOIN (SELECT x,y FROM wp_r) r ON l.id=1 ORDER BY 1;
+SELECT l.id,count(r) FROM wp_r r RIGHT JOIN wp_l l ON l.id=1 GROUP BY 1 ORDER BY 1;
+SELECT l.id,count(r) FROM wp_l l LEFT JOIN (SELECT x,y FROM wp_r UNION SELECT x,y FROM wp_r) r ON l.id=1 GROUP BY 1 ORDER BY 1;
+SELECT l.id,count(r) FROM wp_l l LEFT JOIN (VALUES (NULL::int,NULL::int)) r(x,y) ON l.id=1 GROUP BY 1 ORDER BY 1;
+SELECT l.id,count(r) FROM wp_l l LEFT JOIN (SELECT FROM wp_r) r ON l.id=1 GROUP BY 1 ORDER BY 1;
+ROLLBACK;

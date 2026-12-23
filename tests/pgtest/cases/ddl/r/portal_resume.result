@@ -1,0 +1,35 @@
+k	n
+1	2
+k	n
+2	1
+4	1
+id
+20
+id
+11
+l	r
+1	10
+l	r
+1	11
+2	20
+l	r
+1	10
+l	r
+1	11
+l	r
+2	20
+3	NULL
+NULL	40
+n
+1
+calls
+1
+n
+2
+3
+i	n
+1	4
+i	n
+2	4
+calls
+4

@@ -1,0 +1,17 @@
+--disable_query_log
+create type comptype as (r float8, i float8);
+create domain dcomptype as comptype;
+alter domain dcomptype add constraint c1 check ((value).r > 0);
+comment on constraint c1 on domain dcomptype is 'random commentary';
+--error 23514
+select row(0,1)::dcomptype;
+--error 42883
+alter type comptype alter attribute r type varchar;
+alter type comptype alter attribute r type bigint;
+--error 2BP01
+alter type comptype drop attribute r;
+alter type comptype drop attribute i;
+select conname, obj_description(oid, 'pg_constraint') from pg_constraint
+  where contypid = 'dcomptype'::regtype;
+select row(11)::dcomptype;
+drop type comptype cascade;

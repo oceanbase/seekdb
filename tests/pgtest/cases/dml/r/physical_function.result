@@ -1,0 +1,48 @@
+QUERY PLAN
+Function Scan on generate_series nums
+  Filter: (i > 2)
+QUERY PLAN
+Function Scan on pg_catalog.generate_series nums
+  Output: nums.i
+  Function Call: generate_series(1, 5)
+  Filter: (nums.i > 2)
+QUERY PLAN
+[{"Plan":{"Alias":"nums","Filter":"(nums.i > 2)","Function Call":"generate_series(1, 5)","Function Name":"generate_series","Node Type":"Function Scan","Output":["nums.i"],"Schema":"pg_catalog"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Alias":"nums","Filter":"(i > 2)","Function Name":"generate_series","Node Type":"Function Scan","Rows Removed by Filter":2.0}}]
+QUERY PLAN
+Function Scan on generate_series nums (actual rows=3.00 loops=1)
+  Filter: (i > 2)
+  Rows Removed by Filter: 2
+i
+3
+4
+5
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Limit","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"f","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]}}]
+i	n
+3	1
+4	2
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: (a.a + b.b) DESC
+        ->  Result
+              ->  Nested Loop
+                    ->  Function Scan on generate_series b
+                          Filter: (b < 4)
+                    ->  Materialize
+                          ->  Function Scan on generate_series a
+QUERY PLAN
+[{"Plan":{"Node Type":"Unique","Plans":[{"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Alias":"b","Filter":"(b < 4)","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"},{"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Alias":"a","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]}]}]}],"Sort Key":["(a.a + b.b) DESC"]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":8.0,"Node Type":"Unique","Plans":[{"Actual Loops":1,"Actual Rows":18.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":18.0,"Node Type":"Result","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":18.0,"Join Type":"Inner","Node Type":"Nested Loop","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"b","Filter":"(b < 4)","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer","Rows Removed by Filter":1.0},{"Actual Loops":3,"Actual Rows":6.0,"Node Type":"Materialize","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Alias":"a","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}]}]}]}],"Sort Key":["(a.a + b.b) DESC"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":2}]}}]
+n
+9
+8
+7
+6
+5
+4
+3
+2

@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE filter_items(id int PRIMARY KEY, g int, v int, keep boolean);
+INSERT INTO filter_items VALUES(1,1,7,true),(2,1,0,false),(3,1,NULL,true),(4,2,0,NULL),(5,2,0,false),(6,1,9,true);
+SELECT g,array_agg(v ORDER BY id DESC) FILTER (WHERE keep) AS kept,count(*) AS total FROM filter_items GROUP BY g ORDER BY g;
+SELECT array_agg(63 / v ORDER BY 63 / v NULLS FIRST) FILTER (WHERE keep) AS quotients FROM filter_items;
+SELECT array_agg(id ORDER BY id) FILTER (WHERE NULL) IS NULL AS none FROM filter_items;
+SELECT (array_agg(id ORDER BY g DESC, id DESC) FILTER (WHERE keep))[1] AS first_id FROM filter_items;
+SELECT array_agg(v ORDER BY id) FILTER (WHERE keep) AS a, count(*) FILTER (WHERE NOT keep) AS b FROM filter_items;
+CREATE SEQUENCE filter_eval;
+SELECT array_agg(id ORDER BY v DESC NULLS LAST, id) FILTER (WHERE nextval('filter_eval') > 0) AS kept FROM filter_items;
+SELECT currval('filter_eval') AS evaluations;
+DROP SEQUENCE filter_eval;
+CREATE VIEW filter_groups AS SELECT g,array_agg(v ORDER BY id) FILTER (WHERE keep) AS kept FROM filter_items GROUP BY g;
+SELECT * FROM filter_groups ORDER BY g;
+DROP VIEW filter_groups;
+DROP TABLE filter_items;

@@ -1,0 +1,14 @@
+v4	v7	no_clock
+4	7	t
+v1	v7
+2022-02-22 19:22:22+00	2022-02-22 19:22:22+00
+english_date
+2022-02-22 19:22:22+00
+reserved	epoch
+t	1970-01-01 00:00:00+00
+future_version	future
+7	t
+unique_values
+1024
+generated
+{1,2,3,4,5,6}

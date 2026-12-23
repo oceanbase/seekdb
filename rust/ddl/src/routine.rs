@@ -19,18 +19,33 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn create_trigger_function(
         &self,
         name: TableName<'_>,
-        source: String,
+        program: catalog::TriggerProgram,
         replace: bool,
+        definer: bool,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, replace)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, program, replace, definer)?))
     }
 
     pub fn create_trigger(
         &self,
         table: TableName<'_>,
-        definition: catalog::TriggerDefinition<'_>,
+        name: &str,
+        definition: &catalog::TriggerDefinition<'_>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger(table, definition)?))
+        self.execute(|catalog| {
+            if let Some(id) = catalog.stage_trigger(table, name, definition)? {
+                self.with_catalog(|catalog| Ok(catalog.propagate_trigger(id, definition.replace)?))?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn rename_trigger(&self, table: TableName<'_>, name: &str, dest: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.rename_trigger(table, name, dest)?))
+    }
+
+    pub fn alter_trigger_mode(&self, table: TableName<'_>, change: catalog::TriggerChange<'_>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.alter_trigger_mode(table, change)?))
     }
 
     pub fn drop_trigger(&self, table: TableName<'_>, name: &str) -> error::Result<bool> {
@@ -43,8 +58,28 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_aggregate(&self, name: TableName<'_>, input: Oid, state: Oid, transition: Oid) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_aggregate(name, input, state, transition)?))
+    pub fn install_extension(
+        &self,
+        module: &catalog::NativeExtension,
+        schema: &str,
+    ) -> error::Result<bool> {
+        self.execute(|catalog| Ok(catalog.install_extension(module, schema)?))
+    }
+
+    pub fn drop_extension(
+        &self,
+        name: &str,
+        behavior: DropBehavior,
+        path: catalog::SearchPath<'_>,
+    ) -> error::Result<Option<Vec<String>>> {
+        self.execute(|catalog| {
+            let Some(target) = catalog.extension_for_drop(name)? else { return Ok(None) };
+            self.delete_with_notices(&catalog, &[target], behavior, &mut [], path).map(Some)
+        })
+    }
+
+    pub fn create_aggregate(&self, name: TableName<'_>, spec: catalog::AggregateSpec) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_aggregate(name, spec)?))
     }
 
     pub fn create_function(
@@ -55,16 +90,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def)?))
     }
 
-    pub fn change_function_owner(&self, oid: Oid, to: &str) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.change_function_owner(oid, to)?))
-    }
-
-    pub fn comment_function(&self, oid: Oid, text: Option<&str>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_function_comment(oid, text)?))
-    }
-
-    pub fn set_function_strict(&self, oid: Oid, strict: bool) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.set_function_strict(oid, strict)?))
+    pub fn alter_function(&self, oid: Oid, change: catalog::FunctionChange<'_>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.alter_function(oid, change)?))
     }
 
     pub fn drop_function(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {

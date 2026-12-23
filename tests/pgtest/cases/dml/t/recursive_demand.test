@@ -1,0 +1,28 @@
+--disable_query_log
+SET statement_timeout=3000;
+WITH RECURSIVE counter(n) AS
+ (VALUES (1) UNION ALL SELECT n+1 FROM counter)
+SELECT n FROM counter LIMIT 4 OFFSET 2;
+WITH RECURSIVE counter(n) AS
+ (VALUES (1),(1) UNION SELECT n+1 FROM counter)
+SELECT n FROM counter LIMIT 3;
+WITH RECURSIVE counter(n) AS
+ (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<9)
+SELECT n FROM counter WHERE n>4 ORDER BY n DESC LIMIT 2;
+WITH RECURSIVE counter(n) AS
+ (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<7)
+SELECT sum(n) FROM counter LIMIT 1;
+WITH RECURSIVE words(w) AS
+ ((VALUES ('x'),('y')) UNION ALL
+  (WITH previous AS NOT MATERIALIZED (SELECT * FROM words)
+   SELECT a.w || b.w FROM previous a CROSS JOIN previous b WHERE length(a.w || b.w)<4))
+SELECT w FROM words ORDER BY w;
+WITH RECURSIVE counter(n) AS
+ (SELECT 1 UNION ALL
+  (WITH previous AS MATERIALIZED (SELECT n FROM counter)
+   SELECT n+1 FROM previous WHERE n<4))
+SELECT n FROM counter;
+RESET statement_timeout;
+--error 42804
+WITH RECURSIVE c(k) AS (VALUES (1) UNION ALL SELECT k::bigint FROM c) SELECT k FROM c LIMIT 1;
+WITH RECURSIVE c(k) AS (VALUES (1) UNION ALL SELECT k/0 FROM c) SELECT k FROM c LIMIT 1;

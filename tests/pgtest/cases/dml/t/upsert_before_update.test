@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE inventory(id int primary key, n int, label text);
+CREATE TABLE changes(id int, n int);
+--delimiter //
+CREATE FUNCTION validate_count() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.n < 0 THEN RETURN NULL; END IF;
+    NEW.n := NEW.n + 1;
+    INSERT INTO changes VALUES (OLD.id, NEW.n);
+    RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER validate BEFORE UPDATE OF n ON inventory FOR EACH ROW EXECUTE FUNCTION validate_count();
+INSERT INTO inventory VALUES (1,2,'a') ON CONFLICT(id) DO UPDATE SET n=excluded.n RETURNING n;
+INSERT INTO inventory VALUES (1,7,'b') ON CONFLICT(id) DO UPDATE SET label=excluded.label RETURNING n,label;
+INSERT INTO inventory VALUES (1,9,'c') ON CONFLICT(id) DO UPDATE SET n=excluded.n RETURNING n,label;
+INSERT INTO inventory VALUES (1,-1,'d') ON CONFLICT(id) DO UPDATE SET n=excluded.n RETURNING n;
+INSERT INTO inventory VALUES (1,15,'e') ON CONFLICT(id) DO UPDATE SET n=excluded.n WHERE inventory.n<0 RETURNING n;
+BEGIN;
+INSERT INTO inventory VALUES (1,12,'f') ON CONFLICT(id) DO UPDATE SET n=excluded.n RETURNING n;
+ROLLBACK;
+SELECT * FROM inventory;
+SELECT * FROM changes;
+DROP TABLE inventory;
+DROP TABLE changes;
+DROP FUNCTION validate_count();

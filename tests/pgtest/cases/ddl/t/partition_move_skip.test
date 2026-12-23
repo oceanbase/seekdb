@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE rootmove(k int,n int) PARTITION BY RANGE(k);
+CREATE TABLE oldpart PARTITION OF rootmove FOR VALUES FROM(0) TO (10);
+CREATE TABLE destpart PARTITION OF rootmove FOR VALUES FROM(10) TO (20);
+CREATE TABLE trail(e text,k int);
+INSERT INTO rootmove VALUES(1,10),(2,20),(3,30);
+--delimiter //
+CREATE FUNCTION movecheck() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='DELETE' THEN
+    INSERT INTO trail VALUES(TG_WHEN||TG_OP,OLD.k);
+    IF OLD.k=2 THEN RETURN NULL; END IF;
+    RETURN OLD;
+  END IF;
+  IF TG_OP='INSERT' THEN
+    INSERT INTO trail SELECT 'seen',count(*) FROM rootmove WHERE k=1;
+    IF NEW.k=11 THEN RETURN NULL; END IF;
+    IF NEW.k=13 THEN NEW.k:=3; END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER a BEFORE INSERT OR DELETE ON rootmove FOR EACH ROW EXECUTE FUNCTION movecheck();
+CREATE TRIGGER b AFTER DELETE ON rootmove FOR EACH ROW EXECUTE FUNCTION movecheck();
+UPDATE rootmove SET k=11 WHERE k=1 RETURNING *;
+UPDATE rootmove SET k=12 WHERE k=2 RETURNING *;
+--error 0A000
+UPDATE rootmove SET k=13 WHERE k=3 RETURNING *;
+SELECT * FROM rootmove ORDER BY k;
+SELECT * FROM trail ORDER BY k,e;
+DROP TABLE rootmove,trail;
+DROP FUNCTION movecheck();

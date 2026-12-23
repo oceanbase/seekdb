@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT interval '1 month' = interval '30 days' AS equal_days, interval '1 day' = interval '24 hours' AS equal_hours, interval '-infinity' < interval '-100 years' AS past;
+SELECT interval '2147483647 months' AS max_month, interval '-2147483648 days' AS min_day, interval '-9223372036854775808 us' AS min_us;
+SELECT interval 'P1Y2M3DT4H5M6.123456S' AS named, interval 'P00010203T040506.123456' AS basic;
+SELECT justify_interval(interval '1 month -1 hour') AS justified, interval '1 month 1 hour' - interval '1 day 2 hours' AS mixed;
+SELECT interval '2147483647 months' > interval '2147483647 days' AS wider, interval '1 day' - interval 'infinity' AS past;
+--error 22008
+SELECT interval 'infinity' - interval 'infinity';
+--error 22015
+SELECT interval '2147483648 days';
+--error 22015
+SELECT interval '0.1 month 2147483647 days';
+--error 22007
+SELECT interval '1 day 2 days';

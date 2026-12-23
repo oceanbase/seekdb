@@ -26,7 +26,7 @@ pub enum Family {
 impl Oid {
     pub const fn family(self) -> Option<Family> {
         match self {
-            Self::ANYELEMENT | Self::ANYARRAY | Self::ANYNONARRAY | Self::ANY_RANGE => Some(Family::Exact),
+            Self::ANYELEMENT | Self::ANYARRAY | Self::ANYNONARRAY | Self::ANYENUM | Self::ANY_RANGE => Some(Family::Exact),
             Self::ANYCOMPATIBLE | Self::ANYCOMPATIBLEARRAY | Self::ANYCOMPATIBLENONARRAY
             | Self::ANYCOMPATIBLERANGE => Some(Family::Compatible),
             _ => None,

@@ -1,0 +1,21 @@
+transaction_read_only
+off
+transaction_isolation
+repeatable read
+count
+0
+transaction_isolation
+repeatable read
+k
+1
+transaction_isolation
+repeatable read
+transaction_read_only
+off
+transaction_read_only
+off
+transaction_read_only
+on
+k
+1
+4

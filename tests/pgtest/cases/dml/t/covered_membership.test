@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE cm_probe(id int,k int);
+CREATE TEMP TABLE cm_build(v int,k int);
+INSERT INTO cm_probe VALUES (1,5),(2,5),(3,6),(4,NULL);
+INSERT INTO cm_build VALUES (1,5),(NULL,5),(3,NULL);
+CREATE INDEX cm_key ON cm_build(k);
+SELECT id FROM cm_probe WHERE k IN (SELECT k FROM cm_build) ORDER BY id;
+SELECT count(*) FROM cm_probe WHERE k NOT IN (SELECT k FROM cm_build);
+SELECT id FROM cm_probe p WHERE EXISTS (SELECT 1 FROM cm_build b WHERE b.k=p.k) ORDER BY id;
+SELECT id FROM cm_probe p WHERE NOT EXISTS (SELECT 1 FROM cm_build b WHERE b.k=p.k) ORDER BY id;
+SELECT id,p.k,b.v,b.k FROM cm_probe p LEFT JOIN cm_build b ON p.k=b.k WHERE b.k IS NULL ORDER BY id;
+SELECT id,p.k,b.v,b.k FROM cm_probe p LEFT JOIN cm_build b ON p.k=b.k WHERE b.v IS NULL ORDER BY id;
+DELETE FROM cm_build WHERE k IS NULL;
+SELECT id FROM cm_probe WHERE k NOT IN (SELECT k FROM cm_build) ORDER BY id;
+DELETE FROM cm_build;
+SELECT id FROM cm_probe WHERE k NOT IN (SELECT k FROM cm_build) ORDER BY id;
+ROLLBACK;

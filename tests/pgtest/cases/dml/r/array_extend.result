@@ -1,0 +1,12 @@
+empty_n	absent	n
+0	NULL	3
+appended	prepended
+{1,2,3}	{1,2,3}
+first	with_null
+{7}	{NULL,1,2}
+lower	pre
+[0:2]={1,2,3}	[0:2]={0,1,2}
+quoted	joined
+{a,b,"a,b"}	{1,2,3}
+path	n	present
+{00000000-0000-0000-0000-000000000001}	1	t

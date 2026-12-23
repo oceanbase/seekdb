@@ -1,0 +1,26 @@
+--disable_query_log
+begin;
+set enable_partitionwise_join = on;
+create table pl (k int, i int) partition by range(k);
+create table pl_hi partition of pl for values from (10) to (30);
+create table pl_lo partition of pl for values from (0) to (10);
+create table pr (j int, v int) partition by range(v);
+create table pr_lo partition of pr for values from (0) to (10);
+create table pr_hi partition of pr for values from (10) to (30);
+insert into pl values (2,0),(2,1),(8,0),(10,1),(13,0),(29,null);
+insert into pr values (2,2),(4,2),(8,8),(8,10),(13,13),(16,16),(null,19);
+analyze pl;
+analyze pr;
+set enable_mergejoin = off;
+set enable_nestloop = off;
+insert into pr values (15,15),(15,17);
+set enable_partitionwise_join = off;
+select l.k,l.i,r.v,r.j from pl l,pr r where l.k=r.v and l.i=0 order by l.k,r.v,r.j;
+explain (analyze,verbose,timing off,costs off,summary off,buffers off) select l.k,l.i,r.v,r.j from pl l,pr r where l.k=r.v and l.i=0 order by l.k,r.v,r.j;
+explain (format json,analyze,verbose,timing off,costs off,summary off,buffers off) select count(*) from pl l where l.k not in (select r.j from pr r);
+explain (format json,analyze,verbose,timing off,costs off,summary off,buffers off) select count(*) from pl l where l.k not in (select r.v from pr r);
+explain (verbose,costs off) select l,r from pl l left join pr r on l.k=r.v where l.i=0 order by l.k,r.v,r.j;
+explain (analyze,verbose,timing off,costs off,summary off,buffers off) select l.k,r.v from pl l join pr r on l.k=r.v limit 1;
+explain (analyze,verbose,timing off,costs off,summary off,buffers off) select l.k from pl l where exists (select 1 from pr r where r.v>l.k) order by l.k;
+explain (format json,analyze,verbose,timing off,costs off,summary off,buffers off) select l.k,r.v from pl l join pr r on l.k<r.v where l.i=0 order by l.k,r.v;
+rollback;

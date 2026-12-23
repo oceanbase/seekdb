@@ -1,0 +1,23 @@
+--disable_query_log
+set enable_partitionwise_join=on;
+create table mem_a(k int, x int) partition by range(k);
+create table mem_a2 partition of mem_a for values from (5) to (10);
+create table mem_a1 partition of mem_a for values from (0) to (5);
+create table mem_b(y int, k int) partition by range(k);
+create table mem_b1 partition of mem_b for values from (0) to (5);
+create table mem_b2 partition of mem_b for values from (5) to (10);
+create table mem_c(k int, z int) partition by range(k);
+create table mem_c1 partition of mem_c for values from (0) to (5);
+create table mem_c2 partition of mem_c for values from (5) to (10);
+insert into mem_a values (2,5),(2,5),(3,6),(4,null),(5,1),(6,7);
+insert into mem_b values (0,2),(1,2),(0,3),(0,4),(1,5),(2,6);
+insert into mem_c values (2,6),(2,6),(4,null),(5,0),(7,1);
+analyze mem_a;
+analyze mem_b;
+analyze mem_c;
+select a.k,a.x,b.y from mem_a a join mem_b b on a.k=b.k where a.k in (select k from mem_c) order by 1,2,3;
+select a.k,a.x,b.y from mem_a a join mem_b b on a.k=b.k where b.k in (select k from mem_c) order by 1,2,3;
+select a.k,a.x,b.y from mem_a a join mem_b b on a.k=b.k where a.x in (select k from mem_c) order by 1,2,3;
+select a.k,a.x,b.y from mem_a a join mem_b b on a.k=b.k where b.k not in (select z from mem_c) order by 1,2,3;
+drop table mem_a,mem_b,mem_c;
+reset enable_partitionwise_join;

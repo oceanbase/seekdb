@@ -1,0 +1,22 @@
+--disable_query_log
+SET enable_partitionwise_join=on;
+CREATE TABLE flt_l(k double precision, v int) PARTITION BY RANGE(k);
+CREATE TABLE flt_l1 PARTITION OF flt_l FOR VALUES FROM ('-Infinity') TO (0);
+CREATE TABLE flt_l2 PARTITION OF flt_l FOR VALUES FROM (0) TO (MAXVALUE);
+CREATE TABLE flt_r(k double precision, v int) PARTITION BY RANGE(k);
+CREATE TABLE flt_r1 PARTITION OF flt_r FOR VALUES FROM (MINVALUE) TO (0);
+CREATE TABLE flt_r2 PARTITION OF flt_r FOR VALUES FROM (0) TO (MAXVALUE);
+INSERT INTO flt_l VALUES ('-Infinity',1),(-2.5,2),('-0',3),(0,4),('Infinity',5),('NaN',6);
+INSERT INTO flt_r VALUES ('-Infinity',10),(0,20),('NaN',30),('Infinity',40);
+SELECT k,v FROM flt_l1 ORDER BY v;
+SELECT k,v FROM flt_l2 ORDER BY v;
+SELECT a.v,b.v FROM flt_l a LEFT JOIN flt_r b ON a.k=b.k ORDER BY a.v,b.v;
+SELECT relname,pg_get_expr(relpartbound,oid) FROM pg_class WHERE relname IN ('flt_l1','flt_l2') ORDER BY relname;
+CREATE TABLE flt_s(k real) PARTITION BY LIST(k);
+CREATE TABLE flt_s1 PARTITION OF flt_s FOR VALUES IN ('NaN',0,0.1);
+CREATE TABLE flt_sd PARTITION OF flt_s DEFAULT;
+INSERT INTO flt_s VALUES ('NaN'),('-0'),(0.1),(0.2),('Infinity'),(NULL);
+SELECT k FROM flt_s1 ORDER BY k;
+SELECT k FROM flt_sd ORDER BY k;
+DROP TABLE flt_l,flt_r,flt_s;
+RESET enable_partitionwise_join;

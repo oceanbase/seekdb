@@ -1,0 +1,53 @@
+QUERY PLAN
+Nested Loop
+  ->  Function Scan on generate_series g
+  ->  Append
+        ->  Seq Scan on pairs p
+              Filter: (p.a = g.g)
+        ->  Seq Scan on pairs q
+              Filter: (q.b = g.g)
+g	a	b
+1	1	2
+1	3	1
+2	1	2
+2	4	2
+3	3	1
+4	4	2
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on pairs t
+  ->  Append
+        ->  HashAggregate
+              Group Key: pairs.b
+              ->  Seq Scan on pairs
+        ->  Seq Scan on pairs pairs_1
+v
+1
+1
+1
+3
+4
+3
+3
+1
+3
+4
+4
+4
+1
+3
+4
+QUERY PLAN
+Nested Loop
+  Output: s.v
+  ->  Seq Scan on pg_temp.pairs t
+        Output: t.a, t.b
+  ->  Append
+        Output: s.v
+        ->  HashAggregate
+              Output: t.a
+              Group Key: pairs.b
+              ->  Seq Scan on pg_temp.pairs
+                    Output: pairs.b
+        ->  Seq Scan on pg_temp.pairs pairs_1
+              Output: pairs_1.a

@@ -1,0 +1,19 @@
+--disable_query_log
+create domain dparent as text;
+create domain dchild as dparent;
+select pg_basetype('dparent'::regtype),pg_basetype('dchild'::regtype);
+select pg_basetype('int'::regtype),pg_basetype('int[]'::regtype),pg_basetype(1),pg_basetype(NULL);
+drop domain dchild;
+drop domain dparent;
+create domain nonzero as int constraint c check (value <> 0);
+comment on constraint c on domain nonzero is 'nonzero';
+create table tau(x nonzero);
+alter domain nonzero rename constraint c to z;
+select conname, pg_get_constraintdef(oid), pg_get_constraintdef(oid,true),obj_description(oid,'pg_constraint') from pg_constraint where contypid='nonzero'::regtype;
+--error 23514
+insert into tau values(0);
+alter domain nonzero drop constraint z;
+insert into tau values(0);
+select * from tau;
+drop table tau;
+drop domain nonzero;

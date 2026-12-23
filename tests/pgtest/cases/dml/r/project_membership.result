@@ -1,0 +1,54 @@
+QUERY PLAN
+Result
+  Output: x.v
+  Filter: (ANY (x.v = y.v))
+  ->  Seq Scan on pg_temp.samples x
+        Output: x.v
+  SubPlan any_1
+    ->  Hash
+          ->  Materialize
+                ->  Result
+                      Filter: (y.v = (generate_series(1, 9) / 3))
+                      ->  Result
+                            Output: y.v, (generate_series(1, 9) / 3)
+                            ->  ProjectSet
+                                  Output: generate_series(1, 9), y.v
+                                  ->  HashAggregate
+                                        Output: y.v
+                                        Group Key: y.v
+                                        ->  Seq Scan on pg_temp.samples y
+                                              Output: y.v
+QUERY PLAN
+Nested Loop Semi Join
+  Output: x.v
+  Join Filter: (x.v = y.v)
+  ->  Seq Scan on pg_temp.samples x
+        Output: x.v
+  ->  Materialize
+        ->  Result
+              Filter: (y.v = (generate_series(1, 50) / 10))
+              ->  Result
+                    Output: y.v, (generate_series(1, 50) / 10)
+                    ->  ProjectSet
+                          Output: generate_series(1, 50), y.v
+                          ->  HashAggregate
+                                Output: y.v
+                                Group Key: y.v
+                                ->  Seq Scan on pg_temp.samples y
+                                      Output: y.v
+v
+1
+2
+2
+v	member
+1	t
+2	t
+2	t
+4	f
+NULL	NULL
+v
+4
+v	v1	v2
+1	2	2
+1	3	3
+1	4	NULL

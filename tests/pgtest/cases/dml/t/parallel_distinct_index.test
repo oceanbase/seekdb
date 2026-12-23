@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create table group_pairs(k int, v int);
+insert into group_pairs select i%7, i%3 from generate_series(1,1000) as i;
+insert into group_pairs values (null,2),(null,1),(null,2);
+create index pair_order on group_pairs(k,v);
+analyze group_pairs;
+set enable_hashagg = off;
+set max_parallel_workers_per_gather = 2;
+set parallel_tuple_cost = 0;
+set parallel_setup_cost = 0;
+set min_parallel_table_scan_size = 0;
+set min_parallel_index_scan_size = 0;
+explain (costs off) select distinct v,k from group_pairs limit 10;
+select distinct v,k from group_pairs limit 10;
+set enable_seqscan = off;
+explain (costs off) select distinct v,k from group_pairs limit 30;
+select distinct v,k from group_pairs limit 30;
+rollback;

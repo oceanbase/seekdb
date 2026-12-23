@@ -1,0 +1,11 @@
+--disable_query_log
+begin;
+create temp table left_keys (a bigint);
+create temp table right_keys (b bigint);
+create temp table lookup_items (idx int, payload text);
+insert into left_keys values (2), (3), (3), (4294967298), (null);
+insert into right_keys values (3), (4), (null);
+insert into lookup_items values (2,'two'),(3,'three'),(4,'four'),(4,'again'),(null,'unknown'),(-1,'negative'),(0,'zero');
+create index on lookup_items(idx);
+select k, payload from (select coalesce(a,0) k from left_keys) l full join (select coalesce(b,-1) k from right_keys) r using(k) join lookup_items x on k=x.idx order by 1,2;
+rollback;

@@ -1,0 +1,16 @@
+--disable_query_log
+SELECT row(1) = ANY (SELECT 1) AS one_field,
+       row(row(1)) = ANY (SELECT row(2)) AS mismatch,
+       row(row(row(NULL::int))) = ANY (SELECT row(row(NULL::int))) AS nested,
+       row(row(NULL::int)) <> ALL (SELECT row(1)) AS different;
+SELECT row(row(2)) = ANY (SELECT row(1) WHERE false) AS empty_result;
+SELECT x, row(row(x)) = ANY (SELECT row(2)) AS matches,
+       row(row(x)) = ANY (SELECT row(x)) AS correlated
+FROM (VALUES (2),(3),(NULL)) AS v(x) ORDER BY x;
+SELECT 'foo'::text IN (SELECT 'bar'::name UNION ALL SELECT 'bar'::name) AS absent,
+       'foo'::name IN (SELECT 'foo'::text UNION ALL SELECT NULL::text) AS present,
+       'x'::text NOT IN (SELECT NULL::name) AS unknown_result;
+SELECT 'a'::name < 'b'::text AS lt, 'a'::text >= 'a'::name AS ge,
+       'c'::name <> 'c'::text AS ne, 'd'::text > 'e'::name AS gt;
+SELECT v, 'a'::text IN (SELECT v::name) AS rebound
+FROM (VALUES ('a'),('b'),(NULL)) AS s(v) ORDER BY v;

@@ -1,0 +1,14 @@
+--disable_query_log
+create temp table lhs (k bigint,v bigint);
+create temp table mid (k bigint,v bigint);
+create temp table rhs (k bigint,v bigint);
+insert into lhs values (1,2),(2,3),(3,0),(4,3),(5,null),(4294967297,8);
+insert into mid values (1,10),(1,11),(3,12),(4,null),(7,12),(null,13),(4294967297,12);
+insert into rhs values (10,4),(10,null),(11,1),(null,2),(4294967308,33);
+select a.k,b.k,c.x,c.v from lhs a left join (mid b left join lateral (select b.k+r.v as x,* from rhs r) c on b.v=c.k) on a.k=b.k order by 1,2,3,4;
+select a.k,c.x,c.v from lhs a left join (mid b left join lateral (select b.k+5 as x,* from rhs r) c on b.v=c.k) on a.k=b.k order by 1,2,3;
+select a.k,c.x,c.v from lhs a left join (mid b inner join lateral (select b.k+5 as x,* from rhs r) c on b.v=c.k) on a.k=b.k order by 1,2,3;
+select a.k,b.v,c.x from lhs a left join (mid b left join lateral (select b.v as x,* from rhs r) c on b.v=c.k) on a.k=b.k order by 1,2,3;
+select a.k,b.v,c.x from lhs a left join (mid b left join lateral (select coalesce(b.v,8) as x,* from rhs r) c on b.v=c.k) on a.k=b.k order by 1,2,3;
+select a.k,d.* from lhs a left join (mid b left join (select coalesce(v, 7) as x,* from rhs r) c on b.v=c.k inner join lateral (select c.x as y,* from mid t) d on b.v=d.v) on a.k=d.k order by 1,2,3,4;
+select a.k,d.* from lhs a left join (mid b left join (select coalesce(v, 7) as x,* from rhs r) c on b.v=c.k left join lateral (select c.x as y,* from mid t) d on b.v=d.v) on a.k=d.k order by 1,2,3,4;

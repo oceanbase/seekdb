@@ -1,0 +1,18 @@
+--disable_query_log
+SET TIME ZONE '-08:00';
+SELECT 'infinity'::timestamptz AS upper_bound, '-Infinity'::timestamp AS lower_bound;
+SELECT '+infinity'::timestamp(2)::text AS high, '-infinity'::timestamptz::text AS low;
+SELECT TIMESTAMP 'infinity' AS literal;
+SELECT '2000-01-01 12:30:45'::timestamp::timestamptz AS local_time, '2000-01-01 00:00:00+00'::timestamptz::timestamp AS local_clock;
+SELECT 'infinity'::timestamptz::timestamp AS hi, '-infinity'::timestamp::timestamptz AS lo;
+SELECT 'infinity'::timestamp - interval '1 day' AS hi, '-infinity'::timestamptz + interval '1 second' AS lo;
+SELECT date_trunc('day','infinity'::timestamp) AS hi, '-infinity'::timestamptz AT TIME ZONE 'UTC' AS lo;
+--error 22008
+SELECT 'infinity'::timestamp - 'infinity'::timestamp;
+CREATE TABLE events(id int PRIMARY KEY, happened timestamptz, scheduled timestamp);
+INSERT INTO events VALUES(1,'infinity','-infinity'),(2,'2000-01-01 00:00:00+00','2000-01-01 00:00:00'),(3,'-infinity','infinity');
+SELECT id,happened,scheduled FROM events ORDER BY happened DESC;
+SELECT id FROM events WHERE (happened,id)<('infinity'::timestamptz,1) ORDER BY happened DESC,id DESC;
+SELECT id FROM events WHERE (happened,id)<('-infinity'::timestamptz,3);
+DROP TABLE events;
+RESET TIME ZONE;

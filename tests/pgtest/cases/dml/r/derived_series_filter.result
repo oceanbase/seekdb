@@ -1,0 +1,20 @@
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on limits x
+  ->  Function Scan on generate_series g
+        Filter: (x.n = i)
+n	i
+2	2
+2	2
+3	3
+k	i
+4	1
+4	1
+4	2
+4	2
+n	i
+0	NULL
+2	2
+2	2
+3	3
+NULL	NULL

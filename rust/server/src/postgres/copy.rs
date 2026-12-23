@@ -16,11 +16,11 @@ use super::*;
 use futures_util::{stream, Sink};
 use pgwire::api::copy::CopyHandler;
 use pgwire::api::results::CopyResponse;
-use pgwire::messages::copy::{CopyData, CopyDone, CopyFail};
+use pgwire::messages::copy::{CopyData, CopyDone, CopyFail, CopyOutResponse};
 use sql::CopyRequest;
 use std::fmt::Debug;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 
 #[cfg(windows)]
@@ -30,6 +30,7 @@ pub(super) struct Input {
     request: CopyRequest,
     spool: BufWriter<File>,
     failure: Option<io::Error>,
+    remainder: Option<Vec<String>>,
 }
 
 // Walk the opt-in import directory by descriptor. A concurrent rename or
@@ -41,8 +42,8 @@ fn import_file(path: &str) -> PgWireResult<File> {
             "permission denied to COPY from file",
         )
     };
-    let root = std::env::var_os("SEEKDB_COPY_ROOT")
-        .map(PathBuf::from)
+    let root = sql::copy_files::export_path(path).and_then(|file| file.parent().map(Path::to_path_buf))
+        .or_else(|| std::env::var_os("SEEKDB_COPY_ROOT").map(PathBuf::from))
         .filter(|root| root.is_absolute())
         .ok_or_else(denied)?;
     let relative = Path::new(path).strip_prefix(&root).map_err(|_| denied())?;
@@ -70,13 +71,73 @@ fn open_import(root: &Path, relative: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+// Prepare complete frames before committing a data-changing COPY. Replay
+// the spool in bounded chunks, including records with quoted newlines.
+struct Export(BufWriter<File>);
+
+impl sql::CopyOutput for Export {
+    fn record(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut frame = bytes::BytesMut::new();
+        pgwire::messages::Message::encode(&CopyData::new(bytes.to_vec().into()), &mut frame).map_err(io::Error::other)?;
+        self.0.write_all(&frame)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+struct FileExport {
+    destination: PathBuf,
+    pending: Option<BufWriter<tempfile::NamedTempFile>>,
+}
+
+impl FileExport {
+    fn open(path: &str) -> PgWireResult<Self> {
+        let denied = || errors::error(SqlState::INSUFFICIENT_PRIVILEGE, "permission denied to COPY to file");
+        let destination = sql::copy_files::export_path(path).ok_or_else(denied)?;
+        let file = tempfile::NamedTempFile::new_in(destination.parent().ok_or_else(denied)?)?;
+        Ok(Self { destination, pending: Some(BufWriter::new(file)) })
+    }
+}
+
+impl sql::CopyOutput for FileExport {
+    fn record(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.pending.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.write_all(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // Publish by rename. Do not truncate an existing file or follow a
+        // link at the destination, even if the name changes during COPY.
+        if let Some(file) = self.pending.take() {
+            file.into_inner().map_err(|e| e.into_error())?
+                .persist(&self.destination).map_err(|e| e.error)?;
+        }
+        Ok(())
+    }
+}
+
 impl QueryHandler {
     pub(super) fn start_copy(
         &self,
         session: &mut Session,
         request: CopyRequest,
     ) -> PgWireResult<Response> {
-        let columns = request.column_count();
+        if let Some(path) = request.path().filter(|_| request.input_columns().is_none()) {
+            let mut file = match FileExport::open(path) {
+                Ok(file) => file,
+                Err(error) => {
+                    session.cancel_copy(request).map_err(errors::query_error)?;
+                    return Err(error);
+                }
+            };
+            let export = session.copy_to(request, &mut file).map_err(errors::query_error)?;
+            let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+            for notice in export.leading_notices {
+                output.notice(notice).map_err(errors::query_error)?;
+            }
+            return Ok(Response::Execution(Tag::new("COPY").with_rows(export.rows)));
+        }
         let file = match request.path().map_or_else(
             || tempfile::tempfile().map_err(PgWireError::from),
             import_file,
@@ -87,27 +148,27 @@ impl QueryHandler {
                 return Err(error);
             }
         };
-        if !request.is_input() {
-            let mut spool = BufWriter::new(file);
-            session
-                .copy_to(request, &mut spool)
+        let Some(columns) = request.input_columns() else {
+            let mut spool = Export(BufWriter::new(file));
+            let export = session.copy_to(request, &mut spool).map_err(errors::query_error)?;
+            let mut file = spool.0.into_inner().map_err(|err| err.into_error())?;
+            file.rewind()?;
+            let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+            for notice in export.leading_notices {
+                output.notice(notice).map_err(errors::query_error)?;
+            }
+            let columns = i16::try_from(export.columns).map_err(|_| unexpected())?;
+            output.send(&CopyOutResponse::new(0, columns, vec![0; export.columns]))
                 .map_err(errors::query_error)?;
-            spool.rewind()?;
-            let mut reader = BufReader::new(spool.into_inner().map_err(|err| err.into_error())?);
-            let lines = std::iter::from_fn(move || {
-                let mut line = Vec::new();
-                match reader.read_until(b'\n', &mut line) {
-                    Ok(0) => None,
-                    Ok(_) => Some(Ok(CopyData::new(line.into()))),
-                    Err(error) => Some(Err(error.into())),
-                }
-            });
-            return Ok(Response::CopyOut(CopyResponse::new(
-                0,
-                columns,
-                stream::iter(lines),
-            )));
-        }
+            let mut buffer = vec![0; 64 * 1024];
+            loop {
+                let count = file.read(&mut buffer)?;
+                if count == 0 { break; }
+                output::write_frame(&self.output, &buffer[..count])?;
+            }
+            output.send(&CopyDone::new()).map_err(errors::query_error)?;
+            return Ok(Response::Execution(Tag::new("COPY").with_rows(export.rows)));
+        };
         if request.path().is_some() {
             let rows = session
                 .copy_from(request, &mut BufReader::new(file))
@@ -120,6 +181,7 @@ impl QueryHandler {
             request,
             spool: BufWriter::new(file),
             failure: None,
+            remainder: None,
         });
         Ok(Response::CopyIn(CopyResponse::new(
             0,
@@ -128,11 +190,31 @@ impl QueryHandler {
         )))
     }
 
+    pub(super) fn suspend_batch(&self, statements: &[&str]) -> PgWireResult<()> {
+        let mut input = self.input.lock().unwrap();
+        let pending = input.as_mut().ok_or_else(unexpected)?;
+        pending.remainder = Some(statements.iter().map(|s| s.to_string()).collect());
+        Ok(())
+    }
+
+    pub(super) fn take_remainder(&self) -> Option<Vec<String>> {
+        self.input.lock().unwrap().as_mut()?.remainder.take()
+    }
+
+    pub(super) fn complete_input(&self) -> PgWireResult<Tag> {
+        let rows = self.finish_input();
+        let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+        for notice in self.session.lock().unwrap().drain_notices() {
+            output.notice(notice).map_err(errors::query_error)?;
+        }
+        Ok(Tag::new("COPY").with_rows(rows? as usize))
+    }
+
     fn finish_input(&self) -> PgWireResult<u64> {
         let Input {
             request,
             spool,
-            failure,
+            failure, ..
         } = self.input.lock().unwrap().take().ok_or_else(unexpected)?;
         let mut session = self.session.lock().unwrap();
         let file = match failure.map_or_else(|| spool.into_inner().map_err(|e| e.into_error()), Err)
@@ -176,23 +258,27 @@ impl CopyHandler for QueryHandler {
         C::Error: Debug,
         PgWireError: From<C::Error>,
     {
-        let tag = Tag::new("COPY").with_rows(self.finish_input()? as usize);
+        let tag = self.complete_input()?;
         client
             .send(PgWireBackendMessage::CommandComplete(tag.into()))
             .await?;
         Ok(())
     }
 
-    async fn on_copy_fail<C>(&self, _: &mut C, fail: CopyFail) -> PgWireError
+    async fn on_copy_fail<C>(&self, client: &mut C, fail: CopyFail) -> PgWireError
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
         C::Error: Debug,
         PgWireError: From<C::Error>,
     {
         if let Some(input) = self.input.lock().unwrap().take() {
-            if let Err(error) = self.session.lock().unwrap().cancel_copy(input.request) {
-                return errors::query_error(error);
-            }
+            let mut session = self.session.lock().unwrap();
+            let cancel = if input.remainder.is_some() && client.transaction_status() == TransactionStatus::Idle {
+                session.finish_simple_block(false)
+            } else {
+                session.cancel_copy(input.request)
+            };
+            if let Err(error) = cancel { return errors::query_error(error); }
         }
         errors::error(
             SqlState::QUERY_CANCELED,

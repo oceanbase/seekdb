@@ -1,0 +1,20 @@
+--disable_query_log
+show bytea_output;
+create table binary_style (v bytea);
+insert into binary_style values ('\x41005cff097f');
+prepare render_binary as select v, v::text as cast_value, concat('=',v) as combined from binary_style;
+execute render_binary;
+begin;
+set local bytea_output = 'escape';
+execute render_binary;
+select '\x610a2062'::bytea as data, encode('\x610a2062'::bytea, 'hex') as fixed;
+rollback;
+execute render_binary;
+set bytea_output = 'ESCAPE';
+select v as value from binary_style;
+reset bytea_output;
+show bytea_output;
+--error 22023
+set bytea_output = 'base64';
+deallocate render_binary;
+drop table binary_style;

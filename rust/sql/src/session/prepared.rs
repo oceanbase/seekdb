@@ -12,15 +12,60 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Named statements outlive transactions. Plans do not: every execution
+//! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
+mod scan;
+pub(super) use scan::{plan, PlanChoice};
 use super::{PreparedMetadata, Session, Statement};
 use sql_error::{Diagnostic, SqlState};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
+
+#[derive(Default)]
+pub(super) struct PlanUsage {
+    generic: AtomicI64,
+    custom: AtomicI64,
+    custom_cost: AtomicI64,
+    cost_samples: AtomicI64,
+}
+
+impl PlanUsage {
+    pub(super) fn record(&self, generic: bool) {
+        let counter = if generic { &self.generic } else { &self.custom };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) type Statements = std::collections::BTreeMap<String, Option<Arc<PreparedStatement>>>;
+
+pub(crate) fn rows(statements: &Statements) -> Vec<Vec<values::ScalarValue>> {
+    use crate::system_view::text;
+    use values::ScalarValue;
+
+    statements.iter().filter_map(|(name, statement)| {
+        let statement = statement.as_ref()?;
+        let usage = &statement.metadata.usage;
+        let source = statement.declaration.as_deref().unwrap_or(&statement.sql);
+        let types = |items| text(sql_types::postgres::Array::vector(1, items).to_string());
+        let parameters = types(statement.metadata.parameters.iter()
+            .map(|ty| ty.as_ref().map(|ty| ty.oid().0.to_string())).collect());
+        let columns = &statement.metadata.columns;
+        let result = if columns.is_empty() {
+            ScalarValue::NULL
+        } else {
+            types(columns.iter().map(|c| Some(c.descriptor.sql_type.oid().0.to_string())).collect())
+        };
+        Some(vec![
+            text(name), text(source), parameters, result, ScalarValue::bigint(statement.declaration.is_some().into()),
+            ScalarValue::bigint(usage.generic.load(Ordering::Relaxed)),
+            ScalarValue::bigint(usage.custom.load(Ordering::Relaxed)),
+        ])
+    }).collect()
+}
 
 pub struct PreparedStatement {
     pub sql: String,
     pub metadata: PreparedMetadata,
+    declaration: Option<String>,
 }
 
 fn name(bytes: &[u8]) -> error::Result<&str> {
@@ -63,6 +108,7 @@ impl Session {
     pub(super) fn prepare_named(
         &mut self,
         key: &[u8],
+        declaration: &[u8],
         query: &[u8],
         types: &[parser::Node],
     ) -> error::Result<()> {
@@ -71,10 +117,16 @@ impl Session {
             let resolver = access.resolver()?;
             types
                 .iter()
-                .map(|ty| crate::ddl::signature_type(resolver, ty).map(Some))
+                .map(|ty| {
+                    if crate::ddl::declared_type_oid(resolver, ty)? == Some(catalog::Oid::UNKNOWN) {
+                        Ok(None)
+                    } else {
+                        crate::ddl::signature_type(resolver, ty).map(Some)
+                    }
+                })
                 .collect::<error::Result<Vec<_>>>()?
         };
-        let mut metadata = self.describe_prepared(query, &declared)?;
+        let mut metadata = self.describe_prepared(query, &declared)?.ok_or_else(sql_error::syntax)?;
         // Declared but unused trailing parameters still belong to the signature.
         metadata
             .parameters
@@ -89,30 +141,26 @@ impl Session {
         let sql = name(query)?.to_owned();
         self.register_statement(
             name(key)?,
-            Some(Arc::new(PreparedStatement { sql, metadata })),
+            Some(Arc::new(PreparedStatement { sql, metadata, declaration: Some(name(declaration)?.to_owned()) })),
         )
     }
 
     pub(super) fn execute_arguments(
         &self,
+        access: &crate::rows::Access<'_>,
         metadata: &PreparedMetadata,
         args: &[parser::Node],
     ) -> error::Result<Vec<values::ScalarValue>> {
         if args.is_empty() {
             return Ok(Vec::new());
         }
-        let access = self.read_access()?;
         let resolver = access.resolver()?;
-        let catalog = crate::catalog::Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            crate::catalog::Parameters::Simple,
-            resolver,
-        );
+        let catalog = binding::state::Binder::simple(resolver);
         let context = self.compile_settings().binding(b"", false);
         let mut programs = Vec::with_capacity(args.len());
         for (slot, (node, ty)) in args.iter().zip(&metadata.parameters).enumerate() {
             let ty = ty.as_ref().ok_or_else(sql_error::unsupported)?;
-            let expr = binding::bind_execute_argument(node, context, &catalog)?;
+            let expr = binding::bind_scalar_expression(node, context, &catalog, binding::ScalarUse::ExecuteArgument)?;
             let input = expr.sql_type().and_then(|ty| ty.builtin());
             let value =
                 binding::assignment_expression(&catalog, expr, ty.clone()).map_err(|e| {
@@ -135,7 +183,7 @@ impl Session {
                 })?;
             programs.push(codegen::row_assignment(&value, &[], ty.clone())?);
         }
-        let functions = super::functions::Calls::new(self, &access);
+        let functions = super::functions::Calls::new(self, access);
         let values = functions.evaluate(|eval| {
             programs
                 .iter()
@@ -177,6 +225,10 @@ impl Session {
 }
 
 impl PreparedStatement {
+    pub fn protocol(sql: String, metadata: PreparedMetadata) -> Self {
+        Self { sql, metadata, declaration: None }
+    }
+
     pub(super) fn parse(
         &self,
         settings: crate::CompileSettings,
@@ -193,18 +245,16 @@ impl PreparedStatement {
                 query,
                 explain: None,
             } => Ok(query),
-            _ => Err(sql_error::unsupported()),
+            _ => Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+                "prepared statement is not a SELECT").into()),
         }
-    }
-
-    pub(super) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
-        self.metadata.validate_result(columns)
     }
 }
 
 impl PreparedMetadata {
     pub(super) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
-        if self.columns
+        if self
+            .columns
             .iter()
             .map(|c| &c.descriptor.sql_type)
             .ne(columns.iter().map(|c| &c.descriptor.sql_type))

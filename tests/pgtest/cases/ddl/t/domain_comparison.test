@@ -1,0 +1,24 @@
+--disable_query_log
+create domain flavor as text;
+create function flip(flavor,flavor) returns boolean language sql as 'select $1::text <> $2::text';
+create operator = (procedure = flip,leftarg=flavor,rightarg=flavor);
+--kill
+--start
+select 'aa'::flavor = 'bb'::flavor as inverted;
+select case 'aa'::flavor when 'bb'::flavor then 1 else 0 end as matched;
+select nullif('aa'::flavor,'bb'::flavor) as different, nullif('aa'::flavor,'aa'::flavor) as equal;
+drop operator = (flavor,flavor);
+select 'aa'::flavor = 'bb'::flavor as ordinary;
+drop function flip(flavor,flavor);
+drop domain flavor;
+create domain itemno as integer;
+create function accepts_null(itemno,itemno) returns boolean language plpgsql as 'begin return $2 is null; end';
+create operator = (procedure = accepts_null,leftarg=itemno,rightarg=itemno);
+create sequence sample_count;
+select case nextval('sample_count')::itemno when 1::itemno then 'one' when null::itemno then 'nil' end as selected;
+select currval('sample_count') as calls;
+select nullif(4::itemno,null::itemno) as null_match;
+drop sequence sample_count;
+drop operator = (itemno,itemno);
+drop function accepts_null(itemno,itemno);
+drop domain itemno;

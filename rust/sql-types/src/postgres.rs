@@ -14,11 +14,110 @@
 
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
+mod assignment;
+pub use assignment::{ArrayAxis, ArraySubscripts, AssignmentStep, PartialAssignment};
+pub mod time;
+pub mod interval;
+pub mod integer;
 use crate::SqlType;
 use std::cmp::Ordering;
 
+/// Inputs for RAISE NOTICE in a scalar PL/pgSQL body. Resolve settings at
+/// execution time, including when the body belongs to a cached expression.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum NoticeArgument<T> {
+    Input(T),
+    Setting(String),
+    // The descriptor is resolved anew when the routine is loaded.
+    RowJson { input: T, #[serde(skip)] fields: Vec<(String, Oid)> },
+}
+
+pub const MAINTENANCE_SEARCH_PATH: &str = "pg_catalog, pg_temp";
+
+/// PostgreSQL pg_trigger.tgenabled. The presence of an INSTEAD OF
+/// descriptor determines routing even when this session skips the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerMode {
+    Origin,
+    Replica,
+    Always,
+    Disabled,
+}
+
+impl TriggerMode {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Origin => "O",
+            Self::Replica => "R",
+            Self::Always => "A",
+            Self::Disabled => "D",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        [Self::Origin, Self::Replica, Self::Always, Self::Disabled]
+            .into_iter().find(|mode| mode.code() == code)
+    }
+
+    pub fn enabled(self, replica: bool) -> bool {
+        match self {
+            Self::Origin => !replica,
+            Self::Replica => replica,
+            Self::Always => true,
+            Self::Disabled => false,
+        }
+    }
+}
+
 pub mod builtins;
 pub mod acl;
+mod snapshot;
+pub use snapshot::PgSnapshot;
+mod tsvector;
+mod search_config;
+pub use search_config::SearchConfig;
+pub use tsvector::{TsVector, VectorError};
+mod hash;
+pub use hash::{hash_bytes_extended, hash_int4};
+
+/// Encodings available for conversion from a UTF-8 database.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    SqlAscii = 0,
+    EucJp = 1,
+    EucKr = 3,
+    Utf8 = 6,
+    Latin1 = 8,
+    Gb18030 = 39,
+}
+
+impl Encoding {
+    pub fn parse(name: &str) -> Option<Self> {
+        let normalized: String = name.bytes().filter(u8::is_ascii_alphanumeric)
+            .map(|byte| char::from(byte.to_ascii_lowercase())).collect();
+        match normalized.as_str() {
+            "sqlascii" => Some(Self::SqlAscii),
+            "eucjp" => Some(Self::EucJp),
+            "euckr" => Some(Self::EucKr),
+            "gb18030" => Some(Self::Gb18030),
+            "utf8" | "unicode" => Some(Self::Utf8),
+            "latin1" | "iso88591" => Some(Self::Latin1),
+            _ => None,
+        }
+    }
+
+    pub fn name_of(id: i64) -> &'static str {
+        match id {
+            0 => "SQL_ASCII",
+            1 => "EUC_JP",
+            3 => "EUC_KR",
+            39 => "GB18030",
+            6 => "UTF8",
+            8 => "LATIN1",
+            _ => "",
+        }
+    }
+}
 
 /// PostgreSQL date output style shared by stored definitions and diagnostics.
 #[derive(Clone, Copy)]
@@ -52,13 +151,20 @@ impl DateStyle {
     }
 }
 
+mod date;
+pub mod timestamp;
+pub use date::Date;
+mod date_input;
+pub use date_input::{DateError, DateOrder, DateValue};
+
 pub mod identifier;
 pub mod record;
 mod money;
+pub mod mac;
 mod point;
 mod float;
 pub use float::FloatText;
-pub use point::{Geometry, Point, PointError};
+pub use point::{Circle, Geometry, Line, Point, PointError};
 mod network;
 pub use network::Network;
 pub use money::Money;
@@ -75,6 +181,7 @@ impl Oid {
     pub const FIRST_USER: Self = Self(16384);
     pub const DEFAULT_COLLATION: Self = Self(100);
     pub const C_COLLATION: Self = Self(950);
+    pub const POSIX_COLLATION: Self = Self(951);
 }
 
 impl From<Oid> for i64 {
@@ -126,6 +233,7 @@ macro_rules! types {
 
 types! {
     BOOL = 16, "bool", 1;
+    UUID = 2950, "uuid", 16;
     BYTEA = 17, "bytea", -1;
     CHAR = 18, "char", 1;
     NAME = 19, "name", 64;
@@ -138,13 +246,27 @@ types! {
     OID = 26, "oid", 4;
     TID = 27, "tid", 6;
     XID = 28, "xid", 4;
+    PG_NDISTINCT = 3361, "pg_ndistinct", -1;
+    PG_DEPENDENCIES = 3402, "pg_dependencies", -1;
+    TXID_SNAPSHOT = 2970, "txid_snapshot", -1;
+    PG_SNAPSHOT = 5038, "pg_snapshot", -1;
     CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
+    TSVECTOR = 3614, "tsvector", -1;
+    TSQUERY = 3615, "tsquery", -1;
+    REGCONFIG = 3734, "regconfig", 4;
+    JSONPATH = 4072, "jsonpath", -1;
+    JSONPATH_ARRAY = 4073, "_jsonpath", -1;
+    JSONB = 3802, "jsonb", -1;
+    XML = 142, "xml", -1;
     JSON = 114, "json", -1;
+    JSON_ARRAY = 199, "_json", -1;
+    JSONB_ARRAY = 3807, "_jsonb", -1;
     PG_NODE_TREE = 194, "pg_node_tree", -1;
     TABLE_AM_HANDLER = 269, "table_am_handler", 4, catalog_only;
     INDEX_AM_HANDLER = 325, "index_am_handler", 4, catalog_only;
     POINT = 600, "point", 16;
+    LINE = 628, "line", 24;
     LSEG = 601, "lseg", 32;
     PATH = 602, "path", -1;
     BOX = 603, "box", 32;
@@ -154,16 +276,34 @@ types! {
     FLOAT4 = 700, "float4", 4;
     FLOAT8 = 701, "float8", 8;
     UNKNOWN = 705, "unknown", -2;
-    CIRCLE = 718, "circle", 24, catalog_only;
+    CIRCLE = 718, "circle", 24;
     MONEY = 790, "money", 8;
+    BIT = 1560, "bit", -1;
+    BIT_ARRAY = 1561, "_bit", -1;
+    VARBIT_ARRAY = 1563, "_varbit", -1;
+    VARBIT = 1562, "varbit", -1;
+    MACADDR = 829, "macaddr", 6;
+    MACADDR8 = 774, "macaddr8", 8;
     INET = 869, "inet", -1;
+    BOOL_ARRAY = 1000, "_bool", -1;
+    BYTEA_ARRAY = 1001, "_bytea", -1;
     CHAR_ARRAY = 1002, "_char", -1;
     NAME_ARRAY = 1003, "_name", -1;
+    INT2_VECTOR_ARRAY = 1006, "_int2vector", -1;
+    XID_ARRAY = 1011, "_xid", -1;
+    OID_VECTOR_ARRAY = 1013, "_oidvector", -1;
+    TIMESTAMPTZ_ARRAY = 1185, "_timestamptz", -1;
+    INTERVAL_ARRAY = 1187, "_interval", -1;
+    TIMESTAMP_ARRAY = 1115, "_timestamp", -1;
     INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
     TEXT_ARRAY = 1009, "_text", -1;
-    INT8_ARRAY = 1016, "_int8", -1;
     POINT_ARRAY = 1017, "_point", -1;
+    BPCHAR_ARRAY = 1014, "_bpchar", -1;
+    VARCHAR_ARRAY = 1015, "_varchar", -1;
+    TID_ARRAY = 1010, "_tid", -1;
+    INT8_ARRAY = 1016, "_int8", -1;
+    UUID_ARRAY = 2951, "_uuid", -1;
     FLOAT4_ARRAY = 1021, "_float4", -1;
     FLOAT8_ARRAY = 1022, "_float8", -1;
     OID_ARRAY = 1028, "_oid", -1;
@@ -173,12 +313,12 @@ types! {
     BPCHAR = 1042, "bpchar", -1;
     VARCHAR = 1043, "varchar", -1;
     DATE = 1082, "date", 4;
-    TIME = 1083, "time", 8, catalog_only;
+    TIME = 1083, "time", 8;
     TIMESTAMP = 1114, "timestamp", 8;
     TIMESTAMPTZ = 1184, "timestamptz", 8;
     INTERVAL = 1186, "interval", 16;
+    TIME_WITH_TIME_ZONE = 1266, "timetz", 12;
     NUMERIC_ARRAY = 1231, "_numeric", -1;
-    TIME_WITH_TIME_ZONE = 1266, "timetz", 12, catalog_only;
     NUMERIC = 1700, "numeric", -1;
     REFCURSOR = 1790, "refcursor", -1;
     REGPROCEDURE = 2202, "regprocedure", 4;
@@ -186,6 +326,7 @@ types! {
     REGCLASS = 2205, "regclass", 4;
     REGTYPE = 2206, "regtype", 4;
     REGCLASS_ARRAY = 2210, "_regclass", -1;
+    REGTYPE_ARRAY = 2211, "_regtype", -1;
     RECORD = 2249, "record", -1, catalog_only;
     CSTRING = 2275, "cstring", -2;
     ANY = 2276, "any", 4;
@@ -195,16 +336,19 @@ types! {
     LANGUAGE_HANDLER = 2280, "language_handler", 4, catalog_only;
     INTERNAL = 2281, "internal", size_of::<usize>() as i16, catalog_only;
     ANYELEMENT = 2283, "anyelement", 4;
+    RECORD_ARRAY = 2287, "_record", -1;
     ANYNONARRAY = 2776, "anynonarray", 4;
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
-    JSONB = 3802, "jsonb", -1;
-    ANY_RANGE = 3831, "anyrange", -1;
     INT4_RANGE = 3904, "int4range", -1;
     INT4_MULTIRANGE = 4451, "int4multirange", -1, catalog_only;
+    INT4_RANGE_ARRAY = 3905, "_int4range", -1, catalog_only;
+    INT4_MULTIRANGE_ARRAY = 6150, "_int4multirange", -1, catalog_only;
+    ANY_RANGE = 3831, "anyrange", -1;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGROLE = 4096, "regrole", 4;
     ANY_MULTIRANGE = 4537, "anymultirange", -1, catalog_only;
+    OID8 = 6437, "oid8", 8;
     XID8 = 5069, "xid8", 8;
     ANYCOMPATIBLE = 5077, "anycompatible", 4;
     ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
@@ -229,11 +373,11 @@ impl Lsn {
     }
 
     pub fn packed(self) -> i64 {
-        self.0 as i64 ^ i64::MIN
+        integer::pack_unsigned(self.0)
     }
 
     pub fn unpack(value: i64) -> Self {
-        Self((value ^ i64::MIN) as u64)
+        Self(integer::unpack_unsigned(value))
     }
 }
 
@@ -241,6 +385,30 @@ impl std::fmt::Display for Lsn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:X}/{:08X}", self.0 >> 32, self.0 as u32)
     }
+}
+
+pub use uuid::Uuid;
+
+/// PostgreSQL accepts paired braces and optional hyphens after any
+/// group of four hexadecimal digits, excluding the last group.
+pub fn parse_uuid(input: &[u8]) -> Option<Uuid> {
+    let mut input = match input {
+        [b'{', inner @ .., b'}'] => inner,
+        _ => input,
+    };
+    let mut digits = [0; 32];
+    for (i, group) in digits.chunks_exact_mut(4).enumerate() {
+        if i > 0 {
+            input = input.strip_prefix(b"-").unwrap_or(input);
+        }
+        let (four, rest) = input.split_at_checked(4)?;
+        group.copy_from_slice(four);
+        input = rest;
+    }
+    if !input.is_empty() {
+        return None;
+    }
+    Uuid::try_parse_ascii(&digits).ok()
 }
 
 /// PostgreSQL's tid has a 32-bit block number and a 16-bit offset.
@@ -262,6 +430,14 @@ impl TupleId {
         Some(Self { block: block as u32, offset })
     }
 
+    pub fn block(self) -> u32 {
+        self.block
+    }
+
+    pub fn offset(self) -> u16 {
+        self.offset
+    }
+
     pub fn packed(self) -> i64 {
         (i64::from(self.block) << 16) | i64::from(self.offset)
     }
@@ -280,12 +456,12 @@ impl std::fmt::Display for TupleId {
 pub const COLLATIONS: &[(Oid, &str, &str)] = &[
     (Oid(100), "default", "d"),
     (Oid(950), "C", "c"),
-    (Oid(951), "POSIX", "c"),
+    (Oid::POSIX_COLLATION, "POSIX", "c"),
 ];
 
 /// Accept unambiguous PostgreSQL boolean input prefixes.
 pub fn parse_boolean(input: &str) -> Option<bool> {
-    let s = input.trim().to_ascii_lowercase();
+    let s = input.trim_ascii().to_ascii_lowercase();
     match s.as_str() {
         "" | "o" => None,
         "1" => Some(true),
@@ -329,6 +505,7 @@ impl Oid {
                 | Self::ANY
                 | Self::ANYARRAY
                 | Self::RECORD
+                | Self::RECORD_ARRAY
                 | Self::VOID
                 | Self::TRIGGER
                 | Self::ANYELEMENT
@@ -355,12 +532,30 @@ impl Oid {
             Self::INT2 => "smallint",
             Self::INT4 => "integer",
             Self::INT8 => "bigint",
+            Self::INT2_VECTOR_ARRAY => "int2vector[]",
+            Self::RECORD_ARRAY => "record[]",
+            Self::JSON_ARRAY => "json[]",
+            Self::JSONB_ARRAY => "jsonb[]",
+            Self::JSONPATH_ARRAY => "jsonpath[]",
+            Self::XID_ARRAY => "xid[]",
+            Self::OID_VECTOR_ARRAY => "oidvector[]",
+            Self::TIMESTAMPTZ_ARRAY => "timestamp with time zone[]",
+            Self::INTERVAL_ARRAY => "interval[]",
+            Self::TIMESTAMP_ARRAY => "timestamp without time zone[]",
             Self::INT2_ARRAY => "smallint[]",
+            Self::BOOL_ARRAY => "boolean[]",
+            Self::BYTEA_ARRAY => "bytea[]",
+            Self::NUMERIC_ARRAY => "numeric[]",
+            Self::BIT_ARRAY => "bit[]",
+            Self::VARBIT_ARRAY => "bit varying[]",
             Self::OID_ARRAY => "oid[]",
             Self::REGCLASS_ARRAY => "regclass[]",
+            Self::REGTYPE_ARRAY => "regtype[]",
             Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
             Self::INT8_ARRAY => "bigint[]",
+            Self::TID_ARRAY => "tid[]",
+            Self::UUID_ARRAY => "uuid[]",
             Self::TIME => "time without time zone",
             Self::TIME_WITH_TIME_ZONE => "time with time zone",
             Self::INET_ARRAY => "inet[]",
@@ -369,7 +564,8 @@ impl Oid {
             Self::FLOAT8_ARRAY => "double precision[]",
             Self::POINT_ARRAY => "point[]",
             Self::TEXT_ARRAY => "text[]",
-            Self::NUMERIC_ARRAY => "numeric[]",
+            Self::BPCHAR_ARRAY => "character[]",
+            Self::VARCHAR_ARRAY => "character varying[]",
             Self::NAME_ARRAY => "name[]",
             Self::ACLITEM_ARRAY => "aclitem[]",
             Self::TIMESTAMP => "timestamp without time zone",
@@ -377,6 +573,7 @@ impl Oid {
             Self::FLOAT4 => "real",
             Self::FLOAT8 => "double precision",
             Self::VARCHAR => "character varying",
+            Self::VARBIT => "bit varying",
             Self::BPCHAR => "character",
             _ => self.name(),
         }
@@ -386,23 +583,31 @@ impl Oid {
         match self {
             Self::UNKNOWN => "X",
             _ if self.pseudo() => "P",
-            Self::CIRCLE | Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
+            Self::CIRCLE | Self::POINT | Self::LINE | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
             Self::INT4_RANGE | Self::INT4_MULTIRANGE => "R",
+            Self::INT4_RANGE_ARRAY | Self::INT4_MULTIRANGE_ARRAY => "A",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
             Self::REFCURSOR => "U",
-            Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
+            Self::PG_NDISTINCT | Self::PG_DEPENDENCIES => "Z",
+            Self::TXID_SNAPSHOT | Self::PG_SNAPSHOT | Self::MACADDR | Self::MACADDR8 | Self::UUID | Self::TSVECTOR | Self::TSQUERY | Self::JSONPATH | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
+            Self::BIT | Self::VARBIT => "V",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR
             | Self::OID_VECTOR
-            | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
-            | Self::INT2_ARRAY | Self::INT8_ARRAY | Self::NUMERIC_ARRAY
-            | Self::OID_ARRAY | Self::REGCLASS_ARRAY
-            | Self::CHAR_ARRAY | Self::POINT_ARRAY
-            | Self::TEXT_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
+            | Self::BIT_ARRAY | Self::VARBIT_ARRAY
+            | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::INT8_ARRAY | Self::UUID_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
+            | Self::INT2_VECTOR_ARRAY
+            | Self::XID_ARRAY
+            | Self::OID_VECTOR_ARRAY
+            | Self::TIMESTAMPTZ_ARRAY | Self::INTERVAL_ARRAY | Self::TIMESTAMP_ARRAY
+            | Self::INT2_ARRAY
+            | Self::BOOL_ARRAY | Self::BYTEA_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
+            | Self::POINT_ARRAY | Self::CHAR_ARRAY
+            | Self::BPCHAR_ARRAY | Self::VARCHAR_ARRAY | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",
             _ => "U",
         }
@@ -412,6 +617,7 @@ impl Oid {
         matches!(
             self,
             Self::BOOL
+                | Self::VARBIT
                 | Self::TEXT
                 | Self::OID
                 | Self::INET
@@ -425,7 +631,7 @@ impl Oid {
     pub const fn default_collation(self) -> Oid {
         match self {
             Self::NAME | Self::NAME_ARRAY => Oid::C_COLLATION,
-            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE | Self::TEXT_ARRAY => Oid::DEFAULT_COLLATION,
+            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE | Self::BPCHAR_ARRAY | Self::VARCHAR_ARRAY | Self::TEXT_ARRAY => Oid::DEFAULT_COLLATION,
             _ => Oid::INVALID,
         }
     }
@@ -462,5 +668,9 @@ comparisons! {
     Ge, ">=", is_ge;
 }
 
+mod range;
+mod exclusion;
+pub use exclusion::{ExclusionOps, ExclusionOperator};
+pub use range::{Int4Range, make_integer_range, range_bounds};
 mod array;
-pub use array::{Array, ArrayDimension, ArrayInputError, decode_text_array, encode_text_array};
+pub use array::{Array, ArrayInputError, ArrayDimension, decode_text_array, encode_text_array};

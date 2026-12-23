@@ -1,0 +1,48 @@
+QUERY PLAN
+Nested Loop
+  Output: p.a, p.b, (InitPlan expr_1).col1, false, (p.a)
+  ->  Seq Scan on pg_temp.flags f
+        Output: f.k
+        Filter: (f.k = 1)
+  ->  Materialize
+        Output: NULL, (InitPlan expr_1).col1, (InitPlan expr_1).col1, p.a, p.b, (p.a)
+        ->  Nested Loop
+              Output: NULL, (InitPlan expr_1).col1, (InitPlan expr_1).col1, p.a, p.b, (p.a)
+              ->  Result
+                    Output: NULL, (InitPlan expr_1).col1, (InitPlan expr_1).col1
+                    InitPlan expr_1
+                      ->  Result
+                            Output: true
+                    ->  Limit
+                          Output: NULL
+                          ->  Result
+                                Output: NULL
+              ->  Nested Loop
+                    Output: p.a, p.b, (p.a)
+                    ->  Seq Scan on pg_temp.people p
+                          Output: p.a, p.b
+                          Filter: (p.b = 2)
+                    ->  Limit
+                          Output: (p.a)
+                          ->  Result
+                                Output: p.a
+                                Filter: (InitPlan expr_1).col1
+a	b	ok	other	n
+3	2	t	f	3
+4	2	t	f	4
+3	2	t	f	3
+4	2	t	f	4
+a	b	ok	other	n
+3	2	t	f	3
+4	2	t	f	4
+3	2	t	f	3
+4	2	t	f	4
+a	b	ok	other	n
+a	b	ok	other	n
+a	b	ok	other	n
+?column?	?column?	?column?	?column?	?column?	int4
+t	t	f	1	2	NULL
+?column?	?column?	?column?
+f	t	f
+k	k
+0	NULL

@@ -1,0 +1,28 @@
+--disable_query_log
+SHOW work_mem;
+SET work_mem='1.5MB';
+SHOW work_mem;
+BEGIN;
+SET LOCAL work_mem='64kB';
+SELECT current_setting('work_mem') AS local_limit;
+CREATE TEMP TABLE sort_payload(id int, payload text);
+INSERT INTO sort_payload SELECT generate_series, 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' || generate_series::text FROM generate_series(1,1200);
+SELECT id, length(payload) AS bytes FROM (SELECT id,payload FROM sort_payload ORDER BY id DESC LIMIT 2) AS winners ORDER BY id;
+COMMIT;
+SHOW work_mem;
+BEGIN;
+SET LOCAL work_mem='128MB';
+SHOW work_mem;
+ROLLBACK;
+SHOW work_mem;
+SET work_mem=1024;
+SHOW work_mem;
+--error 22023
+SET work_mem='63kB';
+--error 22023
+SET work_mem='2mb';
+--error 22023
+SET work_mem='++128kB';
+RESET work_mem;
+SHOW work_mem;
+DROP TABLE sort_payload;

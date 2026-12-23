@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT * FROM pg_input_error_info('{"x": [1,2,]}','json');
+SELECT * FROM pg_input_error_info('{"x":1,"y"}','jsonb');
+SELECT * FROM pg_input_error_info('{"x":false true}','json');
+SELECT * FROM pg_input_error_info('{"x": [1','jsonb');
+SELECT * FROM pg_input_error_info('1.3ex100','json');
+SELECT * FROM pg_input_error_info('01','jsonb');
+SELECT * FROM pg_input_error_info('"abc','json');
+SELECT * FROM pg_input_error_info('"\v"','jsonb');
+SELECT * FROM pg_input_error_info('true false','json');
+SELECT * FROM pg_input_error_info('{"你好": 1, 世界: 2}','json');
+SELECT pg_input_is_valid('[null,{"a":-1.7e+5}]','json') AS valid;

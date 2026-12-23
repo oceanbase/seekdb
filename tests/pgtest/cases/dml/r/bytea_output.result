@@ -1,0 +1,14 @@
+bytea_output
+hex
+v	cast_value	combined
+\x41005cff097f	\x41005cff097f	=\x41005cff097f
+v	cast_value	combined
+A\000\\\377\011\177	A\000\\\377\011\177	=A\000\\\377\011\177
+data	fixed
+a\012 b	610a2062
+v	cast_value	combined
+\x41005cff097f	\x41005cff097f	=\x41005cff097f
+value
+A\000\\\377\011\177
+bytea_output
+hex

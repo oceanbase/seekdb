@@ -1,0 +1,8 @@
+--disable_query_log
+create temp table items (id int, rank_no int, note text);
+insert into items select i, case when i%17=0 then null else i%23 end, i::text from generate_series(1,500) i;
+select * from (select id,note from items order by rank_no desc nulls last,id desc) s limit 4 offset 3;
+select * from (select id,note from items order by rank_no nulls first,id) s where id>400 limit 4;
+select rank_no,count(*) from (select * from items order by rank_no fetch first 3 rows with ties) s group by rank_no;
+select id,note from (select * from items where rank_no>=10 order by note desc, id) s limit 3;
+select id from items order by rank_no, id limit 1 offset 100;

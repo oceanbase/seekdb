@@ -1,0 +1,10 @@
+k	bucket	label	note
+1	2	a	x
+1	2	d	x
+2	2	e	y
+k	bucket	label	note
+1	2	a	x
+1	2	d	x
+k	count	min
+1	502	x
+2	501	y

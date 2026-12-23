@@ -1,0 +1,16 @@
+--disable_query_log
+create temp table oa(i int);
+insert into oa values (1),(2);
+--error 42803
+select avg((select sum(a.i) from oa b)) from oa a;
+select sum((select max(c.i) from oa c)) from oa a;
+--error 42803
+select avg((select avg(b.i order by (select avg(a.i) from oa c)) from oa b)) from oa a;
+select avg((select avg(b.i order by (select avg(c.i) from oa c)) from oa b)) from oa a;
+--error 42803
+select count((select sum((select avg(a.i) from oa c)) from oa b)) from oa a;
+--error 42803
+select max((select avg(a.i))) from oa a;
+select sum((select avg(a.i + b.i) from oa b)) from oa a;
+select sum((select a.i + 1)) from oa a;
+select sum((select max(b.i) from oa b where b.i=a.i)) from oa a;

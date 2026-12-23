@@ -1,0 +1,21 @@
+--disable_query_log
+begin;
+create table people(id int primary key);
+create table ticket(id int primary key,
+ worker int references people on update cascade on delete set null,
+ reviewer int references people on update cascade on delete set null,
+ owner_id int references people on update cascade on delete set null);
+insert into people values(1),(2);
+insert into ticket values(10,1,1,1),(20,2,2,null),(30,1,2,2);
+update people set id=4 where id=1;
+select * from ticket order by id;
+delete from people where id=2;
+select * from ticket order by id;
+create table tree_node(id int primary key, parent_id int references tree_node on update cascade on delete cascade);
+insert into tree_node values(1,1),(2,1);
+update tree_node set id=3 where id=1;
+update tree_node set id=4 where id=3;
+select * from tree_node order by id;
+delete from tree_node where id=4;
+select count(*) from tree_node;
+rollback;

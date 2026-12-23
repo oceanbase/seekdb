@@ -1,0 +1,5 @@
+name	parameter_types	result_types
+find_row	{integer,"double precision"}	{name,"double precision"}
+write_row	{integer,name}	NULL
+label	score
+bar	4.5

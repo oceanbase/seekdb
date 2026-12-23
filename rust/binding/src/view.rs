@@ -22,7 +22,7 @@ use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
     sources::{check_table_alias, query_output_column}, BindingCatalog, RangeTableEntry,
     Query, RelationRef, Expr, OrderParameter, BindingContext, QueryUse, RelationIndex,
-    ScopedTable, SourceName, ColumnRef,
+    SourceName, ColumnRef,
 };
 
 struct StoredDefinition {
@@ -146,7 +146,7 @@ impl<'sql> ViewScope<'_, 'sql> {
 pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     source: SourceName<'sql>,
     view: View,
-    scope: &mut Vec<ScopedTable<'sql>>,
+    scope: &mut crate::RangeTable<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
@@ -170,6 +170,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         ancestor = parent.parent;
     }
     let table = RelationRef {
+        returning_image: false,
         only: source.only,
         id: view.id,
         version: view.version,
@@ -178,9 +179,10 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         alias: source.alias.map(std::borrow::Cow::Borrowed),
         schema_explicit: source.schema_explicit,
         index_hints: source.index_hints,
-        sampling: source.sampling,
+        sampling: source.sampling.map(query::SampleClause::Fixed),
         snapshot: None,
         partitions: None,
+        column_labels: None,
     };
     let Some(definition) = definitions.read(view) else {
         return Ok(None);
@@ -223,13 +225,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     let Some(columns) = columns.collect::<Option<Vec<_>>>() else {
         return Ok(None);
     };
-    let id = RelationIndex(scope.len());
-    scope.push(ScopedTable {
-        id,
-        relation: RangeTableEntry::View { table, query: Box::new(query) },
-        columns,
-        has_triggers: false,
-        null_extended: false,
-    });
+    let id = scope.register(RangeTableEntry::View { table, query: Box::new(query) },
+        columns);
     Ok(Some(id))
 }

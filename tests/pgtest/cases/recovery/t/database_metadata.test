@@ -1,0 +1,78 @@
+--disable_query_log
+CREATE DATABASE ledger_a;
+CREATE DATABASE ledger_b;
+--let $a = `SELECT oid FROM pg_database WHERE datname='ledger_a'`
+--connect (first,,,,ledger_a)
+CREATE TABLE entries(v boolean);
+CREATE SEQUENCE tickets START 100;
+CREATE TABLE receipts(id bigint GENERATED ALWAYS AS IDENTITY (START 10));
+--let $objects = query_digest("SELECT oid,relfilenode FROM pg_class WHERE relname IN ('entries','tickets','receipts','receipts_id_seq') ORDER BY oid")
+SELECT count(*) AS exposed_metadata FROM pg_class WHERE relfilenode=1;
+SELECT relname,relfilenode FROM pg_class WHERE relkind='S' ORDER BY relname;
+INSERT INTO entries VALUES (true);
+--let $id_a = `SELECT _rowid FROM entries`
+INSERT INTO receipts DEFAULT VALUES RETURNING id;
+SELECT nextval('tickets') AS ticket;
+--connect (second,,,,ledger_b)
+-- Deliberately reuse the local table IDs for different physical layouts.
+CREATE TABLE entries(v bigint);
+CREATE SEQUENCE tickets START 900;
+CREATE TABLE receipts(id bigint GENERATED ALWAYS AS IDENTITY (START 70));
+if ($objects != query_digest("SELECT oid,relfilenode FROM pg_class WHERE relname IN ('entries','tickets','receipts','receipts_id_seq') ORDER BY oid")) {
+  --die expected matching local identifiers in newly created databases
+}
+INSERT INTO entries VALUES (420);
+--let $id_b = `SELECT _rowid FROM entries`
+INSERT INTO receipts DEFAULT VALUES RETURNING id;
+SELECT nextval('tickets') AS ticket;
+--switch first
+SELECT nextval('tickets') AS ticket;
+ALTER SEQUENCE tickets RESTART WITH 102;
+BEGIN;
+ALTER TABLE entries ADD COLUMN tmp text;
+ALTER SEQUENCE tickets RESTART WITH 5000;
+ROLLBACK;
+--switch second
+ALTER TABLE entries ADD COLUMN ok boolean DEFAULT true;
+SELECT nextval('tickets') AS ticket;
+--switch default
+--error 55006
+DROP DATABASE ledger_b;
+--kill
+--start
+--connect (a_after,,,,ledger_a)
+--eval SELECT _rowid=$id_a AS stable,* FROM entries
+SELECT nextval('tickets') = 102 AS own_counter;
+INSERT INTO receipts DEFAULT VALUES RETURNING id > 10 AS advanced;
+--disconnect a_after
+--connect (b_after,,,,ledger_b)
+--eval SELECT _rowid=$id_b AS stable,* FROM entries
+SELECT nextval('tickets') > 901 AS advanced;
+INSERT INTO receipts DEFAULT VALUES RETURNING id > 70 AS advanced;
+--switch default
+DROP DATABASE ledger_a;
+CREATE DATABASE ledger_a;
+if ($a == `SELECT oid FROM pg_database WHERE datname='ledger_a'`) {
+  --die database recreation reused the old identity
+}
+--connect (replacement,,,,ledger_a)
+SELECT count(*) AS leftovers FROM pg_class WHERE relname IN ('entries','tickets','receipts','receipts_id_seq');
+CREATE TABLE entries(v int);
+CREATE SEQUENCE tickets START 7;
+INSERT INTO entries VALUES (8);
+SELECT nextval('tickets') AS ticket;
+--kill
+--start
+--connect (last_a,,,,ledger_a)
+SELECT * FROM entries;
+--disconnect last_a
+--connect (last_b,,,,ledger_b)
+--eval SELECT _rowid=$id_b AS stable,* FROM entries
+SELECT count(DISTINCT id) AS ids FROM receipts;
+--disconnect last_b
+--switch default
+DROP DATABASE ledger_a;
+DROP DATABASE ledger_b;
+--kill
+--start
+SELECT count(*) AS dropped FROM pg_database WHERE datname IN ('ledger_a','ledger_b');

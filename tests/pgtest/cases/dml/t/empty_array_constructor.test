@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT ARRAY[]::int[] AS numbers,ARRAY[ ]::uuid[] AS ids,CAST(ARRAY[] AS text[]) AS labels;
+SELECT cardinality(ARRAY[]::bigint[]) AS size,ARRAY[]::int[] IS NULL AS missing;
+SELECT ARRAY[1,2]::int[] AS nonempty,ARRAY[]::text[] || ARRAY['z'] AS joined;
+CREATE TABLE grouped_items(id int PRIMARY KEY,items uuid[]);
+INSERT INTO grouped_items VALUES(1,ARRAY[]::uuid[]),(2,NULL);
+SELECT id,items,COALESCE(items,ARRAY[]::uuid[]) AS normalized FROM grouped_items ORDER BY id;
+DROP TABLE grouped_items;
+--error 42P18
+SELECT ARRAY[];
+--error 42P18
+SELECT ARRAY[]::int;

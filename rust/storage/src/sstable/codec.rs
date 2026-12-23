@@ -20,7 +20,7 @@ use crate::sstable::micro_block::{
     Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, Projection, Result,
     WriterConfig,
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Bound};
 use storage_row::{Layout, StorageType};
 
 const MAGIC: &[u8; 4] = b"SBC1";
@@ -155,11 +155,39 @@ pub enum Micro<'a> {
     },
 }
 
+/// Narrow the payload projection before decoding non-key columns. Keep both
+/// physical endpoints for macro-index validation. The row cursor enforces
+/// the exact range for both flat and encoded blocks before emitting rows.
+fn projection_rows(block: &Block<'_>, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> Result<Vec<u32>> {
+    let count = block.row_count();
+    if count < 4 || matches!(bounds, (Bound::Unbounded, Bound::Unbounded)) {
+        return Ok((0..count as u32).collect());
+    }
+    let range = crate::sstable::micro_block::RowRange::new(0, count)?;
+    let find = |key: &[u8], lower| {
+        block.find_rowkey_bound_by::<Error>(1, lower, range, |row| Ok(key.cmp(row.get(0)?.bytes()?)))
+            .map(|bound| bound.row as u32)
+    };
+    let first = match bounds.0 {
+        Bound::Included(key) => find(key, true)?,
+        Bound::Excluded(key) => find(key, false)?,
+        Bound::Unbounded => 0,
+    };
+    let end = match bounds.1 {
+        Bound::Included(key) => find(key, false)?,
+        Bound::Excluded(key) => find(key, true)?,
+        Bound::Unbounded => count as u32,
+    };
+    let last = count as u32 - 1;
+    Ok(std::iter::once(0).chain(first.max(1)..end.min(last)).chain([last]).collect())
+}
+
 impl<'a> Micro<'a> {
-    pub(crate) fn open(
+    pub(super) fn open(
         bytes: &'a [u8],
         scratch: &'a mut Vec<u8>,
         selected: Option<&[u32]>,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
     ) -> Result<Self> {
         if !bytes.starts_with(MAGIC) {
             return FlatBlock::new(bytes).map(Self::Flat);
@@ -196,7 +224,7 @@ impl<'a> Micro<'a> {
         }
         let columns =
             selected.map_or_else(|| (0..width as u32).collect::<Vec<_>>(), |ids| ids.to_vec());
-        let rows = (0..block.row_count() as u32).collect::<Vec<_>>();
+        let rows = projection_rows(&block, bounds)?;
         let data = block.project(&rows, &columns)?;
         Ok(Self::Encoded {
             width,
@@ -226,5 +254,40 @@ impl<'a> Micro<'a> {
                     .map_err(|_| Error::InvalidArgument)?,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+
+    #[test]
+    fn encoded_projection_keeps_endpoints_and_only_matching_interior_rows() {
+        let mut config = WriterConfig::new(vec![ColumnSpec::variable(22); 3], 1);
+        config.row_store_type = RowStoreType::Encoding;
+        let mut writer = BlockWriter::new(config).unwrap();
+        for id in 0u8..64 {
+            let key = [id / 2];
+            let payload = [id];
+            let row = [BorrowedDatum::Bytes(&key), BorrowedDatum::Bytes(&[0]), BorrowedDatum::Bytes(&payload)];
+            assert!(!writer.append_borrowed_row(&row).unwrap().is_full);
+        }
+        let raw = writer.finish().unwrap();
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend([1, Compression::Off as u8]);
+        bytes.extend((raw.len() as u32).to_le_bytes());
+        bytes.extend(raw);
+        let read = |lo: Bound<&[u8]>, hi: Bound<&[u8]>| {
+            let mut scratch = Vec::new();
+            let micro = Micro::open(&bytes, &mut scratch, Some(&[0, 2]), (lo, hi)).unwrap();
+            (0..micro.row_count()).map(|i| micro.cell(i, 2).unwrap().bytes().unwrap()[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(read(Included(&[7]), Included(&[7])), [0, 14, 15, 63]);
+        assert_eq!(read(Excluded(&[7]), Excluded(&[9])), [0, 16, 17, 63]);
+        assert_eq!(read(Unbounded, Excluded(&[1])), [0, 1, 63]);
+        assert_eq!(read(Included(&[31]), Unbounded), [0, 62, 63]);
+        assert_eq!(read(Included(&[32]), Unbounded), [0, 63]);
+        assert_eq!(read(Unbounded, Unbounded), (0..64).collect::<Vec<_>>());
     }
 }

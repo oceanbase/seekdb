@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT message,sql_error_code FROM pg_input_error_info('{4,"abc"}', 'int4[]');
+SELECT message,sql_error_code FROM pg_input_error_info('{3,32768}', 'int2[]');
+SELECT '1.250e2'::numeric AS a, '-0.03E-2'::numeric AS b, '+00120e1'::numeric AS c, '3.141e-1'::numeric(4,3) AS d;
+SELECT message,sql_error_code FROM pg_input_error_info('-4.8e999999', 'numeric');
+SELECT message,detail,sql_error_code FROM pg_input_error_info('999.999', 'numeric(5,2)');
+SELECT message,detail,sql_error_code FROM pg_input_error_info('1.2', 'numeric(2,2)');
+CREATE DOMAIN soft_divisor AS numeric CHECK(10 / value > 1);
+SELECT message,sql_error_code FROM pg_input_error_info('11', 'soft_divisor');
+--error 22012
+SELECT * FROM pg_input_error_info('0', 'soft_divisor');
+DROP DOMAIN soft_divisor;

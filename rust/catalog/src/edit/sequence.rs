@@ -14,14 +14,8 @@
 
 use super::*;
 use crate::{DependencyKind, ObjectAddress};
+use catalog_storage::SequenceKey;
 use catalog_types::column_history::{ColumnKind, SequenceChanges, SequenceOptions};
-
-pub struct SequenceReplacement {
-    pub previous: TabletId,
-    pub replacement: TabletId,
-    pub value: i64,
-    pub called: bool,
-}
 
 impl CatalogEdit<'_> {
     fn lock_counter_relation(&self, relation: &Class) -> Result<(), Error> {
@@ -48,21 +42,20 @@ impl CatalogEdit<'_> {
         owner: Oid,
         persistence: &str,
         original_columns: i64,
-    ) -> Result<Vec<SequenceReplacement>, Error> {
+    ) -> Result<(), Error> {
         let w = self.writer();
         let mut sequences = w.read.owned_sequences_through(
             ObjectAddress::relation(owner), original_columns,
         )?;
         sequences.sort_unstable_by_key(|seq| seq.oid);
-        let mut replacements = Vec::new();
         for class in sequences {
             if class.relpersistence == persistence {
                 continue;
             }
             self.lock_counter_relation(&class)?;
-            replacements.push(self.copy_counter(class, persistence)?);
+            self.copy_counter(class, persistence)?;
         }
-        Ok(replacements)
+        Ok(())
     }
 
     pub fn stage_sequence_persistence(
@@ -96,9 +89,9 @@ impl CatalogEdit<'_> {
         if owner.is_some() && width != old_width {
             return Err(Error::UnsupportedConstraint);
         }
-        let replacement = self.revise_counter(class, before, width, std::slice::from_ref(changes))?;
-        let table = owner.map(|owner| self.publish_table_revision(&owner, &owner.relpersistence)).transpose()?;
-        Ok(PersistenceChange { table, sequences: vec![replacement] })
+        self.revise_counter(class, before, width, std::slice::from_ref(changes))?;
+        let table = owner.map(|owner| self.publish_column_revision(owner)).transpose()?.flatten();
+        Ok(PersistenceChange { table })
     }
 
     /// Both ALTER SEQUENCE and ALTER COLUMN ... SET operate on the last
@@ -109,14 +102,13 @@ impl CatalogEdit<'_> {
         before: Sequence,
         width: sql_types::IntegerWidth,
         changes: &[SequenceChanges],
-    ) -> Result<SequenceReplacement, Error> {
+    ) -> Result<(), Error> {
         let w = self.writer();
         let mut options = before.specification();
-        let mut called = false;
-        if let Some(position) = self.tx.sequence_position(class.root(w.read.db)?)? {
-            options.first = position.value;
-            called = position.called;
-        }
+        let position = self.tx.allocation_position(class.sequence_key(w.read.db)?)?
+            .ok_or(Error::InvalidCatalog)?;
+        options.first = position.value;
+        let mut called = position.called;
         let mut old = ColumnKind::Signed(before.seqtypid.sql_type().integer_width().ok_or(Error::InvalidCatalog)?);
         let target = ColumnKind::Signed(width);
         let convert = SequenceChanges::default();
@@ -157,6 +149,16 @@ impl CatalogEdit<'_> {
         Ok(if let Some(edge) = identity {
             let owner = read.require::<Class>(edge.refobjid)?;
             self.lock_counter_relation(&owner)?;
+            if owner.relkind == "p" {
+                // Direct inserts use the leaf descriptor, which embeds the
+                // parent's identity counter. Fence and invalidate it too.
+                let family = self.lock_hierarchy(
+                    owner.clone(), catalog_storage::ObjectLockMode::AccessExclusive,
+                )?;
+                for child in family.iter().skip(1) {
+                    self.writer().invalidate_relation(child.oid)?;
+                }
+            }
             Some(owner)
         } else {
             None
@@ -174,30 +176,25 @@ impl CatalogEdit<'_> {
         if class.relpersistence == persistence {
             return Ok(PersistenceChange::default());
         }
-        let table = owner
-            .map(|owner| self.publish_table_revision(&owner, &owner.relpersistence))
-            .transpose()?;
-        let counter = self.copy_counter(class, persistence)?;
-        Ok(PersistenceChange {
-            table,
-            sequences: vec![counter],
-        })
+        let table = owner.map(|owner| self.publish_column_revision(owner)).transpose()?.flatten();
+        self.copy_counter(class, persistence)?;
+        Ok(PersistenceChange { table })
     }
 
-    fn copy_counter(&self, class: Class, persistence: &str) -> Result<SequenceReplacement, Error> {
+    fn copy_counter(&self, class: Class, persistence: &str) -> Result<(), Error> {
         let w = self.writer();
-        let position = self.tx.sequence_position(class.root(w.read.db)?)?;
+        let position = self.tx.allocation_position(class.sequence_key(w.read.db)?)?
+            .ok_or(Error::InvalidCatalog)?;
         let before = w.read.require::<Sequence>(class.oid)?;
-        let last_value = position.filter(|p| p.called).map(|p| p.value);
         let after = Sequence {
-            _first: position.map_or(before._first, |p| p.value),
-            _reset_called: i64::from(persistence == "u" && last_value.is_some()),
+            _first: position.value,
+            _reset_called: i64::from(persistence == "u" && position.called),
             ..before.clone()
         };
         if before != after {
             w.change(Some(&before), Some(&after))?;
         }
-        self.replace_counter(class, persistence, after._first, last_value.is_some())
+        self.replace_counter(class, persistence, after._first, position.called)
     }
 
     pub(super) fn lock_owned_sequences(
@@ -219,9 +216,9 @@ impl CatalogEdit<'_> {
 
     pub fn restart_truncated_sequences(
         &self, targets: &mut TruncateTargets,
-    ) -> Result<Vec<SequenceReplacement>, Error> {
+    ) -> Result<(), Error> {
         let w = self.writer();
-        targets.sequences.drain(..).map(|class| {
+        targets.sequences.drain(..).try_for_each(|class| {
             let before = w.read.require::<Sequence>(class.oid)?;
             if before._first != before.seqstart || before._reset_called != 0 {
                 let after = Sequence {
@@ -233,13 +230,13 @@ impl CatalogEdit<'_> {
             }
             let persistence = class.relpersistence.clone();
             self.replace_counter(class, &persistence, before.seqstart, false)
-        }).collect()
+        })
     }
 
     pub fn reset_unlogged_sequence(
         &self,
         name: TableName<'_>,
-    ) -> Result<SequenceReplacement, Error> {
+    ) -> Result<(), Error> {
         let class = self.lock_class(name, "S", catalog_storage::ObjectLockMode::AccessExclusive)?;
         if class.relpersistence != "u" {
             return Err(Error::InvalidCatalog);
@@ -254,33 +251,35 @@ impl CatalogEdit<'_> {
         persistence: &str,
         value: i64,
         called: bool,
-    ) -> Result<SequenceReplacement, Error> {
+    ) -> Result<(), Error> {
         let w = self.writer();
-        let previous = class.root(w.read.db)?;
-        let replacement = self.new_tablets(1)?[0];
+        let previous = class.sequence_key(w.read.db)?;
         let mut after = class.clone();
         after.relpersistence = persistence.into();
-        after.relfilenode = w.read.db.local_tablet(replacement)?;
+        // A transactional revision can repeat after a savepoint rollback.
+        // Session reservations survive rollback, so use a durable, never
+        // reused allocation even for two successive RESTARTs in one tx.
+        after._generation = i64::from(w.oid()?);
         after._revision = class._revision.checked_add(1).ok_or(Error::IdExhausted)?;
         w.change(Some(&class), Some(&after))?;
-        Ok(SequenceReplacement {
-            previous,
-            replacement,
-            value,
-            called,
-        })
+        // Generations replace the same metadata row. Retire the previous
+        // cache entry before installing its successor, never afterwards.
+        self.tx.remove_sequence(previous)?;
+        if !self.tx.initialize_sequence(after.sequence_key(w.read.db)?, value, called)? {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
     }
 
     /// Preserve sequence identity across type changes. RESTART atomically
-    /// swaps the counter root, so a rollback restores the previous position.
+    /// swaps the counter generation, so a rollback restores the previous position.
     pub fn revise_identities(
         &self,
         target: ColumnTarget<'_>,
         schema: &VersionedColumns,
         changes: &std::collections::BTreeMap<Oid, Vec<SequenceChanges>>,
-    ) -> Result<(Vec<ObjectAddress>, Vec<SequenceReplacement>), Error> {
+    ) -> Result<Vec<ObjectAddress>, Error> {
         let mut released = Vec::new();
-        let mut replacements = Vec::new();
         let w = self.writer();
         let before = target
             .schema()
@@ -314,9 +313,9 @@ impl CatalogEdit<'_> {
                 let before = w.read.require::<Sequence>(id)?;
                 let width = new.definition.sql_type.as_ref()
                     .and_then(|ty| ty.integer_width()).ok_or(Error::InvalidCatalog)?;
-                replacements.push(self.revise_counter(
+                self.revise_counter(
                     seq, before, width, settings.map_or(&[], Vec::as_slice),
-                )?);
+                )?;
                 continue;
             }
             // Release the internal edge before asking the dependency planner
@@ -331,7 +330,7 @@ impl CatalogEdit<'_> {
             w.remove(&dep)?;
             released.push(ObjectAddress::relation(id));
         }
-        Ok((released, replacements))
+        Ok(released)
     }
 
     /// The parent catalog records have been staged before the leaf rewrite.
@@ -362,7 +361,6 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         schema: &VersionedColumns,
-        tablets: &[TabletId],
     ) -> Result<Vec<(u64, crate::SequenceCounter)>, Error> {
         let mut created = Vec::new();
         let w = self.writer();
@@ -374,7 +372,6 @@ impl CatalogEdit<'_> {
             .read
             .class(name.table, namespace)?
             .ok_or(Error::TableNotFound)?;
-        let mut roots = tablets.iter();
         for (index, column) in schema
             .columns
             .iter()
@@ -391,28 +388,23 @@ impl CatalogEdit<'_> {
             let column_name = std::str::from_utf8(&def.name).map_err(|_| Error::InvalidCatalog)?;
             let base = format!("{}_{}_seq", table.relname, column_name);
             let name = w.object_name(&table, &base, true, NameScope::Relation)?;
-            let tablet = *roots.next().ok_or(Error::InvalidCatalog)?;
-            let oid = w.insert_sequence(
+            let key = w.insert_sequence(
                 table.relowner,
                 namespace,
                 &name,
-                tablet,
                 &table.relpersistence,
                 def.sql_type.clone().ok_or(Error::InvalidCatalog)?.oid(),
                 identity.options,
             )?;
             created.push((
                 def.storage.id,
-                crate::SequenceCounter::new(oid, name, tablet, identity.options, table.relpersistence == "t"),
+                crate::SequenceCounter::new(key, name, identity.options, table.relpersistence == "t"),
             ));
             w.record_dependency(
-                ObjectAddress::relation(oid),
+                ObjectAddress::relation(Oid(key.oid)),
                 ObjectAddress::column(table.oid, (index + 1).try_into()?)?,
                 DependencyKind::Internal,
             )?;
-        }
-        if roots.next().is_some() {
-            return Err(Error::InvalidCatalog);
         }
         Ok(created)
     }
@@ -530,7 +522,6 @@ impl CatalogEdit<'_> {
     pub fn stage_sequence(
         &self,
         name: TableName<'_>,
-        tablet: TabletId,
         ty: Oid,
         options: SequenceOptions,
         unlogged: bool,
@@ -540,15 +531,15 @@ impl CatalogEdit<'_> {
             .read
             .namespace(name.schema)?
             .ok_or(Error::SchemaNotFound)?;
-        w.insert_sequence(
+        let key = w.insert_sequence(
             self.actor,
             ns,
             name.table,
-            tablet,
             if temporary_schema(name.schema) { "t" } else if unlogged { "u" } else { "p" },
             ty,
             options,
-        )
+        )?;
+        Ok(Oid(key.oid))
     }
 
     pub fn lock_sequence_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
@@ -563,21 +554,23 @@ impl Writer<'_> {
         owner: Oid,
         namespace: Oid,
         name: &str,
-        tablet: TabletId,
         persistence: &str,
         ty: Oid,
         options: SequenceOptions,
-    ) -> Result<Oid, Error> {
+    ) -> Result<SequenceKey, Error> {
         let oid = self.oid()?;
         let mut class = Class::relation(
             oid,
             name,
             namespace,
-            self.read.db.local_tablet(tablet)?,
+            LocalTabletId(0),
             "S",
             Oid::INVALID,
             3,
         );
+        // Creation already acquired a fresh, non-transactional generation.
+        class._generation = i64::from(oid);
+        let key = class.sequence_key(self.read.db)?;
         class.relowner = owner;
         class.relpersistence = persistence.into();
         let sequence = Sequence {
@@ -594,7 +587,7 @@ impl Writer<'_> {
         };
         self.insert_with_defaults(&class, class.relnamespace)?;
         self.insert(&sequence)?;
-        if !self.tx.initialize_sequence(tablet, options.first, false)? {
+        if !self.tx.initialize_sequence(key, options.first, false)? {
             return Err(Error::InvalidCatalog);
         }
         for attr in class.system_attributes().chain(sequence.attributes()?) {
@@ -605,6 +598,6 @@ impl Writer<'_> {
             ObjectAddress::namespace(namespace),
             DependencyKind::Normal,
         )?;
-        Ok(oid)
+        Ok(key)
     }
 }

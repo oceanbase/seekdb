@@ -1,0 +1,19 @@
+--disable_query_log
+set extra_float_digits=-1;
+select n, sinh(n),cosh(n),tanh(n),asinh(n),acosh(n) from (values (1::float8),(2),('Infinity'::float8),('NaN'::float8)) t(n);
+select v,gamma(v),lgamma(v),erf(v),erfc(v) from (values (0.5),(1),(5),('Infinity'::float8),('NaN'::float8)) t(v);
+select atanh('1'::float8),atanh('-1'::float8),exp('-infinity'::float8),ln('Infinity'::float8);
+select v,sind(v),cosd(v),tand(v),cotd(v) from (values ((-90)::float8),(30),(45),(90),(135),(180),(270),(360)) t(v);
+select asind(0.5::float8),acosd((-0.5)::float8),atand(1::float8),atan2d(0::float8,(-1)::float8);
+select 1.25::numeric union all select '-Infinity'::real;
+--error 2201E
+select ln(0::float8);
+--error 2201E
+select ln((-2)::float8);
+--error 22003
+select atanh(2::float8);
+--error 22003
+select gamma((-1)::float8);
+--error 22003
+select exp((-1000)::float8);
+reset extra_float_digits;

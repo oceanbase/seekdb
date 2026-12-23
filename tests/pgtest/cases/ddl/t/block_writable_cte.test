@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE queue_totals(k int PRIMARY KEY,n int);
+INSERT INTO queue_totals VALUES(1,11),(2,22);
+--delimiter //
+CREATE FUNCTION refresh_totals(p int) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE
+  affected bigint;
+BEGIN
+  WITH dirty AS (SELECT k FROM queue_totals UNION SELECT 3 AS k),
+  active AS (SELECT k FROM dirty WHERE k>=p),
+  stored AS (
+    INSERT INTO queue_totals AS q(k,n) SELECT k,k*10 FROM active
+    ON CONFLICT(k) DO UPDATE SET n=excluded.n RETURNING 1
+  ),
+  removed AS (
+    DELETE FROM queue_totals t USING dirty d
+    WHERE d.k=t.k AND NOT EXISTS (SELECT 1 FROM active a WHERE a.k=d.k)
+    RETURNING 1
+  )
+  SELECT (SELECT count(*) FROM stored) + (SELECT count(*) FROM removed) INTO affected;
+  RETURN affected;
+END $$//
+--delimiter ;
+SELECT refresh_totals(2) AS affected;
+SELECT * FROM queue_totals ORDER BY k;
+SELECT refresh_totals(4) AS affected;
+SELECT count(*) AS remaining FROM queue_totals;
+DROP FUNCTION refresh_totals(int);
+DROP TABLE queue_totals;

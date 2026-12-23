@@ -1,0 +1,23 @@
+?column?	id	login
+allowed	1	alice
+allowed	2	bob
+QUERY PLAN
+[{"Plan":{"Inner Unique":true,"Join Type":"Inner","Node Type":"Nested Loop","Output":["a.login","b.id"],"Plans":[{"Alias":"a","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"accounts","Schema":"public"},{"Alias":"b","Index Cond":"(b.id = a.id)","Index Name":"accounts_pkey","Node Type":"Index Scan","Parent Relationship":"Inner","Relation Name":"accounts","Scan Direction":"Forward","Schema":"public"}]}}]
+QUERY PLAN
+Nested Loop (actual rows=2.00 loops=1)
+  Output: a.login, b.id
+  Inner Unique: true
+  ->  Seq Scan on public.accounts a (actual rows=2.00 loops=1)
+  ->  Index Scan using accounts_pkey on public.accounts b (actual rows=1.00 loops=2)
+        Index Cond: (b.id = a.id)
+QUERY PLAN
+[{"Plan":{"Alias":"directory","Node Type":"Seq Scan","Output":["directory.id","directory.login"],"Relation Name":"accounts","Schema":"public"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"accounts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["login"],"Parallel Aware":false,"Plans":[{"Alias":"accounts","Filter":"(accounts.id = 1)","Node Type":"Primary Key Lookup","Output":["'edited'::text","id"],"Parent Relationship":"Outer","Relation Name":"accounts","Schema":"public"}],"Relation Name":"accounts","Schema":"public"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"accounts","Filter":"(accounts.id = $1)","Node Type":"Primary Key Lookup","Output":["accounts.login"],"Relation Name":"accounts","Schema":"public"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"directory","Node Type":"Seq Scan","Output":["directory.login"],"Relation Name":"accounts","Schema":"public"}}]
+?column?	id	login
+final	1	alice
+final	2	bob

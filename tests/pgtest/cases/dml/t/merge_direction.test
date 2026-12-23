@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE ml (a int, n int);
+CREATE TEMP TABLE mr (b int, c int);
+INSERT INTO ml VALUES (2,4),(2,4),(1,0),(0,1),(NULL,2);
+INSERT INTO mr VALUES (2,4),(2,4),(1,1),(1,NULL),(NULL,2),(2,2),(3,1);
+SELECT * FROM ml FULL JOIN (SELECT * FROM mr ORDER BY b DESC,c) s ON a=b AND n=c ORDER BY 1,2,3,4;
+SELECT * FROM ml FULL JOIN (SELECT * FROM mr ORDER BY b DESC,c) s ON a=b AND a=c ORDER BY 1,2,3,4;
+SELECT * FROM ml FULL JOIN (SELECT * FROM mr ORDER BY b DESC NULLS LAST,c NULLS FIRST) s ON b=a AND c=n ORDER BY 1,2,3,4;
+SELECT count(*),count(a),count(b) FROM ml FULL JOIN (SELECT * FROM mr ORDER BY b DESC,c) s ON a=b AND n=c;

@@ -1,0 +1,9 @@
+--disable_query_log
+select array_sort('{10,2,1,null,8}'::int[]),array_sort('[0:3]={2,-1,NULL,4}'::int[],true,false);
+select array_sort('[-2:0][20:21]={{1,2},{10,20},{1,-4}}'::int[]),array_sort(array[[2,4],[2,1],[6,5]],true);
+select array_sort(array[1.100,1.09,1.11,1.101,0.03]),array_sort('{1,NaN,Null,-Infinity,0}'::float8[],true);
+select array_sort(array['foo','bar','ABC','x'] collate "C");
+select array_sort(array['1 4'::int2vector,'1 2'::int2vector]);
+--error 0A000
+select array_sort('{1,2}'::xid[]);
+select array_sort('{1}'::xid[]);

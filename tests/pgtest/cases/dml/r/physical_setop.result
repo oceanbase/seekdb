@@ -1,0 +1,62 @@
+QUERY PLAN
+HashSetOp Except All
+  ->  Append
+        ->  Seq Scan on set_right
+        ->  Seq Scan on set_left
+QUERY PLAN
+[{"Plan":{"Command":"Except All","Node Type":"SetOp","Plans":[{"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Alias":"set_right","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"set_right"},{"Alias":"set_left","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"set_left"}]}],"Strategy":"Hashed"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Command":"Except All","Node Type":"SetOp","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"set_right","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"set_right"},{"Actual Loops":1,"Actual Rows":5.0,"Alias":"set_left","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"set_left"}]}],"Strategy":"Hashed"}}]
+k
+1
+2
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Command":"Intersect All","Node Type":"SetOp","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Alias":"set_left","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"set_left"},{"Actual Loops":1,"Actual Rows":4.0,"Alias":"set_right","Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"set_right"}]}],"Strategy":"Hashed"}}]
+k
+1
+1
+NULL
+QUERY PLAN
+SetOp Intersect All
+  ->  Merge Append
+        Sort Key: set_left.k
+        ->  Sort
+              Sort Key: set_left.k
+              ->  Seq Scan on set_left
+        ->  Sort
+              Sort Key: set_right.v
+              ->  Seq Scan on set_right
+QUERY PLAN
+SetOp Intersect All (actual rows=3.00 loops=1)
+  ->  Merge Append (actual rows=9.00 loops=1)
+        Sort Key: set_left.k
+        ->  Sort (actual rows=5.00 loops=1)
+              Sort Key: set_left.k
+              Sort Method: heapsort  Memory: 1kB
+              ->  Seq Scan on set_left (actual rows=5.00 loops=1)
+        ->  Sort (actual rows=4.00 loops=1)
+              Sort Key: set_right.v
+              Sort Method: heapsort  Memory: 1kB
+              ->  Seq Scan on set_right (actual rows=4.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Command":"Intersect All","Node Type":"SetOp","Plans":[{"Node Type":"Merge Append","Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Parent Relationship":"Member","Plans":[{"Alias":"set_left","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"set_left"}],"Sort Key":["set_left.k"]},{"Node Type":"Sort","Parent Relationship":"Member","Plans":[{"Alias":"set_right","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"set_right"}],"Sort Key":["set_right.v"]}],"Sort Key":["set_left.k"]}],"Strategy":"Sorted"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Command":"Intersect All","Node Type":"SetOp","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Merge Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Node Type":"Sort","Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Alias":"set_left","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"set_left"}],"Sort Key":["set_left.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"set_right","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"set_right"}],"Sort Key":["set_right.v"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}],"Sort Key":["set_left.k"]}],"Strategy":"Sorted"}}]
+k
+1
+1
+NULL
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Command":"Except","Node Type":"SetOp","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Merge Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Node Type":"Sort","Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":5.0,"Alias":"set_left","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"set_left"}],"Sort Key":["set_left.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Parent Relationship":"Member","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"set_right","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"set_right"}],"Sort Key":["set_right.v"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}],"Sort Key":["set_left.k"]}],"Strategy":"Sorted"}}]
+k
+2
+QUERY PLAN
+Values Scan on stuff
+  Filter: (stuff.id > 1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Alias":"stuff","Filter":"(stuff.id > 1)","Node Type":"Values Scan","Rows Removed by Filter":1.0}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"stuff","Node Type":"Values Scan","Parent Relationship":"Outer"}],"Sort Key":["stuff.id"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+id
+2
+3

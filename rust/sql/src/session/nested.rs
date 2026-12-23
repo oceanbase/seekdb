@@ -1,0 +1,457 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Reentrant SQL borrows the caller's transaction. Only the current inner
+//! statement may be retried. Its changes to constraint modes and queued
+//! events are visible to callees and roll back with the failed attempt.
+use super::{compile_read, functions, Access, Parameters, QueryRows, Session, Transaction};
+use crate::rows::DeferredChecks;
+use crate::{QuerySource, WriteSource};
+use executor::ExecContext;
+use std::cell::RefCell;
+use std::num::NonZeroUsize;
+use std::time::Instant;
+use values::ScalarValue;
+
+/// DDL checks active commands, cursor bindings and deferred events
+/// without borrowing the rest of the owning session.
+#[derive(Default)]
+pub(crate) struct RelationActivity {
+    pub(super) cursors: RefCell<super::cursor::Portals>,
+    active: RefCell<Vec<catalog::Oid>>,
+    pub(crate) constraints: crate::rows::ConstraintEvents,
+}
+
+/// A user function may re-enter arbitrarily many commands. Keep the
+/// relation stack, never a borrow of the stack, across those calls.
+pub(crate) struct ActiveRelation<'a>(&'a RefCell<Vec<catalog::Oid>>);
+
+impl Drop for ActiveRelation<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().pop();
+    }
+}
+
+impl Session {
+    pub(crate) fn use_relation(&self, oid: catalog::Oid) -> ActiveRelation<'_> {
+        self.activity.active.borrow_mut().push(oid);
+        ActiveRelation(&self.activity.active)
+    }
+}
+
+impl ddl::RelationUse for RelationActivity {
+    fn is_active(&self, oid: catalog::Oid) -> bool {
+        self.active.borrow().contains(&oid) || self.cursors.borrow().uses(oid)
+    }
+
+    fn has_pending(&self, oid: catalog::Oid) -> bool {
+        self.constraints.contains(oid)
+    }
+}
+
+pub(super) struct NestedSql<'a> {
+    session: &'a Session,
+    tx: &'a Transaction,
+    control: ExecContext<'a>,
+    relations: &'a [crate::rows::CommonRows],
+    caller_snapshot: Option<&'a engine::Snapshot>,
+    settings: Option<&'a functions::AttemptSettings>,
+}
+
+impl<'a> NestedSql<'a> {
+    pub(super) fn new(session: &'a Session, tx: &'a Transaction, control: ExecContext<'a>) -> Self {
+        Self {
+            session,
+            tx,
+            control,
+            relations: &[],
+            caller_snapshot: None,
+            settings: None,
+        }
+    }
+
+    pub(super) fn with_relations(mut self, relations: &'a [crate::rows::CommonRows]) -> Self {
+        self.relations = relations;
+        self
+    }
+
+    pub(super) fn with_settings(mut self, settings: &'a functions::AttemptSettings) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    pub(super) fn with_snapshot(mut self, snapshot: Option<&'a engine::Snapshot>) -> Self {
+        self.caller_snapshot = snapshot;
+        self
+    }
+
+    pub(super) fn can_rebind(&self) -> bool {
+        self.caller_snapshot.is_none() && super::can_rebind_statement(self.tx.isolation(), false)
+    }
+
+    pub(super) fn statement<T>(
+        &self,
+        mut execute: impl FnMut(&Access<'_>, &mut DeferredChecks) -> error::Result<T>,
+    ) -> error::Result<(T, DeferredChecks)> {
+        let engine = self.session.instance.engine();
+        self.session
+            .nested_command
+            .set(self.session.nested_command.get().wrapping_add(1));
+        let mut waiting = None;
+        loop {
+            self.control.check()?;
+            let statement = engine.begin_statement(self.tx)?;
+            let mut read_version = None;
+            // Retried statements must see the caller's settings, without
+            // publishing changes from an abandoned attempt.
+            let initial = self.settings.and_then(|s| s.borrow().clone());
+            let changes = RefCell::new(initial.clone());
+            let attempt: error::Result<_> = self.session.activity.constraints.attempt(|| {
+                let mut access = self.session.access_for(Some(self.tx), Some(&statement))?;
+                if self.settings.is_some() {
+                    if let Some(settings) = initial.as_deref() {
+                        access.path = self.session.path_for(settings);
+                        access.settings = Some((self.session.config.as_ref(), settings));
+                    }
+                    access.statement_settings = Some(&changes);
+                }
+                if let Some(snapshot) = self.caller_snapshot {
+                    access.snapshot = snapshot.clone();
+                }
+                read_version = Some(access.snapshot.version());
+                access.transition_tables = self.relations;
+                let mut checks = DeferredChecks::default();
+                let value = execute(&access, &mut checks)?;
+                Ok((value, checks))
+            });
+            if let Err(cleanup) = engine.end_statement(self.tx, &statement, attempt.is_err()) {
+                // A deadlock victim or timed out transaction can already be
+                // gone. Preserve the cause through every enclosing command.
+                use error::transaction::Failure::{Deadlock, TimedOut};
+                return match &attempt {
+                    Err(e)
+                        if matches!(engine::transaction_failure(e), Some(Deadlock | TimedOut)) =>
+                    {
+                        attempt
+                    }
+                    _ => Err(cleanup.into()),
+                };
+            }
+            drop(statement);
+            match attempt {
+                Err(ref err) if err.is::<engine::RowConflict>() => {
+                    if let Some(engine::RowConflict(Some(watch))) = err.downcast_ref() {
+                        let started = *waiting.get_or_insert_with(Instant::now);
+                        let (limit, expired) = self.tx.wait_limit(started);
+                        let remaining = limit.saturating_sub(started.elapsed());
+                        if !self
+                            .tx
+                            .wait_interruptible(remaining, |timeout| watch.wait(timeout))?
+                        {
+                            return Err(expired.into());
+                        }
+                    }
+                }
+                Err(ref err)
+                    if self.can_rebind()
+                        && engine::transaction_failure(err)
+                            == Some(error::transaction::Failure::StaleWrite)
+                        && self.session.can_refresh_snapshot(read_version)? => {}
+                Ok(result) => {
+                    if let Some(settings) = self.settings {
+                        settings.replace(changes.into_inner());
+                    }
+                    return Ok(result);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Utility commands retain the caller's active relation and permissions.
+    /// Some commands stage several catalog operations under one savepoint.
+    pub(super) fn utility(
+        &self,
+        ddl: &super::ddl::Ddl<'_>,
+        command: crate::DdlStatement<'_>,
+        notices: &mut super::ddl::Notices,
+        settings: &mut Option<Box<variables::SessionSettings>>,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        use crate::DdlStatement::*;
+        self.control.check()?;
+        match &command {
+            CreateIndex(index) if index.concurrently => {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                    "CREATE INDEX CONCURRENTLY cannot be executed from a function",
+                )
+                .into());
+            }
+            Maintenance { vacuum: true, .. } => {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                    "VACUUM cannot be executed from a function or procedure",
+                )
+                .into());
+            }
+            Maintenance { vacuum: false, .. }
+            | CreateTable(_)
+            | CreatePartition { .. }
+            | CreateIndex(_)
+            | CreateAs { .. }
+            | CreateView { .. }
+            | AlterTable { .. }
+            | TruncateTable { .. }
+            | DropRelations { .. }
+            | CreateSequence { .. }
+            | AlterSequence { .. }
+            | Trigger(_)
+            | Function(..)
+            | Privileges(_)
+            | DatabaseOwner(..)
+            | RoleMembership(..)
+            | CreateEnum(..)
+            | CreateRange(..)
+            | CreateExtension { .. }
+            | DropExtension { .. }
+            | Comment(..)
+            | CommentDomain(..)
+            | CommentFunction(..)
+            | CreateDomain(..) => {}
+            _ => return Err(sql_error::unsupported()),
+        }
+        let mut checks = DeferredChecks::default();
+        self.session
+            .instance
+            .engine()
+            .with_savepoint(self.tx, || -> error::Result<()> {
+                self.session.stage_utility(
+                    ddl,
+                    command,
+                    notices,
+                    settings,
+                    &mut checks,
+                    self.relations,
+                )?;
+                Ok(())
+            })?;
+        pending.append(checks);
+        Ok(())
+    }
+
+    pub(super) fn set_constraints(
+        &self,
+        pending: &mut DeferredChecks,
+        names: &[crate::TableReference<'_>],
+        deferred: bool,
+    ) -> error::Result<()> {
+        let (generated, _) =
+            self.statement(|access, _| self.session.change_constraints(access, names, deferred))?;
+        pending.append(generated);
+        Ok(())
+    }
+
+    pub(super) fn write(
+        &self,
+        pending: &mut DeferredChecks,
+        write: WriteSource<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<(u64, Option<QueryRows>)> {
+        let (result, checks) = self.statement(|access, checks| {
+            let notice = |message| self.session.function_notice(message);
+            let mut writer = self
+                .session
+                .statement_writer(access, &notice, self.can_rebind())?;
+            self.session
+                .nested_write(access, &mut writer, self.control, checks, write, params)
+        })?;
+        pending.append(checks);
+        Ok(result)
+    }
+
+    pub(super) fn rule_write(
+        &self,
+        pending: &mut DeferredChecks,
+        write: WriteSource<'_>,
+    ) -> error::Result<(u64, Option<QueryRows>, super::write::CommandPlan)> {
+        let (result, checks) = self.statement(|access, checks| {
+            let notice = |message| self.session.function_notice(message);
+            let mut writer = self
+                .session
+                .statement_writer(access, &notice, self.can_rebind())?;
+            self.session
+                .run_rule_product(access, &mut writer, self.control, checks, write)
+        })?;
+        pending.append(checks);
+        Ok(result)
+    }
+
+    pub(super) fn explain(
+        &self,
+        query: QuerySource<'_>,
+        format: parser::query::ExplainFormat,
+        params: (Parameters<'_>, &[ScalarValue]),
+        pending: Option<&mut DeferredChecks>,
+    ) -> error::Result<QueryRows> {
+        use super::explain;
+        let options = explain::options(format)?;
+        let read = query.node.as_query().is_some();
+        if self.caller_snapshot.is_some() {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "EXPLAIN is not allowed in a non-volatile function",
+            )
+            .into());
+        }
+        let (result, checks) = self.statement(|access, checks| {
+            if !options.analyze {
+                return explain::describe(access, query, params.0, options);
+            }
+            if pending.is_none() {
+                return Err(sql_error::unsupported());
+            }
+            let notice = |message| self.session.function_notice(message);
+            let mut writer = self
+                .session
+                .statement_writer(access, &notice, self.can_rebind())?;
+            if read {
+                self.session.analyze_query(
+                    access,
+                    &mut writer,
+                    self.control,
+                    checks,
+                    query,
+                    params,
+                    options,
+                )
+            } else {
+                let write = query.analyzed_write(options);
+                let (_, rows) = self.session.nested_write(
+                    access,
+                    &mut writer,
+                    self.control,
+                    checks,
+                    write,
+                    params,
+                )?;
+                rows.ok_or_else(sql_error::invalid_row)
+            }
+        })?;
+        if let Some(pending) = pending {
+            pending.append(checks);
+        }
+        Ok(result)
+    }
+
+    pub(super) fn query(
+        &self,
+        query: QuerySource<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+        row_limit: Option<usize>,
+        pending: Option<&RefCell<DeferredChecks>>,
+    ) -> error::Result<QueryRows> {
+        Ok(self
+            .query_with_plan(query, params, row_limit, pending, None)?
+            .0)
+    }
+
+    pub(super) fn query_with_plan(
+        &self,
+        query: QuerySource<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+        row_limit: Option<usize>,
+        pending: Option<&RefCell<DeferredChecks>>,
+        observe: Option<parser::query::PgExplainOptions>,
+    ) -> error::Result<(QueryRows, Option<super::explain::Plan>)> {
+        let (result, checks) = self.statement(|access, checks| {
+            if query.node.requires_cte_materialization() {
+                if pending.is_none() {
+                    return Err(sql_error::unsupported());
+                }
+                let notice = |message| self.session.function_notice(message);
+                let mut writer =
+                    self.session
+                        .statement_writer(access, &notice, self.can_rebind())?;
+                let (output, mut rows) = self.session.execute_writable_query(
+                    access,
+                    &mut writer,
+                    self.control,
+                    checks,
+                    query,
+                    params,
+                )?;
+                if let Some(limit) = row_limit {
+                    rows.truncate(limit);
+                }
+                return Ok(((output, rows), None));
+            }
+            let plan = if observe.is_some() {
+                super::explain::plan_input(access, query, params.0, params.1)
+                    .map(|(p, o)| (p, Some(Box::new(o))))
+            } else {
+                compile_read(access, query, params.0).map(|p| (p, None))
+            };
+            // Acquiring a relation lock can outlive a catalog change. Retry
+            // only this inner statement, before evaluating any expression.
+            if self.can_rebind() && access.needs_rebind(&plan)? {
+                return Err(error::transaction::Failure::StaleWrite.into());
+            }
+            let (plan, origins) = plan?;
+            let metrics = observe.map(|_| executor::PlanMetrics::default());
+            let control = metrics
+                .as_ref()
+                .map_or(self.control, |m| self.control.with_metrics(m));
+            let calls = RefCell::default();
+            let functions = functions::Calls::new(self.session, access);
+            let functions = if pending.is_some() {
+                functions.with_checks(&calls)
+            } else {
+                functions
+            };
+            let mut rows = Vec::new();
+            let limit = row_limit.unwrap_or(usize::MAX);
+            let mut retained = 0;
+            functions.evaluate(|eval| {
+                plan.execute(params.1, access, control, eval, |mut batches| {
+                    while let Some(size) = NonZeroUsize::new((limit - rows.len()).min(64)) {
+                        let Some(batch) = batches.next_batch(size)? else {
+                            break;
+                        };
+                        self.control.account_rows(&mut retained, &batch)?;
+                        rows.extend(batch);
+                    }
+                    Ok(())
+                })
+            })?;
+            checks.append(calls.into_inner());
+            let observed = if let (Some(origins), Some(metrics), Some(options)) =
+                (origins, metrics, observe)
+            {
+                let mut description = origins
+                    .bound(access, &plan, options.verbose, params.1)
+                    .ok_or_else(sql_error::unsupported)?;
+                description.attach(&metrics);
+                Some(description.finish())
+            } else {
+                None
+            };
+            Ok(((plan.columns().to_vec(), rows), observed))
+        })?;
+        if let Some(pending) = pending {
+            pending.borrow_mut().append(checks);
+        }
+        Ok(result)
+    }
+}

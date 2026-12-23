@@ -202,6 +202,7 @@ pub(crate) fn expression_literal(expression: &Node) -> ExpressionLiteral<'_> {
         } else {
             ""
         },
+        postgres_bit_string: kind == LiteralKind::Binary && literal.value == 1,
         binary_notation: match literal.kind {
             Kind::HexString => BinaryNotation::Hex,
             Kind::BitString => BinaryNotation::Bit,
@@ -263,6 +264,7 @@ pub struct LikeSyntax<'a> {
     pub escape: Option<&'a Node>,
     pub negated: bool,
     pub binary_pattern: bool,
+    pub insensitive: bool,
 }
 
 impl Node {
@@ -270,8 +272,8 @@ impl Node {
         let node = self.unparenthesized();
         let (operator, subject, pattern) = node.binary_expression()?;
         let negated = match operator {
-            BinaryOperator::Like => false,
-            BinaryOperator::NotLike => true,
+            BinaryOperator::Like | BinaryOperator::ILike => false,
+            BinaryOperator::NotLike | BinaryOperator::NotILike => true,
             _ => return None,
         };
         Some(LikeSyntax {
@@ -279,6 +281,7 @@ impl Node {
             pattern,
             escape: like_has_escape(node).then(|| like_escape(node)),
             negated,
+            insensitive: matches!(operator, BinaryOperator::ILike | BinaryOperator::NotILike),
             binary_pattern: pattern.kind == Kind::Cast
                 && type_syntax(cast_target(pattern)).name == TypeName::VarBinary,
         })
@@ -286,7 +289,12 @@ impl Node {
 }
 
 pub fn predicate_negated(expression: &Node) -> bool {
-    expression.value != 0
+    if expression.kind == Kind::Between { expression.value & 1 != 0 } else { expression.value != 0 }
+}
+
+pub fn between_symmetric(expression: &Node) -> bool {
+    let node = expression.unparenthesized();
+    node.kind == Kind::Between && node.value & 2 != 0
 }
 pub fn predicate_subject(expression: &Node) -> &Node {
     &expression.children[0]
@@ -347,9 +355,13 @@ pub fn call_name(call: &Node) -> &str {
     match call.kind {
         Kind::GroupConcat => "group_concat",
         Kind::ArrayLiteral | Kind::ArrayConstructor => "array",
+        Kind::JsonArray => "json_array",
         Kind::ArrayMembership => "array_contains",
         Kind::MapLiteral => "map",
         Kind::ArrayAgg => "array_agg",
+        Kind::StringAgg => "string_agg",
+        Kind::JsonbAgg => "jsonb_agg",
+        Kind::JsonbObjectAgg => "jsonb_object_agg",
         Kind::ArrayMap => "array_map",
         Kind::ArrayFilter => "array_filter",
         Kind::ArrayFirst => "array_first",
@@ -400,6 +412,10 @@ pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
 impl Node {
     pub fn statement_timestamp(&self) -> Option<(bool, u64)> {
         self.timestamp_with_default_precision(0)
+    }
+
+    pub fn is_now_call(&self) -> bool {
+        call_name(self.unparenthesized()).eq_ignore_ascii_case("now")
     }
 
     pub fn is_local_timestamp(&self) -> bool {
@@ -480,15 +496,43 @@ impl Node {
         })
     }
 
+    pub fn array_subscripts(&self) -> Option<(&Node, &[Node])> {
+        let node = self.unparenthesized();
+        if node.kind == Kind::ArraySubscript { node.children.split_first() } else { None }
+    }
+
+    pub fn slice_bounds(&self) -> Option<(Option<&Node>, Option<&Node>)> {
+        if self.kind != Kind::ArraySlice { return None; }
+        let mut bounds = self.children.iter();
+        let lower = (self.value & 1 != 0).then(|| bounds.next()).flatten();
+        let upper = (self.value & 2 != 0).then(|| bounds.next()).flatten();
+        Some((lower, upper))
+    }
+
+    /// Values, ABSENT ON NULL and the optional RETURNING type.
+    pub fn json_array(&self) -> Option<(&[Node], bool, Option<&'static str>)> {
+        let call = self.unparenthesized();
+        if call.kind != Kind::JsonArray { return None; }
+        let result = match call.value >> 1 {
+            0 => None,
+            1 => Some("json"),
+            2 => Some("jsonb"),
+            3 => Some("text"),
+            4 => Some("bytea"),
+            _ => return None,
+        };
+        Some((call_arguments(call), call.value & 1 == 0, result))
+    }
+
     pub fn array_constructor_elements(&self) -> Option<&[Node]> {
         let call = self.unparenthesized();
         (call.kind == Kind::ArrayConstructor).then(|| call_arguments(call))
     }
 
-    pub fn array_comparison(&self) -> Option<(&str, bool, &[Node])> {
+    pub fn array_comparison(&self) -> Option<(&str, bool, usize, &[Node])> {
         let call = self.unparenthesized();
         (call.kind == Kind::ArrayComparison)
-            .then(|| (call.text.as_str(), call.value != 0, call_arguments(call)))
+            .then(|| (call.text.as_str(), call.value & 1 != 0, (call.value >> 1) as usize, call_arguments(call)))
     }
 
     pub fn array_membership_operands(&self) -> Option<&[Node]> {
@@ -541,6 +585,33 @@ impl Node {
 
     pub fn is_match_score(&self) -> bool {
         self.unparenthesized().kind == Kind::MatchScore
+    }
+
+    pub(crate) fn with_aggregate_clauses(mut self, order: Option<Vec<Node>>, within: Option<Node>, nulls: Option<Node>, filter: Option<Node>) -> Result<Self, &'static str> {
+        if order.is_none() && within.is_none() && filter.is_none() && nulls.is_none() {
+            return Ok(self);
+        }
+        let window = self.kind == Kind::WindowFunction;
+        let call = if window { &mut self.children[0] } else { &mut self };
+        if call.kind != Kind::Function {
+            return Err("aggregate function");
+        }
+        call.children.extend(nulls);
+        if let Some(mut clause) = within {
+            clause.value = if order.is_some() { 2 } else { 1 };
+            call.children.push(clause);
+        } else if let Some(keys) = order {
+            call.children.push(Node::new(Kind::Order, keys));
+        }
+        if let Some(test) = filter {
+            call.children.push(Node::new(Kind::Where, vec![test]));
+        }
+        call.depth = call.children.iter().map(|node| node.depth).max().unwrap_or(0) + 1;
+        if window {
+            self.depth = self.children.iter().map(|node| node.depth).max().unwrap_or(0) + 1;
+        }
+        if self.depth > crate::node::MAX_DEPTH { return Err("expression depth below 1024 levels") }
+        Ok(self)
     }
 
     fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
@@ -641,6 +712,10 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
 
 /// Syntax only. A name, an asterisk or OVER alone cannot determine prokind.
 pub struct FunctionSyntax<'a> {
+    /// Clause offset and whether a second ORDER BY appeared in the call.
+    pub within_group: Option<(usize, bool)>,
+    pub ignore_nulls: Option<bool>,
+    pub at_local: bool,
     pub qualifiers: &'a [Node],
     pub name: &'a str,
     pub quoted: bool,
@@ -648,6 +723,7 @@ pub struct FunctionSyntax<'a> {
     pub variadic: bool,
     pub quantifier: AggregateQuantifier,
     pub window: Option<WindowSpec<'a>>,
+    pub filter: Option<&'a Node>,
     order: &'a [Node],
 }
 
@@ -668,15 +744,32 @@ impl Node {
         }
         let (name, qualifiers) = child(call, Kind::CallName)?.children.split_last()?;
         Some(FunctionSyntax {
+            within_group: child(call, Kind::Order).filter(|node| node.value != 0)
+                .map(|node| (node.start, node.value == 2)),
+            ignore_nulls: call.children.iter().find_map(|node| match node.kind {
+                Kind::Respect => Some(false),
+                Kind::Ignore => Some(true),
+                _ => None,
+            }),
+            at_local: call.value == 1 && name.text.as_str() == "timezone",
             qualifiers,
             name: name.text.as_str(),
             quoted: name.value != 0,
             arguments: call_arguments(call),
             variadic: child(call, Kind::CallArguments)?.value != 0,
             quantifier: aggregate_quantifier(call),
+            filter: child(call, Kind::Where).and_then(|clause| clause.children.first()),
             window,
             order: aggregate_order(call),
         })
+    }
+
+    pub fn variadic_argument(&self) -> Option<&Node> {
+        (self.kind == Kind::VariadicArgument).then(|| &self.children[0])
+    }
+
+    pub fn named_argument(&self) -> Option<(&[u8], &Node)> {
+        (self.kind == Kind::NamedArgument).then(|| (self.children[0].as_text(), &self.children[1]))
     }
 
     pub fn function_call(&self) -> Option<(&[Node], &str, &[Node])> {
@@ -717,11 +810,49 @@ impl Node {
     }
 
     pub fn record_field(&self) -> Option<(&Node, &str)> {
-        (self.kind == Kind::FieldSelect && self.children[1].kind != Kind::Star)
-            .then(|| (&self.children[0], self.children[1].text.as_str()))
+        let node = self.unparenthesized();
+        (node.kind == Kind::FieldSelect && node.children[1].kind != Kind::Star)
+            .then(|| (node.children[0].unparenthesized(), node.children[1].text.as_str()))
     }
-    pub fn record_values(&self) -> Option<&[Node]> {
-        (self.kind == Kind::ExprList).then_some(self.children.as_slice())
+
+    pub fn binary_operator_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        // Synthetic expressions have no operator token.
+        (node.kind == Kind::Binary && node.value != 0).then_some(node.value as usize)
+    }
+
+    pub fn cast_type_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Cast).then(|| cast_target(node).start)
+    }
+
+    pub fn cast_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::Cast {
+            return None;
+        }
+        Some(child(node, Kind::CallName)?.children.last()?.start)
+    }
+
+    /// Array brackets are not part of the weak output label. An explicit
+    /// array type name such as _int4 keeps its leading underscore.
+    pub fn array_cast_label(&self) -> Option<&str> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::Cast { return None; }
+        let target = cast_target(node);
+        if target.kind != Kind::CastType || target.value == 0 { return None; }
+        target.text.as_str().strip_prefix('_')
+    }
+
+    /// A typed output in a FROM function column definition list.
+    pub fn function_column_type(&self) -> Option<(Option<&str>, &str, &[Node])> {
+        let [target] = self.children.as_slice() else { return None };
+        if target.kind != Kind::CastType { return None; }
+        let (schema, sizes) = match target.children.as_slice() {
+            [ns, rest @ ..] if ns.kind == Kind::Ident => (Some(ns.text.as_str()), rest),
+            rest => (None, rest),
+        };
+        Some((schema, target.text.as_str(), sizes))
     }
 
     pub fn named_cast(&self) -> Option<(&Node, Option<&str>, &str, &[Node])> {
@@ -731,7 +862,7 @@ impl Node {
         }
         let target = cast_target(node);
         if target.kind != Kind::CastType || matches!(target.text.as_str(),
-            "signed" | "unsigned" | "binary" | "datetime" | "time" | "year" | "json")
+            "signed" | "unsigned" | "binary" | "datetime" | "year")
         {
             return None;
         }
@@ -803,17 +934,21 @@ pub(crate) fn type_unsigned(target: &Node) -> bool {
 pub(crate) fn type_zerofill(target: &Node) -> bool {
     target.kind == Kind::DataType && target.text.as_str() != "geometry" && target.value & 2 != 0
 }
+pub fn explicit_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
+    let reference = child(target, Kind::TypeReference)?;
+    Some((reference.children.first().map(|s| s.text.as_str()), reference.text.as_str()))
+}
+
 pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
-    if let Some(reference) = child(target, Kind::TypeReference) {
-        return Some((reference.children.first().map(|s| s.text.as_str()), reference.text.as_str()));
-    }
+    if let Some(name) = explicit_type_name(target) { return Some(name); }
     // SQL type aliases denote system types even if a namesake row type
     // exists in a schema ahead of pg_catalog.
     let canonical = match target.text.as_str() {
-        "date" => "date", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
-        "smallint" => "int2", "int" => "int4", "bigint" => "int8",
+        "date" => "date", "time" => "time", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
+        "smallint" => "int2", "int" => "int4", "bigint" => "int8", "decimal" => "numeric",
         "bool" | "boolean" => "bool", "char" => "bpchar",
-        "varchar" => "varchar", "text" => "text", "decimal" => "numeric", "json" => "json",
+        "varchar" => "varchar", "text" => "text", "json" => "json",
+        "bit" => "bit", "varbit" => "varbit",
         _ => return None,
     };
     Some((Some("pg_catalog"), canonical))
@@ -860,7 +995,7 @@ pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
             "timestamp" => TypeName::Timestamp,
             "year" => TypeName::Year,
             "json" => TypeName::Json,
-            "bit" => TypeName::Bit,
+            "bit" | "varbit" => TypeName::Bit,
             "geometry" => TypeName::Geometry,
             "signed" => TypeName::Signed,
             "unsigned" => TypeName::Unsigned,
@@ -984,18 +1119,25 @@ pub(crate) fn window_function(expression: &Node) -> &Node {
 pub struct WindowSpec<'a>(pub(crate) &'a Node);
 
 pub struct WindowFrame<'a> {
+    pub position: usize,
+    pub exclusion: sql_types::query::FrameExclusion,
     pub unit: FrameUnit,
     pub start: FrameEndpoint<'a>,
     pub end: Option<FrameEndpoint<'a>>,
 }
 
 pub struct FrameEndpoint<'a> {
+    pub position: usize,
     pub kind: FrameBound,
     pub offset: Option<&'a Node>,
     pub interval_unit: Option<&'a Node>,
 }
 
 impl<'a> WindowSpec<'a> {
+    pub fn direct_reference(self) -> bool {
+        child(self.0, Kind::WindowSpec).is_none() && window_has_reference(self.0)
+    }
+
     pub fn reference(self) -> Option<&'a Node> {
         window_has_reference(self.0).then(|| window_reference(self.0))
     }
@@ -1014,6 +1156,7 @@ impl<'a> WindowSpec<'a> {
             let kind = frame_bound(node);
             let has_offset = matches!(kind, FrameBound::Preceding | FrameBound::Following);
             FrameEndpoint {
+                position: if has_offset { node.children[0].span().start } else { node.span().start },
                 kind,
                 offset: has_offset.then(|| frame_bound_offset(node)),
                 interval_unit: (has_offset && frame_bound_has_unit(node))
@@ -1021,7 +1164,14 @@ impl<'a> WindowSpec<'a> {
             }
         };
         Some(WindowFrame {
+            position: self.0.span().start,
             unit: frame_unit(frame),
+            exclusion: match frame.children[0].children.first().map(|value| value.value) {
+                Some(1) => sql_types::query::FrameExclusion::CurrentRow,
+                Some(2) => sql_types::query::FrameExclusion::Group,
+                Some(3) => sql_types::query::FrameExclusion::Ties,
+                _ => sql_types::query::FrameExclusion::NoOthers,
+            },
             start: endpoint(frame_start(frame)),
             end: frame_has_end(frame).then(|| endpoint(frame_end(frame))),
         })
@@ -1087,10 +1237,10 @@ pub(crate) fn named_window_definition(window: &Node) -> &Node {
     &window.children[1]
 }
 pub(crate) fn frame_unit(frame: &Node) -> FrameUnit {
-    if frame.children[0].value == 1 {
-        FrameUnit::Rows
-    } else {
-        FrameUnit::Range
+    match frame.children[0].value {
+        1 => FrameUnit::Rows,
+        3 => FrameUnit::Groups,
+        _ => FrameUnit::Range,
     }
 }
 pub(crate) fn frame_start(frame: &Node) -> &Node {

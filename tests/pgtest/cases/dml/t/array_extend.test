@@ -1,0 +1,11 @@
+--disable_query_log
+SELECT cardinality('{}'::uuid[]) AS empty_n, cardinality(NULL::text[]) AS absent, cardinality(ARRAY[1,NULL,3]) AS n;
+SELECT ARRAY[1,2] || 3 AS appended, 1 || ARRAY[2,3] AS prepended;
+SELECT array_append(NULL::int[],7) AS first, array_prepend(NULL,ARRAY[1,2]) AS with_null;
+SELECT array_append('[0:1]={1,2}'::int[],3) AS lower, array_prepend(0,'[0:1]={1,2}'::int[]) AS pre;
+SELECT ARRAY['a','b']::text[] || 'a,b'::text AS quoted, ARRAY[1,2] || '{3}' AS joined;
+CREATE TABLE chain_nodes (id uuid PRIMARY KEY, path uuid[]);
+INSERT INTO chain_nodes VALUES ('00000000-0000-0000-0000-000000000001','{}');
+UPDATE chain_nodes SET path=path || id;
+SELECT path, cardinality(path) AS n, id = ANY(path) AS present FROM chain_nodes;
+DROP TABLE chain_nodes;

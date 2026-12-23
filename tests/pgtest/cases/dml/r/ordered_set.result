@@ -1,0 +1,34 @@
+percentile_disc	percentile_cont	mode
+1	2.5	4
+rank	dense_rank	percent_rank	cume_dist
+4	3	0.42857142857142855	0.75
+percentile_cont	percentile_disc
+{1,2.25,3.5,6}	{1,2,3,6}
+percentile_cont
+1 day 12:00:00
+mode
+2
+percentile_cont	percent_rank	rank
+NULL	0	1
+rank	dense_rank
+1	1
+2	2
+3	3
+k	percentile_cont	rank
+1	2	1
+2	8	1
+percentile_disc	percentile_cont
+{{NULL,c},{b,a}}	{9,4,1}
+percentile_disc
+{}
+percentile_disc
+NULL
+replace
+ SELECT k,     mode() WITHIN GROUP (ORDER BY x DESC) AS m,     percentile_cont(0.5::double precision) WITHIN GROUP (ORDER BY (x::double precision)) FILTER (WHERE x > 1) AS p,     rank(3, 'd'::text) WITHIN GROUP (ORDER BY x, y) AS r    FROM quantiles   GROUP BY k;
+k	m	p	r
+1	4	3.5	3
+2	9	8	1
+percentile_cont
+3
+count
+6

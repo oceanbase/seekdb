@@ -1,0 +1,32 @@
+--disable_query_log
+begin;
+create temp table scores(k int primary key, v int);
+create temp table bonus(k int, v int);
+insert into scores values(1,4),(2,8),(3,6);
+insert into bonus values(1,7),(1,4),(2,10);
+explain (verbose,costs off) update scores d set v=v+1 returning d.k, (select max(b.v+old.v) from bonus b where b.k=d.k), (select max(b.v+new.v) from bonus b where b.k=d.k);
+select * from scores order by k;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off,format json) update scores d set v=v+1 returning d.k, (select max(b.v+old.v) from bonus b where b.k=d.k), (select max(b.v+new.v) from bonus b where b.k=d.k);
+select * from scores order by k;
+explain (analyze,verbose,costs off,timing off,summary off,buffers off) delete from scores d where k=3 returning (select count(*) from bonus b where b.k=d.k);
+select * from scores order by k;
+rollback;
+create temp sequence ret_calls;
+create temp table ret_t(k int primary key,v int);
+create temp table ret_s(k int,v int);
+insert into ret_s values(1,1),(2,2);
+explain (verbose,costs off,format json) insert into ret_t values(1,7),(2,8) returning k,(select nextval('ret_calls') from ret_s s where s.k=ret_t.k);
+select count(*) from ret_t;
+select is_called from ret_calls;
+explain (verbose,costs off,analyze,summary off,buffers off,timing off) insert into ret_t values(1,7),(2,8) returning k,(select nextval('ret_calls') from ret_s s where s.k=ret_t.k);
+select last_value,is_called from ret_calls;
+select * from ret_t order by k;
+explain (verbose,costs off,analyze,summary off,buffers off,timing off) delete from ret_t where k>20 returning (select nextval('ret_calls') from ret_s s where s.k=ret_t.k);
+select last_value,is_called from ret_calls;
+insert into ret_s values(1,3);
+--error 21000
+explain (verbose,costs off,analyze,summary off,buffers off,timing off) update ret_t set v=v+1 returning k,(select v from ret_s s where s.k=ret_t.k);
+select * from ret_t order by k;
+drop table ret_s;
+drop table ret_t;
+drop sequence ret_calls;

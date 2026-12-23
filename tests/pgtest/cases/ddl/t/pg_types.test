@@ -7,7 +7,7 @@ CREATE TYPE unknown_comptype AS (u unknown);
 CREATE TABLE bad(xmin int);
 CREATE TABLE attmp(a int);
 --error 42701
-ALTER TABLE attmp ADD COLUMN ctid int;
+ALTER TABLE attmp ADD COLUMN _rowid int;
 ALTER TABLE attmp ADD COLUMN b name;
 ALTER TABLE attmp ADD COLUMN n oidvector;
 INSERT INTO attmp VALUES (1,'item','1 2 3');

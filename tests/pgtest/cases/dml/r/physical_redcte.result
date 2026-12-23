@@ -1,0 +1,29 @@
+QUERY PLAN
+[{"Plan":{"Alias":"dest","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Alias":"items","Filter":"(items.k < 3)","Node Type":"Seq Scan","Output":["items.k","(items.v + 1)"],"Parent Relationship":"Outer","Relation Name":"items","Schema":"public"}],"Relation Name":"dest","Schema":"public"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"dest","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"items","Filter":"(items.k < 3)","Node Type":"Seq Scan","Output":["items.k","(items.v + 1)"],"Parent Relationship":"Outer","Relation Name":"items","Rows Removed by Filter":1.0,"Schema":"public"}],"Relation Name":"dest","Schema":"public"}}]
+?column?	k	v
+mapped	1	11
+mapped	2	21
+QUERY PLAN
+Seq Scan on public.items
+  Output: items.k
+  Filter: (items.k = 1)
+  CTE moved
+    ->  Insert on public.dest
+          ->  Result
+                Output: 4, (40 + 1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Alias":"items","Filter":"(items.k = 1)","Node Type":"Seq Scan","Output":["items.k"],"Plans":[{"Actual Loops":1,"Actual Rows":0,"Alias":"dest","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["4","(40 + 1)"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"dest","Schema":"public","Subplan Name":"CTE moved"}],"Relation Name":"items","Rows Removed by Filter":2.0,"Schema":"public"}}]
+?column?	k	v
+after	1	11
+after	2	21
+after	4	41
+QUERY PLAN
+Insert on public.dest (actual rows=0.00 loops=1)
+  ->  Seq Scan on public.items (actual rows=0.00 loops=1)
+        Output: items.k, (items.v + 1)
+        Filter: (items.k > 3)
+        Rows Removed by Filter: 3
+?column?	count
+inbox	0

@@ -1,0 +1,21 @@
+--disable_query_log
+create table permitted(k int primary key);
+insert into permitted values(1),(2),(5);
+create table facts(k int primary key, label text);
+create view allowed as select * from facts f where exists(select 1 from permitted p where p.k=f.k) with check option;
+insert into facts values(1,'one'),(2,'two'),(8,'hidden');
+explain(analyze,verbose,costs off,timing off,buffers off,summary off,format json) update allowed set label='blocked' where k=8;
+select * from facts order by k;
+begin;
+explain(analyze,verbose,costs off,timing off,buffers off,summary off,format json) update allowed set label='seen';
+select * from facts order by k;
+rollback;
+select * from facts order by k;
+prepare edit(text,int) as update allowed set label=$1 where k=$2;
+set plan_cache_mode=force_generic_plan;
+explain(verbose,costs off,format json) execute edit('checked',1);
+explain(analyze,verbose,costs off,timing off,buffers off,summary off) execute edit('checked',1);
+select * from facts order by k;
+deallocate edit;
+drop view allowed;
+drop table facts, permitted;
