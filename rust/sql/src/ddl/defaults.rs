@@ -47,7 +47,7 @@ pub(crate) fn declaration<'a>(
             if let Some(value) = resolver.domain_default(ty.oid())? {
                 // ADD needs the historical value, but future writes should
                 // still consult the type, not a copied column default.
-                let program = super::compile_assignment(&value, &[], column)?;
+                let program = compile(&value, column)?;
                 return backfill(column, program, &value, context);
             }
         }
@@ -64,7 +64,7 @@ pub(crate) fn current(
     let Some(assigned) = bind(resolver, context, column, value)? else {
         return Ok(None);
     };
-    let program = super::compile_assignment(&assigned, &[], column)?;
+    let program = compile(&assigned, column)?;
     // Type input runs at definition time. Character length restrictions
     // apply at assignment, when the default is actually needed.
     let bounded = column.sql_type.as_ref().is_some_and(|ty|
@@ -111,13 +111,21 @@ pub(crate) fn serial<'a>(
     install(resolver, column, assigned, addition)
 }
 
+fn compile(
+    expression: &query::Expr,
+    column: &ColumnDefinition,
+) -> error::Result<std::sync::Arc<scalar::PhysicalExpr>> {
+    let target = row_store::RowCodec::column_type(column)?.sql_type;
+    codegen::default_assignment(expression, target).map_err(|_| sql_error::unsupported())
+}
+
 fn install<'a>(
     resolver: Resolver<'_, '_>,
     column: &mut ColumnDefinition,
     assigned: query::Expr,
     addition: Option<scalar::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
-    let program = super::compile_assignment(&assigned, &[], column)?;
+    let program = compile(&assigned, column)?;
     let transform = match addition {
         Some(context) => backfill(column, program, &assigned, context)?,
         None => None,

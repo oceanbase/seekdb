@@ -42,6 +42,14 @@ pub fn session_expression(
     lower::Lowering::new(columns).expression(expr)
 }
 
+/// Compile a DEFAULT evaluated with session services, including stored routines.
+pub fn default_assignment(
+    expr: &::query::Expr,
+    target: sql_types::SqlType,
+) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
+    lower::Lowering::new(&[]).assignment(expr, target)
+}
+
 /// Use the same destination assignment as INSERT and UPDATE during a rewrite.
 pub fn row_assignment(
     expr: &::query::Expr,
