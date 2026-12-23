@@ -54,7 +54,7 @@ impl Session {
         let settings = Default::default();
         match def.language {
             sql_types::postgres::routines::RoutineLanguage::Sql => {
-                self.call_sql_source(&access, oid, Default::default(), args, None, Some(pending))
+                self.call_sql_source(&access, oid, Default::default(), args, None, Some(pending), &settings)
             }
             language => self.invoke_language(
                 language,
@@ -129,6 +129,7 @@ impl Session {
         args: &[ScalarValue],
         mut set: Option<(sql_function::SetContext<'_>, &mut Vec<Vec<ScalarValue>>)>,
         pending: Option<&mut crate::rows::DeferredChecks>,
+        settings: &crate::session::functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
         Self::with_routine_depth(&self.sql_source_depth, || {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
@@ -142,7 +143,7 @@ impl Session {
                         || (block.definition.result.oid() == Oid::VOID
                             && self.validate_sql_body(commands, Oid::VOID).is_ok()))
                 {
-                    return self.run_sql_body(access, &block, args, &commands, pending);
+                    return self.run_sql_body(access, &block, args, &commands, pending, settings);
                 }
             }
             let catalog::BlockFunction { source, names, definition: mut def, .. } = block;
@@ -207,6 +208,7 @@ impl Session {
                     set.as_mut()
                         .filter(|_| def.returns_set)
                         .map(|(_, rows)| &mut **rows),
+                    None,
                 )
             };
 

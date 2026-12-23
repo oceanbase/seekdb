@@ -12,3 +12,9 @@ name	setting	unit
 work_mem	6144	kB
 plpgsql.variable_conflict
 use_variable
+assigned
+8MB
+outside_limit	outside_role
+8MB	scope_reader
+rolled_back_limit	rolled_back_role
+6MB	scope_reader

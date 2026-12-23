@@ -18,12 +18,11 @@ use super::{
     Notices, Session,
     routine::{check_routine_kind, resolve_function},
 };
-use crate::session::{Access, Parameters, compile_read, functions, nested::NestedSql, parse};
+use crate::session::{Access, Parameters, functions, nested::NestedSql, parse};
 use crate::rows::DeferredChecks;
 use catalog::Oid;
 use std::cell::RefCell;
 use sql_types::postgres::routines::RoutineTarget;
-use std::num::NonZeroUsize;
 use values::ScalarValue;
 
 impl Session {
@@ -83,15 +82,6 @@ impl Session {
         caller: &variables::SessionSettings,
     ) -> error::Result<variables::SessionSettings> {
         let mut settings = caller.clone();
-        if block.definer {
-            let resolver = outer.resolver()?;
-            let user = resolver.user_name(block.role)?;
-            let (id, superuser) = resolver.role_identity(&user)?;
-            if id != block.role {
-                return Err(catalog::Error::RoleNotFound.into());
-            }
-            settings.set_identity(false, Some((id.0, user, superuser)), false, false);
-        }
         let mut options = Vec::with_capacity(block.config.len());
         for item in &block.config {
             let (name, raw) = item.split_once('=').ok_or(catalog::Error::InvalidCatalog)?;
@@ -103,6 +93,15 @@ impl Session {
             options.push((key, value));
         }
         settings.enter_function(options);
+        if block.definer {
+            let resolver = outer.resolver()?;
+            let user = resolver.user_name(block.role)?;
+            let (id, superuser) = resolver.role_identity(&user)?;
+            if id != block.role {
+                return Err(catalog::Error::RoleNotFound.into());
+            }
+            settings.set_identity(false, Some((id.0, user, superuser)), false, true);
+        }
         Ok(settings)
     }
 
@@ -115,15 +114,18 @@ impl Session {
         args: &[ScalarValue],
         commands: &[parser::RoutineCommand],
         pending: Option<&mut DeferredChecks>,
+        parent: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
         let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
         let caller = outer.settings.map_or(self.execution_settings(), |(_, settings)| settings);
-        let settings = self.invocation_settings(outer, block, caller)?;
+        let settings = self.invocation_settings(outer, block, parent.borrow().as_deref().unwrap_or(caller))?;
+        let local = RefCell::new(Some(Box::new(settings.clone())));
         let path = self.path_for(&settings);
         let access = Access {
             path,
             settings: Some((self.config.as_ref(), &settings)),
             reads: outer.reads,
+            statement_settings: Some(&local),
             ..self.access_for(Some(tx), None)?
         };
         let start = self.notices.borrow().len();
@@ -144,6 +146,9 @@ impl Session {
         } else {
             checks.validate(self, &self.instance, tx, access.path)?;
         }
+        let mut updated = local.into_inner().ok_or_else(sql_error::invalid_row)?;
+        updated.exit_function();
+        parent.replace(Some(updated));
         Ok(value)
     }
 
@@ -190,9 +195,8 @@ impl Session {
             let value = match step {
                 parser::RoutineCommand::Sql(sql) => self.run_routine_statement(
                     access,
-                    block.role,
+                    block,
                     sql,
-                    &block.definition,
                     args,
                     checks,
                 ),
@@ -219,52 +223,21 @@ impl Session {
     fn run_routine_statement(
         &self,
         access: &Access<'_>,
-        role: Oid,
+        block: &catalog::BlockFunction,
         source: &[u8],
-        function: &query::SqlFunction,
         args: &[ScalarValue],
         checks: &RefCell<DeferredChecks>,
     ) -> error::Result<ScalarValue> {
+        let function = &block.definition;
         let parsed = parse(source, self.compile_settings())?;
         match parsed.classify()? {
-            crate::Statement::Select {
-                query,
-                explain: None,
-            } => {
-                let types = function.args.iter().cloned().map(Some).collect::<Vec<_>>();
-                let plan = compile_read(access, query, Parameters::Prepared(&types))?;
-                let [column] = plan.columns() else {
-                    return Err(sql_error::unsupported());
-                };
-                let result = function.result.oid();
-                if column.descriptor.sql_type.oid() != result
-                    && !(result == Oid::TEXT && column.descriptor.sql_type.oid() == Oid::VARCHAR)
-                {
-                    return Err(sql_error::Diagnostic::error(
-                        sql_error::SqlState::DATATYPE_MISMATCH,
-                        "return type mismatch in function declared to return a scalar",
-                    )
-                    .into());
-                }
-                functions::Calls::new(self, access).with_checks(checks).evaluate(|eval| {
-                    let mut first = None;
-                    plan.execute(
-                        args,
-                        access,
-                        executor::ExecContext::default(),
-                        eval,
-                        |mut batches| {
-                            if first.is_none() {
-                                first = batches
-                                    .next_batch(NonZeroUsize::MIN)?
-                                    .and_then(|mut b| b.pop())
-                                    .and_then(|mut row| row.pop());
-                            }
-                            Ok(())
-                        },
-                    )?;
-                    Ok(first.unwrap_or(ScalarValue::NULL))
-                })
+            crate::Statement::Select { explain: None, .. } => {
+                let tx = access.owner.ok_or_else(sql_error::unsupported)?;
+                let probe = self.cancellation_probe();
+                let control = self.nested_control(tx, &probe)?;
+                // Routine options change the environment, not argument resolution.
+                self.function_query(access, source, &block.name, &block.names, &function.args, &function.result,
+                    Some((args, control)), None, Some(checks))?.ok_or_else(sql_error::invalid_row)
             }
             crate::Statement::Session(crate::SessionCommand::Cursor(node)) => {
                 if self.active.is_none() {
@@ -298,7 +271,7 @@ impl Session {
                 let ddl = self
                     .ddl_context(tx)?
                     .with_search_path(access.path)
-                    .as_role(role);
+                    .as_role(block.role);
                 let probe = self.cancellation_probe();
                 let control = self.nested_control(tx, &probe)?;
                 NestedSql::new(self, tx, control).utility(

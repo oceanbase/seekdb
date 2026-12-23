@@ -92,8 +92,8 @@ impl Session {
             let block = resolver.block_function(oid)?;
             let local;
             let parent = settings;
-            let publish = !block.definer && !block.config.is_empty();
-            let settings = if block.definer || publish {
+            let scoped = block.definer || !block.config.is_empty();
+            let settings = if scoped {
                 local = RefCell::new(Some(Box::new(self.invocation_settings(access, &block, current.as_deref().unwrap_or(caller))?)));
                 &local
             } else {
@@ -158,7 +158,7 @@ impl Session {
             ));
             self.notices.borrow_mut().extend(notices.0);
             let result = result?;
-            if publish {
+            if scoped {
                 let mut updated = settings.take().ok_or_else(sql_error::invalid_row)?;
                 updated.exit_function();
                 parent.replace(Some(updated));

@@ -27,3 +27,24 @@ RESET plpgsql.variable_conflict;
 DROP FUNCTION scoped_limit(), read_limit();
 RESET work_mem;
 --enable_query_log
+--disable_query_log
+SET work_mem = '6MB';
+--delimiter //
+CREATE FUNCTION assigned_by_owner() RETURNS text LANGUAGE plpgsql SECURITY DEFINER
+SET work_mem = '2MB' AS $$
+BEGIN
+  SET work_mem = '8MB';
+  RETURN current_setting('work_mem');
+END $$//
+--delimiter ;
+CREATE ROLE scope_reader;
+SET ROLE scope_reader;
+BEGIN;
+SELECT assigned_by_owner() AS assigned;
+SELECT current_setting('work_mem') AS outside_limit, current_user AS outside_role;
+ROLLBACK;
+SELECT current_setting('work_mem') AS rolled_back_limit, current_user AS rolled_back_role;
+RESET ROLE;
+DROP ROLE scope_reader;
+DROP FUNCTION assigned_by_owner();
+RESET work_mem;

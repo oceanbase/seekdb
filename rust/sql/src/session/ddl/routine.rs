@@ -227,6 +227,7 @@ impl Session {
         args: &[SqlType], result: &SqlType,
         call: Option<(&[values::ScalarValue], executor::ExecContext<'_>)>,
         mut rows: Option<&mut Vec<Vec<values::ScalarValue>>>,
+        checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
     ) -> error::Result<Option<values::ScalarValue>> {
         use binding::state::{Binder, Parameters};
         let mut parsed = crate::session::parse(source, self.compile_settings())?;
@@ -330,7 +331,8 @@ impl Session {
                 .ok_or_else(sql_error::unsupported)?;
             assignments.push((slot, scalar::PhysicalExpr::try_new(kind, ty)?));
         }
-        let functions = crate::session::functions::Calls::new(self, access);
+        let mut functions = crate::session::functions::Calls::new(self, access);
+        if let Some(checks) = checks { functions = functions.with_checks(checks); }
         let mut value = values::ScalarValue::NULL;
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
@@ -1013,12 +1015,12 @@ impl Session {
                             crate::select::ScanParameters::Describe)?;
                     }
                     crate::Statement::Select { .. } => {
-                        self.function_query(&access, body.source, name.table, &names, &args, &result, None, None)?;
+                        self.function_query(&access, body.source, name.table, &names, &args, &result, None, None, None)?;
                     }
                     _ => return Err(sql_error::unsupported()),
                 }
             } else {
-                self.function_query(&access, body.source, name.table, &names, &args, &result, None, None)?;
+                self.function_query(&access, body.source, name.table, &names, &args, &result, None, None, None)?;
             }
             query::FunctionBody::SqlQuery { result: result.oid(), outputs, updates, select }
         } else {

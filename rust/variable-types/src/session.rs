@@ -61,13 +61,19 @@ impl RoleSetting {
     }
 }
 
+#[derive(Clone)]
+struct FunctionScope {
+    saved: BTreeMap<Key, Option<Value>>,
+    role: RoleSetting,
+}
+
 #[derive(Clone, Default)]
 struct Overrides {
     custom: BTreeMap<String, String>,
     custom_local: BTreeMap<String, String>,
     session: BTreeMap<Key, Value>,
     local: BTreeMap<Key, Value>,
-    function_scopes: Vec<BTreeMap<Key, Option<Value>>>,
+    function_scopes: Vec<FunctionScope>,
     authorization: RoleSetting,
     role: RoleSetting,
 }
@@ -247,7 +253,7 @@ impl SessionSettings {
         } else {
             // A plain SET supersedes every enclosing function's SET option.
             for scope in &mut changes.function_scopes {
-                scope.remove(&key);
+                scope.saved.remove(&key);
             }
             changes.local.remove(&key);
             &mut changes.session
@@ -265,11 +271,15 @@ impl SessionSettings {
             saved.entry(key).or_insert_with(|| self.values.local.get(&key).cloned());
             self.assign(key, Some(value), true, true);
         }
-        self.edit(true).function_scopes.push(saved);
+        let changes = self.edit(true);
+        changes.function_scopes.push(FunctionScope { saved, role: changes.role.clone() });
     }
 
     pub fn exit_function(&mut self) {
-        let saved = self.edit(true).function_scopes.pop().expect("function settings scope");
+        // SET may persist, but a SECURITY DEFINER identity never escapes the call.
+        let changes = self.edit(true);
+        let FunctionScope { saved, role } = changes.function_scopes.pop().expect("function settings scope");
+        changes.role = role;
         for (key, value) in saved {
             self.report_pending |= key.report();
             if key == Key::SearchPath {
@@ -462,6 +472,27 @@ pub(crate) fn parse_path(mut input: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_definer_roles_do_not_escape_with_session_assignments() {
+        let mut settings = SessionSettings::inherit(Arc::new(Snapshot::default()));
+        settings.set_identity(false, Some((10, "caller".into(), false)), false, false);
+        settings.enter_function(vec![]);
+        settings.set_identity(false, Some((20, "owner".into(), true)), false, true);
+        settings.enter_function(vec![]);
+        settings.set_identity(false, Some((30, "inner".into(), false)), false, true);
+        settings.assign(Key::WorkMem, Some(Value::Integer(8000)), false, true);
+        settings.exit_function();
+        assert_eq!(settings.current_role(), 20);
+        assert!(settings.superuser());
+        settings.exit_function();
+        assert_eq!(settings.current_role(), 10);
+        assert!(!settings.superuser());
+        assert_eq!(settings.get(Key::WorkMem), Some(&Value::Integer(8000)));
+        settings.finish(false);
+        assert_eq!(settings.current_role(), 10);
+        assert_eq!(settings.get(Key::WorkMem), Some(Key::WorkMem.default_value()));
+    }
 
     #[test]
     fn nested_function_options_restore_local_overrides_unless_set_for_the_session() {
