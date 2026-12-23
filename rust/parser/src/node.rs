@@ -224,7 +224,7 @@ impl Node {
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ast::Span { ast::Span { start: self.start, end: self.end } }
 
-    pub(crate) fn unparenthesized(&self) -> &Self {
+    pub fn unparenthesized(&self) -> &Self {
         let mut node = self;
         while node.kind == Kind::Parenthesized {
             node = crate::expression::parenthesized_expression(node);
@@ -235,6 +235,19 @@ impl Node {
     pub fn literal(&self) -> Option<ast::ExpressionLiteral<'_>> {
         let node = self.unparenthesized();
         crate::expression::is_literal(node).then(|| crate::expression::expression_literal(node))
+    }
+
+    pub fn pl_variable(&self) -> Option<(usize, &[Self], crate::VariableConflict)> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::PlVariable { return None; }
+        let [column, parameter] = node.children.as_slice() else { return None };
+        use crate::VariableConflict::*;
+        let mode = match node.value {
+            n if n == UseColumn as u64 => UseColumn,
+            n if n == UseVariable as u64 => UseVariable,
+            _ => Error,
+        };
+        Some((parameter.value as usize, column.column_path()?, mode))
     }
 
     pub fn column_path(&self) -> Option<&[Self]> {
@@ -286,6 +299,11 @@ impl Node {
             }
             _ => None,
         }
+    }
+
+    pub fn arithmetic_operator_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Binary && node.value != 0).then_some(node.value as usize)
     }
 
     pub fn binary_expression(&self) -> Option<(ast::BinaryOperator, &Self, &Self)> {
@@ -877,9 +895,16 @@ impl Node {
         if modifier.is_some() && arguments.is_empty() {
             return Err("function argument after ALL or DISTINCT");
         }
+        let mut arguments = arguments;
+        let variadic = if let Some(last) = arguments.last_mut().filter(|arg| arg.kind == Kind::Variadic) {
+            *last = last.children.pop().ok_or("variadic argument")?;
+            true
+        } else {
+            false
+        };
         let mut call = Self::new(Kind::Function, vec![
             Self::new(Kind::CallName, name.into_iter().map(Self::name).collect()),
-            Self::new(Kind::CallArguments, arguments),
+            Self::new(Kind::CallArguments, arguments).value(variadic.into()),
         ]);
         call.children.extend(modifier.map(|kind| Self::new(kind, vec![])));
         match window {

@@ -36,6 +36,21 @@ use sql_types::SqlType;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub struct RowProjection {
+    pub parameter_types: BTreeMap<usize, SqlType>,
+    pub columns: Vec<ColumnDesc>,
+    pub expressions: Vec<Arc<scalar::PhysicalExpr>>,
+}
+
+/// Lower the target list against one physical row, with ordinary statement parameters and calls.
+pub fn project_row(items: &[TargetEntry<'_>], columns: &[WriteColumn]) -> Result<RowProjection, LoweringError> {
+    let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
+    let mut lowering = Lowering::new(&ids);
+    let columns = items.iter().map(target_column).collect::<Result<_, _>>()?;
+    let expressions = items.iter().map(|item| lowering.expression(&item.expression)).collect::<Result<_, _>>()?;
+    Ok(RowProjection { parameter_types: lowering.parameter_types(), columns, expressions })
+}
+
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
     pub parameter_types: BTreeMap<usize, SqlType>,
@@ -48,6 +63,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub filter: Vec<Predicate>,
     pub final_outputs: Vec<usize>,
     pub group_keys: Vec<SortKey>,
+    pub having: Vec<Predicate>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
 }
@@ -142,7 +158,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         slot_expressions.push(expression);
         columns.push(column);
     }
-    let has_aggregate = query.projection.iter().any(|t| t.expression.contains_aggregate());
+    let has_aggregate = !query.having.is_empty() || query.projection.iter().any(|t| t.expression.contains_aggregate());
     let visible_width = query.projection.len();
     for item in &query.projection {
         output.push(target_column(item)?);
@@ -163,17 +179,17 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
             result_exprs.push(&order.expression);
         }
     }
-    let needs_projection = output.len() > visible_width || has_aggregate && result_exprs.iter().any(|expr| {
+    let needs_projection = !query.having.is_empty() || output.len() > visible_width || has_aggregate && result_exprs.iter().any(|expr| {
         !matches!(expr, Expr::Aggregate(_)) && !slot_expressions.contains(expr)
     });
     let grouped = if needs_projection {
         let keys = slot_expressions.iter().map(|key| (*key).clone()).collect();
-        Some(lowering.group_projection(keys, &result_exprs)?)
+        Some(lowering.group_projection(keys, &result_exprs, &query.having)?)
     } else {
         None
     };
     let targets = match &grouped {
-        Some((inputs, _)) => inputs.iter().collect::<Vec<_>>(),
+        Some(group) => group.inputs.iter().collect::<Vec<_>>(),
         None => query.projection.iter().map(|t| &t.expression).collect(),
     };
     let target_count = targets.len();
@@ -379,8 +395,14 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                 keys: group_keys,
                 expressions: aggregates,
             };
-            if let Some((_,expressions))=post_group {
-                root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns()).map_err(LoweringError::from)?};
+            if let Some(expression::GroupOutput { expressions, predicates, .. }) = post_group {
+                if !predicates.is_empty() {
+                    root = PhysicalNode::Filter { input: Box::new(root), predicates };
+                }
+                root = PhysicalNode::Projection {
+                    input: Box::new(root),
+                    expressions: share_projection(expressions, output.columns()).map_err(LoweringError::from)?,
+                };
             }
         }
         if let Some((output, partition, keys, function)) = window_plan {
@@ -420,10 +442,20 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
 
 // Rewrites can change the expression tree. The bound target still defines
 // its output, including a typed NULL or a result with no rows.
+fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), LoweringError> {
+    if ty.oid() == Oid::RECORD
+        && matches!(expression, Expr::Call { sql: Some(def), .. }
+            if def.plpgsql && !def.returns_set && def.result.oid() == ty.oid())
+    {
+        return Ok(());
+    }
+    check_declaration(ty)
+}
+
 fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.sql_type {
-        check_declaration(declaration)?;
+        check_result_type(declaration, &item.expression)?;
         return Ok(ColumnDesc::new(declaration.clone(), item.expression.nullable()));
     }
     item.expression.projection_column().ok_or(LoweringError::Unsupported)

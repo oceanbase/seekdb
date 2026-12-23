@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE sales(ticket int);
+INSERT INTO sales VALUES (3),(8);
+--delimiter //
+DO $$
+DECLARE n int;
+BEGIN
+  PERFORM FROM sales WHERE ticket > 5;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'some % %',found,n;
+  PERFORM FROM sales WHERE ticket > 20;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'none % %',found,n;
+END $$//
+DO $$
+DECLARE v int := 8;
+BEGIN
+  IF count(*) = 1 FROM sales WHERE ticket = v THEN
+    RAISE NOTICE 'one';
+  END IF;
+END $$//
+DO $$
+DECLARE v int;
+BEGIN
+  WITH p AS (SELECT ticket FROM sales)
+  SELECT ticket FROM p WHERE ticket = 8 INTO v;
+  RAISE NOTICE 'value %',v;
+END $$//
+--delimiter ;
+DROP TABLE sales;

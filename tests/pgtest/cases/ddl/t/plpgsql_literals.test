@@ -1,0 +1,36 @@
+--disable_query_log
+--delimiter //
+DO $Outer_1$
+BEGIN
+  RAISE NOTICE $message$inside; $1 $$ /* data */ $outer_1$$message$;
+END;
+$Outer_1$//
+CREATE FUNCTION literal_source(int) RETURNS text LANGUAGE plpgsql AS $source$
+BEGIN
+  RAISE NOTICE E'argument \045', $1;
+  RETURN $body$inner; $1 $$ /*!12345 text */$body$;
+END;
+$source$//
+--delimiter ;
+SELECT literal_source(7) AS value;
+--delimiter //
+CREATE OR REPLACE FUNCTION literal_source(int) RETURNS text AS $$
+BEGIN
+  RAISE NOTICE 'plain\\text\041';
+  RETURN E'foo\\bar\041baz';
+END;
+$$ LANGUAGE plpgsql//
+--delimiter ;
+SELECT literal_source(8) AS value;
+DROP FUNCTION literal_source(int);
+SELECT e'\1011\x42f\501\q' AS bytes, E'\303\251\u00E9\U0001F642\uD83D\uDE42' AS chars;
+--error 22021
+SELECT E'\400';
+--error 22021
+SELECT E'\xff';
+--error 22025
+SELECT E'\u12';
+--error 42601
+SELECT E'\uD800\u0041';
+--error 42601
+DO $Outer$begin end$outer$;

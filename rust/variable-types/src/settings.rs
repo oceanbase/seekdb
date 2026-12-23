@@ -42,7 +42,7 @@ struct Definition {
 macro_rules! settings {
     (@unit) => { None };
     (@unit $unit:literal) => { Some($unit) };
-    ($($key:ident => $name:ident: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)? $(, unit = $unit:literal)?;)+) => {
+    ($($key:ident => $name:ident $(.$suffix:ident)?: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)? $(, unit = $unit:literal)?;)+) => {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Key { $($key,)+ }
 
@@ -51,7 +51,7 @@ macro_rules! settings {
             description: $description,
             report: false $(|| $report)?,
             unit: settings!(@unit $($unit)?),
-            name: stringify!($name),
+            name: concat!(stringify!($name) $(, ".", stringify!($suffix))?),
             mode: Mode::$mode,
             default: Value::$ty($value),
             kind: Kind::$ty $({ $($field: $arg),+ })?,
@@ -108,6 +108,7 @@ settings! {
     ConstraintExclusion => constraint_exclusion: SessionDefault, Text(Cow::Borrowed("partition")), "exclude scans contradicted by validated constraints";
     DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store")), "data directory for the instance";
     DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
+    DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "force parallel execution of eligible queries";
     DefaultCollationForUtf8mb4 => default_collation_for_utf8mb4: SessionDefault, Collation(TextCollation::DEFAULT), "default collation for utf8mb4";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
@@ -120,12 +121,18 @@ settings! {
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
+    MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "maximum number of workers per Gather";
     MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false }, "maximum number of server log files";
     MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true }, "maximum server log file size in bytes";
     NcharacterSetConnection => ncharacter_set_connection: SessionDefault, Charset(None), "ncharacter set connection";
     QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false }, "query timeout in microseconds";
     TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1), "transaction lock timeout in microseconds";
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000), "transaction timeout in microseconds";
+    PlpgsqlCheckAsserts => plpgsql.check_asserts: SessionDefault, Bool(true), "check PL/pgSQL assertions";
+    PlpgsqlExtraErrors => plpgsql.extra_errors: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra error checks";
+    PlpgsqlExtraWarnings => plpgsql.extra_warnings: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra warning checks";
+    PlpgsqlPrintStrictParams => plpgsql.print_strict_params: SessionDefault, Bool(false), "show PL/pgSQL parameters on STRICT violations";
+    PlpgsqlVariableConflict => plpgsql.variable_conflict: SessionDefault, Text(Cow::Borrowed("error")), "resolve conflicting PL/pgSQL and SQL names";
     Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
@@ -230,7 +237,9 @@ impl Key {
     pub fn choices(self) -> Option<&'static [&'static str]> {
         match self {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read"]),
+            Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
+            Self::DebugParallelQuery => Some(&["off", "on", "regress"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
@@ -290,8 +299,26 @@ impl Key {
         if self.unit() == Some("ms") {
             return parse_millis(text).map(Value::Integer).ok_or_else(invalid);
         }
+        if matches!(self, Self::PlpgsqlExtraErrors | Self::PlpgsqlExtraWarnings) {
+            let valid = |entry: &str| {
+                let entry = entry.trim();
+                let name = entry.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(entry);
+                ["shadowed_variables", "too_many_rows", "strict_multi_assignment"]
+                    .iter().any(|check| name.eq_ignore_ascii_case(check))
+            };
+            if !text.trim().is_empty() && !text.eq_ignore_ascii_case("all")
+                && !text.eq_ignore_ascii_case("none") && !text.split(',').all(valid)
+            {
+                return Err(invalid());
+            }
+        }
         if self == Self::StandardStrings && self.definition().kind.parse(text) == Some(Value::Bool(false)) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
+        }
+        if self == Self::DebugParallelQuery {
+            if let Some(Value::Bool(on)) = Kind::Bool.parse(text) {
+                return Ok(Value::Text(Cow::Borrowed(if on { "on" } else { "off" })));
+            }
         }
         if let (Kind::Text, Some(choices)) = (&self.definition().kind, self.choices()) {
             return choices
@@ -589,6 +616,27 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_debug_settings_have_canonical_enum_values_and_worker_limits() {
+        let debug = Key::named(b"debug_parallel_query").unwrap();
+        assert_eq!(debug.default_value().to_string(), "off");
+        assert_eq!(debug.choices().unwrap(), &["off", "on", "regress"]);
+        for (input, value) in [
+            ("ON", "on"), ("true", "on"), ("yes", "on"), ("1", "on"),
+            ("off", "off"), ("FALSE", "off"), ("no", "off"), ("0", "off"),
+            ("ReGrEsS", "regress"),
+        ] {
+            assert_eq!(debug.parse(input).unwrap().to_string(), value);
+        }
+        assert!(debug.parse("reg").is_err());
+        let workers = Key::named(b"max_parallel_workers_per_gather").unwrap();
+        assert_eq!(workers.default_value(), &Value::Integer(2));
+        assert_eq!(workers.parse("0").unwrap(), Value::Integer(0));
+        assert_eq!(workers.parse("1024").unwrap(), Value::Integer(1024));
+        assert!(workers.parse("1025").is_err());
+        assert!(workers.parse("-1").is_err());
+    }
 
     #[test]
     fn charset_settings_accept_names_and_reject_numeric_collations() {

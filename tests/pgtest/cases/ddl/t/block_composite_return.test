@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TYPE pl_pair AS (n int, label varchar);
+--delimiter //
+CREATE FUNCTION pl_make() RETURNS pl_pair LANGUAGE plpgsql AS $$
+DECLARE v pl_pair;
+BEGIN v := (1, 'espresso'); RETURN v; END $$//
+--delimiter ;
+SELECT pl_make() AS pair;
+--delimiter //
+CREATE OR REPLACE FUNCTION pl_make() RETURNS pl_pair LANGUAGE plpgsql AS $$
+BEGIN RETURN (2, 'mocha'); END $$//
+--delimiter ;
+--error 42804
+SELECT pl_make();
+--delimiter //
+CREATE OR REPLACE FUNCTION pl_make() RETURNS pl_pair LANGUAGE plpgsql AS $$
+BEGIN RETURN (2, 'mocha'::varchar); END $$//
+--delimiter ;
+SELECT pl_make() AS pair;
+--delimiter //
+CREATE FUNCTION pl_anypair() RETURNS record LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN r := (3, 'latte'); RETURN r; END $$//
+--delimiter ;
+SELECT pl_anypair() AS pair;
+CREATE TABLE pl_rows(n int, label varchar);
+INSERT INTO pl_rows VALUES(4,'tea');
+--delimiter //
+CREATE FUNCTION pl_into() RETURNS record LANGUAGE plpgsql AS $$
+DECLARE v pl_rows%ROWTYPE;
+BEGIN EXECUTE 'SELECT * FROM pl_rows' INTO v; RAISE NOTICE 'read % %', v.n, v.label; RETURN v; END $$//
+--delimiter ;
+SELECT pl_into() AS pair;
+DROP FUNCTION pl_into();
+DROP FUNCTION pl_make();
+DROP FUNCTION pl_anypair();
+DROP TABLE pl_rows;
+DROP TYPE pl_pair;

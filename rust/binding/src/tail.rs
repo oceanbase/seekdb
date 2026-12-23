@@ -175,10 +175,15 @@ impl<'sql> TailInput<'sql> {
                     column.reference(crate::OutputOrdinal(index))
                 }
                 OrderInput::Expression(operand) => {
-                    let preferred = if let OperandInput::Column([name]) = operand {
-                        catalog_output_column(scope, name.as_text(), ColumnScope::Order, parameters)?
-                    } else {
-                        OutputReference::Missing
+                    let preferred = match operand {
+                        OperandInput::Column([name]) => {
+                            catalog_output_column(scope, name.as_text(), ColumnScope::Order, parameters)?
+                        }
+                        OperandInput::PlVariable { path: [name], .. } => {
+                            find_output_column(scope, name.as_text(), ColumnScope::Order,
+                                |left, right| parameters.identifier_names_equal(left, right), false)?
+                        }
+                        _ => OutputReference::Missing,
                     };
                     match preferred {
                         OutputReference::Found(expression) => expression,
@@ -248,7 +253,7 @@ pub(crate) fn output_column(
     name: &[u8],
     location: ColumnScope,
 ) -> error::Result<OutputReference> {
-    find_output_column(scope, name, location, <[u8]>::eq_ignore_ascii_case)
+    find_output_column(scope, name, location, <[u8]>::eq_ignore_ascii_case, true)
 }
 
 pub(crate) fn catalog_output_column(
@@ -259,7 +264,7 @@ pub(crate) fn catalog_output_column(
 ) -> error::Result<OutputReference> {
     find_output_column(scope, name, location, |left, right| {
         catalog.identifier_names_equal(left, right)
-    })
+    }, true)
 }
 
 fn find_output_column(
@@ -267,6 +272,7 @@ fn find_output_column(
     name: &[u8],
     location: ColumnScope,
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
+    include_source: bool,
 ) -> error::Result<OutputReference> {
     let Some(output) = scope.output else {
         return Ok(OutputReference::Missing);
@@ -294,6 +300,7 @@ fn find_output_column(
         }
     }
     let found = first.or_else(|| {
+        if !include_source { return None; }
         output.iter().enumerate().find(|(_, column)| {
             column.explicit_alias
                 && matches!(

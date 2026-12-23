@@ -31,10 +31,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: TableName<'_>,
         source: String,
-        commands: &catalog::TriggerProgram,
         replace: bool,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, commands, replace)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, replace)?))
     }
 
     pub fn create_trigger(
@@ -44,9 +43,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         function: Oid,
         event: i64,
         arguments: &[&str],
-        old_table: Option<&str>,
+        transitions: catalog::TransitionNames,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger(table, name, function, event, arguments, old_table)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger(table, name, function, event, arguments, transitions)?))
     }
 
     pub fn drop_trigger(&self, table: TableName<'_>, name: &str) -> error::Result<bool> {
@@ -65,6 +64,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         def: FunctionDefinition,
     ) -> error::Result<()> {
         self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def)?))
+    }
+
+    pub fn comment_function(&self, oid: Oid, text: Option<&str>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_function_comment(oid, text)?))
     }
 
     pub fn set_function_strict(&self, oid: Oid, strict: bool) -> error::Result<()> {

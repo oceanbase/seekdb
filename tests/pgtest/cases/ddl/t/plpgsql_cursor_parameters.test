@@ -1,0 +1,69 @@
+--disable_query_log
+--delimiter //
+CREATE TABLE rc_test (a int, b int)//
+INSERT INTO rc_test VALUES (5,10),(50,100),(500,1000)//
+CREATE FUNCTION rc_bound(p int, q int) RETURNS boolean AS $$
+DECLARE
+  c CURSOR (p int, cutoff int) FOR SELECT * FROM rc_test WHERE a > p AND b > cutoff;
+  r record;
+BEGIN
+  OPEN c(cutoff := q, p => p);
+  FETCH c INTO r;
+  CLOSE c;
+  RETURN found;
+END $$ LANGUAGE plpgsql//
+SELECT rc_bound(20000, 20000) AS miss, rc_bound(20,20) AS hit//
+DROP FUNCTION rc_bound(int,int)//
+DO $$
+DECLARE
+  x int := 7;
+  c CURSOR (x integer, debug integer) FOR SELECT x AS a, debug AS b;
+  d CURSOR FOR SELECT x;
+  n int;
+  r record;
+BEGIN
+  DECLARE x int := 12;
+  BEGIN
+    OPEN c (x => x -- comment in argument list
+      , 23);
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RAISE NOTICE 'opened %/%', found,n;
+    FETCH NEXT FROM c INTO r;
+    RAISE NOTICE 'pair %/%',r.a,r.b;
+    CLOSE c;
+    OPEN d;
+    FETCH d INTO n;
+    RAISE NOTICE 'captured %',n;
+    CLOSE d;
+  END;
+END $$//
+SET plpgsql.extra_warnings TO 'shadowed_variables'//
+CREATE FUNCTION rc_shadow() RETURNS void AS $$
+DECLARE x int; c CURSOR (x int) FOR SELECT x;
+BEGIN END $$ LANGUAGE plpgsql//
+RESET plpgsql.extra_warnings//
+DROP FUNCTION rc_shadow()//
+--error 42601
+DO $$ DECLARE c cursor(p int, q int) FOR SELECT 1; BEGIN OPEN c(q := 2, 1); END $$//
+--error 42601
+DO $$ DECLARE c cursor(p int, q int) FOR SELECT 1; BEGIN OPEN c(1, p => 2); END $$//
+--error 42601
+DO $$ DECLARE c cursor(p int, q int) FOR SELECT 1; BEGIN OPEN c(q => 1); END $$//
+--error 42601
+DO $$ DECLARE c cursor(p int) FOR SELECT 1; BEGIN OPEN c(z => 1); END $$//
+--error 42601
+DO $$ DECLARE c cursor(p int) FOR SELECT 1; BEGIN OPEN c(1,2); END $$//
+--error 22012
+DO $$ DECLARE c cursor(p int, q int) FOR SELECT 1; BEGIN OPEN c(q => 7, p := 42/0); END $$//
+--error 22005
+DO $$ DECLARE c CONSTANT refcursor; BEGIN OPEN c FOR SELECT 1; END $$//
+DO $$ DECLARE c CONSTANT refcursor := 'explicit'; BEGIN OPEN c FOR SELECT 1; CLOSE c; END $$//
+--error 42P01
+DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'UPDATE rc_missing SET a = 1'; END $$//
+--error 42703
+DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'UPDATE rc_test SET missing = $1' USING 8; END $$//
+--error 42P11
+DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'DELETE FROM rc_test'; END $$//
+SELECT count(*) AS remaining FROM rc_test//
+DROP TABLE rc_test//
+--delimiter ;

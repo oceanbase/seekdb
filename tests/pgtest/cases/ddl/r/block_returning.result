@@ -1,0 +1,11 @@
+Warnings:
+NOTICE	00000	insert 1 first t
+NOTICE	00000	rolled back P0003
+NOTICE	00000	dynamic 2 ok rows 2
+NOTICE	00000	update 2 new
+NOTICE	00000	delete 3 ok
+NOTICE	00000	empty <NULL> <NULL> f
+NOTICE	00000	read 1 first
+k	v
+1	first
+2	new

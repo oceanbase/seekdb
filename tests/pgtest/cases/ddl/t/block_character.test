@@ -1,0 +1,64 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION pl_link(a bpchar, b bpchar) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  prefix char(2);
+  link char(4);
+BEGIN
+  prefix := substr(a, 1, 2);
+  link := prefix || substr(b, 1, 2);
+  IF link IN ('PLWS', 'WSPL') THEN
+    RAISE NOTICE 'link %', link;
+  END IF;
+  RETURN link;
+END$$//
+--delimiter ;
+SELECT pl_link('PL.a', 'WS.b'), pl_link('XX', 'PL.xyz');
+DROP FUNCTION pl_link(bpchar,bpchar);
+--delimiter //
+DO $$
+DECLARE
+  c char(4) := '世界';
+  v character varying(3) := '我爱鱼';
+  x ALIAS FOR c;
+  t text;
+BEGIN
+  t := c;
+  RAISE NOTICE '[%][%][%]', c, v, t;
+  v := 'x     ';
+  x := 123;
+  RAISE NOTICE '[%][%][%]', c, v, x;
+  SELECT 'ab' INTO c;
+  RAISE NOTICE '[%] [%] [%]', c, c::text, c || '!';
+END$$//
+DO $$
+DECLARE
+  c character(2) := 'a';
+  v varchar(2) := 'abc'::varchar(2);
+BEGIN
+  c := 'xyz';
+EXCEPTION WHEN string_data_right_truncation THEN
+  RAISE NOTICE 'kept=[%] cast=[%]', c, v;
+END$$//
+--error 22001
+DO $$ DECLARE c char; BEGIN c := 'ab'; END$$//
+--error 22001
+DO $$ DECLARE c varchar(2) := '雪中花'; BEGIN NULL; END$$//
+--error 22001
+DO $$ DECLARE c char(2); BEGIN SELECT 'abc' INTO c; END$$//
+--error 22001
+DO $$ DECLARE v varchar(2); BEGIN FOREACH v IN ARRAY ARRAY['abc'] LOOP NULL; END LOOP; END$$//
+--error 22023
+DO $$ DECLARE c char(0); BEGIN NULL; END$$//
+--error 22023
+DO $$ DECLARE v pg_catalog.varchar(10485761); BEGIN NULL; END$$//
+--error 42601
+DO $$ DECLARE v char(-1); BEGIN NULL; END$$//
+--error 22023
+DO $$ DECLARE v pg_catalog.bpchar(-1); BEGIN NULL; END$$//
+--error 42601
+DO $$ DECLARE v character varying(2,3); BEGIN NULL; END$$//
+--error 42601
+DO $$ DECLARE v varchar(2147483648); BEGIN NULL; END$$//
+--delimiter ;
+--enable_query_log

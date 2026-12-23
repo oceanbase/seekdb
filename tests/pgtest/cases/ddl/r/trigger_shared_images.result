@@ -1,0 +1,10 @@
+id	amount
+1	10
+2	20
+count
+0
+tag	prior	recent
+row	10	13
+row	20	23
+set	10	13
+set	20	23

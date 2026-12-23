@@ -1,0 +1,10 @@
+same	different
+t	t
+shape	bounds
+f	f
+remaining	contains_num	found
+{2.5}	t	t
+keep_ten	different
+{10.00}	t
+same	remaining
+t	{1}

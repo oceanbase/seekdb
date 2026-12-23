@@ -1,0 +1,9 @@
+pl_decl_type
+9
+Warnings:
+NOTICE	00000	defaults y=<NULL>, id=<NULL>, c=[a   ], d=[bb  ]
+NOTICE	00000	n+y=7, x=inner, c=[z   ], d=[bb  ]
+Warnings:
+NOTICE	00000	xs={1,2}, ys={5,2}, zs={1,2}
+Warnings:
+NOTICE	00000	table=<NULL>, tuple=<NULL>

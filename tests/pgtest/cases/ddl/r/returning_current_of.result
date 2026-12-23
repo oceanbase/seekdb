@@ -1,0 +1,12 @@
+paid	ticket
+15	1
+15	3
+Warnings:
+NOTICE	00000	skipped <NULL> f
+NOTICE	00000	sold 15 3 26
+NOTICE	00000	deleted 1
+id	net
+3	26
+id	net
+1	15
+3	15

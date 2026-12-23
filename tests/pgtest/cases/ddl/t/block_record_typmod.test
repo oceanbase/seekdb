@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE short_item(id int, n varchar(2), c char(3));
+--delimiter //
+DO $$
+DECLARE r short_item%ROWTYPE; s short_item.n%TYPE;
+BEGIN
+  BEGIN s := 'long';
+  EXCEPTION WHEN string_data_right_truncation THEN RAISE NOTICE 'scalar %', SQLSTATE; END;
+  r.id := 5;
+  r.n := '咖啡';
+  BEGIN r.n := '咖啡馆';
+  EXCEPTION WHEN string_data_right_truncation THEN RAISE NOTICE 'field % %', SQLSTATE, r.n; END;
+  BEGIN SELECT 6, 'long'::text, 'new'::text INTO r;
+  EXCEPTION WHEN string_data_right_truncation THEN RAISE NOTICE 'row % % %', SQLSTATE, r.id, r.n; END;
+  SELECT 7, 'ab  '::text, 'x'::text INTO r;
+  RAISE NOTICE 'row % [%] [%]', r.id, r.n, r.c;
+  BEGIN r.c := 'long';
+  EXCEPTION WHEN string_data_right_truncation THEN RAISE NOTICE 'char % [%]', SQLSTATE, r.c; END;
+  r.n := NULL;
+  RAISE NOTICE 'null %', r.n;
+END $$//
+--delimiter ;
+DROP TABLE short_item;
+--enable_query_log

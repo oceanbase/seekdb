@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE pl_r (k int PRIMARY KEY, v text);
+--delimiter //
+DO $$
+DECLARE r record;
+        n bigint;
+BEGIN
+  INSERT INTO pl_r VALUES (1,'first') RETURNING * INTO r;
+  RAISE NOTICE 'insert % % %',r.k,r.v,FOUND;
+  BEGIN
+    INSERT INTO pl_r VALUES (2,'bad'), (3,'bad') RETURNING * INTO r;
+  EXCEPTION WHEN TOO_MANY_ROWS THEN
+    RAISE NOTICE 'rolled back %',SQLSTATE;
+  END;
+  EXECUTE 'INSERT INTO pl_r VALUES ($1,$2), (3,$2) RETURNING *' INTO r USING 2,'ok';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'dynamic % % rows %',r.k,r.v,n;
+  UPDATE pl_r SET v = 'new' WHERE k = 2 RETURNING * INTO r;
+  RAISE NOTICE 'update % %',r.k,r.v;
+  DELETE FROM pl_r WHERE k = 3 RETURNING * INTO r;
+  RAISE NOTICE 'delete % %',r.k,r.v;
+  DELETE FROM pl_r WHERE k = 100 RETURNING * INTO r;
+  RAISE NOTICE 'empty % % %',r.k,r.v,FOUND;
+  SELECT * FROM pl_r WHERE k=1 INTO STRICT r;
+  RAISE NOTICE 'read % %',r.k,r.v;
+END
+$$//
+--delimiter ;
+SELECT * FROM pl_r ORDER BY k;
+DROP TABLE pl_r;

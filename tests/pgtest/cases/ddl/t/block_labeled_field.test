@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TABLE colors(id int, label text);
+INSERT INTO colors VALUES(1,'red'),(2,'green');
+--delimiter //
+DO $$
+<<source>>
+DECLARE item record;
+BEGIN
+  SELECT * INTO item FROM colors WHERE id=1;
+  DECLARE item record;
+  BEGIN
+    SELECT * INTO item FROM colors WHERE id<>source.item.id;
+    RAISE NOTICE '% %', source.item.label, item.label;
+  END;
+END$$//
+--delimiter ;
+DROP TABLE colors;

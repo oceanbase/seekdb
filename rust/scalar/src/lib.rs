@@ -211,16 +211,63 @@ impl From<FunctionError> for Error {
             FunctionError::InvalidRow => Self::InvalidRow,
             FunctionError::TypeMismatch => Self::TypeMismatch,
             FunctionError::InvalidText => Self::InvalidText,
+            FunctionError::InvalidNumericLiteral(input) => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+                format!(r#"invalid input syntax for type numeric: "{input}""#),
+            ))),
             FunctionError::InvalidIntegerText => Self::InvalidIntegerText,
             FunctionError::InvalidRegularExpression => Self::Function(Box::new(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_REGULAR_EXPRESSION, "invalid regular expression",
+            ))),
+            FunctionError::ArrayRank => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::DATA_EXCEPTION, "argument must be empty or one-dimensional array",
+            ))),
+            FunctionError::InvalidArray(error, input) => postgres::array_input_error(error, input),
+            FunctionError::ArrayLowerBound(lower) => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, format!("array lower bound is too large: {lower}"),
+            ))),
+            FunctionError::IncompatibleArrays { left, right } => {
+                let mut report = sql_error::Diagnostic::error(
+                    sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR, "cannot concatenate incompatible arrays",
+                );
+                report.detail = Some(match left.abs_diff(right) {
+                    0 => "Arrays with differing element dimensions are not compatible for concatenation.".into(),
+                    1 => "Arrays with differing dimensions are not compatible for concatenation.".into(),
+                    _ => format!("Arrays of {left} and {right} dimensions are not compatible for concatenation."),
+                });
+                Self::Function(Box::new(report))
+            }
+            FunctionError::MultidimensionalRemove => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED, "removing elements from multidimensional arrays is not supported",
             ))),
             FunctionError::InvalidAclItem(message) => Self::Function(Box::new(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_TEXT_REPRESENTATION, message,
             ))),
             FunctionError::InvalidIntegerLiteral(width, input) => Self::InvalidIntegerLiteral(width, input),
             FunctionError::InvalidRandomBounds => Self::InvalidRandomBounds,
+            FunctionError::UnknownEncoding(name) => {
+                let mut report = sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"unrecognized encoding: "{name}""#),
+                );
+                report.hint = Some(r#"Valid encodings are "base32hex", "base64", "base64url", "escape", and "hex"."#.into());
+                Self::Function(Box::new(report))
+            }
             FunctionError::InvalidTemporal => Self::InvalidTemporal,
+            FunctionError::InvalidDate(input) => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_DATETIME_FORMAT,
+                format!(r#"invalid input syntax for type date: "{input}""#),
+            ))),
+            FunctionError::DateOutOfRange(input, hint) => {
+                let mut report = sql_error::Diagnostic::error(
+                    sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
+                    format!(r#"date/time field value out of range: "{input}""#),
+                );
+                if hint {
+                    report.hint = Some(r#"Perhaps you need a different "DateStyle" setting."#.into());
+                }
+                Self::Function(Box::new(report))
+            }
             FunctionError::TemporalFieldOverflow => Self::TemporalFieldOverflow,
             FunctionError::UnknownSetting => Self::UnknownSetting,
             FunctionError::DivisionByZero => Self::DivisionByZero,
@@ -535,7 +582,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, notices: Vec<FunctionNotice>,
     },
-    SessionCall { function: SessionFunction, arguments: Vec<T> },
+    SessionCall { function: SessionFunction, arguments: Vec<T>, fields: Box<[(String, Oid)]> },
     StatementTimestamp { utc: bool, precision: sql_types::FractionalSecondsPrecision },
     MinMax {
         inputs: Vec<T>,
@@ -555,7 +602,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         inputs: Vec<T>,
         types: Vec<SqlType>,
     },
-    ArrayAccess { array: T, key: T, ty: Oid, membership: bool },
+    ArrayAccess { array: T, keys: Vec<T>, ty: Oid, membership: bool },
     Constant(ScalarValue),
     Call {
         function: Arc<FunctionInfo>,
@@ -573,6 +620,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Truth(T),
     IsNull(T),
     IsNotNull(T),
+    RowNullTest { input: T, width: usize, negated: bool },
     IsTruth {
         input: T,
         expected: Truth,
@@ -665,8 +713,8 @@ impl<T> PhysicalExprKind<T> {
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 body, returns_set, strict, notices,
             },
-            Self::SessionCall { function, arguments } => PhysicalExprKind::SessionCall {
-                function, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+            Self::SessionCall { function, arguments, fields } => PhysicalExprKind::SessionCall {
+                function, fields, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             },
             Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
             Self::MinMax { inputs, greatest, collation } => PhysicalExprKind::MinMax {
@@ -687,8 +735,8 @@ impl<T> PhysicalExprKind<T> {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 types,
             },
-            Self::ArrayAccess { array, key, ty, membership } => PhysicalExprKind::ArrayAccess {
-                array: map(array)?, key: map(key)?, ty, membership,
+            Self::ArrayAccess { array, keys, ty, membership } => PhysicalExprKind::ArrayAccess {
+                array: map(array)?, keys: keys.into_iter().map(&mut map).collect::<Result<_, _>>()?, ty, membership,
             },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
             Self::Call { function, arguments, site, volatility } => PhysicalExprKind::Call {
@@ -704,6 +752,9 @@ impl<T> PhysicalExprKind<T> {
             Self::Truth(value) => PhysicalExprKind::Truth(map(value)?),
             Self::IsNull(value) => PhysicalExprKind::IsNull(map(value)?),
             Self::IsNotNull(value) => PhysicalExprKind::IsNotNull(map(value)?),
+            Self::RowNullTest { input, width, negated } => PhysicalExprKind::RowNullTest {
+                input: map(input)?, width, negated,
+            },
             Self::IsTruth { input, expected, negated } => PhysicalExprKind::IsTruth {
                 input: map(input)?,
                 expected,
@@ -796,8 +847,11 @@ impl<T> PhysicalExprKind<T> {
                 visit(pattern);
                 visit(escape);
             }
+            Self::ArrayAccess { array, keys, .. } => {
+                visit(array);
+                keys.iter().for_each(&mut visit);
+            }
             Self::ArrayComparison { input: left, array: right, .. }
-            | Self::ArrayAccess { array: left, key: right, .. }
             | Self::NativeCompare(_, _, left, right) | Self::NullIf(_, left, right) => {
                 visit(left);
                 visit(right);
@@ -817,6 +871,7 @@ impl<T> PhysicalExprKind<T> {
                 visit(value);
             }
             Self::IsTruth { input, .. }
+            | Self::RowNullTest { input, .. }
             | Self::Field { input, .. }
             | Self::Convert { input }
             | Self::Collate { input, .. }
@@ -1116,16 +1171,17 @@ impl PhysicalExpr {
         &self,
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, Error> {
         let set = match self.kind() {
             PhysicalExprKind::Call { function, arguments, .. } =>
-                function.row_function().map(|function| (function, arguments.as_ref())),
-            PhysicalExprKind::SessionCall { function, arguments }
-                if function.returns_set() || !function.output_fields().is_empty() =>
-                Some((*function, arguments.as_slice())),
+                function.row_function().map(|function| (function, arguments.as_ref(), &[][..])),
+            PhysicalExprKind::SessionCall { function, arguments, fields }
+                if function.returns_set() || !fields.is_empty() || !function.output_fields().is_empty() =>
+                Some((*function, arguments.as_slice(), fields.as_ref())),
             _ => None,
         };
-        let Some((function, arguments)) = set else {
+        let Some((function, arguments, fields)) = set else {
             let value = self.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context)?;
             return Ok(Box::new(std::iter::once(vec![value])));
         };
@@ -1137,10 +1193,10 @@ impl PhysicalExpr {
             if function.returns_set() {
                 return Ok(Box::new(std::iter::empty()));
             }
-            let row = vec![ScalarValue::NULL; function.output_fields().len()];
+            let row = vec![ScalarValue::NULL; fields.len().max(function.output_fields().len())];
             return Ok(Box::new(std::iter::once(row)));
         }
-        Ok(context.functions.services.call_set(function, &args)?)
+        Ok(context.functions.services.call_set(function, &args, sql_function::SetContext { fields, reserve })?)
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
@@ -1244,15 +1300,17 @@ impl PhysicalExpr {
                 }
                 body.evaluate_with_context(&inputs, context)
             }
-            PhysicalExprKind::SessionCall { function, arguments } => {
+            PhysicalExprKind::SessionCall { function, arguments, .. } => {
                 let values = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if function.strict() && values.iter().any(ScalarValue::is_null) {
                     return Ok(ScalarValue::NULL);
                 }
                 Ok(context.functions.services.call(*function, &values)?)
             }
-            PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
-                postgres::array_access(*ty, &child(array)?, &child(key)?, *membership)
+            PhysicalExprKind::ArrayAccess { array, keys, ty, membership } => {
+                let array = child(array)?;
+                let keys = keys.iter().map(child).collect::<Result<Vec<_>, _>>()?;
+                postgres::array_access(*ty, &array, &keys, *membership)
             }
             PhysicalExprKind::StatementTimestamp { utc, precision } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
@@ -1286,7 +1344,7 @@ impl PhysicalExpr {
                     let value = child(expr)?;
                     (!value.is_null()).then(|| postgres::render(&value, *element)).transpose()
                 }).collect::<Result<_, _>>()?;
-                Ok(postgres::text(sql_types::postgres::Array { lower: 1, elements }.to_string()))
+                postgres::construct_array(*element, elements)
             }
             PhysicalExprKind::Record { inputs, types } => record::construct(
                 inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?,
@@ -1350,6 +1408,21 @@ impl PhysicalExpr {
             PhysicalExprKind::Truth(id) => Ok(operand(id)?.view()?.truth()?.into()),
             PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view()?.is_null()).into()),
             PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view()?.is_null()).into()),
+            PhysicalExprKind::RowNullTest { input, width, negated } => {
+                let expect_null = !*negated;
+                let matches = if let PhysicalExprKind::Record { inputs, .. } = input.kind() {
+                    // Test only immediate fields. Evaluate each once, even after a
+                    // mismatch, just as constructing the row would.
+                    let mut all_match = true;
+                    for field in inputs {
+                        all_match &= operand(field)?.view()?.is_null() == expect_null;
+                    }
+                    all_match
+                } else {
+                    record::null_test(operand(input)?.view()?, *width, expect_null)?
+                };
+                Ok(Truth::from(matches).into())
+            }
             PhysicalExprKind::IsTruth { input, expected, negated } => {
                 let matches = operand(input)?.view()?.truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())

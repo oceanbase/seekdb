@@ -1,0 +1,18 @@
+QUERY PLAN
+Nested Loop
+  Output: j.j, (twice(3))
+  ->  Result
+        Output: twice(3)
+  ->  Function Scan on public.take_first j
+        Output: j.j
+        Function Call: take_first((twice(3)))
+QUERY PLAN
+Function Scan on public.twice a
+  Output: take_first(a), a
+  Function Call: twice(4)
+QUERY PLAN
+Values Scan on "*VALUES*"
+  Output: take_first("*VALUES*".column1), "*VALUES*".column1
+n	b
+5	{5,5}
+6	{6,6}

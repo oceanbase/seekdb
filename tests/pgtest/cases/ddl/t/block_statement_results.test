@@ -1,0 +1,73 @@
+--disable_query_log
+CREATE TABLE pl_log (val int);
+--delimiter //
+CREATE FUNCTION note_row(k int) RETURNS boolean AS $$
+BEGIN
+  INSERT INTO pl_log VALUES (k);
+  RETURN false;
+END
+$$ LANGUAGE plpgsql//
+--delimiter ;
+--delimiter //
+DO $$
+DECLARE x int;
+BEGIN
+  PERFORM note_row(i) FROM generate_series(1,4) AS g(i);
+  GET DIAGNOSTICS x = ROW_COUNT;
+  RAISE NOTICE 'performed %, %', x, FOUND;
+  PERFORM 1 WHERE false;
+  GET DIAGNOSTICS x = ROW_COUNT;
+  RAISE NOTICE 'empty %, %', x, FOUND;
+  SELECT val INTO x FROM pl_log ORDER BY val;
+  RAISE NOTICE 'first %, %', x, FOUND;
+  SELECT INTO x val FROM pl_log WHERE val = 10;
+  RAISE NOTICE 'none %, %', x, FOUND;
+  UPDATE pl_log SET val = val;
+  GET DIAGNOSTICS x = ROW_COUNT;
+  RAISE NOTICE 'matched %, %', x, FOUND;
+  DELETE FROM pl_log WHERE val = -1;
+  GET DIAGNOSTICS x = ROW_COUNT;
+  RAISE NOTICE 'deleted %, %', x, FOUND;
+END
+$$//
+--delimiter ;
+SELECT val FROM pl_log ORDER BY val;
+--delimiter //
+--error P0003
+DO $$ DECLARE x int; BEGIN SELECT val INTO STRICT x FROM pl_log; END $$//
+--delimiter ;
+--delimiter //
+--error P0002
+DO $$ DECLARE x int; BEGIN SELECT val INTO STRICT x FROM pl_log WHERE false; END $$//
+--delimiter ;
+--delimiter //
+--error 21000
+DO $$ DECLARE x int; BEGIN x := val FROM pl_log; END $$//
+--delimiter ;
+--delimiter //
+DO $$ DECLARE x int; BEGIN EXECUTE 'SELECT val FROM pl_log ORDER BY val' INTO x;
+RAISE NOTICE 'dynamic %, %', x, FOUND; END $$//
+--delimiter ;
+--delimiter //
+DO $$
+DECLARE v int; n bigint; h text;
+BEGIN
+  EXECUTE 'SELECT i FROM generate_series(1,501) AS g(i)' INTO v;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'dynamic % rows, first %, found %', n, v, FOUND;
+  BEGIN
+    EXECUTE 'SELECT 1 UNION ALL SELECT 2' INTO STRICT v;
+  EXCEPTION WHEN too_many_rows THEN
+    GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT;
+    RAISE NOTICE 'dynamic % [%]',SQLSTATE,h;
+  END;
+  BEGIN
+    SELECT i FROM generate_series(1,501) g(i) INTO STRICT v;
+  EXCEPTION WHEN too_many_rows THEN
+    GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT;
+    RAISE NOTICE 'static % [%]',SQLSTATE,h;
+  END;
+END $$//
+--delimiter ;
+DROP FUNCTION note_row(int);
+DROP TABLE pl_log;

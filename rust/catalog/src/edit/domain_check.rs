@@ -213,7 +213,7 @@ impl CatalogEdit<'_> {
         if scans.is_empty() {
             return Ok(None);
         }
-        let check = read.compile_domain_check(row, 0, &domain.typname)?;
+        let check = read.compile_domain_check(row, 0, domain)?;
         Ok(Some(DomainValidation { scans, check }))
     }
 }

@@ -30,23 +30,26 @@ pub(super) fn input(resolver: catalog::Resolver<'_, '_>, text: &str) -> error::R
     if let Ok(number) = text.parse::<u32>() {
         return Ok(Oid(number));
     }
-    lookup(resolver, text)?.ok_or_else(|| {
-        Diagnostic::error(
-            SqlState::UNDEFINED_TABLE,
-            format!(r#"relation "{text}" does not exist"#),
-        )
-        .into()
-    })
+    lookup(resolver, text)
 }
 
-fn lookup(resolver: catalog::Resolver<'_, '_>, text: &str) -> error::Result<Option<Oid>> {
+fn lookup(resolver: catalog::Resolver<'_, '_>, text: &str) -> error::Result<Oid> {
     let (schema, table) = parser::postgres_object_name(text).ok_or_else(sql_error::syntax)?;
-    Ok(resolver
-        .relation(catalog::TableName {
-            schema: schema.as_deref().unwrap_or_default(),
-            table: &table,
-        })?
-        .map(|relation| relation.oid()))
+    if let Some(relation) = resolver.relation(catalog::TableName {
+        schema: schema.as_deref().unwrap_or_default(),
+        table: &table,
+    })? {
+        return Ok(relation.oid());
+    }
+    if let Some(schema) = schema {
+        if resolver.namespace_oid(&schema)?.is_none() {
+            return Err(catalog::Error::MissingSchema(schema).into());
+        }
+    }
+    Err(Diagnostic::error(
+        SqlState::UNDEFINED_TABLE,
+        format!(r#"relation "{text}" does not exist"#),
+    ).into())
 }
 
 pub(super) fn bind<'a>(
@@ -125,9 +128,11 @@ impl<'a> RelationNames<'a> {
                     .ok_or(Error::MissingInput)?
                     .resolver()
                     .map_err(|_| Error::InvalidRow)?;
-                let oid = lookup(resolver, text)
-                    .map_err(|_| Error::InvalidText)?
-                    .ok_or(Error::UndefinedRelation)?;
+                let oid = lookup(resolver, text).map_err(|error| {
+                    crate::into_diagnostic(error)
+                        .map(|report| Error::Function(Box::new(report)))
+                        .unwrap_or(Error::InvalidRow)
+                })?;
                 Ok(ScalarValue::bigint(oid.into()))
             }
             _ => Err(Error::TypeMismatch),

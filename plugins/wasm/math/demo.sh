@@ -101,9 +101,10 @@ run_sql 'DROP FUNCTION diff(float8,float8)'
 # Discover another package after startup. Pure SQL needs no component.
 mkdir "$SEEKDB_PLUGIN_DIR/utils"
 echo "default_version = '1.0'" >"$SEEKDB_PLUGIN_DIR/utils/utils.control"
-echo 'CREATE FUNCTION answer() RETURNS int LANGUAGE SQL AS $$SELECT 42$$;' >"$SEEKDB_PLUGIN_DIR/utils/utils--1.0.sql"
+echo 'CREATE FUNCTION answer() RETURNS int PARALLEL RESTRICTED LANGUAGE SQL AS $$SELECT 42$$;' >"$SEEKDB_PLUGIN_DIR/utils/utils--1.0.sql"
 run_sql 'CREATE EXTENSION utils'
 expect_sql 'SELECT answer()' '42'
+expect_sql "SELECT proparallel FROM pg_proc WHERE proname='answer'" 'r'
 run_sql 'DROP EXTENSION utils'
 expect_error 'SELECT answer()' 'does not exist'
 run_sql 'CREATE EXTENSION math'

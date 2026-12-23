@@ -243,6 +243,8 @@ pub enum Predicate {
     NullTest {
         operand: Expr,
         negated: bool,
+        /// None for scalars. Both a zero-field row and one NULL field print as ().
+        row_width: Option<usize>,
     },
     #[serde(skip)]
     AutoIncrementNullTest {

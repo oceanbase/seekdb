@@ -45,6 +45,12 @@ impl From<scalar::Error> for LoweringError {
     }
 }
 
+pub(super) struct GroupOutput {
+    pub inputs: Vec<Expr>,
+    pub expressions: Vec<Arc<PhysicalExpr>>,
+    pub predicates: Vec<Arc<PhysicalExpr>>,
+}
+
 #[derive(Default)]
 struct GroupProjection {
     keys: Vec<Expr>,
@@ -52,6 +58,7 @@ struct GroupProjection {
 }
 
 pub(crate) struct Lowering<'a> {
+    standalone: bool,
     next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
@@ -65,8 +72,12 @@ impl<'a> Lowering<'a> {
         Self::join(vec![columns])
     }
 
+    pub(crate) fn standalone(columns: &'a [u64]) -> Self {
+        Self { standalone: true, ..Self::new(columns) }
+    }
+
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
+        Self { inputs, standalone: false, next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
@@ -185,11 +196,18 @@ impl<'a> Lowering<'a> {
                 let arguments = operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?;
                 (procedure, arguments, procedure.argument_types(operands))
             }
+            (RangeConstructor(oid), _) => {
+                return Ok(PhysicalExprKind::SessionCall {
+                    function: sql_types::postgres::routines::SessionFunction::RangeConstructor(oid),
+                    arguments: operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
+                    fields: Box::default(),
+                });
+            }
             (EnumCast(_) | DomainCast(_) | RecordInput(_), [value]) => {
                 let Some(sql_types::postgres::routines::Implementation::Session(function)) = function.implementation() else {
                     return Err(LoweringError::Unsupported);
                 };
-                return Ok(PhysicalExprKind::SessionCall { function, arguments: vec![self.expression(value)?] });
+                return Ok(PhysicalExprKind::SessionCall { function, arguments: vec![self.expression(value)?], fields: Box::default() });
             }
             (NullIf(operator), [left, right]) => {
                 let left = self.expression(left)?;
@@ -228,11 +246,16 @@ impl<'a> Lowering<'a> {
         &mut self,
         keys: Vec<Expr>,
         targets: &[&Expr],
-    ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>), LoweringError> {
+        having: &[Predicate],
+    ) -> Result<GroupOutput, LoweringError> {
         self.grouped = Some(GroupProjection { keys, inputs: Vec::new() });
         let expressions = targets.iter().map(|t| self.expression(t)).collect::<Result<_, _>>()?;
+        let filters: Vec<_> = having.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
         let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;
-        Ok((group.inputs, expressions))
+        if group.inputs.is_empty() && !filters.is_empty() {
+            return Err(LoweringError::Unsupported);
+        }
+        Ok(GroupOutput { inputs: group.inputs, expressions, predicates: filters })
     }
 
     pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
@@ -251,9 +274,12 @@ impl<'a> Lowering<'a> {
         has_output_fields: bool,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let result_type = match expression.try_return_type() {
-            Some(declaration) if has_output_fields && declaration.oid() == Oid::RECORD => declaration.clone(),
+            Some(declaration) if declaration.oid() == Oid::RECORD && (has_output_fields
+                || matches!(expression, Expr::Call { sql: Some(def), .. }
+                    if def.plpgsql && def.returns_set && !expression.output_fields().is_empty())) =>
+                declaration.clone(),
             Some(declaration) => {
-                super::check_declaration(declaration)?;
+                super::check_result_type(declaration, expression)?;
                 declaration.clone()
             }
             // The wire protocol decodes an unspecified parameter as text.
@@ -327,27 +353,49 @@ impl<'a> Lowering<'a> {
                     return self.expression(&inlined);
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
-                if matches!(def.body, query::FunctionBody::Wasm { .. }) {
+                if matches!(def.body, query::FunctionBody::Wasm { .. }) && !self.standalone {
                     return Self::build(
                         PhysicalExprKind::SessionCall {
                             function: sql_types::postgres::routines::SessionFunction::Wasm(def.oid),
+                            fields: Box::default(),
                             arguments,
                         },
                         result_type,
                     );
                 }
-                let query::FunctionBody::Expression(expr) = &def.body else {
+                if matches!(def.body, query::FunctionBody::SqlSource(_)) && !self.standalone {
+                    return Self::build(
+                        PhysicalExprKind::SessionCall {
+                            function: sql_types::postgres::routines::SessionFunction::SqlSource {
+                                oid: def.oid, strict: def.strict,
+                            },
+                            fields: Box::default(),
+                            arguments,
+                        },
+                        result_type,
+                    );
+                }
+                if def.uses_block() && !self.standalone {
                     return Self::build(
                         PhysicalExprKind::SessionCall {
                             function: sql_types::postgres::routines::SessionFunction::Block {
                                 oid: def.oid,
                                 strict: def.strict,
                                 returns_set: def.returns_set,
+                                types: def.polymorphic,
+                            },
+                            fields: if has_output_fields {
+                                expression.output_fields().into_iter().map(|(name, oid)| (name.to_owned(), oid)).collect()
+                            } else {
+                                Box::default()
                             },
                             arguments,
                         },
                         result_type,
                     );
+                };
+                let query::FunctionBody::Expression(expr) = &def.body else {
+                    return Err(LoweringError::Unsupported);
                 };
                 let ids: Vec<_> = (1..=def.args.len() as u64).collect();
                 PhysicalExprKind::SqlCall {
@@ -401,8 +449,11 @@ impl<'a> Lowering<'a> {
             Expr::Call { function: query::Function::ArrayConstructor, operands, return_type, .. } =>
                 PhysicalExprKind::Array {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
-                    // A constructed record already carries its PostgreSQL text.
-                    element: if return_type.record_element().is_some() {
+                    // An array operand contributes a complete subarray. Records
+                    // already carry their text representation in both cases.
+                    element: if operands.first().and_then(Expr::sql_type).as_ref() == Some(return_type) {
+                        return_type.builtin().unwrap_or(Oid::TEXT_ARRAY)
+                    } else if return_type.record_element().is_some() {
                         Oid::TEXT
                     } else {
                         return_type.oid().array_element().ok_or(LoweringError::Unsupported)?
@@ -428,10 +479,11 @@ impl<'a> Lowering<'a> {
                 operands,
                 ..
             } => {
-                let [array, key] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let ty = array.sql_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;
+                let [array, keys @ ..] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let ty = array.sql_type().and_then(|ty| ty.base_type().builtin()).ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::ArrayAccess {
-                    array: self.expression(array)?, key: self.expression(key)?, ty,
+                    array: self.expression(array)?,
+                    keys: keys.iter().map(|key| self.expression(key)).collect::<Result<_, _>>()?, ty,
                     membership: matches!(function, query::Function::ArrayMember),
                 }
             }
@@ -598,9 +650,11 @@ impl<'a> Lowering<'a> {
                     input, members, all: *negated,
                 }
             }
-            Predicate::NullTest { operand, negated } => {
+            Predicate::NullTest { operand, negated, row_width } => {
                 let input = self.expression(operand)?;
-                if *negated {
+                if let Some(width) = row_width {
+                    PhysicalExprKind::RowNullTest { input, width: *width, negated: *negated }
+                } else if *negated {
                     PhysicalExprKind::IsNotNull(input)
                 } else {
                     PhysicalExprKind::IsNull(input)

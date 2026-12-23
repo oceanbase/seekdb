@@ -27,29 +27,46 @@ impl From<MemoryLimit> for error::Error {
     }
 }
 
-pub(super) struct MemoryBudget {
+pub struct MemoryBudget {
     limit: usize,
     used: Cell<usize>,
     pub(super) spill: Option<super::spill::SpillBudget>,
 }
 
 impl MemoryBudget {
-    pub(super) fn new(limit: usize, spill: Option<u64>) -> Self {
+    pub fn new(limit: usize, spill: Option<u64>) -> Self {
         Self { limit, used: Cell::new(0), spill: spill.map(super::spill::SpillBudget::new) }
     }
 
-    pub(super) fn reserve(&self) -> Reservation<'_> {
+    pub fn reserve(&self) -> Reservation<'_> {
         Reservation { budget: self, bytes: 0 }
     }
 }
 
-pub(super) struct Reservation<'a> {
+impl Default for MemoryBudget {
+    fn default() -> Self {
+        Self::new(DEFAULT_MEMORY_BUDGET_BYTES, None)
+    }
+}
+
+pub struct Reservation<'a> {
     budget: &'a MemoryBudget,
     bytes: usize,
 }
 
 impl Reservation<'_> {
-    pub(super) fn grow(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
+    pub fn reserve_slot<T>(&mut self, buffer: &mut Vec<T>) -> Result<(), MemoryLimit> {
+        if buffer.len() == buffer.capacity() {
+            let before = buffer.capacity();
+            let extra = before.max(4);
+            self.grow(extra.saturating_mul(size_of::<T>()))?;
+            buffer.try_reserve_exact(extra).map_err(|_| MemoryLimit)?;
+            self.grow((buffer.capacity() - before - extra).saturating_mul(size_of::<T>()))?;
+        }
+        Ok(())
+    }
+
+    pub fn grow(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
         self.resize(self.bytes.checked_add(bytes).ok_or(MemoryLimit)?)
     }
 

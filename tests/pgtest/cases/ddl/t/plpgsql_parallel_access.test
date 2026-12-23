@@ -1,0 +1,103 @@
+--disable_query_log
+CREATE ROLE gather_reader;
+CREATE SCHEMA gather_priv;
+CREATE SEQUENCE gather_counter;
+CREATE TABLE gather_priv.gdata (v int);
+INSERT INTO gather_priv.gdata VALUES (8);
+--delimiter //
+CREATE FUNCTION gather_principal() RETURNS text LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN RETURN current_user; END $$//
+CREATE FUNCTION gather_secret() RETURNS int LANGUAGE plpgsql PARALLEL SAFE AS $$
+DECLARE out_v int;
+BEGIN SELECT max(v) INTO out_v FROM gdata; RETURN out_v; END $$//
+CREATE FUNCTION gather_path() RETURNS text LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN RETURN current_setting('search_path'); END $$//
+CREATE FUNCTION gather_advance() RETURNS bigint LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN RETURN nextval('gather_counter'); END $$//
+CREATE FUNCTION gather_restart() RETURNS bigint LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN RETURN setval('gather_counter', 4); END $$//
+CREATE FUNCTION gather_stable() RETURNS int LANGUAGE plpgsql STABLE PARALLEL SAFE AS $$
+BEGIN INSERT INTO gdata VALUES (31); RETURN 31; END $$//
+CREATE FUNCTION gather_returning() RETURNS int LANGUAGE plpgsql PARALLEL SAFE AS $$
+DECLARE r record;
+BEGIN INSERT INTO gdata VALUES (32) RETURNING * INTO r; RETURN r.v; END $$//
+CREATE FUNCTION gather_dynamic() RETURNS int LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN
+  EXECUTE 'UPDATE gdata SET v = 3';
+  RETURN 0;
+EXCEPTION WHEN invalid_transaction_state THEN RETURN 1;
+END $$//
+CREATE FUNCTION gather_try_lock() RETURNS int LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN PERFORM v FROM gdata FOR UPDATE; RETURN 1; END $$//
+--delimiter ;
+SET search_path = gather_priv, public;
+SET debug_parallel_query = on;
+GRANT USAGE ON SCHEMA gather_priv TO gather_reader;
+SET ROLE gather_reader;
+SELECT gather_principal() AS actor;
+SELECT gather_path() AS path;
+--error 42501
+SELECT gather_advance();
+--error 42501
+SELECT gather_restart();
+--error 42501
+SELECT gather_secret();
+RESET ROLE;
+GRANT SELECT ON gather_priv.gdata TO gather_reader;
+SET ROLE gather_reader;
+SELECT gather_secret() AS visible;
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION public.gather_secret() FROM PUBLIC;
+SET ROLE gather_reader;
+--error 42501
+SELECT gather_secret();
+RESET ROLE;
+--error 25000
+SELECT gather_restart();
+--error 0A000
+SELECT gather_stable();
+--error 25000
+SELECT gather_returning();
+BEGIN READ ONLY;
+--error 25006
+SELECT gather_returning();
+ROLLBACK;
+BEGIN READ ONLY;
+--error 25006
+SELECT gather_advance();
+ROLLBACK;
+BEGIN READ ONLY;
+--error 25006
+SELECT gather_restart();
+ROLLBACK;
+SELECT nextval('gather_counter') AS first_value;
+SELECT gather_dynamic() AS trapped;
+SELECT gather_secret() AS unchanged;
+--error 25000
+SELECT gather_try_lock();
+BEGIN;
+SET LOCAL ROLE gather_reader;
+SELECT gather_principal() AS local_actor;
+ROLLBACK;
+SELECT gather_principal() AS restored;
+CREATE TEMP TABLE gdata (v int);
+INSERT INTO gdata VALUES (19);
+--error 25000
+SELECT gather_secret();
+RESET debug_parallel_query;
+SELECT gather_secret() AS temp_value;
+DROP TABLE gdata;
+RESET search_path;
+DROP FUNCTION gather_advance();
+DROP FUNCTION gather_restart();
+DROP FUNCTION gather_stable();
+DROP FUNCTION gather_returning();
+DROP SEQUENCE gather_counter;
+DROP FUNCTION gather_try_lock();
+DROP FUNCTION gather_dynamic();
+DROP FUNCTION gather_path();
+DROP FUNCTION gather_secret();
+DROP FUNCTION gather_principal();
+DROP TABLE gather_priv.gdata;
+DROP SCHEMA gather_priv;
+DROP ROLE gather_reader;

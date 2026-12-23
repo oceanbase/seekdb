@@ -1,0 +1,57 @@
+--disable_query_log
+CREATE TABLE prices(id int PRIMARY KEY, a numeric[]);
+CREATE UNIQUE INDEX cost ON prices(a);
+INSERT INTO prices VALUES (1,ARRAY[1.0]);
+--error 23505
+INSERT INTO prices VALUES (2,ARRAY[1.00]);
+SELECT id,a FROM prices WHERE a=ARRAY[1.000];
+DROP INDEX cost;
+INSERT INTO prices VALUES (2,ARRAY[1.00]),(3,ARRAY[1.000]);
+SELECT id,a FROM prices ORDER BY id;
+SELECT count(*) FROM prices GROUP BY a;
+SELECT count(*) FROM (SELECT DISTINCT a FROM prices) s;
+SELECT count(*) FROM prices x JOIN prices y ON x.a=y.a;
+--error 23505
+CREATE UNIQUE INDEX cost ON prices(a);
+CREATE INDEX nonunique_cost ON prices(a);
+SELECT count(*) FROM prices x JOIN prices y ON x.a=y.a;
+SELECT id FROM prices WHERE a=ARRAY[1.00] ORDER BY id;
+DROP TABLE prices;
+
+CREATE TABLE nums(id int PRIMARY KEY, a numeric[]);
+INSERT INTO nums VALUES (1,'{}'),(2,'{-10}'),(3,'{-2}'),(4,'{0}'),(5,'{0.00012}'),(6,'[0:0]={2}'),(7,'{2.0}'),(8,'{{2}}'),(9,'{2,1}'),(10,'{10}'),(11,'{NULL}'),(12,NULL),(13,NULL);
+SELECT id FROM nums ORDER BY a,id;
+CREATE UNIQUE INDEX ua ON nums(a);
+--error 23505
+INSERT INTO nums VALUES (14,'{2.00}');
+--error 23505
+INSERT INTO nums VALUES (15,'{NULL}');
+SELECT id FROM nums WHERE a<'{10}'::numeric[] ORDER BY a;
+SELECT '{2}'::numeric[] < '{10}'::numeric[] AS lt, '{1.0}'::numeric[] <= '{1.00}'::numeric[] AS le, '{-2}'::numeric[] > '{-10}'::numeric[] AS gt, '{NULL}'::numeric[] >= '{2}'::numeric[] AS ge;
+SELECT '{NULL,1.0}'::numeric[] = '{NULL,1.00}'::numeric[] AS eq, '[0:0]={1}'::numeric[] <> '{1}'::numeric[] AS bounds, '{{1}}'::numeric[] <> '{1}'::numeric[] AS shape;
+SELECT '{{1,2}}'::numeric[] < '{{1},{2}}'::numeric[] AS lengths, '[-1:-1]={2}'::numeric[] < '[0:0]={2}'::numeric[] AS lower_bound;
+CREATE TABLE nc(a numeric[] REFERENCES nums(a));
+INSERT INTO nc VALUES ('{2.000}');
+--error 23503
+DELETE FROM nums WHERE id=7;
+DROP TABLE nc;
+CREATE TABLE nd(a numeric[] REFERENCES nums(a) DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO nd VALUES ('{2.000}');
+BEGIN;
+DELETE FROM nums WHERE id=7;
+--error 23503
+COMMIT;
+SELECT id,a FROM nums WHERE id=7;
+DROP TABLE nd;
+DROP TABLE nums;
+
+CREATE TABLE floats(id int PRIMARY KEY, f float8[], r float4[]);
+CREATE UNIQUE INDEX f8 ON floats(f);
+CREATE UNIQUE INDEX f4 ON floats(r);
+INSERT INTO floats VALUES (1,'{-0}','{0}');
+--error 23505
+INSERT INTO floats VALUES (2,'{0}','{1}');
+--error 23505
+INSERT INTO floats VALUES (3,'{1}','{-0}');
+SELECT id,f,r FROM floats WHERE f='{0}' AND r='{-0}';
+DROP TABLE floats;

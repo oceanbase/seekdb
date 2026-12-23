@@ -46,6 +46,10 @@ impl SqlType {
     /// Untyped NULL has no pg_type entry. Typed nulls carry their actual type.
     pub const NULL: Self = Self(Repr::catalog(Oid::INVALID, -1, Oid::INVALID));
 
+    pub fn supports_projection(&self) -> bool {
+        self.oid() == Oid::RECORD || self.supports_value()
+    }
+
     /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {
         self.is_null()
@@ -53,6 +57,7 @@ impl SqlType {
             || self.is_named_enum()
             || self.is_composite()
             || self.record_element().is_some()
+            || self.range_subtype().is_some()
             || (self.is_domain() && self.base_type().supports_value())
     }
 
@@ -121,6 +126,7 @@ impl SqlType {
         matches!(
             self.oid(),
             Oid::TEXT
+                | Oid::REFCURSOR
                 | Oid::NAME
                 | Oid::VARCHAR
                 | Oid::CHAR
@@ -129,9 +135,9 @@ impl SqlType {
                 | Oid::PG_NODE_TREE
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
-                | Oid::INT4_ARRAY | Oid::INT2_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::NAME_ARRAY
-                | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
-                | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
+                | Oid::INT4_ARRAY | Oid::INT2_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::NAME_ARRAY
+                | Oid::POINT_ARRAY | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
+                | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::NUMERIC_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
                 | Oid::INET | Oid::CIDR | Oid::POINT | Oid::BOX | Oid::LSEG | Oid::PATH
                 | Oid::POLYGON | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::VOID
         ) && !self.is_lob()
@@ -141,6 +147,7 @@ impl SqlType {
     }
     pub fn is_text(&self) -> bool {
         self.is_char() || self.is_varchar() || self.is_text_lob() || self.is_composite() || self.record_element().is_some()
+            || self.range_subtype().is_some()
     }
     pub fn is_text_lob(&self) -> bool {
         self.oid() == Oid::TEXT && self.is_lob()

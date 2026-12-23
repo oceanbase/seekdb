@@ -1,0 +1,18 @@
+Warnings:
+NOTICE	00000	performed 4, t
+NOTICE	00000	empty 0, f
+NOTICE	00000	first 1, t
+NOTICE	00000	none <NULL>, f
+NOTICE	00000	matched 4, t
+NOTICE	00000	deleted 0, f
+val
+1
+2
+3
+4
+Warnings:
+NOTICE	00000	dynamic 1, f
+Warnings:
+NOTICE	00000	dynamic 501 rows, first 1, found f
+NOTICE	00000	dynamic P0003 []
+NOTICE	00000	static P0003 [Make sure the query returns a single row, or use LIMIT 1.]

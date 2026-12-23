@@ -19,6 +19,16 @@ use crate::StackBounds;
 #[cfg(not(target_family = "wasm"))]
 const CHECKPOINT_RESERVE: usize = 256 * 1024;
 
+impl StackBounds {
+    pub fn with_remaining(bytes: usize) -> Self {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let low = (psm::stack_pointer() as usize).saturating_sub(bytes);
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let low = 0;
+        Self { low, high: usize::MAX }
+    }
+}
+
 pub(crate) struct Budget {
     bounds: Option<StackBounds>,
     failure: Cell<Option<usize>>,
@@ -35,6 +45,13 @@ impl Budget {
     }
 
     pub(crate) fn failure(&self) -> Option<usize> { self.failure.get() }
+
+    pub(crate) fn block_depth(&self, level: usize, offset: usize) -> Result<(), &'static str> {
+        if level >= 64 {
+            self.failure.set(Some(offset));
+        }
+        self.checkpoint(offset)
+    }
 
     #[inline(never)]
     pub(crate) fn checkpoint(&self, offset: usize) -> Result<(), &'static str> {

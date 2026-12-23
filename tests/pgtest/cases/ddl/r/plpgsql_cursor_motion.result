@@ -1,0 +1,19 @@
+Warnings:
+NOTICE	00000	odd 5
+NOTICE	00000	odd 3
+NOTICE	00000	odd 1
+NOTICE	00000	before <NULL>/f
+NOTICE	00000	moved 2 to 2
+NOTICE	00000	prior 2
+NOTICE	00000	rest 3 last 5
+NOTICE	00000	rewind 0/f
+NOTICE	00000	first 1
+Warnings:
+NOTICE	00000	third 3
+NOTICE	00000	third 6
+NOTICE	00000	third 9
+NOTICE	00000	end 10
+Warnings:
+NOTICE	00000	position 3
+NOTICE	00000	failed 55000 cursor can only scan forward
+NOTICE	00000	inactive 55000

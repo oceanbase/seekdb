@@ -56,11 +56,8 @@ impl<'a> Rows<'a> {
         }
     }
 
-    pub(super) fn notice(&mut self, notice: sql::Notice) -> error::Result<()> {
-        let sql::Notice { severity, state, message, detail } = notice;
-        let mut info = pgwire::error::ErrorInfo::new(severity.into(), state.code().into(), message);
-        info.severity_nonlocalized = Some(severity.into());
-        info.detail = detail;
+    pub(super) fn notice(&mut self, mut notice: sql::Notice) -> error::Result<()> {
+        let info = super::errors::take_info(&mut notice);
         self.send(&pgwire::messages::response::NoticeResponse::from(info))
     }
 

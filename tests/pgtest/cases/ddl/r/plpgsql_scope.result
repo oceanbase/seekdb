@@ -1,0 +1,17 @@
+Warnings:
+NOTICE	00000	inner 9 12 21 %
+NOTICE	00000	outer 6 f
+first_call
+19
+Warnings:
+NOTICE	00000	slots 9 5 5 5
+second_call
+NULL
+Warnings:
+NOTICE	00000	slots -9 -4 -4 -4
+depth
+11
+reloaded	total
+19	7
+Warnings:
+NOTICE	00000	slots 9 5 5 5

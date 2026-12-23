@@ -1,0 +1,10 @@
+miss	hit
+f	t
+Warnings:
+NOTICE	00000	opened t/1
+NOTICE	00000	pair 12/23
+NOTICE	00000	captured 7
+Warnings:
+WARNING	42712	variable "x" shadows a previously defined variable
+remaining
+3

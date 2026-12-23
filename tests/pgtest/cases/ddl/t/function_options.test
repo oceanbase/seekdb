@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE FUNCTION hash_label(text) RETURNS text STRICT IMMUTABLE PARALLEL SAFE LEAKPROOF RETURN substr(encode(sha256($1::bytea), 'hex'), 1, 32);
+SELECT hash_label('0');
+SELECT proparallel, proleakproof FROM pg_proc WHERE proname='hash_label';
+CREATE ROLE barista;
+CREATE SCHEMA barista AUTHORIZATION barista;
+SET ROLE barista;
+--error 42501
+CREATE FUNCTION barista.leaks(int) RETURNS int LANGUAGE SQL LEAKPROOF AS $$ SELECT $1 $$;
+CREATE FUNCTION barista.valid(int) RETURNS int LANGUAGE SQL PARALLEL RESTRICTED NOT LEAKPROOF AS $$ SELECT $1 $$;
+RESET ROLE;
+SELECT proparallel, proleakproof FROM pg_proc WHERE proname='valid';
+DROP FUNCTION barista.valid(int), hash_label(text);
+DROP SCHEMA barista;
+DROP ROLE barista;
+--enable_query_log

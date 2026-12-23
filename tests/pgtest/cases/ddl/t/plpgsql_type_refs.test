@@ -1,0 +1,49 @@
+--disable_query_log
+--delimiter //
+CREATE TABLE ref_source (id int, extra text, nickname varchar(3), "Ticket" bigint)//
+CREATE FUNCTION ref_echo(ref_source.id%TYPE) RETURNS public.ref_source.id%TYPE AS $$
+BEGIN
+  RETURN $1;
+END $$ LANGUAGE plpgsql//
+SELECT ref_echo(21)//
+CREATE FUNCTION ref_keys() RETURNS SETOF public.ref_source.id%TYPE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NEXT 4;
+  RETURN QUERY VALUES (5), (6);
+END $$//
+SELECT * FROM ref_keys() AS k//
+CREATE FUNCTION ref_name(n ref_source.nickname%TYPE) RETURNS ref_source.nickname%TYPE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN n;
+END $$//
+SELECT ref_name('unbounded'::varchar)//
+CREATE FUNCTION ref_out(IN first ref_source.id%TYPE, OUT number ref_source."Ticket"%TYPE, IN label ref_source.extra%TYPE, OUT title ref_source.nickname%TYPE)
+LANGUAGE plpgsql AS $$
+BEGIN
+  number := first;
+  title := label;
+END $$//
+SELECT * FROM ref_out(5,'five')//
+CREATE FUNCTION ref_tick(INOUT counter public.ref_source."Ticket" % type) LANGUAGE plpgsql AS $$
+BEGIN counter := counter + 1; END $$//
+SELECT ref_tick(41::bigint)//
+ALTER TABLE ref_source DROP COLUMN extra//
+CREATE FUNCTION ref_after(x ref_source.id%TYPE) RETURNS int AS $$ BEGIN RETURN x; END $$ LANGUAGE plpgsql//
+SELECT ref_after(3)//
+--error 42703
+CREATE FUNCTION ref_gone(ref_source.extra%TYPE) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$//
+--error 42703
+CREATE FUNCTION ref_missing() RETURNS public.ref_source.missing%TYPE LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$//
+--error 42P01
+CREATE FUNCTION ref_rel(missing_table.id%TYPE) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$//
+--error 3F000
+CREATE FUNCTION ref_ns(no_such_schema.ref_source.id%TYPE) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$//
+DROP TABLE ref_source//
+--delimiter ;
+--shutdown
+--start
+--delimiter //
+SELECT ref_echo(22)//
+SELECT * FROM ref_keys() AS k//
+DROP FUNCTION ref_echo(int), ref_keys(), ref_name(varchar), ref_out(int,text), ref_tick(bigint), ref_after(int)//
+--delimiter ;

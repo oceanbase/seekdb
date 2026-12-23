@@ -1,0 +1,126 @@
+--disable_query_log
+--delimiter //
+create function exc_using(int, text) returns int as $$
+declare i int;
+begin
+  for i in execute 'select * from generate_series(1,$1)' using $1+1 loop
+    raise notice '%', i;
+  end loop;
+  execute 'select $2 + $2*3 + length($1)' into i using $2,$1;
+  return i;
+end
+$$ language plpgsql//
+
+select exc_using(5, 'foobar')//
+
+drop function exc_using(int, text)//
+DO $$
+DECLARE v int := 40; n int := 0; j int;
+BEGIN
+  PERFORM 1 WHERE false;
+  FOR v IN SELECT * FROM generate_series(1,3) LOOP
+    RAISE NOTICE 'inner % %', v,found;
+    n := n + v;
+    PERFORM 1 WHERE v = 2;
+  END LOOP;
+  GET DIAGNOSTICS j = ROW_COUNT;
+  RAISE NOTICE 'post % % % %',v,n,found,j;
+  FOR v IN SELECT 1 WHERE false LOOP RAISE EXCEPTION 'should be empty'; END LOOP;
+  RAISE NOTICE 'empty % %', v,found;
+  FOR v,j IN SELECT 1,2 UNION ALL SELECT 3,4 ORDER BY 1 LOOP RAISE NOTICE 'pair % %',v,j; END LOOP;
+  FOR v,j IN SELECT 5 LOOP RAISE NOTICE 'short % %',v,j; END LOOP;
+  FOR v IN SELECT 7,8 LOOP RAISE NOTICE 'wide %',v; END LOOP;
+END $$//
+CREATE FUNCTION first_match(hi int) RETURNS int AS $$
+DECLARE i int; j int;
+BEGIN
+  <<scan>> FOR i IN SELECT * FROM generate_series(1,hi) LOOP
+    FOR j IN EXECUTE 'SELECT * FROM generate_series($1,$2)' USING i,hi LOOP
+      CONTINUE scan WHEN j < 3;
+      RETURN i*10+j;
+    END LOOP;
+  END LOOP;
+  RETURN -1;
+END $$ LANGUAGE plpgsql//
+SELECT first_match(5) AS hit, first_match(2) AS miss//
+DROP FUNCTION first_match(int)//
+DO $$
+DECLARE i int := 7; v int := 3; cmd text := 'select * from generate_series(1,$1)';
+BEGIN
+  FOR i IN EXECUTE cmd USING v LOOP
+    cmd := NULL;
+    v := 1;
+    RAISE NOTICE 'fixed %', i;
+  END LOOP;
+  FOR i IN EXECUTE 'select 11 where false' LOOP NULL; END LOOP;
+  RAISE NOTICE 'empty dynamic % %', i,found;
+END $$//
+CREATE TABLE loop_log(v int)//
+DO $$
+DECLARE i int; n int;
+BEGIN
+  BEGIN
+    FOR i IN SELECT * FROM generate_series(1,15) LOOP
+      INSERT INTO loop_log VALUES (i);
+      n := 1 / (i-12);
+    END LOOP;
+  EXCEPTION WHEN division_by_zero THEN
+    RAISE NOTICE 'caught % %',i,SQLSTATE;
+  END;
+  SELECT count(*) INTO n FROM loop_log;
+  RAISE NOTICE 'rolled back %', n;
+  <<guard>>
+  BEGIN
+    FOR i IN EXECUTE 'SELECT * FROM generate_series(1,$1)' USING 35 LOOP
+      INSERT INTO loop_log VALUES (i);
+      EXIT guard WHEN i = 2;
+    END LOOP;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'jump was treated as an error';
+  END;
+  RAISE NOTICE 'after % %',i,found;
+END $$//
+SELECT * FROM loop_log ORDER BY v//
+DROP TABLE loop_log//
+DO $$
+DECLARE i int;
+BEGIN
+  FOR i IN SELECT 100 / (v - 60) FROM generate_series(1,150) AS t(v) LOOP
+    EXIT;
+  END LOOP;
+  RAISE NOTICE 'limited % %',i,found;
+END $$//
+--error 42601
+create function bad_sql2() returns int as $$
+declare r record;
+begin
+    for r in select I fought the law, the law won LOOP
+        raise notice 'in loop';
+    end loop;
+    return 5;
+end;$$ language plpgsql//
+--error 42601
+DO $$ BEGIN FOR v IN SELECT 1 LOOP NULL; END LOOP; END $$//
+--error 42804
+DO $$ BEGIN FOR v IN EXECUTE 'SELECT 1' LOOP NULL; END LOOP; END $$//
+--error 42601
+DO $$ DECLARE i int; BEGIN FOR i IN REVERSE SELECT 1 LOOP NULL; END LOOP; END $$//
+--error 22004
+DO $$ DECLARE i int; BEGIN FOR i IN EXECUTE NULL LOOP NULL; END LOOP; END $$//
+--error 42P02
+DO $$ DECLARE i int; BEGIN FOR i IN EXECUTE 'SELECT $2' USING 1 LOOP NULL; END LOOP; END $$//
+--error 42P11
+DO $$ DECLARE i int; BEGIN FOR i IN EXECUTE '' LOOP NULL; END LOOP; END $$//
+--error 42P11
+DO $$ DECLARE i int; BEGIN FOR i IN EXECUTE 'SELECT 1; SELECT 2' LOOP NULL; END LOOP; END $$//
+DO $$ DECLARE i int; BEGIN
+  FOR i IN EXECUTE ' SELECT 3, ''a;b''' LOOP RAISE NOTICE 'literal %',i; END LOOP;
+END $$//
+CREATE TABLE no_loop_rows(v int)//
+--error 42P11
+DO $$ DECLARE i int; BEGIN
+  FOR i IN EXECUTE 'INSERT INTO no_loop_rows VALUES (1)' LOOP NULL; END LOOP;
+END $$//
+SELECT count(*) AS writes FROM no_loop_rows//
+DROP TABLE no_loop_rows//
+--delimiter ;

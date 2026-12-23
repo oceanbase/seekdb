@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE entries(id int, amount int);
+CREATE TABLE history(tag text, prior int, recent int);
+--delimiter //
+CREATE FUNCTION entry_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO history VALUES ('row',OLD.amount,NEW.amount);
+  IF NEW.id=2 AND NEW.amount=42 THEN RAISE EXCEPTION 'invalid amount'; END IF;
+  RETURN NULL;
+END$$//
+CREATE FUNCTION batch_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO history SELECT 'set',o.amount,n.amount FROM previous o JOIN current_rows n ON o.id=n.id;
+  RETURN NULL;
+END$$//
+--delimiter ;
+CREATE TRIGGER entry AFTER UPDATE ON entries FOR EACH ROW EXECUTE FUNCTION entry_change();
+CREATE TRIGGER batch AFTER UPDATE ON entries REFERENCING OLD TABLE AS previous NEW TABLE AS current_rows FOR EACH STATEMENT EXECUTE FUNCTION batch_change();
+INSERT INTO entries VALUES (1,10),(2,20);
+--error P0001
+UPDATE entries SET amount=amount+22;
+SELECT * FROM entries ORDER BY id;
+SELECT count(*) FROM history;
+UPDATE entries SET amount=amount+3;
+SELECT * FROM history ORDER BY tag,prior;
+DROP TABLE entries,history;
+DROP FUNCTION entry_change(),batch_change();

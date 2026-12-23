@@ -110,7 +110,7 @@ impl Session {
                     references.push((child, keys));
                 }
             } else {
-                self.stage_utility(context, command, notices, &mut None, pending)?;
+                self.stage_utility(context, command, notices, &Default::default(), pending)?;
             }
         }
         // Both ends of a foreign key (including cycles) and all referenced

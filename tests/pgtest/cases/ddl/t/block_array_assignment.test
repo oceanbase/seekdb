@@ -1,0 +1,67 @@
+--disable_query_log
+--delimiter //
+DO $$
+DECLARE a integer[] := '[0:2]={10,20,NULL}'; i int := 1;
+BEGIN
+  RAISE NOTICE 'a=%, first=%, last=%', a, a[0], a[2];
+  a[(SELECT i)] := (SELECT 99);
+  a[-1] := 7;
+  a[4] = 42;
+  RAISE NOTICE 'changed=%', a;
+END$$//
+DO $$
+DECLARE a int[2];
+BEGIN
+  a[5] := 1;
+  a[3] := 7;
+  RAISE NOTICE 'new=%', a;
+  a[5] := NULL;
+  RAISE NOTICE 'null=%', a;
+END$$//
+--error 22004
+DO $$ DECLARE a int[] := array[1,2]; BEGIN a[NULL] := 7; END$$//
+--error 42804
+DO $$ DECLARE a int; BEGIN a[1] := 1; END$$//
+--error 22P02
+DO $$ DECLARE a int[]; BEGIN a[1] := 'bad'; END$$//
+DO $$
+DECLARE a int[][] := array[1];
+BEGIN
+  a['1'] := 1.5;
+  a[1.5] := 3;
+  RAISE NOTICE 'converted=%', a;
+END$$//
+--error 2202E
+DO $$ DECLARE a int[] := array[1]; BEGIN a[(SELECT 1)][(SELECT 2)] := (SELECT 9); END$$//
+--error 22004
+DO $$ DECLARE a int[] := array[1]; BEGIN a[1][(SELECT NULL::int)] := 3; END$$//
+--error 54000
+DO $$ DECLARE a int[] := array[1]; BEGIN a[1][2][3][4][5][6][7] := 3; END$$//
+--error 42804
+DO $$ DECLARE a int[]; x text := '1'; BEGIN a[x] := 3; END$$//
+--error 42804
+DO $$ DECLARE a int[]; x text; BEGIN a[x] := 3; END$$//
+--error 42804
+DO $$ DECLARE a int[]; BEGIN a[NULL::text] := 3; END$$//
+--error 42804
+DO $$ DECLARE a int[]; BEGIN a[true] := 3; END$$//
+--error 22P02
+DO $$ DECLARE a int[]; BEGIN a['bad'] := 3; END$$//
+--error 22005
+DO $$ DECLARE a constant int[] := array[1]; BEGIN a[1] := 0; END$$//
+--delimiter ;
+CREATE TEMP TABLE rtype (id int, ar text[]);
+--delimiter //
+CREATE FUNCTION arrayassign1() RETURNS text[] LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN
+  r := row(12, '{foo,bar,baz}')::rtype;
+  r.ar[2] := 'replace';
+  RETURN r.ar;
+END$$//
+--delimiter ;
+SELECT arrayassign1();
+SELECT arrayassign1();
+DROP FUNCTION arrayassign1();
+DROP TABLE rtype;
+--enable_query_log

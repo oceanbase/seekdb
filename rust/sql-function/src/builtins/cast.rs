@@ -449,19 +449,46 @@ fn convert_representation(
         | Oid::OID_VECTOR
         | Oid::FLOAT4_ARRAY
         | Oid::FLOAT8_ARRAY
+        | Oid::NUMERIC_ARRAY
+        | Oid::POINT_ARRAY
         | Oid::INT4_ARRAY
+        | Oid::INT8_ARRAY
         | Oid::CHAR_ARRAY
         | Oid::INT2_ARRAY
         | Oid::OID_ARRAY
         | Oid::REGCLASS_ARRAY
         | Oid::TEXT_ARRAY => {
             let input = render(context, view, source)?;
+            if let (Some(from), Some(to)) = (source.array_element(), target.array_element()) {
+                if from != to && !matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+                    let mut array = Array::parse(&input, source).ok_or(FunctionError::InvalidText)?;
+                    for item in array.elements.iter_mut().flatten() {
+                        let value = postgres_input(std::mem::take(item), from, -1)?;
+                        let converted = convert_representation(context, value, &from.sql_type(), from, &to.sql_type())?;
+                        *item = postgres_text(&converted, to)?;
+                    }
+                    return Ok(text(array.to_string()));
+                }
+            }
             let ty = if source == Oid::INT2_VECTOR && target == Oid::INT2_ARRAY {
                 source
             } else {
                 target
             };
-            let array = Array::parse(&input, ty).ok_or(FunctionError::InvalidText)?;
+            let mut array = Array::parse_input(&input, ty)
+                .map_err(|error| FunctionError::InvalidArray(error, input))?;
+            if target == Oid::NUMERIC_ARRAY {
+                let number = SqlType::from_catalog(Oid::NUMERIC, result.typmod(), Oid::INVALID)
+                    .ok_or(FunctionError::InvalidProgram)?;
+                for item in array.elements.iter_mut().flatten() {
+                    *item = Decimal::parse_literal(item.trim().as_bytes(), &number)
+                        .map_err(|error| match error {
+                            DecimalError::InvalidLiteral => FunctionError::InvalidNumericLiteral(std::mem::take(item)),
+                            _ => FunctionError::Decimal(error),
+                        })?
+                        .to_sql_text();
+                }
+            }
             if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
                 Ok(text(
                     array
@@ -499,6 +526,21 @@ fn convert_representation(
             let mut literal = render(context, view, source)?;
             if literal.trim().eq_ignore_ascii_case("epoch") {
                 return Ok(ScalarValue::bigint(0));
+            }
+            if target == Oid::DATE {
+                let digits = literal.trim();
+                if (6..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    let (year, rest) = digits.split_at(digits.len() - 4);
+                    let mut y = year.parse::<u16>().map_err(|_| FunctionError::InvalidTemporal)?;
+                    if year.len() == 2 {
+                        y += if y < 70 { 2000 } else { 1900 };
+                    }
+                    let (month, day) = rest.split_at(2);
+                    if !("01"..="12").contains(&month) || !("01"..="31").contains(&day) {
+                        return Err(FunctionError::DateOutOfRange(literal, true));
+                    }
+                    literal = format!("{y:04}-{month}-{day}");
+                }
             }
             // PG accepts single-digit month/day fields. Normalize at the
             // SQL boundary so storage still consumes canonical literals.
@@ -541,6 +583,12 @@ fn convert_representation(
             ) {
                 Some(Temporal::Date(Some(n))) => Ok(ScalarValue::bigint(n.into())),
                 Some(Temporal::DateTime(Some(n))) => Ok(ScalarValue::bigint(n)),
+                _ if target == Oid::DATE && literal.as_bytes().get(4) == Some(&b'-')
+                    && literal.as_bytes().get(7) == Some(&b'-') =>
+                {
+                    Err(FunctionError::DateOutOfRange(render(context, view, source)?, false))
+                }
+                _ if target == Oid::DATE => Err(FunctionError::InvalidDate(literal)),
                 _ if literal.as_bytes().get(4) == Some(&b'-')
                     && literal.as_bytes().get(7) == Some(&b'-') =>
                 {
@@ -647,7 +695,7 @@ fn convert_representation(
             };
             Ok(ScalarValue::from_bytes(result, &[byte])?)
         }
-        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
+        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR | Oid::REFCURSOR => {
             let mut s = render(context, view, source)?;
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());

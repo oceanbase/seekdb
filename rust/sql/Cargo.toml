@@ -26,6 +26,7 @@ row-store = { workspace = true }
 catalog = { workspace = true }
 optimizer = { workspace = true }
 parser = { workspace = true }
+stacker = "=0.1.25"
 rewrite = { workspace = true }
 values = { workspace = true }
 scalar = { workspace = true }

@@ -1,0 +1,50 @@
+--disable_query_log
+CREATE TABLE original(k int PRIMARY KEY, amount int);
+CREATE TABLE prior(k int);
+CREATE TABLE journal(phase text, n bigint, diff bigint);
+INSERT INTO prior VALUES(90);
+INSERT INTO original VALUES (1,20),(2,30);
+--delimiter //
+CREATE FUNCTION summarize() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE n bigint; delta bigint;
+BEGIN
+  SELECT count(*) INTO n FROM prior;
+  SELECT sum(a.amount - b.amount) INTO delta FROM recent a JOIN prior b ON a.k=b.k;
+  INSERT INTO journal VALUES (tg_op,n,delta);
+  IF delta > 10 THEN RAISE EXCEPTION 'limit'; END IF;
+  RETURN NULL;
+END$$//
+CREATE FUNCTION reject_write() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM prior;
+  RETURN NULL;
+END$$//
+--delimiter ;
+--error 42P17
+CREATE TRIGGER invalid BEFORE UPDATE ON original REFERENCING OLD TABLE AS taken EXECUTE FUNCTION summarize();
+--error 42P17
+CREATE TRIGGER invalid AFTER INSERT ON original REFERENCING OLD TABLE AS taken EXECUTE FUNCTION summarize();
+--error 42P17
+CREATE TRIGGER invalid AFTER DELETE ON original REFERENCING NEW TABLE AS taken EXECUTE FUNCTION summarize();
+--error 42P17
+CREATE TRIGGER invalid AFTER UPDATE ON original REFERENCING OLD TABLE AS t NEW TABLE AS t EXECUTE FUNCTION summarize();
+--error 42P17
+CREATE TRIGGER invalid AFTER UPDATE ON original REFERENCING OLD TABLE AS x OLD TABLE AS y EXECUTE FUNCTION summarize();
+--error 0A000
+CREATE TRIGGER invalid AFTER INSERT OR UPDATE ON original REFERENCING NEW TABLE AS taken EXECUTE FUNCTION summarize();
+CREATE TRIGGER summary AFTER UPDATE ON original REFERENCING NEW TABLE recent OLD TABLE prior FOR EACH STATEMENT EXECUTE FUNCTION summarize();
+CREATE TRIGGER protect AFTER DELETE ON original REFERENCING OLD TABLE prior EXECUTE FUNCTION reject_write();
+--kill
+--start
+SELECT tgoldtable, tgnewtable, pg_get_triggerdef(oid,true) AS definition FROM pg_trigger WHERE tgname='summary';
+UPDATE original SET amount=amount+2;
+UPDATE original SET amount=0 WHERE k=0;
+--error P0001
+UPDATE original SET amount=amount+10;
+--error 0A000
+DELETE FROM original;
+SELECT * FROM journal ORDER BY n;
+SELECT * FROM original ORDER BY k;
+SELECT * FROM prior;
+DROP TABLE original, prior, journal;
+DROP FUNCTION summarize(), reject_write();

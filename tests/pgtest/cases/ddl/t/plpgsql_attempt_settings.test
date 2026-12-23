@@ -1,0 +1,91 @@
+--disable_query_log
+CREATE SCHEMA rev_a;
+CREATE SCHEMA rev_b;
+CREATE TABLE rev_a.log(id int);
+CREATE TABLE rev_b.log(id int);
+SET search_path TO rev_a;
+--delimiter //
+DO $$
+BEGIN
+  PERFORM set_config('search_path','rev_b',false);
+  INSERT INTO log VALUES (42);
+END $$//
+--delimiter ;
+SELECT current_schema(),current_setting('search_path');
+SELECT count(*) FROM rev_a.log;
+SELECT count(*) FROM rev_b.log;
+SET search_path TO rev_a;
+--delimiter //
+CREATE FUNCTION rev_a.change_path(p text, local_only bool) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM set_config('search_path',p,local_only);
+  INSERT INTO log VALUES (50);
+  RETURN 51;
+END $$//
+CREATE FUNCTION rev_a.write_log(n int) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO log VALUES(n); END $$//
+DO $$
+BEGIN
+  BEGIN
+    PERFORM rev_a.change_path('rev_b',false);
+    RAISE EXCEPTION 'abort';
+  EXCEPTION WHEN raise_exception THEN
+    INSERT INTO log VALUES (43);
+  END;
+  PERFORM rev_a.write_log(44);
+END $$//
+--delimiter ;
+SELECT current_schema(),current_setting('search_path');
+BEGIN;
+--delimiter //
+DO $$
+BEGIN
+  PERFORM rev_a.change_path('rev_b',true);
+  PERFORM rev_a.write_log(45);
+  INSERT INTO log VALUES(46);
+END $$//
+--delimiter ;
+SELECT current_schema(),current_setting('search_path');
+COMMIT;
+SELECT current_schema(),current_setting('search_path');
+--delimiter //
+--error P0001
+DO $$
+BEGIN
+  PERFORM rev_a.change_path('rev_b',false);
+  RAISE EXCEPTION 'rollback';
+END $$//
+--delimiter ;
+SELECT current_schema(),current_setting('search_path');
+SELECT current_schema(),rev_a.change_path('rev_b',false),current_schema();
+SELECT current_schema(),current_setting('search_path');
+SET search_path TO rev_a;
+INSERT INTO log VALUES(rev_a.change_path('rev_b',false));
+SELECT current_schema(),current_setting('search_path');
+BEGIN;
+SET LOCAL search_path TO rev_a;
+--delimiter //
+DO $$ BEGIN PERFORM rev_a.write_log(47); END $$//
+--delimiter ;
+SELECT current_schema(),current_setting('search_path');
+COMMIT;
+SELECT current_schema(),current_setting('search_path');
+SELECT id FROM rev_a.log ORDER BY id;
+SELECT id FROM rev_b.log ORDER BY id;
+SET search_path TO rev_a;
+--delimiter //
+DO $$
+BEGIN
+  PERFORM set_config('search_path','rev_b',false);
+  ALTER TABLE log ADD COLUMN audit int;
+  INSERT INTO log(id,audit) VALUES (55,56);
+END $$//
+--delimiter ;
+SELECT id,audit FROM rev_b.log WHERE id = 55;
+RESET search_path;
+DROP FUNCTION rev_a.change_path(text,bool);
+DROP FUNCTION rev_a.write_log(int);
+DROP TABLE rev_a.log;
+DROP TABLE rev_b.log;
+DROP SCHEMA rev_a;
+DROP SCHEMA rev_b;

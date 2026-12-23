@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE sample(id int PRIMARY KEY, value int);
+CREATE TABLE audit(trig text, op text, phase text, lev text, ns text, rel text, same_rel boolean, nargs int, arg0 text, arg1 text, oldval int, newval int);
+--delimiter //
+CREATE FUNCTION inspect_context() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO audit VALUES (TG_NAME,TG_OP,TG_WHEN,TG_LEVEL,TG_TABLE_SCHEMA,TG_TABLE_NAME,TG_RELID = 'sample'::regclass,TG_NARGS,TG_ARGV[0],TG_ARGV[1],OLD.value,NEW.value);
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END$$//
+--delimiter ;
+CREATE TRIGGER c_one BEFORE INSERT OR UPDATE OR DELETE ON sample FOR EACH ROW EXECUTE FUNCTION inspect_context('one','two');
+CREATE TRIGGER c_two AFTER INSERT OR UPDATE OR DELETE ON sample FOR EACH ROW EXECUTE FUNCTION inspect_context();
+CREATE TRIGGER c_three AFTER INSERT OR UPDATE OR DELETE ON sample FOR EACH STATEMENT EXECUTE FUNCTION inspect_context('after');
+INSERT INTO sample VALUES (1,3);
+UPDATE sample SET value = value + 2;
+DELETE FROM sample;
+SELECT * FROM audit ORDER BY op, trig;
+DROP TABLE sample, audit;
+DROP FUNCTION inspect_context();

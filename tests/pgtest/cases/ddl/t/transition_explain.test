@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE accounts(item int PRIMARY KEY, balance int);
+CREATE TABLE trace(seq serial PRIMARY KEY, detail text);
+--delimiter //
+CREATE FUNCTION trace_plan() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE line text; command text; total int;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    command := 'EXPLAIN (COSTS FALSE, VERBOSE, TIMING FALSE) SELECT * FROM after_set';
+  ELSE
+    command := 'EXPLAIN (VERBOSE, TIMING OFF, COSTS OFF) SELECT * FROM before_set x FULL JOIN after_set y USING (item)';
+    SELECT count(*) INTO total FROM before_set x FULL JOIN after_set y USING (item);
+    INSERT INTO trace(detail) VALUES ('rows=' || total);
+  END IF;
+  FOR line IN EXECUTE command LOOP
+    INSERT INTO trace(detail) VALUES (line);
+  END LOOP;
+  RETURN NULL;
+END$$//
+--delimiter ;
+CREATE TRIGGER ins AFTER INSERT ON accounts REFERENCING NEW TABLE after_set EXECUTE FUNCTION trace_plan();
+CREATE TRIGGER upd AFTER UPDATE ON accounts REFERENCING NEW TABLE after_set OLD TABLE before_set EXECUTE FUNCTION trace_plan();
+INSERT INTO accounts VALUES (1,10),(2,20);
+UPDATE accounts SET item = item + 1 WHERE item = 2;
+SELECT detail FROM trace ORDER BY seq;
+DROP TABLE accounts, trace;
+DROP FUNCTION trace_plan();

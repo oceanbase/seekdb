@@ -308,6 +308,11 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::Unsupported);
                 }
                 let def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::DomainValue(_)))
+                    && matches!(def.body, crate::FunctionBody::Block { .. })
+                {
+                    return Err(Error::Unsupported);
+                }
                 // Binding may precede the catalog edit snapshot. Do not
                 // serialize a different program from the one used to build
                 // a physical key, even when both calls have the same OID.
@@ -465,6 +470,7 @@ impl<C: Catalog> Context<'_, C> {
                 if original.next().is_some() { return Err(Error::InvalidDefinition); }
                 *operands = mapped.into();
             }
+            Function::RangeConstructor(_) => return Err(Error::Unsupported),
             Function::RecordInput(oid) => {
                 let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
                 if result.oid() != oid || !matches!(input.sql_type().and_then(|ty| ty.builtin()),
@@ -504,7 +510,9 @@ impl<C: Catalog> Context<'_, C> {
                 } else {
                     result.oid().array_element().ok_or(Error::InvalidDefinition)?
                 };
-                if operands.iter().any(|v| v.sql_type().map(|ty| ty.oid()) != Some(element)) {
+                let nested = operands.first().and_then(Expr::sql_type).is_some_and(|ty| ty.oid() == result.oid());
+                let expected = if nested { result.oid() } else { element };
+                if operands.iter().any(|v| v.sql_type().map(|ty| ty.oid()) != Some(expected)) {
                     return Err(Error::InvalidDefinition);
                 }
             }
@@ -521,8 +529,15 @@ impl<C: Catalog> Context<'_, C> {
                 }
             }
             Function::ArrayElement | Function::ArrayMember => {
-                let [array, _] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                let element = array.sql_type().and_then(|t| t.oid().array_element())
+                let [array, keys @ ..] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                if keys.is_empty() || keys.len() > sql_types::postgres::Array::MAX_DIMENSIONS
+                    || (matches!(function, Function::ArrayMember) && keys.len() != 1)
+                    || (matches!(function, Function::ArrayElement) && keys.iter().any(|key|
+                        key.sql_type().is_none_or(|t| t.base_type().oid() != Oid::INT4)))
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+                let element = array.sql_type().and_then(|t| t.base_type().oid().array_element())
                     .ok_or(Error::InvalidDefinition)?;
                 if result.oid() != if matches!(function, Function::ArrayElement) { element } else { Oid::BOOL } {
                     return Err(Error::InvalidDefinition);

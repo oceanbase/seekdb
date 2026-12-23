@@ -1,0 +1,19 @@
+ints	floats
+{3,10}	{2.5,6.25}
+low	endpoints
+foo	{foo,zoo}
+ints	floats
+{2,3,5,8}	{2.5,8.5,7.5,10}
+r
+[4,5)
+first_label	last_label
+a,b	x,y
+low_inf	no_values	high_inf
+(,5)	empty	NULL
+pairs_of
+[0.25,1.5)
+[0.25,1.5)
+original	low
+[apple,banana)	apple
+original	low
+[1,8)	1

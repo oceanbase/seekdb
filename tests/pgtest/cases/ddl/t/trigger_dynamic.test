@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE items(id int);
+CREATE TABLE logbook(counter int);
+--delimiter //
+CREATE FUNCTION add_entry() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'INSERT INTO logbook VALUES (1)';
+  RETURN NULL;
+END$$//
+--delimiter ;
+CREATE TRIGGER after_row AFTER INSERT ON items FOR EACH ROW EXECUTE FUNCTION add_entry();
+CREATE TRIGGER after_all AFTER INSERT ON items FOR EACH STATEMENT EXECUTE FUNCTION add_entry();
+INSERT INTO items VALUES (2), (4);
+INSERT INTO items SELECT 1 WHERE false;
+SELECT count(*) AS logged FROM logbook;
+--delimiter //
+CREATE OR REPLACE FUNCTION add_entry() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_LEVEL = 'STATEMENT' THEN
+    EXECUTE 'CREATE TABLE recorded(val int)';
+  END IF;
+  RETURN NULL;
+END$$//
+--delimiter ;
+INSERT INTO items VALUES (7);
+SELECT count(*) AS recorded_rows FROM recorded;
+--error 42P07
+INSERT INTO items VALUES (8);
+SELECT * FROM items ORDER BY id;
+DROP TABLE items, logbook, recorded;
+DROP FUNCTION add_entry();

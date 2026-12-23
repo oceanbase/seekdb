@@ -1,0 +1,72 @@
+--disable_query_log
+CREATE TABLE pl_decl_source(id int NOT NULL DEFAULT 5, code char(4), label varchar(2), vals int[]);
+CREATE VIEW pl_decl_view AS SELECT id, code FROM pl_decl_source;
+--delimiter //
+CREATE FUNCTION pl_decl_type(a int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+  p $1%TYPE := a;
+  first pl_decl_type.a%TYPE := p;
+  next first%TYPE := first + 1;
+  result public.pl_decl_source.id%TYPE;
+BEGIN
+  result := NULL;
+  result := next;
+  RETURN result;
+END$$//
+--delimiter ;
+SELECT pl_decl_type(8);
+DROP FUNCTION pl_decl_type(int);
+--delimiter //
+DO $$
+<<parent>>
+DECLARE
+  x CONSTANT int NOT NULL := 11;
+  y x%TYPE;
+  c pl_decl_view.code%TYPE := 'a';
+  alias_c ALIAS FOR c;
+  d alias_c%TYPE := 'bb';
+  id_var pl_decl_source.id%TYPE;
+BEGIN
+  RAISE NOTICE 'defaults y=%, id=%, c=[%], d=[%]', y, id_var, c, d;
+  y := 3;
+  alias_c := 'z';
+  DECLARE x text := 'inner'; n parent.x%TYPE := '4';
+  BEGIN RAISE NOTICE 'n+y=%, x=%, c=[%], d=[%]', n+y, x, c, d; END;
+END$$//
+DO $$
+DECLARE
+  xs public.pl_decl_source.vals%TYPE := ARRAY[1,2];
+  ys pl_decl_source.id%TYPE[];
+  zs xs%TYPE ARRAY[];
+BEGIN
+  ys := xs;
+  zs := ys;
+  ys[1] := 5;
+  RAISE NOTICE 'xs=%, ys=%, zs=%', xs, ys, zs;
+END$$//
+--error 22001
+DO $$ DECLARE v public.pl_decl_source.label%TYPE; BEGIN v := 'abc'; END$$//
+--error 42704
+DO $$ DECLARE v missing%TYPE; BEGIN NULL; END$$//
+--error 42P01
+DO $$ DECLARE v no_such_table.id%TYPE; BEGIN NULL; END$$//
+--error 3F000
+DO $$ DECLARE v no_such_schema.pl_decl_source.id%TYPE; BEGIN NULL; END$$//
+--error 42703
+DO $$ DECLARE v public.pl_decl_source.missing%TYPE; BEGIN NULL; END$$//
+--error 42P01
+DO $$ DECLARE rec pl_decl_source%ROWTYPE; v rec.id%TYPE; BEGIN NULL; END$$//
+DO $$ DECLARE id_var pl_decl_source.tableoid%TYPE; pos pl_decl_source.ctid%TYPE;
+BEGIN RAISE NOTICE 'table=%, tuple=%', id_var, pos; END$$//
+--error 42703
+DO $$ DECLARE pos pl_decl_view.ctid%TYPE; BEGIN NULL; END$$//
+--error 22004
+DO $$ DECLARE v pl_decl_source.id%TYPE NOT NULL; BEGIN NULL; END$$//
+--error 42601
+DO $$ DECLARE v int ARRAY[]; BEGIN NULL; END$$//
+--error 42601
+DO $$ DECLARE v int ARRAY[1][]; BEGIN NULL; END$$//
+--delimiter ;
+DROP VIEW pl_decl_view;
+DROP TABLE pl_decl_source;
+--enable_query_log

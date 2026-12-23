@@ -130,6 +130,7 @@ pub fn decode_definition<C: Catalog>(
 
 enum Slot {
     Arguments(Vec<SqlType>),
+    DomainValue(Vec<SqlType>),
     Base(Oid),
     Output(usize),
 }
@@ -210,7 +211,7 @@ impl<'a, C: Catalog> Context<'a, C> {
             .get(var.relation.0)
             .ok_or(Error::InvalidDefinition)?;
         let oid = match slot {
-            Slot::Arguments(types) => {
+            Slot::Arguments(types) | Slot::DomainValue(types) => {
                 let slot = match (self.direction, var.identity) {
                     (Direction::Store, ColumnIdentity::Catalog(id)) => {
                         usize::try_from(id.0).ok().and_then(|id| id.checked_sub(1))
@@ -339,7 +340,7 @@ pub fn encode_domain_check<C: Catalog>(
     base: SqlType,
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
-    let refs = Context::new(catalog, Direction::Store).body(&mut value, &[base])?;
+    let refs = Context::new(catalog, Direction::Store).domain_check(&mut value, base)?;
     let mut bytes = DOMAIN_CHECK.to_vec();
     format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
     Ok((bytes, refs))
@@ -352,7 +353,7 @@ pub fn decode_domain_check<C: Catalog>(
 ) -> Result<(Expr, References), Error<C::Error>> {
     let data = data.strip_prefix(DOMAIN_CHECK).ok_or(Error::UnknownFormat)?;
     let mut value: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
-    let refs = Context::new(catalog, Direction::Load).body(&mut value, &[base])?;
+    let refs = Context::new(catalog, Direction::Load).domain_check(&mut value, base)?;
     Ok((value, refs))
 }
 
@@ -469,16 +470,25 @@ impl<C: Catalog> Context<'_, C> {
         Ok(())
     }
 
-    fn body(mut self, value: &mut Expr, args: &[SqlType]) -> Result<References, Error<C::Error>> {
+    fn domain_check(self, value: &mut Expr, base: SqlType) -> Result<References, Error<C::Error>> {
+        self.scalar_expression(value, Slot::DomainValue(vec![base]))
+    }
+
+    fn body(self, value: &mut Expr, args: &[SqlType]) -> Result<References, Error<C::Error>> {
+        self.scalar_expression(value, Slot::Arguments(args.to_vec()))
+    }
+
+    fn scalar_expression(mut self, value: &mut Expr, input: Slot) -> Result<References, Error<C::Error>> {
+        let domain = matches!(input, Slot::DomainValue(_));
         self.row_expression = true;
         self.levels.push(Scope {
-            slots: vec![Slot::Arguments(args.to_vec())],
+            slots: vec![input],
             targets: 0,
             subqueries: 0,
             cte_widths: Vec::new(),
         });
         self.expr(value)?;
-        if !self.references.procedures.is_empty() || value.contains_set_returning_call() {
+        if (!domain && !self.references.procedures.is_empty()) || value.contains_set_returning_call() {
             return Err(Error::Unsupported);
         }
         Ok(self.references)

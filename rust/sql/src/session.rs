@@ -39,6 +39,8 @@ mod prepared;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
+pub(crate) use functions::AttemptSettings;
+mod parallel;
 mod explain;
 mod write;
 mod copy;
@@ -140,38 +142,47 @@ fn execution_parameters<'a>(
     }
 }
 
+fn check_parallel_read(access: &Access<'_>, query: crate::QuerySource<'_>) -> error::Result<()> {
+    if access.parallel_worker && query.node.as_query().is_some_and(|q| q.lock().is_some()) {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_TRANSACTION_STATE,
+            "cannot modify data in a parallel worker",
+        ).into());
+    }
+    Ok(())
+}
+
 fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
     -> error::Result<ReadPlan>
 {
+    check_parallel_read(access, query)?;
     crate::prepare_select(access.resolver()?, b"", query, parameters, || Ok(access))
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
     -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>
 {
-    crate::prepare_write(access.resolver()?, source, parameters, |table, kind| access.write_target(table, kind, None))
+    crate::prepare_write(access.resolver()?, source, parameters, None, |table, kind| access.write_target(table, kind, None))
 }
 
-pub struct Notice {
-    pub severity: &'static str,
-    pub state: sql_error::SqlState,
-    pub message: String,
-    pub detail: Option<String>,
+struct PlLocation {
+    signature: String,
+    line: usize,
+    label: &'static str,
 }
 
-impl Notice {
-    fn new(severity: &'static str, state: sql_error::SqlState, message: String) -> Self {
-        Self { severity, state, message, detail: None }
-    }
-}
+pub use sql_error::Diagnostic as Notice;
 
 pub struct Session {
+    memory: executor::MemoryBudget,
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     state: sql_session::SessionState,
     backend_active: Option<Arc<std::sync::atomic::AtomicBool>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
+    worker: Option<parallel::Worker>,
+    leader: std::cell::Cell<bool>,
     deferred: crate::rows::DeferredChecks,
     sequences: std::cell::RefCell<catalog::SequenceSession>,
     transaction_timestamp: i64,
@@ -184,6 +195,9 @@ pub struct Session {
     statements: std::collections::HashMap<String, Option<Arc<PreparedStatement>>>,
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
+    sql_source_depth: std::cell::Cell<usize>,
+    pl_stack: std::cell::RefCell<Vec<PlLocation>>,
+    pl_portals: ddl::Portals,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -209,11 +223,14 @@ impl Session {
         let snapshot = config.snapshot();
         Self {
             instance,
+            memory: Default::default(),
             disconnected: Arc::new(disconnected),
             state: sql_session::SessionState::new(client_id),
             backend_active: Default::default(),
             config,
             active: None,
+            worker: None,
+            leader: std::cell::Cell::new(false),
             deferred: Default::default(),
             sequences: Default::default(),
             transaction_timestamp: 0,
@@ -225,6 +242,9 @@ impl Session {
             statements: Default::default(),
             notices: Default::default(),
             block_depth: Default::default(),
+            sql_source_depth: Default::default(),
+            pl_stack: Default::default(),
+            pl_portals: Default::default(),
         }
     }
 
@@ -290,18 +310,26 @@ impl Session {
     }
 
     pub fn date_style(&self) -> &str {
-        let Some(Setting::Text(style)) = self.settings.get(Key::DateStyle) else { unreachable!() };
+        Self::date_style_for(&self.settings)
+    }
+
+    fn date_style_for(current: &SessionSettings) -> &str {
+        let Some(Setting::Text(style)) = current.get(Key::DateStyle) else { unreachable!() };
         style
     }
 
     fn compile_settings(&self) -> crate::CompileSettings {
+        Self::compile_settings_for(&self.settings)
+    }
+
+    fn compile_settings_for(current: &SessionSettings) -> crate::CompileSettings {
         let mut settings = crate::CompileSettings::default();
         settings.sql_mode = settings.sql_mode.with_pipes_as_concat();
-        if let Some(Setting::Collation(rule)) = self.settings.get(Key::CollationConnection) {
+        if let Some(Setting::Collation(rule)) = current.get(Key::CollationConnection) {
             settings.connection_collation = *rule;
         }
-        settings.date_order = crate::temporal::DateOrder::from_style(self.date_style());
-        if self.settings.boolean(Key::StandardStrings) {
+        settings.date_order = crate::temporal::DateOrder::from_style(Self::date_style_for(current));
+        if current.boolean(Key::StandardStrings) {
             settings.sql_mode = settings.sql_mode.with_standard_strings();
         }
         settings
@@ -358,6 +386,9 @@ impl Session {
         let statement = parsed.classify().map_err(|error| parsed.locate(error))?;
         let hints = Parameters::Prepared(supplied);
         let (mut parameters, columns) = match statement {
+            Statement::Session(SessionCommand::Cursor(parser::CursorCommand::Fetch { name, is_move: false, .. })) => {
+                (Vec::new(), self.pl_portals.columns(name)?)
+            }
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 (Vec::new(), self.show_parameter(name)?.0)
             }
@@ -384,12 +415,8 @@ impl Session {
             }
             Statement::Write(write) => {
                 let access = self.read_access()?;
-                (
-                    write::WritePlan::compile(&access, write, hints)
-                        .map_err(|err| parsed.locate(err))?
-                        .parameter_types(count),
-                    Vec::new(),
-                )
+                let plan = write::WritePlan::compile(&access, write, hints).map_err(|err| parsed.locate(err))?;
+                (plan.parameter_types(count), plan.columns().to_vec())
             }
             _ => return Err(sql_error::unsupported()),
         };
@@ -408,9 +435,12 @@ impl Session {
         &'s self,
     ) -> error::Result<Access<'s>> {
         Ok(Access {
+            memory: &self.memory,
+            parallel_worker: false,
             settings: Some((self.config.as_ref(), &self.settings)),
             path: self.search_path(),
             bindings: Default::default(),
+            transitions: None,
             instance: &self.instance,
             owner: self.active.as_ref(),
             reads: None,
@@ -419,22 +449,41 @@ impl Session {
     }
 
     fn function_notice(&self, message: String) {
-        self.notices.borrow_mut().push(Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
+        self.notices.borrow_mut().push(Notice::new(
+            sql_error::Severity::Notice, sql_error::SqlState::SUCCESSFUL_COMPLETION, message,
+        ));
     }
 
     pub fn drain_notices(&mut self) -> impl Iterator<Item = Notice> + '_ {
+        use sql_error::Severity;
         let minimum = match self.settings.get(Key::ClientMinMessages) {
             Some(Setting::Text(level)) => level.as_ref(),
             _ => "notice",
         };
-        self.notices.get_mut().drain(..).filter(move |Notice { severity, .. }| *severity == "INFO" || match minimum {
-            "error" => false,
-            "warning" => *severity == "WARNING",
-            _ => true,
+        self.notices.get_mut().drain(..).filter(move |notice| match notice.severity {
+            Severity::Debug => minimum.starts_with("debug"),
+            Severity::Log => minimum == "log" || minimum.starts_with("debug"),
+            Severity::Notice => !matches!(minimum, "warning" | "error"),
+            Severity::Warning => minimum != "error",
+            Severity::Info | Severity::Error | Severity::Fatal => true,
         })
     }
 
     pub fn query(
+        &mut self,
+        query: &[u8],
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+        failed_transaction: bool,
+        emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        let result = self.query_inner(query, prepared, failed_transaction, emit);
+        if self.active.is_none() {
+            self.pl_portals.clear();
+        }
+        result
+    }
+
+    fn query_inner(
         &mut self,
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
@@ -575,12 +624,13 @@ impl Session {
                     }
                     Statement::Write(write) => {
                         self.mode_fixed = true;
-                        self.write(write, Some((&statement.metadata, &values)))
+                        self.write(write, Some((&statement.metadata, &values)), &mut emit)
                             .map_err(|err| parsed.locate(err))
                     }
                     _ => Err(sql_error::unsupported()),
                 }
             }
+            Statement::Session(SessionCommand::Cursor(command)) => self.run_cursor(command, &mut emit),
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
             Statement::Session(SessionCommand::DiscardSequences) => {
                 *self.sequences.borrow_mut() = Default::default();
@@ -668,7 +718,7 @@ impl Session {
                 .map_err(|err| parsed.locate(err)),
             Statement::Write(write) => {
                 self.mode_fixed = true;
-                self.write(write, prepared)
+                self.write(write, prepared, &mut emit)
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),
@@ -713,6 +763,15 @@ impl Session {
             let (plan, parameters) = execution.parts();
             let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
+            let mode = parallel::Mode::for_plan(access, plan);
+            if let parallel::Mode::SingleCopy { invisible } = mode {
+                if let Some(batch) = session.gather(access, plan, parameters, control, invisible)? {
+                    let output = functions.output_columns(columns, &batch)?;
+                    emit(&output, batch, ObjectNames(Some(access)))?;
+                    return Ok((columns.to_vec(), None));
+                }
+            }
+            let _leader = (mode != parallel::Mode::Serial).then(|| session.parallel_leader());
             functions.evaluate(|eval| {
                 plan.execute(parameters, access, control, eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(limit)? {
@@ -732,10 +791,13 @@ impl Session {
         if implicit {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
+                memory: &self.memory,
+                parallel_worker: false,
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
                 bindings: Default::default(),
+                transitions: None,
                 instance: &self.instance,
                 owner: None,
                 reads: Some(&reads),
@@ -773,10 +835,13 @@ impl Session {
         }
         let result = (|| {
             let mut access = Access {
+                memory: &self.memory,
+                parallel_worker: false,
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
                 bindings: Default::default(),
+                transitions: None,
                 owner: self.active.as_ref(),
                 reads: None,
                 instance: &self.instance,
@@ -1052,14 +1117,17 @@ impl Session {
             match command {
                 SavepointCommand::Create(name) => {
                     self.deferred.savepoint(name);
+                    self.pl_portals.savepoint(name);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
                     self.deferred.rollback_to(name);
+                    self.pl_portals.restore(name, true);
                     self.settings.rollback_to(name);
                 }
                 SavepointCommand::Release(name) => {
                     self.deferred.release(name);
+                    self.pl_portals.restore(name, false);
                     self.settings.release(name);
                 }
             }

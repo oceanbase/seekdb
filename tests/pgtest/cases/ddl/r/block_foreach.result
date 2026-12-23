@@ -1,0 +1,23 @@
+Warnings:
+NOTICE	00000	n=1, inside=f
+NOTICE	00000	n=<NULL>, inside=f
+NOTICE	00000	n=3, inside=f
+NOTICE	00000	last=3, found=t
+NOTICE	00000	empty last=3, found=f
+NOTICE	00000	part=[0:2]={1,NULL,99}
+Warnings:
+NOTICE	00000	text=[a,b]
+NOTICE	00000	text=[NULL]
+NOTICE	00000	text=[<NULL>]
+NOTICE	00000	text=[]
+first_element	first_element
+11	0
+Warnings:
+NOTICE	00000	row=(1,hi)
+NOTICE	00000	row=(3,yo)
+NOTICE	00000	x=1, y=hi
+NOTICE	00000	x=<NULL>, y=<NULL>
+NOTICE	00000	x=3, y=yo
+NOTICE	00000	slice={"(1,hi)","(3,yo)"}
+Warnings:
+NOTICE	00000	total 8, last 4, found t
