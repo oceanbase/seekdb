@@ -5,64 +5,10 @@ Insert on pg_temp.endpoint
         Output: "*VALUES*".column1, "*VALUES*".column2
 kind	k	n
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "pg_temp",
-      "Relation Name": "endpoint",
-      "Alias": "endpoint",
-      "Disabled": false,
-      "Output": ["endpoint.k", "endpoint.n"],
-      "Plans": [
-        {
-          "Node Type": "Values Scan",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Alias": "*VALUES*",
-          "Disabled": false,
-          "Output": ["\"*VALUES*\".column1", "\"*VALUES*\".column2"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"endpoint","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["endpoint.k","endpoint.n"],"Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"endpoint","Schema":"pg_temp"}}]
 kind	k	n
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "pg_temp",
-      "Relation Name": "endpoint",
-      "Alias": "endpoint",
-      "Disabled": false,
-      "Actual Rows": 2,
-      "Actual Loops": 1,
-      "Output": ["endpoint.k", "endpoint.n"],
-      "Plans": [
-        {
-          "Node Type": "Values Scan",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Alias": "*VALUES*",
-          "Disabled": false,
-          "Actual Rows": 2.0,
-          "Actual Loops": 1,
-          "Output": ["\"*VALUES*\".column1", "\"*VALUES*\".column2"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"endpoint","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["endpoint.k","endpoint.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"endpoint","Schema":"pg_temp"}}]
 kind	k	n
 INSERT	4	40
 INSERT	5	50

@@ -6,31 +6,7 @@ Insert on public.dst
   ->  Result
         Output: 1, (nextval('inputs'::regclass))::integer
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "public",
-      "Relation Name": "dst",
-      "Alias": "dst",
-      "Disabled": false,
-      "Output": ["dst.k"],
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false,
-          "Output": ["1", "(nextval('inputs'::regclass))::integer"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"dst","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["dst.k"],"Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["1","(nextval('inputs'::regclass))::integer"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"dst","Schema":"public"}}]
 count	currval
 0	1
 QUERY PLAN
@@ -41,39 +17,7 @@ Insert on public.dst (actual rows=1.00 loops=1)
 k	n
 1	2
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "public",
-      "Relation Name": "dst",
-      "Alias": "dst",
-      "Disabled": false,
-      "Actual Rows": 1,
-      "Actual Loops": 1,
-      "Output": ["dst.k"],
-      "Conflict Resolution": "NOTHING",
-      "Tuples Inserted": 1,
-      "Conflicting Tuples": 1,
-      "Plans": [
-        {
-          "Node Type": "Values Scan",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Alias": "*VALUES*",
-          "Disabled": false,
-          "Actual Rows": 2.0,
-          "Actual Loops": 1,
-          "Output": ["\"*VALUES*\".column1", "\"*VALUES*\".column2"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"dst","Async Capable":false,"Conflict Resolution":"NOTHING","Conflicting Tuples":1,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["dst.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"dst","Schema":"public","Tuples Inserted":1}}]
 k	n
 1	2
 2	4
@@ -85,39 +29,7 @@ Insert on dst (actual rows=0.00 loops=1)
   Conflicting Tuples: 1
   ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "dst",
-      "Alias": "dst",
-      "Disabled": false,
-      "Actual Rows": 2,
-      "Actual Loops": 1,
-      "Conflict Resolution": "UPDATE",
-      "Conflict Arbiter Indexes": ["dst_pkey"],
-      "Conflict Filter": "(dst.n = 5)",
-      "Rows Removed by Conflict Filter": 1,
-      "Tuples Inserted": 1,
-      "Conflicting Tuples": 2,
-      "Plans": [
-        {
-          "Node Type": "Values Scan",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Alias": "*VALUES*",
-          "Disabled": false,
-          "Actual Rows": 3.0,
-          "Actual Loops": 1
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"dst","Async Capable":false,"Conflict Arbiter Indexes":["dst_pkey"],"Conflict Filter":"(dst.n = 5)","Conflict Resolution":"UPDATE","Conflicting Tuples":2,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"dst","Rows Removed by Conflict Filter":1,"Tuples Inserted":1}}]
 k	n
 1	7
 2	4
@@ -128,33 +40,7 @@ count	currval
 count
 0
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "dst",
-      "Alias": "dst",
-      "Disabled": false,
-      "Actual Rows": 0,
-      "Actual Loops": 1,
-      "Plans": [
-        {
-          "Node Type": "Values Scan",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Alias": "*VALUES*",
-          "Disabled": false,
-          "Actual Rows": 2.0,
-          "Actual Loops": 1
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"dst","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"dst"}}]
 k	n
 2	22
 3	33

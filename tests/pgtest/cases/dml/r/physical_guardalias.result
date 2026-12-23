@@ -1,31 +1,5 @@
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "public",
-      "Relation Name": "names",
-      "Alias": "dst",
-      "Disabled": false,
-      "Conflict Resolution": "UPDATE",
-      "Conflict Arbiter Indexes": ["names_pkey"],
-      "Conflict Filter": "(excluded.* IS NULL)",
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false,
-          "Output": ["1", "3", "'B'::text"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"dst","Async Capable":false,"Conflict Arbiter Indexes":["names_pkey"],"Conflict Filter":"(excluded.* IS NULL)","Conflict Resolution":"UPDATE","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["1","3","'B'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"names","Schema":"public"}}]
 QUERY PLAN
 Insert on public.names dst
   Conflict Resolution: UPDATE
@@ -55,40 +29,7 @@ Insert on public.names dst
   ->  Result
         Output: 1, 3, 'B'::text
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "public",
-      "Relation Name": "names",
-      "Alias": "dst",
-      "Disabled": false,
-      "Actual Rows": 0,
-      "Actual Loops": 1,
-      "Conflict Resolution": "UPDATE",
-      "Conflict Arbiter Indexes": ["names_pkey"],
-      "Conflict Filter": "((dst.v < 5) AND (excluded.v > 0))",
-      "Rows Removed by Conflict Filter": 0,
-      "Tuples Inserted": 0,
-      "Conflicting Tuples": 1,
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false,
-          "Actual Rows": 1.0,
-          "Actual Loops": 1,
-          "Output": ["1", "3", "'B'::text"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"dst","Async Capable":false,"Conflict Arbiter Indexes":["names_pkey"],"Conflict Filter":"((dst.v < 5) AND (excluded.v > 0))","Conflict Resolution":"UPDATE","Conflicting Tuples":1,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["1","3","'B'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"names","Rows Removed by Conflict Filter":0,"Schema":"public","Tuples Inserted":0}}]
 ?column?	k	v	tag
 updated	1	3	A
 QUERY PLAN
@@ -99,39 +40,6 @@ Insert on public.names dst
   ->  Result
         Output: 1, $1, 'B'::text
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "public",
-      "Relation Name": "names",
-      "Alias": "dst",
-      "Disabled": false,
-      "Actual Rows": 0,
-      "Actual Loops": 1,
-      "Conflict Resolution": "UPDATE",
-      "Conflict Arbiter Indexes": ["names_pkey"],
-      "Conflict Filter": "((dst.v < $2) AND (excluded.v > 0))",
-      "Rows Removed by Conflict Filter": 1,
-      "Tuples Inserted": 0,
-      "Conflicting Tuples": 1,
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false,
-          "Actual Rows": 1.0,
-          "Actual Loops": 1,
-          "Output": ["1", "$1", "'B'::text"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"dst","Async Capable":false,"Conflict Arbiter Indexes":["names_pkey"],"Conflict Filter":"((dst.v < $2) AND (excluded.v > 0))","Conflict Resolution":"UPDATE","Conflicting Tuples":1,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["1","$1","'B'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"names","Rows Removed by Conflict Filter":1,"Schema":"public","Tuples Inserted":0}}]
 ?column?	k	v	tag
 rejected	1	3	A

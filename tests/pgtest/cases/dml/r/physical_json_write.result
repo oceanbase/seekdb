@@ -1,105 +1,13 @@
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "edits",
-      "Alias": "edits",
-      "Disabled": false,
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"edits"}}]
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "edits",
-      "Alias": "edits",
-      "Disabled": false,
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"edits"}}]
 untouched
 0
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "edits",
-      "Alias": "edits",
-      "Disabled": false,
-      "Actual Rows": 0,
-      "Actual Loops": 1,
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false,
-          "Actual Rows": 1.0,
-          "Actual Loops": 1
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"edits"}}]
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "edits",
-      "Alias": "edits",
-      "Disabled": false,
-      "Actual Rows": 0,
-      "Actual Loops": 1,
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false,
-          "Actual Rows": 1.0,
-          "Actual Loops": 1
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"edits"}}]
 QUERY PLAN
 [{"Plan":{"Alias":"edits","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Alias":"edits","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"edits"}],"Relation Name":"edits"}}]
 QUERY PLAN

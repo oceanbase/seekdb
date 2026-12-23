@@ -4,31 +4,7 @@ Insert on public.target
   ->  Result
         Output: (1 + 10), 'a $1'::text
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "public",
-      "Relation Name": "target",
-      "Alias": "target",
-      "Disabled": false,
-      "Output": ["target.k"],
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false,
-          "Output": ["(1 + 10)", "'a $1'::text"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"target","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["target.k"],"Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["(1 + 10)","'a $1'::text"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"target","Schema":"public"}}]
 count
 0
 QUERY PLAN
@@ -46,35 +22,7 @@ Insert on public.target
   ->  Result
         Output: ($1 + 10), $2
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Schema": "public",
-      "Relation Name": "target",
-      "Alias": "target",
-      "Disabled": false,
-      "Actual Rows": 1,
-      "Actual Loops": 1,
-      "Output": ["target.k"],
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false,
-          "Actual Rows": 1.0,
-          "Actual Loops": 1,
-          "Output": ["($1 + 10)", "$2"]
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"target","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Output":["target.k"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["($1 + 10)","$2"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"target","Schema":"public"}}]
 k	v
 13	c
 k

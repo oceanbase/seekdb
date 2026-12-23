@@ -1203,16 +1203,6 @@ impl Plan {
         plan
     }
 
-    pub(super) fn inline_input(&self) -> bool {
-        matches!(
-            self.steps.last().map(|s| s.children.as_slice()),
-            Some([Edge {
-                role: Role::WriteInput,
-                ..
-            }])
-        )
-    }
-
     pub(in crate::session) fn with_definitions(self, definitions: Vec<(String, Self)>) -> Self {
         if definitions.is_empty() {
             return self;

@@ -1,76 +1,8 @@
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "Things",
-      "Alias": "dst",
-      "Disabled": false,
-      "Conflict Resolution": "UPDATE",
-      "Conflict Arbiter Indexes": ["My index", "another_idx"],
-      "Conflict Filter": "(dst.descr <> 'abc'::text)",
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"dst","Async Capable":false,"Conflict Arbiter Indexes":["My index","another_idx"],"Conflict Filter":"(dst.descr <> 'abc'::text)","Conflict Resolution":"UPDATE","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"Things"}}]
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "Things",
-      "Alias": "Things",
-      "Disabled": false,
-      "Conflict Resolution": "NOTHING",
-      "Plans": [
-        {
-          "Node Type": "Values Scan",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Alias": "*VALUES*",
-          "Disabled": false
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"Things","Async Capable":false,"Conflict Resolution":"NOTHING","Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"Things"}}]
 QUERY PLAN
-[
-  {
-    "Plan": {
-      "Node Type": "ModifyTable",
-      "Operation": "Insert",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "Things",
-      "Alias": "Things",
-      "Disabled": false,
-      "Plans": [
-        {
-          "Node Type": "Result",
-          "Parent Relationship": "Outer",
-          "Parallel Aware": false,
-          "Async Capable": false,
-          "Disabled": false
-        }
-      ]
-    }
-  }
-]
+[{"Plan":{"Alias":"Things","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"Things"}}]
 count
 0

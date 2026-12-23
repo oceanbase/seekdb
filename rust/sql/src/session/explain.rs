@@ -76,12 +76,7 @@ impl WritePlans {
         // Rules produce an ordered list of independent statements. No individual
         // statement owns the combined execution time of the entire rewrite.
         let plans = match self {
-            Self::Single(plan) => {
-                if json && summary.is_none() && plan.inline_input() {
-                    return json_plan::inline(plan.json());
-                }
-                return plan.rows(json, None, summary);
-            }
+            Self::Single(plan) => return plan.rows(json, None, summary),
             Self::Rewritten(mut plans) if plans.len() == 1 && summary.is_some() => {
                 return plans.remove(0).plan.rows(json, None, summary);
             }
