@@ -3171,6 +3171,10 @@ peg::parser! {
                 / (kw("dynamic") / kw("default")) { 3 } / kw("compressed") { 4 } / kw("condensed") { 5 }) {
                     Node::new(Kind::StoreFormat,vec![Node::new(Kind::HiddenInt,vec![]).value(value)])
                 }
+        rule pg_database_option() -> Node
+            = kind:(kw("encoding") { Kind::PgEncoding } / kw("lc_collate") { Kind::PgLcCollate }
+                / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate })
+                ("=" _)? value:account_name() { value.with_kind(kind) }
         rule database_option() -> Node
             = kw("default")? charset_keyword() ("=" _)? !kw("default") value:charset_name() { value.with_kind(Kind::Charset) }
             / kw("default")? kw("collate") ("=" _)? value:collation_name() { value.with_kind(Kind::Collation) }
@@ -4796,11 +4800,22 @@ peg::parser! {
             / enabled(mode.postgres) kw("drop") kw("tablespace") present:if_exists()? name:ident() {
                 Node::new(Kind::DropTablespace, vec![]).text(name.text).value(present.is_some() as u64)
             }
-            / kw("create") kw("database") absent:if_not_exists()? name:ident() options:database_option()* {
+            / kw("create") kw("database") absent:if_not_exists()? name:ident()
+                options:(enabled(mode.postgres) kw("with")? options:(pg_database_option() / database_option())+ { options }
+                    / database_option()*) {
                 Node::new(Kind::CreateDatabase, vec![Node::optional(absent), Node::name(name), Node::list(Kind::DatabaseOptions,options)])
             }
             / enabled(mode.postgres) kw("alter") kw("database") name:ident() kw("owner") kw("to") role:pg_role_spec() {
                 Node::new(Kind::PgDatabaseOwner, vec![Node::name(name), role])
+            }
+            / enabled(mode.postgres) kw("alter") kw("database") name:ident() kw("rename") kw("to") dest:ident() {
+                Node::new(Kind::PgDatabaseRename, vec![Node::name(name), Node::name(dest)])
+            }
+            / enabled(mode.postgres) kw("alter") kw("database") name:ident() kw("with")?
+                (kw("connection_limit") / kw("connection") kw("limit")) ("=" _)? sign:("-" _)? size:type_size() {?
+                let n = size.text.as_str().parse::<i32>().map_err(|_| "connection limit")?;
+                let limit = if sign.is_some() { -n } else { n };
+                Ok(Node::new(Kind::PgDatabaseLimit, vec![Node::name(name)]).value(limit as u64))
             }
             / keyword("alter") hint_slot() (kw("database") / kw("schema"))
                 name:(!(kw("default") / kw("charset") / kw("character") / kw("collate") / kw("read") / kw("set")) name:ident() { Node::name(name) })?

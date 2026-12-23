@@ -303,6 +303,8 @@ pub struct Session {
     implicit_block: bool,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     local_buffers: std::sync::OnceLock<u64>,
+    // A transactional rename must keep new connections out of the old name until commit.
+    database_renames: Vec<catalog::AdmissionGuard>,
     delete_rows: Vec<catalog::Oid>,
     point_reads: PointReads,
     statements: prepared::Statements,
@@ -409,6 +411,7 @@ impl Session {
             implicit_block: false,
             temporary: Default::default(),
             local_buffers: Default::default(),
+            database_renames: Vec::new(),
             delete_rows: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
@@ -1983,6 +1986,7 @@ impl Session {
             return self.begin();
         }
         if let Some(tx) = self.active.take() {
+            let _renames = std::mem::take(&mut self.database_renames);
             self.activity.cursors.get_mut().clear();
             let result = if matches!(command, TransactionCommand::Rollback) {
                 self.instance.engine.abort(&tx).map_err(error::Error::from)

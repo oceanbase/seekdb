@@ -59,6 +59,40 @@ impl Writer<'_> {
 }
 
 impl CatalogEdit<'_> {
+    fn owned_database(&self, name: &str) -> Result<Database, Error> {
+        let read = self.writer().read;
+        let db = read.database_by_name(name)?
+            .ok_or_else(|| Error::MissingMember("database", name.into()))?;
+        if !read.role_privilege(self.actor, db.datdba, "USAGE")? {
+            return Err(Error::NotOwner("database", name.into()));
+        }
+        Ok(db)
+    }
+
+    pub fn rename_database(&self, name: &str, dest: &str) -> Result<(), Error> {
+        check_name(dest)?;
+        let db = self.owned_database(name)?;
+        let writer = self.writer();
+        writer.read.check_createdb(self.actor, "rename database")?;
+        writer.lock_database_row(db.oid)?;
+        if writer.read.database_by_name(dest)?.is_some() {
+            return Err(Error::DatabaseExists);
+        }
+        let after = Database { datname: dest.into(), ..db.clone() };
+        writer.change(Some(&db), Some(&after))
+    }
+
+    pub fn set_database_limit(&self, name: &str, limit: i32) -> Result<(), Error> {
+        if limit < -1 {
+            return Err(Error::InvalidCatalog);
+        }
+        let db = self.owned_database(name)?;
+        let writer = self.writer();
+        writer.lock_database_row(db.oid)?;
+        let after = Database { datconnlimit: limit.into(), ..db.clone() };
+        writer.change(Some(&db), Some(&after))
+    }
+
     pub fn change_database_owner(&self, name: &str, to: &str) -> Result<(), Error> {
         let writer = self.writer();
         let read = writer.read;

@@ -235,6 +235,8 @@ pub(crate) enum DdlStatement<'sql> {
         names: Vec<&'sql str>,
         if_exists: bool,
     },
+    RenameDatabase(&'sql str, &'sql str),
+    DatabaseLimit(&'sql str, i32),
     DatabaseOwner(&'sql str, parser::RoleSpec<'sql>),
     CreateTablespace { name: &'sql str, location: &'sql str },
     DropTablespace { name: &'sql str, if_exists: bool },
@@ -850,6 +852,18 @@ pub(crate) fn prepare_ddl<'a>(
                 if_exists,
                 behavior: drop_behavior(node),
             }
+        }
+        NodeKind::PgDatabaseRename => {
+            let (name, dest) = node.database_rename().ok_or_else(sql_error::syntax)?;
+            DdlStatement::RenameDatabase(name, dest)
+        }
+        NodeKind::PgDatabaseLimit => {
+            let (name, limit) = node.database_limit().ok_or_else(sql_error::syntax)?;
+            if limit < -1 {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    "invalid connection limit").into());
+            }
+            DdlStatement::DatabaseLimit(name, limit)
         }
         NodeKind::PgDatabaseOwner => {
             let (name, owner) = node.database_owner().ok_or_else(sql_error::syntax)?;

@@ -139,6 +139,10 @@ pub fn default_text_collation<'a>(options: impl IntoIterator<Item = DatabaseOpti
     let mut collation = None;
     for option in options {
         match option {
+            // Database bootstrap always creates a fresh UTF-8 catalog with C locale.
+            DatabaseOption::Encoding(s) if s.eq_ignore_ascii_case("utf8") || s.eq_ignore_ascii_case("utf-8") => {}
+            DatabaseOption::LcCollate("C" | "POSIX") | DatabaseOption::LcCtype("C" | "POSIX") => {}
+            DatabaseOption::Template("template0") => {}
             DatabaseOption::Charset(name) => {
                 charset = Some(charset::CharacterSet::from_sql_name(name.as_text())
                     .ok_or(CreateTableError::Unsupported)?);

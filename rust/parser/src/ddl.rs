@@ -1754,6 +1754,10 @@ pub enum DatabaseDefinitionSyntax<'a> {
 }
 
 pub enum DatabaseOption<'a> {
+    Encoding(&'a str),
+    LcCollate(&'a str),
+    LcCtype(&'a str),
+    Template(&'a str),
     ReadOnly(bool),
     Charset(&'a Node),
     Collation(&'a Node),
@@ -1765,6 +1769,10 @@ impl DatabaseDefinitionSyntax<'_> {
             Self::Create { options, .. } | Self::Alter { options, .. } => options,
         };
         options.iter().map(|option| match option.kind {
+            Kind::PgEncoding => DatabaseOption::Encoding(option.text.as_str()),
+            Kind::PgLcCollate => DatabaseOption::LcCollate(option.text.as_str()),
+            Kind::PgLcCtype => DatabaseOption::LcCtype(option.text.as_str()),
+            Kind::PgTemplate => DatabaseOption::Template(option.text.as_str()),
             Kind::Charset => DatabaseOption::Charset(option),
             Kind::Collation => DatabaseOption::Collation(option),
             Kind::ReadOnly => DatabaseOption::ReadOnly(true),
@@ -2718,6 +2726,16 @@ impl Node {
             Kind::PgSetAuthorization => Some(RoleSpec::Session),
             _ => None,
         }
+    }
+
+    pub fn database_rename(&self) -> Option<(&str, &str)> {
+        let [name, dest] = self.children.as_slice() else { return None };
+        (self.kind == Kind::PgDatabaseRename).then_some((name.text.as_str(), dest.text.as_str()))
+    }
+
+    pub fn database_limit(&self) -> Option<(&str, i32)> {
+        let [name] = self.children.as_slice() else { return None };
+        (self.kind == Kind::PgDatabaseLimit).then_some((name.text.as_str(), self.value as i32))
     }
 
     pub fn database_owner(&self) -> Option<(&str, RoleSpec<'_>)> {

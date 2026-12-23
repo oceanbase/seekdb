@@ -263,6 +263,16 @@ impl Session {
             )));
         }
         let directory = self.instance.directory.clone();
+        let rename = if let DdlStatement::RenameDatabase(name, _) = &command {
+            if *name == catalog::DEFAULT_DATABASE {
+                return Err(sql_error::unsupported());
+            }
+            Some(directory.start_drop(name).ok_or_else(|| sql_error::Diagnostic::error(
+                sql_error::SqlState::OBJECT_IN_USE, "database is being accessed by other users",
+            ))?)
+        } else {
+            None
+        };
         let _dropping = if let DdlStatement::DropDatabase { name, force, .. } = &command {
             Some(directory.start_drop(name).ok_or_else(|| {
                 if *force {
@@ -314,6 +324,9 @@ impl Session {
             })?;
         }
         if result.is_ok() {
+            if !implicit {
+                self.database_renames.extend(rename);
+            }
             self.publish_settings(settings);
         }
         let (reply, build) = result.map_err(|error| parsed.locate(error))?;
@@ -724,6 +737,14 @@ impl Session {
                         format!(r#"role "{name}" does not exist, skipping"#)));
                 }
                 "DROP ROLE"
+            }
+            RenameDatabase(name, dest) => {
+                ddl.rename_database(name, dest)?;
+                "ALTER DATABASE"
+            }
+            DatabaseLimit(name, limit) => {
+                ddl.set_database_limit(name, limit)?;
+                "ALTER DATABASE"
             }
             DatabaseOwner(name, owner) => {
                 ddl.change_database_owner(name, self.role_name(owner))?;
