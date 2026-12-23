@@ -6097,6 +6097,13 @@ peg::parser! {
                 Node::new(Kind::Privilege,vec![]).text(pair.0.into()).value(pair.1.into())
             }
 
+            / kw("connection") kw("limit") sign:("-" _)? size:type_size() {?
+                let n = size.text.as_str().parse::<i32>().map_err(|_| "connection limit")?;
+                let limit = if sign.is_some() { -n } else { n };
+                Ok(Node::new(Kind::Privilege, vec![]).text("connection limit".into()).value(limit as u64))
+            }
+            / kw("password") kw("null") { Node::new(Kind::Password, vec![]) }
+
         rule pg_role_initial() -> Node
             = kind:(kw("admin") { Kind::Roles } / (kw("user") / kw("role")) { Kind::Users }
                 / kw("in") (kw("role") / kw("group")) { Kind::ListedRoles })

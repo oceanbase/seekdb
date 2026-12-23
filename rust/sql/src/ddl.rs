@@ -326,7 +326,12 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::PgCreateRole | NodeKind::PgCreateUser | NodeKind::PgAlterRole => {
             let name = std::str::from_utf8(node.as_text())?;
             let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
+            if syntax.connection_limit.is_some_and(|limit| limit < -1) {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    "invalid connection limit").into());
+            }
             let options = catalog::RoleOptions {
+                connection_limit: syntax.connection_limit,
                 login: syntax.login,
                 inherit: syntax.inherit,
                 superuser: syntax.superuser,
@@ -340,7 +345,7 @@ pub(crate) fn prepare_ddl<'a>(
                 DdlStatement::AlterRole { name, options }
             } else {
                 DdlStatement::CreateRole(catalog::RoleDefinition {
-                    name, options, admins: syntax.admins, members: syntax.members, parents: syntax.parents,
+                    name, options, self_grant: Default::default(), admins: syntax.admins, members: syntax.members, parents: syntax.parents,
                 })
             }
         }

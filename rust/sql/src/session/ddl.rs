@@ -712,7 +712,16 @@ impl Session {
                 }
                 if syntax.group { "ALTER ROLE" } else if syntax.grant { "GRANT ROLE" } else { "REVOKE ROLE" }
             }
-            CreateRole(definition) => {
+            CreateRole(mut definition) => {
+                if let Some(variables::Value::Text(options)) = self.execution_settings().get(variables::Key::CreateroleSelfGrant) {
+                    for option in options.split(',').map(str::trim) {
+                        match option {
+                            "set" => definition.self_grant.set = Some(true),
+                            "inherit" => definition.self_grant.inherit = Some(true),
+                            _ => {}
+                        }
+                    }
+                }
                 ddl.create_role(definition)?;
                 "CREATE ROLE"
             }

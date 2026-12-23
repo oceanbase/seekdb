@@ -229,6 +229,7 @@ fn createdb_records_the_effective_owner_and_dependency() -> error::Result<()> {
     ClusterCatalog.edit(&engine.catalog_transaction(&tx), &engine.snapshot(None)?)
         .create_role(role::SUPERUSER, RoleDefinition {
             name: "builder",
+            self_grant: Default::default(),
             options: RoleOptions { createdb: Some(true), ..RoleOptions::default() },
             admins: vec![],
             members: vec![],

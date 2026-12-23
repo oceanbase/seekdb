@@ -2693,6 +2693,7 @@ pub enum RoleSpec<'a> {
 
 #[derive(Default)]
 pub struct RoleDefinition<'a> {
+    pub connection_limit: Option<i32>,
     pub login: Option<bool>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
@@ -2765,6 +2766,9 @@ impl Node {
             match item.kind {
                 Kind::Password => {
                     if syntax.password.replace(item.value != 0).is_some() { return None; }
+                }
+                Kind::Privilege if item.text.as_str() == "connection limit" => {
+                    if syntax.connection_limit.replace(item.value as i32).is_some() { return None; }
                 }
                 Kind::Roles => syntax.admins.extend(item.role_names()),
                 Kind::Users => syntax.members.extend(item.role_names()),
