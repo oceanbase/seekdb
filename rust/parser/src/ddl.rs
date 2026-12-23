@@ -1617,6 +1617,10 @@ impl Node {
         self.children.get(1)?.alter_storage_options()
     }
 
+    pub fn changes_view_owner(&self) -> bool {
+        self.kind == Kind::AlterView && self.value == 5
+    }
+
     pub fn alter_view(&self) -> Option<(TableNameSyntax<'_>, Option<&[u8]>, &[u8], bool)> {
         (self.kind == Kind::AlterView).then(|| {
             (
@@ -2693,6 +2697,7 @@ pub enum RoleSpec<'a> {
 
 #[derive(Default)]
 pub struct RoleDefinition<'a> {
+    pub sysid: bool,
     pub connection_limit: Option<i32>,
     pub login: Option<bool>,
     pub inherit: Option<bool>,
@@ -2767,6 +2772,7 @@ impl Node {
                 Kind::Password => {
                     if syntax.password.replace(item.value != 0).is_some() { return None; }
                 }
+                Kind::Privilege if item.text.as_str() == "sysid" => syntax.sysid = true,
                 Kind::Privilege if item.text.as_str() == "connection limit" => {
                     if syntax.connection_limit.replace(item.value as i32).is_some() { return None; }
                 }
@@ -2934,6 +2940,7 @@ impl Node {
 }
 
 pub enum CommentTarget<'a> {
+    Role,
     Domain,
     Table,
     View,
@@ -2958,6 +2965,7 @@ impl Node {
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,
             8 => CommentTarget::Domain,
+            9 => CommentTarget::Role,
             5 => CommentTarget::DomainConstraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             3 => CommentTarget::Constraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             _ => return None,

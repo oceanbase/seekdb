@@ -233,7 +233,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let mut owners = BTreeSet::new();
             let mut roots = Vec::new();
             for name in names {
-                let (owner, address) = match catalog.index_owner(name) {
+                let (owner, address) = match catalog.index_for_drop(name) {
                     Err(catalog::Error::IndexNotFound | catalog::Error::SchemaNotFound)
                         if if_exists =>
                     {

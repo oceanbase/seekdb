@@ -289,7 +289,10 @@ impl DatabaseCatalog<'_> {
                 missing.push(name);
                 continue;
             };
-            if role.oid == SUPERUSER || role.oid == actor || role.oid == session {
+            if role.oid == actor {
+                return Err(Error::DropCurrentUser);
+            }
+            if role.oid == SUPERUSER || role.oid == session {
                 return Err(Error::PermissionDenied("drop current user"));
             }
             read.check_role_admin(actor, &role, "drop")?;
@@ -348,6 +351,7 @@ impl DatabaseCatalog<'_> {
             }
         }
         for role in &roles {
+            w.set_role_comment(role.oid, None)?;
             w.remove(role)?;
         }
         Ok(missing)

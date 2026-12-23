@@ -16,6 +16,30 @@
 //! and cannot move when a different attribute is dropped.
 use super::*;
 
+impl ClusterEdit<'_> {
+    pub fn comment_role(&self, actor: Oid, name: &str, text: Option<&str>) -> Result<(), Error> {
+        let w = self.shared();
+        let oid = w.read.role_id(name)?;
+        self.lock_role(oid, catalog_storage::ObjectLockMode::ShareUpdateExclusive)?;
+        if !w.read.role_privilege(actor, oid, "MEMBER WITH ADMIN OPTION")? {
+            return Err(Error::RoleCommentDenied(name.into()));
+        }
+        w.set_role_comment(oid, text)
+    }
+}
+
+impl Writer<'_> {
+    pub(super) fn set_role_comment(self, oid: Oid, text: Option<&str>) -> Result<(), Error> {
+        let key = (i64::from(Role::DEF.oid) << 32) | i64::from(oid);
+        let old = self.read.get::<SharedDescription>(key)?;
+        let new = text.filter(|s| !s.is_empty()).map(|s| SharedDescription {
+            _key: key, objoid: oid, classoid: Role::DEF.oid, description: s.into(),
+        });
+        if old != new { self.change(old.as_ref(), new.as_ref())?; }
+        Ok(())
+    }
+}
+
 pub enum CommentTarget<'a> {
     Table,
     View,

@@ -310,6 +310,12 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    pub fn index_for_drop(&self, name: TableName<'_>) -> Result<(String, ObjectAddress), Error> {
+        let (owner, address) = self.index_owner(name)?;
+        self.require_owner(&self.writer().read.require::<Class>(address.object_id)?)?;
+        Ok((owner, address))
+    }
+
     pub fn index_owner(&self, name: TableName<'_>) -> Result<(String, ObjectAddress), Error> {
         let r = self.writer().read;
         let class = self.relation_target(r, name)?.ok_or(Error::IndexNotFound)?;

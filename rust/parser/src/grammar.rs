@@ -4371,6 +4371,7 @@ peg::parser! {
                     }
                     / kw("sequence") { (4,None) }
                     / kw("domain") { (8,None) }
+                    / kw("role") { (9,None) }
                     / kw("view") { (6,None) }
                     / kw("trigger") trigger:ident() kw("on") { (7, Some(Node::name(trigger))) }
                     / kw("index") { (2,None) } / kw("column") { (1,None) } / kw("table") { (0,None) })
@@ -4718,6 +4719,7 @@ peg::parser! {
                     value:(kw("set") kw("default") expr:expr(0) { expr } / kw("drop") kw("default") { Node::missing() }) {
                         (4, vec![Node::name(col),value])
                     }
+                / enabled(mode.postgres) kw("owner") kw("to") dest:ident() { (5,vec![Node::name(dest)]) }
                 / options:pg_alter_options() { (3,vec![options]) }
                 / kw("rename") kw("to") dest:ident() { (0,vec![Node::name(dest)]) }
                 / kw("rename") kw("column")? src:ident() kw("to") dest:ident() { (1,vec![Node::name(src),Node::name(dest)]) }
@@ -6105,7 +6107,8 @@ peg::parser! {
             / kw("password") kw("null") { Node::new(Kind::Password, vec![]) }
 
         rule pg_role_initial() -> Node
-            = kind:(kw("admin") { Kind::Roles } / (kw("user") / kw("role")) { Kind::Users }
+            = kw("sysid") type_size() { Node::new(Kind::Privilege, vec![]).text("sysid".into()) }
+            / kind:(kw("admin") { Kind::Roles } / (kw("user") / kw("role")) { Kind::Users }
                 / kw("in") (kw("role") / kw("group")) { Kind::ListedRoles })
               names:pg_role_names() { Node::new(kind, names) }
 

@@ -712,7 +712,14 @@ impl Session {
                 }
                 if syntax.group { "ALTER ROLE" } else if syntax.grant { "GRANT ROLE" } else { "REVOKE ROLE" }
             }
-            CreateRole(mut definition) => {
+            CommentRole(name, text) => {
+                ddl.comment_role(name, text)?;
+                "COMMENT"
+            }
+            CreateRole { mut definition, sysid } => {
+                if sysid {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, "SYSID can no longer be specified".into()));
+                }
                 if let Some(variables::Value::Text(options)) = self.execution_settings().get(variables::Key::CreateroleSelfGrant) {
                     for option in options.split(',').map(str::trim) {
                         match option {

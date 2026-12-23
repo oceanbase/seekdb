@@ -418,6 +418,10 @@ pub enum Error {
     LeakproofRequiresSuperuser,
     #[error("permission denied to {0}")]
     RolePermission(String, String),
+    #[error("permission denied")]
+    RoleCommentDenied(String),
+    #[error("current user cannot be dropped")]
+    DropCurrentUser,
     #[error(r#"must inherit privileges of role "{0}""#)]
     CannotGrantAs(String),
     #[error(r#"role "pg_database_owner" cannot have explicit members"#)]

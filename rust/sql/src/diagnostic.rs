@@ -243,6 +243,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.detail = Some("GRANT and REVOKE are not allowed on untrusted languages, because only superusers can use untrusted languages.".into());
                 return Ok(report);
             }
+            Catalog::DropCurrentUser => Some(SqlState::OBJECT_IN_USE),
+            Catalog::RoleCommentDenied(name) => {
+                let mut report = Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE, catalog.to_string());
+                report.detail = Some(format!(r#"The current user must have the ADMIN option on role "{name}"."#));
+                return Ok(report);
+            }
             Catalog::RoleDependencies(_, detail) | Catalog::RolePermission(_, detail) => {
                 let code = if matches!(catalog, Catalog::RoleDependencies(..)) {
                     SqlState::DEPENDENT_OBJECTS_STILL_EXIST

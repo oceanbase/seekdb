@@ -229,7 +229,8 @@ pub(crate) enum DdlStatement<'sql> {
     DropOwned(Vec<parser::RoleSpec<'sql>>, DropBehavior),
     ReassignOwned(Vec<parser::RoleSpec<'sql>>, parser::RoleSpec<'sql>),
     RoleMembership(parser::RoleMembership<'sql>),
-    CreateRole(catalog::RoleDefinition<'sql>),
+    CommentRole(&'sql str, Option<&'sql str>),
+    CreateRole { definition: catalog::RoleDefinition<'sql>, sysid: bool },
     AlterRole { name: &'sql str, options: catalog::RoleOptions },
     DropRole {
         names: Vec<&'sql str>,
@@ -344,9 +345,12 @@ pub(crate) fn prepare_ddl<'a>(
             if node.kind() == NodeKind::PgAlterRole {
                 DdlStatement::AlterRole { name, options }
             } else {
-                DdlStatement::CreateRole(catalog::RoleDefinition {
-                    name, options, self_grant: Default::default(), admins: syntax.admins, members: syntax.members, parents: syntax.parents,
-                })
+                DdlStatement::CreateRole {
+                    sysid: syntax.sysid,
+                    definition: catalog::RoleDefinition {
+                        name, options, self_grant: Default::default(), admins: syntax.admins, members: syntax.members, parents: syntax.parents,
+                    },
+                }
             }
         }
         NodeKind::PgDropOwned | NodeKind::PgReassignOwned => {
@@ -417,6 +421,10 @@ pub(crate) fn prepare_ddl<'a>(
                 parser::CommentTarget::Domain => return Ok(Some(DdlStatement::CommentDomain(owner, None, text))),
                 parser::CommentTarget::DomainConstraint(name) => {
                     return Ok(Some(DdlStatement::CommentDomain(owner, Some(name), text)));
+                }
+                parser::CommentTarget::Role => {
+                    if owner.schema.is_some() { return Err(sql_error::syntax()); }
+                    return Ok(Some(DdlStatement::CommentRole(std::str::from_utf8(owner.name)?, text)));
                 }
                 parser::CommentTarget::Table => catalog::CommentTarget::Table,
                 parser::CommentTarget::View => catalog::CommentTarget::View,
@@ -588,6 +596,7 @@ pub(crate) fn prepare_ddl<'a>(
                         std::str::from_utf8(column).map_err(|_| sql_error::syntax())?,
                         dest,
                     ),
+                    None if node.changes_view_owner() => ViewChange::Owner(dest),
                     None if schema => ViewChange::SetSchema(dest),
                     None => ViewChange::Rename(dest),
                 },
