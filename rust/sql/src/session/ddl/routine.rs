@@ -348,11 +348,13 @@ impl Session {
         if let Some(body) = &syntax.body {
             self.check_function_settings(body.settings)?;
         }
-        // A C input function may introduce its own shell return type.
+        // A type input function may introduce its own shell return type.
         // Its byte layout and permitted host signature are checked together
         // when CREATE TYPE completes the shell.
         if let (Some(body), [(_, arg)]) = (syntax.body.as_ref(), syntax.args.as_slice()) {
-            if body.language_c && body.strict && !body.returns_set && !body.replace
+            let builtin_io = body.internal && matches!(body.source,
+                b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out");
+            if (body.language_c || builtin_io) && body.strict && !body.returns_set && !body.replace
                 && matches!(body.volatility, parser::FunctionVolatility::Immutable)
             {
                 let input = parser::expression::declared_type_name(arg);
@@ -393,29 +395,16 @@ impl Session {
                         None => return Err(sql_error::unsupported()),
                     };
                     let (arg, result) = if incoming { (Oid::CSTRING, custom) } else { (custom, Oid::CSTRING) };
-                    let symbol = std::str::from_utf8(body.symbol.unwrap_or(syntax.name.table.as_text()))?;
-                    ddl.create_io_function(resolver.creation_target(name)?, arg, result, symbol,
-                        Some(std::str::from_utf8(body.source)?))?;
+                    let (symbol, library) = if builtin_io {
+                        (std::str::from_utf8(body.source)?, None)
+                    } else {
+                        (std::str::from_utf8(body.symbol.unwrap_or(syntax.name.table.as_text()))?,
+                            Some(std::str::from_utf8(body.source)?))
+                    };
+                    ddl.create_io_function(resolver.creation_target(name)?, arg, result, symbol, library)?;
                     return Ok("CREATE FUNCTION");
                 }
             }
-        }
-        if let Some(body) = syntax.body.as_ref().filter(|body| body.internal && body.strict && !body.returns_set
-            && !body.replace && matches!(body.volatility, parser::FunctionVolatility::Immutable)
-            && matches!(body.source,b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out")) {
-            let [(_,arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
-            let input = crate::ddl::declared_type_oid(resolver,arg)?.ok_or_else(sql_error::unsupported)?;
-            let result = crate::ddl::declared_type_oid(resolver,body.result)?.ok_or_else(sql_error::unsupported)?;
-            ddl.create_io_function(resolver.creation_target(name)?,input,result,std::str::from_utf8(body.source)?,None)?;
-            for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result,"return", None)] {
-                if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
-                    let mut notice = super::super::Notice::new("NOTICE",SqlState::SUCCESSFUL_COMPLETION,
-                        format!("{kind} type {} is only a shell",row.typname));
-                    notice.position = position;
-                    notices.0.push(notice);
-                }
-            }
-            return Ok("CREATE FUNCTION");
         }
         let mut args = Vec::with_capacity(syntax.args.len());
         let mut output_types = Vec::new();

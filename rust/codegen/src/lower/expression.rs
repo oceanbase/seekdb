@@ -681,6 +681,30 @@ impl<'a> Lowering<'a> {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                     collation: return_type.base_type().text_collation(),
                 },
+            Expr::Call { function: query::Function::SqlJson(sql_types::postgres::sql_json::SqlJson::ArrayQuery { .. }), operands, .. } =>
+                PhysicalExprKind::FirstNonNull {
+                    inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_,_>>()?,
+                    text_type: None,
+                },
+            Expr::Call { function: query::Function::SqlJson(op), operands, return_type, .. } => {
+                use sql_types::postgres::{routines::SessionFunction, sql_json::SqlJson};
+                let mut arguments = Vec::with_capacity(operands.len());
+                for (i,field) in operands.iter().enumerate() {
+                    let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                    let raw = self.expression(field)?;
+                    let function = match op {
+                        SqlJson::Object { .. } if i % 2 == 0 => SessionFunction::JsonKey(ty),
+                        SqlJson::Object { .. } | SqlJson::Array { .. } | SqlJson::Scalar => SessionFunction::ToJson(Some(ty)),
+                        _ => { arguments.push(raw); continue; }
+                    };
+                    arguments.push(Self::build(PhysicalExprKind::SessionCall {
+                        fields: Box::default(), function, arguments: vec![raw],
+                    }, Oid::JSON.sql_type())?);
+                }
+                PhysicalExprKind::SessionCall { fields: Box::default(),
+                    function: SessionFunction::SqlJson(*op, return_type.oid()), arguments,
+                }
+            }
             Expr::Call { function: query::Function::JsonArray { absent, returning }, operands, .. } => {
                 use sql_types::postgres::routines::SessionFunction;
                 let mut arguments = Vec::with_capacity(operands.len());

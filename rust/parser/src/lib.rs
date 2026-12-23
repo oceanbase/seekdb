@@ -24,6 +24,7 @@ mod ast;
 mod command;
 mod load_data;
 mod select_into;
+mod sql_json;
 mod ddl;
 mod defaults;
 mod diagnostic;

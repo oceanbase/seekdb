@@ -15,6 +15,7 @@
 use crate::{access, ddl, load_data, select_into, lex::{decode_string as decode, reserved}, node::*, SqlMode};
 use std::borrow::Cow;
 use crate::budget::Budget;
+use sql_types::postgres::sql_json::{JsonKind, SqlJson};
 use sql_types::postgres::interval::Range as IntervalRange;
 use crate::diagnostic::Diagnostics;
 use crate::query::explain::Setting as ExplainSetting;
@@ -291,6 +292,7 @@ enum Tail {
     Normalized(bool, Option<Node>, usize),
     Overlaps(Node),
     Document(bool, usize),
+    Json(SqlJson, usize),
     Distinct(bool, Node),
 }
 
@@ -304,6 +306,7 @@ impl Tail {
                     .text(op).expression(start, end)
             }
             Tail::Compare(op, right, pos) => Node::binary(op, value, right).map(|node| node.value(pos as u64)),
+            Tail::Json(op, end) => Node::callable(Kind::SqlJson(op), vec![value]).expression(start, end),
             Tail::Document(negated, end) => {
                 let test = Node::named_call(Kind::Function, Node::new(Kind::Ident, vec![]).text("xml_is_document".into()), vec![value])
                     .expression(start, end)?;
@@ -743,6 +746,88 @@ peg::parser! {
             ) _ {
                 Node::new(Kind::UserVariable,vec![]).text(name.0).at(start,name.1)
         }} / expected!("user variable")
+        rule pg_json_unique() -> bool
+            = unique:(kw("with") { true } / kw("without") { false }) kw("unique") kw("keys")? { unique }
+        rule pg_json_absent() -> bool
+            = absent:(kw("absent") { true } / kw("null") { false }) kw("on") kw("null") { absent }
+        rule pg_json_format() -> Node
+            = pos:position!() kw("format") kw("json") enc:(kw("encoding") name:ident() { Node::name(name) })?
+                end:position!() { Node::new(Kind::JsonFormat,enc.into_iter().collect()).at(pos,end) }
+        rule pg_json_value(level: usize) -> Node
+            = pos:position!() v:expr(level) fmt:pg_json_format()? end:position!() {?
+                let Some(fmt) = fmt else { return Ok(v) };
+                let mut result = Node::callable(Kind::SqlJson(SqlJson::Format { utf8: !fmt.children.is_empty() }), vec![v]);
+                result.children.push(fmt);
+                result.expression(pos,end)
+            }
+        rule pg_json_pair(level: usize) -> [Node;2]
+            = !kw("returning") key:expr(level) (":" _ / kw("value")) value:pg_json_value(level) { [key,value] }
+        // Route SQL/JSON aggregates through the same transition and final
+        // functions as the corresponding json[b]_[object_]agg routines.
+        rule pg_json_aggregate(level: usize) -> Node
+            = start:position!() call:(
+                kw("json_arrayagg") "(" _ v:pg_json_value(level)
+                  order:(kw("order") kw("by") keys:(aggregate_order_item(level) ++ ("," _)) { keys })?
+                    { (false,vec![v],order) }
+                / kw("json_objectagg") "(" _ pair:pg_json_pair(level)
+                    { (true,Vec::from(pair),None) }
+              ) absent:pg_json_absent()? unique:(enabled(call.0) v:pg_json_unique() { v })?
+              output:(kw("returning") ty:pg_cast_type() fmt:pg_json_format()? { (ty,fmt) })?
+              ")" close:position!() _
+              filter:(kw("filter") "(" _ kw("where") value:expr(level) ")" end:position!() _ { (value,end) })?
+              window:(kw("over") value:window(level) { value })? {?
+                let (object, mut args, order) = call;
+                // A polymorphic array aggregate needs a concrete input type.
+                if !object && matches!(args[0].kind,Kind::Null|Kind::String) {
+                    let arg = args.pop().ok_or("array aggregate argument")?;
+                    let (a,b) = (arg.start,arg.end);
+                    let target = Node::new(Kind::CastType,vec![]).text("text".into()).at(a,b);
+                    let name = Node::new(Kind::Ident,vec![]).text("cast".into()).at(a,a);
+                    args.push(Node::named_call(Kind::Cast,name,vec![arg,target]).expression(a,b)?);
+                }
+                let absent = absent.unwrap_or(!object);
+                let unique = unique.unwrap_or(false);
+                let binary = output.as_ref().is_some_and(|(ty,_)| ty.text.as_str()=="jsonb");
+                let mut name = if binary { String::from("jsonb") } else { String::from("json") };
+                if object { name.push_str("_object"); }
+                name.push_str("_agg");
+                if unique { name.push_str("_unique"); }
+                if absent { name.push_str("_strict"); }
+                let end = window.as_ref().map_or_else(|| filter.as_ref().map_or(close,|f| f.1),|w|w.end);
+                let routine = vec![Name {text:"pg_catalog".into(),quoted:false,start,end:start},
+                    Name {text:name,quoted:false,start,end:close}];
+                let aggregate = Node::named_function(routine,None,args,window,start,end)?
+                    .with_aggregate_clauses(order,None,None,filter.map(|f| f.0))?;
+                let mut result = Node::callable(Kind::SqlJson(SqlJson::Aggregate { object,absent,unique }),vec![aggregate]);
+                if let Some((ty,fmt)) = output {
+                    result.children.push(ty);
+                    result.children.extend(fmt);
+                }
+                result.expression(start,end)
+            }
+        rule pg_json_constructor(level: usize) -> Node
+            = start:position!() call:(
+                kw("json") "(" _ arg:pg_json_value(level) unique:pg_json_unique()?
+                    { (SqlJson::Parse { unique: unique.unwrap_or(false) },vec![arg]) }
+                / kw("json_scalar") "(" _ arg:expr(level) { (SqlJson::Scalar,vec![arg]) }
+                / kw("json_serialize") "(" _ arg:pg_json_value(level) { (SqlJson::Serialize,vec![arg]) }
+                / kw("json_object") "(" _ pairs:(pg_json_pair(level) ** ("," _))
+                    absent:pg_json_absent()? unique:pg_json_unique()? {
+                    (SqlJson::Object { absent: absent.unwrap_or(false), unique: unique.unwrap_or(false) },
+                        pairs.into_iter().flatten().collect())
+                }
+                / kw("json_array") "(" _ args:((!kw("returning") v:pg_json_value(level) { v }) ** ("," _))
+                    absent:pg_json_absent()? { (SqlJson::Array { absent: absent.unwrap_or(true) }, args) }
+            ) output:(enabled(!matches!(call.0,SqlJson::Parse { .. } | SqlJson::Scalar))
+                kw("returning") ty:pg_cast_type() format:pg_json_format()? { (ty, format) })?
+                ")" end:position!() _ {?
+                let mut result = Node::callable(Kind::SqlJson(call.0),call.1);
+                if let Some((ty,format)) = output {
+                    result.children.push(ty);
+                    result.children.extend(format);
+                }
+                result.expression(start,end)
+            }
         rule atom(level: usize) -> Node
             = temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
             / enabled(mode.postgres) start:position!() kw("interval")
@@ -804,23 +889,12 @@ peg::parser! {
                     None => Node::new(Kind::GetUserVariable,vec![value]),
                 }.expression(start,end)
             }
+            / enabled(mode.postgres) depth(level) value:pg_json_aggregate(level+1) { value }
             / enabled(mode.postgres) depth(level) start:position!() kw("json_array") "(" _
-                args:((!kw("returning") pos:position!() v:expr(level+1)
-                    fmt:(kw("format") kw("json") { () })? stop:position!() {?
-                        if fmt.is_none() { return Ok(v); }
-                        let target=Node::new(Kind::CastType,vec![]).text("json".into()).at(pos,stop);
-                        let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(pos,pos);
-                        Node::named_call(Kind::Cast,name,vec![v,target]).expression(pos,stop)
-                    }) ** ("," _))
-                nulls:((kw("null") kw("on") kw("null") { 1u64 })
-                    / (kw("absent") kw("on") kw("null") { 0u64 }))?
-                result:(kw("returning") ty:(kw("json") { 1u64 } / kw("jsonb") { 2u64 }
-                    / kw("text") { 3u64 } / kw("bytea") { 4u64 })
-                    (kw("format") kw("json") (enabled(ty == 4) kw("encoding") kw("utf8"))?)? { ty })?
-                ")" end:position!() _ {?
-                    Node::callable(Kind::JsonArray,args).value(result.unwrap_or(0) << 1 | nulls.unwrap_or(0))
-                        .expression(start,end)
-                }
+                query:select(level+1) fmt:pg_json_format()?
+                output:(kw("returning") ty:pg_cast_type() format:pg_json_format()? { (ty,format) })?
+                ")" end:position!() _ {? crate::sql_json::array_query(query,fmt,output,start,end) }
+            / enabled(mode.postgres) depth(level) value:pg_json_constructor(level+1) { value }
             / enabled(mode.postgres) depth(level) start:position!() kw("array") value:array_brackets(level+1) end:position!()
                 {? value.expression(start, end) }
             / enabled(mode.postgres) depth(level) start:position!() kw("array") "(" _ query:select(level+1) ")" end:position!() _
@@ -877,6 +951,8 @@ peg::parser! {
                     "array_map","array_filter","array_first","array_sortby","vector_distance","vector_similarity","get_format","cast","convert",
                     "date_sub","adddate","subdate","timestampadd","timestampdiff","extract"]
                     .iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
+                    !(enabled(mode.postgres && parts.len()==1 && !parts[0].quoted &&
+                        matches!(parts[0].text.as_str(), "json" | "json_scalar" | "json_serialize")) "(" _ ")")
                     &"(" valid_function(parts.as_slice(),start)
                     "(" _ modifier:(distinct_keyword() { Kind::Distinct } / kw("all") { Kind::All })?
                     args:(enabled(if mode.postgres { modifier.is_none() } else {
@@ -1331,6 +1407,13 @@ peg::parser! {
             / enabled(mode.postgres) kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
                 Tail::Distinct(negated.is_some(), right)
             }
+            / enabled(mode.postgres) kw("is") negated:kw("not")? kw("json")
+                kind:(kw("object") { JsonKind::Object } / kw("scalar") { JsonKind::Scalar }
+                    / kw("array") { JsonKind::Array } / kw("value") { JsonKind::Value })?
+                unique:pg_json_unique()? end:position!() {
+                Tail::Json(SqlJson::Is { kind: kind.unwrap_or(JsonKind::Value),
+                    unique: unique.unwrap_or(false), negated: negated.is_some() }, end)
+            }
             / enabled(mode.postgres) kw("is") negated:kw("not")? keyword("document") end:position!() _ {
                 Tail::Document(negated.is_some(),end)
             }
@@ -1417,7 +1500,7 @@ peg::parser! {
             / enabled(!mode.postgres) value:string() { value }
         rule item(level: usize) -> Node = expression:(star() / expr(level)) alias:(enabled(!expression.is_wildcard()) value:(
                 enabled(mode.postgres) kw("as") name:qualified_ident() { Node::name(name) }
-                / (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
+                / !(enabled(mode.postgres) kw("format") kw("json")) (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
             ) { value })? { Node::projection(expression, alias) }
         rule json_response() -> (Node,Node) = kw("error") { (Node::new(Kind::HiddenInt,vec![]),Node::new(Kind::HiddenNull,vec![])) }
             / start:position!() kw("null") { (Node::new(Kind::NullClause,vec![]).value(1).at(start,start+4),Node::new(Kind::HiddenNull,vec![])) }
@@ -4679,9 +4762,10 @@ peg::parser! {
             / enabled(mode.postgres) kw("create") kw("type") name:relation_name()
                 options:("(" _ kw("input") "=" _ input:relation_name() "," _
                     kw("output") "=" _ output:relation_name() "," _ kw("like") "=" _ base:data_type()
-                    collatable:("," _ kw("collatable") "=" _ kw("true"))? ")" _ {?
+                    properties:("," _ prop:(kw("collatable") "=" _ kw("true") { Node::missing() }
+                        / kw("category") "=" _ value:string() { value }) { prop })* ")" _ {?
                     let mut items = vec![Node::relation(input)?, Node::relation(output)?, base];
-                    if collatable.is_some() { items.push(Node::missing()); }
+                    items.extend(properties);
                     Ok(items)
                 } / "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ { items })? {?
                 let mut args = vec![Node::relation(name)?];

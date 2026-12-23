@@ -213,6 +213,27 @@ pub fn validate(input: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Check each object independently while duplicate fields are still visible.
+/// JSONB normalization would discard all but the last occurrence of a key.
+pub fn unique_keys(input: &str) -> Result<bool, Error> {
+    let mut pending = vec![serde_json::from_str::<&RawValue>(input)?];
+    while let Some(item) = pending.pop() {
+        let raw = item.get();
+        match raw.as_bytes()[0] {
+            b'{' => {
+                let mut keys = std::collections::HashSet::new();
+                for (key, child) in serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)? {
+                    if !keys.insert(key) { return Ok(false); }
+                    pending.push(child);
+                }
+            }
+            b'[' => pending.extend(serde_json::from_str::<Vec<&RawValue>>(raw)?),
+            _ => {}
+        }
+    }
+    Ok(true)
+}
+
 pub fn normalize(input: &str) -> Result<String, Error> {
     render(input, StripNulls::None, true).or_else(|error| {
         escape::check(input, true)?;

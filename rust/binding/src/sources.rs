@@ -888,6 +888,12 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     })? else {
         return Ok(None);
     };
+    if let [column] = table.columns {
+        if column.kind() == parser::NodeKind::JsonArrayColumn && query.projection.len() != 1 {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "subquery must return only one column").at_offset(column.span().start).into());
+        }
+    }
     defer_host_group_checks(&query, frame.deferred_child_checks);
     let snapshot = if let Some(snapshot) = table.snapshot {
         frame.deferred_child_checks.set(true);

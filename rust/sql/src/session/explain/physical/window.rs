@@ -243,7 +243,7 @@ impl<'a> Description<'a> {
         // the first result slot, including offsets and deferred defaults.
         let mut values = Vec::with_capacity(rows.len() + outputs.len());
         for (slot, op) in rows {
-            values.push((*slot, function(access, op, slots, outer)?));
+            values.push((*slot, Label::Plain(function(access, op, slots, outer)?)));
         }
         for (slot, expr) in outputs.iter().zip(aggregates) {
             values.push((
@@ -252,7 +252,14 @@ impl<'a> Description<'a> {
             ));
         }
         for (slot, call) in values {
-            *input.slots.get_mut(slot.0)? = Some(Label::Plain(format!("{call} OVER {name}")));
+            *input.slots.get_mut(slot.0)? = Some(match call {
+                Label::JsonAggregate(mut label) => {
+                    label.suffix.push_str(&format!(" OVER {name}"));
+                    label.call.push_str(&format!(" OVER {name}"));
+                    Label::JsonAggregate(label)
+                }
+                other => Label::Plain(format!("{} OVER {name}",other.text()?)),
+            });
         }
         let run = tests(&conditions.stop, &input.slots)?;
         let filter = if conditions.pass_through {

@@ -19,6 +19,7 @@ mod polymorphic;
 pub use identity::{procedure_input, regtype_input, type_input};
 
 mod record;
+pub(crate) mod sql_json;
 pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row};
 
 use query::{Candidate, Function, Expr, BoundParameter, LiteralForm};

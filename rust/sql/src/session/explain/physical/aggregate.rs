@@ -167,12 +167,13 @@ impl Origins {
                 }
                 let call = self.call(access, layout, slots, expr, InputSlot(i), outer)?;
                 Some(Some(if phase == Some(Phase::Partial) {
+                    let call = call.text()?.to_owned();
                     Label::Partial {
                         output: format!("PARTIAL {call}"),
                         call,
                     }
                 } else {
-                    Label::Plain(call)
+                    call
                 }))
             })
             .collect()
@@ -186,7 +187,7 @@ impl Origins {
         expression: &AggregateExpr,
         output: InputSlot,
         outer: Option<&Slots>,
-    ) -> Option<String> {
+    ) -> Option<Label> {
         use AggregateExpr::*;
         let targets = self.0.borrow();
         let target = targets
@@ -319,6 +320,16 @@ impl Origins {
             }
             label.text()
         };
+        let json_fields = if let JsonAgg { key, slot, .. } = expr {
+            let mut fields = Vec::with_capacity(2);
+            if let Some(key) = key {
+                let key = argument(*key)?;
+                fields.push(key.strip_suffix("::text").or_else(|| key.strip_suffix("::character varying"))
+                    .filter(|s| s.starts_with(char::from(39))).unwrap_or(key).to_owned());
+            }
+            fields.push(argument(*slot)?.to_owned());
+            Some(fields)
+        } else { None };
         let mut arguments = if let OrderedSet(call) = expr {
             let direct = call
                 .group_slots
@@ -341,6 +352,7 @@ impl Origins {
         if distinct {
             arguments.insert_str(0, "DISTINCT ");
         }
+        let order_start = arguments.len();
         if !order.is_empty() {
             if matches!(expr, OrderedSet(_)) {
                 arguments.push_str(") WITHIN GROUP (");
@@ -361,10 +373,13 @@ impl Origins {
                 .collect::<Option<Vec<_>>>()?;
             arguments.push_str(&keys.join(", "));
         }
-        let mut result = format!("{name}({arguments})");
-        if let Some(s) = filter {
-            result.push_str(&format!(" FILTER (WHERE {})", value(s)?));
-        }
-        Some(result)
+        let suffix = if let Some(s) = filter { format!(" FILTER (WHERE {})", value(s)?) } else { String::new() };
+        let call = format!("{name}({arguments}){suffix}");
+        Some(match json_fields {
+            Some(fields) => Label::JsonAggregate(Box::new(expressions::JsonAggregate {
+                call, fields, order: arguments[order_start..].to_owned(), suffix,
+            })),
+            None => Label::Plain(call),
+        })
     }
 }

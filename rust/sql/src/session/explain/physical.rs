@@ -2954,6 +2954,19 @@ impl<'a> Description<'a> {
                 } else {
                     None
                 };
+                // PostgreSQL evaluates scalar constructors in a projection-capable
+                // target list. An InitPlan also shares its owning Result target.
+                let json_projection = expressions::json_projection(expressions);
+                let owner = &self.steps[input.id.0];
+                let same_target = (json_projection && matches!(owner.op,
+                    Operator::Aggregate { .. } | Operator::Function { .. } | Operator::Window { .. }))
+                    || (matches!(owner.op, Operator::Result) && !owner.children.is_empty()
+                        && owner.children.iter().all(|e| matches!(e.role, Role::Attached(_)))
+                        && owner.filter.is_empty());
+                if json_projection && matches!(owner.op, Operator::Function { .. })
+                    && origins.functions.len() == 1 && origins.relations.is_empty() {
+                    input.slots.clone_from(&origins.functions[0].columns);
+                }
                 let (slots, computed) =
                     if !verbose && columns.is_some() && consumer_layout.is_none() {
                         // A terminal projection has no parent consuming its labels.
@@ -3001,7 +3014,7 @@ impl<'a> Description<'a> {
                     let join_casts = matches!(self.steps[out.id.0].op, Operator::Join { .. })
                         && !out.slots.is_empty()
                         && out.slots.iter().all(|s| matches!(s, Some(Label::Coercion(_))));
-                    if !join_casts {
+                    if !join_casts && !same_target {
                         out.id = self.step(Operator::Result, Source::Node(node), vec![out.id]);
                     }
                 }

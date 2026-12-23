@@ -381,7 +381,14 @@ impl<C: Catalog> Context<'_, C> {
                 let ty = routine.argument_type(index);
                 match ty {
                     TypeOid::ANY => false,
-                    TypeOid::ANYELEMENT => arg.sql_type().is_none_or(|ty| ty.oid() != expected),
+                    // An aggregate taking anyelement can have a fixed result
+                    // (json_agg(int) returns json). Only a polymorphic result
+                    // constrains the argument to match the result type.
+                    TypeOid::ANYELEMENT => arg.sql_type().is_none_or(|ty| match routine.result {
+                        TypeOid::ANYELEMENT => ty.oid() != expected,
+                        TypeOid::ANYARRAY => ty.oid().array_type() != Some(expected),
+                        _ => ty.oid().pseudo(),
+                    }),
                     TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || Some(input.oid()) != enum_type),
                     TypeOid::ANYARRAY => arg.sql_type().is_none_or(|input| input.base_type().oid() != expected),
                     TypeOid::ANYNONARRAY => arg.sql_type().is_none_or(|input| input.oid().category() == "A"),
@@ -823,6 +830,11 @@ impl<C: Catalog> Context<'_, C> {
             }
             Function::Cast | Function::AssignmentCast if operands.len() != 1 => {
                 return Err(Error::InvalidDefinition)
+            }
+            Function::SqlJson(op) => {
+                if !op.accepts_arity(operands.len()) || matches!(op, sql_types::postgres::sql_json::SqlJson::Is { .. }) != (result.oid() == TypeOid::BOOL) {
+                    return Err(Error::InvalidDefinition);
+                }
             }
             Function::JsonArray { returning, .. } => {
                 if result.oid() != returning || !matches!(returning, TypeOid::JSON | TypeOid::JSONB | TypeOid::TEXT | TypeOid::BYTEA) {

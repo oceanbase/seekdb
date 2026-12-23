@@ -589,6 +589,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(text(if pretty.as_i64() == Ok(Some(1)) { json::line_feeds(raw) } else { raw }))
             }
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
+            (SqlJson(op, returning), args) => json::constructor(op, returning, -1, args),
             (JsonArray { absent, binary }, args) => {
                 if absent && args.iter().any(ScalarValue::is_null) {
                     let kept = args.iter().filter(|v| !v.is_null()).cloned().collect::<Vec<_>>();
@@ -1553,6 +1554,9 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<ScalarValue, FunctionError> {
+        if let SessionFunction::SqlJson(op, returning) = function {
+            return json::constructor(op, returning, result.typmod(), args).map_err(|e| self.service_failure(e));
+        }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
             return self.populate_scalar(target, mode, args, Some(result)).map_err(|e| self.service_failure(e));
         }

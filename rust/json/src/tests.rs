@@ -27,6 +27,15 @@ fn options(policy: DuplicatePolicy) -> ParseOptions {
 }
 
 #[test]
+fn sql_json_unique_keys_use_decoded_names_and_object_scope() {
+    use crate::postgres::unique_keys;
+    assert!(unique_keys(r#"[{"a":0},{"a":{"a":1}}]"#).unwrap());
+    assert!(!unique_keys(r#"{"x":[{"a":0,"\u0061":null}]}"#).unwrap());
+    assert!(!unique_keys(r#"{"a":1,"a":2}"#).unwrap());
+    assert!(unique_keys("[1,]").is_err());
+}
+
+#[test]
 fn standard_json_corpus() {
     let valid: &[&[u8]] = &[
         br#"null"#,

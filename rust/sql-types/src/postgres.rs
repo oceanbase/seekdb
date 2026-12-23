@@ -14,6 +14,7 @@
 
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
+pub mod sql_json;
 mod assignment;
 pub use assignment::{ArrayAxis, ArraySubscripts, AssignmentStep, PartialAssignment};
 pub mod time;

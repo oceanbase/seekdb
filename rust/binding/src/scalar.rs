@@ -60,6 +60,7 @@ pub(crate) enum OperandInput<'sql> {
     Record(Box<[Self]>),
     Temporal(crate::TemporalKind, &'sql [u8]),
     StatementTimestamp { keyword: bool, explicit_precision: bool, utc: bool, with_zone: bool, precision: sql_types::FractionalSecondsPrecision },
+    SqlJson(&'sql Node, Box<[Self]>),
     Array(query::Function, usize, Box<[Self]>),
     Subscript(&'sql Node, &'sql [Node], Box<[Self]>),
     ArrayComparison(&'sql str, bool, usize, Box<[Self]>),
@@ -136,19 +137,8 @@ impl<'sql> OperandInput<'sql> {
                 }
                 return Some(Self::Subscript(base, axes, values.into_boxed_slice()));
             }
-            if let Some((elements, absent, result)) = node.json_array() {
-                let returning = match result {
-                    Some("json") => Oid::JSON,
-                    Some("jsonb") => Oid::JSONB,
-                    Some("text") => Oid::TEXT,
-                    Some("bytea") => Oid::BYTEA,
-                    None => Oid::INVALID,
-                    _ => return None,
-                };
-                return Some(Self::Array(
-                    query::Function::JsonArray { absent, returning }, crate::boolean::offset(node),
-                    elements.iter().map(read).collect::<Option<_>>()?,
-                ));
+            if let Some((_, args)) = node.sql_json() {
+                return Some(Self::SqlJson(node, args.iter().map(read).collect::<Option<_>>()?));
             }
             if let Some(elements) = node.array_constructor_elements() {
                 return Some(Self::Array(
@@ -436,7 +426,7 @@ impl<'sql> OperandInput<'sql> {
             Self::ParameterCandidate { .. } | Self::WholeRow(_) | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
-            Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
+            Self::SqlJson(_, operands) | Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
             Self::Record(values) => values.iter().any(Self::references_column),
             Self::StatementTimestamp { .. } | Self::Temporal(..) => false,
@@ -863,7 +853,7 @@ impl<'sql> OperandInput<'sql> {
                     return_type: SqlType::varchar(width, collation),
                 }
             }
-            Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
+            Self::SqlJson(_, operands) | Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 let mut values = Vec::with_capacity(operands.len());
@@ -875,16 +865,8 @@ impl<'sql> OperandInput<'sql> {
                 }
                 match self {
                     Self::MinMax(greatest, _) => return crate::overload::min_max(catalog, *greatest, values).map(Some),
-                    Self::Array(query::Function::JsonArray { absent, returning }, _, _) => {
-                        let returning = if *returning != Oid::INVALID { *returning }
-                            else if values.iter().any(|v| v.sql_type().and_then(|t| t.builtin()) == Some(Oid::JSONB)) { Oid::JSONB }
-                            else { Oid::JSON };
-                        let mut value = Expr::Call {
-                            function: query::Function::JsonArray { absent: *absent, returning },
-                            operands: values.into(), return_type: returning.sql_type(), sql: None, nullable: false,
-                        };
-                        crate::overload::bind_json_rows(scope.tables, &mut value)?;
-                        return Ok(Some(value));
+                    Self::SqlJson(node, _) => {
+                        return crate::overload::sql_json::bind(catalog, scope.tables, node, values).map(Some);
                     }
                     Self::Array(query::Function::ArrayConstructor, offset, _) => {
                         return crate::overload::array_constructor(catalog, values, *offset).map(Some);

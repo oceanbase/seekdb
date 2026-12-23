@@ -1145,7 +1145,18 @@ impl Session {
                     let input = function(&options[0], catalog::Oid::CSTRING)?;
                     let output = function(&options[1],id)?;
                     let storage = routine::signature_type(resolver,&options[2])?.oid();
-                    ddl.complete_base_type(id,input,output,catalog::BaseLayout::Like { storage, collatable: options.len() == 4 })?;
+                    let mut category = None;
+                    let mut collatable = false;
+                    for option in &options[3..] {
+                        if option.kind() == parser::NodeKind::Missing && !collatable {
+                            collatable = true;
+                        } else if let [value] = option.as_text() {
+                            if category.replace(*value).is_some() { return Err(sql_error::syntax()); }
+                        } else { return Err(sql_error::syntax()); }
+                    }
+                    ddl.complete_base_type(id,input,output,catalog::BaseLayout::Like {
+                        storage, collatable, category: category.unwrap_or(b'U'),
+                    })?;
                 }
                 "CREATE TYPE"
             }

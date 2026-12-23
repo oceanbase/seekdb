@@ -46,8 +46,20 @@ impl Folded {
     }
 }
 
+// The transition may be projected through an aggregate or a window before
+// the SQL/JSON constructor selects its RETURNING type. Keep arguments apart
+// so a composite argument or a literal comma cannot alter the key boundary.
+#[derive(Clone)]
+pub(super) struct JsonAggregate {
+    pub call: String,
+    pub fields: Vec<String>,
+    pub order: String,
+    pub suffix: String,
+}
+
 #[derive(Clone)]
 pub(super) enum Label {
+    JsonAggregate(Box<JsonAggregate>),
     Plain(String),
     Coercion(String),
     BoundOnly(String),
@@ -84,6 +96,7 @@ impl Label {
 
     pub fn text(&self) -> Option<&str> {
         match self {
+            Self::JsonAggregate(label) => Some(&label.call),
             Self::Partial { output: s, .. }
             | Self::Guarded { expression: s, .. }
             | Self::ProbeRow(s, _)
@@ -128,6 +141,7 @@ impl Label {
 
     pub fn key(&self, ty: &sql_types::SqlType) -> Option<String> {
         Some(match self {
+            Self::JsonAggregate(label) => label.call.clone(),
             Self::Partial { output: s, .. }
             | Self::ProbeRow(s, _)
             | Self::BoundOnly(s)
@@ -306,6 +320,12 @@ fn projected_integer(expr: &PhysicalExpr) -> Option<String> {
     )
 }
 
+pub(super) fn json_projection(projection: &Projection) -> bool {
+    let Projection::Expressions { items, .. } = projection else { return false };
+    items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. }
+        if matches!(expr.kind(), Expr::SessionCall { function: SessionFunction::SqlJson(..), .. })))
+}
+
 pub(super) fn terminal_projection(
     projection: &Projection,
     mut input: Slots,
@@ -379,7 +399,8 @@ pub(super) fn project(
                             {
                                 Label::Literal(label)
                             }
-                            Expr::Convert { .. } | Expr::BinaryCast { .. } => Label::Coercion(label),
+                            Expr::Convert { input } | Expr::BinaryCast { input }
+                                if !matches!(input.kind(), Expr::Input(_) | Expr::OuterInput(_)) => Label::Coercion(label),
                             Expr::FirstNonNull { .. }
                             | Expr::SqlCall { .. }
                             | Expr::SessionCall { .. } => Label::Call(label),
@@ -869,6 +890,11 @@ pub(super) fn term(
                         )
                         .and_then(|v| v.iso_text())
                         .map(|day| date_label(access, day)),
+                        sql_types::Oid::BYTEA => {
+                            let raw = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
+                            let input = scalar::postgres_input(raw.to_owned(), ty.oid(), -1).ok()?;
+                            scalar::postgres_text(&input, ty.oid()).ok()
+                        }
                         sql_types::Oid::UUID => sql_types::postgres::parse_uuid(value.as_bytes().ok()??)
                             .map(|id| id.to_string()),
                         sql_types::Oid::JSONPATH => json::postgres::jsonpath::normalize(
@@ -1072,6 +1098,35 @@ pub(super) fn term(
                 return None;
             }
             Some(format!("JSON_OBJECT({} NULL ON NULL)", fields.join(", ")))
+        }
+        Expr::SessionCall { function: SessionFunction::SqlJson(op, oid), arguments, .. } => {
+            use sql_types::postgres::sql_json::SqlJson;
+            if let (SqlJson::Aggregate { .. }, [source]) = (op, arguments.as_slice()) {
+                if let Expr::Input(slot) = source.kind() {
+                    if let Some(Label::JsonAggregate(label)) = slots.get(slot.0)?.as_ref() {
+                        let mut text = op.render_aggregate(&label.fields, &label.order, *oid)?;
+                        text.push_str(&label.suffix);
+                        return Some(text);
+                    }
+                }
+            }
+            let fields = arguments.iter().map(|arg| match arg.kind() {
+                Expr::SessionCall { function: SessionFunction::JsonKey(_), arguments, .. }
+                    if arguments.len() == 1 => match arguments[0].kind() {
+                        Expr::Constant(value) if !value.is_null() && arguments[0].result_type().text_collation().is_some() =>
+                            quoted(value),
+                        _ => child(&arguments[0]),
+                    },
+                Expr::SessionCall { function: SessionFunction::ToJson(_), arguments, .. }
+                    if arguments.len() == 1 => child(&arguments[0]),
+                _ => child(arg),
+            }).collect::<Option<Vec<_>>>()?;
+            if matches!(op, SqlJson::Format { .. }) && fields.len() == 1 {
+                if let Some(literal) = fields[0].strip_suffix("::text").filter(|s| s.starts_with(char::from(39)) && s.ends_with(char::from(39))) {
+                    return Some(format!("{literal}::json"));
+                }
+            }
+            op.render(&fields, *oid, true)
         }
         Expr::SessionCall {
             function: SessionFunction::JsonArray { absent, .. },

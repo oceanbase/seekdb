@@ -629,7 +629,7 @@ pub use catalog_types::change::TableName;
 /// The physical layout of a PostgreSQL base type. Fixed external values
 /// are stored as bytes and converted only by their declared I/O routines.
 pub enum BaseLayout {
-    Like { storage: Oid, collatable: bool },
+    Like { storage: Oid, collatable: bool, category: u8 },
     Fixed { size: i16, alignment: char, modifiers: Option<(Oid, Oid)> },
 }
 
