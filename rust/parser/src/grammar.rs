@@ -3202,7 +3202,7 @@ peg::parser! {
             }
         rule index_column(fulltext: bool, allow_opclass: bool) -> Node = value:(
                 enabled(mode.postgres && allow_opclass) &(ident() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { (value.at(start,end),Node::missing()) }
-                / &(ident() "(" _ ![b'0'..=b'9']) start:position!() value:expr(0) end:position!() { (value.at(start,end),Node::missing()) }
+                / &((ident() { () } / enabled(mode.postgres) expression_name() { () }) "(" _ ![b'0'..=b'9']) start:position!() value:expr(0) end:position!() { (value.at(start,end),Node::missing()) }
                 / name:ident() prefix:("(" _ value:type_size() ")" _ { value })? { (Node::name(name),Node::optional(prefix)) }
                 / "(" _ start:position!() value:expr(0) end:position!() ")" _ { (value.at(start,end),Node::missing()) })
             collation:(enabled(mode.postgres && allow_opclass) kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
