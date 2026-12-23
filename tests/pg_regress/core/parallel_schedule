@@ -1,0 +1,21 @@
+test: test_setup
+test: boolean char name varchar text int2 int4 int8 oid float4 float8 bit numeric txid uuid enum money rangetypes pg_lsn regproc
+test: strings md5 numerology date time timetz timestamp timestamptz interval multirangetypes
+test: horology regex comments expressions unicode xid mvcc database oid8 euc_kr
+test: copy copyselect copydml copyencoding insert insert_conflict
+test: create_misc create_procedure create_table create_schema
+test: create_index create_view index_including
+test: create_function_sql constraints triggers select inherit drop_if_exists updatable_views roleattributes errors infinite_recurse
+test: sanity_check
+test: select_into select_distinct select_distinct_on select_implicit select_having subselect union case join aggregates transactions random portals arrays update delete namespace prepared_xacts
+test: privileges lock groupingsets password identity generated_stored join_hash
+test: create_table_like alter_generic misc merge misc_functions tsrf incremental_sort create_role generated_virtual
+test: psql psql_crosstab
+test: select_parallel
+test: write_parallel
+test: select_views portals_p2 portals_inflight foreign_key dependency guc combocid window functional_deps advisory_lock alter_column_type
+test: json jsonb json_encoding jsonpath jsonpath_encoding jsonb_jsonpath sqljson sqljson_queryfuncs sqljson_jsontable
+test: plancache limit plpgsql copy2 temp domain rangefuncs prepare truncate alter_table sequence rowtypes returning with
+test: rowtypes_alter
+test: partition_join partition_prune hash_part partition_aggregate partition_info tuplesort explain memoize predicate eager_aggregate
+test: fast_default

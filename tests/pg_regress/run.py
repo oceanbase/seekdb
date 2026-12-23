@@ -328,6 +328,8 @@ def resolve_schedule(script_dir: Path, suite: str, schedule_arg: Optional[str]) 
         return schedules_dir / "gate.schedule"
     if schedule_arg == "basic":
         return schedules_dir / "basic_track.schedule"
+    if schedule_arg == "core":
+        return script_dir / "core" / "parallel_schedule"
     if schedule_arg == "full":
         if suite == "isolation":
             return upstream_dir / "isolation" / "isolation_schedule"
@@ -439,7 +441,7 @@ def main() -> int:
     parser.add_argument("--seekdb-arg", action="append", default=[], help="Extra argument forwarded to seekdb binary (repeatable)")
     parser.add_argument("--startup-timeout", type=int, default=60, help="Seconds to wait for self-started seekdb readiness")
     parser.add_argument("--suite", choices=("regress", "isolation"), default="regress")
-    parser.add_argument("--schedule", default="", help="psql | gate | basic | full | <custom schedule path>")
+    parser.add_argument("--schedule", default="", help="psql | gate | basic | core | full | <custom schedule path>")
     parser.add_argument("--user", default="")
     parser.add_argument("--dbname", default="")
     parser.add_argument("--maintenance-db", default="")
@@ -451,11 +453,14 @@ def main() -> int:
     parser.add_argument("--max-connections", type=int, default=0)
     parser.add_argument("--recreate-db", action="store_true", help="Drop and recreate target database before running")
     parser.add_argument("--output-dir", default="")
-    parser.add_argument("--unsupported-file", default=str(script_dir / "schedules" / "unsupported.yaml"))
+    parser.add_argument("--unsupported-file", help="Override the upstream unsupported test list")
     args = parser.parse_args()
 
     schedule_path = resolve_schedule(script_dir, args.suite, args.schedule)
     local_psql = schedule_path == script_dir / "schedules" / "psql.schedule"
+    core = schedule_path == script_dir / "core" / "parallel_schedule"
+    if core and args.suite != "regress":
+        parser.error("--schedule core requires --suite regress")
     if args.use_server_timezone and args.suite != "regress":
         parser.error("--use-server-timezone requires --suite regress")
     if local_psql and args.suite != "regress":
@@ -482,7 +487,11 @@ def main() -> int:
         print(f"Schedule file not found: {schedule_path}", file=sys.stderr)
         return 2
 
-    input_dir = script_dir / "local" if local_psql else script_dir / "upstream" / args.suite
+    input_dir = script_dir / "upstream" / args.suite
+    if core:
+        input_dir = script_dir / "core"
+    elif local_psql:
+        input_dir = script_dir / "local"
     if not input_dir.is_dir():
         print(f"Test directory not found: {input_dir}", file=sys.stderr)
         return 2
@@ -562,6 +571,8 @@ def main() -> int:
             f"--schedule={schedule_path}",
         ]
         if args.suite == "regress":
+            if core:
+                cmd.append(f"--expecteddir={input_dir}")
             if args.use_server_timezone:
                 # pg_regress overrides PGTZ after startup, before invoking psql.
                 cmd.append("--launcher=env -u PGTZ")
@@ -596,7 +607,10 @@ def main() -> int:
 
     duration_sec = round(time.monotonic() - start_ts, 3)
     passed_tests, failed_tests = parse_tap_results(runner_output)
-    unsupported_set = load_unsupported_tests(Path(args.unsupported_file)) if args.suite == "regress" else set()
+    unsupported_set = set()
+    if args.suite == "regress" and (args.unsupported_file or not core):
+        unsupported_file = args.unsupported_file or script_dir / "schedules" / "unsupported.yaml"
+        unsupported_set = load_unsupported_tests(Path(unsupported_file))
     xpass_tests = [str(item["name"]) for item in passed_tests if str(item["name"]) in unsupported_set]
 
     diffs_path = output_dir / "regression.diffs"
