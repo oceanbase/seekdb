@@ -1012,6 +1012,13 @@ impl Runtime {
         }
     }
 
+    fn with_time(mut self, elapsed: Option<[std::time::Duration; 2]>) -> Self {
+        if let Self::Measured { timing, .. } = &mut self {
+            *timing = elapsed.and_then(Self::nanos);
+        }
+        self
+    }
+
     // Preserve integral counts across rescans, even when a recursive
     // statement creates a fresh physical plan for each iteration.
     fn per_loop(self) -> Runtime<f64> {

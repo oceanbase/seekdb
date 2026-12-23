@@ -16,11 +16,12 @@
 //! on the ON key excludes both rows from the unmatched arms even when no
 //! WHEN predicate succeeds.
 use super::{Access, Candidate, ExecContext, ScalarValue};
-use crate::{rows::BindingId, write::ModifyTarget, CompiledWrite, WriteKind};
+use crate::{rows::BindingId, write::{Interval, ModifyTarget}, CompiledWrite, WriteKind};
 use catalog::Relation;
 use error::Result;
 use query::{ColumnRef, Expr, Predicate};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 type Program = Arc<scalar::PhysicalExpr>;
 
@@ -427,8 +428,19 @@ impl Arm {
     }
 }
 
+/// Indexed in candidate execution order (outer, inner), not SQL order.
+#[derive(Default)]
+pub(in crate::session) struct JoinTimes {
+    pub leaves: [Vec<[Duration; 2]>; 2],
+    pub append: [Option<[Duration; 2]>; 2],
+    pub projection: [Option<[Duration; 2]>; 2],
+    pub build: [Option<Duration>; 2],
+    pub join: Option<[Duration; 2]>,
+}
+
 #[derive(Default)]
 pub(in crate::session) struct JoinStats {
+    pub times: Option<Box<JoinTimes>>,
     pub inputs: [Option<(usize, usize)>; 2],
     pub leaves: [Vec<(u64, u64)>; 2],
     pub read: executor::PlanMetrics,
@@ -456,6 +468,7 @@ pub(in crate::session) struct PairJoin {
 impl PairJoin {
     pub(in crate::session::write) fn observe(&mut self, timing: bool) {
         self.stats = Some(Box::new(JoinStats {
+            times: timing.then(Default::default),
             read: executor::PlanMetrics::with_timing(timing),
             ..Default::default()
         }));
@@ -681,6 +694,8 @@ impl PairJoin {
         eval: scalar::EvalContext<'_>,
     ) -> Result<Vec<Candidate>> {
         let mut retained = 0;
+        let mut times = self.stats.as_mut().and_then(|s| s.times.take());
+        let mut join = times.as_ref().map(|_| Interval::start());
         let mut scan = |index: usize| -> Result<Vec<Keyed>> {
             let side = if (index == 0) == self.source_outer {
                 match &self.source {
@@ -700,7 +715,11 @@ impl PairJoin {
             };
             let start = retained;
             let mut input = Vec::new();
-            for leaf in side.table.leaves() {
+            let leaves = side.table.leaves();
+            let mut projection = times.as_ref().filter(|_| !side.projection.is_empty()).map(|_| Interval::start());
+            let mut append = times.as_ref().filter(|_| leaves.len() > 1).map(|_| Interval::start());
+            for leaf in leaves {
+                let mut clock = times.as_ref().map(|_| Interval::start());
                 let start_rows = input.len();
                 let mut removed = self.stats.as_ref().map(|_| 0u64);
                 let read = access.instance.engine().read(
@@ -709,19 +728,27 @@ impl PairJoin {
                     None,
                 )?;
                 let mut rows = row_store::scan(leaf.codec(), &read, None, None)?;
-                while let Some(row) = rows.advance()? {
-                    control.check()?;
-                    let row = if leaf.converts_partition_row() {
-                        values::Row::from_values(
-                            leaf.parent_values(&row.into_values())?.into_owned(),
-                        )
-                    } else {
-                        row
-                    };
-                    if !scalar::matches_filter(&side.filters, &row, params, eval)? {
-                        if let Some(n) = &mut removed { *n += 1; }
-                        continue;
+                let mut next = || -> Result<Option<values::Row>> {
+                    while let Some(row) = rows.advance()? {
+                        control.check()?;
+                        let row = if leaf.converts_partition_row() {
+                            values::Row::from_values(
+                                leaf.parent_values(&row.into_values())?.into_owned(),
+                            )
+                        } else {
+                            row
+                        };
+                        if !scalar::matches_filter(&side.filters, &row, params, eval)? {
+                            if let Some(n) = &mut removed {
+                                *n += 1;
+                            }
+                            continue;
+                        }
+                        return Ok(Some(row));
                     }
+                    Ok(None)
+                };
+                let mut collect = |row: values::Row| -> Result<()> {
                     let row = row.into_values();
                     let key = row
                         .get(side.key)
@@ -745,10 +772,35 @@ impl PairJoin {
                         row,
                         leaf: leaf.oid(),
                     });
+                    Ok(())
+                };
+                // Observe the first filtered row before projection, and the
+                // first projected tuple after it. The rest need no clock check.
+                if let Some(first) = next()? {
+                    if let Some(clock) = &mut clock {
+                        clock.delivered();
+                    }
+                    if let Some(append) = &mut append {
+                        append.delivered();
+                    }
+                    collect(first)?;
+                    if let Some(projection) = &mut projection {
+                        projection.delivered();
+                    }
+                    while let Some(row) = next()? {
+                        collect(row)?;
+                    }
+                }
+                if let (Some(times), Some(clock)) = (&mut times, clock) {
+                    times.leaves[index].push(clock.finish());
                 }
                 if let (Some(stats), Some(rejected)) = (&mut self.stats, removed) {
                     stats.leaves[index].push(((input.len() - start_rows) as u64, rejected));
                 }
+            }
+            if let Some(times) = &mut times {
+                times.append[index] = append.map(Interval::finish);
+                times.projection[index] = projection.map(Interval::finish);
             }
             if let Some(stats) = &mut self.stats {
                 stats.inputs[index] = Some((input.len(), retained - start));
@@ -783,7 +835,14 @@ impl PairJoin {
             .collect::<Vec<_>>();
         let mut emit = |outer: Option<&Keyed>, inner: Option<&Keyed>| -> Result<()> {
             control.check()?;
-            if let Some(n) = &mut joined { *n += 1; }
+            if let Some(n) = &mut joined {
+                if *n == 0 {
+                    if let Some(clock) = &mut join {
+                        clock.delivered();
+                    }
+                }
+                *n += 1;
+            }
             let (target, source) = if self.source_outer {
                 (inner, outer)
             } else {
@@ -837,21 +896,31 @@ impl PairJoin {
             Ok(())
         };
         if self.hash {
-            self.hash_join(&left, &right, &mut emit)?;
+            self.hash_join(&left, &right, &mut emit, times.as_deref_mut())?;
         } else {
-            let sorted = self.merge_join(&mut left, &mut right, &mut emit)?;
+            let sorted = self.merge_join(&mut left, &mut right, &mut emit, times.as_deref_mut())?;
             if let Some(stats) = &mut self.stats { stats.sorted = sorted; }
         }
         if let (Some(stats), Some(n), Some(probes)) = (&mut self.stats, joined, observations) {
+            if let Some(times) = &mut times {
+                times.join = join.map(Interval::finish);
+            }
+            stats.times = times;
             stats.joined = n;
             stats.probes = probes;
         }
         Ok(out)
     }
 
-    fn hash_join(&self, left: &[Keyed], right: &[Keyed], emit: &mut Emit<'_>) -> Result<()> {
+    fn hash_join(
+        &self, left: &[Keyed], right: &[Keyed], emit: &mut Emit<'_>, times: Option<&mut JoinTimes>,
+    ) -> Result<()> {
+        let start = times.as_ref().map(|_| Instant::now());
         let chains = executor::IntChains::build(right.iter().map(|row| row.key));
         let mut used = vec![false; right.len()];
+        if let (Some(times), Some(start)) = (times, start) {
+            times.build[1] = Some(start.elapsed());
+        }
         for item in left {
             let mut found = false;
             if let Some(key) = item.key {
@@ -885,10 +954,16 @@ impl PairJoin {
         left: &mut [Keyed],
         right: &mut [Keyed],
         emit: &mut Emit<'_>,
+        mut times: Option<&mut JoinTimes>,
     ) -> Result<[usize; 2]> {
         let key = |row: &Keyed| (row.key.is_none(), row.key);
-        left.sort_unstable_by_key(key);
-        right.sort_unstable_by_key(key);
+        for (index, input) in [&mut *left, &mut *right].into_iter().enumerate() {
+            let start = times.as_ref().map(|_| Instant::now());
+            input.sort_unstable_by_key(key);
+            if let (Some(times), Some(start)) = (&mut times, start) {
+                times.build[index] = Some(start.elapsed());
+            }
+        }
         let mut j = 0;
         let mut matched_end = 0;
         let mut consumed = [0; 2];

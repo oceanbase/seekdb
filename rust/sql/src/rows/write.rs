@@ -704,6 +704,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             return join.visit::<false>(storage, self.writer.engine, snapshot, control, probe_bound, consume, &mut counts);
         }
+        use crate::write::Interval;
         let clocks = sample.and_then(|counts| Some((counts, self.terms?.scan_times.as_ref()?)));
         // A unique-key lookup is part of the same physical scan, including misses.
         let mut probe_start = None;
@@ -711,12 +712,12 @@ impl StatementWriter for StatementRows<'_, '_> {
         let mut selection = selection;
         if let Some(key) = self.delete_key {
             if let Some((_, probe)) = key.index(storage) {
-                probe_start = clocks.map(|_| std::time::Instant::now());
+                probe_start = clocks.map(|_| Interval::start());
                 let Some(bounds) = probe_bound(&probe, key.value)? else {
                     if let (Some((_, times)), Some(start)) = (clocks, probe_start) {
                         let mut times = times.borrow_mut();
-                        times.resize_with(1, Default::default);
-                        times[0].record(None, start.elapsed());
+                        times.leaves.resize_with(1, Default::default);
+                        times.leaves[0].record(start.finish());
                     }
                     return Ok(());
                 };
@@ -724,31 +725,36 @@ impl StatementWriter for StatementRows<'_, '_> {
                 selection = ScanBounds::Encoded(&probed);
             }
         }
+        let mut append = clocks.filter(|_| storage.leaves().len() > 1).map(|_| Interval::start());
         for (slot, leaf) in storage.leaves().iter().enumerate() {
             if self.source_leaf.is_some_and(|id| id != leaf.oid()) { continue; }
             let timing = clocks.map(|(counts, times)| {
-                (counts, times, probe_start.take().unwrap_or_else(std::time::Instant::now))
+                (counts, times, probe_start.take().unwrap_or_else(Interval::start))
             });
             let read = self.writer
                 .engine
                 .read(leaf.leaf()?.base.tablet, snapshot, None)?;
             let rows = scan(storage, leaf, &read, selection)?;
             let start = sample.filter(|_| storage.is_partitioned()).map(|s| (s, s.get()));
-            if let Some((counts, times, started)) = timing {
+            if let Some((counts, times, mut scan)) = timing {
                 let before = counts.get().rows;
-                let mut first = None;
+                let mut pending = true;
                 rows.visit(self.probing_conflict, |row| {
                     consume(row)?;
                     // Filtering precedes delivery of the first qualifying image.
-                    if first.is_none() && counts.get().rows != before {
-                        first = Some(started.elapsed());
+                    if pending && counts.get().rows != before {
+                        scan.delivered();
+                        if let Some(append) = &mut append {
+                            append.delivered();
+                        }
+                        pending = false;
                     }
                     Ok(())
                 })?;
-                let elapsed = started.elapsed();
+                let elapsed = scan.finish();
                 let mut times = times.borrow_mut();
-                times.resize_with(storage.leaves().len(), Default::default);
-                times[slot].record(first, elapsed);
+                times.leaves.resize_with(storage.leaves().len(), Default::default);
+                times.leaves[slot].record(elapsed);
             } else {
                 rows.visit(self.probing_conflict, &mut consume)?;
             }
@@ -760,6 +766,9 @@ impl StatementWriter for StatementRows<'_, '_> {
                 stats.rows += counts.get().rows - before.rows;
                 stats.removed += counts.get().removed - before.removed;
             }
+        }
+        if let (Some((_, clocks)), Some(append)) = (clocks, append) {
+            clocks.borrow_mut().append.record(append.finish());
         }
         Ok(())
     }

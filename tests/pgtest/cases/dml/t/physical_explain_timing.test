@@ -95,3 +95,35 @@ explain(analyze,costs off,buffers off,summary off) update imgp set v=v+1 where v
 select * from img order by k;
 select * from imgp order by k;
 rollback;
+-- Partition scans can receive their first row from a later leaf.
+-- A skipped hash input has no loop and no timer, unlike a completed empty scan.
+begin;
+create table wt(i int,v int) partition by range(i);
+create table wt1 partition of wt for values from (0) to (10);
+create table wt2 partition of wt for values from (10) to (20);
+create table ws(i int,v int);
+insert into wt values(1,10),(2,20),(11,110);
+insert into ws values(2,200),(12,120);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) update wt set v=v+1 where v=110;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) delete from wt where v=-1;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing off,summary off,format json) update wt set v=v where v=111;
+set local enable_hashjoin=off;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then update set v=s.v when not matched then insert values(s.i,s.v);
+set local enable_hashjoin=on;
+set local enable_mergejoin=off;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then update set v=s.v;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing off,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then do nothing;
+delete from ws;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then do nothing;
+select * from wt order by i;
+delete from wt;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain (analyze,costs off,timing on,summary off,format json) merge into wt t using ws s on t.i=s.i when matched then do nothing;
+rollback;

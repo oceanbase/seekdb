@@ -621,6 +621,7 @@ impl Plan {
             .get()
             .loops;
         let mut aligned = true;
+        let mut append = None;
         let mut rows = 0;
         let mut measure = |stats: executor::ImageStats, clock: Option<&crate::write::ImageTiming>| -> error::Result<()> {
             let scan = scans.next().ok_or_else(sql_error::invalid_row)?;
@@ -643,18 +644,25 @@ impl Plan {
             aligned &= images.loops == loops;
             let leaves = terms.leaf_images.borrow();
             let times = terms.scan_times.as_ref().map(|times| times.borrow());
+            // Inheritance executes separate writes. Only a partition cursor
+            // has one interval spanning the entire set of scan members.
+            if plan.children.is_empty() {
+                append = times.as_ref().and_then(|t| t.append.elapsed(loops));
+            }
             if leaves.is_empty() {
-                measure(images, times.as_ref().and_then(|t| t.first()))?;
+                measure(images, times.as_ref().and_then(|t| t.leaves.first()))?;
             } else {
                 for (slot, stats) in leaves.iter().enumerate() {
-                    measure(*stats, times.as_ref().and_then(|t| t.get(slot)))?;
+                    measure(*stats, times.as_ref().and_then(|t| t.leaves.get(slot)))?;
                 }
             }
         }
         for step in scans {
             step.runtime = match step.op {
                 Operator::Append { .. } if !aligned => Runtime::Unavailable,
-                Operator::Append { .. } if loops > 0 => Runtime::measured(rows, loops, None),
+                Operator::Append { .. } if loops > 0 => Runtime::Measured {
+                    rows, loops, removed: None, timing: append,
+                },
                 _ => Runtime::NeverExecuted,
             };
         }

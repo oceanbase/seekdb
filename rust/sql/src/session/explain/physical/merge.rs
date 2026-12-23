@@ -99,6 +99,7 @@ impl Plan {
         display: &[values::ScalarValue],
     ) -> error::Result<InputPlan> {
         let stats = pair.stats.as_deref();
+        let times = stats.and_then(|s| s.times.as_deref());
         let input = stats.and_then(|s| s.inputs[index]);
         let measured = |rows: Option<u64>, removed| match (stats, rows) {
             (None, _) => Runtime::NotRequested,
@@ -218,7 +219,8 @@ impl Plan {
                 }),
             };
             let sample = stats.and_then(|s| s.leaves[index].get(i));
-            let runtime = measured(sample.map(|s| s.0), sample.map(|s| s.1).filter(|n| *n > 0));
+            let runtime = measured(sample.map(|s| s.0), sample.map(|s| s.1).filter(|n| *n > 0))
+                .with_time(times.and_then(|t| t.leaves[index].get(i).copied()));
             let id = self.step(
                 op,
                 vec![],
@@ -247,7 +249,7 @@ impl Plan {
                 Operator::Append { parallel: false },
                 children,
                 output,
-                runtime,
+                runtime.with_time(times.and_then(|t| t.append[index])),
             ),
         };
         let id = if side.projection.is_empty() {
@@ -260,7 +262,7 @@ impl Plan {
                     role: Role::Outer,
                 }],
                 fields.clone(),
-                runtime,
+                runtime.with_time(times.and_then(|t| t.projection[index])),
             )
         };
         Ok(InputPlan {
@@ -279,6 +281,7 @@ impl Plan {
     ) -> error::Result<Self> {
         let mut plan = Self { steps: Vec::new() };
         let stats = pair.stats.as_deref();
+        let times = stats.and_then(|s| s.times.as_deref());
         let mut inputs = Vec::with_capacity(2);
         for index in 0..2 {
             let mut input = plan.candidate_input(access, pair, index, verbose, display)?;
@@ -303,7 +306,9 @@ impl Plan {
             let runtime = match (stats, sample) {
                 (None, _) => Runtime::NotRequested,
                 (_, None) => Runtime::NeverExecuted,
-                _ => Runtime::measured(rows as u64, 1, None),
+                // Both blocking operations finish before a row can be read.
+                _ => Runtime::measured(rows as u64, 1, None)
+                    .with_time(times.and_then(|t| t.build[index]).map(|d| [d; 2])),
             };
             let output = plan.steps[input.id.0].output.clone();
             input.id = plan.step(
@@ -356,7 +361,7 @@ impl Plan {
             children,
             output,
             stats.map_or(Runtime::NotRequested, |s| {
-                Runtime::measured(s.joined, 1, None)
+                Runtime::measured(s.joined, 1, None).with_time(times.and_then(|t| t.join))
             }),
         );
         Ok(plan)

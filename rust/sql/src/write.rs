@@ -121,6 +121,35 @@ impl WriteTiming {
     }
 }
 
+/// A single invocation. Empty inputs reach startup at end of scan.
+pub(crate) struct Interval {
+    start: std::time::Instant,
+    first: Option<std::time::Duration>,
+}
+
+impl Interval {
+    pub(crate) fn start() -> Self {
+        Self { start: std::time::Instant::now(), first: None }
+    }
+
+    pub(crate) fn delivered(&mut self) {
+        if self.first.is_none() {
+            self.first = Some(self.start.elapsed());
+        }
+    }
+
+    pub(crate) fn finish(self) -> [std::time::Duration; 2] {
+        let total = self.start.elapsed();
+        [self.first.unwrap_or(total), total]
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ImageClocks {
+    pub leaves: Vec<ImageTiming>,
+    pub append: ImageTiming,
+}
+
 #[derive(Default)]
 pub(crate) struct ImageTiming {
     loops: u64,
@@ -129,9 +158,9 @@ pub(crate) struct ImageTiming {
 }
 
 impl ImageTiming {
-    pub(crate) fn record(&mut self, first: Option<std::time::Duration>, total: std::time::Duration) {
+    pub(crate) fn record(&mut self, [startup, total]: [std::time::Duration; 2]) {
         self.loops += 1;
-        self.startup += first.unwrap_or(total);
+        self.startup += startup;
         self.total += total;
     }
 
@@ -163,7 +192,7 @@ pub(crate) struct WriteTerms {
     pub scoped: bool,
     pub timing: Option<Box<WriteTiming>>,
     pub images: std::cell::Cell<executor::ImageStats>,
-    pub scan_times: Option<std::cell::RefCell<Vec<ImageTiming>>>,
+    pub scan_times: Option<std::cell::RefCell<ImageClocks>>,
     pub leaf_images: std::cell::RefCell<Vec<executor::ImageStats>>,
     pub source: Option<Box<crate::session::WriteSourcePlan>>,
     pub rules: Option<Box<crate::session::BoundRules>>,
