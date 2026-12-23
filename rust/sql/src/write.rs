@@ -98,6 +98,29 @@ pub(crate) struct InsertStats {
     pub rejected: u64,
 }
 
+// A command group can reopen the same write for each producer row. Only
+// count active batches, excluding time spent executing sibling commands.
+#[derive(Default)]
+pub(crate) struct WriteTiming {
+    first: Option<std::time::Duration>,
+    total: std::time::Duration,
+    ran: bool,
+}
+
+impl WriteTiming {
+    pub(crate) fn batch(&mut self, elapsed: std::time::Duration, delivered: bool) {
+        self.ran = true;
+        self.total += elapsed;
+        if delivered && self.first.is_none() {
+            self.first = Some(self.total);
+        }
+    }
+
+    pub(crate) fn elapsed(&self) -> Option<[std::time::Duration; 2]> {
+        self.ran.then(|| [self.first.unwrap_or(self.total), self.total])
+    }
+}
+
 /// Preserve the original qualifications separately from the view filters
 /// and internal locator probes which will be combined during lowering.
 #[derive(Default)]
@@ -105,6 +128,7 @@ pub(crate) struct WriteTerms {
     pub insert: std::cell::Cell<InsertStats>,
     pub merge_changed: u64,
     pub scoped: bool,
+    pub timing: Option<Box<WriteTiming>>,
     pub images: std::cell::Cell<executor::ImageStats>,
     pub leaf_images: std::cell::RefCell<Vec<executor::ImageStats>>,
     pub source: Option<Box<crate::session::WriteSourcePlan>>,

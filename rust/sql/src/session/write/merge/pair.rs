@@ -454,6 +454,13 @@ pub(in crate::session) struct PairJoin {
 }
 
 impl PairJoin {
+    pub(in crate::session::write) fn observe(&mut self, timing: bool) {
+        self.stats = Some(Box::new(JoinStats {
+            read: executor::PlanMetrics::with_timing(timing),
+            ..Default::default()
+        }));
+    }
+
     pub(in crate::session) fn probes(&self) -> impl Iterator<Item = &scalar_cte::Probe> {
         self.branches.iter().flat_map(|branch| &branch.probes)
     }

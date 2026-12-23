@@ -330,6 +330,7 @@ impl super::Session {
                 &[],
                 &[],
                 0,
+                None,
             )?;
             (result, CommandPlan::Write(Box::new(action)))
         };

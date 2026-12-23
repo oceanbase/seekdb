@@ -39,6 +39,18 @@ pub(in crate::session) struct Summary {
 }
 
 impl Summary {
+    pub(in crate::session) fn action(
+        summary: Option<&mut Self>,
+        start: Option<Instant>,
+        timing: bool,
+    ) -> Option<[Duration; 2]> {
+        let elapsed = start?.elapsed();
+        if let Some(summary) = summary {
+            summary.execution += elapsed;
+        }
+        timing.then_some([elapsed; 2])
+    }
+
     pub(in crate::session) fn start(summary: &Option<Self>) -> Option<Instant> {
         summary.as_ref().map(|_| Instant::now())
     }
@@ -341,7 +353,7 @@ impl WriteSourcePlan {
             .ok_or_else(sql_error::unsupported)?;
         // A command chain may reopen this input once per producer row.
         // The counters belong to the source across all of those openings.
-        let metrics = self.metrics.get_or_init(PlanMetrics::default);
+        let metrics = self.metrics.get_or_init(|| PlanMetrics::with_timing(self.options.timing));
         let output = execute(control.with_metrics(metrics))?;
         if self.action_filter {
             // The inlined anti join tests the missing key above the left

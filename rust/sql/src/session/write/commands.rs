@@ -336,7 +336,9 @@ impl Command {
             }
             Operation::Write { plan } => {
                 let parameters = crate::relation_names::bind(access, params.0, params.1)?;
-                Output::Write(session.run_mutation(
+                let start = plan.target.terms.as_ref().and_then(|terms| terms.timing.as_ref())
+                    .map(|_| std::time::Instant::now());
+                let result = session.run_mutation(
                     access,
                     writer,
                     control,
@@ -347,7 +349,13 @@ impl Command {
                         parameters: &parameters,
                         ..input
                     },
-                )?)
+                )?;
+                if let Some(start) = start {
+                    let timing = plan.target.terms.as_mut().and_then(|terms| terms.timing.as_mut())
+                        .ok_or_else(sql_error::invalid_row)?;
+                    timing.batch(start.elapsed(), result.returned.as_ref().is_some_and(|(_, rows)| !rows.is_empty()));
+                }
+                Output::Write(result)
             }
         };
         self.bindings = access.bindings.take();
@@ -519,25 +527,6 @@ impl Results {
 }
 
 impl Session {
-    pub(super) fn run_commands(
-        &self,
-        access: &Access<'_>,
-        writer: &Writer<'_>,
-        control: ExecContext<'_>,
-        pending: &mut DeferredChecks,
-        after: &mut AfterQueue,
-        query: QuerySource<'_>,
-        params: (Parameters<'_>, &[ScalarValue]),
-        named: Option<&super::NamedWrite<'_>>,
-    ) -> error::Result<Output> {
-        let (main,plan) = self.command_group(access,writer,control,pending,after,query,params,named)?;
-        match plan {
-            Some(group) => description::output(main, group,
-                query.settings.explain_write.ok_or_else(sql_error::invalid_row)?.json),
-            None => Ok(main),
-        }
-    }
-
     // A rule needs both its RETURNING rows and its physical description.
     // Only the outermost caller replaces those rows with formatted output.
     pub(super) fn command_group(

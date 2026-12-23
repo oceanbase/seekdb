@@ -49,11 +49,9 @@ pub(in crate::session) fn observed_write(
         let mut plan = run.session.bind_mutation(access, writer, write, types, super::RuleScope::Definition, &[])?;
         let parameters = crate::relation_names::bind(access, types, run.values)?;
         explain::Summary::planned(&mut run.summary, planning);
-        let execution = explain::Summary::start(&run.summary);
         let start = engine::thread_block_reads();
         let (result, action) = run.session.run_action(access, writer, run.control, run.pending, writes.after,
-            write, &mut plan, &parameters, &[], 0)?;
-        explain::Summary::executed(&mut run.summary, execution);
+            write, &mut plan, &parameters, &[], 0, run.summary.as_mut())?;
         run.reads += engine::thread_block_reads().wrapping_sub(start);
         if result.settings.is_some() {
             return Err(sql_error::unsupported());
@@ -149,7 +147,7 @@ impl Session {
     ) -> error::Result<QueryRows> {
         let mut after = AfterQueue::default();
         if super::commands::has_commands(query) {
-            let result = self.run_commands(access, writer, control, pending, &mut after, query, params, None)?;
+            let (result, _) = self.command_group(access, writer, control, pending, &mut after, query, params, None)?;
             let super::commands::Output::Read(rows) = result else { return Err(sql_error::invalid_row()) };
             after.finish(access, writer, pending)?;
             return Ok(rows);

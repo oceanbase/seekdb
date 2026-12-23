@@ -78,6 +78,7 @@ impl<'a> Observation<'a> {
     ) -> error::Result<()> {
         if let Some(terms) = &mut plan.target.terms {
             terms.scoped = true;
+            terms.timing = (self.options.analyze && self.options.timing).then(Default::default);
         }
         // Later RETURNING subplans share the definition's range namespace.
         if let ModifyTarget::Table(id) = &plan.target.table {
@@ -85,7 +86,7 @@ impl<'a> Observation<'a> {
         }
         if let Some(pair) = &mut plan.pair {
             if self.options.analyze {
-                pair.stats = Some(Default::default());
+                pair.observe(self.options.timing);
             }
             self.parts.push(Part::Pair);
             return Ok(());
@@ -118,6 +119,11 @@ impl<'a> Observation<'a> {
                 }
                 Ok(description.finish())
             };
+            let elapsed = match &command.operation {
+                Operation::Write { plan } => plan.target.terms.as_ref()
+                    .and_then(|terms| terms.timing.as_ref()?.elapsed()),
+                _ => None,
+            };
             let child = match (command.operation, part) {
                 (Operation::Read(input), Part::Read(origins)) => describe(&input, &origins)?,
                 (Operation::MergeRead(input), Part::Merge(action, origins)) => {
@@ -136,7 +142,7 @@ impl<'a> Observation<'a> {
                         self.options.verbose,
                         self.display,
                         None,
-                    )?)
+                    )?.completed(elapsed))
                 }
                 (Operation::Write { plan, .. }, Part::Write(action)) => {
                     let action = if self.options.analyze {
@@ -152,7 +158,7 @@ impl<'a> Observation<'a> {
                     } else {
                         *action
                     };
-                    Plan::modification(action)
+                    Plan::modification(action.completed(elapsed))
                 }
                 _ => return Err(sql_error::invalid_row()),
             };
@@ -192,17 +198,4 @@ pub(in crate::session) fn describe(
         named.metadata.validate_result(main.columns())?;
     }
     observation.finish(access, &common, commands, 0)
-}
-
-pub(super) fn output(
-    mut main: Output,
-    group: super::GroupPlan,
-    json: bool,
-) -> error::Result<Output> {
-    let rows = group.plan.analyzed(json, group.reads, group.summary.as_ref())?;
-    match &mut main {
-        Output::Read(result) => *result = rows,
-        Output::Write(write) => write.returned = Some(rows),
-    }
-    Ok(main)
 }

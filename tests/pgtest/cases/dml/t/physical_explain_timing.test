@@ -48,3 +48,29 @@ select * from clock_w order by i;
 rollback;
 select count(*) as remaining from clock_w;
 drop table clock_w;
+-- Direct writes deliver RETURNING after the action has completed.
+create temp table timed_w(i int);
+create temp table timed_s(i int);
+insert into timed_s values(1),(3);
+begin;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off) insert into timed_w values(1),(2) returning i;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,timing on,summary on) update timed_w set i=i+10 where i=2 returning i;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,timing off) delete from timed_w where i=12 returning i;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) merge into timed_w t using timed_s s on t.i=s.i when matched then update set i=t.i+1 when not matched then insert values(s.i);
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,timing on,summary on) merge into timed_w t using timed_s s on t.i=s.i when matched then do nothing;
+prepare add_timed(int) as insert into timed_w values($1) returning i;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off) execute add_timed(7);
+deallocate add_timed;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off) with x as (insert into timed_s values(8) returning i) insert into timed_w select i from x;
+select i from timed_w order by i;
+rollback;
+select count(*) as remaining from timed_w;
+drop table timed_w;
+drop table timed_s;

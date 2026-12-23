@@ -55,17 +55,66 @@ created_rows
 QUERY PLAN
 CTE Scan on w (actual time=START..END rows=1.00 loops=1)
   CTE w
-    ->  Insert on clock_w (actual rows=1.00 loops=1)
+    ->  Insert on clock_w (actual time=START..END rows=1.00 loops=1)
           ->  Result (actual rows=1.00 loops=1)
 Planning Time: TIME ms
 Execution Time: TIME ms
 QUERY PLAN
-[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"w","CTE Name":"w","Node Type":"CTE Scan","Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"clock_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"clock_w","Subplan Name":"CTE w"}]},"Planning Time":TIME}]
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"w","CTE Name":"w","Node Type":"CTE Scan","Plans":[{"Actual Loops":1,"Actual Rows":1,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"clock_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"clock_w","Subplan Name":"CTE w"}]},"Planning Time":TIME}]
 QUERY PLAN
 [{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"clock_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"clock_w","Subplan Name":"CTE w"}]},"Planning Time":TIME}]
 i
 1
 2
 3
+remaining
+0
+QUERY PLAN
+Insert on timed_w (actual time=START..END rows=2.00 loops=1)
+  ->  Values Scan on "*VALUES*" (actual rows=2.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"timed_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"timed_w","Filter":"(i = 2)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"timed_w","Rows Removed by Filter":1.0}],"Relation Name":"timed_w"},"Planning Time":TIME}]
+QUERY PLAN
+Delete on timed_w (actual rows=1.00 loops=1)
+  ->  Seq Scan on timed_w (actual rows=1.00 loops=1)
+        Filter: (i = 12)
+        Rows Removed by Filter: 1
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Merge on timed_w t (actual time=START..END rows=0.00 loops=1)
+  Tuples: inserted=1 updated=1
+  ->  Merge Left Join (actual rows=2.00 loops=1)
+        Merge Cond: (s.i = t.i)
+        ->  Sort (actual rows=2.00 loops=1)
+              Sort Key: s.i
+              Sort Method: sort_unstable_by_key  Memory: 1kB
+              ->  Seq Scan on timed_s s (actual rows=2.00 loops=1)
+        ->  Sort (actual rows=1.00 loops=1)
+              Sort Key: t.i
+              Sort Method: sort_unstable_by_key  Memory: 1kB
+              ->  Seq Scan on timed_w t (actual rows=1.00 loops=1)
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Join Type":"Inner","Merge Cond":"(t.i = s.i)","Node Type":"Merge Join","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"t","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"timed_w"}],"Sort Key":["t.i"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1},{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"s","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"timed_s"}],"Sort Key":["s.i"],"Sort Method":"sort_unstable_by_key","Sort Space Type":"Memory","Sort Space Used":1}]}],"Relation Name":"timed_w","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":1,"Tuples Updated":0},"Planning Time":TIME}]
+QUERY PLAN
+Insert on timed_w (actual time=START..END rows=1.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+Insert on timed_w (actual time=START..END rows=0.00 loops=1)
+  CTE x
+    ->  Insert on timed_s (actual time=START..END rows=1.00 loops=1)
+          ->  Result (actual rows=1.00 loops=1)
+  ->  CTE Scan on x (actual time=START..END rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+i
+2
+3
+7
+8
 remaining
 0

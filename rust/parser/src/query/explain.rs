@@ -120,7 +120,7 @@ impl Node {
             (
                 Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge,
                 Postgres(options),
-            ) if !options.timing && !options.summary && Setting::Costs.get(format) != Some(true) => Some((query, mode)),
+            ) if (options.analyze || !options.summary) && Setting::Costs.get(format) != Some(true) => Some((query, mode)),
             _ => None,
         }
     }

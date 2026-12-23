@@ -179,6 +179,7 @@ struct Leaf {
 }
 
 struct Outcome {
+    elapsed: Option<[f64; 2]>,
     loops: u64,
     returned: usize,
     stats: InsertStats,
@@ -250,6 +251,7 @@ impl Modification {
         self.sources.push(source);
         if let Some((skipped, reads)) = analysis {
             self.measured = Some(Outcome {
+                elapsed: None,
                 loops: 1,
                 returned: 0,
                 stats: InsertStats::default(),
@@ -303,6 +305,7 @@ impl Modification {
                 .ok_or_else(sql_error::invalid_row)?;
             merge = Some([stats.inserted, stats.updated, stats.deleted, skipped]);
             measured = Some(Outcome {
+                elapsed: None,
                 loops: 1,
                 returned: stats.returned,
                 stats: InsertStats::default(),
@@ -457,6 +460,7 @@ impl Modification {
 
     pub(in crate::session) fn skip(&mut self) {
         self.measured = Some(Outcome {
+            elapsed: None,
             loops: 0,
             returned: 0,
             stats: Default::default(),
@@ -1116,6 +1120,31 @@ impl Modification {
         })
     }
 
+    // A rewrite may run several actions, so never charge that whole interval
+    // to a single product or to the replaced original.
+    pub(in crate::session) fn completed(mut self, elapsed: Option<[std::time::Duration; 2]>) -> Self {
+        if self.original.is_some() && self.products.is_empty() && self.replacement.is_none() {
+            if let Some(outcome) = &mut self.measured {
+                outcome.elapsed = elapsed.map(|times| times.map(|t| t.as_nanos() as f64 / 1_000_000.0));
+            }
+        }
+        self
+    }
+
+    pub(in crate::session) fn analyzed(
+        self,
+        definitions: Vec<(String, super::super::Plan)>,
+        json: bool,
+        summary: Option<&super::super::Summary>,
+    ) -> Result<QueryRows> {
+        if summary.is_none() || (definitions.is_empty() && (self.original.is_none() || !self.products.is_empty())) {
+            return self.with_definitions(definitions, json);
+        }
+        super::super::Plan::modification(self)
+            .with_definitions(definitions)
+            .analyzed(json, None, summary)
+    }
+
     pub(in crate::session) fn with_definitions(
         self,
         definitions: Vec<(String, super::super::Plan)>,
@@ -1284,6 +1313,7 @@ impl Modification {
             self.statement_products(false, trace.after, trace.observed.take());
         }
         self.measured = Some(Outcome {
+            elapsed: None,
             loops: 1,
             returned,
             rows_per_batch: stats.inputs as f64 / stats.batches.max(1) as f64,
@@ -1330,6 +1360,7 @@ impl Modification {
             }
             let stats = sample.input.insert.get();
             action.measured = Some(Outcome {
+                elapsed: None,
                 loops: 1,
                 returned: 0,
                 rows_per_batch: stats.inputs as f64 / stats.batches.max(1) as f64,
@@ -1362,6 +1393,7 @@ impl Modification {
             None,
         ))?;
         self.measured = Some(Outcome {
+            elapsed: None,
             loops: stats.probes,
             returned: 0,
             stats: InsertStats::default(),
@@ -1457,8 +1489,12 @@ impl Modification {
             if outcome.loops == 0 {
                 label.push_str(" (never executed)");
             } else {
+                label.push_str(" (actual ");
+                if let Some([startup, total]) = outcome.elapsed {
+                    label.push_str(&format!("time={startup:.3}..{total:.3} "));
+                }
                 label.push_str(&format!(
-                    " (actual rows={}.00 loops={})",
+                    "rows={}.00 loops={})",
                     outcome.returned, outcome.loops
                 ));
             }
@@ -1623,6 +1659,10 @@ impl Modification {
             root.add("Target Tables", Value::Array(targets));
         }
         if let Some(outcome) = &self.measured {
+            if let Some([startup, total]) = outcome.elapsed {
+                root.add("Actual Startup Time", startup);
+                root.add("Actual Total Time", total);
+            }
             root.add("Actual Rows", outcome.returned);
             root.add("Actual Loops", outcome.loops);
             if let Some(reads) = outcome.reads {
