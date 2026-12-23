@@ -261,6 +261,34 @@ impl Node {
         }
     }
 
+    /// Identify a statement shape within this build. Ignore source offsets
+    /// and constant values, retaining literal types and parameter numbers.
+    pub fn query_id(&self) -> i64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            node.kind.hash(&mut hash);
+            node.children.len().hash(&mut hash);
+            // Membership and comparison operators carry error offsets.
+            match &node.operator {
+                Some(Operator::Binary(op)) => op.hash(&mut hash),
+                Some(Operator::Unary(op)) => op.hash(&mut hash),
+                Some(Operator::Membership(_)) | None => {}
+            }
+            if !crate::expression::is_literal(node) || node.kind == Kind::Parameter {
+                match node.kind {
+                    Kind::Binary | Kind::Any | Kind::All => {}
+                    Kind::ArrayComparison => (node.value & 1).hash(&mut hash),
+                    _ => node.value.hash(&mut hash),
+                }
+                node.as_text().hash(&mut hash);
+            }
+            stack.extend(node.children.iter().rev());
+        }
+        match hash.finish() as i64 { 0 => 1, id => id }
+    }
+
     pub fn kind(&self) -> Kind { self.kind }
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ast::Span { ast::Span { start: self.start, end: self.end } }

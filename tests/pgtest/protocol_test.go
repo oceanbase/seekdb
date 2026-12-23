@@ -2157,3 +2157,42 @@ func TestTemporaryHeapScanOrder(t *testing.T) {
 	exec("commit")
 	check("select i from h")
 }
+
+func TestActivityQueryID(t *testing.T) {
+	ctx, c := connect(t)
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	exec("set compute_query_id=on")
+	id := func(predicate string) string {
+		t.Helper()
+		rows := exec("select query_id from pg_stat_activity where pid=pg_backend_pid() and " + predicate)[0].Rows
+		if len(rows) != 1 || rows[0][0] == nil {
+			t.Fatalf("missing query ID for %s", predicate)
+		}
+		return string(rows[0][0])
+	}
+	base := id("1 > 0")
+	if base != id("12345 > 1") || base == id("1 >= 0") {
+		t.Fatal("query ID should ignore constant values and distinguish comparison operators")
+	}
+	exec("begin; set local track_activities=off")
+	row := exec("select state, query, query_id from pg_stat_activity where pid=pg_backend_pid()")[0].Rows[0]
+	if string(row[0]) != "disabled" || row[1] == nil || len(row[1]) != 0 || row[2] != nil {
+		t.Fatalf("activity while disabled: %q", row)
+	}
+	exec("rollback")
+	if base != id("1 > 0") {
+		t.Fatal("rollback did not restore activity tracking")
+	}
+	exec("set compute_query_id=off")
+	row = exec("select state, query_id from pg_stat_activity where pid=pg_backend_pid()")[0].Rows[0]
+	if string(row[0]) != "active" || row[1] != nil {
+		t.Fatalf("activity with query IDs off: %q", row)
+	}
+}

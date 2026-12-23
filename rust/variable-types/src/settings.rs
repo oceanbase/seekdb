@@ -109,6 +109,7 @@ settings! {
     CollationConnection => collation_connection: SessionDefault, Collation(TextCollation::DEFAULT), "collation connection";
     CollationDatabase => collation_database: SessionDefault, Collation(TextCollation::DEFAULT), "collation database";
     CollationServer => collation_server: SessionDefault, Collation(TextCollation::DEFAULT), "collation server";
+    ComputeQueryId => compute_query_id: SessionDefault, Text(Cow::Borrowed("auto")), "compute identifiers for statements";
     ConstraintExclusion => constraint_exclusion: SessionDefault, Text(Cow::Borrowed("partition")), "exclude scans contradicted by validated constraints";
     DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store")), "data directory for the instance";
     DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
@@ -186,6 +187,7 @@ settings! {
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
     TempBuffers => temp_buffers: SessionDefault, Integer(1024) { min: 100, max: i32::MAX as u64, bytes: false }, "maximum number of local buffers for temporary tables", unit = "8kB";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
+    TrackActivities => track_activities: SessionDefault, Bool(true), "report backend query activity";
     TransactionDeferrable => transaction_deferrable: SessionDefault, Bool(false), "whether the current transaction is deferrable";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
@@ -251,9 +253,13 @@ impl Key {
         matches!(self.definition().kind, Kind::Collation)
     }
 
+    pub fn superuser_only(self) -> bool {
+        matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole | Self::AllowInPlaceTablespaces
+            | Self::ComputeQueryId | Self::TrackActivities)
+    }
+
     pub fn context(self) -> &'static str {
-        if self == Self::LoCompatPrivileges { return "superuser"; }
-        if matches!(self, Self::SessionReplicationRole | Self::AllowInPlaceTablespaces) { return "superuser"; }
+        if self.superuser_only() { return "superuser"; }
         match self.definition().mode {
             Mode::ReadOnly => "internal",
             Mode::Bootstrap | Mode::Restart => "postmaster",
@@ -287,6 +293,7 @@ impl Key {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read", "serializable"]),
             Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
+            Self::ComputeQueryId => Some(&["auto", "regress", "on", "off"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
             Self::DebugParallelQuery => Some(&["off", "on", "regress"]),
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
@@ -415,6 +422,11 @@ impl Key {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
         }
 
+        if self == Self::ComputeQueryId {
+            if let Some(Value::Bool(enabled)) = Kind::Bool.parse(text) {
+                return Ok(Value::Text(Cow::Borrowed(if enabled { "on" } else { "off" })));
+            }
+        }
         if let (Kind::Text, Some(choices)) = (&self.definition().kind, self.choices()) {
             return choices
                 .iter()

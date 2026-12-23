@@ -892,7 +892,10 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let _activity = self.backend_activity.as_ref().map(|activity| activity.start(query));
+        let track = self.settings.boolean(Key::TrackActivities);
+        let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
+        let identify = track && activity.is_some()
+            && matches!(self.settings.get(Key::ComputeQueryId), Some(Setting::Text(value)) if value == "on");
         self.notices.get_mut().clear();
         if self.active.is_none() { self.portals.clear(); }
         // NOW and LOCALTIMESTAMP see the first command's time, including
@@ -903,7 +906,7 @@ impl Session {
         let settings = self.compile_settings();
         self.reset_wait_limits();
         let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
-        if let Some(point) = point.filter(|point| self.point_reads.contains(*point, settings)) {
+        if let Some(point) = point.filter(|point| !identify && self.point_reads.contains(*point, settings)) {
             return self.execute_read(&mut emit, |access, cache| {
                 cache.compile(access, point, None, settings)
             });
@@ -937,6 +940,19 @@ impl Session {
             }
         }
         let mut statement = parsed.classify().map_err(|error| parsed.locate(error))?;
+        if let Some(activity) = activity.as_ref().filter(|_| identify) {
+            let id = match &statement {
+                Statement::Select { query, .. } => query.node.query_id(),
+                Statement::Write(write) => write.node.query_id(),
+                _ => {
+                    use std::hash::{DefaultHasher, Hash, Hasher};
+                    let mut hash = DefaultHasher::new();
+                    query.hash(&mut hash);
+                    hash.finish() as i64
+                }
+            };
+            activity.identify(id);
+        }
         if failed_transaction {
             check_transaction_exit(&statement)?;
         }
@@ -1615,7 +1631,7 @@ impl Session {
     }
 
     fn check_parameter_access(&self, key: Key) -> error::Result<()> {
-        if matches!(key, Key::LoCompatPrivileges | Key::SessionReplicationRole | Key::AllowInPlaceTablespaces | Key::MaxStackDepth) && !self.execution_settings().superuser() {
+        if (key.superuser_only() || key == Key::MaxStackDepth) && !self.execution_settings().superuser() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
                 format!(r#"permission denied to set parameter "{}""#, key.name()),
