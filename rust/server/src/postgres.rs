@@ -16,6 +16,7 @@ mod catalog_value;
 mod copy;
 mod errors;
 mod numeric;
+#[cfg(unix)]
 mod native_trigger;
 mod output;
 mod parameters;
@@ -26,7 +27,6 @@ use pgwire::api::cancel::{CancelHandler, DefaultCancelHandler};
 use pgwire::api::{ConnectionGuard, ConnectionHandle, ConnectionManager};
 use std::io;
 use std::net::{IpAddr, TcpStream};
-use std::os::fd::AsRawFd;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 static CANCELLATIONS: LazyLock<Arc<ConnectionManager>> = LazyLock::new(Arc::default);
@@ -147,6 +147,11 @@ pub(crate) fn serve(
     stream.set_nodelay(true)?;
     let peer = stream.try_clone()?;
     let signal: CancelSignal = Arc::default();
+    // The optional native C host uses a Unix socket pair for cancellable IPC.
+    #[cfg(unix)]
+    let trigger_host = native_trigger::configured();
+    #[cfg(windows)]
+    let trigger_host = None;
     let query = Arc::new(QueryHandler {
         input: Arc::default(),
         signal: signal.clone(),
@@ -164,7 +169,7 @@ pub(crate) fn serve(
                         .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
             },
             id,
-        ).with_trigger_host(native_trigger::configured()))),
+        ).with_trigger_host(trigger_host))),
         output: Arc::new(stream.try_clone()?),
 
     });
@@ -949,38 +954,14 @@ input: self.input.clone(),
 
 /// Peek without consuming the next command or changing socket configuration.
 fn closed(stream: &TcpStream) -> bool {
-    // Observe a FIN even if the receive queue still holds another command.
+    // On Linux observe a FIN even with another command in the receive queue.
     #[cfg(target_os = "linux")]
-    let event = libc::POLLRDHUP;
-    #[cfg(not(target_os = "linux"))]
-    let event = 0;
-    let mut fd = libc::pollfd {
-        fd: stream.as_raw_fd(),
-        events: event,
-        revents: 0,
-    };
-    // SAFETY: the socket and fd live through the nonblocking poll.
-    if unsafe { libc::poll(&mut fd, 1, 0) } > 0
-        && fd.revents & (event | libc::POLLHUP | libc::POLLERR) != 0
-    {
+    if crate::socket_wait::peer_hung_up(stream) {
         return true;
     }
-    let mut byte = 0u8;
-    // SAFETY: the socket and the one-byte destination live through the call.
-    let read = unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            (&mut byte as *mut u8).cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    if read >= 0 {
-        read == 0
-    } else {
-        !matches!(
-            io::Error::last_os_error().kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        )
+    // serve() sets nonblocking mode before cloning the socket.
+    match stream.peek(&mut [0; 1]) {
+        Ok(n) => n == 0,
+        Err(error) => !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted),
     }
 }

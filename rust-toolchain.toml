@@ -6,6 +6,6 @@
 channel = "1.100.0"
 profile = "minimal"
 # Cross-compilation targets are installed by the corresponding init or CI step.
-# clippy gates CI (`cargo clippy -- -D warnings`); ship it with the toolchain
+# CI runs Clippy across the workspace. Ship it with the toolchain
 # so the minimal-profile CI install has it too.
 components = ["clippy"]

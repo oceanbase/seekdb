@@ -2101,7 +2101,7 @@ impl State {
                 .as_mut()
                 .filter(|file| file.id == id)
                 .ok_or_else(|| WriteFailure::new(Error::Io, "get append file"))?;
-            let pieces = header.as_ref().map(|bytes| bytes.as_slice()).into_iter()
+            let pieces = header.as_deref().into_iter()
                 .chain(chunk.iter().map(|record| record.bytes.as_slice()));
             file.write(start, write_len, pieces)?;
             if create {

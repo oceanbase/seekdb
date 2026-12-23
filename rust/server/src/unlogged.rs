@@ -14,6 +14,7 @@
 
 //! The instance owns the data directory lock throughout this interval.
 //! Leave the marker on every failure, including interrupted startup.
+use file_io::{BindingRequirement, Directory};
 use std::{
     fs::{self, File},
     io,
@@ -27,7 +28,7 @@ impl Running {
         match File::create_new(&path) {
             Ok(marker) => {
                 marker.sync_all()?;
-                File::open(dir)?.sync_all()?;
+                Directory::open_with(dir, BindingRequirement::ResolvedPathAllowed)?.sync()?;
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let metadata = path.symlink_metadata()?;
@@ -44,6 +45,6 @@ impl Running {
 
     pub(super) fn clean_shutdown(self) -> io::Result<()> {
         fs::remove_file(&self.0)?;
-        File::open(self.0.parent().unwrap())?.sync_all()
+        Directory::open_with(self.0.parent().unwrap(), BindingRequirement::ResolvedPathAllowed)?.sync()
     }
 }

@@ -8,4 +8,4 @@ publish = false
 memchr = "=2.8.3"
 ryu = "=1.0.23"
 serde = "=1.0.229"
-serde_json = { version = "=1.0.151", features = ["unbounded_depth", "raw_value"] }
+serde_json = { workspace = true, features = ["unbounded_depth", "raw_value"] }
