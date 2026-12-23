@@ -5869,8 +5869,14 @@ peg::parser! {
             )? {
                 Node::new(Kind::PgCopyOption, values.unwrap_or_default()).bytes(name.as_text().to_vec()).at(name.start, name.end)
             }
+        rule copy_binary_option() -> Node
+            = start:position!() kw("binary") end:position!() {
+                Node::new(Kind::PgCopyOption, vec![Node::new(Kind::String, vec![]).text("binary".into())])
+                    .text("format".into()).at(start,end)
+            }
         rule copy_legacy_option() -> Node
-            = start:position!() fmt:(kw("csv") { "csv" } / kw("binary") { "binary" } / kw("json") { "json" }) end:position!() {
+            = copy_binary_option()
+            / start:position!() fmt:(kw("csv") { "csv" } / kw("json") { "json" }) end:position!() {
                 Node::new(Kind::PgCopyOption, vec![Node::new(Kind::String, vec![]).text(fmt.into())]).text("format".into()).at(start,end)
             }
             / start:position!() key:(kw("header") { "header" } / kw("freeze") { "freeze" }) end:position!() {
@@ -5900,7 +5906,7 @@ peg::parser! {
               file:pg_copy_output() options:pg_copy_options() {
                 Node::new(Kind::PgCopyQuery, vec![query, Node::optional(file), options])
             }
-            / enabled(mode.postgres) kw("copy") table:relation_name()
+            / enabled(mode.postgres) kw("copy") binary:copy_binary_option()? table:relation_name()
             columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
             source:(kw("from") file:(pg_copy_stream() { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
                 / file:pg_copy_output() { (Kind::PgCopyTo, file) })
@@ -5908,6 +5914,8 @@ peg::parser! {
             filter:(start:position!() kw("where") condition:expr(0) end:position!() {
                 Node::new(Kind::Where, vec![condition]).at(start, end)
             })? {?
+                let mut options = options;
+                if let Some(binary) = binary { options.children.insert(0, binary); }
                 let mut children = vec![Node::relation(table)?, Node::optional(source.1), Node::optional(filter), options];
                 children.extend(columns.unwrap_or_default());
                 Ok(Node::new(source.0, children))

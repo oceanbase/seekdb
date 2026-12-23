@@ -69,6 +69,7 @@ pub(super) struct Options {
     pub reject_limit: Option<u64>,
     pub verbose: bool,
     pub silent: bool,
+    pub binary: bool,
     pub csv: bool,
     pub json: bool,
     pub force_array: bool,
@@ -224,7 +225,7 @@ impl Options {
         }
         let freeze = args.contains_key("freeze") && flag(&word("freeze", "true"))
             .ok_or_else(|| invalid("freeze requires a Boolean value"))?;
-        if binary || args.contains_key("convert_selectively") {
+        if args.contains_key("convert_selectively") {
             return Err(sql_error::unsupported());
         }
         Ok(Self {
@@ -234,12 +235,12 @@ impl Options {
             reject_limit,
             verbose: word("log_verbosity", "default") == "verbose",
             silent: word("log_verbosity", "default") == "silent",
-            csv, json, header, match_header, force_array, freeze, delimiter, quote, escape, null: null.to_vec(),
+            binary, csv, json, header, match_header, force_array, freeze, delimiter, quote, escape, null: null.to_vec(),
             default: raw("default").map(<[u8]>::to_vec),
             force_quote: Columns::parse(args.get("force_quote"))?,
             force_null: Columns::parse(args.get("force_null"))?,
             force_not_null: Columns::parse(args.get("force_not_null"))?,
-            encoding: session.copy_encoding(raw("encoding"))?,
+            encoding: if binary { Encoding::Utf8 } else { session.copy_encoding(raw("encoding"))? },
             bytea_escape: session.bytea_output() == "escape",
         })
     }

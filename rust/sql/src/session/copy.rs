@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod binary;
 mod csv;
 mod options;
 use options::Options;
@@ -89,6 +90,13 @@ struct TableCopy {
     path: Option<String>,
 }
 impl CopyRequest {
+    pub fn binary(&self) -> bool {
+        match &self.operation {
+            Operation::Table(copy) => copy.options.binary,
+            Operation::Query(copy) => copy.options.binary,
+        }
+    }
+
     pub fn input_columns(&self) -> Option<usize> {
         match &self.operation {
             Operation::Table(copy) if copy.insert.is_some() => Some(copy.fields.len()),
@@ -115,7 +123,7 @@ impl TableCopy {
         };
         let mut count = 0;
         let mut row = plan.row.clone();
-        text::read_rows(self, access, source, session, progress, eval, |values, markers| {
+        let insert = |values: &[values::ScalarValue], markers: &[usize]| {
             for &i in markers {
                 row[i].value.clone_from(plan.defaults[i].as_ref().ok_or_else(sql_error::invalid_row)?);
             }
@@ -142,7 +150,12 @@ impl TableCopy {
             progress.advance(0, written, 0, 0);
             count += written;
             Ok(())
-        })?;
+        };
+        if self.options.binary {
+            binary::read_rows(&self.fields, access.resolver()?, source, progress, eval, insert)?;
+        } else {
+            text::read_rows(self, access, source, session, progress, eval, insert)?;
+        }
         Ok(count)
     }
 }
@@ -206,6 +219,7 @@ fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node
 fn bind_flags(
     options: &Options, fields: &mut [Field], names: &[&[u8]], schema: &[catalog_types::Column],
 ) -> error::Result<()> {
+    if options.binary { binary::validate(fields)?; }
     let quote = options.force_quote.resolve("FORCE_QUOTE", names, schema)?;
     let null = options.force_null.resolve("FORCE_NULL", names, schema)?;
     let not_null = options.force_not_null.resolve("FORCE_NOT_NULL", names, schema)?;
@@ -555,6 +569,7 @@ impl Session {
             let mut bytes = Vec::new();
             let output = &mut bytes;
             let mut count = 0;
+            if copy.options.binary { emit_record(sink, copy.options.encoding, binary::HEADER, &progress, false)?; }
             if copy.options.force_array { emit_record(sink, copy.options.encoding, b"[\n", &progress, false)?; }
             if copy.options.header != 0 {
                 text::write_header(&copy.options, copy.fields.iter().map(|f| table.codec().columns()[f.slot].name.as_slice()), output)?;
@@ -571,7 +586,9 @@ impl Session {
                     let row = leaf.parent_row(table.codec().layout(), row)?;
                     if !table.policy_allows(row.values(), false)? { continue; }
                     if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
-                    if copy.options.json {
+                    if copy.options.binary {
+                        binary::write_row(&copy.fields, row.values(), output)?;
+                    } else if copy.options.json {
                         output.write_all(b"{")?;
                         for (index, field) in copy.fields.iter().enumerate() {
                             if index != 0 {
@@ -601,6 +618,7 @@ impl Session {
                     count += 1;
                 }
             }
+            if copy.options.binary { emit_record(sink, copy.options.encoding, binary::TRAILER, &progress, false)?; }
             if copy.options.force_array { emit_record(sink, copy.options.encoding, b"]\n", &progress, false)?; }
             sink.flush()?;
             Ok(CopySummary { columns: copy.fields.len(), rows: count, leading_notices: Vec::new() })
@@ -621,6 +639,7 @@ impl Session {
         let mut fields = None;
         let mut count = 0;
         let mut bytes = Vec::new();
+        if copy.options.binary { emit_record(sink, copy.options.encoding, binary::HEADER, &progress, false)?; }
         if copy.options.force_array { emit_record(sink, copy.options.encoding, b"[\n", &progress, false)?; }
         let mut emit = |columns: &[crate::SelectColumn], rows: Vec<Vec<values::ScalarValue>>, names: super::ObjectNames<'_>| {
             let output = &mut bytes;
@@ -644,7 +663,9 @@ impl Session {
             let schema = fields.as_deref().ok_or_else(sql_error::invalid_row)?;
             for row in rows {
                 if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
-                if copy.options.json {
+                if copy.options.binary {
+                    binary::write_row(schema, &row, output)?;
+                } else if copy.options.json {
                     let access = match names.0 {
                         Some(super::Labels::Live(_, access)) => Some(access),
                         _ => None,
@@ -683,6 +704,7 @@ impl Session {
             let (_, notices) = self.write(crate::WriteSource { node, source, settings }, None, &mut emit)?;
             notices
         };
+        if copy.options.binary { emit_record(sink, copy.options.encoding, binary::TRAILER, &progress, false)?; }
         if copy.options.force_array { emit_record(sink, copy.options.encoding, b"]\n", &progress, false)?; }
         sink.flush()?;
         Ok(CopySummary {

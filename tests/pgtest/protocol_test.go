@@ -1924,3 +1924,33 @@ func TestByteaArrayBinary(t *testing.T) {
 		}
 	}
 }
+
+func TestBinaryCopy(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "create temp table binary_rows (k int, v text, b bytea)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	// One tuple with an integer, a NULL and two arbitrary octets.
+	payload := []byte("PGCOPY\n\xff\r\n\x00\x00\x00\x00\x00\x00\x00\x00\x00" +
+		"\x00\x03\x00\x00\x00\x04\x00\x00\x00\x2a\xff\xff\xff\xff\x00\x00\x00\x02\x00\xff\xff\xff")
+	const load = "copy binary binary_rows from stdin"
+	tag, err := c.CopyFrom(ctx, bytes.NewReader(payload), load)
+	if err != nil || tag.String() != "COPY 1" {
+		t.Fatalf("load %v %v", tag, err)
+	}
+	// Fail after the first tuple and prove the statement rolled it back.
+	for _, bad := range [][]byte{append(bytes.Clone(payload[:len(payload)-2]), 0, 2), append(bytes.Clone(payload), 0)} {
+		_, err = c.CopyFrom(ctx, bytes.NewReader(bad), load)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "22P04" {
+			t.Fatalf("invalid trailer %v", err)
+		}
+	}
+	for _, sql := range []string{"copy binary binary_rows to stdout", "copy (select k,v,b from binary_rows) to stdout (format binary)"} {
+		var data bytes.Buffer
+		tag, err = c.CopyTo(ctx, &data, sql)
+		if err != nil || tag.String() != "COPY 1" || !bytes.Equal(data.Bytes(), payload) {
+			t.Fatalf("round trip %s: %x %v %v", sql, data.Bytes(), tag, err)
+		}
+	}
+}
