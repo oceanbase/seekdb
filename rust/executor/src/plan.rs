@@ -51,6 +51,13 @@ pub struct FulltextSearch {
 #[derive(Clone, Copy)]
 pub enum HeapFetch {
     Condition(usize),
+    /// Evaluate a range predicate on the key before following a locator.
+    Range {
+        operator: sql_types::Oid,
+        ty: sql_types::Oid,
+        predicate: usize,
+        covered_slot: Option<usize>,
+    },
     /// Each bound is an independent equality key. Union heap locators.
     BitmapPoints,
     /// The encoded bitmap key can lose information (e.g. a trigram).

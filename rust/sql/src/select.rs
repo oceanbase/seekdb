@@ -16,6 +16,7 @@ mod associate;
 mod joins;
 mod geqo;
 mod prune;
+mod range;
 mod self_join;
 mod full;
 mod scalar_source;
@@ -133,6 +134,7 @@ pub(crate) enum ScanParameters<'a> {
 /// Schema lookup and explicit authorization against one statement catalog.
 pub(crate) trait ReadCatalog {
     fn languages(&self) -> crate::LanguageRegistry { Default::default() }
+    fn session_settings(&self) -> Option<&variables::SessionSettings> { None }
     type Metadata;
     type Table;
     type Index;
@@ -1293,6 +1295,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
             geqo::reorder(resolver, child, threshold, collapse.join)?;
         }
     }
+    range::simplify(resolver, catalog.session_settings(), &mut bound);
     full::validate(&bound)?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);

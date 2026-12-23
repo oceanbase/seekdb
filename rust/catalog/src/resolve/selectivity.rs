@@ -19,6 +19,25 @@ use query::{ColumnRef, Expr};
 use sql_types::postgres::{acl::Privileges, builtins::procedure};
 
 impl Resolver<'_, '_> {
+    /// An SP-GiST expression key must match the bound tree, not its printed label.
+    pub fn range_index(&self, table: Oid, expr: &Expr) -> Result<Option<Oid>> {
+        for entry in self.reader.children::<IndexEntry>(Oid(2678), table)? {
+            if entry.indisvalid == 0 || entry.indpred.is_some()
+                || self.reader.require::<Class>(entry.indexrelid)?.relam != crate::opclass::SPGIST {
+                continue;
+            }
+            let keys = self.reader.index_parts(&entry)?;
+            let matches = match (keys.parts.as_slice(), expr) {
+                ([IndexPart::Expression(key, _)], _) => &key.value == expr,
+                ([IndexPart::Column(column, _)], Expr::Column(ColumnRef::Column(var))) =>
+                    var.catalog_id().is_some_and(|id| id.0 == *column),
+                _ => false,
+            };
+            if matches { return Ok(Some(entry.indexrelid)); }
+        }
+        Ok(None)
+    }
+
     pub fn has_probe_index(self, table: Oid, column: u64) -> Result<bool> {
         let class = self.reader.require::<Class>(table)?;
         if class.relkind != "r" || class.relhassubclass != 0 {

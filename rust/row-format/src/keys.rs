@@ -144,6 +144,18 @@ pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
 }
 
 impl IndexTarget {
+    /// Restore a single ascending range key, including expression keys with
+    /// no matching column in the heap tuple.
+    pub fn range_key(&self, mut key: &[u8], ty: &sql_types::SqlType) -> Result<ScalarValue, Error> {
+        if !ty.oid().is_range() || self.encoding != super::IndexEncoding::Tuple ||
+            self.parts.len() != 1 || self.key_format(0).order != KeyOrder::default() {
+            return Err(Error::InvalidRow);
+        }
+        let mut field = ScalarValue::NULL;
+        component::restore(&mut key, ty, &mut field)?;
+        Ok(field)
+    }
+
     pub fn key_format(&self, position: usize) -> KeyFormat {
         match self.parts.get(position) {
             Some(KeyPart::Column(_, format) | KeyPart::Expression(_, format)) if !self.encoding.inverted() => format.clone(),

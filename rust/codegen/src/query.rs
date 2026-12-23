@@ -4072,7 +4072,16 @@ fn scan<C: PlanCatalog>(
                 }
             }
         }
-        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
+        if let Some((storage, mut key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
+            if let Some(executor::plan::HeapFetch::Range { covered_slot, .. }) = &mut key.heap {
+                use query::{Expr, Predicate};
+                // A row lock, a system column or a second expression needs the heap.
+                let covered = spec.lock.is_none() && spec.group_keys.is_empty() && spec.having.is_empty()
+                    && matches!(&spec.filter[..], [Predicate::Truth(Expr::Call{operands,..})]
+                        if operands.first().is_some_and(|k| spec.projection.iter().all(|p| p.expression == *k)
+                            && spec.order.iter().all(|s| s.expression == *k || matches!(s.expression, Expr::OutputRef {..}))));
+                if !covered { *covered_slot = None; }
+            }
             return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
         }
     }

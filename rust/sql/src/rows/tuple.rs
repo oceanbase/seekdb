@@ -531,6 +531,38 @@ fn clustered_search(
     Some((oid, TupleSearch { heap: Some(heap), bound, comparison, bitmap: false }))
 }
 
+fn range_search(
+    access: &Access<'_>, table: &BindingId, filters: &[Predicate], covering: bool,
+) -> error::Result<Option<(Oid, TupleSearch)>> {
+    let [Predicate::Truth(Expr::Call {function:Function::Procedure(op), operands, ..})] = filters else {
+        return Ok(None);
+    };
+    let [expr, Expr::Literal(bound)] = &operands[..] else {return Ok(None)};
+    let ty = bound.return_type.oid();
+    if !ty.is_range() || expr.return_type().oid() != ty || !sql_function::RangeProbe::supports(op.oid) {
+        return Ok(None);
+    }
+    let relation = access.resolve(table)?;
+    if relation.has_descendants() || relation.is_partitioned() || relation.is_system() {
+        return Ok(None);
+    }
+    let Some(index) = access.resolver()?.range_index(relation.oid(), expr)? else {return Ok(None)};
+    let target = relation.index_target(index)?;
+    if target.encoding != row_store::IndexEncoding::Tuple || target.parts.len() != 1
+        || target.key_format(0).order != row_store::KeyOrder::default() {return Ok(None)}
+    let covered_slot = match target.parts.as_slice() {
+        [row_store::KeyPart::Column(slot, _)] if covering => Some(*slot),
+        _ => None,
+    };
+    let value = ScalarValue::from_bytes(&bound.return_type, &bound.bytes).map_err(scalar::Error::from)?;
+    Ok(Some((index, TupleSearch {
+        heap: Some(executor::plan::HeapFetch::Range {
+            operator: op.oid, ty, predicate: 0, covered_slot,
+        }),
+        comparison: Comparison::Eq, bound: vec![value], bitmap: false,
+    })))
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
@@ -554,6 +586,11 @@ pub(super) fn choose(
     }
     let bitmap = enabled(variables::Key::EnableBitmapscan);
     let covering = enabled(variables::Key::EnableIndexscan) && enabled(variables::Key::EnableIndexonlyscan);
+    if order.is_empty() && enabled(variables::Key::EnableIndexscan) && !enabled(variables::Key::EnableSeqscan) {
+        if let Some(path) = range_search(access, table, filter, covering)? {
+            return Ok(Some(path));
+        }
+    }
     if bitmap && !bounded && !filter.is_empty() {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {

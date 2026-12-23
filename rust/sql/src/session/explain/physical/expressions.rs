@@ -563,6 +563,18 @@ pub(super) fn residual(
     Some(terms)
 }
 
+fn timestamp_label(access: &Access<'_>, raw: &str, oid: sql_types::Oid) -> Option<String> {
+    use sql_types::postgres::{DateOrder, DateStyle};
+    let Some((_, settings)) = access.settings else { return Some(raw.to_owned()) };
+    let variables::Value::Text(style) = settings.get(variables::Key::DateStyle)? else { return None };
+    let variables::Value::TimeZone(zone) = settings.get(variables::Key::TimeZone)? else { return None };
+    let utc = if oid == sql_types::Oid::TIMESTAMPTZ && !raw.ends_with("infinity") {
+        format!("{raw}+00")
+    } else { raw.to_owned() };
+    sql_function::conversion::timestamp_literal(&utc, oid, -1, DateOrder::Ymd, DateStyle::parse(style),
+        &crate::StatementClock(zone.clone()))
+}
+
 fn date_label(access: &Access<'_>, iso: String) -> String {
     match access
         .settings
@@ -601,7 +613,19 @@ pub(super) fn constant(
             quoted(value)?
         } else {
             let text = scalar::postgres_text(value, oid).ok()?;
-            let text = if oid == Oid::DATE {
+            let text = if matches!(oid, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
+                timestamp_label(access, &text, oid)?
+            } else if matches!(oid, Oid::TSTZ_RANGE | Oid::TS_RANGE) {
+                let mut span = sql_types::postgres::range::parse_range(&text).ok()?;
+                if let sql_types::postgres::range::Range::Span { lower, upper } = &mut span {
+                    for bound in [lower, upper] {
+                        if let std::ops::Bound::Included(s) | std::ops::Bound::Excluded(s) = bound {
+                            *s = timestamp_label(access, s, oid.range_family()?.subtype)?;
+                        }
+                    }
+                }
+                span.to_string()
+            } else if oid == Oid::DATE {
                 date_label(access, text)
             } else {
                 text
@@ -790,7 +814,8 @@ pub(super) fn term(
             super::Parameters::Fields(names) if *slot < names.len() => Some(names[*slot].clone()),
             _ => Some(format!("${}", slot + 1)),
         },
-        Expr::StatementTimestamp { utc, precision } => {
+        Expr::StatementTimestamp { now_call: true, .. } => Some("now()".into()),
+        Expr::StatementTimestamp { utc, precision, .. } => {
             let function = match (expr.result_type().oid(), utc) {
                 (sql_types::Oid::TIMESTAMPTZ, true) => "CURRENT_TIMESTAMP",
                 (sql_types::Oid::TIMESTAMP, false) => "LOCALTIMESTAMP",
@@ -1346,7 +1371,7 @@ pub(super) fn term(
             let signature = procedure::signature(function.oid())?;
             if matches!(
                 function.oid(),
-                procedure::CURRENT_USER | procedure::SESSION_USER | procedure::CURRENT_SCHEMA
+                procedure::CURRENT_USER | procedure::SESSION_USER | procedure::CURRENT_SCHEMA | procedure::CURRENT_DATE
             ) {
                 return Some(signature.name.to_ascii_uppercase());
             }

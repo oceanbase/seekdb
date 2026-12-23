@@ -814,6 +814,7 @@ impl<'tx> IndexReader for Access<'tx> {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
         let key_only = matches!(key.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }
+            | executor::plan::HeapFetch::Range {covered_slot:Some(_),..}
             | executor::plan::HeapFetch::CoveredPrefix | executor::plan::HeapFetch::CoveredBackward));
         let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
             // A covering probe requests no system columns. Keep BindOuter's
@@ -935,6 +936,34 @@ impl<'tx> IndexReader for Access<'tx> {
                 let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
                 finish(row.into_values(), writer)
             })));
+        }
+        if let Some(HeapFetch::Range {operator, ty, covered_slot, ..}) = key.heap {
+            let [bound] = &key.bound[..] else {return Err(sql_error::invalid_row())};
+            let [(_, read)] = reads.as_slice() else {return Err(sql_error::invalid_row())};
+            let probe = sql_function::RangeProbe::new(operator, ty, bound).map_err(scalar::Error::from)?;
+            let target = leaf.index_target(*id)?;
+            // The tablet stores lossless range keys, but provides no tree
+            // pruning for adjacency. Test keys before reading matching rows.
+            let mut rows = row_store::tuple_range(index, target, None, None)?;
+            let mut next = move || -> error::Result<Option<Vec<ScalarValue>>> {
+                for row in rows.by_ref() {
+                    check()?;
+                    let (bytes,payload) = row?;
+                    let field = target.range_key(&bytes, &ty.sql_type())?;
+                    if !probe.matches(&field).map_err(scalar::Error::from)? { continue; }
+                    if let Some(slot) = covered_slot {
+                        let mut values = vec![ScalarValue::NULL; leaf.codec().layout().len()];
+                        values[slot] = field;
+                        return finish(values, None).map(Some);
+                    }
+                    let id = leaf.codec().index_locator(&bytes, &payload)?;
+                    let mut point = scan(table, leaf, read, ScanBounds::Encoded(id))?;
+                    let (row,writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                    return finish(row.into_values(), writer).map(Some);
+                }
+                Ok(None)
+            };
+            return Ok(Box::new(std::iter::from_fn(move || next().transpose())));
         }
         let before = key_only && key.comparison == Comparison::Lt && !key.bitmap;
         let signed_range = *encoding == IndexEncoding::Signed && key_only && !key.bitmap

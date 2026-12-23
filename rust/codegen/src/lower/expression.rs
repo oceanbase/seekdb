@@ -471,9 +471,9 @@ impl<'a> Lowering<'a> {
         let node = match expression {
             Expr::OutputRef { index, .. } if index.0 < self.set_width =>
                 PhysicalExprKind::Input(scalar::InputSlot(index.0)),
-            Expr::StatementTimestamp { utc, with_zone, precision, .. } => {
+            Expr::StatementTimestamp { utc, with_zone, precision, keyword, .. } => {
                 // A timestamptz holds an instant. Only a local timestamp includes the session offset.
-                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }
+                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, now_call: !keyword, precision: *precision }
             }
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
             Expr::Parameter(BoundParameter::Prepare { index, sql_type }) => {
