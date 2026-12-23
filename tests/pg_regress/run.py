@@ -600,6 +600,15 @@ def main() -> int:
         if spawned_proc is not None and spawned_proc.poll() is not None:
             server_crashed = True
 
+        projection = None
+        if compat and not server_crashed and runner_proc.returncode == 1:
+            from seekdb_expected import run_projection
+
+            _, failures = parse_tap_results(runner_output)
+            if any(t["name"] == "returning" for t in failures):
+                psql = [str(psql_bin), "-Xaq", "-h", host, "-p", str(port), "-U", user, "-d", dbname]
+                projection = run_projection(script_dir / "core", output_dir, psql, env)
+
         post_probe = run_psql_query(psql_bin, env, host, port, user, dbname, "SELECT 1", timeout=15)
         post_probe_ok = post_probe.returncode == 0
         post_probe_err = (post_probe.stderr or post_probe.stdout).strip()
@@ -713,7 +722,7 @@ def main() -> int:
         from seekdb_expected import check_results
 
         return check_results(script_dir / "core" / "expected", output_dir, schedule_path,
-                             passed_tests, failed_tests, runner_proc.returncode)
+                             passed_tests, failed_tests, runner_proc.returncode, projection)
     if runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0:
         return 1
     return 0

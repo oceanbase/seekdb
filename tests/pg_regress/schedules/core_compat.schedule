@@ -6,3 +6,4 @@ test: merge
 test: psql
 test: write_parallel
 test: temp
+test: returning
