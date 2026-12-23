@@ -135,13 +135,13 @@ pub(super) fn mask_unread(
 ) -> Option<()> {
     let target = table.index_target(oid).ok()?;
     let codec = table.codec();
-    let primary = codec.columns().get(codec.primary_slot())?.id;
+    let primary = codec.primary_slots();
     for (slot, id) in slots.iter_mut().zip(&relation.ids) {
         if slot.as_ref().and_then(expressions::Label::text).is_none() {
             continue;
         }
         let column = *table.leaf_ids(std::slice::from_ref(id)).ok()?.first()?;
-        if column != primary
+        if !primary.iter().any(|&slot| codec.columns()[slot].id == column)
             && column != target.column
             && !target.parts.iter().any(|part| match part {
                 row_store::KeyPart::Column(i, ..) | row_store::KeyPart::RecordImage(i, ..) => {
@@ -214,9 +214,10 @@ impl Index {
         tests: &[Arc<PhysicalExpr>],
     ) -> Option<Self> {
         use Comparison::*;
-        let selected = table.indexes().iter().find(|index| index.oid == oid)?;
+        let selected = table.logical_indexes().find(|i| i.oid == oid)?;
+        let clustered = table.primary_index_oid() == Some(oid);
         let mut index = Self {
-            name: String::from_utf8(selected.name.clone()).ok()?,
+            name: std::str::from_utf8(selected.name).ok()?.to_owned(),
             ..Self::default()
         };
         if let IndexSearch::Tuple(key) = key {
@@ -238,6 +239,9 @@ impl Index {
                 ) => (false, false),
                 Some(HeapFetch::BitmapIntersection) => return None,
             };
+            // Clustered probes read projected base rows even for a
+            // key-only request. Only Endpoint returns a scalar directly.
+            index.covering &= !clustered;
             index.bitmap = key.bitmap;
             if let Some(HeapFetch::Condition(position)) = key.heap {
                 let field = table
@@ -280,6 +284,9 @@ impl Index {
         let key_id = |position: usize| {
             let id = if position == 0 {
                 column
+            } else if clustered {
+                let codec = table.codec();
+                codec.columns().get(*codec.primary_slots().get(position)?)?.id
             } else {
                 let target = table.index_target(oid).ok()?;
                 let row_store::KeyPart::Column(slot, ..) = target.parts.get(position)? else {
@@ -420,6 +427,7 @@ impl Index {
             }
         };
         if index.condition.is_some() {
+            index.covering &= !clustered;
             return Some(index);
         }
         let mut terms = Vec::new();
@@ -557,8 +565,8 @@ impl<'a> super::Description<'a> {
         let mut children = Vec::new();
         let mut conditions = Vec::new();
         let mut add = |oid, values: Vec<String>, comparison: Comparison| {
-            let selected = table.indexes().iter().find(|i| i.oid == oid)?;
-            let name = String::from_utf8(selected.name.clone()).ok()?;
+            let selected = table.logical_indexes().find(|i| i.oid == oid)?;
+            let name = std::str::from_utf8(selected.name).ok()?.to_owned();
             let slot = relation.index_slot(table, selected.column)?;
             let column = labels.get(slot)?.as_ref()?.text()?;
             let condition = match values.as_slice() {

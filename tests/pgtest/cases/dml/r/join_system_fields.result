@@ -1,5 +1,7 @@
-ctid
+_rowid
 1
+_rowid	_rowid
+1	2
 ?column?
 t
 ?column?

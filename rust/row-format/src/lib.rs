@@ -15,6 +15,7 @@
 //! Physical row and index layouts shared by relation descriptors and row operations.
 
 use storage_row::TabletId;
+pub use storage_row::RowKey;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexEncoding {
@@ -64,13 +65,13 @@ pub mod brin;
 mod trigram;
 pub use trigram::like_trigram;
 mod keys;
-pub use keys::{scalar_hash, append as append_key, append_formatted, CoveringKey, equality_key, integer_array, integer_array_key, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
+pub use keys::{decode_signed, key, scalar_hash, append as append_key, CoveringKey, equality_key, integer_array, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
 mod expression;
 pub use expression::{RowCall, RowExpression, RowTransform};
 mod codec;
 mod toast;
 
-pub use codec::{decode_default, set_missing_value, key, row_key, RowCodec};
+pub use codec::{decode_default, set_missing_value, row_key, RowCodec};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

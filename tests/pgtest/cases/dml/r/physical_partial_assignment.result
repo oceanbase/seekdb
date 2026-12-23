@@ -1,27 +1,27 @@
 QUERY PLAN
 Update on public.sample
   ->  Seq Scan on public.sample
-        Output: ROW(((pt).x - '2'::double precision), ((pt).y + '2'::double precision)), ctid
+        Output: ROW(((pt).x - '2'::double precision), ((pt).y + '2'::double precision)), _rowid
         Filter: ((sample.pt).y > '0'::double precision)
 QUERY PLAN
-[{"Plan":{"Alias":"sample","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Alias":"sample","Filter":"((sample.pt).y > '0'::double precision)","Node Type":"Seq Scan","Output":["ROW(((pt).x - '2'::double precision), ((pt).y + '2'::double precision))","ctid"],"Parent Relationship":"Outer","Relation Name":"sample","Schema":"public"}],"Relation Name":"sample","Schema":"public"}}]
+[{"Plan":{"Alias":"sample","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Alias":"sample","Filter":"((sample.pt).y > '0'::double precision)","Node Type":"Seq Scan","Output":["ROW(((pt).x - '2'::double precision), ((pt).y + '2'::double precision))","_rowid"],"Parent Relationship":"Outer","Relation Name":"sample","Schema":"public"}],"Relation Name":"sample","Schema":"public"}}]
 id	pt	pts	a
 1	(2,3)	{"(3,4)"}	{4,5}
 QUERY PLAN
 Update on public.sample (actual rows=0.00 loops=1)
   ->  Seq Scan on public.sample (actual rows=1.00 loops=1)
-        Output: ROW(((pt).x - '2'::double precision), ((pt).y + '2'::double precision)), ctid
+        Output: ROW(((pt).x - '2'::double precision), ((pt).y + '2'::double precision)), _rowid
         Filter: ((sample.pt).y > '0'::double precision)
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"sample","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"sample","Filter":"(sample.pts[1].x > '0'::double precision)","Node Type":"Seq Scan","Output":["(pts[1].x := (pts[1].x - '1'::double precision))[1].y := (pts[1].y + '1'::double precision)","ctid"],"Parent Relationship":"Outer","Relation Name":"sample","Rows Removed by Filter":0.0,"Schema":"public"}],"Relation Name":"sample","Schema":"public"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"sample","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"sample","Filter":"(sample.pts[1].x > '0'::double precision)","Node Type":"Seq Scan","Output":["(pts[1].x := (pts[1].x - '1'::double precision))[1].y := (pts[1].y + '1'::double precision)","_rowid"],"Parent Relationship":"Outer","Relation Name":"sample","Rows Removed by Filter":0.0,"Schema":"public"}],"Relation Name":"sample","Schema":"public"}}]
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"sample","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"sample","Node Type":"Seq Scan","Output":["(a[1] := id)[2] := (id + 1)","ctid"],"Parent Relationship":"Outer","Relation Name":"sample","Schema":"public"}],"Relation Name":"sample","Schema":"public"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"sample","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"sample","Node Type":"Seq Scan","Output":["(a[1] := id)[2] := (id + 1)","_rowid"],"Parent Relationship":"Outer","Relation Name":"sample","Schema":"public"}],"Relation Name":"sample","Schema":"public"}}]
 id	pt	pts	a
 1	(0,5)	{"(2,5)"}	{1,2}
 QUERY PLAN
 Update on public.sample (actual rows=0.00 loops=1)
   ->  Seq Scan on public.sample (actual rows=1.00 loops=1)
-        Output: a[1:2] := ARRAY[3, 4], ctid
+        Output: a[1:2] := ARRAY[3, 4], _rowid
         Filter: (sample.id = 1)
 id	pt	pts	a
 1	(0,5)	{"(2,5)"}	{3,4}

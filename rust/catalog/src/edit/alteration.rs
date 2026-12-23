@@ -72,6 +72,16 @@ impl ColumnTarget<'_> {
         self.class.oid
     }
 
+    pub fn version(self) -> Result<RelationVersion, Error> {
+        let revision = std::num::NonZeroU64::new(self.class._revision.try_into()?)
+            .ok_or(Error::InvalidCatalog)?;
+        Ok(RelationVersion { oid: self.oid(), revision })
+    }
+
+    pub fn has_storage(self) -> bool {
+        self.class.relkind == "r"
+    }
+
     pub fn is_partition(self) -> bool {
         self.class.relispartition != 0
     }
@@ -88,14 +98,9 @@ impl ColumnTarget<'_> {
 
         )
         .map_err(|_| Error::InvalidCatalog)?;
-        let revision = std::num::NonZeroU64::new(self.class._revision.try_into()?)
-            .ok_or(Error::InvalidCatalog)?;
         Ok(crate::relation::binding_metadata(
             namespace,
-            RelationVersion {
-                oid: self.oid(),
-                revision,
-            },
+            self.version()?,
             &codec,
         ))
     }

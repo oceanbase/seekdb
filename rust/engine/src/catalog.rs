@@ -16,18 +16,19 @@
 
 use crate::{
     Isolation, LockObject, Mutation, ObjectLockMode, ScanRange, Snapshot, StagedTablet,
-    StorageEngine, TabletError, TabletId, Transaction, METADATA_TABLET,
+    StorageEngine, TabletError, TabletId, Transaction,
 };
 use catalog_storage::{Bootstrap, Edit, NewIndex, SchemaChange, View};
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::ops::{Bound::Unbounded, Range};
-use catalog_storage::SequencePosition;
+use catalog_storage::{SequenceKey, SequencePosition};
+use crate::DatabaseStore;
 use storage_row::{Layout, RowRead, ScannedRow, StatementWrite};
 
 impl View for Snapshot {
-    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>> {
-        Ok(self.tablets.sequence_position(tablet)?)
+    fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>> {
+        Ok(crate::database::snapshot_position(self, key)?)
     }
 
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64> {
@@ -82,7 +83,7 @@ impl View for Snapshot {
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>> {
         Ok(self
             .tablets
-            .read_layout(METADATA_TABLET, tablet, &self.view)?)
+            .read_layout(crate::layout::metadata_for(tablet), tablet, &self.view)?)
     }
     fn inserted_here(&self, tablet: TabletId, key: &[u8]) -> error::Result<bool> {
         if !self.written_by_owner(tablet, key)? {
@@ -112,15 +113,15 @@ impl View for Snapshot {
     }
 }
 
-impl Bootstrap for StorageEngine {
+impl Bootstrap for DatabaseStore {
     fn current_view(&self) -> error::Result<impl View> {
         Ok(self.snapshot(None)?)
     }
     fn validate_tablet(&self, tablet: TabletId) -> error::Result<()> {
-        Ok(self.validate_tablet(tablet)?)
+        Ok(self.storage.validate_tablet(tablet)?)
     }
     fn live_tablets(&self) -> error::Result<BTreeSet<TabletId>> {
-        Ok(self.live_tablets()?)
+        Ok(self.storage.live_tablets()?)
     }
     fn initialize<E: From<error::Error>>(
         &self,
@@ -139,11 +140,11 @@ impl Bootstrap for StorageEngine {
 }
 
 pub struct CatalogTransaction<'a> {
-    engine: &'a StorageEngine,
+    engine: &'a DatabaseStore,
     tx: &'a Transaction,
 }
 
-impl StorageEngine {
+impl DatabaseStore {
     pub fn catalog_transaction<'a>(&'a self, tx: &'a Transaction) -> CatalogTransaction<'a> {
         CatalogTransaction { engine: self, tx }
     }
@@ -197,7 +198,7 @@ impl<'a> CatalogTransaction<'a> {
         }
     }
 
-    fn change_record(&self, tablet: TabletId, change: Mutation<'_>) -> Result<(), TabletError> {
+    pub(crate) fn change_record(&self, tablet: TabletId, change: Mutation<'_>) -> Result<(), TabletError> {
         let tx = self.tx;
         let start = std::time::Instant::now();
         let (timeout, expired) = tx.wait_limit(start);
@@ -253,7 +254,16 @@ impl<'a> CatalogTransaction<'a> {
     }
 }
 
+impl catalog_storage::SequenceRead for CatalogTransaction<'_> {
+    fn sequence_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>> {
+        self.engine.visible_position(Some(self.tx), key)
+    }
+}
+
 impl Edit for CatalogTransaction<'_> {
+    fn allocation_position(&self, key: SequenceKey) -> error::Result<Option<SequencePosition>> {
+        self.engine.position(self.tx, key)
+    }
     fn writer_xid(&self) -> u32 {
         self.tx.0.writer_id().0 as u32
     }
@@ -295,36 +305,19 @@ impl Edit for CatalogTransaction<'_> {
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()> {
         Ok(self.change_record(tablet, mutation)?)
     }
-    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>> {
-        Ok(self.engine.tablets.transaction_position(&self.engine.engine, &self.tx.0, tablet)?)
+    fn update_sequence(&self, key: SequenceKey, next: SequencePosition, log: catalog_storage::SequenceLog) -> error::Result<bool> {
+        self.engine.update_sequence(self.tx, key, next, log)
     }
-    fn update_sequence(&self, tablet: TabletId, next: SequencePosition, log: catalog_storage::SequenceLog) -> error::Result<bool> {
-        Ok(self.engine.tablets.update_sequence(&self.engine.engine, &self.tx.0, tablet, next, log, self.tx.deadline())?)
+    fn remove_sequence(&self, key: SequenceKey) -> error::Result<()> {
+        self.engine.remove_sequence(self.tx, key)
     }
-    fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64> {
-        Ok(self.engine.allocated_row_ids(self.tx, tablet)?)
-    }
-    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>> {
-        Ok(self.engine.reserve_row_ids(self.tx, tablet, count, self.tx.deadline())?)
-    }
-    fn reserve(
+    fn reserve_oids(
         &self,
-        tablet: TabletId,
+        database: u32,
         count: NonZeroU64,
         end: u64,
     ) -> error::Result<Option<Range<u64>>> {
-        match self.engine.reserve_bounded_ids(tablet, count, end, self.tx.deadline()) {
-            Err(crate::tablet::Error::UnregisteredTablet(_)) => {
-                // A newly created root is private to this transaction.
-                let used = self.allocated_row_ids(tablet)?;
-                if used.checked_add(count.get()).is_some_and(|last| last < end) {
-                    Ok(Some(self.reserve_row_ids(tablet, count)?))
-                } else {
-                    Ok(None)
-                }
-            }
-            result => Ok(result?),
-        }
+        self.engine.reserve_oids(self.tx, database, count, end)
     }
     fn invalidate(&self, slots: &[u16]) -> error::Result<()> {
         Ok(self.engine.invalidate_on_commit(self.tx, slots)?)
@@ -346,7 +339,7 @@ impl SchemaChange for CatalogTransaction<'_> {
         &self,
         stage: impl FnOnce(&dyn StatementWrite) -> error::Result<T>,
     ) -> error::Result<T> {
-        self.run_statement(|statement| stage(&self.engine.statement_writes(self.tx, statement)))
+        run_statement(self.engine, self.tx, |statement| stage(&self.engine.statement_writes(self.tx, statement)))
     }
 
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead> {
@@ -436,8 +429,8 @@ impl NewIndex for StagedTablet<'_> {
             reverse: false,
             limit: usize::MAX,
         })?;
-        let transaction = storage.catalog_transaction(tx);
-        transaction.run_statement(|statement| {
+
+        run_statement(storage, tx, |statement| {
             for row in rows {
                 let (primary, row) = row?;
                 insert(statement, &primary, &row.value, project(&primary, &row.value)?)?;
@@ -456,7 +449,7 @@ impl NewIndex for StagedTablet<'_> {
         }
         // Remove all old entries before inserting any new ones. Two rows
         // can exchange unique values while the initial scan is running.
-        transaction.run_statement(|statement| {
+        run_statement(storage, tx, |statement| {
             visit_index_keys(&initial, &keys, |primary, row| {
                 for entry in project(primary, row)? {
                     self.write(statement, Mutation::delete(&entry.key))?;
@@ -466,10 +459,23 @@ impl NewIndex for StagedTablet<'_> {
         })?;
         let latest = storage.catalog_snapshot(tx)?;
         let current = storage.read(tablet, &latest, None)?;
-        transaction.run_statement(|statement| {
+        run_statement(storage, tx, |statement| {
             visit_index_keys(&current, &keys, |primary, row| {
                 insert(statement, primary, row, project(primary, row)?)
             })
         })
     }
+}
+
+fn run_statement<T>(
+    engine: &StorageEngine, tx: &Transaction,
+    stage: impl FnOnce(&crate::Statement) -> error::Result<T>,
+) -> error::Result<T> {
+    let statement = engine.begin_statement(tx)?;
+    let result = stage(&statement);
+    let end = engine
+        .end_statement(tx, &statement, result.is_err());
+    let value = result?;
+    end?;
+    Ok(value)
 }

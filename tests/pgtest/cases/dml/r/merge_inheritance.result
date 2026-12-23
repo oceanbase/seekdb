@@ -48,14 +48,16 @@ xy
 null
 QUERY PLAN
 Merge Append
-  Sort Key: parent_keys.id
+  Sort Key: unnamed_subquery.id
   ->  Merge Append
-        Sort Key: parent_keys.id
-        ->  Index Scan using parent_keys_pkey on parent_keys
+        Sort Key: unnamed_subquery.id
+        ->  Subquery Scan on unnamed_subquery
+              ->  Index Scan using parent_keys_pkey on parent_keys
         ->  Sort
               Sort Key: parent_keys_1.id
               ->  Seq Scan on more_keys parent_keys_1
-  ->  Index Scan using peer_keys_pkey on peer_keys
+  ->  Subquery Scan on unnamed_subquery_1
+        ->  Index Scan using peer_keys_pkey on peer_keys
 coalesce
 -2
 1

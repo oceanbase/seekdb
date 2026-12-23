@@ -74,18 +74,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         Ok(())
     }
 
-    pub(super) fn publish_revision(
-        &self,
-        catalog: &catalog::CatalogEdit<'_>,
-        mut edit: catalog::TableEdit,
-    ) -> error::Result<()> {
-        edit.advance_revision()?;
-        self.storage.stage_revision(edit.table().tablet,
-            edit.table().revision,
-        )?;
-        Ok(catalog.stage_table(edit, catalog::TableChange::Storage)?)
-    }
-
     /// Bind the parent's definition once. Leaves only translate column IDs.
     pub(super) fn stage_parent_checks<'a>(
         &self,

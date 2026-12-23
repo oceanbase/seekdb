@@ -138,7 +138,7 @@ impl Resolver<'_, '_> {
     }
 
     pub fn sequence_row(
-        self, oid: Oid, role: Oid, tx: Option<&dyn catalog_storage::Edit>,
+        self, oid: Oid, role: Oid, tx: &dyn catalog_storage::SequenceRead,
     ) -> Result<Vec<ScalarValue>> {
         let class = self.reader.get::<Class>(oid)?.ok_or(Error::TableNotFound)?;
         if class.relkind != "S" {
@@ -163,7 +163,7 @@ impl Resolver<'_, '_> {
         {
             return Ok(hidden());
         }
-        let p = self.sequence_position(&class, Some(tx))?.ok_or(Error::InvalidCatalog)?;
+        let p = self.sequence_position(&class, tx)?.ok_or(Error::InvalidCatalog)?;
         Ok(vec![
             ScalarValue::bigint(p.value),
             ScalarValue::bigint(p.called.into()),
@@ -182,11 +182,11 @@ impl Resolver<'_, '_> {
         if !self.path.can_access(&ns.nspname) {
             return Ok(None);
         }
-        self.visible_sequence_value(&class, self.reader.relation_rights(&class, role)?, Some(tx))
+        self.visible_sequence_value(&class, self.reader.relation_rights(&class, role)?, tx)
     }
 
     fn visible_sequence_value(
-        self, class: &Class, rights: sql_types::postgres::acl::Privileges, tx: Option<&dyn catalog_storage::Edit>,
+        self, class: &Class, rights: sql_types::postgres::acl::Privileges, tx: &dyn catalog_storage::SequenceRead,
     ) -> Result<Option<i64>> {
         use sql_types::postgres::acl::Privileges;
         if rights.intersection(Privileges::SELECT.union(Privileges::USAGE)).is_empty() {
@@ -197,13 +197,10 @@ impl Resolver<'_, '_> {
     }
 
     fn sequence_position(
-        self, class: &Class, tx: Option<&dyn catalog_storage::Edit>,
+        self, class: &Class, tx: &dyn catalog_storage::SequenceRead,
     ) -> Result<Option<catalog_storage::SequencePosition>> {
-        let root = class.root(self.reader.db)?;
-        Ok(match tx {
-            Some(tx) => tx.sequence_position(root)?,
-            None => self.reader.snapshot.sequence_position(root)?,
-        })
+        let key = class.sequence_key(self.reader.db)?;
+        Ok(tx.sequence_position(key)?)
     }
 
     /// information_schema exposes one row per SQL-standard trigger event.
@@ -332,7 +329,7 @@ impl Resolver<'_, '_> {
         Ok(rows)
     }
 
-    pub fn metadata(self, view: SystemView, role: Oid, tx: Option<&dyn catalog_storage::Edit>) -> Result<Vec<Vec<ScalarValue>>> {
+    pub fn metadata(self, view: SystemView, role: Oid, tx: &dyn catalog_storage::SequenceRead) -> Result<Vec<Vec<ScalarValue>>> {
         use SystemView::*;
         let reader = self.reader;
         let mut rows = Vec::new();

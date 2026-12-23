@@ -1029,6 +1029,7 @@ impl DependencyClosure<'_> {
             revisions.push((edit, TableChange::Columns {
                 not_null: &[],
                 primary_name: None,
+                primary_include: &[],
             }));
         }
         Ok(revisions)
@@ -1065,6 +1066,10 @@ impl DependencyClosure<'_> {
     pub fn drops_table(&self, edit: &TableEdit) -> bool {
         self.selected
             .contains(&ObjectAddress::relation(edit.before.oid))
+    }
+
+    pub fn drops_clustered_primary(&self, edit: &TableEdit) -> bool {
+        edit.table.primary_index_oid.is_some_and(|id| self.selected.contains(&ObjectAddress::relation(id)))
     }
 
     /// The graph determines which secondary roots leave a surviving table.
@@ -1108,8 +1113,7 @@ impl DependencyClosure<'_> {
                         let ns = read.require::<Namespace>(relation.relnamespace)?;
                         tables.push((ns.nspname, relation.relname, relation.oid));
                     }
-                    "S" => retired.push(relation.root(read.db)?),
-                    "v" | "c" | "p" | "I" | "t" | "f" => {}
+                    "S" | "v" | "c" | "p" | "I" | "t" | "f" => {}
                     "i" => {
                         // Standalone secondary indexes must have a locked owner.
                         // A schema cascade also covers the owner in this plan.
@@ -1259,6 +1263,7 @@ impl Writer<'_> {
                     self.remove(&self.read.require::<ForeignTable>(oid)?)?;
                 }
                 if class.relkind == "S" {
+                    self.tx.remove_sequence(class.sequence_key(self.read.db)?)?;
                     self.remove(&self.read.require::<Sequence>(oid)?)?;
                 }
                 if class.relkind == "p" {

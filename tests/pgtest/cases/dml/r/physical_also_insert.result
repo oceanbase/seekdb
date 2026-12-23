@@ -19,10 +19,9 @@ k	v
 2	23
 QUERY PLAN
 Update on public.items (actual rows=0.00 loops=1)
-  ->  Seq Scan on public.items (actual rows=1.00 loops=1)
-        Output: (items.v + 3), items.ctid
+  ->  Primary Key Lookup on public.items (actual rows=1.00 loops=1)
+        Output: (items.v + 3), items.k
         Filter: (items.k = 1)
-        Rows Removed by Filter: 1
 k	v
 1	14
 2	22

@@ -117,12 +117,11 @@ pub(super) fn probes<C: PlanCatalog>(
     let (right, sample) = match input.as_ref() {
         Node::Sample {
             input,
-            tid,
             block,
             percent,
             seed: Some(seed),
         } if post.is_none() && c.output == JoinOutput::Matches => {
-            (table(input), Some((*tid, *block, percent, seed)))
+            (table(input), Some((*block, percent, seed)))
         }
         n if post.is_some() => (table(n), None),
         _ => return Ok(false),
@@ -178,10 +177,9 @@ pub(super) fn probes<C: PlanCatalog>(
     let mut children = Vec::new();
     for [mut a, mut b] in groups {
         let mut scan = outer_node(Inner::Table(b.pop().unwrap().0));
-        if let Some((tid, block, percent, seed)) = sample {
+        if let Some((block, percent, seed)) = sample {
             scan = Node::Sample {
                 input: Box::new(scan),
-                tid,
                 block,
                 percent: percent.clone(),
                 seed: Some(seed.clone()),

@@ -80,6 +80,7 @@ pub(crate) struct RowPolicy {
 pub struct RelationDescriptor {
     pub name: String,
     pub primary_name: Option<String>,
+    primary_index_oid: Option<Oid>,
     oid: Oid,
     revision: NonZeroU64,
     checks: Vec<Check>,
@@ -183,6 +184,20 @@ enum Storage {
     },
 }
 
+/// Planner-facing identity of a ready index. A clustered key shares the
+/// base tablet and has no corresponding secondary write target.
+#[derive(Clone, Copy)]
+pub struct LogicalIndex<'a> {
+    pub name: &'a [u8],
+    pub oid: Oid,
+    pub column: u64,
+    pub tablet: TabletId,
+    pub primary: bool,
+    pub partial: bool,
+    pub exclusion: bool,
+    pub timing: crate::ConstraintTiming,
+}
+
 pub struct IndexDescriptor {
     pub primary: bool,
     pub exclusion_fields: Vec<String>,
@@ -260,13 +275,19 @@ impl Table {
                     &expr,
                 )?);
             }
+        }
+        if !self.record_types.is_empty() {
             for (slot, column) in codec.columns().iter().enumerate() {
-                if let Some(ty) = Some(column.column_type.sql_type.base_type()).filter(|ty| ty.is_composite()) {
-                    let fields = resolver.composite_fields(ty.oid())?;
-                    records.push((slot, fields.into_iter().map(|(_, ty)| ty).collect()));
+                let ty = column.column_type.sql_type.base_type();
+                if let Some((_, fields)) = self.record_types.iter().find(|(oid, _)| *oid == ty.oid()) {
+                    records.push((slot, fields.clone()));
                 }
             }
         }
+        codec.bind_record_columns(&records);
+        // Array elements use the same member ordering, but SQL normalizes
+        // only direct records here. An array has its own outer text syntax.
+        records.retain(|(slot, _)| codec.columns()[*slot].column_type.sql_type.base_type().is_composite());
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
         for index in self.indexes.into_iter().filter(|i| i.ready) {
@@ -330,6 +351,7 @@ impl Table {
                 revision: self.revision,
                 name: self.name,
                 primary_name: self.primary_name,
+                primary_index_oid: self.primary_index_oid,
                 indexes,
                 storage: Storage::Leaf(LeafStorage {
                     base,
@@ -515,6 +537,11 @@ impl Relation {
         Ok(())
     }
 
+    /// A clustered primary index has a catalog identity but shares the base tablet.
+    pub fn primary_index_oid(&self) -> Option<Oid> {
+        self.primary_index_oid
+    }
+
     pub fn is_temporary(&self) -> bool {
         crate::temporary_schema(&self.schema_name)
     }
@@ -579,6 +606,38 @@ impl Relation {
         })
     }
 
+    /// Enumerate ready leaf indexes for SQL metadata, including a clustered
+    /// primary key. The first key column follows declaration order.
+    pub fn logical_indexes(&self) -> impl Iterator<Item = LogicalIndex<'_>> {
+        self.leaf().ok().into_iter().flat_map(|leaf| {
+            let primary = self.primary_index_oid.zip(self.primary_name.as_ref())
+                .map(|(oid, name)| LogicalIndex {
+                    name: name.as_bytes(),
+                    oid,
+                    column: leaf.codec.columns()[leaf.codec.primary_slot()].id,
+                    tablet: leaf.base.tablet,
+                    primary: true,
+                    partial: false,
+                    exclusion: false,
+                    timing: crate::ConstraintTiming::Immediate,
+                });
+            let secondary = self.indexes.iter().zip(&leaf.indexes).map(|(index, target)| {
+                LogicalIndex {
+                    name: &index.name,
+                    oid: index.oid,
+                    column: index.column,
+                    tablet: target.tablet,
+                    primary: index.primary,
+                    partial: index.partial,
+                    exclusion: index.exclusion,
+                    timing: index.timing,
+                }
+            });
+            primary.into_iter().chain(secondary)
+        })
+    }
+
+    /// Independent physical indexes, in the order of leaf write targets.
     pub fn indexes(&self) -> &[IndexDescriptor] {
         &self.indexes
     }
@@ -621,6 +680,7 @@ impl Relation {
                 records: Vec::new(),
                 oid: class.oid,
                 primary_name: None,
+                primary_index_oid: None,
                 indexes: Vec::new(),
                 revision: NonZeroU64::new(class._revision.try_into()?)
                     .ok_or(Error::InvalidCatalog)?,
@@ -645,6 +705,18 @@ impl Relation {
             Storage::Foreign(codec) | Storage::Partitioned { codec, .. } => codec,
         }
     }
+    /// A parent can expose a locator only if every concrete member supplies it.
+    /// The identifier must be paired with tableoid when scanning a family.
+    pub fn has_rowid(&self) -> bool {
+        let leaves = self.leaves();
+        !leaves.is_empty() && leaves.iter().all(|leaf| {
+            leaf.oid() >= Oid(crate::FIRST)
+                && leaf.codec().columns().first().is_some_and(|c| {
+                    c.id == crate::ROWID_COLUMN && c.visibility == catalog_types::ColumnVisibility::Hidden
+                })
+        })
+    }
+
     pub fn has_descendants(&self) -> bool {
         self.family.is_some()
     }
@@ -686,12 +758,12 @@ impl Relation {
     /// describes the attempted write (including an unpublished rewrite).
     pub fn unique_key(&self, tablet: TabletId) -> Option<(String, Option<Vec<usize>>)> {
         if tablet == self.leaf().ok()?.base.tablet {
-            return Some((self.primary_name.clone()?, Some(vec![self.codec().primary_slot()])));
+            return Some((self.primary_name.clone()?, Some(self.codec().primary_slots().to_vec())));
         }
         let index = self.index_for_tablet(tablet)?;
         let slots = match self.index_target(index.oid) {
             Ok(target) if !target.parts.is_empty() => target.parts.iter().take_while(|part| !matches!(part, row_store::KeyPart::Included(_))).map(|part| match part {
-                row_store::KeyPart::Column(i, _, _) | row_store::KeyPart::RecordImage(i, _) => Some(*i),
+                row_store::KeyPart::Column(i, _) | row_store::KeyPart::RecordImage(i, _) => Some(*i),
                 row_store::KeyPart::Record(..) | row_store::KeyPart::Expression(..) | row_store::KeyPart::Included(_) => None,
             }).collect(),
             _ => self.codec().columns().iter().position(|col| col.id == index.column).map(|i| vec![i]),

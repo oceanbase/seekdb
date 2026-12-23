@@ -202,10 +202,10 @@ impl<'a> Reader<'a> {
         let upper = if address.sub_id == 0 {
             pair(address.class_id, i64::from(address.object_id) + 1)
         } else {
-            let mut end = lower.clone();
+            // -1 is the final unsigned byte prefix. Its successor is the
+            // next object, since adding one to the signed value wraps to 0.
             lower.extend_from_slice(&i64::from(address.sub_id).to_be_bytes());
-            end.extend_from_slice(&(i64::from(address.sub_id) + 1).to_be_bytes());
-            end
+            row_store::prefix_end(lower.clone()).ok_or(Error::InvalidCatalog)?
         };
         self.records(Dependency::DEF.secondary(self.db, index)?)
             .range(&lower, Some(&upper), |_, v| self.require(primary(v)?))
@@ -264,14 +264,9 @@ impl Writer<'_> {
     }
 
     pub fn ids(self, count: usize) -> Result<std::ops::Range<u64>> {
-        let root = if self.read.db == GLOBAL {
-            Database::DEF.oid
-        } else {
-            Class::DEF.oid
-        };
         let count = NonZeroU64::new(count as u64).ok_or(Error::InvalidCatalog)?;
         let offset = u64::from(FIRST - 1);
-        let range = self.tx.reserve(self.read.db.root(root), count, (1u64 << 32) - offset)?
+        let range = self.tx.reserve_oids(self.read.db.0, count, (1u64 << 32) - offset)?
             .ok_or(Error::IdExhausted)?;
         Ok((range.start + offset)..(range.end + offset))
     }

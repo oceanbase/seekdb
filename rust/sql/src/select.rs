@@ -152,6 +152,7 @@ pub(crate) trait ReadCatalog {
 
     fn prepare_scan(&mut self, metadata: Self::Metadata, instance: usize, only: bool,
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
+    fn partition_lock_columns(&self, _: &Self::Table) -> error::Result<Option<Vec<u64>>> { Ok(None) }
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn full_bitmap_index(&self, _: &Self::Table) -> error::Result<Option<Self::Index>> { Ok(None) }
@@ -229,7 +230,7 @@ pub(crate) trait ReadCatalog {
         &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
     ) -> error::Result<Option<(Self::Index, executor::plan::TupleSearch)>> { Ok(None) }
     fn find_index<V>(
-        &mut self, table: &Self::Table, primary: u64,
+        &mut self, table: &Self::Table,
         allowed: impl Fn(&[u8]) -> bool,
         match_column: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<(Self::Index, V)>>;
@@ -243,6 +244,7 @@ pub(crate) struct ReadTable<T> {
     pub columns: Table,
     pub slots: Vec<u64>,
     pub primary_key: Option<u64>,
+    pub row_key: Vec<u64>,
     pub ordinary_columns: bool,
     pub fulltext_columns: bool,
 }
@@ -340,8 +342,10 @@ impl<T, I> CompiledQuery<T, I> {
         match selection {
             PrimaryKeySelection::Point(key) => specialize(key),
             PrimaryKeySelection::Range { lower, upper } => {
-                specialize(lower);
-                specialize(upper);
+                use std::ops::Bound::{Excluded, Included};
+                for bound in [lower, upper] {
+                    if let Included(key) | Excluded(key) = bound { specialize(key); }
+                }
             }
             PrimaryKeySelection::Full => {}
         }
@@ -436,7 +440,7 @@ fn scan_explanation<'a, I>(
         ScanAccess::Fulltext(search) => (b"FULLTEXT INDEX SEARCH", Some(&search.index_name)),
         ScanAccess::Ann(search) => (b"HNSW INDEX SEARCH", Some(&search.index_name)),
         ScanAccess::Table(PrimaryScan::ParallelRanges(_)) => (b"PARALLEL TABLE SCAN", None),
-        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (b"PRIMARY KEY LOOKUP", Some(b"PRIMARY")),
+        ScanAccess::Table(PrimaryScan::Point(_) | PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (b"PRIMARY KEY LOOKUP", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (b"PRIMARY KEY RANGE SCAN", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (b"TABLE SCAN", None),
         ScanAccess::Secondary { index, key: executor::plan::IndexSearch::SignedRange { .. } } =>
@@ -1164,7 +1168,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
         // A physical key (or tableoid on a keyless source) is never NULL
         // on a real tuple, even if every user column can be NULL.
         let columns = &table.columns.columns;
-        let presence = columns.iter().find(|c| Some(c.id) == table.primary_key)
+        let presence = columns.iter().find(|c| Some(&c.id) == table.row_key.first())
             .or_else(|| columns.iter().find(|c| c.id == catalog::TABLE_OID_COLUMN))
             .map(|column| query::Var {
                 relation: query::RelationIndex(0),
@@ -1216,7 +1220,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     });
     let requires_transaction = bound.requires_transaction();
     let locks_rows = bound.locks_rows();
-    let mut storage = StorageCatalog { resolver, scans, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut storage = StorageCatalog { resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -1273,6 +1277,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    locks_rows: bool,
     origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
     scans: ScanParameters<'a>,
     resolver: ::catalog::Resolver<'a, 'a>,
@@ -1747,12 +1752,17 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         // take_handle consumes one entry per range. The remaining count
         // identifies this instance even for two references to the same CTE.
         let handle = self.catalog.prepare_scan(table.handle, self.tables.len(), source.only, filters, table.virtuals, self.scans)?;
+        let partition_key = if self.locks_rows { self.catalog.partition_lock_columns(&handle)? } else { None };
+        let row_key = partition_key.unwrap_or(table.row_key).into_iter().map(|id| {
+            let column = table.columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::invalid_row)?;
+            Ok((id, column.column_type.sql_type.clone()))
+        }).collect::<error::Result<_>>()?;
         let scan = ScanTable {
             handle, slots: table.slots, ordinary: table.ordinary_columns,
             columns: table.columns.columns,
             fulltext: table.fulltext_columns,
             origin: ColumnOrigin {
-                schema: table.columns.schema, table: table.name, primary_key: table.primary_key,
+                schema: table.columns.schema, table: table.name, primary_key: table.primary_key, row_key,
                 alias: source.alias.as_deref().unwrap_or(&source.name).to_vec(),
             },
         };
@@ -1774,10 +1784,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.tuple_index(table, filter, order, bounded)
     }
 
-    fn index<V>(&mut self, table: &C::Table, primary: u64, allowed: impl Fn(&[u8]) -> bool,
+    fn index<V>(&mut self, table: &C::Table, allowed: impl Fn(&[u8]) -> bool,
         key: impl FnMut(u64, bool) -> Option<V>) -> error::Result<Option<(C::Index, V)>> {
         if !self.index_scan { return Ok(None); }
-        self.catalog.find_index(table, primary, allowed, key)
+        self.catalog.find_index(table, allowed, key)
     }
 }
 
@@ -1787,8 +1797,9 @@ fn make_plan<T, I>(
 ) -> error::Result<CompiledQuery<T, I>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
         let descriptor = plan.output.column(slot).ok_or_else(sql_error::unsupported)?;
-        let ColumnOrigin { schema, alias, table, primary_key } =
-            origins.get(item.source_relation()).cloned().unwrap_or_default();
+        let empty = ColumnOrigin::default();
+        let ColumnOrigin { schema, alias, table, row_key, .. } =
+            origins.get(item.source_relation()).unwrap_or(&empty);
         let catalog_id = match &item.expression {
             Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
             _ => None,
@@ -1804,10 +1815,11 @@ fn make_plan<T, I>(
             descriptor: descriptor.clone(),
             display_length,
             computed,
-            primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),
-            schema,
-            table: alias,
-            original_table: table,
+            primary_key: !matches!(row_key.first(), Some((catalog::TABLE_OID_COLUMN, _)))
+                && catalog_id.is_some_and(|CatalogColumnId(id)| row_key.iter().any(|(key, _)| id == *key)),
+            schema: schema.clone(),
+            table: alias.clone(),
+            original_table: table.clone(),
             name: item.display_name.into_owned(),
             original_name,
         })

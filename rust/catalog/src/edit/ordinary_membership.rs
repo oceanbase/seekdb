@@ -104,6 +104,9 @@ impl Writer<'_> {
         parent: &Class,
         position: u16,
     ) -> Result<(), Error> {
+        if !self.read.family_has_rowid(child)? {
+            self.read.check_rowid_dependencies(parent.oid)?;
+        }
         self.insert(&Inheritance::link(child.oid, parent.oid, position))?;
         self.record_dependency(
             ObjectAddress::relation(child.oid),

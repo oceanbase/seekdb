@@ -258,6 +258,9 @@ impl CatalogEdit<'_> {
         definition: TableDefinition<'_>,
         tablets: &[NewRelation],
     ) -> Result<(), Error> {
+        if definition.schema.primary_key().is_some() {
+            self.writer().read.check_rowid_dependencies(edit.parent.oid)?;
+        }
         let inherited = self.inherited_requirements(edit)?;
         self.insert_table(
             name,
@@ -396,6 +399,9 @@ impl CatalogEdit<'_> {
                     table: before.relname.clone(),
                     column: String::from_utf8_lossy(&column.definition.name).into_owned(),
                 });
+            }
+            if child.tables.iter().any(|leaf| leaf.table.schema().primary_key().is_some()) {
+                w.read.check_rowid_dependencies(parent.parent.oid)?;
             }
             self.check_child_triggers(before, true)?;
             parent.validate_persistence(before.relpersistence == "t", "attach")?;

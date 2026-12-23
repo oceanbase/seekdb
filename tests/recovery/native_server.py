@@ -306,7 +306,8 @@ def run_error_fields(binary, work):
             cursor.execute("SELECT amount FROM items ORDER BY id")
             assert cursor.fetchall() == [(10,), (10,)]
             diag = expect_error(cursor, "CREATE UNIQUE INDEX by_amount ON items(amount)", "23505")
-            assert (diag.table_name, diag.constraint_name) == ("items", "by_amount")
+            assert (diag.schema_name, diag.table_name, diag.constraint_name) == ("public", "items", "by_amount")
+            assert diag.message_detail == "Key (amount)=(10) is duplicated."
             cursor.execute("UPDATE items SET amount=20 WHERE id=2")
             cursor.execute("CREATE UNIQUE INDEX by_amount ON items(amount)")
             diag = expect_error(cursor, "INSERT INTO items VALUES (1,30)", "23505")
@@ -575,11 +576,12 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v31"
-    marker.write_bytes(b"pg-catalog-v30")
-    result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
-    assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
-    assert marker.read_bytes() == b"pg-catalog-v30"
+    assert version == b"pg-catalog-v32", version
+    for old_version in (b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+        marker.write_bytes(old_version)
+        result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
+        assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
+        assert marker.read_bytes() == old_version
     marker.write_bytes(version)
     # An abrupt exit between block-file extension and header initialization
     # can leave a zero-filled staging file before the first catalog write.
@@ -888,6 +890,27 @@ def check_mixed_formats(sock, reader):
             assert result[-2:] == [(b"C", b"SELECT 3\0"), ready]
 
 
+def check_clock_parameters(pg):
+    # A typed NULL needs no scalar decoder. Only a non-null Bind is unsupported.
+    for oid, text, binary in (
+        (1083, b"12:34:56", struct.pack("!q", 45_296_000_000)),
+        (1266, b"12:34:56+02", struct.pack("!qi", 45_296_000_000, -7200)),
+    ):
+        name = f"clock_{oid}".encode()
+        result = pg.prepare(name, b"SELECT $1", [oid])
+        assert result.status == ExecStatus.COMMAND_OK, result.error_message
+        result = pg.describe_prepared(name)
+        assert result.status == ExecStatus.COMMAND_OK, result.error_message
+        assert result.param_type(0) == result.ftype(0) == oid
+        for fmt, value in enumerate((text, binary)):
+            result = pg.exec_prepared(name, [None], param_formats=[fmt])
+            assert result.status == ExecStatus.TUPLES_OK, result.error_message
+            assert result.ntuples == 1 and result.ftype(0) == oid and result.get_value(0, 0) is None
+            result = pg.exec_prepared(name, [value], param_formats=[fmt])
+            assert result.status == ExecStatus.FATAL_ERROR, result.error_message
+            assert result.error_field(DiagnosticField.SQLSTATE) == b"0A000", result.error_message
+
+
 def check_array_parameters(client):
     matrix = [[1, None, 3], [4, 5, 6]]
     for binary in (False, True):
@@ -911,6 +934,7 @@ def check_array_parameters(client):
 
 def check_extended_protocol(client):
     check_named_time_zones(client)
+    check_clock_parameters(client.pgconn)
     check_array_parameters(client)
     check_predicate_analysis(client.pgconn)
     check_issue_metadata(client.pgconn)

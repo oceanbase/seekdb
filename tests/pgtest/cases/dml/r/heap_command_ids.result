@@ -1,31 +1,31 @@
-ctid	cmin	cmax	g
-(0,1)	1	1	1
-(0,2)	1	1	2
-(0,3)	2	2	3
-ctid	cmin	cmax	g
-(0,4)	3	3	11
-(0,5)	3	3	12
-(0,6)	3	3	13
-ctid	cmin	cmax	g
-(0,1)	0	0	1
-(0,2)	0	0	2
-(0,3)	1	1	3
-ctid	stamp	cmax	g
-(0,1)	1	1	1
-(0,2)	1	1	2
-(0,3)	1	1	3
-(0,7)	0	0	4
-ctid	cmin	cmax	g
-(0,1)	1	1	1
-(0,2)	1	1	2
-(0,3)	1	1	3
+_rowid	cmin	cmax	g
+1	1	1	1
+2	1	1	2
+3	2	2	3
+_rowid	cmin	cmax	g
+1	3	3	11
+2	3	3	12
+3	3	3	13
+_rowid	cmin	cmax	g
+1	0	0	1
+2	0	0	2
+3	1	1	3
+_rowid	stamp	cmax	g
+1	1	1	1
+2	1	1	2
+3	1	1	3
+4	0	0	4
+_rowid	cmin	cmax	g
+1	1	1	1
+2	1	1	2
+3	1	1	3
 g
 1
-ctid	cmin	cmax	g
-(0,1)	1	1	1
-(0,2)	1	1	2
-(0,3)	1	1	3
-(0,8)	1	1	5
+_rowid	cmin	cmax	g
+1	1	1	1
+2	1	1	2
+3	1	1	3
+5	1	1	5
 stamp	g
 1	1
 1	2

@@ -58,6 +58,10 @@ pub trait StatementWriter {
 
     fn image_stats(&self) -> Option<&std::cell::Cell<ImageStats>> { None }
 
+    fn prepare_insert(&mut self, _storage: &Self::Storage, _rows: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> Result<bool, Self::Error>;
     fn delete(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<bool, Self::Error>;
@@ -223,6 +227,7 @@ fn insert_rows<W: StatementWriter>(
     let eval = eval.with_control(&execution);
     let mut count = 0;
     let layout = W::layout(storage);
+    writer.prepare_insert(storage, rows.len())?;
     for (index, assignments) in rows.iter().enumerate() {
         control.check()?;
         let mut row = Row::nulls(layout);
@@ -255,7 +260,12 @@ pub fn read_images<W: StatementWriter>(
     let condition = scalar::bind_filter_constants(&input.condition, parameters, eval)?;
     // Release the cursor before applying changes to its source.
     let mut rows = Vec::new();
-    let Some(selection) = crate::access::resolve(input.selection, parameters)? else {
+    let mut key = Vec::new();
+    let bounds = match &input.point {
+        Some(arguments) => crate::access::point(arguments, parameters, &mut key)?,
+        None => crate::access::resolve(input.selection, parameters)?,
+    };
+    let Some(selection) = bounds else {
         return Ok(rows);
     };
     let mut accept = |row: W::Row<'_>| {

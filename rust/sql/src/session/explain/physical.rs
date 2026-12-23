@@ -14,6 +14,7 @@
 
 //! Describe a complete supported tree before execution. Slots are consumed
 //! bottom-up, while the physical plan remains borrowed for measurement.
+use super::mutation::{extend_fields, row_identity};
 mod aggregate;
 mod expressions;
 mod format;
@@ -789,6 +790,23 @@ impl PartialEq for Action {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TablePath {
+    Sequential,
+    Lookup,
+    Range,
+}
+
+impl TablePath {
+    fn serial(selection: &PrimaryKeySelection) -> Self {
+        match selection {
+            PrimaryKeySelection::Full => Self::Sequential,
+            PrimaryKeySelection::Point(_) => Self::Lookup,
+            PrimaryKeySelection::Range { .. } => Self::Range,
+        }
+    }
+}
+
 #[derive(PartialEq)]
 enum Operator {
     Modification(Box<Action>),
@@ -809,6 +827,7 @@ enum Operator {
         condition: Option<String>,
     },
     Scan {
+        path: TablePath,
         name: String,
         alias: String,
         schema: Option<String>,
@@ -2174,7 +2193,7 @@ impl<'a> Description<'a> {
                 .map(|label| Some(label.text()?.to_owned()))
                 .collect::<Option<_>>()?;
         }
-        // WriteInput::Heap consumes the first slot as ctid. Resolve it
+        // A hidden row key can arrive as a presence marker. Resolve it
         // before rendering the other bound attributes, including tableoid
         // on a partitioned write. Other presence markers stay hidden.
         if let (true, Some(target), Some(slot)) =
@@ -2189,7 +2208,7 @@ impl<'a> Description<'a> {
                 _ => None,
             };
             if let Some(alias) = alias {
-                *slot = Some(Label::BoundOnly(format!("{alias}.ctid")));
+                *slot = Some(Label::BoundOnly(format!("{alias}.{}", catalog::ROWID_NAME)));
             }
         }
         if verbose
@@ -2339,9 +2358,17 @@ impl<'a> Description<'a> {
             return None;
         }
         let mut children = Vec::new();
+        let mut table_path = TablePath::Sequential;
         let index = match source {
             Source::Node(PhysicalNode::Scan { access: path, .. }) => match path {
-                ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => None,
+                ScanAccess::Table(PrimaryScan::Serial(selection)) => {
+                    table_path = TablePath::serial(selection);
+                    None
+                }
+                ScanAccess::Table(PrimaryScan::Point(_)) => {
+                    table_path = TablePath::Lookup;
+                    None
+                }
                 ScanAccess::Table(PrimaryScan::ParallelRanges(_)) => {
                     parallel = true;
                     None
@@ -2431,6 +2458,7 @@ impl<'a> Description<'a> {
         let verbose = self.verbose;
         let scan =
             |scanned: &catalog::Relation, alias, index: Option<Index>, parallel| Operator::Scan {
+                path: table_path,
                 name: scanned.name.clone(),
                 alias,
                 schema: verbose.then(|| {
@@ -3152,7 +3180,7 @@ impl<'a> Description<'a> {
                     .map(|mark| {
                         // A physical row identifier is an internal input. Never
                         // expose it as a projected column under VERBOSE.
-                        input.slots.get(mark.slot)?;
+                        input.slots.get(mark.slots.clone())?;
                         let binding = child.locking_table(mark.source)?;
                         Some(origins.relation(binding)?.alias.clone())
                     })

@@ -17,23 +17,23 @@ QUERY PLAN
 Update on pg_temp.rp
   Output: old.a, new.d, a, b, c, d
   ->  Seq Scan on pg_temp.rp
-        Output: '11'::bigint, ctid
+        Output: '11'::bigint, _rowid
         Filter: (rp.a = 1)
 QUERY PLAN
 Delete on pg_temp.rp
-  Output: old.ctid, new.ctid, a, b, c, d
+  Output: old._rowid, new._rowid, a, b, c, d
   ->  Seq Scan on pg_temp.rp
-        Output: ctid
+        Output: _rowid
         Filter: (rp.a = 1)
 QUERY PLAN
 Update on pg_temp.rp
   Output: old.a, new.d, a, b, c, d
   ->  Seq Scan on pg_temp.rp
-        Output: '11'::bigint, ctid
+        Output: '11'::bigint, _rowid
         Filter: (rp.a = 1)
 QUERY PLAN
 Delete on pg_temp.rp
-  Output: old.ctid, new.ctid, a, b, c, d
+  Output: old._rowid, new._rowid, a, b, c, d
   ->  Seq Scan on pg_temp.rp
-        Output: ctid
+        Output: _rowid
         Filter: (rp.a = 1)

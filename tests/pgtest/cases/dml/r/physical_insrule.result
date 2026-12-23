@@ -5,15 +5,15 @@ Insert on public.items
   SubPlan update_1
     ->  Update on public.items
           ->  Index Scan using items_pkey on public.items
-                Output: false, new.label, items.ctid
+                Output: false, new.label, items.item
                 Index Cond: (items.item = new.item)
 QUERY PLAN
-[{"Plan":{"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["8","'back'::text","false"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.ctid"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"public"}],"Relation Name":"items","Schema":"public","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"public"}}]
+[{"Plan":{"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["8","'back'::text","false"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.item"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"public"}],"Relation Name":"items","Schema":"public","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"public"}}]
 item	label	hidden
 7	old	f
 8	hidden	t
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2","false"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":0.5,"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.ctid"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"public"}],"Relation Name":"items","Schema":"public","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"public","Tuples Deleted":0,"Tuples Inserted":1,"Tuples Skipped":0,"Tuples Updated":1}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"*VALUES*","Async Capable":false,"Disabled":false,"Node Type":"Values Scan","Output":["\"*VALUES*\".column1","\"*VALUES*\".column2","false"],"Parallel Aware":false,"Parent Relationship":"Outer"},{"Actual Loops":2,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":2,"Actual Rows":0.5,"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.item"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"public"}],"Relation Name":"items","Schema":"public","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"public","Tuples Deleted":0,"Tuples Inserted":1,"Tuples Skipped":0,"Tuples Updated":1}}]
 item	label	hidden
 7	old	f
 8	back	f
@@ -26,20 +26,20 @@ Insert on public.items (actual rows=0.00 loops=1)
   SubPlan update_1
     ->  Update on public.items (actual rows=0.00 loops=2)
           ->  Index Scan using items_pkey on public.items (actual rows=0.50 loops=2)
-                Output: false, new.label, items.ctid
+                Output: false, new.label, items.item
                 Index Cond: (items.item = new.item)
 item	label	hidden
 7	old	f
 8	back	f
 9	new	f
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["7","'edit'::text"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.ctid"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"public"}],"Relation Name":"items","Schema":"public","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"public","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":1}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["7","'edit'::text"],"Parent Relationship":"Outer"},{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"items","Index Cond":"(items.item = new.item)","Index Name":"items_pkey","Node Type":"Index Scan","Output":["false","new.label","items.item"],"Parent Relationship":"Outer","Relation Name":"items","Scan Direction":"Forward","Schema":"public"}],"Relation Name":"items","Schema":"public","Subplan Name":"SubPlan update_1"}],"Relation Name":"items","Schema":"public","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":1}}]
 item	label	hidden
 7	edit	f
 8	back	f
 9	new	f
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"items","Filter":"(items.item >= 8)","Node Type":"Seq Scan","Output":["true","ctid"],"Parent Relationship":"Outer","Relation Name":"items","Rows Removed by Filter":1.0,"Schema":"public"}],"Relation Name":"items","Schema":"public"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Alias":"items","Filter":"(items.item >= 8)","Node Type":"Primary Key Range Scan","Output":["true","item"],"Parent Relationship":"Outer","Relation Name":"items","Rows Removed by Filter":0.0,"Schema":"public"}],"Relation Name":"items","Schema":"public"}}]
 item	label	hidden
 7	edit	f
 8	back	t

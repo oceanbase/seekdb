@@ -15,3 +15,7 @@ values = { workspace = true }
 sql-types = { workspace = true }
 storage-row = { workspace = true }
 charset = { workspace = true }
+
+[[bench]]
+name = "row-key"
+harness = false

@@ -15,6 +15,6 @@ savepoint s;
 --error 42601
 insert into zero_tbl select returning old.*, new.*, *;
 rollback to s;
-insert into zero_tbl select returning ctid;
-delete from zero_tbl returning old.ctid,new.ctid,ctid;
+insert into zero_tbl select returning _rowid;
+delete from zero_tbl returning old._rowid,new._rowid,_rowid;
 rollback;

@@ -32,7 +32,7 @@ pub(crate) struct Writer<'a> {
     pub sequences: &'a std::cell::RefCell<catalog::SequenceSession>,
     pub notice: &'a dyn Fn(String),
     pub rows: row_store::RowWriter<'a, engine::StatementWrites<'a>>,
-    pub engine: &'a engine::StorageEngine,
+    pub engine: &'a engine::DatabaseStore,
     pub tx: &'a engine::Transaction,
     pub statement: &'a engine::Statement,
     pub(crate) references: super::references::References,
@@ -215,7 +215,7 @@ impl Writer<'_> {
         let mode = if let Some(assigned) = updated {
             let ids = leaf.leaf_ids(assigned)?;
             let writes = |slot: usize| ids.contains(&leaf.codec().columns()[slot].id);
-            if writes(leaf.codec().primary_slot()) || leaf.leaf()?.indexes.iter()
+            if leaf.codec().primary_slots().iter().copied().any(writes) || leaf.leaf()?.indexes.iter()
                 .filter(|i| i.unique && i.predicate.is_none())
                 .filter_map(|i| leaf.unique_key(i.tablet)?.1)
                 .any(|slots| slots.iter().copied().any(writes))
@@ -246,7 +246,7 @@ impl Writer<'_> {
             details: Default::default(),
             date_style: self.date_style,
             sequences: self.sequences,
-            rows: self.rows,
+            rows: row_store::RowWriter::new(self.engine.statement_writes(self.tx, self.statement)),
             engine: self.engine,
             tx: self.tx,
             statement: self.statement,
@@ -450,7 +450,7 @@ impl StatementRows<'_, '_> {
         self.writer.session.commands.borrow_mut().insert(storage, &physical_key)?;
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
-        let written = WrittenRow { image: &image, key: physical_key, replaces_own: false };
+        let written = WrittenRow { image: &image, key: &physical_key, replaces_own: false };
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, None, Some(written))?;
         self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image))?;
         self.writer.queue_after_row(storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
@@ -459,7 +459,7 @@ impl StatementRows<'_, '_> {
                 check_routed_tuple(storage)?;
             }
             let mut values = image.into_owned();
-            if super::has_heap_locator(target) {
+            if target.has_rowid() && super::has_heap_locator(storage) {
                 values[0] = ScalarValue::bigint(row_store::LocatorBitmap::locator(&physical_key)?);
             }
             if self.writer.return_images {
@@ -572,7 +572,7 @@ impl crate::write::DeleteRuleJoin {
     fn visit<const TRACK: bool>(
         &self, storage: &Relation, engine: &engine::StorageEngine, snapshot: &engine::Snapshot,
         control: executor::ExecContext<'_>,
-        probe_bound: impl Fn(&row_store::UniqueProbe, i64) -> error::Result<Option<ScanBounds>>,
+        probe_bound: impl Fn(&row_store::UniqueProbe, i64) -> error::Result<Option<row_store::RowKey>>,
         mut consume: impl FnMut(Row) -> error::Result<()>, counts: &mut crate::write::RuleMetrics,
     ) -> error::Result<()> {
         let key = |row: &Row| -> error::Result<Option<i64>> {
@@ -614,11 +614,14 @@ impl crate::write::DeleteRuleJoin {
         };
         let bounds = || match index {
             Some((_, probe)) => probe_bound(probe, *value),
-            None => Ok(Some(ScanBounds::Full)),
+            None => Ok(Some(row_store::RowKey::new())),
         };
+        fn selection(key: &[u8]) -> ScanBounds<'_> {
+            if key.is_empty() { ScanBounds::Full } else { ScanBounds::Encoded(key) }
+        }
         let Some(outer) = bounds()? else { return Ok(()) };
         let read = engine.read(storage.leaf()?.base.tablet, snapshot, None)?;
-        let mut targets = scan(storage, storage, &read, outer)?;
+        let mut targets = scan(storage, storage, &read, selection(&outer))?;
         while let Some(target) = targets.advance()? {
             control.check()?;
             if key(&target)? != Some(*value) {
@@ -627,7 +630,7 @@ impl crate::write::DeleteRuleJoin {
             }
             if TRACK { counts.target.rows += 1; counts.original.loops += 1; }
             let Some(inner) = bounds()? else { continue };
-            let mut originals = scan(storage, storage, &read, inner)?;
+            let mut originals = scan(storage, storage, &read, selection(&inner))?;
             while let Some(old) = originals.advance()? {
                 control.check()?;
                 if key(&old)? == Some(*value) {
@@ -684,12 +687,12 @@ impl StatementWriter for StatementRows<'_, '_> {
         } else {
             self.writer.snapshot
         };
-        let probe_bound = |probe: &row_store::UniqueProbe, value: i64| -> error::Result<Option<ScanBounds>> {
+        let probe_bound = |probe: &row_store::UniqueProbe, value: i64| -> error::Result<Option<row_store::RowKey>> {
             let index = self.writer.engine.read(probe.tablet, snapshot, None)?;
             let value = probe.key(&[ScalarValue::bigint(value)])?;
             let Some(row) = index.get_many(&[&value])?.pop().flatten() else { return Ok(None) };
             let locator = probe.locator(storage.leaf()?.base.tablet, &value, &row.value)?;
-            Ok(Some(ScanBounds::PrimaryKey(row_store::LocatorBitmap::locator(locator)?)))
+            Ok(Some(row_store::RowKey::from_slice(locator)))
         };
         if let Some((join, control)) = self.delete_join {
             let mut counts = crate::write::RuleMetrics::default();
@@ -701,11 +704,13 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             return join.visit::<false>(storage, self.writer.engine, snapshot, control, probe_bound, consume, &mut counts);
         }
+        let probed;
         let mut selection = selection;
         if let Some(key) = self.delete_key {
             if let Some((_, probe)) = key.index(storage) {
                 let Some(bounds) = probe_bound(&probe, key.value)? else { return Ok(()) };
-                selection = bounds;
+                probed = bounds;
+                selection = ScanBounds::Encoded(&probed);
             }
         }
         for (slot, leaf) in storage.leaves().iter().enumerate() {
@@ -742,6 +747,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         }
     }
 
+    fn prepare_insert(&mut self, storage: &Relation, rows: usize) -> error::Result<()> {
+        if !storage.is_temporary() && !storage.is_partitioned() && super::has_heap_locator(storage) {
+            self.writer.rows.reserve_hidden_ids(storage.leaf()?.base.tablet, rows)?;
+        }
+        Ok(())
+    }
+
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> error::Result<bool> {
         if self.writer.filter_statement(&[], row)? { return Ok(false); }
@@ -771,10 +783,9 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.reserve_old_key(storage, &values)?;
         let old_xmin = if self.writer.return_old_xmin {
             let leaf = storage.leaf()?;
-            let key = values[leaf.codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
-                .ok_or_else(sql_error::invalid_row)?;
+            let key = row_store::row_key(&leaf.codec, &values)?;
             let read = self.writer.engine.read(leaf.base.tablet, self.writer.snapshot, Some(&[storage_row::Layout::WRITER_XID]))?;
-            let mut cursor = row_store::scan(&leaf.codec, &read, Some(key), Some(key))?;
+            let mut cursor = scan(storage, storage, &read, ScanBounds::Encoded(&key))?;
             cursor.advance_with_writer()?.and_then(|(_, writer)| writer)
         } else {
             None
@@ -886,8 +897,10 @@ impl StatementWriter for StatementRows<'_, '_> {
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
         // A key-share holder allows non-key changes. Use final values
         // after BEFORE triggers and stored generated columns.
-        let primary = source.codec().primary_slot();
-        if !moved && (before[primary] != after[primary]
+        let codec = source.codec();
+        let changed = !moved && codec.primary_slots().iter().any(|&i| before[i] != after[i])
+            && row_store::row_key(codec, before)? != row_store::row_key(codec, after)?;
+        if !moved && (changed
             || source.leaf()?.indexes.iter().filter(|i| i.unique && i.predicate.is_none())
                 .filter_map(|i| source.unique_key(i.tablet)?.1)
                 .any(|slots| slots.iter().any(|&slot| before[slot] != after[slot])))
@@ -925,20 +938,24 @@ impl StatementWriter for StatementRows<'_, '_> {
                 catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), estimate(before)?, estimate(after)?)?;
             self.writer.trigger_checks.catalog_changed = true;
             row_store::row_key(codec, before)?
-        } else if moved || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()] {
+        } else if moved || changed {
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
             self.writer.rows.insert_returning_key(dest.leaf()?, after, place.as_ref().map(|f| f as &_))
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?
         } else {
-            self.writer.rows.update(source.leaf()?, before, after, assigned, place.as_ref().map(|f| f as &_))
+            self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
         };
         {
             let mut commands = self.writer.session.commands.borrow_mut();
             commands.retire(source, before)?;
-            commands.insert(dest, &physical_key)?;
+            if moved || changed {
+                commands.insert(dest, &physical_key)?;
+            } else {
+                commands.replace(dest, &physical_key)?;
+            }
         }
-        let written = WrittenRow { image: &image, key: physical_key, replaces_own };
+        let written = WrittenRow { image: &image, key: &physical_key, replaces_own };
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, dest, moved.then_some(storage.oid()), Some(old), Some(written))?;
         self.check_view(dest, after)?;
         self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image))?;
@@ -952,7 +969,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 check_routed_tuple(dest)?;
             }
             let mut values = image.to_vec();
-            if super::has_heap_locator(storage) {
+            if storage.has_rowid() {
                 values[0] = ScalarValue::bigint(row_store::LocatorBitmap::locator(&physical_key)?);
             }
             if self.writer.return_images {

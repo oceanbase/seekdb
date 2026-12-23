@@ -82,7 +82,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     let Node::Sample {
         input,
-        tid,
         block,
         percent,
         seed: Some(seed),
@@ -118,7 +117,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         .map(|[(l, _), (r, _)]| {
             let sample = Node::Sample {
                 input: Box::new(outer_node(Inner::Table(r))),
-                tid: *tid,
                 block: *block,
                 percent: percent.clone(),
                 seed: Some(seed.clone()),

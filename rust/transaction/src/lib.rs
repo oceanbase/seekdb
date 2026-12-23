@@ -19,6 +19,8 @@ mod change_stream;
 mod checkpoint;
 use storage_row as column_row;
 mod log;
+mod metadata;
+pub use metadata::MetadataKey;
 mod redo;
 pub use mvcc::TabletMemory;
 mod mvcc;

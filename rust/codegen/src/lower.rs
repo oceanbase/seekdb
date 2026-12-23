@@ -59,6 +59,12 @@ pub struct LoweredQuery<'sql, T, I> {
     pub output_columns: Vec<query::TargetEntry<'sql>>,
 }
 
+/// Before projection, the key may span nonadjacent columns of a join.
+pub(super) struct LockInput {
+    pub source: executor::plan::LockSource,
+    pub components: Vec<(usize, SqlType)>,
+}
+
 #[derive(Default)]
 pub(super) struct ProjectionSpec<'sql> {
     pub final_outputs: Vec<usize>,
@@ -90,7 +96,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub window_presorted: bool,
     pub target_observer: Option<super::query::TargetObserver>,
     pub presort_aggregates: bool,
-    pub lock: Option<(Vec<executor::plan::RowMark>, executor::plan::LockPolicy)>,
+    pub lock: Option<(Vec<LockInput>, executor::plan::LockPolicy)>,
 }
 
 impl<'sql> ProjectionSpec<'sql> {
@@ -198,6 +204,7 @@ fn visit_group_inputs<'a>(
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     match access {
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
+        AccessStrategy::Point(args) => ScanAccess::Table(PrimaryScan::Point(args)),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
         AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::ParallelRanges(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
         AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
@@ -1342,14 +1349,17 @@ pub(super) fn project_with_probes<'sql, T, I>(
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
     // Preserve physical identity through ORDER BY, even for a hidden row key.
-    let lock = query.lock.map(|(mut marks, policy)| {
-        for mark in &mut marks {
-            let key = std::mem::replace(&mut mark.slot, slots.len());
-            slots.push(scalar::PhysicalExpr::input(scalar::InputSlot(key), Oid::INT8.sql_type()));
-            columns.push(ColumnDesc::new(Oid::INT8.sql_type(), false));
-        }
+    let lock = query.lock.map(|(inputs, policy)| {
+        let marks = inputs.into_iter().map(|key| {
+            let start = slots.len();
+            for (slot, ty) in key.components {
+                slots.push(scalar::PhysicalExpr::input(scalar::InputSlot(slot), ty.clone()));
+                columns.push(ColumnDesc::new(ty, false));
+            }
+            executor::plan::RowMark { source: key.source, slots: start..slots.len() }
+        }).collect();
         has_hidden_columns = true;
-        (marks.into_boxed_slice(), policy)
+        (marks, policy)
     });
     // Expand all set targets together. A set that provides a sort key
     // forces the expansion below Sort; otherwise sort the input rows first.

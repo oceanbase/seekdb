@@ -213,26 +213,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         schema: &catalog_types::native_table::VersionedColumns,
     ) -> error::Result<Vec<(u64, catalog::SequenceCounter)>> {
-        let count = schema
-            .columns
-            .iter()
-            .filter(|column| {
-                column.lifetime.contains(schema.generation)
-                    && column
-                        .definition
-                        .identity
-                        .as_ref()
-                        .is_some_and(|identity| identity.sequence == catalog::Oid::INVALID)
-            })
-            .count();
-        if count == 0 {
+        if !schema.columns.iter().any(|column| {
+            column.lifetime.contains(schema.generation)
+                && column.definition.identity.as_ref()
+                    .is_some_and(|identity| identity.sequence == catalog::Oid::INVALID)
+        }) {
             return Ok(Vec::new());
         }
-        self.with_catalog(|catalog| {
-            let tablets = catalog.new_tablets(count)?;
-            self.storage.stage_roots(&tablets)?;
-            Ok(catalog.stage_identity_sequences(name, schema, &tablets)?)
-        })
+        self.with_catalog(|catalog| Ok(catalog.stage_identity_sequences(name, schema)?))
     }
 
     pub fn drop_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
@@ -372,9 +360,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub(super) fn apply_persistence(&self, change: catalog::PersistenceChange) -> error::Result<()> {
-        for sequence in change.sequences {
-            self.install_counter(sequence)?;
-        }
         if let Some((tablet, revision)) = change.table {
             self.storage
                 .stage_revision(tablet, revision)?;
@@ -401,9 +386,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             for &oid in &targets.triggers {
                 fire(oid, true)?;
             }
-            for sequence in catalog.restart_truncated_sequences(&mut targets)? {
-                self.install_counter(sequence)?;
-            }
+            catalog.restart_truncated_sequences(&mut targets)?;
             for mut edit in targets.tables {
                 let table = edit.table();
                 let old = table.tablets().collect::<Vec<_>>();
@@ -422,6 +405,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn reset_unlogged_sequence(&self, name: TableName<'_>) -> error::Result<()> {
-        self.execute(|catalog| self.install_counter(catalog.reset_unlogged_sequence(name)?))
+        self.execute(|catalog| Ok(catalog.reset_unlogged_sequence(name)?))
     }
 }

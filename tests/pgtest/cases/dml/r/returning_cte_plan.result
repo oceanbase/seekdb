@@ -5,9 +5,9 @@ Update on pg_temp.accounts
     ->  Update on pg_temp.charges
           Output: prior.id
           ->  Seq Scan on pg_temp.charges
-                Output: (charges.amount + 1), charges.ctid
+                Output: (charges.amount + 1), charges._rowid
   ->  Seq Scan on pg_temp.accounts
-        Output: (accounts.balance + 1), accounts.ctid
+        Output: (accounts.balance + 1), accounts._rowid
   SubPlan expr_1
     ->  Aggregate
           Output: count(*)
@@ -27,9 +27,9 @@ Update on pg_temp.accounts
     ->  Update on pg_temp.charges
           Output: prior.id, prior.amount
           ->  Seq Scan on pg_temp.charges
-                Output: (charges.amount + 1), charges.ctid
+                Output: (charges.amount + 1), charges._rowid
   ->  Seq Scan on pg_temp.accounts
-        Output: (accounts.balance + 1), accounts.ctid
+        Output: (accounts.balance + 1), accounts._rowid
   SubPlan expr_1
     ->  Aggregate
           Output: count(*)

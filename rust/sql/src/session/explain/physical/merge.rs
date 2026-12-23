@@ -170,8 +170,8 @@ impl Plan {
             if partitioned && !leaves.is_empty() {
                 fields.push(format!("{range}.tableoid"));
             }
-            fields.push(format!("{range}.ctid"));
-            output.extend_from_slice(&fields[side.required.len()..]);
+            extend_fields(&mut fields, row_identity(&side.table, &range)?);
+            extend_fields(&mut output, fields[side.required.len()..].iter().cloned());
         }
         let context = Access {
             base: access,
@@ -203,6 +203,7 @@ impl Plan {
             let filters = expressions::predicates(&context, &side.filters, &slots, None)
                 .ok_or_else(sql_error::unsupported)?;
             let op = Operator::Scan {
+                path: TablePath::Sequential,
                 name: leaf.name.clone(),
                 alias,
                 index: None,

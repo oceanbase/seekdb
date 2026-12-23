@@ -9,6 +9,11 @@ EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, CO
 EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where j @@ '$.v == null' limit 1;
 EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where j @@ '$.v == null' and id < 3;
 EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where id < 3 and j @@ '$.v == null';
+-- Keep the GIN recheck and filter counters observable without a primary key range.
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where (id + 0) > 1 and j->'array' ? 'a';
+EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) select id from jdocs where (id + 0) > 1 and j->'array' ? 'a';
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where j @@ '$.v == null' and (id + 0) < 3;
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select id from jdocs where (id + 0) < 3 and j @@ '$.v == null';
 explain (costs off) select count(*) from jdocs where j @@ '$.v == null';
 explain (costs off) select count(*) from jdocs where j @? '$.v ? (@ == null)';
 explain (costs off) select id from jdocs where j->'array' ? 'a';

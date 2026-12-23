@@ -22,12 +22,25 @@ use super::{
 
 impl Engine {
     pub fn begin_statement(&self, tx: &Transaction) -> Result<Statement> {
+        self.begin_statement_with(tx, |state| self.snapshot_locked(state, Some(tx)))
+    }
+
+    /// For internal catalog changes serialized by the object's DDL lock.
+    /// A reservation may have committed independently of the SQL snapshot.
+    /// Check intervening writers against the same view as the catalog lookup.
+    pub fn begin_catalog_statement(&self, tx: &Transaction) -> Result<Statement> {
+        self.begin_statement_with(tx, |state| self.catalog_snapshot_locked(state, tx))
+    }
+
+    fn begin_statement_with(
+        &self, tx: &Transaction, snapshot: impl FnOnce(&State) -> Result<Snapshot>,
+    ) -> Result<Statement> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
         let state = self.reader.state.read().unwrap();
         state.running()?;
         self.pin_transaction_snapshot(&state, tx)?;
-        let mut snapshot = self.snapshot_locked(&state, Some(tx))?;
+        let mut snapshot = snapshot(&state)?;
         let boundary = self.create_savepoint(&state, tx, None)?;
         snapshot.statement = Some(boundary.index);
         Ok(Statement { snapshot, boundary, temporary: Default::default() })

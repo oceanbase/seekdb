@@ -391,14 +391,14 @@ impl Returning {
                 guard_query_records(&mut analyzed.query, 0, &versions);
             }
         }
-        slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN, catalog::CTID_COLUMN]);
+        slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN]);
         let image_start = slots.len();
         if !images.is_empty() {
             // The final two slots distinguish an absent image from a row
             // whose user columns all happen to be NULL.
-            // Keep tableoid and ctid for each version separately. An
-            // UPDATE can move a tuple to another partition.
-            slots.resize(image_start + image_width * 2 + 6, 0);
+            // The row images already include the hidden key when present.
+            // Keep a tableoid per image because UPDATE may move partitions.
+            slots.resize(image_start + image_width * 2 + 4, 0);
         }
         let target_width = slots.len();
         let mut needs_xmin = false;
@@ -533,8 +533,7 @@ impl Returning {
                         if let Some(version) = version(alias) {
                             let id = var.catalog_id()?.0;
                             let slot = match id {
-                                catalog::TABLE_OID_COLUMN => target_width - 6 + version * 2,
-                                catalog::CTID_COLUMN => target_width - 5 + version * 2,
+                                catalog::TABLE_OID_COLUMN => target_width - 4 + version,
                                 _ => image_start + version * image_width + slots[..image_width].iter().position(|slot| *slot == id)?,
                             };
                             var.relation = query::RelationIndex(0);
@@ -882,7 +881,7 @@ impl WritePlan {
             }
             table.catalog.schema = parent.schema_name.as_bytes().to_vec();
             if locator {
-                table.catalog.columns.push(crate::rows::heap_locator(&member).ok_or_else(sql_error::unsupported)?);
+                table.bind_heap_locator(crate::rows::heap_locator(&member).ok_or_else(sql_error::unsupported)?);
             }
             table.views = root.views.clone();
             if let Some(first) = table.views.first_mut() {
@@ -934,6 +933,16 @@ impl WritePlan {
             .map_err(|err| crate::write::locate_target(target, err))?;
         if target.only && table.views.is_empty() { family.clear(); }
         for (column, value) in write.node.update_assignments() {
+            // The generated single-row mutation below uses a private name
+            // for the target key. Diagnose user assignments before renaming it.
+            if !table.via_view && matches!(column.column_path(), Some([name])
+                if name.as_text() == catalog_types::ROWID_NAME.as_bytes()
+                    && table.catalog.columns.iter().any(|c|
+                        c.id == catalog_types::ROWID_COLUMN && c.name == name.as_text()
+                            && c.visibility == catalog_types::ColumnVisibility::Hidden))
+            {
+                return Err(crate::write::read_only_rowid());
+            }
             if value.wildcard_path().is_some() {
                 let Some([name]) = column.column_path() else { continue };
                 let Some(field) = table.catalog.columns.iter().find(|c| c.name == name.as_text()) else { continue };
@@ -962,16 +971,45 @@ impl WritePlan {
         }
         let relation;
         let mut partitioned = false;
+        let private_names;
         let (key, nulls_not_distinct, locator) = match &table.handle {
             ModifyTarget::View(_) => (vec![], false, None),
             ModifyTarget::Table(id) => {
                 relation = access.resolve(id)?;
                 partitioned = relation.is_partitioned();
                 if let Some(column) = crate::rows::heap_locator(&relation) {
-                    table.catalog.columns.push(column.clone());
+                    table.bind_heap_locator(column.clone());
                     let mut field = column.clone();
                     for layer in &mut table.views { field = layer.add_locator(field); }
-                    (vec![crate::rows::HEAP_LOCATOR], false, Some(column))
+                    (vec![crate::rows::HEAP_LOCATOR], false, Some(vec![column]))
+                } else if !table.views.is_empty() && relation.primary_name.is_some() {
+                    // The view may rename or omit the primary key. Carry it
+                    // through private target projections at every view layer.
+                    let codec = relation.codec();
+                    let columns = codec.primary_slots().iter()
+                        .map(|&slot| codec.columns()[slot].clone()).collect::<Vec<_>>();
+                    private_names = columns.iter().map(|column| {
+                        let name = format!("\0row_key_{}", column.id);
+                        let mut field = column.clone();
+                        field.name = name.as_bytes().to_vec();
+                        field.visibility = catalog_types::ColumnVisibility::Hidden;
+                        for layer in &mut table.views { field = layer.add_locator(field); }
+                        name
+                    }).collect::<Vec<_>>();
+                    (private_names.iter().map(String::as_str).collect(), false, Some(columns))
+                } else if partitioned {
+                    // Parent keys include the partition columns. A virtual
+                    // locator would compare equal for all clustered leaves.
+                    let fields = relation.codec().columns();
+                    let available = fields.iter().filter(|field| field.not_null_for_read)
+                        .map(|field| field.id).collect::<Vec<_>>();
+                    let ids = access.resolver()?.grouping_key(relation.oid(), false, &available)?
+                        .ok_or_else(sql_error::unsupported)?;
+                    let columns = ids.iter().map(|id| fields.iter().find(|field| field.id == *id)
+                        .cloned().ok_or_else(sql_error::invalid_row)).collect::<error::Result<Vec<_>>>()?;
+                    private_names = columns.iter().map(|column| String::from_utf8(column.name.clone()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    (private_names.iter().map(String::as_str).collect(), false, Some(columns))
                 } else {
                     let (key, nulls) = write_key(&relation)?;
                     (key, nulls, None)
@@ -1005,7 +1043,7 @@ impl WritePlan {
         input: crate::QuerySource<'_>,
         types: binding::state::Parameters<'_>,
         key_width: usize,
-        locator: Option<(catalog_types::Column, bool)>,
+        locator: Option<(Vec<catalog_types::Column>, bool)>,
         returning: Option<crate::QuerySource<'_>>,
         missing_source: bool,
         capture: Option<&mut merge::Capture>,
@@ -1026,10 +1064,12 @@ impl WritePlan {
                 analyzed = next;
             }
         }
-        if let Some((column, _)) = &locator {
-            analyzed.query.projection[0].sql_type = Some(column.column_type.sql_type.clone());
+        if let Some((columns, _)) = &locator {
+            for (projection, column) in analyzed.query.projection.iter_mut().zip(columns) {
+                projection.sql_type = Some(column.column_type.sql_type.clone());
+            }
         }
-        analyzed.write_input = locator.map(|(column, inherited)| WriteInput::Heap { column, inherited });
+        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited });
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,
@@ -1310,7 +1350,7 @@ fn write_key(table: &catalog::Relation) -> error::Result<(Vec<&str>, bool)> {
     let leaf = table.leaf()?;
     // Nullable components identify one row only when the index enforces
     // NULLS NOT DISTINCT and the write uses the same equality semantics.
-    let keys = std::iter::once((vec![leaf.codec.primary_slot()], false)).chain(leaf.indexes.iter()
+    let keys = std::iter::once((leaf.codec.primary_slots().to_vec(), false)).chain(leaf.indexes.iter()
         .filter(|index| index.unique && index.predicate.is_none())
         .filter_map(|index| Some((table.unique_key(index.tablet)?.1?, index.nulls_not_distinct))));
     for (key, nulls_not_distinct) in keys {
@@ -2031,14 +2071,12 @@ impl Session {
                         if !present {
                             // An absent version has the exact same slot layout
                             // as the target including the system attributes.
-                            let extra = usize::from(crate::rows::has_heap_locator(table))
-                                * (1 + 2 * usize::from(table.is_temporary()));
+                            let extra = 2 * usize::from(table.is_temporary() && crate::rows::has_heap_locator(table));
                             combined.resize(combined.len() + width + 3 + extra, ScalarValue::NULL);
                             return Ok(());
                         }
                         let mut row = values.get(offset..offset + width).ok_or_else(sql_error::invalid_row)?.to_vec();
-                        crate::rows::append_system_columns(table, &mut row)?;
-                        row[width] = ScalarValue::bigint(relation.into());
+                        row.push(ScalarValue::bigint(relation.into()));
                         row.push(xmin.clone());
                         if table.is_temporary() && crate::rows::has_heap_locator(table) {
                             let word = crate::rows::command_word(access.commands, table, &row)?;
@@ -2071,26 +2109,13 @@ impl Session {
                     let slot = width + 1;
                     values.insert(slot, xmin);
                     values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
-                    let tid = |row: &[ScalarValue]| -> error::Result<ScalarValue> {
-                        if matches!(destination, Target::Table(table) if crate::rows::has_heap_locator(table))
-                            && row.first().is_some_and(|value| !value.is_null())
-                        {
-                            Ok(ScalarValue::bigint(crate::rows::heap_tid(row).map_err(|_| sql_error::invalid_row())?))
-                        } else {
-                            Ok(ScalarValue::NULL)
-                        }
-                    };
-                    values.insert(slot + 2, tid(&values[..width])?);
                     if !output.versions.is_empty() {
-                        let start = slot + 3;
-                        let versions = start + width * 2;
-                        let old_tid = tid(&values[start..start + width])?;
-                        let new_tid = tid(&values[start + width..versions])?;
+                        let versions = slot + 2 + width * 2;
                         values.splice(versions..versions, [
-                            ScalarValue::bigint(old_table.into()), old_tid,
-                            ScalarValue::bigint(leaf.into()), new_tid,
+                            ScalarValue::bigint(old_table.into()),
+                            ScalarValue::bigint(leaf.into()),
                         ]);
-                        let flags = versions + 4;
+                        let flags = versions + 2;
                         let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
                         values.insert(flags, present(!matches!(action, catalog::TriggerEvent::Insert)));
                         values.insert(flags + 1, present(!matches!(action, catalog::TriggerEvent::Delete)));
@@ -2170,6 +2195,7 @@ impl Session {
             let mut pending = crate::rows::DeferredChecks::default();
             let changes = std::cell::RefCell::default();
             let mut read_version = None;
+            let command_mark = self.commands.borrow().mark();
             let attempt = self.activity.constraints.attempt(|| {
                 let mut access = self.access_for(Some(&txn), Some(&statement))?;
                 read_version = Some(access.snapshot.version());
@@ -2178,6 +2204,9 @@ impl Session {
                 let mut writer = self.statement_writer(&access, &notice, can_rebind)?;
                 operation(self, &access, &mut writer, control, &mut pending)
             });
+            if attempt.is_err() {
+                self.commands.get_mut().restore(command_mark);
+            }
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
@@ -2261,15 +2290,18 @@ impl Session {
             let keep = match ready.and_then(|actions| self.apply_on_commit(&txn, &actions)) {
                 Ok(keep) => keep,
                 Err(error) => {
+                    self.commands.get_mut().finish(false);
                     let _ = engine.abort(&txn);
                     return Err(error);
                 }
             };
             let settings = successful_settings.as_deref().unwrap_or(&self.settings);
             if let Err(error) = self.commit_transaction(&txn, settings) {
+                self.commands.get_mut().finish(false);
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }
+            self.commands.get_mut().finish(true);
             self.delete_rows = keep;
         } else if implicit
             || finish_failed
@@ -2287,6 +2319,7 @@ impl Session {
                     )
             })
         {
+            self.commands.get_mut().finish(false);
             if let Err(error) = engine.abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);

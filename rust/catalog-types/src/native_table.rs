@@ -43,11 +43,11 @@ pub struct VersionedColumns {
 }
 
 /// Reserved physical locator for a table with no declared primary key.
-/// It never receives a SQL attribute number.
+/// Its system attribute number does not consume a user column position.
 pub fn row_id() -> ColumnDefinition {
     let mut id = ColumnDefinition::for_create(
-        1,
-        b"__rowid".to_vec(),
+        crate::ROWID_COLUMN as i64,
+        crate::ROWID_NAME.as_bytes().to_vec(),
         ColumnKind::Signed(IntegerWidth::I64),
         8,
         1,
@@ -59,20 +59,29 @@ pub fn row_id() -> ColumnDefinition {
 
 impl VersionedColumns {
     /// SQL attribute number and column of the live declared primary key.
-    /// A physical row locator never has an attribute number.
+    /// Exclude system attributes from user column numbering.
     pub fn primary_key(&self) -> Option<(usize, &VersionedColumn)> {
         self.columns.iter().filter(|c| c.definition.visible).enumerate()
             .find(|(_, c)| c.lifetime.contains(self.generation) && c.definition.key_position == 1)
             .map(|(slot, column)| (slot + 1, column))
     }
 
+    /// Live SQL columns in primary key order, retaining SQL attribute numbers.
+    pub fn primary_columns(&self) -> Vec<(usize, &VersionedColumn)> {
+        let mut columns: Vec<_> = self.columns.iter().filter(|c| c.definition.visible)
+            .enumerate().filter(|(_, c)| c.lifetime.contains(self.generation) && c.definition.key_position > 0)
+            .map(|(slot, column)| (slot + 1, column)).collect();
+        columns.sort_unstable_by_key(|(_, c)| c.definition.key_position);
+        columns
+    }
+
     /// Replace the declared key with a physical locator without changing
     /// the attribute numbers or nullability of surviving SQL columns.
     pub fn use_row_id(&mut self) -> Result<(), InvalidDefinition> {
-        let key = self.columns.iter_mut()
-            .find(|c| c.definition.visible && c.definition.key_position == 1)
-            .ok_or(InvalidDefinition)?;
-        key.definition.key_position = 0;
+        self.primary_key().ok_or(InvalidDefinition)?;
+        for column in &mut self.columns {
+            column.definition.key_position = 0;
+        }
         self.columns.insert(0, VersionedColumn {
             definition: row_id(),
             lifetime: ColumnLifetime { added: 0, dropped: None },

@@ -21,7 +21,7 @@ use sql_types::{ColumnDesc, RowLayout};
 use sql_types::{IntegerWidth, SqlType};
 use values::{Row, ScalarValue, ScalarValueView};
 
-use super::Error;
+use super::{decode_signed, key, Error, KeyFormat, KeyOrder, RowKey};
 
 struct TableLayout {
     layout: RowLayout,
@@ -31,7 +31,9 @@ struct TableLayout {
 
 /// Column layout and value encoding independent of relation and tablet identity.
 pub struct RowCodec {
-    primary_slot: usize,
+    primary_slots: Box<[usize]>,
+    record_types: Box<[(usize, std::sync::Arc<[sql_types::Oid]>)]>,
+    compact_primary: bool,
     virtual_slots: Vec<usize>,
     layout: RowLayout,
     columns: Vec<Column>,
@@ -48,12 +50,17 @@ impl RowCodec {
             .enumerate()
             .filter_map(|(slot, c)| c.definition.storage.virtual_only.then_some(slot))
             .collect();
-        let primary_slot = schema
-            .columns
-            .iter()
+        let mut ordered = schema.columns.iter()
             .filter(|c| c.lifetime.contains(schema.generation))
-            .position(|c| c.definition.key_position == 1)
-            .ok_or(Error::Unsupported)?;
+            .enumerate()
+            .filter_map(|(slot, c)| (c.definition.key_position > 0)
+                .then_some((c.definition.key_position, slot)))
+            .collect::<Vec<_>>();
+        ordered.sort_unstable();
+        let primary_slots = ordered.into_iter().map(|(_, slot)| slot).collect::<Box<[_]>>();
+        if primary_slots.is_empty() {
+            return Err(Error::Unsupported);
+        }
         let (
             TableLayout {
                 layout,
@@ -63,7 +70,10 @@ impl RowCodec {
             physical,
         ) = Self::versioned_layout(schema)?;
         Ok(Self {
-            primary_slot,
+            compact_primary: primary_slots.len() == 1
+                && columns[primary_slots[0]].column_type.sql_type.base_type().is_signed_integer(),
+            primary_slots,
+            record_types: Box::default(),
             virtual_slots,
             layout,
             columns,
@@ -71,6 +81,24 @@ impl RowCodec {
             physical,
             toast,
         })
+    }
+
+    /// Named records carry an OID in the scalar SQL type. Resolve member
+    /// comparisons from the same snapshot as the table and indexes.
+    pub fn bind_record_columns(&mut self, records: &[(usize, Vec<SqlType>)]) {
+        self.record_types = records.iter().map(|(slot, fields)| {
+            (*slot, fields.iter().map(|field| field.base_type().oid()).collect())
+        }).collect();
+    }
+
+    pub fn column_format(&self, slot: usize, order: KeyOrder) -> Result<KeyFormat, Error> {
+        let ty = &self.columns.get(slot).ok_or(Error::InvalidRow)?.column_type.sql_type;
+        if !self.record_types.is_empty() && ty.base_type().domain_array_storage().is_none()
+            && (ty.base_type().is_composite() || ty.base_type().record_element().is_some()) {
+            let (_, types) = self.record_types.iter().find(|(s, _)| *s == slot).ok_or(Error::InvalidRow)?;
+            return Ok(KeyFormat::record(types.clone(), ty.base_type().record_element().is_some(), order));
+        }
+        Ok(KeyFormat::new(ty, order))
     }
 
     pub fn set_toast_target(&mut self, target: usize) {
@@ -87,6 +115,9 @@ impl RowCodec {
 
     pub fn heap_bytes(&self) -> usize {
         self.layout.heap_bytes() + self.toast.heap_bytes()
+            + std::mem::size_of_val(&*self.primary_slots)
+            + std::mem::size_of_val(&*self.record_types)
+            + self.record_types.iter().map(|(_, fields)| std::mem::size_of_val(&**fields)).sum::<usize>()
             + self.virtual_slots.capacity() * size_of::<usize>()
             + self.columns.capacity() * size_of::<Column>()
             + self
@@ -125,7 +156,7 @@ impl RowCodec {
         }
         let ids = slots
             .iter()
-            .filter(|&&slot| slot != self.primary_slot() && !self.is_virtual(slot))
+            .filter(|&&slot| !self.key_only(slot) && !self.is_virtual(slot))
             .map(|&slot| {
                 u32::try_from(self.columns().get(slot).ok_or(Error::InvalidRow)?.id)
                     .map_err(|_| Error::InvalidRow)
@@ -142,21 +173,88 @@ impl RowCodec {
             && slots
                 .iter()
                 .copied()
-                .filter(|&s| s != self.primary_slot)
-                .eq((0..width).filter(|&s| s != self.primary_slot))
+                .filter(|&s| !self.key_only(s))
+                .eq((0..width).filter(|&s| !self.key_only(s)))
     }
 
     pub fn default_value(&self, slot: usize) -> Option<&ScalarValue> {
         self.defaults.get(slot)?.as_ref()
     }
 
+    /// The first key column. Only compact_primary() guarantees it is the full locator.
     pub fn primary_slot(&self) -> usize {
-        self.primary_slot
+        self.primary_slots[0]
+    }
+
+    pub fn primary_slots(&self) -> &[usize] {
+        &self.primary_slots
+    }
+
+    pub fn compact_primary(&self) -> bool {
+        self.compact_primary
+    }
+
+    pub(crate) fn key_only(&self, slot: usize) -> bool {
+        self.primary_slots.contains(&slot) && (self.compact_primary
+            || !Self::primary_image(&self.columns[slot].column_type.sql_type))
+    }
+
+    fn primary_image(ty: &SqlType) -> bool {
+        KeyFormat::new(ty, KeyOrder::default()).needs_image()
     }
 
     pub fn max_primary_key(&self) -> Option<u64> {
-        let declaration = &self.layout.column(self.primary_slot)?.sql_type;
+        if !self.compact_primary { return None; }
+        let declaration = &self.layout.column(self.primary_slot())?.sql_type;
         declaration.integer_bounds()?.1.try_into().ok()
+    }
+
+    /// Values are in declared key order, independent of the table's column order.
+    /// A proper prefix can be used to form lexicographic range bounds.
+    pub fn encode_primary(&self, values: &[ScalarValue]) -> Result<RowKey, Error> {
+        if values.is_empty() || values.len() > self.primary_slots.len() {
+            return Err(Error::InvalidRow);
+        }
+        self.encode_components(self.primary_slots.iter().copied().zip(values))
+    }
+
+    fn encode_components<'a>(
+        &self, mut fields: impl Iterator<Item = (usize, &'a ScalarValue)>,
+    ) -> Result<RowKey, Error> {
+        if self.compact_primary {
+            let (slot, field) = fields.next().ok_or(Error::InvalidRow)?;
+            let n = field.as_i64().map_err(|_| Error::InvalidRow)?.ok_or(Error::NotNull { slot })?;
+            return Ok(RowKey::from_slice(&key(n)));
+        }
+        let mut bytes = Vec::with_capacity(16 * self.primary_slots.len());
+        for (slot, field) in fields {
+            if field.is_null() {
+                return Err(Error::NotNull { slot });
+            }
+            self.column_format(slot, KeyOrder::default())?.append(&mut bytes, field)?;
+        }
+        if bytes.len() > storage_row::MAX_ROW_BYTES { return Err(Error::RowTooLarge); }
+        Ok(RowKey::from_vec(bytes))
+    }
+
+    pub(crate) fn restore_primary(
+        &self, mut key: &[u8], values: &mut [ScalarValue],
+    ) -> Result<(), Error> {
+        if self.compact_primary {
+            let slot = self.primary_slot();
+            let value = ScalarValue::bigint(decode_signed(key)?);
+            value.validate_type(self.columns[slot].column_type.sql_type.base_type())
+                .map_err(|_| Error::InvalidRow)?;
+            values[slot] = value;
+            return Ok(());
+        }
+        for &slot in self.primary_slots() {
+            if key.first() != Some(&0) { return Err(Error::InvalidRow); }
+            let ty = &self.columns[slot].column_type.sql_type;
+            crate::keys::restore(&mut key, ty, &mut values[slot])?;
+        }
+        if !key.is_empty() { return Err(Error::InvalidRow); }
+        Ok(())
     }
 
     pub fn validate_layout(columns: &[ColumnDefinition]) -> Result<(), Error> {
@@ -174,7 +272,7 @@ impl RowCodec {
         if storage_type_for(sql_type) != Some(storage_type_for(&storage).ok_or(Error::Unsupported)?) {
             return Err(Error::Unsupported);
         }
-        Ok(ColumnDesc::new(sql_type.clone(), c.nullable && c.key_position != 1))
+        Ok(ColumnDesc::new(sql_type.clone(), c.nullable && c.key_position == 0))
     }
 
     /// Logical columns can be bound before any physical row layout is needed.
@@ -203,13 +301,12 @@ impl RowCodec {
         let mut typed = Vec::new();
         let mut metadata = Vec::new();
         let mut defaults = Vec::new();
-        let mut keys = 0;
+        let mut keys = Vec::new();
         for c in columns {
-            let key = c.key_position == 1;
-            keys += usize::from(key);
-            if !matches!(c.key_position, 0 | 1)
-                || (key && (c.storage.virtual_only
-                    || !matches!(c.data_type, ColumnKind::Signed(_) | ColumnKind::Boolean)))
+            if c.key_position > 0 {
+                keys.push(c.key_position);
+            }
+            if c.key_position < 0 || (c.key_position != 0 && c.storage.virtual_only)
                 || (c.generated && !c.storage.current_default_is_expression)
                 || c.storage.autoincrement
                 || c.storage.descending
@@ -227,7 +324,8 @@ impl RowCodec {
             defaults.push(default);
             metadata.push(column);
         }
-        if keys != 1 {
+        keys.sort_unstable();
+        if keys.is_empty() || !keys.into_iter().enumerate().all(|(i, pos)| pos == i as i64 + 1) {
             return Err(Error::Unsupported);
         }
         Ok(TableLayout {
@@ -253,15 +351,22 @@ impl RowCodec {
         }
     }
 
-    pub fn backfill_key(
+    /// Preserve the complete entry. A projection can intentionally emit
+    /// an empty payload or store a variable-length locator and an image.
+    pub fn backfill_entry(
         &self,
         column: u64,
         unique: bool,
         primary: &[u8],
         row: &[u8],
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<storage_row::IndexRow>, Error> {
         let row = self.decode(primary, row, None)?;
-        self.index_key(column, unique, primary, row.values())
+        let (encoding, parts) = self.column_key(column)?;
+        let index = crate::IndexTarget {
+            tablet: storage_row::TabletId(0), column, encoding, parts, unique,
+            predicate: None, nulls_not_distinct: false,
+        };
+        Ok(index.entries(self, primary, row.values())?.pop())
     }
 
     pub fn index_key(
@@ -377,6 +482,23 @@ impl RowCodec {
             let integer;
             let float;
             let sql_type = column.sql_type.base_type();
+            if self.primary_slots.contains(&slot) && !self.compact_primary {
+                if value.is_null() { return Err(Error::NotNull { slot }); }
+                let format = self.column_format(slot, KeyOrder::default())?;
+                if format.compact_image() {
+                    value.validate_type(sql_type).map_err(|_| Error::InvalidRow)?;
+                    let id = self.columns[slot].id;
+                    if assigned.is_none_or(|ids| ids.contains(&id)) {
+                        let mut image = RowKey::new();
+                        format.save(value, |bytes| image.extend_from_slice(bytes))?;
+                        encoded.push(u32::try_from(id).map_err(|_| Error::InvalidRow)?, Some(&image))
+                            .ok_or(Error::InvalidRow)?;
+                        size += storage_row::field_size(Some(&image));
+                        if size > storage_row::MAX_ROW_BYTES { return Err(Error::RowTooLarge); }
+                    }
+                    continue;
+                }
+            }
             let decimal;
             let bytes: Option<&[u8]> = match (
                 storage_type_for(sql_type).ok_or(Error::Unsupported)?,
@@ -430,7 +552,7 @@ impl RowCodec {
                 _ => return Err(Error::InvalidRow),
             };
             // The ordered primary key already travels with every mutation.
-            if slot == self.primary_slot {
+            if self.key_only(slot) {
                 continue;
             }
             let bytes = packed.get(slot).and_then(Option::as_deref).or(bytes);
@@ -463,44 +585,81 @@ impl RowCodec {
         row: &[u8],
         selected: Option<&[u32]>,
     ) -> Result<(Row, Option<u32>), Error> {
-        let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
-        let primary_type = &self
-            .layout
-            .column(self.primary_slot)
-            .ok_or(Error::InvalidRow)?
-            .sql_type;
-        let primary = ScalarValue::bigint((primary ^ (1 << 63)) as i64);
-        primary.validate_type(primary_type).map_err(|_| Error::InvalidRow)?;
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
-        values[self.primary_slot] = primary;
-        let writer = self.visit_values(row, selected, |slot, column, bytes| {
+        self.restore_primary(key, &mut values)?;
+        let writer = self.decode_fields(row, selected, &mut values)?;
+        Ok((Row::from_values(values), writer))
+    }
+
+    pub(crate) fn decode_fields(&self, row: &[u8], selected: Option<&[u32]>, values: &mut [ScalarValue])
+        -> Result<Option<u32>, Error>
+    {
+        self.visit_values(row, selected, |slot, column, bytes| {
+            if !self.compact_primary && self.primary_slots.contains(&slot)
+                && KeyFormat::new(&column.sql_type, KeyOrder::default()).compact_image() {
+                let mut residue = bytes?;
+                crate::keys::complete(&column.sql_type, &mut values[slot], &mut residue).ok()?;
+                return residue.is_empty().then_some(());
+            }
             values[slot] = match bytes.filter(|_| self.toast.applies(slot)) {
                 Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw)?,
                 None => decode_value(bytes, column)?,
             };
             Some(())
-        })?;
-        Ok((Row::from_values(values), writer))
+        })
     }
 
     /// PostgreSQL tuple width for the visible row image. The primary key
     /// travels separately in storage but occupies its declared heap slot.
-    pub fn heap_tuple_bytes(&self, image: &[u8]) -> Result<usize, Error> {
+    pub fn heap_tuple_bytes(&self, key: &[u8], image: &[u8]) -> Result<usize, Error> {
         let mut widths = vec![None; self.columns.len()];
+        // Only variable-width key fields need reassembly. Keep unrelated
+        // external and compressed columns out of the decoder.
+        let mut primary = Vec::new();
+        for &slot in self.primary_slots() {
+            let column = &self.columns[slot];
+            if column.visibility != ColumnVisibility::Visible { continue; }
+            let ty = column.column_type.sql_type.base_type();
+            let len = if ty.is_named_enum() { 4 } else { ty.oid().len_bytes() };
+            if len > 0 {
+                widths[slot] = Some((len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 }));
+            } else if primary.is_empty() {
+                primary.resize(self.layout.len(), ScalarValue::NULL);
+                self.restore_primary(key, &mut primary)?;
+            }
+        }
         self.visit_values(image, None, |slot, column, raw| {
             if let Some(bytes) = raw {
-                let len = column.sql_type.base_type().oid().len_bytes();
-                widths[slot] = Some(if len > 0 {
-                    (len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 })
-                } else {
-                    self.toast.heap_field(slot, bytes)?
-                });
+                let ty = column.sql_type.base_type();
+                let len = ty.oid().len_bytes();
+                if !primary.is_empty() && self.primary_slots.contains(&slot)
+                    && KeyFormat::new(ty, KeyOrder::default()).compact_image() {
+                    let mut image = bytes;
+                    crate::keys::complete(ty, &mut primary[slot], &mut image).ok()?;
+                    if !image.is_empty() { return None; }
+                } else if widths[slot].is_none() {
+                    widths[slot] = Some(if len > 0 {
+                        (len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 })
+                    } else {
+                        self.toast.heap_field(slot, bytes)?
+                    });
+                }
             }
             Some(())
         })?;
-        let key = self.columns[self.primary_slot].column_type.sql_type.base_type().oid().len_bytes();
-        if key > 0 {
-            widths[self.primary_slot] = Some((key as usize, key as usize));
+        for &slot in self.primary_slots() {
+            if widths[slot].is_some() || self.columns[slot].visibility != ColumnVisibility::Visible {
+                continue;
+            }
+            let value = primary.get(slot).ok_or(Error::InvalidRow)?;
+            let numeric;
+            let bytes = if let Ok(Some(n)) = value.as_decimal() {
+                numeric = n.to_sql_text();
+                numeric.as_bytes()
+            } else {
+                value.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?
+            };
+            widths[slot] = self.toast.heap_field(slot, bytes);
         }
         let visible = || self.columns.iter().zip(&widths)
             .filter(|(column, _)| column.visibility == ColumnVisibility::Visible);
@@ -558,13 +717,36 @@ impl RowCodec {
 
     fn storage_layout(schema: &VersionedColumns, full: &TableLayout) -> Result<storage_row::Layout, Error> {
         use storage_row::{Column, Layout};
-        let mut columns = Vec::with_capacity(schema.columns.len());
+        // Layout expects one leading locator. A composite key occupies this
+        // slot as one byte string, without changing any payload column ID.
+        let mut columns = Vec::with_capacity(schema.columns.len() + 1);
+        let mut keys = schema.columns.iter().enumerate()
+            .filter(|(_, c)| c.definition.key_position != 0);
+        let (first, _) = keys.next().ok_or(Error::Unsupported)?;
+        let compact = keys.next().is_none() && full.layout.column(first)
+            .is_some_and(|col| col.sql_type.base_type().is_signed_integer());
+        columns.push(Column {
+            id: if compact && first == 0 {
+                u32::try_from(schema.columns[0].definition.storage.id).map_err(|_| Error::Unsupported)?
+            } else { 1 },
+            storage_type: if compact { StorageType::I64 } else { StorageType::Bytes },
+            nullable: false, added: 0, dropped: None, missing: None,
+        });
         for (slot, column) in schema.columns.iter().enumerate() {
             if column.definition.storage.virtual_only {
                 continue;
             }
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
-            let storage_type = storage_type_for(&descriptor.sql_type).ok_or(Error::Unsupported)?;
+            if column.definition.key_position > 0 {
+                if !column.lifetime.contains(schema.generation) { return Err(Error::Unsupported); }
+                if !Self::primary_image(&descriptor.sql_type) { continue; }
+            }
+            let storage_type = if column.definition.key_position > 0
+                && KeyFormat::new(&descriptor.sql_type, KeyOrder::default()).compact_image() {
+                StorageType::Bytes
+            } else {
+                storage_type_for(&descriptor.sql_type).ok_or(Error::Unsupported)?
+            };
             let storage = &column.definition.storage;
             let missing = if column.lifetime.added == 0 || !storage.has_original_default {
                 None
@@ -604,20 +786,6 @@ impl RowCodec {
                 dropped: column.lifetime.dropped,
                 missing,
             });
-        }
-        // Storage requires a leading key and ascending field IDs. A key
-        // declared later in SQL uses the reserved locator ID physically.
-        // Its SQL attribute number and the IDs of all payloads stay stable.
-        let key = schema
-            .columns
-            .iter()
-            .filter(|c| !c.definition.storage.virtual_only)
-            .position(|c| c.definition.key_position == 1)
-            .ok_or(Error::Unsupported)?;
-        if key != 0 {
-            let mut locator = columns.remove(key);
-            locator.id = 1;
-            columns.insert(0, locator);
         }
         Layout::new(schema.generation, columns).ok_or(Error::Unsupported)
     }
@@ -766,16 +934,11 @@ pub fn decode_default(sql_type: &SqlType, raw: &[u8]) -> Result<ScalarValue, Err
     }
 }
 
-pub use values::order_key::signed as key;
-
-pub fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<[u8; 8], Error> {
-    let slot = table.primary_slot();
-    row.get(slot)
-        .ok_or(Error::InvalidRow)?
-        .as_i64()
-        .map_err(|_| Error::InvalidRow)?
-        .map(key)
-        .ok_or(Error::NotNull { slot })
+pub fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<RowKey, Error> {
+    if table.primary_slots.iter().any(|&slot| slot >= row.len()) {
+        return Err(Error::InvalidRow);
+    }
+    table.encode_components(table.primary_slots.iter().map(|&slot| (slot, &row[slot])))
 }
 
 #[cfg(test)]
@@ -899,6 +1062,74 @@ mod tests {
                 RowCodec::physical_layout(&VersionedColumns::initial(vec![column])),
                 Err(Error::Unsupported)
             ));
+        }
+    }
+
+    #[test]
+    fn composite_primary_uses_key_order_without_repeating_reversible_columns() {
+        let columns = VersionedColumns::initial(vec![
+            ColumnDefinition::for_create(16, b"value".to_vec(), ColumnKind::Signed(IntegerWidth::I32), 4, 0, true),
+            ColumnDefinition::for_create(17, b"code".to_vec(), ColumnKind::Varbinary, 128, 2, false),
+            ColumnDefinition::for_create(18, b"tenant".to_vec(), ColumnKind::Signed(IntegerWidth::I64), 8, 1, false),
+        ]);
+        let codec = RowCodec::new(columns.clone()).unwrap();
+        assert_eq!(codec.primary_slots(), &[2, 1]);
+        let row = [
+            ScalarValue::integer(11), ScalarValue::binary(b"ab\0".as_slice().into()),
+            ScalarValue::bigint(-7),
+        ];
+        let key = row_key(&codec, &row).unwrap();
+        assert_eq!(codec.encode_primary(&[row[2].clone(), row[1].clone()]).unwrap(), key);
+        assert!(key.starts_with(&codec.encode_primary(&row[2..]).unwrap()));
+        let image = codec.encode(&row, None, 1).unwrap();
+        assert_eq!(codec.decode(&key, &image, None).unwrap().values(), &row);
+        assert!(codec.decode(&key[..key.len()-1], &image, None).is_err());
+        let other = [row[0].clone(), ScalarValue::binary(b"ab".as_slice().into()), row[2].clone()];
+        assert!(row_key(&codec, &other).unwrap() < key);
+        assert_eq!(codec.encode(&other, None, 1).unwrap(), image);
+        assert_eq!(codec.projection(&[1, 2]).unwrap(), Some(Vec::new()));
+        let wide = [row[0].clone(), ScalarValue::binary(vec![b'x'; 110].into()), row[2].clone()];
+        let wide_key = row_key(&codec, &wide).unwrap();
+        assert!(codec.heap_tuple_bytes(&wide_key, &image).unwrap()
+            > codec.heap_tuple_bytes(&key, &image).unwrap() + 96);
+        assert!(matches!(codec.encode_primary(&[row[2].clone(), ScalarValue::NULL]), Err(Error::NotNull { slot: 1 })));
+        let mut bad = columns;
+        bad.columns[1].definition.key_position = 3;
+        assert!(matches!(RowCodec::new(bad), Err(Error::Unsupported)));
+    }
+
+    #[test]
+    fn normalized_primary_restores_only_the_representational_difference() {
+        let definitions = vec![
+            ColumnDefinition::for_create(16, b"code".to_vec(), ColumnKind::Char(charset::TextCollation::C), 12, 2, false),
+            ColumnDefinition::for_create(17, b"value".to_vec(), ColumnKind::CatalogScalar(sql_types::Oid::NUMERIC), 8, 1, false),
+            ColumnDefinition::for_create(18, b"ratio".to_vec(), ColumnKind::Float8, 8, 3, false),
+            ColumnDefinition::for_create(19, b"tag".to_vec(), ColumnKind::Signed(IntegerWidth::I32), 4, 0, true),
+        ];
+        let codec = RowCodec::new(VersionedColumns::initial(definitions)).unwrap();
+        let check = |code: &[u8], n: &str, ratio: f64| {
+            let row = [
+                ScalarValue::binary(code.into()),
+                ScalarValue::decimal(values::Decimal::from_sql_text(n.as_bytes()).unwrap()).unwrap(),
+                ScalarValue::double(ratio), ScalarValue::integer(8),
+            ];
+            let key = row_key(&codec, &row).unwrap();
+            let image = codec.encode(&row, None, 8).unwrap();
+            let decoded = codec.decode(&key, &image, None).unwrap();
+            let values = decoded.values();
+            assert_eq!(values[0].as_bytes().unwrap().unwrap(), code);
+            assert_eq!(values[1].as_decimal().unwrap().unwrap().to_sql_text(), n);
+            assert_eq!(values[2].as_float().unwrap().unwrap().to_bits(), ratio.to_bits());
+            assert_eq!(values[3].as_i64().unwrap(), Some(8));
+            let delta = codec.encode(&row, Some(&[16, 17]), 9).unwrap();
+            let updated = storage_row::merge(&image, &delta).unwrap();
+            assert_eq!(codec.decode_with_writer(&key, &updated, None).unwrap().1, Some(9));
+            key
+        };
+        assert_eq!(check(b"abc  ", "-0.00300", -0.0), check(b"abc", "-0.003", 0.0));
+        for n in ["-100.00", "0.00", "1.200", "NaN", "Infinity", "-Infinity"] {
+            check(b"x", n, 1.5);
+            check(b"x", n, f64::from_bits(0x7ff8_0000_0000_0001));
         }
     }
 }

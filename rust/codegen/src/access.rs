@@ -29,6 +29,7 @@ use values::ScalarValue;
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
+    Point(Vec<executor::plan::KeyArgument>),
     Index { storage: I, value: IndexSearch },
     ParallelScan,
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
@@ -48,16 +49,23 @@ pub(super) fn read_access<I, E>(
     filter: &[SearchKey<'_>],
     base_key: Option<u64>,
     policy: IndexPolicy,
-    find_index: impl FnOnce(u64) -> Result<Option<(I, IndexSearch)>, E>,
+    find_index: impl FnOnce() -> Result<Option<(I, IndexSearch)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
-    if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
-        return Ok(Some(AccessStrategy::Base(base)));
-    }
-    if let Some(key) = base_key {
-        if let Some((storage, value)) = find_index(key)? {
-            return Ok(Some(AccessStrategy::Index { storage, value }));
+    if matches!(policy, IndexPolicy::Automatic) {
+        // A range can cover almost the whole table. Keep an equality
+        // probe on another column eligible even with a primary bound.
+        let prefer_base = match base {
+            PrimaryKeySelection::Point(_) => true,
+            PrimaryKeySelection::Range { .. } => !filter.iter().any(|key| key.strategy == Comparison::Eq),
+            PrimaryKeySelection::Full => false,
+        };
+        if prefer_base {
+            return Ok(Some(AccessStrategy::Base(base)));
         }
+    }
+    if let Some((storage, value)) = find_index()? {
+        return Ok(Some(AccessStrategy::Index { storage, value }));
     }
     Ok(match policy {
         IndexPolicy::ForceIndex => None,
@@ -184,6 +192,31 @@ fn matching_keys<'a>(
         .map(|key| (key.column, key.value))
 }
 
+/// Bind a complete equality key once per execution. The original clauses
+/// still run against the fetched row. Never evaluate volatile or row-dependent
+/// expressions while planning, even for missing keys.
+pub(super) fn point_arguments<'a>(
+    filter: &[Predicate], columns: impl IntoIterator<Item = (u64, &'a sql_types::SqlType)>,
+) -> Option<Vec<executor::plan::KeyArgument>> {
+    use executor::plan::KeyArgument;
+    let keys = search_keys(filter);
+    let args = columns.into_iter().map(|(id, ty)| {
+        matching_keys(&keys, id, Comparison::Eq).find_map(|(_, value)| {
+            let other = value.sql_type()?;
+            if other.oid() != ty.oid() && !signed_key_pair(ty, &other) { return None; }
+            match value {
+                Expr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
+                    Some(KeyArgument::Parameter(*index)),
+                _ if !value.depends_on_row() && !value.uses_parameter()
+                    && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) =>
+                    crate::row_expression(value, &[]).ok()?.evaluate(&[]).ok().map(KeyArgument::Value),
+                _ => None,
+            }
+        })
+    }).collect::<Option<Vec<_>>>()?;
+    (!args.is_empty()).then_some(args)
+}
+
 fn key_operand(expression: &Expr) -> Option<PrimaryKeyOperand> {
     match expression {
         Expr::SignedInteger { value, .. } => Some(PrimaryKeyOperand::Signed(*value)),
@@ -194,14 +227,21 @@ fn key_operand(expression: &Expr) -> Option<PrimaryKeyOperand> {
 }
 
 pub(super) fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySelection {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
     let Some(id) = key_id else { return PrimaryKeySelection::Full };
     let operand = |strategy| matching_keys(keys, id, strategy).find_map(|(_, value)| key_operand(value));
     if let Some(key) = operand(Comparison::Eq) {
-        PrimaryKeySelection::Point(key)
-    } else if let (Some(lower), Some(upper)) = (operand(Comparison::Ge), operand(Comparison::Le)) {
-        PrimaryKeySelection::Range { lower, upper }
-    } else {
-        PrimaryKeySelection::Full
+        return PrimaryKeySelection::Point(key);
+    }
+    // One candidate per side suffices. All predicates, including competing
+    // bounds that depend on parameters, remain on the filter.
+    let bound = |strict, inclusive| operand(strict).map(Excluded)
+        .or_else(|| operand(inclusive).map(Included)).unwrap_or(Unbounded);
+    let lower = bound(Comparison::Gt, Comparison::Ge);
+    let upper = bound(Comparison::Lt, Comparison::Le);
+    match (lower, upper) {
+        (Unbounded, Unbounded) => PrimaryKeySelection::Full,
+        (lower, upper) => PrimaryKeySelection::Range { lower, upper },
     }
 }
 

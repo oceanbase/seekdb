@@ -230,18 +230,16 @@ pub(super) fn describe(
         .iter()
         .map(|p| render(resolver, &attrs, &[], p))
         .collect::<Result<Vec<_>>>()?;
-    let mut extras = vec![
-        format!("{}.ctid", quote(l.clone())),
-        format!("{}.ctid", quote(r.clone())),
-    ];
-    left.push(extras[0].clone());
+    let mut extras = super::row_identity(a, &quote(l.clone()))?;
+    super::extend_fields(&mut left, extras.iter().cloned());
+    extras.extend(super::row_identity(b, &quote(r.clone()))?);
     if join.action.is_some() {
         include(&mut left, x.clone());
     }
     if join.inherited {
         left.push(format!("{}.tableoid", quote(l.clone())));
     }
-    right.push(format!("{}.ctid", quote(build.clone())));
+    super::extend_fields(&mut right, super::row_identity(b, &quote(build.clone()))?);
     let early = join
         .action
         .as_ref()
@@ -308,24 +306,25 @@ pub(super) fn describe(
     let target = &names.target;
     let key = field(a, target, join.keys[0])?;
     let other = field(b, probe, join.keys[1])?;
-    let mut target_cols = vec![format!("{}.ctid", quote(target.clone()))];
+    let mut target_cols = super::row_identity(a, &quote(target.clone()))?;
     if join.inherited {
+        target_cols.retain(|field| *field != key);
         target_cols.splice(
             0..0,
             [key.clone(), format!("{}.tableoid", quote(target.clone()))],
         );
     } else {
-        target_cols.push(key.clone());
-        assignments.push(format!("{}.ctid", quote(target.clone())));
+        assignments.extend(target_cols.iter().cloned());
+        include(&mut target_cols, key.clone());
     }
-    let mut source_cols = vec![format!("{}.ctid", quote(probe.clone()))];
+    let mut source_cols = super::row_identity(b, &quote(probe.clone()))?;
     if !early {
         source_cols.extend(returned.iter().cloned());
     }
     include(&mut source_cols, other.clone());
     let mut pair = target_cols.clone();
     pair.extend(source_cols.iter().cloned());
-    assignments.push(format!("{}.ctid", quote(names.source.clone())));
+    assignments.extend(super::row_identity(b, &quote(names.source.clone()))?);
     assignments.append(&mut extras);
     assignments.extend(returned);
     if join.inherited {

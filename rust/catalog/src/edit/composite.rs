@@ -22,7 +22,7 @@ pub struct RecordChange {
     pub indexes: RecordIndexes,
     pub width: usize,
     pub projection: Vec<Option<usize>>,
-    pub tables: Vec<(TableEdit, values::record::RecordPaths)>,
+    pub tables: Vec<(TableEdit, crate::Relation, values::record::RecordPaths)>,
 }
 
 impl CatalogEdit<'_> {
@@ -241,7 +241,11 @@ impl CatalogEdit<'_> {
                 indexes, width, projection, tables: Vec::new(),
             }));
         }
-        let mut change = self.plan_records(class, width, projection, requires_value)?;
+        let fields = schema.columns.iter()
+            .filter(|c| c.definition.visible && c.lifetime.contains(schema.generation))
+            .map(|c| c.definition.sql_type.clone().ok_or(Error::InvalidCatalog))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut change = self.plan_records(class, width, projection, requires_value, &fields)?;
         change.indexes = indexes;
         Ok(Some(change))
     }
@@ -252,6 +256,7 @@ impl CatalogEdit<'_> {
         width: usize,
         projection: Vec<Option<usize>>,
         requires_value: bool,
+        fields: &[sql_types::SqlType],
     ) -> Result<RecordChange, Error> {
         let r = self.writer().read;
         let mut owners = BTreeMap::<Oid, values::record::RecordPaths>::new();
@@ -362,14 +367,22 @@ impl CatalogEdit<'_> {
                 return Err(Error::DependentObjects);
             }
             let ns = r.require::<Namespace>(owner.relnamespace)?;
-            let table = self.table(TableName {
+            let mut table = self.table(TableName {
                 schema: &ns.nspname,
                 table: &owner.relname,
             })?;
             if table.table.oid != oid {
                 return Err(Error::InvalidCatalog);
             }
-            tables.push((table, paths));
+            // Decode with the locked source layout. The new composite
+            // declaration is not yet visible through this catalog snapshot.
+            let source = table.table.clone().into_descriptor()?;
+            for (record, layout) in &mut table.table.record_types {
+                if *record == class.reltype {
+                    fields.clone_into(layout);
+                }
+            }
+            tables.push((table, source, paths));
         }
         Ok(RecordChange {
             indexes: RecordIndexes::default(),

@@ -206,7 +206,7 @@ impl Plan {
                     .find(|key| key.oid == *index)
                     .ok_or_else(sql_error::invalid_row)?;
                 let target = table.index_target(*index)?;
-                let Some(row_store::KeyPart::Column(slot, _, _)) = target.parts.first() else {
+                let Some(row_store::KeyPart::Column(slot, _)) = target.parts.first() else {
                     return Err(sql_error::invalid_row());
                 };
                 let alias =
@@ -237,6 +237,7 @@ impl Plan {
                     Some(s) => Runtime::measured(s.rows, s.loops, None),
                 };
                 let op = Operator::Scan {
+                    path: TablePath::Sequential,
                     name: table.name.clone(),
                     alias: alias.to_owned(),
                     schema: verbose.then(|| {
@@ -273,6 +274,7 @@ impl Plan {
         runtime: Runtime,
     ) -> Self {
         let op = Operator::Scan {
+            path: TablePath::Sequential,
             name: table.name.clone(),
             alias: alias.to_owned(),
             schema: verbose.then(|| {
@@ -540,12 +542,7 @@ impl Plan {
                 let field = names.get(slot)?.as_ref()?.text()?;
                 Some(Index::write_lookup(name, slot, field, key.value)?)
             }
-            None => match rows.selection {
-                PrimaryKeySelection::Full => None,
-                // A raw key cursor is not an index chosen by matching
-                // the predicates to arbitrary secondary indexes.
-                PrimaryKeySelection::Point(_) | PrimaryKeySelection::Range { .. } => return None,
-            },
+            None => None,
         };
         let filter = match &index {
             Some(index) => index.residual(access, &rows.condition, &names, None)?,
@@ -571,13 +568,11 @@ impl Plan {
             if member {
                 output.push(format!("{}.tableoid", quote(alias.to_owned())));
             }
-            output.push(if qualify {
-                format!("{}.ctid", quote(alias.to_owned()))
-            } else {
-                "ctid".into()
-            });
+            let range = if qualify { quote(alias.to_owned()) } else { String::new() };
+            output.extend(row_identity(leaf, &range).ok()?);
         }
         let op = Operator::Scan {
+            path: TablePath::serial(&rows.selection),
             name: leaf.name.clone(),
             alias: alias.to_owned(),
             schema: verbose.then(|| {

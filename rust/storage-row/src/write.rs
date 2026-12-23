@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::{Mutation, TabletId, WriteTarget};
+use std::{num::NonZeroU64, ops::Range};
 
 /// Writes belong to one active statement. The caller owns its lifetime and retries.
 pub trait StatementWrite {
@@ -28,12 +29,15 @@ pub trait StatementWrite {
         &self, tablet: TabletId, conflict: &mut dyn FnMut(&[u8]) -> error::Result<bool>,
     ) -> Result<(), WriteFailure>;
 
-    /// Finish one logical update staged as a deletion and an insertion.
-    /// Both physical keys are in the same heap and statement.
-    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()>;
+    /// Permanent hidden keys share a durable database lease, even for private DDL.
+    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>>;
 
-    /// Allocate a hidden row key, including for a tablet staged by this transaction.
-    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64>;
+    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
+        Ok(self.reserve_row_ids(tablet, NonZeroU64::MIN)?.start)
+    }
+
+    /// Temporary tables use a private sequence.
+    fn reserve_temporary_row_id(&self, tablet: TabletId) -> error::Result<u64>;
 }
 
 #[derive(Debug)]
@@ -59,11 +63,11 @@ impl<W: StatementWrite + ?Sized> StatementWrite for &W {
         (**self).check_index(tablet, conflict)
     }
 
-    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()> {
-        (**self).record_heap_update(tablet, old, new, same_index_keys)
+    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>> {
+        (**self).reserve_row_ids(tablet, count)
     }
 
-    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
-        (**self).reserve_row_id(tablet)
+    fn reserve_temporary_row_id(&self, tablet: TabletId) -> error::Result<u64> {
+        (**self).reserve_temporary_row_id(tablet)
     }
 }

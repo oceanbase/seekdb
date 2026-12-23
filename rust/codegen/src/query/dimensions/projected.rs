@@ -311,7 +311,7 @@ impl Path {
             alias,
             schema,
             table: name,
-            primary_key: None,
+            ..Default::default()
         };
         Ok((joined, slots, vec![a.origin, b.origin, origin, last.origin]))
     }

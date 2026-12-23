@@ -512,7 +512,7 @@ impl<'s> Resolver<'s, '_> {
             let mut fields = BTreeMap::new();
             for (id, label) in [
                 (crate::TABLE_OID_COLUMN, crate::TABLE_OID_NAME),
-                (crate::CTID_COLUMN, crate::CTID_NAME),
+                (crate::ROWID_COLUMN, crate::ROWID_NAME),
                 (crate::XMIN_COLUMN, crate::XMIN_NAME),
             ] {
                 fields.insert(id, format!("{range}.{label}"));
@@ -1352,9 +1352,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::XMIN_COLUMN => {
                 display_name(crate::XMIN_NAME.as_bytes(), quote_minimally)?
             }
-            (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::CTID_COLUMN => {
-                display_name(crate::CTID_NAME.as_bytes(), quote_minimally)?
-            }
             (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::TABLE_OID_COLUMN => {
                 display_name(crate::TABLE_OID_NAME.as_bytes(), quote_minimally)?
             }
@@ -1375,6 +1372,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     for attr in self.resolver.reader.attributes(table.id)? {
                         if attr.attisdropped == 0 {
                             columns.insert(attr._id.try_into()?, display_name(attr.attname.as_bytes(), quote_minimally)?);
+                        }
+                    }
+                    // A view uses its attnum as ID, including 1. A real
+                    // column must take precedence over the hidden key.
+                    if !columns.contains_key(&crate::ROWID_COLUMN) && table.id >= Oid(crate::FIRST) {
+                        let class = self.resolver.reader.require::<crate::records::Class>(table.id)?;
+                        if self.resolver.reader.family_has_rowid(&class)? {
+                            columns.insert(crate::ROWID_COLUMN, display_name(crate::ROWID_NAME.as_bytes(), quote_minimally)?);
                         }
                     }
                     slot.insert(columns);

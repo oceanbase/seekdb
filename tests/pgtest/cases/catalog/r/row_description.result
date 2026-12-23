@@ -64,7 +64,7 @@ cmax	29	-1	4
 xmax	28	-1	4
 cmin	29	-1	4
 xmin	28	-1	4
-ctid	27	-1	6
+_rowid	20	-1	8
 i	21	-1	2
 j	23	-1	4
 k	20	-1	8

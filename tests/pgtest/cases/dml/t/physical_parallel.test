@@ -1,4 +1,8 @@
 --disable_query_log
+-- Worker ranges split on hidden row IDs allocated per database.
+-- Start with an independent ID range so earlier cases cannot change partial group counts.
+CREATE DATABASE physical_parallel_db;
+--connect (isolated,,,,physical_parallel_db)
 begin;
 create table shard_groups(k int, v int);
 insert into shard_groups select i%7, i%3 from generate_series(1,10000) as i;
@@ -19,3 +23,6 @@ explain (costs off) select k from shard_groups limit 2;
 explain (analyze,format json) select k from shard_groups limit 2;
 select k from shard_groups limit 2;
 rollback;
+--disconnect isolated
+--switch default
+DROP DATABASE physical_parallel_db;

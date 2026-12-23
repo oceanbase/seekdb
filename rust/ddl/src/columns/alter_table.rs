@@ -293,7 +293,21 @@ impl<'bind> PreparedAlter<'bind> {
                     }
                 }
             }
-            let mut plan = locked.plan(mode, inherit_checks, owner, &required_by_primary, &mut prepare)?;
+            let mut plan = locked.plan(mode, inherit_checks, owner, &required_by_primary, &mut |locked, plan| {
+                prepare(locked, plan)?;
+                // The index tree will attach this local primary index after all
+                // leaf rewrites are staged. Reuse any existing compatible key.
+                if target.has_storage() && target.is_partition() && plan.schema.primary_key().is_none() {
+                    if let Some(key) = partition_keys.iter().find(|key| key.primary && !key.only
+                        && key.timing == catalog::ConstraintTiming::Immediate)
+                    {
+                        let mut local = key.clone();
+                        local.generated = true;
+                        plan.unique.push(local);
+                    }
+                }
+                Ok(())
+            })?;
             if let Some(plan) = &mut plan {
                 // A new primary key implies NOT NULL throughout the tree.
                 // Only declarative partitions also inherit its backing index.
@@ -302,9 +316,8 @@ impl<'bind> PreparedAlter<'bind> {
                         only_primary = key.only;
                         required_by_primary.clone_from(&key.columns);
                     } else if root.schema().primary_key().is_none() {
-                        if let Some((_, key)) = plan.schema.primary_key() {
-                            required_by_primary.push(key.definition.name.clone());
-                        }
+                        required_by_primary.extend(plan.schema.primary_columns().into_iter()
+                            .map(|(_, key)| key.definition.name.clone()));
                     }
                     catalog.check_primary_requirements(target, &required_by_primary)?;
                 }
@@ -491,6 +504,25 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 notices.cascaded = closure.cascade_notices(&roots, self.path)?;
             }
             for (edit, plan) in tables.iter().zip(&mut plans[parents.len()..]) {
+                // A parent constraint drop or DROP COLUMN of an INCLUDE
+                // attribute can remove the primary index through dependencies.
+                if closure.drops_clustered_primary(edit) {
+                    if plan.is_none() {
+                        *plan = Some(Alteration::new(edit.columns())?);
+                    }
+                    let plan = plan.as_mut().ok_or(catalog::Error::InvalidCatalog)?;
+                    if plan.schema.primary_key().is_some() && !plan.replacing_primary {
+                        if let Some(key) = rebuilds.iter().find(|rebuild| rebuild.key.primary) {
+                            plan.primary_include.clone_from(&key.key.include);
+                        } else {
+                            plan.schema.use_row_id().map_err(|_| catalog::Error::InvalidCatalog)?;
+                        }
+                        if plan.schema.generation == edit.table().schema().generation {
+                            plan.schema.generation = plan.schema.generation.checked_add(1)
+                                .ok_or(catalog::Error::IdExhausted)?;
+                        }
+                    }
+                }
                 if let Some(plan) = plan {
                     closure.apply_column_drops(edit.table().oid, &mut plan.schema)?;
                 }

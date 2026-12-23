@@ -45,8 +45,9 @@ impl<'a> Inputs<'a> {
         Ok(Some(Self { worker, ..self }))
     }
 
-    fn primary_bounds(self, path: &PrimaryScan) -> Result<Option<ScanBounds>, Error> {
+    fn primary_bounds<'key>(self, path: &PrimaryScan, values: &'key mut Vec<ScalarValue>) -> Result<Option<ScanBounds<'key>>, Error> {
         match path {
+            PrimaryScan::Point(args) => crate::access::point(args, self.parameters, values),
             PrimaryScan::Serial(selection) => crate::access::resolve(*selection, self.parameters),
             PrimaryScan::ParallelRanges(ranges) => {
                 let (id, _) = self.worker.ok_or(Error::InvalidProgram)?;
@@ -356,7 +357,8 @@ fn append_scans<R: StatementReader>(
         let PhysicalNode::Scan { table, access: ScanAccess::Table(path) } = child else {
             return Err(Error::InvalidProgram.into());
         };
-        let Some(bounds) = branch.primary_bounds(path)? else {
+        let mut key = Vec::new();
+        let Some(bounds) = branch.primary_bounds(path, &mut key)? else {
             if let Some(metrics) = control.metrics { metrics.record(child, 0, LoopEnd::Exhausted); }
             continue;
         };
@@ -710,8 +712,8 @@ fn instantiate_node<R: StatementReader>(
                 Ok(())
             })
         }
-        PhysicalNode::Sample { input, tid, block, percent, seed } => {
-            let sample = sample::Sample::new(*block,percent,seed.as_deref(),params,eval)?;
+        PhysicalNode::Sample { input, block, percent, seed } => {
+            let mut sample = sample::Sample::new(*block,percent,seed.as_deref(),params,eval)?;
             if sample.empty() {return run(&mut |_| Ok(None));}
             instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
                 run(&mut |max| collect_rows(max, |request| {
@@ -719,7 +721,7 @@ fn instantiate_node<R: StatementReader>(
                     let mut kept = Vec::new();
                     for row in batch {
                         check()?;
-                        if sample.keep(row.get(tid.0).ok_or(Error::MissingInput)?)? {kept.push(row);}
+                        if sample.keep()? { kept.push(row); }
                     }
                     Ok(Some(kept))
                 }))
@@ -1348,7 +1350,7 @@ fn instantiate_node<R: StatementReader>(
             for mark in marks {
                 let table = input.locking_table(mark.source).ok_or(Error::MissingInput)?;
                 reader.prepare_row_lock(table)?;
-                targets.push((table, mark.slot));
+                targets.push((table, &mark.slots));
             }
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 let mut skipped = control.metrics.map(|_| 0u64);
@@ -1357,9 +1359,8 @@ fn instantiate_node<R: StatementReader>(
                     let mut locked = Vec::with_capacity(batch.len());
                     'candidate: for row in batch {
                         // SKIP LOCKED keeps locks already taken on this candidate.
-                        for &(table, slot) in &targets {
-                            let key = row.get(slot).ok_or(Error::MissingInput)?
-                                .as_i64().map_err(Error::from)?.ok_or(Error::MissingInput)?;
+                        for &(table, slots) in &targets {
+                            let key = row.get(slots.clone()).ok_or(Error::MissingInput)?;
                             if !reader.lock_row(table, key, *policy)? {
                                 if let Some(count) = &mut skipped { *count += 1; }
                                 continue 'candidate;
@@ -1680,18 +1681,24 @@ fn index_rows<'a, R: IndexReader>(
     control: ExecContext<'a>,
 ) -> Result<impl BatchSource<Row = Vec<ScalarValue>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
-    let mut keys = match key {
-        IndexSearch::Point(v) if v.is_null() => None,
-        IndexSearch::SignedRange { lower, upper } if lower > upper => None,
-        _ => Some(reader.lookup(table, index, key)?),
+    let (mut direct, mut keys) = match key {
+        IndexSearch::Point(v) if v.is_null() => (None, None),
+        IndexSearch::SignedRange { lower, upper } if lower > upper => (None, None),
+        _ => match reader.clustered_scan(table, index, key)? {
+            Some(cursor) => (Some(cursor), None),
+            None => (None, Some(reader.lookup(table, index, key)?)),
+        },
     };
     let layout = R::layout(table);
     Ok(Scan(move || loop {
         control.check()?;
+        if let Some(cursor) = &mut direct {
+            return Ok(cursor.advance()?.map(|row| row.into_row_values(layout).map_err(Error::from)).transpose()?);
+        }
         let Some(key) = keys.as_mut().and_then(Iterator::next).transpose()? else {
             return Ok(None);
         };
-        let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
+        let mut point = reader.scan(table, ScanBounds::Encoded(key.as_ref()))?;
         if let Some(base) = point.advance()? {
             return Ok(Some(base.into_row_values(layout).map_err(Error::from)?));
         };
@@ -1721,9 +1728,10 @@ fn scan<R: StatementReader>(
             let (candidates, source) = reader.ann(table, search)?;
             retrieval_rows(AnnScan::new(candidates, source, control), run)
         }
-        ScanAccess::Table(path) if matches!(path,PrimaryScan::Serial(_)) || inputs.worker.is_some() => {
+        ScanAccess::Table(path) if matches!(path,PrimaryScan::Serial(_) | PrimaryScan::Point(_)) || inputs.worker.is_some() => {
             let storage = prepare()?;
-            let Some(selection) = inputs.primary_bounds(path)? else {
+            let mut key = Vec::new();
+            let Some(selection) = inputs.primary_bounds(path, &mut key)? else {
                 return run(&mut |_| Ok(None));
             };
             let layout = R::layout(&storage);
@@ -1810,7 +1818,7 @@ fn scan<R: StatementReader>(
                 } else {
                     bounds
                 };
-                let mut first = reader.index_endpoint(&probe, bounds)?;
+                let mut first = reader.index_endpoint(&storage, &probe, bounds)?;
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
             let bound;
@@ -1970,7 +1978,7 @@ fn scan<R: StatementReader>(
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
         }
-        ScanAccess::Table(PrimaryScan::Serial(_)) => unreachable!(),
+        ScanAccess::Table(PrimaryScan::Serial(_) | PrimaryScan::Point(_)) => unreachable!(),
         ScanAccess::Table(PrimaryScan::ParallelRanges(partitions)) => {
             let storage = reader.prepare(table)?;
             let layout = R::layout(&storage);

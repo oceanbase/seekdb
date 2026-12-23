@@ -58,18 +58,18 @@ impl Instance {
 }
 
 pub(super) fn run_ddl<T>(
-    engine: &engine::StorageEngine,
+    engine: &engine::DatabaseStore,
     statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
     run_in(engine, database(engine), statement)
 }
 
-pub(super) fn database(engine: &engine::StorageEngine) -> catalog::DatabaseCatalog<'_> {
+pub(super) fn database(engine: &engine::DatabaseStore) -> catalog::DatabaseCatalog<'_> {
     catalog::ClusterCatalog.database(&engine.snapshot(None).unwrap(), catalog::DEFAULT_DATABASE).unwrap()
 }
 
 pub(super) fn run_in<T>(
-    engine: &engine::StorageEngine,
+    engine: &engine::DatabaseStore,
     catalog: catalog::DatabaseCatalog<'_>,
     statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
@@ -1030,6 +1030,30 @@ fn implicit_reads_pin_all_relations_without_consuming_transaction_ids() {
 }
 
 #[test]
+fn hidden_rowid_keeps_all_signed_bits_across_updates_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let expected = [vec![ScalarValue::bigint(i64::MAX)]];
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        instance.main.engine().bind(database(instance.main.engine()).database_oid().0).advance_hidden_row_ids(i64::MAX as u64 - 1, None).unwrap();
+        let mut session = Session::new(instance.main, config.clone(), || false, 1);
+        let mut run = |sql: &str| query(&mut session, sql).unwrap();
+        run("CREATE TABLE events(v bigint UNIQUE)");
+        assert_eq!(run("INSERT INTO events VALUES (1) RETURNING _rowid"), expected);
+        // The allocator is exhausted. A new MVCC version needs no new key.
+        assert_eq!(run("UPDATE events SET v=2 WHERE _rowid=9223372036854775807 RETURNING _rowid"), expected);
+        assert_eq!(run("SELECT _rowid FROM events WHERE v=2"), expected);
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql).unwrap();
+    assert_eq!(run("SELECT _rowid FROM events WHERE _rowid>9223372036854775806"), expected);
+    assert!(run("SELECT _rowid FROM events WHERE _rowid>9223372036854775807").is_empty());
+    assert_eq!(run("DELETE FROM events WHERE v=2 RETURNING _rowid"), expected);
+}
+
+#[test]
 fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
@@ -1173,10 +1197,15 @@ fn only_the_selected_index_must_be_readable() {
         run("SELECT b FROM items WHERE a=2").unwrap(),
         [vec![ScalarValue::integer(3)]]
     );
-    // A heap update assigns a new locator and must replace even the
-    // posting for unchanged b. The missing index cannot be repaired by
-    // replaying on the same snapshot. Undo both the row and items_a.
-    let error = run("UPDATE items SET a=4 WHERE id=1").unwrap_err();
+    // A stable locator keeps the unmodified b posting valid. Changing b
+    // must still fail atomically, including the staged change to items_a.
+    run("UPDATE items SET a=4 WHERE id=1").unwrap();
+    assert_eq!(
+        run("SELECT a,b FROM items WHERE a=4").unwrap(),
+        [vec![ScalarValue::integer(4), ScalarValue::integer(3)]]
+    );
+    run("UPDATE items SET a=2 WHERE id=1").unwrap();
+    let error = run("UPDATE items SET a=4,b=5 WHERE id=1").unwrap_err();
     assert_eq!(
         crate::into_diagnostic(error).unwrap().state,
         sql_error::SqlState::SERIALIZATION_FAILURE

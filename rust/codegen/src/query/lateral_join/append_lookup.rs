@@ -248,19 +248,20 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
     if constants.is_empty() || !constants.iter().all(unit::constant) {
         return None;
     }
-    let (
-        Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        },
-        [Item::Forward(i)],
-    ) = self::expressions(first)?
-    else {
+    let scan = match first {
+        Node::Projection { input, expressions: Projection::Prefix(1) } if slot == 0 => input.as_ref(),
+        _ => {
+            let (scan, [Item::Forward(i)]) = self::expressions(first)? else { return None };
+            if i.0 != slot { return None; }
+            scan
+        }
+    };
+    let Node::Scan {
+        table,
+        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+    } = scan else {
         return None;
     };
-    if i.0 != slot {
-        return None;
-    }
     let mut columns = Vec::new();
     let projected=expressions.iter().map(|item|match item{
         Item::Forward(i) if i.0<2=>{

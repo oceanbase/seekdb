@@ -336,9 +336,9 @@ impl<'a, C: Catalog> Context<'a, C> {
         }
         let oid = *oid;
         let columns = self.references.relations.entry(oid).or_default();
-        // A system attribute depends on the relation itself. It has no
-        // independently droppable column or storage identifier.
-        if num > 0 {
+        // Adding a clustered key drops the physical locator. Persist that
+        // dependency so a stored view cannot outlive its input attribute.
+        if num > 0 || num == catalog_types::ROWID_ATTRIBUTE {
             columns.insert(num);
         }
         var.identity = match self.direction {

@@ -5,9 +5,9 @@ INSERT INTO trips VALUES ('2007-01-19','2017-02-28 02:03:04.002','2001-01-02'),(
 SELECT t, t.day, t.arrival FROM trips t ORDER BY 2 NULLS LAST;
 UPDATE trips t SET day=DATE '2026-12-15' WHERE day IS NOT NULL RETURNING old, new, t;
 SET DateStyle TO 'SQL, DMY';
-SELECT t,ROW(day,arrival,note) FROM trips t;
+SELECT t,ROW(day,arrival,note) FROM trips t ORDER BY t.day NULLS FIRST;
 SET DateStyle TO 'ISO, MDY';
-SELECT t FROM trips t;
+SELECT t FROM trips t ORDER BY t.day NULLS FIRST;
 SET TIME ZONE 'Asia/Shanghai';
 CREATE TEMP TABLE timeline(a timestamp with time zone, d date, c text, tag text);
 INSERT INTO timeline VALUES ('2024-02-28 00:00:00+00','2024-02-28','test,"quote"',NULL),('infinity','infinity','', '2000-03-04') RETURNING timeline;

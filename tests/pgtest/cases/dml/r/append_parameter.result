@@ -10,7 +10,7 @@ Nested Loop
         ->  Result
               Output: src.k, COALESCE(src.k, 2)
               ->  Append
-                    ->  Index Only Scan using src_pkey on pg_temp.src
+                    ->  Index Scan using src_pkey on pg_temp.src
                           Output: src.k
                           Index Cond: (src.k = 2)
                     ->  Result

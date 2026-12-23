@@ -15,11 +15,11 @@
 use super::{Ddl, TxFailure};
 use crate::session::tests::{database, run_in, run_ddl, Instance};
 use catalog::ClusterCatalog;
-use engine::{test_support, Isolation, Mutation, StorageEngine, TabletId};
+use engine::{test_support, Isolation, Mutation, DatabaseStore, TabletId};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-fn base_tablet(engine: &engine::StorageEngine, catalog: catalog::DatabaseCatalog<'_>, name: &str) -> engine::TabletId {
+fn base_tablet(engine: &engine::DatabaseStore, catalog: catalog::DatabaseCatalog<'_>, name: &str) -> engine::TabletId {
     let snapshot = engine.snapshot(None).unwrap();
     catalog.find_table(&snapshot, name).unwrap().unwrap().tablet
 }
@@ -66,7 +66,7 @@ fn payload(image: &[u8]) -> Vec<u8> {
     result.unwrap()
 }
 
-fn insert(instance: &StorageEngine, tablet: TabletId, key: &[u8], value: &[u8], commit: bool) {
+fn insert(instance: &DatabaseStore, tablet: TabletId, key: &[u8], value: &[u8], commit: bool) {
     let engine = instance;
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let statement = engine.begin_statement(&tx).unwrap();
@@ -211,7 +211,7 @@ fn first_access_rejects_missing_live_table_and_index_roots() {
                 b"idx",
                 17,
                 ::ddl::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(key.to_vec())),
+                |key, _| Ok(Some(storage_row::IndexRow::key_only(key.to_vec()))),
             )
         })
         .unwrap();
@@ -228,10 +228,26 @@ fn first_access_rejects_missing_live_table_and_index_roots() {
         };
         drop(snapshot);
 
-        // The checkpoint carries the catalog, but there are no flushed rows
-        // whose coverage would prove that this empty tablet must exist.
+        // Removing only empty local state must preserve a live logical
+        // registration. Neither the table nor its index has flushed rows.
         instance.checkpoint().unwrap();
         test_support::remove_empty_root(&instance, missing);
+        drop(instance);
+        let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
+        let snapshot = instance.snapshot(None).unwrap();
+        assert!(instance.read(missing, &snapshot, None).is_ok());
+        drop(snapshot);
+
+        // Deliberately leave the SQL catalog pointing at a missing logical
+        // registration. Reopening must not fabricate one from the catalog.
+        let tx = instance.begin(Isolation::ReadCommitted, false).unwrap();
+        instance.stage_retire_tablets(&tx, &[missing]).unwrap();
+        instance.commit(&tx).unwrap();
+        test_support::advance_history_floor(&instance, instance.snapshot(None).unwrap().version());
+        instance.checkpoint().unwrap();
+        test_support::reclaim_retired(&instance);
+        assert!(!test_support::retirement_pending(&instance));
+        instance.checkpoint().unwrap();
         drop(instance);
         let reopened = Instance::open(dir.path()).unwrap().main.engine().clone();
         let snapshot = reopened.snapshot(None).unwrap();
@@ -334,7 +350,7 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
                     name,
                     17,
                     ::ddl::IndexKind::Unique, false,
-                    |key, _| Ok(Some(key.to_vec())),
+                    |key, _| Ok(Some(storage_row::IndexRow::key_only(key.to_vec()))),
                 )
             })
             .unwrap();
@@ -466,7 +482,7 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
                 b"idx",
                 17,
                 ::ddl::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(key.to_vec())),
+                |key, _| Ok(Some(storage_row::IndexRow::key_only(key.to_vec()))),
             )
         })
         .unwrap();
@@ -608,7 +624,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
     use engine::TransactionError as TxError;
 
     let dir = tempfile::tempdir().unwrap();
-    let verify_stale = |instance: &StorageEngine, old_target| {
+    let verify_stale = |instance: &DatabaseStore, old_target| {
         let engine = instance;
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let statement = engine.begin_statement(&tx).unwrap();
@@ -753,7 +769,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
                         "{sql}"
                     );
                 }
-                Ok(table.codec().backfill_key(column, false, key, row)?)
+                Ok(table.codec().backfill_entry(column, false, key, row)?)
             },
         )
         .unwrap();
@@ -817,7 +833,7 @@ fn backfill_sees_private_inserts_updates_and_deletes_and_recovers_them() {
             |key, value| {
                 let mut index = payload(value);
                 index.extend_from_slice(key);
-                Ok(Some(index))
+                Ok(Some(storage_row::IndexRow::key_only(index)))
             },
         )
         .unwrap();
@@ -880,7 +896,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
                 b"by_value",
                 17,
                 ::ddl::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(key.to_vec())),
+                |key, _| Ok(Some(storage_row::IndexRow::key_only(key.to_vec()))),
             )
         })
         .unwrap();
@@ -996,7 +1012,7 @@ fn unique_backfill_observes_key_transfers_before_build() {
                 b"unique_value",
                 17,
                 ::ddl::IndexKind::Unique, false,
-                |_, value| Ok(Some(payload(value))),
+                |_, value| Ok(Some(storage_row::IndexRow::key_only(payload(value)))),
             )
             .unwrap();
         instance.commit(&tx).unwrap();
@@ -1144,12 +1160,13 @@ fn scoped_allocator_keeps_its_last_range_across_restart() {
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let snapshot = engine.catalog_snapshot(&tx).unwrap();
         let catalog = database(engine);
-        let root = catalog.find_table(&snapshot, catalog::TableName {
-            schema: "pg_catalog", table: "pg_class",
-        }).unwrap().unwrap().tablet;
-        let remaining = u64::from(u32::MAX) - 16384;
-        engine.reserve_row_ids(&tx, root, NonZeroU64::new(remaining).unwrap(), None).unwrap();
+        use catalog_storage::Edit;
         let transaction = engine.catalog_transaction(&tx);
+        let last = (1u64 << 32) - u64::from(catalog::Oid::FIRST_USER.0);
+        let reserved = transaction.reserve_oids(
+            catalog.database_oid().0, NonZeroU64::new(last - 1).unwrap(), last + 1,
+        ).unwrap();
+        assert_eq!(reserved, Some(1..last));
         let edit = catalog.edit(&transaction, &snapshot);
         assert!(matches!(edit.new_tablets(2), Err(catalog::Error::IdExhausted)));
         engine.abort(&tx).unwrap();
@@ -1204,7 +1221,7 @@ fn independent_index_builds_reach_backfill_before_either_commits() {
                     |key, row| {
                         ready.send(name).unwrap();
                         paused.recv_timeout(Duration::from_secs(10)).unwrap();
-                        Ok(table.codec().backfill_key(column, false, key, row)?)
+                        Ok(table.codec().backfill_entry(column, false, key, row)?)
                     },
                 ).unwrap();
                 engine.commit(&tx).unwrap();
@@ -1258,7 +1275,7 @@ fn concurrent_index_reconciles_committed_keys_and_rejects_late_duplicates() {
                         query(writer, sql).unwrap();
                     }
                 }
-                Ok(table.codec().backfill_key(column, true, key, row)?)
+                Ok(table.codec().backfill_entry(column, true, key, row)?)
             },
         ))
     };

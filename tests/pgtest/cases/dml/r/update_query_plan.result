@@ -1,10 +1,10 @@
 QUERY PLAN
 Update on public.paired t
   ->  Result
-        Output: t.ctid, (SubPlan expr_1).col1
+        Output: t._rowid, (SubPlan expr_1).col1
         One-Time Filter: (CURRENT_USER = SESSION_USER)
         ->  Result
-              Output: t.ctid, (SubPlan expr_1).col1
+              Output: t._rowid, (SubPlan expr_1).col1
               ->  Seq Scan on public.paired t
                     Output: t.a, t.b, t.c
               SubPlan expr_1
@@ -16,7 +16,7 @@ Update on public.paired t
 QUERY PLAN
 Update on public.paired tgt
   ->  Result
-        Output: tgt.ctid, (SubPlan expr_1).col1
+        Output: tgt._rowid, (SubPlan expr_1).col1
         ->  Seq Scan on public.paired tgt
               Output: tgt.a, tgt.b, tgt.c
         SubPlan expr_1
@@ -38,7 +38,7 @@ Update on paired t
 QUERY PLAN
 Update on public.paired t
   ->  Result
-        Output: t.ctid, (SubPlan expr_1).col1
+        Output: t._rowid, (SubPlan expr_1).col1
         Filter: (t.b > 0)
         ->  Seq Scan on public.paired t
               Output: t.a, t.b, t.c

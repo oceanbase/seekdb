@@ -13,9 +13,9 @@ Nested Loop (actual rows=2.00 loops=1)
 QUERY PLAN
 [{"Plan":{"Alias":"directory","Node Type":"Seq Scan","Output":["directory.id","directory.login"],"Relation Name":"accounts","Schema":"public"}}]
 QUERY PLAN
-[{"Plan":{"Alias":"accounts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["login"],"Parallel Aware":false,"Plans":[{"Alias":"accounts","Filter":"(accounts.id = 1)","Node Type":"Seq Scan","Output":["'edited'::text","ctid"],"Parent Relationship":"Outer","Relation Name":"accounts","Schema":"public"}],"Relation Name":"accounts","Schema":"public"}}]
+[{"Plan":{"Alias":"accounts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["login"],"Parallel Aware":false,"Plans":[{"Alias":"accounts","Filter":"(accounts.id = 1)","Node Type":"Primary Key Lookup","Output":["'edited'::text","id"],"Parent Relationship":"Outer","Relation Name":"accounts","Schema":"public"}],"Relation Name":"accounts","Schema":"public"}}]
 QUERY PLAN
-[{"Plan":{"Alias":"accounts","Filter":"(accounts.id = $1)","Node Type":"Seq Scan","Output":["accounts.login"],"Relation Name":"accounts","Schema":"public"}}]
+[{"Plan":{"Alias":"accounts","Filter":"(accounts.id = $1)","Node Type":"Primary Key Lookup","Output":["accounts.login"],"Relation Name":"accounts","Schema":"public"}}]
 QUERY PLAN
 [{"Plan":{"Alias":"directory","Node Type":"Seq Scan","Output":["directory.login"],"Relation Name":"accounts","Schema":"public"}}]
 ?column?	id	login

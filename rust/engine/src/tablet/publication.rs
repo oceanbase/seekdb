@@ -260,6 +260,14 @@ impl TabletStore {
         Ok(match self.layout.root {
             Some((root, fixed)) if tablet == root => fixed.cloned().map(Arc::new),
             Some((root, _)) => {
+                // Database metadata consists of private key/value records.
+                // It has no row layout to look up in itself.
+                let root = if root == crate::METADATA_TABLET {
+                    crate::layout::metadata_for(tablet)
+                } else {
+                    root
+                };
+                if tablet == root { return Ok(None); }
                 let snapshot = engine.snapshot(None).map_err(Error::transaction)?;
                 self.read_layout(root, tablet, &snapshot)?.map(Arc::new)
             }
@@ -427,13 +435,13 @@ impl TabletStore {
         point: TabletRestorePoint,
         rows: impl IntoIterator<Item = Result<PhysicalRow, Error>>,
     ) -> Result<(), Error> {
-        self.restore_tablet_image(point, super::sequence::Counter::RowIds(1), None, &[], rows)
+        self.restore_tablet_image(point, 1, None, &[], rows)
     }
 
     pub(crate) fn restore_tablet_image(
         &self,
         point: TabletRestorePoint,
-        sequence: super::sequence::Counter,
+        sequence: u64,
         major_baseline: Option<u64>,
         major_sums: &[super::MajorColumnSum],
         rows: impl IntoIterator<Item = Result<PhysicalRow, Error>>,
@@ -469,7 +477,7 @@ impl TabletStore {
     pub(crate) fn restore_tablet_tables(
         &self,
         point: TabletRestorePoint,
-        sequence: super::sequence::Counter,
+        sequence: u64,
         major_baseline: Option<u64>,
         major_sums: &[super::MajorColumnSum],
         materialize: impl FnOnce() -> Result<Vec<PinnedTable>, Error>,
@@ -478,26 +486,20 @@ impl TabletStore {
         let mut view = TabletView {
             tablet, coverage, history_floor, backfill, attempt, major_baseline, tables: Vec::new(),
         };
-        if matches!(sequence, super::sequence::Counter::RowIds(0)) || view.validate().is_err() {
+        if sequence == 0 || view.validate().is_err() {
             return Err(Error::InvalidExport);
         }
         let _guard = self.lock_publisher(tablet)?;
         // Avoid materializing a restore over an existing or retired tablet.
         let snapshot = self.store.snapshot()?;
-        if snapshot.get(&Key::Root.for_tablet(tablet))?.is_some() || snapshot.get(&Key::Retired.for_tablet(tablet))?.is_some() {
+        if self.tables.logical_only(tablet)? || snapshot.get(&Key::Root.for_tablet(tablet))?.is_some() || snapshot.get(&Key::Retired.for_tablet(tablet))?.is_some() {
             return Err(Error::StaleRoot);
         }
         drop(snapshot);
         view.tables = materialize()?;
         self.tables.publish_with([Change::Create(view)], |write| {
-            let key = Key::Sequence.for_tablet(tablet);
-            match sequence {
-                super::sequence::Counter::RowIds(1) => {}
-                super::sequence::Counter::RowIds(bound) => { write.put(&key, &bound.to_be_bytes())?; }
-                super::sequence::Counter::Position(position) => {
-                    write.put(&key, &super::sequence::encode_position(position))?;
-                }
-            }
+            let key = Key::InitialBound.for_tablet(tablet);
+            if sequence != 1 { write.put(&key, &sequence.to_be_bytes())?; }
             for sum in major_sums {
                 write.put(&super::major_sum::sum_key(tablet, sum.version), &sum.encode())?;
             }

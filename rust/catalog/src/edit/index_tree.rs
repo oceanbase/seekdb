@@ -299,6 +299,15 @@ impl CatalogEdit<'_> {
         let root = self.lock_definition(target,&["r","p"],catalog_storage::ObjectLockMode::Share)?;
         let r = self.writer().read;
         let index = r.require::<IndexEntry>(source)?;
+        if root.relkind == "r" && index.indisprimary != 0 && index.indimmediate != 0 {
+            // LIKE selected the storage key before creating the new table.
+            let primary = r.children::<IndexEntry>(Oid(2678), root.oid)?.into_iter()
+                .find(|i| i.indisprimary != 0).ok_or(Error::InvalidCatalog)?;
+            if comment.is_some() {
+                self.writer().set_comment(ObjectAddress::relation(primary.indexrelid), comment)?;
+            }
+            return Ok(Vec::new());
+        }
         let mut keys = r.index_parts(&index)?;
         if !index.is_tuple() {
             keys.parts.push(IndexPart::Column(index._column.try_into()?, Default::default()));
@@ -362,6 +371,11 @@ impl CatalogEdit<'_> {
         if !key.unique {
             return Err(Error::UnsupportedConstraint);
         }
+        // Even an empty partition tree can have a stored projection of
+        // _rowid. No leaf rewrite will check it when the tree is empty.
+        if key.primary && key.timing == crate::ConstraintTiming::Immediate {
+            w.read.check_rowid_dependencies(root.oid)?;
+        }
         let attributes = w.read.attributes(root.oid)?;
         let mut parts = Vec::new();
         for column in &key.columns {
@@ -394,6 +408,43 @@ impl CatalogEdit<'_> {
             predicate: None,
         };
         self.build_indexes(root, vec![definition], Some(&requested), BuildMode::create(key.only))
+    }
+
+    /// Project an immediate parent key by SQL names. A new partition may have
+    /// different storage IDs and does not inherit dropped attributes.
+    pub fn leaf_primary(&self, edit: &crate::PartitionEdit) -> Result<Option<InlineIndex>, Error> {
+        let read = self.writer().read;
+        let Some(index) = read.children::<IndexEntry>(Oid(2678), edit.parent.oid)?.into_iter()
+            .find(|i| i.indisprimary != 0 && i.indimmediate != 0) else {
+                return Ok(None);
+            };
+        Ok(Some(self.copy_primary(&index)?))
+    }
+
+    pub(super) fn copy_primary(&self, index: &IndexEntry) -> Result<InlineIndex, Error> {
+        let attributes = self.writer().read.attributes(index.indrelid)?;
+        let mut columns = Vec::new();
+        for number in index.indkey.split_ascii_whitespace() {
+            let slot = number.parse::<usize>().map_err(|_| Error::InvalidCatalog)?
+                .checked_sub(1).ok_or(Error::InvalidCatalog)?;
+            let attr = attributes.get(slot).filter(|a| a.attisdropped == 0).ok_or(Error::InvalidCatalog)?;
+            columns.push(attr.attname.as_bytes().to_vec());
+        }
+        let count = usize::try_from(index.indnkeyatts)?;
+        if count > columns.len() {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(InlineIndex {
+            timing: crate::ConstraintTiming::Immediate,
+            include: columns.split_off(count),
+            columns,
+            only: false,
+            name: Vec::new(),
+            generated: true,
+            primary: true,
+            unique: true,
+            nulls_not_distinct: false,
+        })
     }
 
     pub fn check_partition_primary(&self, edit: &crate::PartitionEdit, child: &str) -> Result<(), Error> {
@@ -546,6 +597,7 @@ impl CatalogEdit<'_> {
                         timing: definition.timing,
                         oid: w.oid()?,
                         primary,
+                        inherited: parent != Oid::INVALID,
                         parent,
                     })
                 } else {

@@ -41,6 +41,37 @@ fn qualified(range: &str, field: String) -> String {
     }
 }
 
+pub(super) fn row_identity(table: &Relation, range: &str) -> Result<Vec<String>> {
+    common_identity(table.leaves(), range)
+}
+
+fn common_identity(members: &[Relation], range: &str) -> Result<Vec<String>> {
+    let key = |member: &Relation| -> Result<Vec<String>> {
+        let codec = member.codec();
+        codec.primary_slots().iter().map(|&slot| {
+            let column = &codec.columns()[slot];
+            let name = if member.has_rowid() && column.id == catalog_types::ROWID_COLUMN {
+                catalog::ROWID_NAME.to_owned()
+            } else {
+                ident(&column.name)?
+            };
+            Ok(qualified(range, name))
+        }).collect()
+    };
+    let Some((first, rest)) = members.split_first() else { return Ok(Vec::new()) };
+    let fields = key(first)?;
+    for member in rest {
+        if key(member)? != fields { return Ok(Vec::new()); }
+    }
+    Ok(fields)
+}
+
+pub(super) fn extend_fields(output: &mut Vec<String>, fields: impl IntoIterator<Item = String>) {
+    for field in fields {
+        if !output.contains(&field) { output.push(field); }
+    }
+}
+
 fn fields(table: &Relation, range: &str) -> Result<BTreeMap<u64, String>> {
     table
         .codec()
@@ -183,14 +214,9 @@ fn conflict(
         }));
     };
     let arbiters = table
-        .indexes()
-        .iter()
-        .filter(|i| {
-            table
-                .index_target(i.oid)
-                .is_ok_and(|index| terms.indexes.contains(&index.tablet))
-        })
-        .map(|i| Ok(std::str::from_utf8(&i.name)?.to_owned()))
+        .logical_indexes()
+        .filter(|i| terms.indexes.contains(&i.tablet))
+        .map(|i| Ok(std::str::from_utf8(i.name)?.to_owned()))
         .collect::<Result<Vec<_>>>()?;
     let info = |filter| Ok(Some(ConflictInfo { action:terms.action, arbiters, filter }));
     if terms.exists.is_some() {

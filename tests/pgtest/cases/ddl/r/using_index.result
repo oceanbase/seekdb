@@ -2,6 +2,8 @@ relname
 items_id
 relname
 items_id
+relname
+items_id
 Warnings:
 NOTICE	00000	ALTER TABLE / ADD CONSTRAINT USING INDEX will rename index "items_name" to "nkey"
 conname	contype	idx

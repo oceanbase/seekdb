@@ -248,7 +248,6 @@ pub enum SessionFunction {
     ReadBinaryFile,
     RelationSize,
     TableSize,
-    CurrentTid,
     RelationFilenode,
     FilenodeRelation,
     SizePretty,

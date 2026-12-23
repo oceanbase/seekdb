@@ -27,8 +27,8 @@ pub(super) fn default_prefix(
     column: u64,
 ) -> bool {
     target.encoding == row_store::IndexEncoding::Tuple
-        && matches!(target.parts.first(), Some(row_store::KeyPart::Column(slot, order, _))
-            if *order == row_store::KeyOrder::default()
+        && matches!(target.parts.first(), Some(row_store::KeyPart::Column(slot, format))
+            if format.order == row_store::KeyOrder::default()
                 && codec.columns().get(*slot).is_some_and(|c| c.id == column))
 }
 
@@ -74,6 +74,7 @@ pub(super) fn ordered_index(
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
     let prefer_index = !enabled(variables::Key::EnableSeqscan);
     let mut relation = access.resolve(table)?;
+    let mut convert_leaf = false;
     if matches!(usage, IndexUse::Leaf) {
         let binding = access.binding(table)?;
         if binding.selected.is_none() || !relation.is_partitioned() || relation.has_row_security() {
@@ -81,8 +82,10 @@ pub(super) fn ordered_index(
         }
         let mut leaves = binding.leaves();
         let Some((_, leaf)) = leaves.next() else { return Ok(None) };
-        // Covering keys decode directly into the parent's physical layout.
-        if leaves.next().is_some() || leaf.converts_partition_row() { return Ok(None); }
+        if leaves.next().is_some() { return Ok(None); }
+        // Clustered scans use the same leaf-to-parent conversion as a table
+        // scan. Secondary covering keys still decode into the parent layout.
+        convert_leaf = leaf.converts_partition_row();
         relation = leaf.clone();
     }
     if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
@@ -92,6 +95,7 @@ pub(super) fn ordered_index(
     // A non-unique compact key includes a locator even for a NULL value.
     // Prefer the most recently created of equally narrow paths.
     if keys.is_empty() && required.is_empty() {
+        if convert_leaf { return Ok(None); }
         if !enabled(variables::Key::EnableIndexonlyscan) { return Ok(None); }
         let mut candidate = None;
         for index in relation.indexes().iter().filter(|index| !index.partial) {
@@ -112,6 +116,26 @@ pub(super) fn ordered_index(
         path.positions.iter().copied().eq(0..path.positions.len()),
     );
     let mut partial = None;
+    if let Some(storage) = relation.primary_index_oid().filter(|_| !relation.is_system()
+        && enabled(variables::Key::EnableIndexonlyscan) && !keys.is_empty())
+    {
+        let keys = relation.leaf_ids(keys)?;
+        let required = relation.leaf_ids(required)?;
+        let columns = codec.columns();
+        let primary = codec.primary_slots();
+        let mut positions = Vec::new();
+        for &slot in primary.iter().take(keys.len()) {
+            let column = &columns[slot];
+            if !row_store::KeyFormat::supports_order(&column.column_type.sql_type) { break; }
+            let Some(position) = keys.iter().position(|&key| key == column.id) else { break };
+            positions.push(position);
+        }
+        let covered = required.iter().all(|id| primary.iter().any(|&slot| columns[slot].id == *id));
+        if covered && positions.len() == keys.len() {
+            return Ok(Some(codegen::OrderedIndex { storage, positions, fetch_heap: false }));
+        }
+    }
+    if convert_leaf { return Ok(None); }
     for index in relation.indexes().iter().filter(|index| !index.partial) {
         let target = relation.index_target(index.oid)?;
         if prefer_index && !target.unique && target.encoding == row_store::IndexEncoding::Signed
@@ -236,13 +260,17 @@ pub(super) fn extremum_leaves(
     let mut paths = Vec::new();
     for (slot, leaf) in access.binding(table)?.leaves() {
         let id = leaf.leaf_ids(&[column])?[0];
-        let mut best = None;
+        let codec = leaf.codec();
+        let mut best = leaf.primary_index_oid().filter(|_| {
+            codec.columns()[codec.primary_slot()].id == id
+                && codec.columns()[codec.primary_slot()].column_type.sql_type.is_signed_integer()
+        }).map(|oid| (oid, KeyOrder::default()));
         for index in leaf.indexes() {
             let target = leaf.index_target(index.oid)?;
             let order = match (target.encoding, target.parts.as_slice()) {
                 (IndexEncoding::Signed, []) if target.column == id => KeyOrder::default(),
-                (IndexEncoding::Tuple, [KeyPart::Column(pos, order, _)])
-                    if leaf.codec().columns().get(*pos).is_some_and(|c| c.id == id) => *order,
+                (IndexEncoding::Tuple, [KeyPart::Column(pos, format)])
+                    if leaf.codec().columns().get(*pos).is_some_and(|c| c.id == id) => format.order,
                 _ => continue,
             };
             if index.partial {
@@ -260,7 +288,7 @@ pub(super) fn extremum_leaves(
     let mut bindings = access.bindings.borrow_mut();
     Ok(paths.into_iter().map(|(slot, index, order)| {
         let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
-        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]) });
+        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
         codegen::ExtremumPath { table: id, index, descending: order.descending, nulls_first: order.nulls_first }
     }).collect())
 }
@@ -300,7 +328,11 @@ pub(super) fn ordered_leaves(
             Some(Expr::Column(ColumnRef::Column(var)))
         });
         if !valid { return Ok(Vec::new()); }
-        let mut path = None;
+        let primary = &leaf.codec().columns()[leaf.codec().primary_slot()];
+        let mut path = leaf.primary_index_oid().filter(|_| {
+            matches!(&key, Expr::Column(ColumnRef::Column(v)) if v.catalog_id() == Some(CatalogColumnId(primary.id)))
+                && row_store::KeyFormat::supports_order(&primary.column_type.sql_type)
+        });
         for index in leaf.indexes().iter().filter(|i| !i.partial) {
             let target = leaf.index_target(index.oid)?;
             let matches = match target.encoding {
@@ -321,7 +353,7 @@ pub(super) fn ordered_leaves(
     let mut bindings = access.bindings.borrow_mut();
     Ok(paths.into_iter().map(|(slot, path)| {
         let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
-        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]) });
+        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
         (id, path)
     }).collect())
 }
@@ -389,15 +421,21 @@ fn array_bitmap(
     {
         return Ok(None);
     }
-    for index in relation.indexes().iter().filter(|i| !i.partial && i.column == id) {
-        let target = relation.index_target(index.oid)?;
-        match (target.encoding, target.parts.as_slice()) {
-            (IndexEncoding::Signed, []) if signed => {}
-            (IndexEncoding::Tuple, [KeyPart::Column(slot, order, _)])
-                if (name || signed && array_type.array_element() == Some(ty))
-                    && *order == Default::default() && relation.codec().columns()[*slot].id == id => {}
-            _ => continue,
-        }
+    for index in relation.logical_indexes().filter(|i| !i.partial && i.column == id) {
+        let unique = if relation.primary_index_oid() == Some(index.oid) {
+            if !signed || !relation.codec().compact_primary() { continue; }
+            true
+        } else {
+            let target = relation.index_target(index.oid)?;
+            match (target.encoding, target.parts.as_slice()) {
+                (IndexEncoding::Signed, []) if signed => {}
+                (IndexEncoding::Tuple, [KeyPart::Column(slot, format)])
+                    if (name || signed && array_type.array_element() == Some(ty))
+                        && format.order == Default::default() && relation.codec().columns()[*slot].id == id => {}
+                _ => continue,
+            }
+            target.unique
+        };
         let resolver = access.resolver()?;
         let stats = resolver.estimated_groups(relation.oid(), id)?
             .zip(resolver.estimated_rows(relation.oid())?);
@@ -414,7 +452,7 @@ fn array_bitmap(
         } else {
             // A unique point has at most one heap hit. Use the same
             // initial ten pages as an unmeasured fixed-width heap scan.
-            if !signed || !target.unique || filter.len() == 1 || 2. + 4. * keys.len() as f64 > 10. {
+            if !signed || !unique || filter.len() == 1 || 2. + 4. * keys.len() as f64 > 10. {
                 continue;
             }
         }
@@ -433,6 +471,66 @@ fn array_bitmap(
     Ok(None)
 }
 
+/// Select a contiguous leading prefix in declared key order. Keep all SQL
+/// predicates for recheck, including strict inequalities at either endpoint.
+fn clustered_search(
+    table: &catalog::Relation, filter: &[Predicate], order: &[u64],
+) -> Option<(Oid, TupleSearch)> {
+    let oid = table.primary_index_oid()?;
+    let codec = table.codec();
+    if table.has_descendants() || table.is_partitioned() || table.is_system() { return None; }
+    let slots = codec.primary_slots();
+    if !slots.iter().map(|&s| codec.columns()[s].id).take(order.len()).eq(order.iter().copied()) {
+        return None;
+    }
+    if slots.iter().take(order.len()).any(|&slot|
+        !row_store::KeyFormat::supports_order(&codec.columns()[slot].column_type.sql_type)) {
+        return None;
+    }
+    let mut bound = Vec::new();
+    let mut comparison = Comparison::Eq;
+    let mut condition = None;
+    for &slot in slots {
+        let column = &codec.columns()[slot];
+        let mut part = None;
+        for (position, predicate) in filter.iter().enumerate() {
+            let Predicate::Compare { left, right, operator, .. } = predicate else { continue };
+            let (var, literal, reversed) = match (left, right) {
+                (Expr::Column(ColumnRef::Column(var)), expr) => (var, expr, false),
+                (expr, Expr::Column(ColumnRef::Column(var))) => (var, expr, true),
+                _ => continue,
+            };
+            if var.catalog_id() != Some(CatalogColumnId(column.id)) { continue; }
+            let ty = &column.column_type.sql_type;
+            if !literal.sql_type().is_some_and(|other| other.oid() == ty.oid()
+                || other.is_signed_integer() && ty.is_signed_integer()) { continue; }
+            let Some(op) = codegen::key_comparison(*operator) else { continue };
+            let cmp = match op {
+                Comparison::Eq => Comparison::Eq,
+                Comparison::Lt | Comparison::Le if !reversed => Comparison::Le,
+                Comparison::Gt | Comparison::Ge if reversed => Comparison::Le,
+                Comparison::Gt | Comparison::Ge | Comparison::Lt | Comparison::Le => Comparison::Ge,
+                _ => continue,
+            };
+            if cmp != Comparison::Eq && !row_store::KeyFormat::supports_order(ty) { continue; }
+            let Some(value) = crate::select::constant_value(literal).filter(|v| !v.is_null()) else { continue };
+            part = Some((position, value, cmp));
+            if cmp == Comparison::Eq { break; }
+        }
+        let Some((position, value, cmp)) = part else { break };
+        condition.get_or_insert(position);
+        bound.push(value);
+        comparison = cmp;
+        if cmp != Comparison::Eq { break; }
+    }
+    let heap = match condition {
+        Some(position) => executor::plan::HeapFetch::Condition(position),
+        None if !order.is_empty() => executor::plan::HeapFetch::Ordered,
+        None => return None,
+    };
+    Some((oid, TupleSearch { heap: Some(heap), bound, comparison, bitmap: false }))
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
@@ -444,6 +542,16 @@ pub(super) fn choose(
         return Ok(None);
     }
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
+    if enabled(variables::Key::EnableIndexscan) {
+        let relation = access.resolve(table)?;
+        // The ordinary signed point/range path can bind prepared parameters
+        // without materializing a tuple bound.
+        if !relation.codec().compact_primary() || !order.is_empty() || !enabled(variables::Key::EnableSeqscan) {
+            if let Some(path) = clustered_search(&relation, filter, order) {
+                return Ok(Some(path));
+            }
+        }
+    }
     let bitmap = enabled(variables::Key::EnableBitmapscan);
     let covering = enabled(variables::Key::EnableIndexscan) && enabled(variables::Key::EnableIndexonlyscan);
     if bitmap && !bounded && !filter.is_empty() {
@@ -471,8 +579,12 @@ pub(super) fn choose(
                 let matches = match target.encoding {
                     row_store::IndexEncoding::Signed => !target.unique && order == [target.column],
                     row_store::IndexEncoding::Tuple => target.parts.iter().take(order.len()).map(|part| {
-                        if let row_store::KeyPart::Column(slot, direction, _) = part {
-                            if *direction == Default::default() { return Some(codec.columns()[*slot].id); }
+                        if let row_store::KeyPart::Column(slot, format) = part {
+                            if format.order == Default::default()
+                                && row_store::KeyFormat::supports_order(&codec.columns()[*slot].column_type.sql_type)
+                            {
+                                return Some(codec.columns()[*slot].id);
+                            }
                         }
                         None
                     }).eq(order.iter().copied().map(Some)),
@@ -555,10 +667,9 @@ pub(super) fn choose(
                     if !default_prefix(target, relation.codec(), column.0) { continue; }
                     let Some(constant) = crate::select::constant_value(value).filter(|v| !v.is_null())
                         else { continue };
-                    let bound = row_store::integer_array_key(&constant, ty)?;
                     return Ok(Some((index.oid, TupleSearch {
                         heap: Some(executor::plan::HeapFetch::Condition(slot)),
-                        bound: vec![bound], comparison, bitmap: false,
+                        bound: vec![constant], comparison, bitmap: false,
                     })));
                 }
             }
@@ -567,6 +678,17 @@ pub(super) fn choose(
             // empty string. Expression indexes still need the original row.
             for (slot, predicate) in filter.iter().enumerate() {
                 let Some((expr, bound)) = text_equality(predicate) else { continue };
+                if let (Some(oid), Expr::Column(ColumnRef::Column(var))) =
+                    (relation.primary_index_oid(), expr)
+                {
+                    let codec = relation.codec();
+                    if var.catalog_id() == Some(CatalogColumnId(codec.columns()[codec.primary_slot()].id)) {
+                        return Ok(Some((oid, TupleSearch {
+                            heap: (!covering).then_some(executor::plan::HeapFetch::Condition(slot)),
+                            bound: vec![bound], comparison: Comparison::Eq, bitmap: false,
+                        })));
+                    }
+                }
                 for index in relation.indexes().iter().filter(|i| !i.partial) {
                     let target = relation.index_target(index.oid)?;
                     if target.encoding != row_store::IndexEncoding::Tuple
@@ -714,16 +836,11 @@ pub(super) fn choose(
         )
     });
     let codec = relation.codec();
-    for index in relation.indexes().iter().filter(|i| !i.partial) {
-        let target = relation.index_target(index.oid)?;
-        let Some(key) = target.covering_key(codec) else {
-            continue;
-        };
-        let slots = key.slots();
-        let matches = |expr: &Expr, slot: usize| {
-            matches!(expr, Expr::Column(ColumnRef::Column(var))
-            if var.catalog_id() == Some(CatalogColumnId(codec.columns()[slot].id)))
-        };
+    let matches = |expr: &Expr, slot: usize| {
+        matches!(expr, Expr::Column(ColumnRef::Column(var))
+        if var.catalog_id() == Some(CatalogColumnId(codec.columns()[slot].id)))
+    };
+    let row_bound = |slots: &[usize]| {
         if let Some((fields, values, op)) = row {
             let mut bound = Vec::new();
             for ((field, value), &slot) in fields.iter().zip(values.iter()).zip(slots) {
@@ -742,22 +859,30 @@ pub(super) fn choose(
                 }
                 bound.push(ScalarValue::bigint(*value));
             }
-            if bound.len() < 2 {
-                continue;
-            }
+            if bound.len() < 2 { return None; }
             let comparison = match op {
                 Comparison::Lt | Comparison::Le => Comparison::Le,
                 _ => Comparison::Ge,
             };
-            return Ok(Some((
-                index.oid,
-                TupleSearch {
-                    heap: None,
-                    bound,
-                    comparison,
-                    bitmap: bitmap && (!prefer_index || !covering),
-                },
-            )));
+            return Some(TupleSearch {
+                heap: None, bound, comparison, bitmap: bitmap && (!prefer_index || !covering),
+            });
+        }
+        None
+    };
+    if let Some(oid) = relation.primary_index_oid().filter(|_| enabled(variables::Key::EnableIndexscan)) {
+        if let Some(mut search) = row_bound(codec.primary_slots()) {
+            search.bitmap = false;
+            search.heap = Some(executor::plan::HeapFetch::Condition(0));
+            return Ok(Some((oid, search)));
+        }
+    }
+    for index in relation.indexes().iter().filter(|i| !i.partial) {
+        let target = relation.index_target(index.oid)?;
+        let Some(key) = target.covering_key(codec) else { continue };
+        let slots = key.slots();
+        if let Some(search) = row_bound(slots) {
+            return Ok(Some((index.oid, search)));
         }
         if filter.len() != slots.len() {
             continue;
@@ -1019,8 +1144,8 @@ pub(super) fn partial_join(
         let target = relation.index_target(index.oid)?;
         let signed = match (target.encoding, target.parts.as_slice()) {
             (IndexEncoding::Signed, []) if target.column == key && !target.unique => true,
-            (IndexEncoding::Tuple, [KeyPart::Column(slot, order, _)])
-                if *order == Default::default()
+            (IndexEncoding::Tuple, [KeyPart::Column(slot, format)])
+                if format.order == Default::default()
                     && relation
                         .codec()
                         .columns()

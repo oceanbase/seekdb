@@ -24,7 +24,7 @@ use sql_types::SqlType;
 use super::{Lowering, LoweringError};
 
 pub struct WriteColumn {
-    pub primary: bool,
+    pub key_position: Option<usize>,
     pub id: u64,
     pub sql_type: SqlType,
     pub default: ColumnDefault,
@@ -76,7 +76,7 @@ pub fn generate_write(
             filter,
             assignments,
         } => {
-            let rows = select_rows(&mut lowering, &filter, selection)?;
+            let rows = select_rows(&mut lowering, &filter, selection, columns)?;
             let updates = assignments
                 .into_iter()
                 .map(|assignment| lower(&mut lowering, columns, assignment))
@@ -87,7 +87,7 @@ pub fn generate_write(
             }
         }
         BoundWrite::Delete { filter } => {
-            WriteOperation::Delete(select_rows(&mut lowering, &filter, selection)?)
+            WriteOperation::Delete(select_rows(&mut lowering, &filter, selection, columns)?)
         }
     };
     Ok(LoweredWrite {
@@ -100,12 +100,19 @@ fn select_rows(
     lowering: &mut Lowering<'_>,
     filter: &[query::Predicate],
     selection: PrimaryKeySelection,
+    columns: &[WriteColumn],
 ) -> Result<WriteRows, LoweringError> {
+    let point = if matches!(selection, PrimaryKeySelection::Full) && !filter.is_empty() {
+        let mut ordered = columns.iter().filter_map(|column| Some((column.key_position?, column))).collect::<Vec<_>>();
+        ordered.sort_unstable_by_key(|&(position, _)| position);
+        crate::access::point_arguments(filter, ordered.iter().map(|(_, c)| (c.id, &c.sql_type)))
+    } else { None };
     let condition = filter
         .iter()
         .map(|test| lowering.predicate(test))
         .collect::<Result<_, _>>()?;
     Ok(WriteRows {
+        point,
         selection,
         condition,
     })

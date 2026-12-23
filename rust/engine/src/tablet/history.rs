@@ -193,8 +193,8 @@ impl TabletStore {
         let mut finished = Vec::new();
         'tablet: for id in cleanup {
             if snapshot.get(&Key::Retired.for_tablet(id))?.is_some() {
-                for family in [Key::MajorSum, Key::HeapLink] {
-                    let range = crate::kv::Range::prefix(&family.for_tablet(id));
+                {
+                    let range = crate::kv::Range::prefix(&Key::MajorSum.for_tablet(id));
                     let mut records = snapshot.scan_keys(range)?;
                     for _ in 0..remaining.min(256) {
                         let Some(key) = records.next().transpose()? else { break };
@@ -205,7 +205,7 @@ impl TabletStore {
                         continue 'tablet;
                     }
                 }
-                for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
+                for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::InitialBound, Key::MajorBaseline] {
                     keys.push(key.for_tablet(id).to_vec());
                 }
             }

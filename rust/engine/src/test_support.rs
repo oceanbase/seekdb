@@ -224,3 +224,8 @@ pub fn read_during_retirement(
         reclaim_retired(db);
     })
 }
+
+/// Shard count and resident payload bytes, excluding allocator overhead.
+pub fn hidden_id_footprint(db: &crate::DatabaseStore) -> (usize, usize) {
+    db.hidden_id_footprint()
+}

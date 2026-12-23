@@ -803,6 +803,7 @@ relations! {
 
     table EnumMember pg_enum 3501 false {
         oid: OID, enumtypid: OID, enumsortorder: FLOAT4, enumlabel: NAME,
+        _created: HiddenInt,
     }
     primary 3502 pg_enum_oid_index (oid);
     index 3503 pg_enum_typid_label_index (enumtypid, enumlabel) true;

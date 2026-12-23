@@ -1,0 +1,17 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE ordered_keys(tag int, k bigint PRIMARY KEY);
+INSERT INTO ordered_keys SELECT i%3,i FROM generate_series(-500,499) i;
+ANALYZE ordered_keys;
+SET LOCAL enable_hashagg = off;
+SET LOCAL enable_seqscan = off;
+SET LOCAL max_parallel_workers_per_gather = 2;
+SET LOCAL parallel_setup_cost = 0;
+SET LOCAL parallel_tuple_cost = 0;
+SET LOCAL min_parallel_table_scan_size = 0;
+SET LOCAL min_parallel_index_scan_size = 0;
+EXPLAIN (COSTS OFF) SELECT DISTINCT k FROM ordered_keys LIMIT 4;
+SELECT DISTINCT k FROM ordered_keys LIMIT 4;
+SELECT cardinality(array_agg(k)) AS n FROM ordered_keys;
+SELECT min(k),max(k),count(k),sum(k) FROM ordered_keys;
+ROLLBACK;

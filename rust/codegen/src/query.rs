@@ -70,19 +70,22 @@ use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::{FulltextIndex, name_matches};
 use optimizer::{LogicalPlan, Unsupported};
 use executor::plan::{
-    LockPolicy, LockSource, RowMark, Inner, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    LockPolicy, LockSource, Inner, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use scalar::InputSlot;
 
 use super::access::{self, AccessStrategy, IndexPolicy};
-use super::lower::{self, LoweredQuery, Lowering, LoweringError, ProjectionSpec};
+use super::lower::{self, LockInput, LoweredQuery, Lowering, LoweringError, ProjectionSpec};
 
 #[derive(Clone, Default)]
 pub struct ColumnOrigin {
     pub schema: Vec<u8>,
     pub alias: Vec<u8>,
     pub table: Vec<u8>,
+    /// Single signed integer usable by integer access paths.
     pub primary_key: Option<u64>,
+    /// Complete storage key in declared order, including hidden locators.
+    pub row_key: Vec<(u64, sql_types::SqlType)>,
 }
 
 pub struct OrderedIndex<I> {
@@ -342,7 +345,6 @@ pub trait PlanCatalog {
     fn index<V>(
         &mut self,
         table: &Self::Table,
-        primary: u64,
         allowed: impl Fn(&[u8]) -> bool,
         key: impl FnMut(u64, bool) -> Option<V>,
     ) -> Result<Option<(Self::Index, V)>, Self::Error>;
@@ -436,12 +438,10 @@ fn input<C: PlanCatalog>(
             let table = catalog.take_table(&table, &[])?;
             if !table.ordinary { return Err(Unsupported.into()); }
             catalog.require_base(&table.handle)?;
-            let tid = table.slots.iter().position(|&id| id == catalog_types::CTID_COLUMN)
-                .map(InputSlot).ok_or(Unsupported)?;
             let output = table.slots.iter().map(|id| table.columns.iter().find(|c| c.id == *id)
                 .map(|c|c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
             let root = PhysicalNode::Sample {
-                input: Box::new(outer_node(Inner::Table(table.handle))), tid, block, percent, seed,
+                input: Box::new(outer_node(Inner::Table(table.handle))), block, percent, seed,
             };
             Ok(Input { columns: table.columns, slots: table.slots, origin: table.origin,
                 source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
@@ -543,7 +543,7 @@ fn input<C: PlanCatalog>(
                 columns: Vec::new(),
                 slots: (1..=child.plan.output.len() as u64).collect(),
                 source: Inner::Query(Box::new(child.plan)),
-                origin: ColumnOrigin { schema, alias, table: name, primary_key: None },
+                origin: ColumnOrigin { schema, alias, table: name, ..Default::default() },
             };
             catalog.observe_inline(&result.origin, &result.source, &child.output_columns, &column_aliases);
             Ok(result)
@@ -1413,7 +1413,7 @@ fn join_tree<C: PlanCatalog>(
                 if primary == key && ty.is_integer() {
                     probe = Some(*slot);
                 }
-                index_probe = catalog.index(handle, primary, |_| true, |id, _| (id == key).then_some(*slot))?;
+                index_probe = catalog.index(handle, |_| true, |id, _| (id == key).then_some(*slot))?;
             }
             // Signed integer indexes encode the whole i64 key. A wider
             // argument need not be narrowed to the indexed SQL type.
@@ -2208,29 +2208,34 @@ fn bind_lock(
     let mut marks = Vec::with_capacity(targets.len());
     for RelationIndex(index) in targets {
         let origin = origins.get(index).ok_or(Unsupported)?;
-        let key = row_key(origin, slots.get(index).ok_or(Unsupported)?)?;
         let base = slots[..index].iter().map(Vec::len).sum::<usize>();
         let source = if index == 0 {
             LockSource::Base
         } else {
             LockSource::Inner(slots.len() - 1 - index)
         };
-        marks.push(RowMark { source, slot: base + key });
+        marks.push(lock_input(source, origin, slots.get(index).ok_or(Unsupported)?, base)?);
     }
     spec.lock = Some((marks, lock_policy(policy)?));
     Ok(())
 }
 
 fn scan_lock(policy: query::QueryLock, origin: &ColumnOrigin, slots: &[u64], prefix: usize)
-    -> Result<(Vec<RowMark>, LockPolicy), Unsupported>
+    -> Result<(Vec<LockInput>, LockPolicy), Unsupported>
 {
-    let slot = prefix + row_key(origin, slots)?;
-    Ok((vec![RowMark { source: LockSource::Base, slot }], lock_policy(policy)?))
+    let key = lock_input(LockSource::Base, origin, slots, prefix)?;
+    Ok((vec![key], lock_policy(policy)?))
 }
 
-fn row_key(origin: &ColumnOrigin, slots: &[u64]) -> Result<usize, Unsupported> {
-    let pk = origin.primary_key.ok_or(Unsupported)?;
-    slots.iter().position(|&id| id == pk).ok_or(Unsupported)
+fn lock_input(
+    source: LockSource, origin: &ColumnOrigin, slots: &[u64], prefix: usize,
+) -> Result<LockInput, Unsupported> {
+    if origin.row_key.is_empty() { return Err(Unsupported); }
+    let components = origin.row_key.iter().map(|(id, ty)| {
+        let slot = slots.iter().position(|candidate| candidate == id).ok_or(Unsupported)?;
+        Ok((prefix + slot, ty.clone()))
+    }).collect::<Result<_, Unsupported>>()?;
+    Ok(LockInput { source, components })
 }
 
 fn lock_policy(policy: query::QueryLock) -> Result<LockPolicy, Unsupported> {
@@ -3882,7 +3887,7 @@ fn scan<C: PlanCatalog>(
     }
     catalog.require_base(&input.handle)?;
     if hint.is_none() && !parallel && spec.lock.is_none() && catalog.index_scans_enabled() {
-        if let Some(path) = point_join::covered_lookup(catalog, &input.handle, spec)? {
+        if let Some(path) = point_join::covered_lookup(catalog, input, spec)? {
             return Ok(path);
         }
     }
@@ -4039,6 +4044,17 @@ fn scan<C: PlanCatalog>(
         }
     }
     if hint.is_none() && !spec.filter.is_empty() {
+        if input.origin.primary_key.is_none() && !input.origin.row_key.is_empty()
+            && spec.lock.is_none() && spec.filter.iter().any(|p| p.uses_parameter())
+            && catalog.index_scans_enabled()
+        {
+            let columns = input.origin.row_key.iter().map(|(id, ty)| (*id, ty));
+            if let Some(args) = access::point_arguments(&spec.filter, columns) {
+                if args.iter().any(|arg| matches!(arg, executor::plan::KeyArgument::Parameter(_))) {
+                    return Ok(AccessStrategy::Point(args));
+                }
+            }
+        }
         if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
             return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
         }
@@ -4077,8 +4093,8 @@ fn scan<C: PlanCatalog>(
         _ => IndexPolicy::ExcludePrimary,
     };
     Ok(
-        match access::read_access(&keys, input.origin.primary_key, policy, |primary| {
-            catalog.index(&input.handle, primary, allowed, |id, use_range| {
+        match access::read_access(&keys, input.origin.primary_key, policy, || {
+            catalog.index(&input.handle, allowed, |id, use_range| {
                 access::index_search_key(&keys, id, use_range)
             })
         })?

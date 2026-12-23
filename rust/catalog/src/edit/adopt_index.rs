@@ -44,7 +44,7 @@ impl CatalogEdit<'_> {
             .get::<IndexEntry>(idx.oid)?
             .filter(|e| e.indrelid == table.oid())
             .ok_or_else(|| Error::WrongTableIndex(index.into(), table.name().into()))?;
-        self.lock_resolved(idx, ObjectLockMode::AccessExclusive, None)?;
+        let idx = self.lock_resolved(idx, ObjectLockMode::AccessExclusive, None)?;
         if r.outgoing(ObjectAddress::relation(entry.indexrelid))?.iter().any(|dep| {
             dep.deptype == "i" && dep.refclassid == Constraint::DEF.oid
         }) {
@@ -56,14 +56,24 @@ impl CatalogEdit<'_> {
         if entry.indpred.is_some() || entry.indexprs.is_some() || entry.indisvalid == 0 {
             return Err(Error::UnsupportedConstraint);
         }
-        let mut columns = attributes(&entry)?
+        let fields = attributes(&entry)?
             .into_iter()
-            .map(|n| {
-                let attr = r.require::<Attribute>((i64::from(table.oid()) << 16) | i64::from(n))?;
-                Ok(attr.attname.into_bytes())
-            })
+            .map(|n| r.require::<Attribute>((i64::from(table.oid()) << 16) | i64::from(n)))
             .collect::<Result<Vec<_>, Error>>()?;
-        let include = columns.split_off(usize::try_from(entry.indnkeyatts)?);
+        let count = usize::try_from(entry.indnkeyatts)?;
+        let keys = fields.get(..count).ok_or(Error::InvalidCatalog)?;
+        // A constraint declares the columns' default B-tree ordering. In
+        // particular, adopting a primary key will retire the old root and
+        // encode the base tablet with those column semantics.
+        if idx.relam != crate::opclass::BTREE
+            || entry.key_orders()?.iter().any(|key| key.descending || key.nulls_first)
+            || entry.indcollation != IndexEntry::collations(keys)
+            || entry.indclass != r.index_classes(idx.relam, keys)?
+        {
+            return Err(Error::IndexNonDefaultOrder(index.into()));
+        }
+        let mut columns: Vec<_> = fields.into_iter().map(|a| a.attname.into_bytes()).collect();
+        let include = columns.split_off(count);
         Ok((
             entry.indexrelid,
             InlineIndex {
@@ -120,9 +130,12 @@ impl CatalogEdit<'_> {
                 NameScope::Constraint
             },
         )?;
-        if rename {
+        if rename || key.primary {
             let old = class.clone();
             class.relname = name.into();
+            if key.primary {
+                class.relfilenode = LocalTabletId(0);
+            }
             w.change(Some(&old), Some(&class))?;
         }
         if key.primary {
@@ -141,6 +154,7 @@ impl CatalogEdit<'_> {
                 timing: Default::default(),
                 oid: w.oid()?,
                 primary: key.primary,
+                inherited: false,
                 parent: Oid::INVALID,
             },
         )?;

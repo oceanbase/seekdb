@@ -23,7 +23,7 @@ QUERY PLAN
 Update on pg_temp.metrics
   Output: (SubPlan expr_1), (SubPlan expr_2), (SubPlan expr_3)
   ->  Seq Scan on pg_temp.metrics
-        Output: (metrics.v + 1), metrics.ctid
+        Output: (metrics.v + 1), metrics._rowid
         Filter: (metrics.k = 1)
   SubPlan expr_1
     ->  Result
@@ -48,7 +48,7 @@ QUERY PLAN
 Delete on pg_temp.metrics
   Output: (SubPlan expr_1), (SubPlan expr_2)
   ->  Seq Scan on pg_temp.metrics
-        Output: metrics.ctid
+        Output: metrics._rowid
         Filter: (metrics.k = 1)
   SubPlan expr_1
     ->  Aggregate

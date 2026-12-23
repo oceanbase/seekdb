@@ -993,6 +993,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.view_check_value().and_then(crate::ViewCheckOption::parse)
     }
 
+    pub fn view_source_has_rowid(&self, query: &query::Query<'_>) -> Result<bool> {
+        crate::ViewMapping::rowid_source(self.reader, query)
+    }
+
     /// Read the stored rule with the same snapshot and cache as pg_class.
     pub fn view_query(&self) -> Result<query::Query<'static>> {
         if (!self.is_view() && self.class.relkind != "m") || SystemView::from_oid(self.oid()).is_some() {
@@ -1075,8 +1079,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(Table {
             index_owner: None,
             compiler: reader.compiler,
+            record_types: Vec::new(),
             name: d.name.into(),
             primary_name: None,
+            primary_index_oid: None,
             oid: d.oid,
             tablet,
             revision: NonZeroU64::MIN,

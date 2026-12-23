@@ -46,7 +46,6 @@ mod sequence;
 mod large_object;
 mod truncate;
 pub use truncate::TruncateTargets;
-pub use sequence::SequenceReplacement;
 mod inherited_checks;
 pub use inherited_checks::{CheckInheritance, InheritedCheck};
 mod expressions;
@@ -124,7 +123,7 @@ pub(crate) mod toast;
 pub use transfer::SchemaObject;
 pub use database::DatabaseDrop;
 pub use dependencies::{DependencyClosure, DropBehavior};
-pub use indexes::ConstraintTarget;
+pub use indexes::{take_clustered_primary, ConstraintTarget};
 
 pub enum ValidationTarget {
     NotNull(Oid),
@@ -188,7 +187,7 @@ enum NameScope {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndexRole {
-    Primary,
+    Primary { inherited: bool },
     Constraint,
     Unique,
     Ordinary,

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step};
+use super::{Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath};
 use serde_json::{json, Value};
 use sql_types::postgres::identifier::quote;
 
@@ -75,7 +75,11 @@ impl Step {
                     "Index Scan"
                 }
             }
-            Operator::Scan { index: None, .. } => "Seq Scan",
+            Operator::Scan { index: None, path, .. } => match path {
+                TablePath::Sequential => "Seq Scan",
+                TablePath::Lookup => "Primary Key Lookup",
+                TablePath::Range => "Primary Key Range Scan",
+            },
             Operator::Limit(_) => "Limit",
             Operator::LockRows { .. } => "LockRows",
             Operator::Group(_) => "Group",

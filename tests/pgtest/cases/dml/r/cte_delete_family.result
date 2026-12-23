@@ -8,7 +8,7 @@ Delete on pg_temp.inventory
           ->  Result
                 Output: '3'::bigint
   ->  Hash Join
-        Output: inventory.ctid, inventory.tableoid
+        Output: inventory._rowid, inventory.tableoid
         Hash Cond: (inventory.item = sold.ref)
         Filter: (inventory.item = sold.ref)
         ->  Append

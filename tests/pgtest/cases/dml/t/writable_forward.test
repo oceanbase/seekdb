@@ -7,7 +7,7 @@ WITH RECURSIVE received AS (
   UPDATE parcel SET k=k/10 RETURNING k
 )
 SELECT k FROM received UNION ALL SELECT k FROM sent;
-SELECT k FROM parcel;
+SELECT k FROM parcel ORDER BY k;
 --error 42P19
 WITH RECURSIVE self_write AS (
   INSERT INTO parcel SELECT k FROM self_write RETURNING k

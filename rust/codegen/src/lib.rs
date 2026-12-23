@@ -47,7 +47,9 @@ pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredW
         BoundWrite::Insert { .. } => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
             let keys = access::search_keys(filter);
-            access::primary_access(&keys, columns.iter().find(|column| column.primary).map(|column| column.id))
+            let mut parts = columns.iter().filter(|column| column.key_position.is_some());
+            let compact = parts.next().filter(|c| c.sql_type.base_type().is_signed_integer() && parts.next().is_none());
+            access::primary_access(&keys, compact.map(|column| column.id))
         }
     };
     lower::generate_write(write, columns, selection)

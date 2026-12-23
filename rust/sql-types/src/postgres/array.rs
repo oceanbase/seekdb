@@ -117,31 +117,45 @@ impl Array {
     pub fn supports_order(ty: Oid) -> bool {
         matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY
             | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::BYTEA_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY
-            | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY | Oid::BOOL_ARRAY)
+            | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY | Oid::BOOL_ARRAY
+            | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::BPCHAR_ARRAY
+            | Oid::VARCHAR_ARRAY | Oid::CHAR_ARRAY | Oid::NAME_ARRAY | Oid::INTERVAL_ARRAY)
     }
 
     /// Compare arrays element by element. A NULL element
     /// sorts last. Dimensions and lower bounds break ties between equal prefixes.
     pub fn compare(&self, other: &Self, ty: Oid) -> Option<std::cmp::Ordering> {
-        use std::cmp::Ordering;
         let element = ty.array_element()?;
+        self.compare_by(other, |a, b| Some(match element {
+            Oid::BOOL => super::parse_boolean(a)?.cmp(&super::parse_boolean(b)?),
+            Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS | Oid::REGTYPE =>
+                a.parse::<i64>().ok()?.cmp(&b.parse::<i64>().ok()?),
+            Oid::FLOAT4 | Oid::FLOAT8 => {
+                let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
+                a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
+            }
+            Oid::TID => super::TupleId::parse(a)?.packed().cmp(&super::TupleId::parse(b)?.packed()),
+            Oid::INTERVAL => super::interval::Interval::from_storage(a)?.key()
+                .cmp(&super::interval::Interval::from_storage(b)?.key()),
+            Oid::BPCHAR => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
+            Oid::TEXT | Oid::BYTEA | Oid::UUID | Oid::BIT | Oid::VARBIT
+            | Oid::VARCHAR | Oid::CHAR | Oid::NAME => a.cmp(b),
+            _ => return None,
+        }))
+    }
+
+    pub fn compare_by(
+        &self,
+        other: &Self,
+        mut compare: impl FnMut(&str, &str) -> Option<std::cmp::Ordering>,
+    ) -> Option<std::cmp::Ordering> {
+        use std::cmp::Ordering;
         for (a, b) in self.elements.iter().zip(&other.elements) {
             let order = match (a, b) {
                 (None, None) => Ordering::Equal,
                 (None, _) => Ordering::Greater,
                 (_, None) => Ordering::Less,
-                (Some(a), Some(b)) => match element {
-                    Oid::BOOL => super::parse_boolean(a)?.cmp(&super::parse_boolean(b)?),
-                    Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS | Oid::REGTYPE =>
-                        a.parse::<i64>().ok()?.cmp(&b.parse::<i64>().ok()?),
-                    Oid::FLOAT4 | Oid::FLOAT8 => {
-                        let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
-                        a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
-                    }
-                    Oid::TID => super::TupleId::parse(a)?.packed().cmp(&super::TupleId::parse(b)?.packed()),
-                    Oid::TEXT | Oid::BYTEA | Oid::UUID | Oid::BIT | Oid::VARBIT => a.cmp(b),
-                    _ => return None,
-                },
+                (Some(a), Some(b)) => compare(a, b)?,
             };
             if order != Ordering::Equal {
                 return Some(order);

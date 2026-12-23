@@ -126,6 +126,9 @@ fn opaque_rows_have_identity_without_anonymous_record_support() -> error::Result
     writer.insert(&TypeDefinition {
         oid: id,
         typname: "custom".into(),
+        // A defined base type needs a registered input/output pair. Use
+        // an unresolved shell here to exercise the opaque declaration.
+        typisdefined: 0,
         typnamespace: Oid(2200),
         typrelid: Oid::INVALID,
         typtype: "b".into(),
@@ -204,6 +207,7 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
         assert!(running > done);
         writer.insert(&EnumMember {
             oid: running,
+            _created: 3,
             enumtypid: oid,
             enumsortorder: 1.5.into(),
             enumlabel: "running".into(),
@@ -213,6 +217,8 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
         let members = local.enum_members().unwrap();
         assert_eq!(members.rank(running), Some(1));
         assert_eq!(members.rank(done), Some(2));
+        assert_eq!(members.order_key(done), old.enum_members().unwrap().order_key(done));
+        assert!(members.order_key(running).unwrap() < members.order_key(done).unwrap());
         if commit {
             engine.commit(&tx)?;
         } else {
@@ -250,6 +256,7 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
     let now = engine.snapshot(None)?;
     let fresh = db.resolver(&now).resolve_type(oid, -1, Oid::INVALID)?;
     assert_eq!(fresh.enum_members().unwrap().label(done), Some("finished"));
+    assert_eq!(fresh.enum_members().unwrap().order_key(done), old.enum_members().unwrap().order_key(done));
     assert_eq!(current.enum_members().unwrap().label(done), Some("done"));
     assert_eq!(resolver.resolve_type(oid, -1, Oid::INVALID)?, current);
     cluster.validate_storage_references(&engine)?;
@@ -415,7 +422,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> error::Result<(
     engine.stage_tablet_write_revision(&tx, roots[0], table.table().revision)?;
     let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
     engine.stage_layout(&tx, roots[0], Some(&layout))?;
-    edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None })?;
+    edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None, primary_include: &[] })?;
     engine.commit(&tx)?;
     let after = engine.snapshot(None)?;
     let table = db.find_table(&after, "items")?.unwrap();
@@ -428,5 +435,73 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> error::Result<(
     assert!(!live.attributes.contains_key(&2));
     assert_eq!(live.attributes[&3].1.binary_width(), Some(10));
     cluster.validate_storage_references(&engine)?;
+    Ok(())
+}
+
+#[test]
+fn reordered_primary_and_include_share_the_table_tablet() -> error::Result<()> {
+    use catalog_types::change::{InlineIndex, TableDefinition};
+    let dir = tempfile::tempdir().unwrap();
+    let engine = races::store(dir.path());
+    let view = engine.snapshot(None)?;
+    let db = ClusterCatalog.database(&view, DEFAULT_DATABASE)?;
+    let integer = ColumnKind::Signed(IntegerWidth::I32);
+    let mut schema = VersionedColumns::initial(vec![
+        catalog_types::native_table::row_id(),
+        ColumnDefinition::for_create(16, b"tenant".to_vec(), integer, 11, 0, true),
+        ColumnDefinition::for_create(17, b"payload".to_vec(), integer, 11, 0, true),
+        ColumnDefinition::for_create(18, b"code".to_vec(),
+            ColumnKind::Varchar(charset::TextCollation::C), 20, 0, true),
+    ]);
+    let mut indexes = vec![InlineIndex {
+        timing: Default::default(),
+        include: vec![b"payload".to_vec()],
+        only: false,
+        columns: vec![b"code".to_vec(), b"tenant".to_vec()],
+        primary: true,
+        name: b"identity_key".to_vec(),
+        generated: false,
+        unique: true,
+        nulls_not_distinct: false,
+    }];
+    let key = crate::take_clustered_primary(&mut schema, &mut indexes)?.unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let changes = engine.catalog_transaction(&tx);
+    let edit = db.edit(&changes, &view);
+    let roots = edit.new_relations(1)?;
+    let tablet = roots[0].tablet();
+    engine.stage_roots(&tx, &[tablet])?;
+    let layout = row_store::RowCodec::physical_layout(&schema)?;
+    engine.stage_layout(&tx, tablet, Some(&layout))?;
+    edit.stage_create_table("items".into(), TableDefinition {
+        indexes: &indexes,
+        primary_name: Some(std::str::from_utf8(&key.name)?),
+        primary_include: &key.include,
+        ..(&schema).into()
+    }, &roots)?;
+    engine.commit(&tx)?;
+
+    let current = engine.snapshot(None)?;
+    let resolve = || db.resolver(&current).relation("items".into());
+    let scan = resolve()?.unwrap().scan_definition()?;
+    assert_eq!(scan.row_key, [18, 16]);
+    assert!(scan.primary_key.is_none());
+    assert!(scan.hidden_columns.is_empty());
+    let relation = resolve()?.unwrap().open()?;
+    assert_eq!(relation.leaf()?.base.tablet, tablet);
+    assert!(relation.indexes().is_empty());
+    let mut logical = relation.logical_indexes();
+    let primary = logical.next().unwrap();
+    assert!(primary.primary);
+    assert_eq!(primary.name, b"identity_key");
+    assert_eq!(primary.column, 18);
+    assert_eq!(primary.tablet, tablet);
+    assert_eq!(Some(primary.oid), relation.primary_index_oid());
+    assert!(logical.next().is_none());
+    assert_eq!(relation.unique_key(tablet), Some(("identity_key".into(), Some(vec![2, 0]))));
+    let index = db.local(&current).require::<IndexEntry>(relation.primary_index_oid().unwrap())?;
+    assert_eq!(index.indkey, "3 1 2");
+    assert_eq!(index.indnkeyatts, 2);
+    ClusterCatalog.validate_storage_references(&engine)?;
     Ok(())
 }

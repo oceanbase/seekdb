@@ -1,9 +1,9 @@
 QUERY PLAN
 Update on base_items
-  ->  Seq Scan on base_items
+  ->  Primary Key Lookup on base_items
         Filter: ((k = 1) AND (k > 0))
 QUERY PLAN
-[{"Plan":{"Alias":"base_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["base_items.k","base_items.n"],"Parallel Aware":false,"Plans":[{"Alias":"base_items","Filter":"((base_items.k < 3) AND (base_items.n > 0) AND (base_items.k > 0))","Node Type":"Seq Scan","Output":["(base_items.n + 1)","base_items.ctid"],"Parent Relationship":"Outer","Relation Name":"base_items","Schema":"public"}],"Relation Name":"base_items","Schema":"public"}}]
+[{"Plan":{"Alias":"base_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["base_items.k","base_items.n"],"Parallel Aware":false,"Plans":[{"Alias":"base_items","Filter":"((base_items.k < 3) AND (base_items.n > 0) AND (base_items.k > 0))","Node Type":"Primary Key Range Scan","Output":["(base_items.n + 1)","base_items.k"],"Parent Relationship":"Outer","Relation Name":"base_items","Schema":"public"}],"Relation Name":"base_items","Schema":"public"}}]
 k	n
 -1	2
 1	1
@@ -12,17 +12,16 @@ k	n
 QUERY PLAN
 Update on public.base_items (actual rows=2.00 loops=1)
   Output: base_items.k, base_items.n
-  ->  Seq Scan on public.base_items (actual rows=2.00 loops=1)
-        Output: (base_items.n + 1), base_items.ctid
+  ->  Primary Key Range Scan on public.base_items (actual rows=2.00 loops=1)
+        Output: (base_items.n + 1), base_items.k
         Filter: ((base_items.k < 3) AND (base_items.n > 0) AND (base_items.k > 0))
-        Rows Removed by Filter: 2
 k	n
 -1	2
 1	2
 2	3
 3	0
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"base_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["base_items.k","base_items.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_items","Filter":"((base_items.n > 0) AND (base_items.k > 0))","Index Cond":"(base_items.k = 2)","Index Name":"base_items_pkey","Node Type":"Index Scan","Output":["base_items.ctid"],"Parent Relationship":"Outer","Relation Name":"base_items","Rows Removed by Filter":0.0,"Scan Direction":"Forward","Schema":"public"}],"Relation Name":"base_items","Schema":"public"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"base_items","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Delete","Output":["base_items.k","base_items.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"base_items","Filter":"((base_items.n > 0) AND (base_items.k > 0))","Index Cond":"(base_items.k = 2)","Index Name":"base_items_pkey","Node Type":"Index Scan","Output":["base_items.k"],"Parent Relationship":"Outer","Relation Name":"base_items","Rows Removed by Filter":0.0,"Scan Direction":"Forward","Schema":"public"}],"Relation Name":"base_items","Schema":"public"}}]
 k	n
 -1	2
 1	2

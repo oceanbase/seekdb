@@ -436,7 +436,7 @@ macro_rules! builtin_procedures {
             JSONB_PRETTY = 3306: jsonb_pretty(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(jsonb_pretty);
             JSONB_EQ = 4043: jsonb_eq(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 3240 Eq;
             JSONB_NE = 4038: jsonb_ne(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3241 Ne;
-            CURRTID2 = 1294: currtid2(TEXT, TID) -> TID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTid);
+
             TID_BLOCK = 6515: tid_block(TID) -> INT8, null Strict, Immutable, Propagate, scalar(tid_block);
             TID_OFFSET = 6516: tid_offset(TID) -> INT4, null Strict, Immutable, Propagate, scalar(tid_offset);
             TIDGT = 2790: tidgt(TID, TID) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 2800 Gt;

@@ -1,8 +1,8 @@
 QUERY PLAN
 Update on public.data
   Filter: (((new.v * 2) > 10) IS NOT TRUE)
-  ->  Seq Scan on public.data
-        Output: (v + 3), ctid
+  ->  Primary Key Range Scan on public.data
+        Output: (v + 3), k
         Filter: (data.k > 1)
 ?column?	k	v	u
 before	1	1	2
@@ -10,22 +10,21 @@ before	2	2	4
 before	3	3	6
 before	4	4	8
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"data","Async Capable":false,"Disabled":false,"Filter":"(((new.v * 2) > 10) IS NOT TRUE)","Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"data","Filter":"(data.k > 1)","Node Type":"Seq Scan","Output":["(v + 3)","ctid"],"Parent Relationship":"Outer","Relation Name":"data","Rows Removed by Filter":1.0,"Schema":"public"}],"Relation Name":"data","Rows Removed by Filter":2,"Schema":"public"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"data","Async Capable":false,"Disabled":false,"Filter":"(((new.v * 2) > 10) IS NOT TRUE)","Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"data","Filter":"(data.k > 1)","Node Type":"Primary Key Range Scan","Output":["(v + 3)","k"],"Parent Relationship":"Outer","Relation Name":"data","Rows Removed by Filter":0.0,"Schema":"public"}],"Relation Name":"data","Rows Removed by Filter":2,"Schema":"public"}}]
 ?column?	k	v	u
 updated	1	1	2
 updated	2	5	10
 updated	3	3	6
 updated	4	4	8
 QUERY PLAN
-[{"Plan":{"Alias":"data","Async Capable":false,"Disabled":false,"Filter":"((old.k <> 2) IS NOT TRUE)","Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Alias":"data","Filter":"(data.k > 1)","Node Type":"Seq Scan","Output":["ctid"],"Parent Relationship":"Outer","Relation Name":"data","Schema":"public"}],"Relation Name":"data","Schema":"public"}},{"Plan":{"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["99"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"sink","Schema":"public"}}]
+[{"Plan":{"Alias":"data","Async Capable":false,"Disabled":false,"Filter":"((old.k <> 2) IS NOT TRUE)","Node Type":"ModifyTable","Operation":"Delete","Parallel Aware":false,"Plans":[{"Alias":"data","Filter":"(data.k > 1)","Node Type":"Primary Key Range Scan","Output":["k"],"Parent Relationship":"Outer","Relation Name":"data","Schema":"public"}],"Relation Name":"data","Schema":"public"}},{"Plan":{"Alias":"sink","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Plans":[{"Async Capable":false,"Disabled":false,"Node Type":"Result","Output":["99"],"Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"sink","Schema":"public"}}]
 QUERY PLAN
 Delete on public.data (actual rows=0.00 loops=1)
   Filter: ((old.k <> 2) IS NOT TRUE)
   Rows Removed by Filter: 2
-  ->  Seq Scan on public.data (actual rows=3.00 loops=1)
-        Output: ctid
+  ->  Primary Key Range Scan on public.data (actual rows=3.00 loops=1)
+        Output: k
         Filter: (data.k > 1)
-        Rows Removed by Filter: 1
 
 Insert on public.sink (actual rows=0.00 loops=2)
   ->  Result (actual rows=1.00 loops=2)

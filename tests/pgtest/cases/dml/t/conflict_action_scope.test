@@ -12,7 +12,7 @@ INSERT INTO products VALUES(1,'a') ON CONFLICT(idd) DO UPDATE SET label=excluded
 --error 42703
 INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded.labell;
 --error 42703
-INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded.ctid::text;
+INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET label=excluded._rowid::text;
 --error 42703
 INSERT INTO products VALUES(1,'a') ON CONFLICT(id) DO UPDATE SET products.label=excluded.label;
 --error 42P09

@@ -35,7 +35,7 @@ QUERY PLAN
 [{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Filter":"(ALL (l.k <> r.v))","Node Type":"Result","Output":["l.k","l.i"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":6.0,"Node Type":"Append","Output":["l.k","l.i"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l_1","Node Type":"Seq Scan","Output":["k","i"],"Parent Relationship":"Member","Relation Name":"pl_lo","Schema":"public"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"l_2","Node Type":"Seq Scan","Output":["k","i"],"Parent Relationship":"Member","Relation Name":"pl_hi","Schema":"public"}]},{"Actual Loops":1,"Actual Rows":8.0,"Node Type":"Hash","Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Append","Output":["r.j","r.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"r_1","Node Type":"Seq Scan","Output":["j","v"],"Parent Relationship":"Member","Relation Name":"pr_lo","Schema":"public"},{"Actual Loops":1,"Actual Rows":6.0,"Alias":"r_2","Node Type":"Seq Scan","Output":["j","v"],"Parent Relationship":"Member","Relation Name":"pr_hi","Schema":"public"}]}],"Subplan Name":"SubPlan all_1"}],"Rows Removed by Filter":5.0}],"Strategy":"Plain"}}]
 QUERY PLAN
 Result
-  Output: ROW(l.k, l.i)::pl, CASE WHEN (r.* IS DISTINCT FROM NULL) THEN ROW(r.j, r.v)::pr ELSE NULL::pr END
+  Output: ROW(l.k, l.i)::pl, CASE WHEN (r.tableoid IS NOT NULL) THEN ROW(r.j, r.v)::pr ELSE NULL::pr END
   ->  Sort
         Output: NULL::pl, NULL::pr, l.k, r.v, r.j, l.i
         Sort Key: l.k, r.v, r.j

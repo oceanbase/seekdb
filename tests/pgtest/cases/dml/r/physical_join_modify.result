@@ -2,7 +2,7 @@ QUERY PLAN
 Update on public.jw_dst d
   Output: d.k, d.n
   ->  Result
-        Output: d.ctid, (d.n + s.v)
+        Output: d.k, (d.n + s.v)
         ->  Merge Join
               Output: d.k, d.n, d.x, s.k, s.v
               Merge Cond: (d.k = s.k)
@@ -20,13 +20,13 @@ Update on public.jw_dst d
                     ->  Seq Scan on public.jw_src s
                           Output: s.k, s.v
 QUERY PLAN
-[{"Plan":{"Alias":"d","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["d.k","d.n"],"Parallel Aware":false,"Plans":[{"Node Type":"Result","Output":["d.ctid","(d.n + s.v)"],"Parent Relationship":"Outer","Plans":[{"Filter":"(d.k = s.k)","Join Type":"Inner","Merge Cond":"(d.k = s.k)","Node Type":"Merge Join","Output":["d.k","d.n","d.x","s.k","s.v"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Output":["d.k","d.n","d.x"],"Parent Relationship":"Outer","Plans":[{"Alias":"d","Node Type":"Seq Scan","Output":["d.k","d.n","d.x"],"Parent Relationship":"Outer","Relation Name":"jw_dst","Schema":"public"}],"Sort Key":["d.k"],"Sort Mode":"If Needed"},{"Node Type":"Sort","Output":["s.k","s.v"],"Parent Relationship":"Inner","Plans":[{"Alias":"s","Node Type":"Seq Scan","Output":["s.k","s.v"],"Parent Relationship":"Outer","Relation Name":"jw_src","Schema":"public"}],"Sort Key":["s.k"],"Sort Mode":"If Needed"}]}]}],"Relation Name":"jw_dst","Schema":"public"}}]
+[{"Plan":{"Alias":"d","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["d.k","d.n"],"Parallel Aware":false,"Plans":[{"Node Type":"Result","Output":["d.k","(d.n + s.v)"],"Parent Relationship":"Outer","Plans":[{"Filter":"(d.k = s.k)","Join Type":"Inner","Merge Cond":"(d.k = s.k)","Node Type":"Merge Join","Output":["d.k","d.n","d.x","s.k","s.v"],"Parent Relationship":"Outer","Plans":[{"Node Type":"Sort","Output":["d.k","d.n","d.x"],"Parent Relationship":"Outer","Plans":[{"Alias":"d","Node Type":"Seq Scan","Output":["d.k","d.n","d.x"],"Parent Relationship":"Outer","Relation Name":"jw_dst","Schema":"public"}],"Sort Key":["d.k"],"Sort Mode":"If Needed"},{"Node Type":"Sort","Output":["s.k","s.v"],"Parent Relationship":"Inner","Plans":[{"Alias":"s","Node Type":"Seq Scan","Output":["s.k","s.v"],"Parent Relationship":"Outer","Relation Name":"jw_src","Schema":"public"}],"Sort Key":["s.k"],"Sort Mode":"If Needed"}]}]}],"Relation Name":"jw_dst","Schema":"public"}}]
 k	n	x
 1	100	0
 2	200	0
 3	300	0
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"d","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["d.k","d.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Output":["d.ctid","(d.n + s.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Filter":"(d.k = s.k)","Join Type":"Inner","Merge Cond":"(d.k = s.k)","Node Type":"Merge Join","Output":["d.k","d.n","d.x","s.k","s.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["d.k","d.n","d.x"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"d","Node Type":"Seq Scan","Output":["d.k","d.n","d.x"],"Parent Relationship":"Outer","Relation Name":"jw_dst","Schema":"public"}],"Presorted Runs":1,"Sort Key":["d.k"],"Sort Mode":"If Needed","Sort Runs":0},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["s.k","s.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.k","s.v"],"Parent Relationship":"Outer","Relation Name":"jw_src","Schema":"public"}],"Presorted Runs":1,"Sort Key":["s.k"],"Sort Mode":"If Needed","Sort Runs":0}],"Rows Removed by Filter":0.0}]}],"Relation Name":"jw_dst","Schema":"public"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":2,"Alias":"d","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["d.k","d.n"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Output":["d.k","(d.n + s.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Filter":"(d.k = s.k)","Join Type":"Inner","Merge Cond":"(d.k = s.k)","Node Type":"Merge Join","Output":["d.k","d.n","d.x","s.k","s.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Sort","Output":["d.k","d.n","d.x"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"d","Node Type":"Seq Scan","Output":["d.k","d.n","d.x"],"Parent Relationship":"Outer","Relation Name":"jw_dst","Schema":"public"}],"Presorted Runs":1,"Sort Key":["d.k"],"Sort Mode":"If Needed","Sort Runs":0},{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["s.k","s.v"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.k","s.v"],"Parent Relationship":"Outer","Relation Name":"jw_src","Schema":"public"}],"Presorted Runs":1,"Sort Key":["s.k"],"Sort Mode":"If Needed","Sort Runs":0}],"Rows Removed by Filter":0.0}]}],"Relation Name":"jw_dst","Schema":"public"}}]
 k	n	x
 1	107	0
 2	203	0
@@ -35,7 +35,7 @@ QUERY PLAN
 Delete on public.jw_dst d (actual rows=1.00 loops=1)
   Output: d.k
   ->  Hash Join (actual rows=2.00 loops=1)
-        Output: d.ctid
+        Output: d.k
         Hash Cond: (d.k = s.k)
         Filter: ((d.k = s.k) AND (s.v = 7))
         Rows Removed by Filter: 1
@@ -51,10 +51,10 @@ k	n	x
 QUERY PLAN
 Update on public.jw_dst d
   ->  Result
-        Output: d.ctid, (SubPlan expr_1).col1
+        Output: d.k, (SubPlan expr_1).col1
         One-Time Filter: (CURRENT_USER = SESSION_USER)
         ->  Result
-              Output: d.ctid, (SubPlan expr_1).col1
+              Output: d.k, (SubPlan expr_1).col1
               ->  Seq Scan on public.jw_dst d
                     Output: d.k, d.n, d.x
               SubPlan expr_1
@@ -66,10 +66,10 @@ Update on public.jw_dst d
 QUERY PLAN
 Update on public.jw_dst d (actual rows=0.00 loops=1)
   ->  Result (actual rows=0.00 loops=1)
-        Output: d.ctid, (SubPlan expr_1).col1
+        Output: d.k, (SubPlan expr_1).col1
         One-Time Filter: (CURRENT_USER <> SESSION_USER)
         ->  Result (never executed)
-              Output: d.ctid, (SubPlan expr_1).col1
+              Output: d.k, (SubPlan expr_1).col1
               ->  Seq Scan on public.jw_dst d (never executed)
                     Output: d.k, d.n, d.x
               SubPlan expr_1
@@ -81,10 +81,10 @@ Update on public.jw_dst d (actual rows=0.00 loops=1)
 QUERY PLAN
 Update on public.jw_dst d (actual rows=0.00 loops=1)
   ->  Result (actual rows=2.00 loops=1)
-        Output: d.ctid, (SubPlan expr_1).col1
+        Output: d.k, (SubPlan expr_1).col1
         One-Time Filter: (CURRENT_USER = SESSION_USER)
         ->  Result (actual rows=2.00 loops=1)
-              Output: d.ctid, (SubPlan expr_1).col1
+              Output: d.k, (SubPlan expr_1).col1
               ->  Seq Scan on public.jw_dst d (actual rows=2.00 loops=1)
                     Output: d.k, d.n, d.x
               SubPlan expr_1

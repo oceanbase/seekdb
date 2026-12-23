@@ -13,10 +13,10 @@ Update on public.measurements
   Update on public.m_high measurements_2
   ->  Append
         ->  Seq Scan on public.m_low measurements_1
-              Output: (measurements_1.n + '1'::numeric), measurements_1.tableoid, measurements_1.ctid
+              Output: (measurements_1.n + '1'::numeric), measurements_1.tableoid, measurements_1._rowid
               Filter: (measurements_1.n > '43'::numeric)
         ->  Seq Scan on public.m_high measurements_2
-              Output: (measurements_2.n + '1'::numeric), measurements_2.tableoid, measurements_2.ctid
+              Output: (measurements_2.n + '1'::numeric), measurements_2.tableoid, measurements_2._rowid
               Filter: (measurements_2.n > '43'::numeric)
 QUERY PLAN
 Update on measurements m

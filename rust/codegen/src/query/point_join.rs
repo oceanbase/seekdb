@@ -688,7 +688,7 @@ pub(super) fn probe<C: PlanCatalog>(
 /// the index if the consumer needs only that key and literal outputs.
 pub(super) fn covered_lookup<C: PlanCatalog>(
     catalog: &C,
-    table: &C::Table,
+    table: &super::ScanTable<C::Table>,
     spec: &ProjectionSpec<'_>,
 ) -> Result<Option<super::AccessStrategy<C::Index>>, C::Error> {
     if spec.distinct
@@ -724,8 +724,13 @@ pub(super) fn covered_lookup<C: PlanCatalog>(
     else {
         return Ok(None);
     };
+    // A compact primary point already returns the projected key without
+    // opening an index cursor. Keep it eligible for cached point reads.
+    if table.origin.primary_key == Some(id.0) && !spec.set_member {
+        return Ok(None);
+    }
     let Some(path) = catalog
-        .covering_index(table, &[id.0], &[id.0])?
+        .covering_index(&table.handle, &[id.0], &[id.0])?
         .filter(|p| !p.fetch_heap && p.positions == [0])
     else {
         return Ok(None);

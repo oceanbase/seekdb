@@ -1697,8 +1697,8 @@ fn bind_function_columns(
             crate::overload::builtin_declaration(oid, name, &sizes)?
         } else if let Some(domain) = catalog.domain_type(oid)? {
             domain
-        } else if let Some(element) = catalog.record_element(oid)? {
-            SqlType::record_array(oid, element).ok_or_else(sql_error::unsupported)?
+        } else if let Some(array) = catalog.named_array_type(oid)? {
+            array
         } else {
             catalog.composite_fields(oid)?;
             SqlType::composite(oid).ok_or_else(sql_error::unsupported)?

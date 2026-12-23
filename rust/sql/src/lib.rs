@@ -67,7 +67,7 @@ mod write;
 
 #[derive(Clone)]
 pub struct RowStore {
-    engine: std::sync::Arc<engine::StorageEngine>,
+    engine: std::sync::Arc<engine::DatabaseStore>,
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,
     backends: std::sync::Arc<system_view::Backends>,
@@ -94,7 +94,7 @@ impl RowStore {
         Err(::catalog::Error::DatabaseNotFound.into())
     }
 
-    fn engine(&self) -> &std::sync::Arc<engine::StorageEngine> {
+    fn engine(&self) -> &std::sync::Arc<engine::DatabaseStore> {
         &self.engine
     }
 }

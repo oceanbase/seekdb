@@ -52,7 +52,8 @@ pub struct Alteration<'a> {
     schema: VersionedColumns,
     not_null: Vec<NotNullName>,
     primary_name: Option<String>,
-    separate_primary: Option<u64>,
+    primary_include: Vec<Vec<u8>>,
+    replacing_primary: bool,
     cascade: BTreeSet<u64>,
     dependencies: catalog::RevisionDependencies,
     deletions: Vec<(ObjectAddress, DropBehavior)>,
@@ -108,7 +109,8 @@ impl<'a> Alteration<'a> {
             serials: Vec::new(),
             not_null: Vec::new(),
             primary_name: None,
-            separate_primary: None,
+            primary_include: Vec::new(),
+            replacing_primary: false,
             cascade: BTreeSet::new(),
             dependencies: Default::default(),
             deletions: Vec::new(),
@@ -130,6 +132,7 @@ impl<'a> Alteration<'a> {
             return Err(catalog::Error::InvalidCatalog.into());
         }
         self.schema.columns.remove(0);
+        self.replacing_primary = true;
         self.primary_name = name.map(str::to_owned);
         Ok(())
     }
@@ -342,6 +345,19 @@ impl<'a> Alteration<'a> {
                 column.definition.nullable = false;
             }
         }
+        if table.target.has_storage() {
+            if let Some((_, key)) = self.adopted.iter().find(|(_, key)| key.primary) {
+                self.unique.push(key.clone());
+            }
+            if let Some(key) = catalog::take_clustered_primary(&mut self.schema, &mut self.unique)? {
+                if !key.generated {
+                    self.primary_name = Some(std::str::from_utf8(&key.name)?.into());
+                }
+                self.primary_include = key.include;
+                self.replacing_primary = true;
+                changed = true;
+            }
+        }
         Ok(changed)
     }
 
@@ -349,8 +365,8 @@ impl<'a> Alteration<'a> {
     /// required column, even if several subcommands request a scan.
     fn storage_action(&self, table: &catalog::Table) -> StorageAction {
         let source = table.schema();
-        let key =
-            |schema: &VersionedColumns| schema.primary_key().map(|(_, c)| c.definition.storage.id);
+        let key = |schema: &VersionedColumns| schema.primary_columns()
+            .into_iter().map(|(_, c)| c.definition.storage.id).collect::<Vec<_>>();
         let mut action = StorageAction::Metadata;
         for generated in &self.expressions.generated {
             let Some(target) = self.schema.columns.iter().find(|c| {
@@ -534,28 +550,8 @@ impl LockedTable<'_> {
                 self.catalog
                     .retain_local_requirements(self.target, &mut plan.schema, owner)?;
             }
-            if plan
-                .schema
-                .primary_key()
-                .is_some_and(|(_, key)| key.definition.storage.virtual_only)
-            {
+            if plan.schema.primary_columns().iter().any(|(_, key)| key.definition.storage.virtual_only) {
                 return Err(catalog::Error::VirtualPrimary.into());
-            }
-            // A clustered integer key can become a type that is only
-            // supported by a secondary index. Keep its SQL identity while
-            // rewriting the base rows around a fresh hidden locator.
-            if let Some((_, key)) = plan.schema.primary_key() {
-                use catalog_types::column_history::ColumnKind;
-                let def = &key.definition;
-                if !matches!(def.data_type, ColumnKind::Signed(_) | ColumnKind::Boolean) {
-                    if !def.data_type.supports_index_key()
-                        || self.target.schema().primary_key().is_none_or(|(_, old)| old.definition.storage.id != def.storage.id)
-                    {
-                        return Err(catalog::Error::UnsupportedConstraint.into());
-                    }
-                    plan.separate_primary = Some(def.storage.id);
-                    plan.schema.use_row_id().map_err(|_| catalog::Error::InvalidCatalog)?;
-                }
             }
             row_store::RowCodec::validate_columns(&plan.schema)?;
             plan.dependencies = self.catalog.revision_dependencies(
@@ -633,11 +629,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         if target.is_partition() {
             return Ok(());
         }
-        let (released, replacements) =
-            catalog.revise_identities(target, &plan.schema, &plan.identity_changes)?;
-        for change in replacements {
-            self.install_counter(change)?;
-        }
+        let released = catalog.revise_identities(target, &plan.schema, &plan.identity_changes)?;
         if !released.is_empty() {
             self.with_catalog(|catalog| {
                 self.delete_objects(&catalog, &released, DropBehavior::Restrict, &mut [])
@@ -810,12 +802,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let source = need_rows
             .then(|| edit.table().clone().into_descriptor())
             .transpose()?;
-        let retired = self.stage_altered_layout(catalog, &mut edit, &plan.schema, action)?;
-        if let Some(column) = plan.separate_primary {
-            let roots = catalog.new_tablets(1)?;
-            self.storage.stage_roots(&roots)?;
-            catalog.separate_primary(&mut edit, column, roots[0])?;
-        }
+        let adopted = plan.adopted.iter().find(|(_, key)| key.primary)
+            .map(|(oid, _)| edit.cluster_existing_index(*oid)).transpose()?;
+        let mut retired = self.stage_altered_layout(catalog, &mut edit, &plan.schema, action)?;
+        retired.extend(adopted);
         if !affected.indexes.is_empty() {
             let target = edit.binding_relation()?;
             let bind = plan
@@ -840,6 +830,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let change = if layout_changed {
             catalog::TableChange::Columns {
                 primary_name: plan.primary_name.as_deref(),
+                primary_include: &plan.primary_include,
                 not_null: inherited.unwrap_or(&plan.not_null),
             }
         } else if !adding_indexes {

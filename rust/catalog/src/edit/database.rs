@@ -148,10 +148,8 @@ impl ClusterEdit<'_> {
             .iter()
             .filter(|c| c.oid >= Oid(FIRST))
         {
-            match class.relkind.as_str() {
-                "r" | "m" => tablets.extend(reader.open(class)?.tablets()),
-                "S" => tablets.push(class.root(reader.db)?),
-                _ => {}
+            if matches!(class.relkind.as_str(), "r" | "m") {
+                tablets.extend(reader.open(class)?.tablets());
             }
         }
         Ok(DatabaseDrop { db, tablets })

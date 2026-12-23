@@ -10,7 +10,7 @@ declare
 begin
  for p in lo..hi loop
    cur := 'buf_'||p;
-   execute format('declare %I cursor for select k from buffered where ctid >= ''(%s,1)''::tid',cur,p);
+   execute format('declare %I cursor for select k from buffered where _rowid >= %s',cur,1+p*34);
    execute 'fetch next from '||cur;
  end loop;
 end;$$//

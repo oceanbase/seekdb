@@ -14,13 +14,13 @@
 
 use super::*;
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
-use engine::{Isolation, StorageEngine};
+use engine::{Isolation, DatabaseStore};
 use std::sync::{Arc, Barrier};
 
-pub(super) fn store(path: &std::path::Path) -> StorageEngine {
+pub(super) fn store(path: &std::path::Path) -> DatabaseStore {
     let directory = engine::StorageDirectory::open(path, true).unwrap();
     let kv = kv::KVStore::open(path.join("kv")).unwrap();
-    let rows = engine::StorageEngine::open_rows(directory, kv_api::Store::new(kv)).unwrap();
+    let rows = engine::DatabaseStore::open_rows(directory, kv_api::Store::new(kv)).unwrap();
     ClusterCatalog.initialize(&rows).unwrap();
     rows
 }
@@ -63,7 +63,7 @@ enum Change {
 }
 
 fn stage(
-    engine: &StorageEngine,
+    engine: &DatabaseStore,
     catalog: DatabaseCatalog<'_>,
     tx: &engine::Transaction,
     name: TableName<'_>,
@@ -101,7 +101,7 @@ fn stage(
             schema.columns[0].definition.name = b"changed".to_vec();
             table.revise(&schema)?;
             engine.stage_tablet_write_revision(tx, table.table().tablet, table.table().revision).map_err(error::Error::from)?;
-            edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None })
+            edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None, primary_include: &[] })
         }
         Change::Drop | Change::Recreate => {
             let table = edit.table(name)?;
@@ -406,6 +406,76 @@ fn composite_oid_fills_across_two_databases() -> error::Result<()> {
         }
     }
     Ok(ClusterCatalog.validate_storage_references(engine)?)
+}
+
+#[test]
+fn catalog_oid_batches_span_transactions_and_skip_unused_ids_on_restart() -> error::Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = u64::from(Oid::FIRST_USER.0);
+    let batch = 8192;
+    let allocate = |engine: &DatabaseStore, count| -> error::Result<_> {
+        let tx = engine.begin(Isolation::ReadCommitted, false)?;
+        let view = engine.catalog_snapshot(&tx)?;
+        let read = ClusterCatalog
+            .database(&view, DEFAULT_DATABASE)?
+            .local(&view);
+        let writer = Writer {
+            read,
+            tx: &engine.catalog_transaction(&tx),
+        };
+        let ids = writer.ids(count)?;
+        engine.abort(&tx)?;
+        Ok(ids)
+    };
+    {
+        let engine = store(tmp.path());
+        assert_eq!(allocate(&engine, 1)?, first..first + 1);
+        assert_eq!(allocate(&engine, 8190)?, first + 1..first + batch - 1);
+        // A contiguous request straddles two reservations.
+        assert_eq!(allocate(&engine, 3)?, first + batch - 1..first + batch + 2);
+    }
+    let next = first + 2 * batch;
+    assert_eq!(allocate(&store(tmp.path()), 1)?, next..next + 1);
+    Ok(())
+}
+
+#[test]
+fn concurrent_catalog_oid_batches_are_disjoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = &store(tmp.path());
+    let start = &Barrier::new(8);
+    let mut ranges = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+                    let view = engine.catalog_snapshot(&tx).unwrap();
+                    let read = ClusterCatalog
+                        .database(&view, DEFAULT_DATABASE)
+                        .unwrap()
+                        .local(&view);
+                    let writer = Writer {
+                        read,
+                        tx: &engine.catalog_transaction(&tx),
+                    };
+                    start.wait();
+                    let ranges: Vec<_> = (0..32).map(|_| writer.ids(129).unwrap()).collect();
+                    engine.abort(&tx).unwrap();
+                    ranges
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    ranges.sort_by_key(|range| range.start);
+    let mut next = u64::from(Oid::FIRST_USER.0);
+    for range in ranges {
+        assert_eq!(range, next..next + 129);
+        next = range.end;
+    }
 }
 
 #[test]

@@ -1,23 +1,23 @@
 QUERY PLAN
 Update on public.sample
   ->  Seq Scan on public.sample
-        Output: ROW(((pt).x - '2'::double precision), ((pt).y + '2'::double precision)), ctid
+        Output: ROW(((pt).x - '2'::double precision), ((pt).y + '2'::double precision)), _rowid
         Filter: ((sample.pt).y > '0'::double precision)
 QUERY PLAN
 Update on public.sample
   ->  Seq Scan on public.sample
-        Output: ((pt).y + '1'::double precision), ctid
+        Output: ((pt).y + '1'::double precision), _rowid
         Filter: (sample.id = 2)
 QUERY PLAN
 Update on public.sample
   ->  Seq Scan on public.sample
-        Output: (id + 1), ROW('3'::double precision, '1'::double precision), ctid
+        Output: (id + 1), ROW('3'::double precision, '1'::double precision), _rowid
 QUERY PLAN
 Update on public.sample
   ->  Seq Scan on public.sample
-        Output: (pts[1].x := (pts[1].x - '1'::double precision))[1].y := (pts[1].y + '1'::double precision), ctid
+        Output: (pts[1].x := (pts[1].x - '1'::double precision))[1].y := (pts[1].y + '1'::double precision), _rowid
         Filter: (sample.pts[1].x > '0'::double precision)
 QUERY PLAN
 Update on public.sample
   ->  Seq Scan on public.sample
-        Output: (a[1] := id)[2] := (id + 1), ctid
+        Output: (a[1] := id)[2] := (id + 1), _rowid

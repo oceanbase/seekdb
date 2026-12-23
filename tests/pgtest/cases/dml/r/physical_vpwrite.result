@@ -1,6 +1,6 @@
 QUERY PLAN
 Update on facts
-  ->  Seq Scan on facts
+  ->  Primary Key Lookup on facts
         Filter: ((k = 1) AND (SubPlan visible_1).col1 AND (k IS NOT NULL))
   SubPlan visible_1
     ->  Result
@@ -9,7 +9,7 @@ Update on facts
             ->  Seq Scan on permitted p
                   Filter: (k = old.k)
 QUERY PLAN
-[{"Plan":{"Alias":"facts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["f.k","'ok'"],"Parallel Aware":false,"Plans":[{"Alias":"facts","Filter":"((facts.k = 1) AND (SubPlan visible_1).col1 AND (facts.k IS NOT NULL))","Node Type":"Seq Scan","Output":["'ok'::text","facts.ctid"],"Parent Relationship":"Outer","Relation Name":"facts","Schema":"public"},{"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"p","Filter":"(p.k = old.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Schema":"public","Subplan Name":"InitPlan exists_1"}],"Subplan Name":"SubPlan visible_1"}],"Relation Name":"facts","Schema":"public"}}]
+[{"Plan":{"Alias":"facts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["f.k","'ok'"],"Parallel Aware":false,"Plans":[{"Alias":"facts","Filter":"((facts.k = 1) AND (SubPlan visible_1).col1 AND (facts.k IS NOT NULL))","Node Type":"Primary Key Lookup","Output":["'ok'::text","facts.k"],"Parent Relationship":"Outer","Relation Name":"facts","Schema":"public"},{"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Alias":"p","Filter":"(p.k = old.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Schema":"public","Subplan Name":"InitPlan exists_1"}],"Subplan Name":"SubPlan visible_1"}],"Relation Name":"facts","Schema":"public"}}]
 k	label
 1	ok
 k	label
@@ -17,7 +17,7 @@ k	label
 2	two
 8	hidden
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"facts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["f.k","'ok'"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"facts","Filter":"((facts.k = 1) AND (SubPlan visible_1).col1 AND (facts.k IS NOT NULL))","Node Type":"Seq Scan","Output":["'ok'::text","facts.ctid"],"Parent Relationship":"Outer","Relation Name":"facts","Rows Removed by Filter":2.0,"Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"p","Filter":"(p.k = old.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Rows Removed by Filter":0.0,"Schema":"public","Subplan Name":"InitPlan exists_1"}],"Rows Removed by Filter":0.0,"Subplan Name":"SubPlan visible_1"}],"Relation Name":"facts","Schema":"public"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"facts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Output":["f.k","'ok'"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"facts","Filter":"((facts.k = 1) AND (SubPlan visible_1).col1 AND (facts.k IS NOT NULL))","Node Type":"Primary Key Lookup","Output":["'ok'::text","facts.k"],"Parent Relationship":"Outer","Relation Name":"facts","Rows Removed by Filter":0.0,"Schema":"public"},{"Actual Loops":1,"Actual Rows":1.0,"Filter":"EXISTS(InitPlan exists_1)","Node Type":"Result","Output":["true"],"Parent Relationship":"SubPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"p","Filter":"(p.k = old.k)","Node Type":"Seq Scan","Output":["true"],"Parent Relationship":"InitPlan","Relation Name":"permitted","Rows Removed by Filter":0.0,"Schema":"public","Subplan Name":"InitPlan exists_1"}],"Rows Removed by Filter":0.0,"Subplan Name":"SubPlan visible_1"}],"Relation Name":"facts","Schema":"public"}}]
 k	label
 1	ok
 2	two
@@ -26,7 +26,7 @@ QUERY PLAN
 Delete on public.facts (actual rows=1.00 loops=1)
   Output: f.k, f.label
   ->  Index Scan using facts_pkey on public.facts (actual rows=1.00 loops=1)
-        Output: facts.ctid
+        Output: facts.k
         Index Cond: (facts.k = 2)
         Filter: ((SubPlan visible_1).col1 AND (facts.k IS NOT NULL))
   SubPlan visible_1

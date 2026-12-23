@@ -65,6 +65,16 @@ pub(crate) struct WriteTable<T> {
 }
 
 impl<T> WriteTable<T> {
+    /// A joined modification binds its source separately. Its generated
+    /// single-row predicate uses a private name for the same storage slot.
+    pub(crate) fn bind_heap_locator(&mut self, column: catalog_types::Column) {
+        if let Some(field) = self.catalog.columns.iter_mut().find(|c| c.id == column.id) {
+            *field = column;
+        } else {
+            self.catalog.columns.push(column);
+        }
+    }
+
     pub(crate) fn row_details<I: Iterator<Item = u64>>(&self, modified: impl FnOnce() -> I) -> crate::diagnostic::RowDetails {
         use crate::diagnostic::RowDetails;
         let access = if self.via_view {
@@ -167,12 +177,18 @@ pub(crate) fn unique_rule_key(table: &catalog::Relation, id: u64) -> bool {
 }
 
 fn rule_index(table: &catalog::Relation, id: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
+    let leaf = table.leaf().ok()?;
+    if let Some(name) = &table.primary_name {
+        if let Ok(probe) = leaf.unique_probe(None, &[id]) {
+            return Some((name.as_bytes(), probe));
+        }
+    }
     table.indexes().iter().find_map(|index| {
         if index.exclusion || index.partial || index.timing != catalog::ConstraintTiming::Immediate {
             return None;
         }
         let target = table.index_target(index.oid).ok().filter(|target| target.unique)?;
-        let probe = table.leaf().ok()?.unique_probe(Some(target), &[id]).ok()?;
+        let probe = leaf.unique_probe(Some(target), &[id]).ok()?;
         Some((index.name.as_slice(), probe))
     })
 }
@@ -259,6 +275,10 @@ impl PrimaryKeyLookup {
 
     pub fn index_for(table: &catalog::Relation, column: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
         if table.has_descendants() || table.is_partitioned() { return None; }
+        if let Some(name) = &table.primary_name {
+            if !table.codec().compact_primary() { return None; }
+            return Some((name.as_bytes(), table.leaf().ok()?.unique_probe(None, &[column]).ok()?));
+        }
         let index = table.indexes().iter().find(|i| i.primary)?;
         let target = table.index_target(index.oid).ok()?;
         if !target.unique { return None; }
@@ -307,6 +327,12 @@ pub(crate) fn bind_action<T>(
     Ok(bound)
 }
 
+pub(crate) fn read_only_rowid() -> error::Error {
+    sql_error::Diagnostic::error(
+        sql_error::SqlState::GENERATED_ALWAYS, r#"column "_rowid" is read-only"#,
+    ).into()
+}
+
 pub(crate) fn lower_action<T>(
     resolver: ::catalog::Resolver<'_, '_>, statement: WriteSource<'_>, kind: WriteKind,
     mut table: WriteTable<T>, mut bound: query::BoundWrite, conflict: bool,
@@ -348,6 +374,21 @@ pub(crate) fn lower_action<T>(
                 let slot = target.metadata.columns.iter().position(|c| c.id == id)?;
                 Some(target.defaults.get(slot)?.as_deref().cloned().unwrap_or(query::Expr::Null))
             })?);
+        }
+    }
+    // Check the destination after applying view mappings. A view may
+    // rename the storage key, and its first ordinary attribute also has ID 1.
+    if matches!(table.handle, ModifyTarget::Table(_))
+        && table.columns.first().is_some_and(|c| c.id == catalog_types::ROWID_COLUMN)
+    {
+        let writes_key = |a: &query::Assignment| a.column.0 == catalog_types::ROWID_COLUMN;
+        let assigned = match &bound {
+            query::BoundWrite::Insert { rows, .. } => rows.iter().flatten().any(writes_key),
+            query::BoundWrite::Update { assignments, .. } => assignments.iter().any(writes_key),
+            query::BoundWrite::Delete { .. } => false,
+        };
+        if assigned {
+            return Err(read_only_rowid());
         }
     }
     // Validate the base attributes after view projection. Reject even a

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlType, ScalarValue};
-use std::ops::RangeInclusive;
+use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -26,7 +26,7 @@ pub enum PrimaryKeyOperand {
 pub enum PrimaryKeySelection {
     Full,
     Point(PrimaryKeyOperand),
-    Range { lower: PrimaryKeyOperand, upper: PrimaryKeyOperand },
+    Range { lower: Bound<PrimaryKeyOperand>, upper: Bound<PrimaryKeyOperand> },
 }
 
 /// Search a ready HNSW L2 index on the statement snapshot.
@@ -151,10 +151,16 @@ pub enum ScanAccess<I> {
     Fulltext(FulltextSearch),
 }
 
-/// Each range is assigned to one worker. The planner supplies disjoint
-/// ranges for the full signed primary-key space when parallel scan is enabled.
+/// A component of a typed equality probe, in declared key order.
+pub enum KeyArgument {
+    Value(scalar::ScalarValue),
+    Parameter(usize),
+}
+
 pub enum PrimaryScan {
+    Point(Vec<KeyArgument>),
     Serial(PrimaryKeySelection),
+    /// Disjoint worker ranges covering the signed primary-key space.
     ParallelRanges(Box<[RangeInclusive<i64>]>),
 }
 
@@ -737,10 +743,10 @@ pub enum LockSource {
     Inner(usize),
 }
 
-/// The table to lock and the slot carrying its physical row key.
+/// The table to lock and its projected slots in declared key order.
 pub struct RowMark {
     pub source: LockSource,
-    pub slot: usize,
+    pub slots: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -817,7 +823,6 @@ pub enum PhysicalNode<T, I> {
     },
     Sample {
         input: Box<Self>,
-        tid: InputSlot,
         block: bool,
         percent: Arc<PhysicalExpr>,
         seed: Option<Arc<PhysicalExpr>>,

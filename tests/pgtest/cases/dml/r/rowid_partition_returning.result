@@ -1,0 +1,8 @@
+fresh	current_id	tableoid
+t	t	events_a
+tableoid	tableoid	stable
+events_a	events_a	t
+tableoid	tableoid	has_old	current_id
+events_a	events_b	t	t
+tableoid	deleted	gone
+events_b	t	t

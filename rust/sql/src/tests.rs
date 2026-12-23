@@ -147,6 +147,7 @@ impl ReadCatalog for LocalCatalog {
             },
             slots: vec![16],
             primary_key: Some(16),
+            row_key: vec![16],
             ordinary_columns: true,
             fulltext_columns: false,
         })))
@@ -165,7 +166,7 @@ impl ReadCatalog for LocalCatalog {
     }
 
     fn find_index<V>(
-        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64, bool) -> Option<V>,
+        &mut self, _: &(), _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<((), V)>> {
         panic!("primary key lookup must not open a secondary index")
     }
@@ -219,7 +220,7 @@ impl ScanReader for PointReader {
         let keys = match selection {
             ScanBounds::PrimaryKey(key) => key..=key,
             ScanBounds::PrimaryRange { first, last } => first..=last,
-            ScanBounds::Full => panic!("expected a bounded primary key access"),
+            ScanBounds::Point(_) | ScanBounds::Encoded(_) | ScanBounds::Full => panic!("expected a signed primary key access"),
         };
         Ok(PointCursor { layout, keys, reader: self })
     }
@@ -228,14 +229,15 @@ impl ScanReader for PointReader {
 impl IndexReader for PointReader {
     type Index = ();
     type Probe = std::convert::Infallible;
+    type Locator = Vec<u8>;
     fn invalid_row() -> StorageError { StorageError::Storage }
 
     fn prepare_index(&self, _: &RowLayout, _: &()) -> Result<Self::Probe, StorageError> {
         panic!("unexpected index lookup")
     }
 
-    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &executor::plan::IndexSearch)
-        -> Result<impl Iterator<Item = Result<i64, StorageError>> + use<>, StorageError> {
+    fn lookup<'a>(&self, _: &'a RowLayout, _: &Self::Probe, _: &executor::plan::IndexSearch)
+        -> Result<impl Iterator<Item = Result<Self::Locator, StorageError>> + use<'a>, StorageError> {
         Err::<std::iter::Empty<_>, _>(StorageError::Storage)
     }
 }
@@ -366,6 +368,29 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
             ScalarValue::integer(9),
         ]]
     );
+}
+
+#[test]
+fn signed_key_bounds_keep_the_residual_predicate() {
+    let run = |sql: &[u8], params: &[ScalarValue]| {
+        let plan = postgres_select(sql, params.len() as u16);
+        assert_eq!(plan.explain(|_| b"unused").unwrap().access, b"PRIMARY KEY RANGE SCAN");
+        let mut rows = Vec::new();
+        plan.execute_test(params, &PointReader::default(), ExecContext::default(), None, |mut batches| {
+            while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                rows.extend(batch);
+            }
+            Ok(())
+        }).unwrap();
+        rows
+    };
+    let n = ScalarValue::integer;
+    assert_eq!(run(b"SELECT id FROM sample WHERE id >= $1 AND id < $2 AND id <> 3", &[n(2), n(5)]),
+        [vec![n(2)], vec![n(4)]]);
+    assert_eq!(run(b"SELECT id FROM sample WHERE $1 < id LIMIT 2", &[n(2)]),
+        [vec![n(3)], vec![n(4)]]);
+    assert!(run(b"SELECT id FROM sample WHERE id > $1 AND id < $2", &[n(3), n(4)]).is_empty());
+    assert!(run(b"SELECT id FROM sample WHERE id < $1", &[ScalarValue::NULL]).is_empty());
 }
 
 #[test]
@@ -999,7 +1024,8 @@ fn measured_pulls_distinguish_unopened_exhausted_stopped_and_failed() {
 #[test]
 fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let compile = |sql: &[u8]| postgres_select(sql, 0);
-    let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
+    // Keep a residual expression so the reader must discard the first three rows.
+    let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id + 0 > 3 LIMIT 2");
     let reader = PointReader::default();
     limited.execute_test(&[], &reader, ExecContext::default(), None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![

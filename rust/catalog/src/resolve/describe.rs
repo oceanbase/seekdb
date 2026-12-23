@@ -798,6 +798,12 @@ impl Resolver<'_, '_> {
             let children = self.partition_tree(index.indexrelid)?.into_iter()
                 .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
             for leaf in table.leaves() {
+                // The leaf reports duplicate primary keys on its base tablet.
+                // The parent index tree carries catalog OIDs for both kinds.
+                if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
+                    targets.push(leaf.leaf()?.base.tablet);
+                    continue;
+                }
                 let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
                     .ok_or(Error::InvalidCatalog)?;
                 targets.push(leaf.index_target(child.oid)?.tablet);

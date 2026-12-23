@@ -163,7 +163,7 @@ impl Equality {
     ) -> error::Result<f64> {
         let codec = relation.codec();
         // The exact signed key and locator reconstruct both physical slots.
-        if codec.columns().len() != 2 || codec.columns()[1 - codec.primary_slot()].id != self.column
+        if !codec.compact_primary() || codec.columns().len() != 2 || codec.columns()[1 - codec.primary_slot()].id != self.column
             || codec.has_virtual_columns() {
             return Ok(sequential);
         }
@@ -173,7 +173,7 @@ impl Equality {
             let read = access.instance.engine().read(target.tablet, &access.snapshot, None)?;
             let mut hits = 0;
             const LIMIT: usize = 128;
-            for item in row_store::lookup(&read, target.encoding, target.key_format(0), value)?.take(LIMIT) {
+            for item in row_store::lookup(&read, target.encoding, target.key_format(0), value)?.signed().take(LIMIT) {
                 item?;
                 hits += 1;
             }

@@ -65,7 +65,7 @@ impl IndexExpression {
 impl IndexPart {
     pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, options: ColumnKey) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
-        let key = if let Some(element) = ty.record_element() {
+        let key = if let Some(element) = ty.record_element().filter(|_| ty.domain_array_storage().is_none()) {
             Some(reader.resolver().record_key(element)?.into_array())
         } else if ty.is_composite() {
             Some(reader.resolver().record_key(ty.oid())?)
@@ -220,8 +220,7 @@ pub fn compile_parts(
                 Ok(if key.opclass == Some(crate::RECORD_IMAGE_OPS) {
                     KeyPart::RecordImage(slot, key.order)
                 } else {
-                    let ty = &codec.layout().column(slot).ok_or(Error::InvalidCatalog)?.sql_type;
-                    KeyPart::Column(slot, key.order, KeyFormat::new(ty))
+                    KeyPart::Column(slot, codec.column_format(slot, key.order).map_err(|_| Error::InvalidCatalog)?)
                 })
             }
             IndexPart::Expression(expr, options) => {
@@ -238,7 +237,7 @@ pub fn compile_parts(
                     Some(key) => KeyPart::Record(eval, key.clone(), options.order),
                     None => {
                         let ty = expr.value.try_return_type().ok_or(Error::InvalidCatalog)?;
-                        KeyPart::Expression(eval, options.order, KeyFormat::new(ty))
+                        KeyPart::Expression(eval, KeyFormat::new(ty, options.order))
                     }
                 })
             }
@@ -273,8 +272,8 @@ impl IndexEntry {
     }
 
 
-    /// A single-column primary index can own its own tablet after USING
-    /// INDEX. Only a primary index sharing the base root is the row key.
+    /// A deferred primary constraint has an independent index tablet.
+    /// Only a primary index sharing the base root is the row key.
     pub(crate) fn is_clustered_key(&self, class: &Class) -> bool {
         self.indisprimary != 0 && class.relkind == "i" && class.relfilenode.0 == 0
     }
@@ -292,23 +291,24 @@ impl Reader<'_> {
     pub(crate) fn index_classes(self, method: Oid, attrs: &[Attribute]) -> Result<String> {
         let types = attrs.iter().map(|a| {
             let oid = a.atttypid;
-            if oid >= Oid(FIRST) && self.resolver().is_enum(oid)? {
-                return Ok(Oid::ANYENUM);
+            if oid < Oid(FIRST) {
+                return Ok(oid);
             }
-            // A computed attribute has no source column storage kind.
-            if a._kind == 0 && oid >= Oid(FIRST) {
-                let ty = a.type_ref(self)?;
-                if ty.is_domain() {
-                    return Ok(ty.base_type().oid());
-                }
-                if ty.is_composite() {
-                    return Ok(Oid::RECORD);
-                }
-                if ty.record_element().is_some() {
-                    return Ok(Oid::ANYARRAY);
-                }
-            }
-            Ok(oid)
+            // A named type has its own OID but uses a polymorphic or base
+            // operator class. Resolve stored and computed fields identically.
+            let declared = a.type_ref(self)?;
+            let ty = declared.base_type();
+            Ok(if ty.is_named_enum() {
+                Oid::ANYENUM
+            } else if ty.is_composite() {
+                Oid::RECORD
+            } else if ty.record_element().is_some() || ty.enum_element().is_some() {
+                Oid::ANYARRAY
+            } else if ty.range_subtype().is_some() {
+                Oid::ANY_RANGE
+            } else {
+                ty.oid()
+            })
         }).collect::<Result<Vec<_>>>()?;
         Ok(IndexEntry::classes(method, types))
     }
@@ -577,6 +577,8 @@ pub(crate) struct KeyConstraint {
     pub timing: crate::ConstraintTiming,
     pub oid: Oid,
     pub primary: bool,
+    // A clustered leaf can be staged before its parent index exists.
+    pub inherited: bool,
     pub parent: Oid,
 }
 
@@ -678,7 +680,7 @@ impl Writer<'_> {
             confrelid: Oid::INVALID,
                 confkey: None, confupdtype: String::new(), confdeltype: String::new(), confdelsetcols: None, confmatchtype: String::new(),
             conkey: format!("{{{}}}", numbers.join(",")),
-            connoinherit: local.into(),
+            connoinherit: (!key.inherited).into(),
             conindid: index.oid,
         };
         self.insert(&constraint)?;
@@ -872,7 +874,7 @@ impl Writer<'_> {
         if index.exclusion {
             let key = match index.constraint {
                 Some(key) => key,
-                None => KeyConstraint { timing: index.timing, oid: self.oid()?, primary: false, parent: Oid::INVALID },
+                None => KeyConstraint { timing: index.timing, oid: self.oid()?, primary: false, inherited: false, parent: Oid::INVALID },
             };
             let operators = self.read.exclusion_operators(index.access, &attrs[..key_count])?;
             self.insert_index_constraint(base, &class, &keys, key_count, key, Some((operators, &refs)))?;

@@ -66,24 +66,24 @@ impl Plan {
             }
             let dest = quote(join.target.clone());
             let source = quote(join.source.clone());
-            inner.extend([format!("{source}.ctid"), old_key.to_owned()]);
+            let source_key = row_identity(table, &source).ok()?;
+            let target_key = row_identity(table, &dest).ok()?;
+            inner.extend(source_key.iter().cloned());
+            extend_fields(&mut inner, [old_key.to_owned()]);
             if !join.inherited {
-                outer.push(format!("{dest}.ctid"));
+                extend_fields(&mut outer, target_key.iter().cloned());
             }
-            if !reads.contains(&join.slot) {
-                outer.push(key.to_owned());
-            }
+            extend_fields(&mut outer, [key.to_owned()]);
             if join.inherited {
-                outer.extend([format!("{dest}.tableoid"), format!("{dest}.ctid")]);
+                outer.push(format!("{dest}.tableoid"));
+                extend_fields(&mut outer, target_key.iter().cloned());
                 inner.push(format!("{source}.tableoid"));
-                output.extend([
-                    format!("{source}.ctid"),
-                    format!("{source}.tableoid"),
-                    format!("{dest}.tableoid"),
-                    format!("{dest}.ctid"),
-                ]);
+                output.extend(source_key);
+                output.extend([format!("{source}.tableoid"), format!("{dest}.tableoid")]);
+                output.extend(target_key);
             } else {
-                output.extend([format!("{dest}.ctid"), format!("{source}.ctid")]);
+                output.extend(target_key);
+                output.extend(source_key);
             }
         }
         let mut result = Self { steps: vec![] };
@@ -114,6 +114,7 @@ impl Plan {
                 }
             }
             let op = Operator::Scan {
+                path: TablePath::Sequential,
                 name: table.name.clone(),
                 alias: alias.to_owned(),
                 disabled: false,
@@ -242,7 +243,7 @@ impl Plan {
             for (_, expr) in &action.fields {
                 output.push(assignment_term(&access, expr, &input)?);
             }
-            output.push(format!("{}.ctid", quote(table.name.clone())));
+            output.extend(row_identity(table, &quote(table.name.clone())).ok()?);
         }
         let mut result = Self::view_scan(
             table,
@@ -558,7 +559,7 @@ impl Plan {
         let names = write::slots(target, verbose.then_some(target.name.as_str()));
         let field = names.get(slot)?.as_ref()?.text()?;
         let output = if verbose {
-            vec![format!("{}.ctid", quote(target.name.clone()))]
+            row_identity(target, &quote(target.name.clone())).ok()?
         } else {
             vec![]
         };

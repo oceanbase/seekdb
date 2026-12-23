@@ -11,12 +11,12 @@ Gather
         ->  Merge Append
               Sort Key: l.id DESC
               ->  Nested Loop Left Join
-                    ->  Index Only Scan Backward using pw_low_pkey on pw_low l
-                    ->  Index Only Scan using pw_low_pkey on pw_low r
+                    ->  Index Scan Backward using pw_low_pkey on pw_low l
+                    ->  Index Scan using pw_low_pkey on pw_low r
                           Index Cond: (id = l.id)
               ->  Nested Loop Left Join
-                    ->  Index Only Scan Backward using pw_high_pkey on pw_high l_1
-                    ->  Index Only Scan using pw_high_pkey on pw_high r_1
+                    ->  Index Scan Backward using pw_high_pkey on pw_high l_1
+                    ->  Index Scan using pw_high_pkey on pw_high r_1
                           Index Cond: (id = l_1.id)
 id	id
 1998	1998
@@ -35,12 +35,12 @@ Limit
   ->  Merge Append
         Sort Key: l.id
         ->  Nested Loop Left Join
-              ->  Index Only Scan using pw_low_pkey on pw_low l
-              ->  Index Only Scan using pw_low_pkey on pw_low r
+              ->  Index Scan using pw_low_pkey on pw_low l
+              ->  Index Scan using pw_low_pkey on pw_low r
                     Index Cond: (id = l.id)
         ->  Nested Loop Left Join
-              ->  Index Only Scan using pw_high_pkey on pw_high l_1
-              ->  Index Only Scan using pw_high_pkey on pw_high r_1
+              ->  Index Scan using pw_high_pkey on pw_high l_1
+              ->  Index Scan using pw_high_pkey on pw_high r_1
                     Index Cond: (id = l_1.id)
 id	id
 0	0

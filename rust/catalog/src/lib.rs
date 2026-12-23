@@ -37,7 +37,7 @@ pub use settings::LoginDefaults;
 pub use directory::{AdmissionGuard, Connection, Directory};
 pub mod partition;
 mod descriptor;
-pub use descriptor::{is_system_column, CMIN_COLUMN, CMAX_COLUMN, CTID_COLUMN, CTID_NAME, TABLE_OID_COLUMN, TABLE_OID_NAME, XMAX_COLUMN, XMIN_COLUMN, XMIN_NAME};
+pub use descriptor::{is_system_column, CMIN_COLUMN, CMAX_COLUMN, ROWID_ATTRIBUTE, ROWID_COLUMN, ROWID_NAME, TABLE_OID_COLUMN, TABLE_OID_NAME, XMAX_COLUMN, XMIN_COLUMN, XMIN_NAME};
 mod edit;
 mod records;
 pub use records::{AggregateFinalModify, TypeDefinition};
@@ -53,9 +53,9 @@ use storage::*;
 pub use edit::{
     ForeignObject, DomainCheck, DomainValidation, SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, FamilyChange, OperatorClassDefinition, OperatorOptions, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
-    ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
+    take_clustered_primary, ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     FunctionChange, FunctionDefinition, AggregateSpec, TransitionSpec, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
-    PersistenceChange, RecordChange, RecordIndexes, SequenceReplacement, TruncateTargets, MaintenanceTarget, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
+    PersistenceChange, RecordChange, RecordIndexes, TruncateTargets, MaintenanceTarget, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
 };
 mod relation;
@@ -70,7 +70,7 @@ pub use rule::{StatementAction, StatementRule, ViewRule, RuleOutput, ImageExpres
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
-pub use relation::{PolicyCheck, PolicyDecision, Index, IndexDescriptor, Relation, RelationDescriptor, TriggerChange, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
+pub use relation::{PolicyCheck, PolicyDecision, Index, IndexDescriptor, LogicalIndex, Relation, RelationDescriptor, TriggerChange, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 mod expression;
 pub use expression::{Check, CheckState, RowExpressionCompiler};
 
@@ -496,6 +496,8 @@ pub enum Error {
     IndexAlreadyOwned(String),
     #[error(r#""{0}" is not a unique index"#)]
     IndexNotUnique(String),
+    #[error(r#"index "{0}" column does not have default sorting behavior"#)]
+    IndexNonDefaultOrder(String),
     #[error(r#"index "{0}" for table "{1}" does not exist"#)]
     MissingTableIndex(String, String),
     #[error(r#""{0}" is not an index for table "{1}""#)]
@@ -660,10 +662,14 @@ pub struct Table {
     compiler: Option<RowExpressionCompiler>,
     name: String,
     primary_name: Option<String>,
+    primary_index_oid: Option<Oid>,
     pub oid: Oid,
     pub tablet: TabletId,
     pub revision: NonZeroU64,
     schema: VersionedColumns,
+    // DDL reindexing can build a descriptor without a live reader. Carry
+    // resolved fields with the same catalog snapshot as the column types.
+    record_types: Vec<(Oid, Vec<sql_types::SqlType>)>,
     pub indexes: Vec<Index>,
 }
 

@@ -35,7 +35,7 @@ Merge Left Join
         Sort Key: keys_only.k
         ->  ProjectSet
               ->  Unique
-                    ->  Index Only Scan using keys_only_pkey on keys_only
+                    ->  Index Scan using keys_only_pkey on keys_only
 id
 1
 2

@@ -2,7 +2,7 @@ QUERY PLAN
 Merge on pg_temp.queue t
   Output: MERGE_ACTION(), old.v, new.v
   ->  Result
-        Output: t.ctid, (t.v + s.d)
+        Output: t.k, (t.v + s.d)
         ->  Hash Join
               Output: t.k, t.v, s.id, s.d
               Hash Cond: (t.k = s.id)
@@ -14,13 +14,13 @@ Merge on pg_temp.queue t
                     ->  Seq Scan on pg_temp.shifts s
                           Output: s.id, s.d
 QUERY PLAN
-[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Output":["MERGE_ACTION()","old.v","new.v"],"Parallel Aware":false,"Plans":[{"Node Type":"Result","Output":["t.ctid","(t.v + s.d)"],"Parent Relationship":"Outer","Plans":[{"Filter":"((t.k = s.id) AND (t.v > s.d))","Hash Cond":"(t.k = s.id)","Join Type":"Inner","Node Type":"Hash Join","Output":["t.k","t.v","s.id","s.d"],"Parent Relationship":"Outer","Plans":[{"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v"],"Parent Relationship":"Outer","Relation Name":"queue","Schema":"pg_temp"},{"Node Type":"Hash","Output":["s.id","s.d"],"Parent Relationship":"Inner","Plans":[{"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Outer","Relation Name":"shifts","Schema":"pg_temp"}]}]}]}],"Relation Name":"queue","Schema":"pg_temp"}}]
+[{"Plan":{"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Output":["MERGE_ACTION()","old.v","new.v"],"Parallel Aware":false,"Plans":[{"Node Type":"Result","Output":["t.k","(t.v + s.d)"],"Parent Relationship":"Outer","Plans":[{"Filter":"((t.k = s.id) AND (t.v > s.d))","Hash Cond":"(t.k = s.id)","Join Type":"Inner","Node Type":"Hash Join","Output":["t.k","t.v","s.id","s.d"],"Parent Relationship":"Outer","Plans":[{"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v"],"Parent Relationship":"Outer","Relation Name":"queue","Schema":"pg_temp"},{"Node Type":"Hash","Output":["s.id","s.d"],"Parent Relationship":"Inner","Plans":[{"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Outer","Relation Name":"shifts","Schema":"pg_temp"}]}]}]}],"Relation Name":"queue","Schema":"pg_temp"}}]
 k	v
 1	10
 2	3
 3	6
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Output":["MERGE_ACTION()","old.v","new.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["t.ctid","(t.v + s.d)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Filter":"((t.k = s.id) AND (t.v > s.d))","Hash Cond":"(t.k = s.id)","Join Type":"Inner","Node Type":"Hash Join","Output":["t.k","t.v","s.id","s.d"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v"],"Parent Relationship":"Outer","Relation Name":"queue","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Output":["s.id","s.d"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Outer","Relation Name":"shifts","Schema":"pg_temp"}]}],"Rows Removed by Filter":1.0}]}],"Relation Name":"queue","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":1}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":1,"Alias":"t","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Merge","Output":["MERGE_ACTION()","old.v","new.v"],"Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Output":["t.k","(t.v + s.d)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Filter":"((t.k = s.id) AND (t.v > s.d))","Hash Cond":"(t.k = s.id)","Join Type":"Inner","Node Type":"Hash Join","Output":["t.k","t.v","s.id","s.d"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.v"],"Parent Relationship":"Outer","Relation Name":"queue","Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Hash","Output":["s.id","s.d"],"Parent Relationship":"Inner","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"s","Node Type":"Seq Scan","Output":["s.id","s.d"],"Parent Relationship":"Outer","Relation Name":"shifts","Schema":"pg_temp"}]}],"Rows Removed by Filter":1.0}]}],"Relation Name":"queue","Schema":"pg_temp","Tuples Deleted":0,"Tuples Inserted":0,"Tuples Skipped":0,"Tuples Updated":1}}]
 k	v
 1	15
 2	3

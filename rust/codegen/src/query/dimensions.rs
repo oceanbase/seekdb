@@ -450,15 +450,13 @@ pub(super) fn build_fixed<C: PlanCatalog>(
         let mut source = scan.source;
         if !local.is_empty() {
             let mut path = outer_node(source);
-            if let (true, Some(primary), Node::Scan { table, access }) = (
+            if let (true, Node::Scan { table, access }) = (
                 restrictions.is_none() && catalog.index_scans_enabled(),
-                scan.origin.primary_key,
                 &mut path,
             ) {
                 let keys = access::search_keys(&local);
                 if let Some((index, key)) = catalog.index(
                     table,
-                    primary,
                     |_| true,
                     |id, _| {
                         if !consistent(&local, id) {

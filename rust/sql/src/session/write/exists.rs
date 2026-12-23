@@ -238,8 +238,8 @@ fn prefix(
     {
         let key = table.index_target(index.oid)?;
         if key.encoding == row_store::IndexEncoding::Tuple
-            && matches!(key.parts.first(), Some(row_store::KeyPart::Column(slot, order, _))
-                if columns[*slot].id == id.0 && *order == Default::default())
+            && matches!(key.parts.first(), Some(row_store::KeyPart::Column(slot, format))
+                if columns[*slot].id == id.0 && format.order == Default::default())
         {
             return Ok(Some(Path::Prefix {
                 index: index.oid,

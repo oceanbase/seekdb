@@ -17,17 +17,6 @@ use catalog::{Oid, TableName};
 use catalog_types::column_history::SequenceOptions;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub(super) fn install_counter(
-        &self,
-        change: catalog::SequenceReplacement,
-    ) -> error::Result<()> {
-        self.storage.stage_roots(&[change.replacement])?;
-        if !self.storage.initialize_sequence(change.replacement, change.value, change.called)? {
-            return Err(catalog::Error::InvalidCatalog.into());
-        }
-        self.retire(&[change.previous])
-    }
-
     pub fn create_sequence(
         &self,
         name: TableName<'_>,
@@ -37,9 +26,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<Oid> {
         self.execute(|catalog| {
             catalog.require_vacant_table(name)?;
-            let tablets = catalog.new_tablets(1)?;
-            self.storage.stage_roots(&tablets)?;
-            Ok(catalog.stage_sequence(name, tablets[0], ty, options, unlogged)?)
+            Ok(catalog.stage_sequence(name, ty, options, unlogged)?)
         })
     }
 

@@ -6,7 +6,7 @@ Nested Loop
               Index Cond: (id = 31)
         ->  Index Scan using detail_pkey on detail d
               Index Cond: (id = r.item_id)
-  ->  Index Only Scan using item_pkey on item i
+  ->  Index Scan using item_pkey on item i
         Index Cond: (id = d.parent_id)
 id
 31

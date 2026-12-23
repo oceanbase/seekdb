@@ -383,12 +383,8 @@ impl<'a> Description<'a> {
                 if leaves.next().is_some() {
                     return None;
                 }
-                let selected = table
-                    .indexes()
-                    .iter()
-                    .find(|ix| ix.oid == join.inner.index)?;
-                let target = table.index_target(join.inner.index).ok()?;
-                let column = target.column;
+                let selected = table.logical_indexes().find(|i| i.oid == join.inner.index)?;
+                let column = selected.column;
                 let relation = origins.relation(&join.inner.table)?;
                 let slot = relation.index_slot(table, column);
                 let Operator::Scan {
@@ -405,7 +401,7 @@ impl<'a> Description<'a> {
                     };
                     labels.get(slot)?.as_ref()?.text()?.to_owned()
                 } else if matches!(
-                    target.parts.first(),
+                    table.index_target(join.inner.index).ok()?.parts.first(),
                     Some(row_store::KeyPart::Expression(..))
                 ) {
                     let resolver = access.resolver().ok()?;
@@ -421,7 +417,7 @@ impl<'a> Description<'a> {
                     {
                         return None;
                     }
-                    resolver.index_definition(selected.oid, 1, true).ok()??
+                    resolver.index_definition(join.inner.index, 1, true).ok()??
                 } else {
                     return None;
                 };
@@ -447,7 +443,7 @@ impl<'a> Description<'a> {
                 if let Some(suffix) = join.suffix {
                     // Packed catalog probes bind a constant second key in
                     // addition to the first key supplied by the outer row.
-                    let name = *table.catalog_index_keys(selected.oid)?.get(1)?;
+                    let name = *table.catalog_index_keys(join.inner.index)?.get(1)?;
                     let field = table
                         .codec()
                         .columns()
@@ -465,7 +461,7 @@ impl<'a> Description<'a> {
                     search = format!("({search} AND ({key} = {suffix}))");
                 }
                 *index = Some(Index {
-                    name: String::from_utf8(selected.name.clone()).ok()?,
+                    name: std::str::from_utf8(selected.name).ok()?.to_owned(),
                     covering: false,
                     backward: false,
                     condition: Some(search),

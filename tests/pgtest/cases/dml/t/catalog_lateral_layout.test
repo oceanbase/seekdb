@@ -21,6 +21,6 @@ SELECT _key FROM pg_attribute LIMIT 1;
 SELECT _missing FROM pg_attribute LIMIT 1;
 CREATE TEMP TABLE leaf_probe (n int);
 INSERT INTO leaf_probe VALUES(7);
-SELECT n, ctid IS NOT NULL AS has_tid, tableoid IS NOT NULL AS has_table FROM leaf_probe;
+SELECT n, _rowid IS NOT NULL AS has_rowid, tableoid IS NOT NULL AS has_table FROM leaf_probe;
 SELECT * FROM leaf_probe;
 DROP TABLE branch_lab;

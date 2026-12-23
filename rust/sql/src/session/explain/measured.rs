@@ -270,8 +270,9 @@ impl physical::Origins {
         }
         let mut origins = Box::new(Self::new(&analyzed.query));
         if matches!(
-            analyzed.write_input,
-            Some(crate::write::WriteInput::Heap { .. })
+            &analyzed.write_input,
+            Some(crate::write::WriteInput::Key { columns, .. })
+                if columns.len() == 1 && columns[0].id == catalog_types::ROWID_COLUMN
         ) {
             let target = analyzed
                 .query

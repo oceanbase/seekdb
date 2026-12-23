@@ -53,7 +53,7 @@ fn locator_field(column: &catalog_types::Column) -> Expr {
 /// physical target needs its locator. A view needs every attribute of
 /// OLD, including those omitted by an outer automatically updatable view.
 pub(crate) enum WriteInput {
-    Heap { column: catalog_types::Column, inherited: bool },
+    Key { columns: Vec<catalog_types::Column>, inherited: bool },
     View(Table),
 }
 
@@ -61,11 +61,14 @@ impl WriteInput {
     pub fn project(self, query: &mut query::Query<'_>) -> error::Result<()> {
         let target = query.relations.first_mut().ok_or_else(sql_error::invalid_row)?;
         match self {
-            Self::Heap { mut column, inherited } => {
-                let key = query.projection.first_mut().ok_or_else(sql_error::invalid_row)?;
-                key.expression = Self::field(target, &column, None)?;
-                key.sql_type = Some(column.column_type.sql_type.clone());
+            Self::Key { columns, inherited } => {
+                for (i, column) in columns.iter().enumerate() {
+                    let key = query.projection.get_mut(i).ok_or_else(sql_error::invalid_row)?;
+                    key.expression = Self::field(target, column, None)?;
+                    key.sql_type = Some(column.column_type.sql_type.clone());
+                }
                 if inherited {
+                    let mut column = columns.into_iter().next().ok_or_else(sql_error::invalid_row)?;
                     column.id = catalog::TABLE_OID_COLUMN;
                     column.column_type = binding::column_type(sql_types::Oid::OID.sql_type(), false)?;
                     let field = Self::field(target, &column, None)?;

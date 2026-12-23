@@ -139,20 +139,24 @@ impl Resolver<'_, '_> {
             let inner = domains.last().ok_or(Error::InvalidCatalog)?;
             let base = self.resolve_type(inner.typbasetype, inner.typtypmod.try_into()?, collation)?;
             SqlType::domain(oid, base)
-        } else if row.typelem != Oid::INVALID
-            && self.reader.require::<TypeDefinition>(row.typelem)?.typtype == "e"
-        {
-            if typmod != -1 || collation != Oid::INVALID {
-                return Err(Error::InvalidCatalog);
+        } else if row.typelem != Oid::INVALID {
+            let element = self.reader.require::<TypeDefinition>(row.typelem)?;
+            match element.typtype.as_str() {
+                "e" if typmod == -1 && collation == Oid::INVALID =>
+                    SqlType::enum_array(oid, self.reader.named_enum(row.typelem)?),
+                "c" | "d" if typmod == -1 && (collation == Oid::INVALID || collation == row.typcollation) => {
+                    // A domain uses its underlying scalar order. A domain
+                    // over a nested array has only a text image here.
+                    let storage = if element.typtype == "d" {
+                        let domains = self.reader.domain_chain(element)?;
+                        let base = domains.last().ok_or(Error::InvalidCatalog)?.typbasetype;
+                        Some(base.array_type().unwrap_or(Oid::TEXT_ARRAY))
+                    } else { None };
+                    SqlType::named_array(oid, row.typelem, storage)
+                }
+                "c" | "d" | "e" => return Err(Error::InvalidCatalog),
+                _ => SqlType::opaque(oid, typmod, collation),
             }
-            SqlType::enum_array(oid, self.reader.named_enum(row.typelem)?)
-        } else if row.typelem != Oid::INVALID
-            && self.is_named_array_element(row.typelem)?
-        {
-            if typmod != -1 || (collation != Oid::INVALID && collation != row.typcollation) {
-                return Err(Error::InvalidCatalog);
-            }
-            SqlType::record_array(oid, row.typelem)
         } else if row.typtype == "r" {
             let range = self.reader.require::<RangeDefinition>(oid)?;
             SqlType::range(oid, range.rngsubtype)
@@ -165,11 +169,6 @@ impl Resolver<'_, '_> {
             SqlType::opaque(oid, typmod, collation)
         };
         ty.ok_or(Error::InvalidCatalog)
-    }
-
-    fn is_named_array_element(self, oid: Oid) -> Result<bool> {
-        let element = self.reader.require::<TypeDefinition>(oid)?;
-        Ok(matches!(element.typtype.as_str(), "c" | "d"))
     }
 
     pub fn with_collation(self, source: &SqlType, oid: Oid) -> Result<SqlType> {
@@ -252,7 +251,7 @@ impl Reader<'_> {
     fn named_enum(self, oid: Oid) -> Result<SqlType> {
         let load = || {
             let members = self.enum_members(oid)?;
-            SqlType::named_enum(oid, members.into_iter().map(|m| (m.oid, m.enumlabel)))
+            SqlType::ordered_enum(oid, members.into_iter().map(|m| (m.oid, m.enumlabel, m._created as u64)))
                 .ok_or(Error::InvalidCatalog)
         };
         let Some(cache) = self.cache else {

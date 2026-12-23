@@ -35,7 +35,6 @@ mod privilege;
 mod large_object;
 pub(super) use large_object::Descriptors;
 mod sequence;
-mod tid;
 
 fn split_text(input: &ScalarValue, delimiter: &ScalarValue, rest: &[ScalarValue]) -> error::Result<Vec<Option<String>>> {
     if input.is_null() { return Ok(Vec::new()); }
@@ -775,7 +774,6 @@ Ok(self.access.resolver()?
                 .filenode_relation(Oid(space as u32), Oid(node as u32))?
                 .map_or(ScalarValue::NULL, |relation| ScalarValue::bigint(relation.into())))
             }
-            (CurrentTid, [name, tid]) => self.current_tid(text_arg(name)?, tid),
             (RelationSize, [id, rest @ ..]) => {
                 let resolver = self.access.resolver()?;
                 let oid = oid_arg(id)?;

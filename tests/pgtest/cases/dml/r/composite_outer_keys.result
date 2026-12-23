@@ -3,9 +3,9 @@ Nested Loop Left Join
   ->  Nested Loop Left Join
         ->  Index Scan using orders_k_id_key on orders_k o
               Index Cond: (id = 42)
-        ->  Index Only Scan using items_k_pkey on items_k i
+        ->  Index Scan using items_k_pkey on items_k i
               Index Cond: ((b = o.b) AND (a = o.a))
-  ->  Index Only Scan using items_k_pkey on items_k j
+  ->  Index Scan using items_k_pkey on items_k j
         Index Cond: ((b = o.b) AND (a = o.a))
 id	a	b	a	b	a	b
 42	4	2	4	2	4	2

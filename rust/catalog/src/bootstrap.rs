@@ -21,11 +21,12 @@ use ::sql_types::postgres::{
     COLLATIONS,
 };
 use crate::*;
-use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
+use catalog_storage::{database_metadata, Bootstrap, LAYOUT_PREFIX, METADATA_TABLET, OID_BOUND, ROW_ID_BOUND, SEQUENCE_PREFIX};
 use storage_row::ScanRange;
 #[cfg(test)]
 use engine::Isolation;
-use std::ops::Bound::Unbounded;
+use std::collections::BTreeSet;
+use std::ops::Bound::{Excluded, Included, Unbounded};
 
 pub(crate) mod aggregate;
 mod cardinal;
@@ -36,10 +37,15 @@ const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 const MAINTENANCE_DB: DatabaseId = DatabaseId(6);
 
+fn native_tables(db: DatabaseId) -> impl Iterator<Item = &'static Definition> {
+    TABLES.iter().filter(move |d| d.shared == (db == GLOBAL))
+}
+
 pub(crate) fn roots(db: DatabaseId) -> Vec<TabletId> {
-    TABLES
-        .iter()
-        .filter(|d| d.shared == (db == GLOBAL))
+    // The instance root exists before WAL replay. Each local root instead
+    // shares the lifecycle of its database and has no SQL relation.
+    let metadata = (db != GLOBAL).then(|| database_metadata(db.0));
+    native_tables(db)
         .flat_map(|d| {
             std::iter::once(d.tablet(db)).chain(
                 d.indexes
@@ -48,6 +54,7 @@ pub(crate) fn roots(db: DatabaseId) -> Vec<TabletId> {
                     .map(move |i| d.index_tablet(db, i)),
             )
         })
+        .chain(metadata)
         .collect()
 }
 
@@ -178,12 +185,8 @@ impl ClusterCatalog {
         let mut shared = self.shared(&snapshot);
         shared.compiler = compiler;
         shared.verify_ownership()?;
-        let mut owners = std::collections::BTreeSet::new();
-        let mut layouts = std::collections::BTreeSet::new();
-        for id in roots(GLOBAL) {
-            owners.insert(id);
-            engine.validate_tablet(id)?;
-        }
+        let mut owners = BTreeSet::new();
+        shared.validate_roots(engine, &mut owners)?;
         if !self.database_exists(&snapshot, DEFAULT_DATABASE)? {
             return Err(Error::InvalidCatalog);
         }
@@ -192,90 +195,119 @@ impl ClusterCatalog {
             if reader.db.0 != db.oid.0 {
                 return Err(Error::InvalidCatalog);
             }
-            for root in roots(reader.db) {
-                if !owners.insert(root) {
-                    return Err(Error::InvalidCatalog);
-                }
-                engine.validate_tablet(root)?;
-            }
-            reader.seed()?;
-            reader.verify_seed_inventory()?;
-            reader.verify_dependencies()?;
-            for d in TABLES {
-                let root = d.tablet(reader.db);
-                layouts.insert(root);
-                let layout = row_store::RowCodec::physical_layout(&(d.schema)())
-                    .map_err(|_| Error::InvalidCatalog)?;
-                if snapshot.physical_layout(root)?
-                    .is_none_or(|l| l.encode() != layout.encode())
-                {
-                    return Err(Error::InvalidCatalog);
-                }
-            }
-            for c in reader
-                .all::<Class>()?
-                .into_iter()
-                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "m" | "S"))
-            {
-                if c.relkind == "S" {
-                    let id = c.root(reader.db)?;
-                    if reader.db.local_tablet(id)?.0 < FIRST || !owners.insert(id) {
-                        return Err(Error::InvalidCatalog);
-                    }
-                    engine.validate_tablet(id)?;
-                    continue;
-                }
-                let t = reader.open(&c)?;
-                for id in t.tablets() {
-                    if reader.db.local_tablet(id)?.0 < FIRST || !owners.insert(id) {
-                        return Err(Error::InvalidCatalog);
-                    }
-                    engine.validate_tablet(id)?;
-                }
-                #[cfg(any(test, feature = "catalog-test"))]
-                reader.verify_user_indexes(&t)?;
-                layouts.insert(t.tablet);
-                let physical = row_store::RowCodec::physical_layout(t.schema())
-                    .map_err(|_| Error::InvalidCatalog)?;
-                if snapshot.physical_layout(t.tablet)?
-                    .is_none_or(|layout| layout.encode() != physical.encode())
-                    || reader.get::<Namespace>(c.relnamespace)?.is_none()
-                    || reader.class(&c.relname, c.relnamespace)?.as_ref() != Some(&c)
-                {
-                    return Err(Error::InvalidCatalog);
-                }
-            }
+            reader.validate_roots(engine, &mut owners)?;
         }
-        let stored = Records {
-            tablet: METADATA_TABLET,
-            snapshot: &snapshot,
-        }
-        .range(
-            &[LAYOUT_PREFIX],
-            None,
-            |key, _| -> Result<TabletId> {
-                let suffix = key
-                    .strip_prefix(&[LAYOUT_PREFIX])
-                    .ok_or(Error::InvalidCatalog)?;
-                Ok(TabletId(u64::from_be_bytes(
-                    suffix.try_into().map_err(|_| Error::InvalidCatalog)?,
-                )))
-            },
-        )?;
-        if engine.live_tablets()? != owners
-            || !layouts.into_iter().eq(stored)
-        {
+        if engine.live_tablets()? != owners {
             return Err(Error::InvalidCatalog);
         }
         Ok(())
     }
 }
 
+impl Reader<'_> {
+    fn validate_roots(self, engine: &impl Bootstrap, owners: &mut BTreeSet<TabletId>) -> Result<()> {
+        for root in roots(self.db) {
+            if !owners.insert(root) {
+                return Err(Error::InvalidCatalog);
+            }
+            engine.validate_tablet(root)?;
+        }
+        let metadata = Records { snapshot: self.snapshot, tablet: database_metadata(self.db.0) };
+        for (key, limit) in allocation_bounds(self.db) {
+            let raw = metadata.get(key)?.ok_or(Error::InvalidCatalog)?;
+            let high = u64::from_be_bytes(raw.try_into().map_err(|_| Error::InvalidCatalog)?);
+            if !(1..=limit).contains(&high) {
+                return Err(Error::InvalidCatalog);
+            }
+        }
+        let mut layouts = BTreeSet::new();
+        for d in native_tables(self.db) {
+            let root = d.tablet(self.db);
+            layouts.insert(root);
+            let physical = row_store::RowCodec::physical_layout(&(d.schema)())
+                .map_err(|_| Error::InvalidCatalog)?;
+            if self.snapshot.physical_layout(root)?.is_none_or(|l| l.encode() != physical.encode()) {
+                return Err(Error::InvalidCatalog);
+            }
+        }
+        let mut sequences = Vec::new();
+        if self.db != GLOBAL {
+            self.seed()?;
+            self.verify_seed_inventory()?;
+            self.verify_dependencies()?;
+            for c in self.all::<Class>()?.into_iter()
+                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "m" | "S"))
+            {
+                if c.relkind == "S" {
+                    // Dependency validation checked the definition, generation
+                    // and counter value. Keep pg_class order for the key scan.
+                    sequences.push(c.oid.0);
+                    continue;
+                }
+                let t = self.open(&c)?;
+                for id in t.tablets() {
+                    if self.db.local_tablet(id)?.0 < FIRST || !owners.insert(id) {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    engine.validate_tablet(id)?;
+                }
+                #[cfg(any(test, feature = "catalog-test"))]
+                self.verify_user_indexes(&t)?;
+                layouts.insert(t.tablet);
+                let physical = row_store::RowCodec::physical_layout(t.schema())
+                    .map_err(|_| Error::InvalidCatalog)?;
+                if self.snapshot.physical_layout(t.tablet)?
+                    .is_none_or(|layout| layout.encode() != physical.encode())
+                    || self.get::<Namespace>(c.relnamespace)?.is_none()
+                    || self.class(&c.relname, c.relnamespace)?.as_ref() != Some(&c)
+                {
+                    return Err(Error::InvalidCatalog);
+                }
+            }
+        }
+        self.verify_metadata_keys(LAYOUT_PREFIX, layouts.into_iter().map(|id| id.0 as u32))?;
+        self.verify_metadata_keys(SEQUENCE_PREFIX, sequences.into_iter())
+    }
+
+    // Lookups above validate the values. Also reject extra entries, malformed
+    // keys, and records copied to a different database's metadata tablet.
+    fn verify_metadata_keys(self, prefix: u8, expected: impl Iterator<Item = u32>) -> Result<()> {
+        let mut rows = self.snapshot.scan(database_metadata(self.db.0), ScanRange {
+            lower: Included(&[prefix]),
+            upper: Excluded(&[prefix + 1]),
+            reverse: false,
+            limit: usize::MAX,
+        })?;
+        for id in expected {
+            let (key, _) = rows.next().transpose()?.ok_or(Error::InvalidCatalog)?;
+            if key.strip_prefix(&[prefix]) != Some(id.to_be_bytes().as_slice()) {
+                return Err(Error::InvalidCatalog);
+            }
+        }
+        if rows.next().transpose()?.is_some() {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
+    }
+}
+
+// Global catalog objects share an OID space. Only user databases issue
+// hidden row keys. Both frontiers are part of the creating WAL decision.
+fn allocation_bounds(db: DatabaseId) -> impl Iterator<Item = (&'static [u8], u64)> {
+    let oid_limit = (1u64 << 32) - u64::from(FIRST - 1);
+    std::iter::once((OID_BOUND, oid_limit))
+        .chain((db != GLOBAL).then_some((ROW_ID_BOUND, 1u64 << 63)))
+}
+
 impl Writer<'_> {
     fn create_roots(self) -> Result<()> {
         let db = self.read.db;
         self.tx.stage_roots(&roots(db))?;
-        for d in TABLES.iter().filter(|d| d.shared == (db == GLOBAL)) {
+        let metadata = Records { snapshot: self.read.snapshot, tablet: database_metadata(db.0) };
+        for (key, _) in allocation_bounds(db) {
+            metadata.change(self.tx, key, None, Some(&1u64.to_be_bytes()))?;
+        }
+        for d in native_tables(db) {
             let layout = row_store::RowCodec::physical_layout(&(d.schema)())
                 .map_err(|_| Error::InvalidCatalog)?;
             self.tx.stage_layout(d.tablet(db), Some(&layout))?;
@@ -814,6 +846,10 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
     for damage in [
         "attribute",
         "layout",
+        "global_layout",
+        "orphan_sequence",
+        "missing_oid",
+        "invalid_row_id",
         "root",
         "owner",
         "orphan",
@@ -992,6 +1028,31 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 Writer { read, tx: &engine.catalog_transaction(&tx) }
                     .change(Some(&old), Some(&changed))
                     .unwrap();
+            }
+            "global_layout" => {
+                // A valid local layout in the instance root is still an orphan.
+                let mut key = vec![LAYOUT_PREFIX];
+                key.extend_from_slice(&1259_u32.to_be_bytes());
+                let local = Records { snapshot: &snapshot, tablet: database_metadata(TEST_DB.0) };
+                let value = local.get(&key).unwrap().unwrap();
+                Records { snapshot: &snapshot, tablet: METADATA_TABLET }
+                    .change(&engine.catalog_transaction(&tx), &key, None, Some(&value)).unwrap();
+            }
+            "missing_oid" | "invalid_row_id" => {
+                let records = Records { snapshot: &snapshot, tablet: database_metadata(TEST_DB.0) };
+                let (key, after) = if damage == "missing_oid" {
+                    (OID_BOUND, None)
+                } else {
+                    (ROW_ID_BOUND, Some(&[255u8; 8][..]))
+                };
+                let old = records.get(key).unwrap().unwrap();
+                records.change(&engine.catalog_transaction(&tx), key, Some(&old), after).unwrap();
+            }
+            "orphan_sequence" => {
+                let mut key = vec![SEQUENCE_PREFIX];
+                key.extend_from_slice(&FIRST.to_be_bytes());
+                Records { snapshot: &snapshot, tablet: database_metadata(TEST_DB.0) }
+                    .change(&engine.catalog_transaction(&tx), &key, None, Some(&[1])).unwrap();
             }
             "layout" => {
                 let layout = engine

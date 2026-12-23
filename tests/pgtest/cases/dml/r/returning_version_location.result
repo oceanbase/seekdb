@@ -1,9 +1,9 @@
-ctid	tableoid	k	v
-(0,1)	rr	1	x
-(0,2)	rr	2	y
-tableoid	ctid	k	v	tableoid	ctid	k	v	k	v
-NULL	NULL	NULL	NULL	rr	(0,3)	3	three	3	three
-tableoid	ctid	k	v	old	tableoid	ctid	k	v	new	ctid
-rr	(0,3)	3	three	(3,three)	rr	(0,4)	3	new	(3,new)	(0,4)
-tableoid	ctid	k	v	tableoid	ctid	k	v	k	v
-rr	(0,3)	3	three	NULL	NULL	NULL	NULL	3	three
+_rowid	tableoid	k	v
+1	rr	1	x
+2	rr	2	y
+tableoid	_rowid	k	v	tableoid	_rowid	k	v	k	v
+NULL	NULL	NULL	NULL	rr	3	3	three	3	three
+tableoid	_rowid	k	v	old	tableoid	_rowid	k	v	new	_rowid
+rr	3	3	three	(3,three)	rr	3	3	new	(3,new)	3
+tableoid	_rowid	k	v	tableoid	_rowid	k	v	k	v
+rr	3	3	three	NULL	NULL	NULL	NULL	3	three

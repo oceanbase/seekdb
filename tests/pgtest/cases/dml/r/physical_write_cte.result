@@ -22,10 +22,9 @@ Aggregate (actual rows=1.00 loops=1)
   CTE w
     ->  Update on pg_temp.ledger (actual rows=2.00 loops=1)
           Output: id, n
-          ->  Seq Scan on pg_temp.ledger (actual rows=2.00 loops=1)
-                Output: (ledger.n + 1), ledger.ctid
+          ->  Primary Key Range Scan on pg_temp.ledger (actual rows=2.00 loops=1)
+                Output: (ledger.n + 1), ledger.id
                 Filter: (ledger.id < 3)
-                Rows Removed by Filter: 1
   ->  CTE Scan on w (actual rows=2.00 loops=1)
         Output: w.id, w.n
 id	n

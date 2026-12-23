@@ -4,7 +4,7 @@ Nested Loop Left Join
   ->  Materialize
         ->  Nested Loop Left Join
               Join Filter: (b.id = 2)
-              ->  Index Only Scan using nodes_pkey on nodes b
+              ->  Index Scan using nodes_pkey on nodes b
                     Index Cond: (id = 2)
               ->  Seq Scan on nodes c
 count

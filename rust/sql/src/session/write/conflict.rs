@@ -307,10 +307,16 @@ impl Conflict {
                     (arbiters, partition_nulls) = resolver.partition_arbiters(table, &ids, &required)?;
                 } else {
                     let leaf = table.leaf()?;
-                    if expressions.is_empty() && keys == [table.codec().primary_slot()] && table.primary_name.is_some() {
-                        arbiters.push(leaf.base.tablet);
-                    }
                     let fields: Vec<_> = keys.iter().map(|&i| columns[i].id).collect();
+                    if let Some(primary) = table.primary_index_oid() {
+                        if expressions.is_empty()
+                            && keys.len() == table.codec().primary_slots().len()
+                            && table.codec().primary_slots().iter().all(|s| keys.contains(s))
+                            && (required.is_empty() || resolver.infer_index(table, primary, &fields, &[], &required)?)
+                        {
+                            arbiters.push(leaf.base.tablet);
+                        }
+                    }
                     let mut full = !arbiters.is_empty();
                     for (index, descriptor) in leaf.indexes.iter().zip(table.indexes()) {
                         if descriptor.exclusion || (!index.unique && descriptor.timing == catalog::ConstraintTiming::Immediate) {

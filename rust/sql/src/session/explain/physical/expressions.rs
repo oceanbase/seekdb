@@ -199,7 +199,7 @@ impl Relation {
                 {
                     // Only named system attributes can participate in a
                     // bound expression. Storage-only slots stay opaque.
-                    if (*id as i64) < 0 && catalog::is_system_column(&c.name) {
+                    if catalog::is_system_column(&c.name) {
                         return Some(Label::BoundOnly(
                             std::str::from_utf8(&c.name).ok()?.to_owned(),
                         ));
@@ -237,10 +237,14 @@ impl Relation {
     // A leaf index is defined over leaf column IDs. The executor returns
     // tuples in the parent layout even for a reordered attached table.
     pub fn index_slot(&self, table: &catalog::Relation, column: u64) -> Option<usize> {
-        self.ids.iter().position(|id| {
-            table
-                .leaf_ids(std::slice::from_ref(id))
-                .is_ok_and(|ids| ids.first() == Some(&column))
+        // A hidden parent locator and an inherited SQL column can both
+        // map to the same clustered key. Only the latter names the index key.
+        self.ids.iter().enumerate().find_map(|(slot, id)| {
+            if !matches!(self.columns.get(slot)?, Some(Label::Plain(_))) {
+                return None;
+            }
+            (table.leaf_ids(std::slice::from_ref(id)).ok()?.first() == Some(&column))
+                .then_some(slot)
         })
     }
 

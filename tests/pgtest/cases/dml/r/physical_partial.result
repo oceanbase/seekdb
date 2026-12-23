@@ -177,17 +177,17 @@ Sort (actual rows=4.00 loops=1)
         ->  Finalize HashAggregate (actual rows=4.00 loops=1)
               Output: series_rows.k, array_agg(series_rows.v)
               Group Key: series_rows.k
-              ->  Gather (actual rows=16.00 loops=1)
+              ->  Gather (actual rows=4.00 loops=1)
                     Output: series_rows.k, PARTIAL array_agg(series_rows.v)
                     Workers Planned: 3
                     Workers Launched: 3
-                    ->  Partial HashAggregate (actual rows=4.00 loops=4)
+                    ->  Partial HashAggregate (actual rows=1.00 loops=4)
                           Output: series_rows.k, PARTIAL array_agg(series_rows.v)
                           Group Key: series_rows.k
                           ->  Parallel Seq Scan on public.series_rows (actual rows=250.00 loops=4)
                                 Output: series_rows.k, series_rows.v
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["series_rows.k","cardinality(array_agg(series_rows.v))"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Output":["series_rows.k","cardinality(array_agg(series_rows.v))"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Group Key":["series_rows.k"],"Node Type":"Aggregate","Output":["series_rows.k","array_agg(series_rows.v)"],"Parent Relationship":"Outer","Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":16.0,"Node Type":"Gather","Output":["series_rows.k","PARTIAL array_agg(series_rows.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":4.0,"Group Key":["series_rows.k"],"Node Type":"Aggregate","Output":["series_rows.k","PARTIAL array_agg(series_rows.v)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":4,"Actual Rows":250.0,"Alias":"series_rows","Node Type":"Seq Scan","Output":["series_rows.k","series_rows.v"],"Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"series_rows","Schema":"public"}],"Strategy":"Hashed"}],"Workers Launched":3,"Workers Planned":3}],"Strategy":"Hashed"}]}],"Sort Key":["series_rows.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Sort","Output":["series_rows.k","cardinality(array_agg(series_rows.v))"],"Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Output":["series_rows.k","cardinality(array_agg(series_rows.v))"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Group Key":["series_rows.k"],"Node Type":"Aggregate","Output":["series_rows.k","array_agg(series_rows.v)"],"Parent Relationship":"Outer","Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Gather","Output":["series_rows.k","PARTIAL array_agg(series_rows.v)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":4,"Actual Rows":1.0,"Group Key":["series_rows.k"],"Node Type":"Aggregate","Output":["series_rows.k","PARTIAL array_agg(series_rows.v)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":4,"Actual Rows":250.0,"Alias":"series_rows","Node Type":"Seq Scan","Output":["series_rows.k","series_rows.v"],"Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"series_rows","Schema":"public"}],"Strategy":"Hashed"}],"Workers Launched":3,"Workers Planned":3}],"Strategy":"Hashed"}]}],"Sort Key":["series_rows.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
 length
 3892
 QUERY PLAN

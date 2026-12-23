@@ -1,4 +1,8 @@
 --disable_query_log
+-- Worker ranges split on hidden row IDs allocated per database.
+-- Start with an independent ID range so earlier cases cannot change partial group counts.
+CREATE DATABASE physical_partial_db;
+--connect (isolated,,,,physical_partial_db)
 BEGIN;
 CREATE TABLE pieces(v int) WITH (parallel_workers=4);
 INSERT INTO pieces SELECT i FROM generate_series(1,1000)i;
@@ -84,3 +88,6 @@ select count(*) from series_rows;
 explain (verbose,costs off) select count(*) from series_rows;
 explain (analyze,verbose,costs off,timing off,summary off,buffers off) select count(*) from series_rows;
 rollback;
+--disconnect isolated
+--switch default
+DROP DATABASE physical_partial_db;

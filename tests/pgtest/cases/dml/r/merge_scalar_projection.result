@@ -1,7 +1,7 @@
 QUERY PLAN
 Merge on pg_temp.queue o
   ->  Result
-        Output: o.ctid, (SubPlan expr_1).col1
+        Output: o._rowid, (SubPlan expr_1).col1
         Filter: ((o.a = i.a) AND (o.b <= (SubPlan expr_2).col1) AND (o.c >= (SubPlan expr_3).col1))
         ->  Hash Join
               Output: o.a, o.b, o.c, o.d, i.a, i.b, i.c, i.d

@@ -1,7 +1,7 @@
 k	located	kind
-1	t	tid
-2	t	tid
-3	t	tid
+1	t	bigint
+2	t	bigint
+3	t	bigint
 k
 1
 2

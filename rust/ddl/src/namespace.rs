@@ -332,7 +332,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let drop = self.catalog.lock_drop_targets(&self.storage, || catalog.prepare_drop_database(name))?;
             // Include settings committed while we waited for the selected row.
             let current = self.storage.view()?;
-            self.retire(drop.tablets())?;
+            // Retire the entire database, including its private metadata.
+            // Its layout and sequence records need no individual tombstones.
+            self.storage.retire(drop.tablets())?;
             Ok(catalog::ClusterCatalog.edit(&self.storage, current.as_ref()).stage_drop_database(drop)?)
         })
     }

@@ -19,10 +19,11 @@ use super::{Error, LeafStorage};
 use values::ScalarValue;
 
 /// All base and index changes, including rewrites, share the caller's statement.
-#[derive(Clone, Copy)]
 pub struct RowWriter<'a, W> {
     actor: Option<&'a str>,
     writes: W,
+    // An unconsumed suffix belongs to this statement. Never clone a lease.
+    reserved: std::cell::Cell<(u64, u64, u64)>,
 }
 
 enum RowWrite<'a> {
@@ -51,7 +52,7 @@ struct IndexKeys {
 
 impl<'a, W: StatementWrite> RowWriter<'a, W> {
     pub fn new(writes: W) -> Self {
-        Self { writes, actor: None }
+        Self { writes, actor: None, reserved: std::cell::Cell::default() }
     }
 
     // Normal DML runs as the invoking role. DDL backfills use the table owner.
@@ -62,6 +63,22 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
 
     pub fn statement(&self) -> &W {
         &self.writes
+    }
+
+    pub fn reserve_hidden_ids(&mut self, tablet: TabletId, rows: usize) -> Result<(), Error> {
+        if rows > 1 {
+            let count = std::num::NonZeroU64::new(rows as u64).ok_or(Error::InvalidRow)?;
+            let ids = self.writes.reserve_row_ids(tablet, count).map_err(Error::Engine)?;
+            self.reserved.set((tablet.0, ids.start, ids.end));
+        }
+        Ok(())
+    }
+
+    fn next_hidden_id(&self, tablet: TabletId) -> error::Result<u64> {
+        let (target, next, end) = self.reserved.get();
+        if next == end || target != tablet.0 { return self.writes.reserve_row_id(tablet); }
+        self.reserved.set((target, next + 1, end));
+        Ok(next)
     }
 
     /// Stage the base row and its index changes in one statement.
@@ -161,6 +178,7 @@ fn index_keys<'a>(
     after: Option<&'a [ScalarValue]>,
     notice: Option<&'a dyn Fn(String)>,
     arbiters: &'a [TabletId],
+    assigned: Option<&'a [u64]>,
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
     // ON CONFLICT must decide its nominated constraint before an unrelated
     // duplicate can abort the statement. Keep catalog order within each
@@ -168,7 +186,22 @@ fn index_keys<'a>(
     let preferred = table.indexes.iter().take(if arbiters.is_empty() { 0 } else { table.indexes.len() })
         .filter(move |index| arbiters.contains(&index.tablet));
     let others = table.indexes.iter().filter(move |index| !arbiters.contains(&index.tablet));
-    preferred.chain(others).map(move |index| {
+    // Stable primary bytes mean that unassigned ordinary columns have
+    // identical postings, including any covering image. Expressions and
+    // partial indexes may depend on columns outside their visible key.
+    preferred.chain(others).filter(move |index| {
+        let Some(ids) = assigned else { return true };
+        if table.codec.has_virtual_columns() || index.predicate.is_some() { return true; }
+        if index.parts.is_empty() {
+            return index.column == 0 || ids.contains(&index.column);
+        }
+        index.parts.iter().any(|part| match part {
+            crate::KeyPart::Column(slot, _) | crate::KeyPart::RecordImage(slot, _) =>
+                ids.contains(&table.codec.columns()[*slot].id),
+            crate::KeyPart::Included(id) => ids.contains(id),
+            crate::KeyPart::Expression(..) | crate::KeyPart::Record(..) => true,
+        })
+    }).map(move |index| {
         let encode = |row| {
             index.entries_as(&table.codec, primary, row, notice, actor)
         };
@@ -214,14 +247,14 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
 
     pub fn insert_returning_key(
         &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         self.insert_row(table, row, false, None, place, &[])
     }
 
     pub fn insert_with_arbiters(
         &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
         arbiters: &[TabletId],
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         self.insert_row(table, row, false, None, place, arbiters)
     }
 
@@ -239,13 +272,17 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
         &self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>,
         place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
         arbiters: &[TabletId],
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         let input = row;
         let mut physical =
             if table.codec.columns().first().is_some_and(|c| {
                 c.id == 1 && c.visibility == catalog_types::ColumnVisibility::Hidden
             }) {
-                let id = self.writes.reserve_row_id(table.base.tablet).map_err(Error::Engine)?;
+                let id = if place.is_some() {
+                    self.writes.reserve_temporary_row_id(table.base.tablet)
+                } else {
+                    self.next_hidden_id(table.base.tablet)
+                }.map_err(Error::Engine)?;
                 let mut values = row.to_vec();
                 *values.first_mut().ok_or(Error::InvalidRow)? =
                     ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
@@ -263,7 +300,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
         // The primary key is separate from the encoded image. A page-aware
         // allocator can therefore use the final tuple size before indexing it.
         if let (Some((id, values)), Some(place)) = (&mut physical, place) {
-            let id = place(*id, table.codec.heap_tuple_bytes(&value)?).map_err(Error::Engine)?;
+            let id = place(*id, table.codec.heap_tuple_bytes(&crate::key(*id as i64), &value)?).map_err(Error::Engine)?;
             values[0] = ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
         }
         let row = physical.as_ref().map_or(input, |(_, values)| values.as_slice());
@@ -274,7 +311,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(self.actor, table, &key, None, Some(row), notice, arbiters),
+            index_keys(self.actor, table, &key, None, Some(row), notice, arbiters, None),
         )?;
         Ok(key)
     }
@@ -288,23 +325,22 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(self.actor, table, &key, Some(row), None, None, &[]),
+            index_keys(self.actor, table, &key, Some(row), None, None, &[], None),
         )
     }
 
-    /// Return the physical key of the new version. In a heap even an
-    /// in-place logical UPDATE retires the previous tuple's locator.
+    /// MVCC versions share the same physical key, including in temporary tables.
     pub fn update(
         &self,
         table: &LeafStorage,
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
-        place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
-    ) -> Result<[u8; 8], Error> {
+    ) -> Result<storage_row::RowKey, Error> {
         let key = row_key(&table.codec, before)?;
         if before.len() != after.len()
-            || before.get(table.codec.primary_slot()) != after.get(table.codec.primary_slot())
+            || table.codec.primary_slots().iter().any(|&s| before.get(s) != after.get(s))
+                && row_key(&table.codec, after)? != key
             || before
                 .iter()
                 .zip(after)
@@ -312,30 +348,6 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 .any(|((old, new), c)| old != new && !assigned.contains(&c.id))
         {
             return Err(Error::InvalidRow);
-        }
-        // A heap locator (ctid) addresses a tuple version. Retiring it also
-        // removes every index posting that still points to the old version.
-        if table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
-            self.delete(table, before)?;
-            let next = self.insert_row(table, after, false, None, place, &[])?;
-            // A bitmap scan can retain the original posting position when
-            // all indexed attributes are unchanged. Treat expression and
-            // partial indexes conservatively without re-evaluating them.
-            let unchanged = |id| table.codec.columns().iter().position(|c| c.id == id)
-                .is_some_and(|slot| before[slot] == after[slot]);
-            let same_index_keys = !table.indexes.is_empty() && table.indexes.iter().all(|index| {
-                index.predicate.is_none() && if index.parts.is_empty() {
-                    unchanged(index.column)
-                } else {
-                    index.parts.iter().all(|part| match part {
-                        crate::KeyPart::Column(slot, _, _) => before[*slot] == after[*slot],
-                        crate::KeyPart::Included(id) => unchanged(*id),
-                        _ => false,
-                    })
-                }
-            });
-            self.writes.record_heap_update(table.base.tablet, key, next, same_index_keys).map_err(Error::Engine)?;
-            return Ok(next);
         }
         let old = table.codec.encode_before(before)?;
         let new = table.codec.encode(after, Some(assigned), self.writes.writer_xid())?;
@@ -346,7 +358,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(self.actor, table, &key, Some(before), Some(after), None, &[]),
+            index_keys(self.actor, table, &key, Some(before), Some(after), None, &[], Some(assigned)),
         )?;
         Ok(key)
     }

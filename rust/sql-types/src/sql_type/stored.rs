@@ -25,7 +25,7 @@ use std::fmt;
 enum DomainBase<Members> {
     Builtin(Oid, i32),
     Composite(Oid),
-    RecordArray(Oid, Oid),
+    RecordArray(Oid, Oid, Option<Oid>),
     Opaque(Oid, i32),
     NamedEnum(Oid, Members),
 }
@@ -51,7 +51,7 @@ struct StoredType<Members> {
     #[serde(skip_serializing_if = "Option::is_none")]
     range_subtype: Option<Oid>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    record_element: Option<Oid>,
+    record_element: Option<(Oid, Option<Oid>)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     domain_base: Option<DomainBase<Members>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,7 +71,7 @@ impl SqlType {
             composite: self.is_composite().then_some(true),
             fields: self.record_fields().map(<[_]>::to_vec),
             range_subtype: self.range_subtype(),
-            record_element: self.record_element(),
+            record_element: self.record_element().map(|element| (element, self.domain_array_storage())),
             domain_base: self.is_domain().then(|| {
                 let base = self.base_type();
                 if let Some(members) = base.enum_members() {
@@ -79,7 +79,7 @@ impl SqlType {
                 } else if base.is_composite() {
                     DomainBase::Composite(base.oid())
                 } else if let Some(element) = base.record_element() {
-                    DomainBase::RecordArray(base.oid(), element)
+                    DomainBase::RecordArray(base.oid(), element, base.domain_array_storage())
                 } else if matches!(base.type_info(), Some(TypeInfo::Opaque { .. })) {
                     DomainBase::Opaque(base.oid(), base.typmod())
                 } else {
@@ -157,7 +157,7 @@ impl StoredType<EnumMembers> {
                 return SqlType::range(oid, subtype);
             }
             return match record_element {
-                Some(element) => SqlType::record_array(oid, element),
+                Some((element, array)) => SqlType::named_array(oid, element, array),
                 None => SqlType::composite(oid),
             };
         }
@@ -173,7 +173,7 @@ impl StoredType<EnumMembers> {
                     SqlType::shared(TypeInfo::NamedEnum { oid: id, members })
                 }
                 DomainBase::Composite(id) if collation == Oid::INVALID => SqlType::composite(id)?,
-                DomainBase::RecordArray(id, elem) if collation == Oid::INVALID => SqlType::record_array(id, elem)?,
+                DomainBase::RecordArray(id, elem, array) if collation == Oid::INVALID => SqlType::named_array(id, elem, array)?,
                 _ => return None,
             };
             return SqlType::domain(oid, base);

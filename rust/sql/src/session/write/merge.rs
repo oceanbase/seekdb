@@ -167,16 +167,13 @@ impl Session {
                             };
                             control.account_rows(&mut retained, std::slice::from_ref(&fields))?;
                             control.account_bytes(&mut retained, std::mem::size_of_val(&action))?;
-                            if table.is_some() {
-                                control
-                                    .account_bytes(&mut retained, std::mem::size_of::<[u8; 8]>())?;
-                                let locator = fields
-                                    .first()
-                                    .ok_or_else(sql_error::invalid_row)?
-                                    .as_i64()
-                                    .map_err(scalar::Error::from)?
-                                    .ok_or_else(sql_error::invalid_row)?;
-                                positions.push(row_store::key(locator));
+                            if let Some(table) = table {
+                                let codec = table.codec();
+                                let key = codec.encode_primary(fields.get(..codec.primary_slots().len())
+                                    .ok_or_else(sql_error::invalid_row)?)?;
+                                control.account_bytes(&mut retained, std::mem::size_of::<row_store::RowKey>()
+                                    + if key.spilled() { key.capacity() } else { 0 })?;
+                                positions.push(key);
                             }
                             candidates.push(Candidate { action, fields });
                         }
@@ -191,18 +188,10 @@ impl Session {
             }
             pending.append(checks.into_inner());
         }
-        // An update that preserves the index keys can have a fresh physical
-        // locator but retain its original heap scan position.
-        if let Some(table) = table {
-            if !candidates.is_empty() && !table.indexes().is_empty() {
-                access
-                    .instance
-                    .engine()
-                    .heap_scan_positions(table.leaf()?.base.tablet, &mut positions);
-            }
+        if table.is_some() {
             if !positions.is_sorted() {
                 let mut ordered: Vec<_> = positions.into_iter().zip(candidates).collect();
-                ordered.sort_by_key(|(position, _)| *position);
+                ordered.sort_by(|a, b| a.0.cmp(&b.0));
                 candidates = ordered
                     .into_iter()
                     .map(|(_, candidate)| candidate)
@@ -244,7 +233,7 @@ impl Session {
             Some(table) => {
                 !table.is_partitioned()
                     && actions[0].children.is_empty()
-                    && crate::rows::heap_locator(table).is_some()
+                    && (table.primary_name.is_some() || crate::rows::heap_locator(table).is_some())
             }
             None => matched.is_some(),
         };

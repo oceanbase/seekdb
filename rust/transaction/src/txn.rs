@@ -19,6 +19,8 @@ mod reclamation;
 use error::transaction::Failure as TxFailure;
 use reclamation::{DeferredEviction, PendingPublication, PhysicalReadPins};
 
+mod redo;
+use redo::{RedoAppend, RedoSpill};
 mod parallel;
 mod statement;
 mod serializable;
@@ -716,37 +718,6 @@ impl Snapshot {
         reader.validate_snapshot(&state, self)?;
         let entry = state.transactions.get(&owner).ok_or(Error::Finished)?;
         Ok(WritePosition { owner, sequence: entry.current_sequence() })
-    }
-
-    /// Refresh the committed horizon without advancing the current command's
-    /// own-write boundary or modifying the transaction's pinned snapshot.
-    pub fn latest_committed_view(&self) -> Result<Self> {
-        let reader = self.reader();
-        let state = reader.state.read().unwrap();
-        reader.validate_snapshot(&state, self)?;
-        let mut latest = self.clone();
-        latest.view.version = state.latest_version;
-        latest._reservation = reader.current_pin(&state);
-        Ok(latest)
-    }
-
-    /// The committed chain ends at the first tuple changed by this writer.
-    /// Its updates are in statement order, including any rolled-back ranges.
-    pub fn own_heap_key(&self, tablet: TabletId, mut key: [u8; 8]) -> Result<[u8; 8]> {
-        let Some(own) = self.view_for(tablet).transaction else { return Ok(key) };
-        let reader = self.reader();
-        let state = reader.state.read().unwrap();
-        reader.validate_snapshot(&state, self)?;
-        let entry = state.transactions.get(&own.tx).ok_or(Error::Finished)?;
-        let Some(workspace) = entry.workspace.get() else { return Ok(key) };
-        let writer = workspace.writer.lock().unwrap();
-        for update in &writer.heap_updates {
-            if update.tablet == tablet && update.old == key
-                && update.sequence <= own.sequence && !entry.is_undone(update.sequence) {
-                key = update.new;
-            }
-        }
-        Ok(key)
     }
 
     pub fn changed_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {
@@ -1685,21 +1656,15 @@ struct DmlDelta {
     counts: DmlCounts,
 }
 
-struct HeapUpdate {
-    same_index_keys: bool,
-    tablet: TabletId,
-    sequence: u64,
-    old: [u8; 8],
-    new: [u8; 8],
-}
-
 #[derive(Default)]
 struct ActiveWriter {
     tablets: BTreeMap<TabletId, ActiveTabletWrite>,
     first_lsn: Option<u64>,
     buffered_redo: Option<Arc<Mutex<log::RedoBuffer>>>,
+    // Reserved parts count for encoding the next record, never for checkpointing.
+    queued_parts: u64,
+    redo_completion: Option<Receiver<()>>,
     dml_stats: Vec<DmlDelta>,
-    heap_updates: Vec<HeapUpdate>,
 }
 
 const MAX_REDO_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
@@ -1775,9 +1740,6 @@ struct LiveState {
     schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
     buffered_redo_bytes: AtomicUsize,
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
-    // Advisory scan order only. Never use an old position as a lookup
-    // key or as a row lock identity. A miss uses the current tuple.
-    heap_positions: BTreeMap<(TabletId, [u8; 8]), [u8; 8]>,
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     object_lock_transactions: BTreeSet<TxId>,
     transient_object_locks: BTreeMap<TxId, Vec<(LockObject, ObjectLockMode)>>,
@@ -1802,7 +1764,7 @@ impl State {
     fn last_part(&self, id: TxId) -> u64 {
         let writer = self.transactions[&id].workspace().writer.lock().unwrap();
         let buffered = writer.buffered_redo.as_ref();
-        self.transactions[&id].part + buffered.map_or(0, |redo| redo.lock().unwrap().records as u64)
+        self.transactions[&id].part + writer.queued_parts + buffered.map_or(0, |redo| redo.lock().unwrap().records as u64)
     }
 
     fn buffered_records(&self, id: TxId) -> Vec<Vec<u8>> {
@@ -1810,23 +1772,54 @@ impl State {
             .map(|redo| redo.lock().unwrap().iter().map(|(_, record)| record.to_vec()).collect()).unwrap_or_default()
     }
 
+    // A single publication protocol for ordinary and metadata writes. Hold
+    // the transaction state lock across row installation and visibility.
+    fn publish_rows(&mut self, id: TxId, part: u64, apply: &DurableCommit,
+        effects: &[StorageEffect<Box<[u8]>>]) -> Outcome {
+        let (buffered, metadata) = apply.redo.split_at(apply.redo.len() - apply.metadata_records);
+        if !buffered.is_empty() {
+            self.confirm_buffered_redo(id, buffered);
+        }
+        if let Some(first) = metadata.first() {
+            let tablet = storage_row::METADATA_TABLET;
+            let start = first.position();
+            let rows: Vec<_> = apply.metadata.iter().map(crate::metadata::MetadataRow::mutation).collect();
+            let entry = self.transactions.get_mut(&id).unwrap();
+            self.rows.install(tablet, entry.sequence + 1, &rows, &entry.visibility);
+            entry.visibility.resident_rows.fetch_add(rows.len(), Ordering::Relaxed);
+            entry.sequence += rows.len() as u64;
+            self.redo.record(tablet, start.lsn, start.scn, metadata.last().unwrap().position().scn);
+        }
+        self.apply_decision(id, part, Decision::Commit, apply.decision.position().scn, effects)
+    }
+
     fn confirm_buffered_redo(&mut self, id: TxId, applied: &[DurableApply]) {
-        self.include_wal_change(applied.last().unwrap().position().scn);
-        self.transactions.records.mark(id);
-        let writer = self.transactions.get_mut(&id).unwrap().workspace_mut().writer.get_mut().unwrap();
+        let entry = self.transactions.get_mut(&id).unwrap();
+        let through = entry.current_sequence();
+        let writer = entry.workspace_mut().writer.get_mut().unwrap();
+        debug_assert_eq!(writer.queued_parts, 0);
         let buffer = writer.buffered_redo.take().unwrap();
         let redo = buffer.lock().unwrap();
         debug_assert_eq!(applied.len(), redo.records);
         self.live.buffered_redo_bytes.fetch_sub(redo.capacity(), Ordering::Relaxed);
+        self.confirm_redo(id, through, redo.iter().map(|(tablet, _)| tablet), applied);
+    }
+
+    fn confirm_redo(&mut self, id: TxId, through: u64, tablets: impl Iterator<Item = TabletId>, applied: &[DurableApply]) {
+        self.include_wal_change(applied.last().unwrap().position().scn);
+        self.transactions.records.mark(id);
+        let entry = self.transactions.get_mut(&id).unwrap();
+        let writer = entry.workspace_mut().writer.get_mut().unwrap();
         writer.first_lsn.get_or_insert(applied[0].position().lsn);
-        for ((tablet, _), receipt) in redo.iter().zip(applied) {
+        for (tablet, receipt) in tablets.zip(applied) {
             let head = receipt.position();
             self.redo.record(tablet, head.lsn, head.scn, head.scn);
-            writer.tablets.get_mut(&tablet).unwrap().first_version.get_or_insert(receipt.position().scn);
+            writer.tablets.get_mut(&tablet).unwrap().first_version.get_or_insert(head.scn);
         }
-        let entry = self.transactions.get_mut(&id).unwrap();
-        entry.part += redo.records as u64;
-        entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
+        entry.part += applied.len() as u64;
+        // A later spill or the private tail may already contain more rows.
+        entry.visibility.buffered_rows.fetch_sub(through - entry.sequence, Ordering::AcqRel);
+        entry.sequence = through;
     }
 
     fn running(&self) -> Result<()> {
@@ -2858,33 +2851,6 @@ struct RowPublication {
     ticket: TrackedAppendBatch,
 }
 
-impl LiveState {
-    /// Non-key updates allow other transactions to hold FOR KEY SHARE on
-    /// the old tuple until publication. Move these locks under the commit
-    /// latch, preserving each holder's acquisition order for savepoints.
-    fn move_heap_locks<'a>(&mut self, updates: impl Iterator<Item = &'a HeapUpdate>) {
-        let mut redirects = BTreeMap::new();
-        let mut holders = BTreeSet::new();
-        for update in updates {
-            let Some(locks) = self.row_locks.get_mut(&update.tablet) else { continue };
-            let Some((old, owners)) = locks.remove_entry(update.old.as_slice()) else { continue };
-            debug_assert!(owners.exclusive.is_none() && owners.no_key_update.is_none() && owners.shares.is_empty());
-            holders.extend(owners.key_shares.iter().copied());
-            let new = Arc::<[u8]>::from(update.new);
-            redirects.insert((update.tablet, old), new.clone());
-            let previous = locks.insert(new, owners);
-            debug_assert!(previous.is_none());
-        }
-        for holder in holders {
-            for lock in self.locks_by_transaction.get_mut(&holder).unwrap() {
-                while let Some(new) = redirects.get(lock) {
-                    lock.1 = new.clone();
-                }
-            }
-        }
-    }
-}
-
 fn release_decision_resources(
     deadlines: &DeadlineQueue,
     state: &mut State,
@@ -2920,18 +2886,6 @@ fn release_decision_resources(
                 if !entry.is_undone(delta.first) {
                     state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
                 }
-            }
-            for update in writer.heap_updates.iter().filter(|m| !entry.is_undone(m.sequence)) {
-                let positions = &mut state.live.heap_positions;
-                let root = positions.remove(&(update.tablet, update.old)).unwrap_or(update.old);
-                if update.same_index_keys {
-                    // Bound the lifetime cost of deleted or rewritten heaps.
-                    if positions.len() >= 16384 { positions.pop_first(); }
-                    positions.insert((update.tablet, update.new), root);
-                }
-            }
-            if !writer.heap_updates.is_empty() && !state.live.row_locks.is_empty() {
-                state.live.move_heap_locks(writer.heap_updates.iter().filter(|m| !entry.is_undone(m.sequence)));
             }
         }
     }
@@ -3131,11 +3085,7 @@ impl CommitPublisher {
         let mut receipts = Vec::new();
         let mut completed = Vec::with_capacity(ready.len());
         for (id, part, mut apply) in ready {
-            if !apply.redo.is_empty() {
-                state.confirm_buffered_redo(id, &apply.redo);
-            }
-            let position = apply.decision.position();
-            let outcome = state.apply_decision::<&[u8]>(id, part, Decision::Commit, position.scn, &[]);
+            let outcome = state.publish_rows(id, part, &apply, &[]);
             retired.extend(release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled));
             receipts.append(&mut apply.redo);
             receipts.push(apply.decision);
@@ -3170,7 +3120,8 @@ impl CommitPublisher {
 
     fn await_rows(&self, rows: RowPublication) -> Result<(TxId, u64, DurableCommit)> {
         let (redo, decision) = rows.ticket.wait().map_err(|_| TxFailure::CommitUnknown)?;
-        Ok((rows.id, rows.part, DurableCommit { decision, redo }))
+        self.reader.wait_for_redo(rows.id).map_err(|_| TxFailure::CommitUnknown)?;
+        Ok((rows.id, rows.part, DurableCommit { decision, redo, metadata: Vec::new(), metadata_records: 0 }))
     }
 }
 
@@ -3187,6 +3138,7 @@ pub struct Engine {
     // Reservation and queue registration share one order, independent of publication.
     commit_admission: Arc<Mutex<()>>,
     publisher: Arc<CommitPublisher>,
+    spills: SyncSender<RedoSpill>,
     deferred: SyncSender<DeferredCommit>,
     deferred_count: Arc<AtomicUsize>,
 }
@@ -3209,6 +3161,8 @@ enum CheckpointMode {
 }
 
 struct DurableCommit {
+    metadata: Vec<crate::metadata::MetadataRow>,
+    metadata_records: usize,
     decision: DurableApply,
     redo: Vec<DurableApply>,
 }
@@ -3774,6 +3728,7 @@ impl Engine {
 
     pub(crate) fn start(wal: Stream, reader: Arc<Reader>) -> Result<Self> {
         let (deferred, receiver) = mpsc::sync_channel(1024);
+        let (spills, spill_rx) = mpsc::sync_channel(128);
         let deadlines = Arc::new(DeadlineQueue::default());
         let resident_bytes = reader.state.read().unwrap().rows.retained_bytes.clone();
         let engine = Self {
@@ -3795,6 +3750,7 @@ impl Engine {
             checkpoint_generation: AtomicU64::new(0),
             deadlines,
             commit_admission: Arc::default(),
+            spills,
             deferred,
             deferred_count: Arc::default(),
         };
@@ -3806,6 +3762,11 @@ impl Engine {
         std::thread::Builder::new()
             .name("txn-publisher".into())
             .spawn(move || publisher.run())
+            .map_err(|_| Error::Exhausted)?;
+        let publisher = Arc::clone(&engine.publisher);
+        std::thread::Builder::new()
+            .name("txn-redo".into())
+            .spawn(move || publisher.apply_spills(spill_rx))
             .map_err(|_| Error::Exhausted)?;
         let publisher = Arc::clone(&engine.publisher);
         let admission = Arc::clone(&engine.commit_admission);
@@ -4161,15 +4122,25 @@ impl Engine {
         Ok(())
     }
 
-    pub fn catalog_snapshot(&self, tx:&Transaction) -> Result<Snapshot> {
+    pub fn catalog_snapshot(&self, tx: &Transaction) -> Result<Snapshot> {
         self.reader.check_owner(&tx.owner)?;
-        let state=self.reader.state.read().unwrap();
-        let entry=state.transactions.get(&tx.id).ok_or(Error::Finished)?;
-        if entry.outcome()!=Outcome::Active {return Err(Error::Finished);}
-        let view=ReadView{version:state.latest_version,transaction:Some(OwnWrites{
-            tx:tx.id,sequence:entry.current_sequence(),view_clock:entry.read_state().view_clock(),
-        })};
-        Ok(self.reader.make_snapshot(&state,view,Some(entry)))
+        self.catalog_snapshot_locked(&self.reader.state.read().unwrap(), tx)
+    }
+
+    fn catalog_snapshot_locked(&self, state: &State, tx: &Transaction) -> Result<Snapshot> {
+        let entry = state.transactions.get(&tx.id).ok_or(Error::Finished)?;
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        let view = ReadView {
+            version: state.latest_version,
+            transaction: Some(OwnWrites {
+                tx: tx.id,
+                sequence: entry.current_sequence(),
+                view_clock: entry.read_state().view_clock(),
+            }),
+        };
+        Ok(self.reader.make_snapshot(state, view, Some(entry)))
     }
 
     fn snapshot_locked(
@@ -4326,50 +4297,6 @@ impl Engine {
             }
             state.rows.range_write_blocker(tablet, &range, tx.id, statement.snapshot.version())
         })
-    }
-
-    /// Recover the scan positions of recently updated index entries.
-    /// Order among rows without ORDER BY is not durable across restarts.
-    pub fn heap_scan_positions(&self, tablet: TabletId, keys: &mut [[u8; 8]]) {
-        let state = self.reader.state.read().unwrap();
-        for key in keys {
-            if let Some(position) = state.live.heap_positions.get(&(tablet, *key)) {
-                *key = *position;
-            }
-        }
-    }
-
-    /// The row store allocated a fresh locator and staged both base writes
-    /// and their secondary indexes under a single statement savepoint.
-    pub fn record_heap_update(
-        &self, tx: &Transaction, statement: &Statement, tablet: TabletId, old: [u8; 8], new: [u8; 8],
-        same_index_keys: bool,
-    ) -> Result<()> {
-        self.reader.check_owner(&tx.owner)?;
-        let _operation = self.lock_write_operation(tx, None)?;
-        let state = self.reader.state.read().unwrap();
-        state.running()?;
-        let entry = &state.transactions[&tx.id];
-        if entry.outcome() != Outcome::Active {
-            return Err(Error::Finished);
-        }
-        self.validate_statement(&state, tx.id, statement)?;
-        let mut writer = entry.workspace().writer.lock().unwrap();
-        // Index writes use separate tablets. Only the base table replaces
-        // a logical update by two changes in its per-transaction counters.
-        let mut changes = writer.dml_stats.iter_mut().rev().filter(|d| d.tablet == tablet);
-        let (Some(insert), Some(delete)) = (changes.next(), changes.next()) else {
-            return Err(Error::InvalidBatch);
-        };
-        if insert.counts.inserted != 1 || delete.counts.deleted != 1 || old >= new {
-            return Err(Error::InvalidBatch);
-        }
-        insert.counts.inserted -= 1;
-        insert.counts.updated += 1;
-        delete.counts.deleted -= 1;
-        let sequence = insert.first;
-        writer.heap_updates.push(HeapUpdate { tablet, sequence, old, new, same_index_keys });
-        Ok(())
     }
 
     /// A non-key update may coexist with a key share. Deletes and key
@@ -4539,6 +4466,9 @@ impl Engine {
     ) -> Result<log::UndoRange> {
         let tablet = target.tablet;
         self.reader.check_owner(&tx.owner)?;
+        if tablet == storage_row::METADATA_TABLET && mutations.iter().any(|row| crate::metadata::reserved(tablet, row.key())) {
+            return Err(Error::InvalidBatch);
+        }
         statement.check_write(tx, tablet)?;
         self.pace_write(tablet)?;
         let _operation = self.lock_write_operation(tx, parallel)?;
@@ -4551,9 +4481,11 @@ impl Engine {
             }
             self.validate_statement(&state, tx.id, statement)?;
             let statement_version = matches!(mode, WriteMode::Write).then(|| statement.snapshot.version());
-            let buffered = entry.workspace().writer.lock().unwrap().buffered_redo.clone();
+            let writer = entry.workspace().writer.lock().unwrap();
+            let buffered = writer.buffered_redo.clone();
             let records = buffered.as_ref().map_or(0, |redo| redo.lock().unwrap().records as u64);
-            let part = entry.part.checked_add(records).and_then(|part| part.checked_add(1)).ok_or(Error::Exhausted)?;
+            let part = entry.part.checked_add(writer.queued_parts)
+                .and_then(|p| p.checked_add(records)).and_then(|p| p.checked_add(1)).ok_or(Error::Exhausted)?;
             let sequence = entry.current_sequence();
             let first = sequence.checked_add(1).ok_or(Error::Exhausted)?;
             let through = sequence.checked_add(mutations.len() as u64).ok_or(Error::Exhausted)?;
@@ -4569,17 +4501,27 @@ impl Engine {
             },
         )?;
         let can_buffer = parallel.is_none() && log::RedoBuffer::fits_empty(&payload);
+        // Parallel undo and multi-fragment records require a complete prefix.
+        // WASI has no background worker. Zero budget forces synchronous writes.
+        let async_redo = !cfg!(target_os = "wasi") && parallel.is_none()
+            && self.redo_buffer_budget.load(Ordering::Relaxed) != 0
+            && payload.len() <= self.wal.max_log_body_size();
         let reuse_buffer = match buffered {
             Some(redo) if can_buffer && {
                 let state = self.reader.state.read().unwrap();
                 let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
                 redo.lock().unwrap().reserve(&payload, &state.live.buffered_redo_bytes, budget)
             } => true,
-            Some(_) => {
-                self.flush_buffered_redo(tx.id)?;
+            Some(_) if async_redo => {
+                self.spill_buffered_redo(tx.id)?;
                 false
             }
-            None => false,
+            _ => {
+                if !async_redo {
+                    self.flush_buffered_redo(tx.id)?;
+                }
+                false
+            }
         };
         let records = if payload.len() <= self.wal.max_log_body_size() {
             1
@@ -4776,7 +4718,7 @@ impl Engine {
             drop(state);
             break;
         }
-        let (apply, earlier) = match self.append_redo(tx.id, tablet, part, first, payload) {
+        let receipt = match self.append_redo(tx.id, tablet, part, first, payload, async_redo) {
             Err(error @ Error::Wal(wal::Error::LocalAppendDisabled)) => {
                 let mut state = self.reader.state.write().unwrap();
                 state.rows.remove_staged(tablet, tx.id, first, mutations);
@@ -4793,6 +4735,19 @@ impl Engine {
         if dml_counts != DmlCounts::default() {
             writer.dml_stats.push(DmlDelta { tablet, first, counts: dml_counts });
         }
+        let (apply, earlier) = match receipt {
+            RedoAppend::Durable(apply, earlier) => (apply, earlier),
+            RedoAppend::Queued(ticket) => {
+                let entry = &state.transactions[&tx.id];
+                entry.visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
+                entry.visibility.buffered_rows.fetch_add(mutations.len() as u64, Ordering::Release);
+                let spill = RedoSpill::prepare(&mut state, tx.id, vec![tablet], ticket.into());
+                drop(state);
+                drop(write_pin);
+                self.queue_spill(spill)?;
+                return Ok(log::UndoRange { after: first - 1, through });
+            }
+        };
         let head = earlier.first().unwrap_or(&apply).position();
         if part == 1 {
             writer.first_lsn = Some(head.lsn);
@@ -4823,10 +4778,13 @@ impl Engine {
     }
 
     fn append_redo(
-        &self, id: TxId, tablet: TabletId, first_part: u64, first: u64, payload: Vec<u8>,
-    ) -> Result<(DurableApply, Vec<DurableApply>)> {
+        &self, id: TxId, tablet: TabletId, first_part: u64, first: u64, payload: Vec<u8>, async_redo: bool,
+    ) -> Result<RedoAppend> {
+        if async_redo {
+            return self.enqueue(payload, 0, |error| self.handle_append_error(error)).map(RedoAppend::Queued);
+        }
         if payload.len() <= self.wal.max_log_body_size() {
-            return self.append(payload).map(|record| (record, Vec::new()));
+            return self.append(payload).map(|record| RedoAppend::Durable(record, Vec::new()));
         }
 
         let mut earlier = Vec::new();
@@ -4838,7 +4796,7 @@ impl Engine {
             let record = self.encode_log(id, first_part + index as u64, Event::RedoChunk(chunk))
                 .and_then(|record| self.append(record));
             match record {
-                Ok(apply) if chunk.is_last() => return Ok((apply, earlier)),
+                Ok(apply) if chunk.is_last() => return Ok(RedoAppend::Durable(apply, earlier)),
                 Ok(apply) => earlier.push(apply),
                 Err(error) if earlier.is_empty() => return Err(error),
                 // A durable prefix cannot be retried with the same part numbers.
@@ -4853,6 +4811,7 @@ impl Engine {
     }
 
     fn flush_buffered_redo(&self, id: TxId) -> Result<()> {
+        self.reader.wait_for_redo(id)?;
         let records = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
@@ -4897,13 +4856,16 @@ impl Engine {
 
     /// Advancing an already logged reservation skips the independent commit.
     /// Still honor its admission, expiry and WAL fencing checks.
-    pub fn check_reservation_write(&self, tx: &Transaction) -> Result<()> {
+    pub fn check_reservation_write(&self, tx: &Transaction, tablet: TabletId) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
         let state = self.reader.state.read().unwrap();
         state.accepting()?;
         if state.transactions.get(&tx.id).is_none_or(|entry| entry.outcome() != Outcome::Active) {
             return Err(Error::Finished);
+        }
+        if state.tablet_retired_at(tablet, state.latest_version) {
+            return Err(TxFailure::StaleWrite.into());
         }
         self.wal.check_local_append_enabled().map_err(Error::Wal)
     }
@@ -4922,54 +4884,6 @@ impl Engine {
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
         self.stage_effect(&mut state, tx.id, effect)
-    }
-
-    /// Combine adjacent external records of the same size only when no
-    /// rollback boundary can separate the new operation from the last one.
-    pub fn stage_mergeable_effect<const N: usize>(
-        &self,
-        tx: &Transaction,
-        statement: &Statement,
-        tablet: TabletId,
-        kind: log::EffectKind,
-        payload: &[u8; N],
-        merge: impl FnOnce(&[u8; N]) -> Option<[u8; N]>,
-    ) -> Result<()> {
-        self.reader.check_owner(&tx.owner)?;
-        statement.check_write(tx, tablet)?;
-        if !matches!(kind, log::EffectKind::External(_)) {
-            return Err(Error::InvalidBatch);
-        }
-        let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.reader.state.write().unwrap();
-        state.running()?;
-        let entry = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?;
-        if entry.outcome() != Outcome::Active {
-            return Err(Error::Finished);
-        }
-        let floor = entry
-            .read_state()
-            .savepoints
-            .as_ref()
-            .and_then(|points| points.boundaries.last_key_value())
-            .map_or(0, |(_, point)| point.effect_count);
-        let previous = entry
-            .workspace_mut()
-            .effects
-            .as_mut()
-            .and_then(Arc::get_mut)
-            .filter(|batch| batch.len() > floor)
-            .and_then(|batch| batch.last_mut())
-            .filter(|op| op.kind == kind);
-        if let Some(previous) = previous {
-            if let Ok(old) = previous.payload.as_ref().try_into() {
-                if let Some(joined) = merge(old) {
-                    previous.payload.copy_from_slice(&joined);
-                    return Ok(());
-                }
-            }
-        }
-        self.stage_effect(&mut state, tx.id, StorageEffect { kind, payload })
     }
 
     fn stage_effect(&self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>) -> Result<()> {
@@ -5294,29 +5208,22 @@ impl Engine {
         let mut operation = tx.lock_operation()?;
         operation.require_serial()?;
         self.check_deadline_locked(tx)?;
-        let staged_commit = {
+        let staged = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
-            match &entry.workspace().effects {
-                Some(effects) => {
-                    let part = state.last_part(tx.id).checked_add(1).ok_or(Error::Exhausted)?;
-                    let payload = self.encode_log(tx.id, part, Event::CommitEffects(effects))?;
-                    Some((part, payload))
-                }
-                None => None,
-            }
+            entry.workspace().effects.as_ref().map(|effects| {
+                (state.last_part(tx.id), entry.current_sequence(), Arc::clone(effects))
+            })
         };
-        let Some((part, payload)) = staged_commit else {
+        let Some((prior_part, sequence, effects)) = staged else {
             return match self.decide_locked(tx.id, Decision::Commit, WaitEnd::Cancelled)? {
                 Outcome::Committed { version } => Ok(CommitProgress::Published(version)),
                 _ => unreachable!(),
             };
         };
-        self.flush_buffered_redo(tx.id)?;
-        let apply = self.enqueue_commit(tx.id, payload)?;
+        let (part, apply) = self.enqueue_metadata(tx.id, prior_part, sequence, &effects)?;
         let (pending, state) = self.wait_for_commit(apply.decision.position().lsn)?;
-        let effects = Arc::clone(state.transactions[&tx.id].workspace().effects.as_ref().unwrap());
         drop(state);
         drop(pending);
         if effects.iter().all(StorageEffect::installs_in_engine) {
@@ -5555,8 +5462,8 @@ impl Engine {
     }
 
     fn commit_durable(&self, id: TxId, part: u64) -> Result<Outcome> {
-        let payload = self.encode_log(id, part, Event::Decision(Decision::Commit))?;
-        let turn = self.reserve_commit(id, payload, |ticket| {
+        let records = self.reader.state.read().unwrap().buffered_records(id);
+        let turn = self.reserve_commit(id, part, records, |ticket| {
             let rows = Some(RowPublication { id, part, ticket });
             let turn = Arc::new(CommitTurn::default());
             (PendingCommit { rows, delivery: CommitDelivery::Wait(Arc::clone(&turn)) }, turn)
@@ -5564,22 +5471,56 @@ impl Engine {
         turn.wait_outcome()
     }
 
-    fn enqueue_commit(&self, id: TxId, payload: Vec<u8>) -> Result<DurableCommit> {
-        let ticket = self.reserve_commit(id, payload, |ticket| (PendingCommit::default(), ticket))?;
-        let (redo, decision) = self.check_append(ticket.wait()).map_err(|_| TxFailure::CommitUnknown)?;
-        Ok(DurableCommit { decision, redo })
+    fn enqueue_metadata(&self, id: TxId, prior_part: u64, sequence: u64,
+        effects: &log::EffectBatch) -> Result<(u64, DurableCommit)> {
+        let metadata = crate::metadata::project(effects);
+        let mut records = log::metadata_redo(self.wal.max_log_body_size(), id, prior_part, sequence, &metadata)?;
+        let metadata_records = records.len();
+        let part = prior_part.checked_add(metadata_records as u64 + 1).ok_or(Error::Exhausted)?;
+        let bytes = records.iter().map(Vec::len).sum::<usize>() + log::DECISION_BYTES;
+        let mut buffered = self.reader.state.read().unwrap().buffered_records(id);
+        if buffered.len() + records.len() + 1 > wal::MAX_APPEND_BATCH_REQUESTS
+            || bytes + buffered.iter().map(Vec::len).sum::<usize>() > wal::MAX_APPEND_BATCH_BYTES
+        {
+            self.flush_buffered_redo(id)?;
+            buffered.clear();
+        }
+        // A large projection can exceed the WAL queue's batch limit. Keep
+        // every receipt pinned through the decision, including on WASI.
+        let mut prefix = Vec::new();
+        if bytes > wal::MAX_APPEND_BATCH_BYTES || records.len() >= wal::MAX_APPEND_BATCH_REQUESTS {
+            for record in records.drain(..) {
+                match self.append(record) {
+                    Ok(receipt) => prefix.push(receipt),
+                    Err(e) if prefix.is_empty() => return Err(e),
+                    Err(_) => {
+                        self.fence_unpublished_effects();
+                        return Err(Error::Fenced);
+                    }
+                }
+            }
+        }
+        buffered.extend(records);
+        let ticket = self.reserve_commit(id, part, buffered, |ticket| (PendingCommit::default(), ticket))
+            .inspect_err(|_| {
+                // Never retry part numbers after a durable, uncommitted prefix.
+                if !prefix.is_empty() { self.fence_unpublished_effects(); }
+            })?;
+        let (mut redo, decision) = self.check_append(ticket.wait()).map_err(|_| TxFailure::CommitUnknown)?;
+        self.reader.wait_for_redo(id).map_err(|_| TxFailure::CommitUnknown)?;
+        prefix.append(&mut redo);
+        Ok((part, DurableCommit { decision, redo: prefix, metadata, metadata_records }))
     }
 
     fn reserve_commit<T>(
         &self,
         id: TxId,
-        payload: Vec<u8>,
+        part: u64,
+        mut records: Vec<Vec<u8>>,
         register: impl FnOnce(TrackedAppendBatch) -> (PendingCommit, T),
     ) -> Result<T> {
-        let (mut records, serial) = {
-            let state = self.reader.state.read().unwrap();
-            (state.buffered_records(id), state.transactions[&id].workspace().serial.clone())
-        };
+        let serial = self.reader.state.read().unwrap().transactions[&id].workspace().serial.clone();
+        let payload = self.encode_log(id, part, Event::Decision(Decision::Commit))?;
         let result = {
             let _admission = self.commit_admission.lock().unwrap();
             if let Some(serial) = serial {
@@ -5639,10 +5580,7 @@ impl Engine {
     ) -> Result<Outcome> {
         let receipt = apply.decision.position();
         let (mut pending, mut state) = self.wait_for_commit(receipt.lsn)?;
-        if !apply.redo.is_empty() {
-            state.confirm_buffered_redo(id, &apply.redo);
-        }
-        let outcome = state.apply_decision(id, part, Decision::Commit, receipt.scn, effects);
+        let outcome = state.publish_rows(id, part, &apply, effects);
         let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
         drop(state);
         drop(retired);

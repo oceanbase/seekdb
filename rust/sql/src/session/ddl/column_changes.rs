@@ -440,9 +440,7 @@ fn apply_column<'a, 'eval>(
         Ok(())
     };
     if let ColumnChange::Primary { name, column } = change {
-        plan.primary_key(relname, column, name, || crate::ddl::definition::primary(
-            relname.as_bytes(), vec![column.to_vec()], Vec::new(), name.map(str::as_bytes),
-        ))?;
+        plan.primary_key(relname, column, name)?;
         return Ok(());
     }
     match &change {

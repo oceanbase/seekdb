@@ -960,7 +960,10 @@ mod tests {
     fn bind_decodes_data_and_nulls_using_prepared_declarations() {
         assert!(check_parameter_oids(&[0, Type::OID.oid()]).is_ok());
         assert!(check_parameter_oids(&[Type::DATE.oid(), Type::TIMESTAMP.oid()]).is_ok());
-        assert!(check_parameter_oids(&[Type::TIME.oid()]).is_err());
+        assert_eq!(
+            check_parameter_oids(&[Type::TIME.oid(), Type::TIMETZ.oid()]).unwrap(),
+            [Some(Type::TIME), Some(Type::TIMETZ)],
+        );
         assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
         assert!(check_parameter_oids(&[u32::MAX]).is_err());
         let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR, Oid::INTERVAL, Oid::INTERVAL].map(Oid::sql_type);

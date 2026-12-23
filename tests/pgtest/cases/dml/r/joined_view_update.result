@@ -13,14 +13,14 @@ QUERY PLAN
 Update on pg_temp.tagged
   Output: old.code, old.qty, old.label, old.tag, new.code, new.qty, new.label, new.tag, tagged.code, tagged.qty, tagged.label, tagged.tag
   ->  Hash Join
-        Output: (stocks.qty + 3), ROW(stocks.code, stocks.qty, stocks.label, tags.category), stocks.ctid, tags.ctid
+        Output: (stocks.qty + 3), ROW(stocks.code, stocks.qty, stocks.label, tags.category), stocks._rowid, tags._rowid
         Hash Cond: (tags.ref = stocks.code)
         ->  Seq Scan on pg_temp.tags
-              Output: tags.category, tags.ctid, tags.ref
+              Output: tags.category, tags._rowid, tags.ref
         ->  Hash
-              Output: stocks.qty, stocks.code, stocks.label, stocks.ctid
+              Output: stocks.qty, stocks.code, stocks.label, stocks._rowid
               ->  Seq Scan on pg_temp.stocks
-                    Output: stocks.qty, stocks.code, stocks.label, stocks.ctid
+                    Output: stocks.qty, stocks.code, stocks.label, stocks._rowid
                     Filter: (stocks.qty = 7)
 code	qty	label	tag	code	qty	label	tag	code	qty	label	tag
 2	7	d	low	2	10	d	low	2	10	d	low

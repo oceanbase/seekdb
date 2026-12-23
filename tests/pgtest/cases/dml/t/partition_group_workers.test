@@ -1,4 +1,8 @@
 --disable_query_log
+-- Worker ranges split on hidden row IDs allocated per database.
+-- Start with an independent ID range so earlier cases cannot change partial group counts.
+CREATE DATABASE partition_group_workers_db;
+--connect (isolated,,,,partition_group_workers_db)
 SET enable_partitionwise_aggregate = on;
 SET max_parallel_workers_per_gather = 2;
 SET parallel_setup_cost = 1;
@@ -27,3 +31,6 @@ RESET min_parallel_table_scan_size;
 RESET parallel_setup_cost;
 RESET max_parallel_workers_per_gather;
 RESET enable_partitionwise_aggregate;
+--disconnect isolated
+--switch default
+DROP DATABASE partition_group_workers_db;

@@ -146,11 +146,81 @@ impl TsVector {
         })
     }
 
+    fn sort_size(&self) -> usize {
+        self.data_len() + 4 * self.words.len()
+    }
+
+    /// Ordered, self-delimiting representation of the SQL comparison below.
+    /// Word bytes are ascending. Longer position lists and higher positions
+    /// or weights come first, so these unsigned fields are complemented.
+    pub fn append_key(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.sort_size() as u32).to_be_bytes());
+        out.extend_from_slice(&(self.words.len() as u32).to_be_bytes());
+        for (word, positions) in &self.words {
+            out.push(u8::from(positions.is_empty()));
+            for b in word.bytes() {
+                out.push(b);
+                if b == 0 { out.push(255); }
+            }
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&(!(positions.len() as u16)).to_be_bytes());
+            for (&pos, &weight) in positions {
+                out.extend_from_slice(&(!pos).to_be_bytes());
+                out.push(!weight);
+            }
+        }
+    }
+
+    /// Consume a key and leave subsequent tuple components in the input.
+    pub fn read_key(bytes: &mut &[u8]) -> Option<Self> {
+        fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+            let (head, rest) = bytes.split_first_chunk()?;
+            *bytes = rest;
+            Some(*head)
+        }
+        let size = u32::from_be_bytes(take(bytes)?) as usize;
+        let count = u32::from_be_bytes(take(bytes)?) as usize;
+        let mut vector = Self::default();
+        for _ in 0..count {
+            let empty = *bytes.split_off_first()?;
+            let mut word = Vec::new();
+            loop {
+                let b = *bytes.split_off_first()?;
+                if b == 0 {
+                    match bytes.split_off_first()? {
+                        0 => break,
+                        255 => {}
+                        _ => return None,
+                    }
+                }
+                word.push(b);
+                if word.len() > 2047 { return None; }
+            }
+            let word = String::from_utf8(word).ok()?;
+            if word.is_empty() || vector.words.last_key_value().is_some_and(|(w, _)| *w >= word) {
+                return None;
+            }
+            let len = !u16::from_be_bytes(take(bytes)?);
+            if len > 256 || empty != u8::from(len == 0) { return None; }
+            let mut positions = BTreeMap::new();
+            for _ in 0..len {
+                let position = !u16::from_be_bytes(take(bytes)?);
+                let weight = !*bytes.split_off_first()?;
+                if position == 0 || position > Self::LAST || weight > 3
+                    || positions.last_key_value().is_some_and(|(&pos, _)| pos >= position) {
+                    return None;
+                }
+                positions.insert(position, weight);
+            }
+            vector.words.insert(word, positions);
+        }
+        (size == vector.sort_size() && vector.data_len() <= 1048575).then_some(vector)
+    }
+
     /// PostgreSQL compares the native varlena length before the entries.
     pub fn compare(&self, other: &Self) -> Ordering {
-        let size = |v: &Self| v.data_len() + 4 * v.words.len();
-        size(self)
-            .cmp(&size(other))
+        self.sort_size()
+            .cmp(&other.sort_size())
             .then(self.words.len().cmp(&other.words.len()))
             .then_with(|| {
                 for ((a, x), (b, y)) in self.words.iter().zip(&other.words) {

@@ -40,3 +40,5 @@ Insert on orchard
   ->  Result
 id	label
 2	Blue
+code	n
+one	1

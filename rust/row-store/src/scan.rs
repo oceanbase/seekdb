@@ -40,14 +40,22 @@ pub fn scan_projected<'a, R: RowRead>(
     let upper = last
         .as_ref()
         .map_or(Unbounded, |key| Included(key.as_slice()));
-    let rows = read
-        .scan(ScanRange {
-            lower,
-            upper,
-            reverse: false,
-            limit: usize::MAX,
-        })
-        .map_err(Error::Engine)?;
+    scan_bytes(codec, read, columns, lower, upper)
+}
+
+/// Encoded bounds are consumed when opening the iterator. They can borrow
+/// an index posting or a temporary key without outliving the scan.
+pub fn scan_bytes<'a, R: RowRead>(
+    codec: &'a RowCodec, read: &R, columns: Option<&'a [u32]>,
+    lower: std::ops::Bound<&[u8]>, upper: std::ops::Bound<&[u8]>,
+) -> Result<RowCursor<'a, R::Rows>, Error> {
+    scan_physical(codec, read, columns, ScanRange { lower, upper, reverse: false, limit: usize::MAX })
+}
+
+pub fn scan_physical<'a, R: RowRead>(
+    codec: &'a RowCodec, read: &R, columns: Option<&'a [u32]>, range: ScanRange<'_>,
+) -> Result<RowCursor<'a, R::Rows>, Error> {
+    let rows = read.scan(range).map_err(Error::Engine)?;
     Ok(RowCursor {
         codec,
         rows,
@@ -184,12 +192,13 @@ pub fn lookup<R: RowRead>(
         }
         IndexEncoding::Tuple => {
             let mut prefix = Vec::new();
-            row_format::append_formatted(&mut prefix, value, format)?;
+            format.append(&mut prefix, value)?;
             prefix_range(read, Some(&prefix), Some(prefix.clone()), true)?
         }
         IndexEncoding::ScalarHash => {
             let hash = row_format::scalar_hash(value).map_err(|_| Error::Unsupported)?.ok_or(Error::Unsupported)?;
-            return signed_range(read, hash, hash);
+            let prefix = key(hash);
+            prefix_range(read, Some(&prefix), Some(prefix.to_vec()), true)?
         }
         IndexEncoding::Signed => {let n=signed()?; return signed_range(read,n,n)},
         IndexEncoding::PackedColumn | IndexEncoding::PackedOid => {
@@ -215,21 +224,22 @@ pub struct IndexCursor<I> {
     encoding: IndexEncoding,
 }
 
-impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> Iterator for IndexCursor<I> {
-    type Item = Result<i64, Error>;
+impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> IndexCursor<I> {
+    pub fn locators(self, codec: &RowCodec) -> impl Iterator<Item = Result<crate::RowKey, Error>> + use<'_, I> {
+        self.rows.map(move |entry| {
+            let (key, payload) = entry.map_err(Error::Engine)?;
+            if matches!(self.encoding, IndexEncoding::PackedColumn | IndexEncoding::PackedOid) {
+                return Ok(crate::RowKey::from_vec(key));
+            }
+            Ok(crate::RowKey::from_slice(codec.index_locator(&key, &payload)?))
+        })
+    }
 
-    fn next(&mut self) -> Option<Self::Item> {
-        self.rows.next().map(|row| {
-            let (key, row) = row.map_err(Error::Engine)?;
-            let locator: &[u8] = if matches!(self.encoding, IndexEncoding::PackedColumn | IndexEncoding::PackedOid) {
-                key.as_ref()
-            } else if self.encoding == IndexEncoding::Tuple {
-                row.as_ref().get(..8).ok_or(Error::InvalidRow)?
-            } else {
-                row.as_ref()
-            };
-            let primary = u64::from_be_bytes(locator.try_into().map_err(|_| Error::InvalidRow)?);
-            Ok((primary ^ (1 << 63)) as i64)
+    /// The signed covering paths reconstruct a single compact primary column.
+    pub fn signed(self) -> impl Iterator<Item = Result<i64, Error>> {
+        self.rows.map(|entry| {
+            let (key, payload) = entry.map_err(Error::Engine)?;
+            RowCodec::signed_index_locator(&key, &payload)
         })
     }
 }
@@ -305,12 +315,20 @@ fn scan_prefixes<R: RowRead>(
     let prefix = |values: &[ScalarValue]| -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::new();
         for (position, value) in values.iter().enumerate() {
-            row_format::append_formatted(&mut bytes, value, target.key_format(position))?;
+            target.key_format(position).append(&mut bytes, value)?;
         }
         Ok(bytes)
     };
     let start = lower.map(prefix).transpose()?;
     prefix_range(read, start.as_deref(), upper.map(prefix).transpose()?, inclusive)
+}
+
+/// Exclusive upper bound for every byte string starting with this prefix.
+/// An empty or all-FF prefix has no finite successor.
+pub fn prefix_end(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    while bytes.last() == Some(&255) { bytes.pop(); }
+    *bytes.last_mut()? += 1;
+    Some(bytes)
 }
 
 fn prefix_range<R: RowRead>(
@@ -319,10 +337,7 @@ fn prefix_range<R: RowRead>(
     mut end: Option<Vec<u8>>,
     inclusive: bool,
 ) -> Result<R::Rows, Error> {
-    if let Some(bytes) = end.as_mut().filter(|_| inclusive) {
-        while bytes.last() == Some(&255) { bytes.pop(); }
-        *bytes.last_mut().ok_or(Error::InvalidRow)? += 1;
-    }
+    if inclusive { end = end.and_then(prefix_end); }
     read.scan(ScanRange {
         lower: start.map_or(Unbounded, Included),
         upper: end.as_deref().map_or(Unbounded, std::ops::Bound::Excluded),
@@ -350,8 +365,8 @@ pub fn range_bitmap(
         check()?;
         let (key, payload) = row?;
         let prefix = key.first_chunk::<8>().ok_or(Error::InvalidRow)?;
-        let locator = u64::from_be_bytes(*payload.first_chunk().ok_or(Error::InvalidRow)?);
-        let id = (locator ^ (1 << 63)) as i64;
+        let id = RowCodec::signed_index_locator(&key, &payload)?;
+        let locator = (id ^ i64::MIN) as u64;
         let block = id >> 6;
         if locator >> 6 != u64::from_be_bytes(*prefix) || key.len() < 17 {
             return Err(Error::InvalidRow.into());
@@ -378,12 +393,12 @@ pub fn range_bitmap(
 /// Group hits by signed locator block so base rows are visited once, in
 /// physical order, regardless of the order of secondary key components.
 #[derive(Default)]
-pub struct LocatorBitmap(std::collections::BTreeMap<i64, u64>);
+pub struct LocatorBitmap(std::collections::BTreeMap<i64, u64>, std::collections::BTreeSet<crate::RowKey>);
 
 impl LocatorBitmap {
     pub fn locator(payload: &[u8]) -> Result<i64, Error> {
         let bytes = payload.first_chunk::<8>().ok_or(Error::InvalidRow)?;
-        Ok((u64::from_be_bytes(*bytes) ^ (1 << 63)) as i64)
+        row_format::decode_signed(bytes)
     }
 
     pub fn insert(&mut self, payload: &[u8]) -> Result<(), Error> {
@@ -396,6 +411,7 @@ impl LocatorBitmap {
     }
 
     pub fn intersect(&mut self, other: &Self) {
+        self.1.retain(|key| other.1.contains(key));
         self.0.retain(|block, bits| {
             *bits &= other.0.get(block).copied().unwrap_or_default();
             *bits != 0
@@ -404,7 +420,22 @@ impl LocatorBitmap {
 
     /// Number of distinct heap locators, before consuming the bitmap.
     pub fn cardinality(&self) -> u64 {
-        self.0.values().map(|bits| u64::from(bits.count_ones())).sum()
+        self.0.values().map(|bits| u64::from(bits.count_ones())).sum::<u64>() + self.1.len() as u64
+    }
+
+    pub fn insert_entry(&mut self, codec: &RowCodec, (key, payload): storage_row::ScannedRow) -> Result<(), Error> {
+        let locator = codec.index_locator(&key, &payload)?;
+        if codec.compact_primary() {
+            self.insert(locator)?;
+        } else {
+            self.1.insert(crate::RowKey::from_slice(locator));
+        }
+        Ok(())
+    }
+
+    pub fn keys(mut self) -> impl Iterator<Item = crate::RowKey> {
+        let wide = std::mem::take(&mut self.1);
+        self.locators().map(|id| crate::RowKey::from_slice(&key(id))).chain(wide)
     }
 
     pub fn locators(self) -> impl Iterator<Item = i64> {

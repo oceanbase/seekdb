@@ -51,6 +51,16 @@ impl Session {
             }
         }
         for copy in &mut copies {
+            if table.partition.is_none() {
+                if let Some(key) = copy.primary.take() {
+                    if columns.indexes.iter().any(|i| i.primary)
+                        || columns.columns.iter().any(|c| c.key_position != 0)
+                    {
+                        return Err(catalog::Error::MultiplePrimaryKeys.into());
+                    }
+                    columns.indexes.push(key);
+                }
+            }
             for check in &copy.checks {
                 if parents.merge_local_check(&check.name) {
                     merged.push(check.name.clone());
@@ -84,9 +94,9 @@ impl Session {
             }
         }
         table.resolve_types(resolver, &mut columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
-        // A PostgreSQL primary key is a unique index. Use a heap locator
-        // for tuple versions even when that key fits the storage key.
-        if let Some(key) = columns.columns.iter_mut().find(|c| c.key_position != 0) {
+        // A partitioned parent owns a logical index tree. Each child resolves
+        // its physical key when the leaf schema is created.
+        if let Some(key) = columns.columns.iter_mut().find(|c| table.partition.is_some() && c.key_position != 0) {
             key.key_position = 0;
             columns.indexes.push(crate::ddl::definition::primary(
                 table.target.name, vec![key.name.clone()], Vec::new(), columns.primary_name.take().as_deref().map(str::as_bytes),
@@ -104,8 +114,17 @@ impl Session {
                 .columns
                 .insert(0, catalog_types::native_table::row_id());
         }
-        RowCodec::validate_layout(&columns.columns)?;
         let mut schema = VersionedColumns::initial(columns.columns);
+        let mut primary_include = Vec::new();
+        if table.partition.is_none() {
+            if let Some(key) = catalog::take_clustered_primary(&mut schema, &mut columns.indexes)? {
+                if !key.generated {
+                    columns.primary_name = Some(String::from_utf8(key.name).map_err(|_| sql_error::unsupported())?);
+                }
+                primary_include = key.include;
+            }
+        }
+        RowCodec::validate_columns(&schema)?;
         let partition = self.prepare_partition_key(tx, name, table.unlogged, table.partition)?;
         let create = || {
             let mut owners = Vec::new();
@@ -125,6 +144,7 @@ impl Session {
                 unlogged: table.unlogged,
                 schema: &schema,
                 primary_name: columns.primary_name.as_deref(),
+                primary_include: &primary_include,
                 indexes: &columns.indexes,
                 not_null: &columns.not_null,
             };
@@ -545,6 +565,13 @@ impl Session {
             return Err(crate::diagnostic::duplicate_index(&table, index_name));
         }
         match result {
+            Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexBuildConflict { .. })) => {
+                // Backfill has the duplicate key, but only the resolved relation has the schema.
+                let mut report = crate::into_diagnostic(e)?;
+                report.schema = Some(table.schema_name.to_string());
+                report.table = Some(table.name.to_string());
+                Err(report.into())
+            }
             Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexExists)) => {
                 relation_exists(&String::from_utf8_lossy(index_name), index.if_not_exists, notices).map(|_| None)
             }

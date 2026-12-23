@@ -463,6 +463,8 @@ impl Session {
                     self.settings.apply_default(source, key, value);
                 }
             }
+            let database = connection.catalog().database_oid().0;
+            self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
             self.publish_backend();
         }
@@ -536,6 +538,7 @@ impl Session {
             if let Some(name) = self.settings.last_savepoint() {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
                     self.activity.cursors.get_mut().rollback_to(name);
+                    self.commands.get_mut().rollback_to(name);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
                     return Ok(());
@@ -1903,16 +1906,19 @@ impl Session {
                 SavepointCommand::Create(name) => {
                     self.deferred.savepoint(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().savepoint(name);
+                    self.commands.get_mut().savepoint(name);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
                     self.activity.cursors.get_mut().rollback_to(name);
+                    self.commands.get_mut().rollback_to(name);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
                 }
                 SavepointCommand::Release(name) => {
                     self.deferred.release(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().release(name);
+                    self.commands.get_mut().release(name);
                     self.settings.release(name);
                 }
             }
@@ -1954,7 +1960,9 @@ impl Session {
             };
             self.deferred = Default::default();
             self.activity.constraints = Default::default();
-            self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
+            let committed = result.is_ok() && !matches!(command, TransactionCommand::Rollback);
+            self.commands.get_mut().finish(committed);
+            self.settings.finish(committed);
             if let Err(error) = result {
                 let _ = self.instance.engine.abort(&tx);
                 return Err(error);

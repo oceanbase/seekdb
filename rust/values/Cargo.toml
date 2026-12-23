@@ -6,6 +6,7 @@ publish = false
 description = "SQL decimal arithmetic, scalar values, rows and vectors"
 
 [dependencies]
+json = { workspace = true }
 jiff = { workspace = true }
 sql-types = { workspace = true }
 num-bigint = "0.4"
