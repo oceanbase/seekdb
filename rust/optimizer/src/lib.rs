@@ -48,7 +48,6 @@ pub fn optimize(mut query: Query<'_>) -> Result<OptimizedQuery<'_>, Unsupported>
 fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>, Unsupported> {
     if query.options.calc_found_rows
         || query.options.straight_join
-        || query.output_target.is_some()
         || query
             .grouping
             .as_ref()
@@ -960,7 +959,7 @@ fn simple_subquery(child: &Query<'_>) -> bool {
     child.limit.is_none() && child.grouping.is_none() && child.having.is_empty()
         && child.lock.is_none() && child.set.is_none()
         && child.order.is_empty() && child.subqueries.is_empty()
-        && child.output_target.is_none() && !child.options.calc_found_rows
+        && !child.options.calc_found_rows
 }
 
 // A set predicate in WHERE only needs to know whether the outer row

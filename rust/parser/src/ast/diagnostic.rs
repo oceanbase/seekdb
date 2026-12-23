@@ -14,13 +14,8 @@
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct SqlMode {
-    pub postgres: bool,
     pub plpgsql: bool,
-    pub ansi_quotes: bool,
     pub no_backslash_escapes: bool,
-    pub pipes_as_concat: bool,
-    pub high_not_precedence: bool,
-    pub real_as_float: bool,
 }
 
 pub use sql_types::query::Span;
@@ -40,14 +35,7 @@ pub struct StackBounds {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ParseMode {
     Sql,
-    Routine,
-    Trigger,
-    Statistics,
     Expression,
-    ExpressionList,
-    RoutineDefinition,
-    PlSql,
-    PlExpression,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

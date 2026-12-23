@@ -108,7 +108,6 @@ pub(crate) struct Select {
     pub options: Vec<Node>,
     pub projection: Vec<Node>,
     pub into: Option<Node>,
-    pub into_end: Option<Node>,
     pub approximate: Option<Node>,
     pub vector_parameters: Option<Node>,
     pub from: Vec<Node>,
@@ -178,7 +177,7 @@ impl Select {
 
     pub fn combine(mut self: Box<Self>, kind: Kind, right: Box<Self>) -> Result<Box<Self>, &'static str> {
         // Only the leftmost SELECT may supply an INTO destination.
-        let destination = self.into.take_if(|node| node.kind == Kind::PgIntoTable);
+        let destination = self.into.take();
         let right = Node::select(right)?;
         let flatten = matches!(kind, Kind::Union | Kind::UnionAll)
             && !self.parenthesized
@@ -203,7 +202,6 @@ impl Select {
         order: Vec<Node>,
         limit: Option<Node>,
         lock: Option<Node>,
-        into: Option<Node>,
         approximate: Option<Node>,
         vector_parameters: Option<Node>,
     ) -> Result<Box<Self>, &'static str> {
@@ -222,7 +220,6 @@ impl Select {
         }
         self.limit = limit.or(self.limit);
         self.lock = lock.or(self.lock);
-        self.into_end = into.or(self.into_end);
         self.approximate = approximate.or(self.approximate);
         self.vector_parameters = vector_parameters.or(self.vector_parameters);
         Ok(self)
@@ -386,12 +383,6 @@ impl Node {
             }
         }
         None
-    }
-
-    pub fn user_variable_reference(&self) -> Option<&[u8]> {
-        let node = self.unparenthesized();
-        (node.kind == Kind::GetUserVariable)
-            .then(|| crate::expression::variable_name(node).as_bytes())
     }
 
     pub fn boolean_test(&self) -> Option<(&Self, bool, bool)> {
@@ -590,17 +581,6 @@ impl Node {
         }
     }
 
-    fn reads_user_variable(&self) -> bool {
-        let mut pending = vec![self];
-        while let Some(node) = pending.pop() {
-            if node.kind == Kind::GetUserVariable {
-                return true;
-            }
-            pending.extend(&node.children);
-        }
-        false
-    }
-
     pub(crate) fn into_children(mut self) -> Vec<Self> {
         std::mem::take(&mut self.children)
     }
@@ -608,62 +588,6 @@ impl Node {
     pub(crate) fn with_kind(mut self, kind: Kind) -> Self {
         self.kind = kind;
         self
-    }
-
-    pub(crate) fn pl_expression(self) -> Result<Self, &'static str> {
-        if !self.reads_user_variable() {
-            return Ok(self);
-        }
-        let (start, end) = (self.start, self.end);
-        let alias = Self::new(Kind::Ident, vec![]).text("SUBQUERY".into());
-        let projection = Self::new(
-            Kind::Projection,
-            vec![Self::new(Kind::Alias, vec![self, alias])],
-        );
-        let mut query = Box::<Select>::default();
-        query.projection = vec![projection];
-        let mut query = Self::select(query)?;
-        query.kind = Kind::PlSubquery;
-        Ok(query.at(start, end))
-    }
-
-    fn setting_identifier(&self) -> Option<&str> {
-        let mut value = self;
-        while value.kind == Kind::Parenthesized {
-            value = crate::expression::parenthesized_expression(value);
-        }
-        if value.kind == Kind::Column && !value.is_wildcard() {
-            if let [name] = crate::query::name_parts(value) {
-                return Some(name.text.as_str());
-            }
-        }
-        None
-    }
-
-    pub(crate) fn setting_value(variable: &Self, mut value: Self) -> Self {
-        if variable.kind != Kind::UserVariable {
-            if let Some(name) = value.setting_identifier() {
-                value = Self::new(Kind::String, vec![])
-                    .text(name.into())
-                    .at(value.start, value.end);
-            }
-        }
-        value
-    }
-
-    pub(crate) fn routine_setting_value(variable: &Self, value: Self) -> Result<Self, &'static str> {
-        let off = value.setting_identifier().is_some_and(|name| name.eq_ignore_ascii_case("off"));
-        let mut value = if variable.kind == Kind::SystemVariable
-            || (variable.kind != Kind::UserVariable && off)
-        {
-            Self::setting_value(variable, value)
-        } else {
-            value
-        };
-        if off && value.kind == Kind::String {
-            value.text = "OFF".into();
-        }
-        value.pl_expression()
     }
 
     pub(crate) fn optional(node: Option<Self>) -> Self {
@@ -676,10 +600,6 @@ impl Node {
         } else {
             Self::new(kind, children)
         }
-    }
-
-    pub(crate) fn where_clause(value: Option<Self>) -> Self {
-        Self::optional(value.map(|value| Self::new(Kind::Where, vec![value])))
     }
 
     pub fn update_assignments(&self) -> impl Iterator<Item = (&Self, &Self)> {
@@ -1410,69 +1330,21 @@ impl Node {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert(
-        replace: bool,
-        ignore: bool,
         table: Self,
         target_alias: Option<Name>,
         mut columns: Vec<Self>,
         values: Self,
-        row_alias: Option<(Name, Vec<Name>)>,
-        assignments: Vec<Self>,
-        hints: Vec<Self>,
     ) -> Result<Self, &'static str> {
-        let source = if let Some((alias, names)) = row_alias {
-            let rows = if values.kind == Kind::AssignList {
-                let mut row = Vec::new();
-                for assignment in values.into_children() {
-                    let mut parts = assignment.into_children().into_iter();
-                    columns.push(parts.next().unwrap());
-                    row.push(parts.next().unwrap());
-                }
-                vec![Self::new(Kind::ValueVector, row)]
-            } else {
-                values.into_children()
-            };
-            let mut inner = Box::<Select>::default();
-            inner.projection = vec![Self::projection(Self::new(Kind::Star, vec![]), None)];
-            inner.from = vec![Self::table(
-                Self::new(Kind::Values, vec![Self::new(Kind::ValuesRows, rows)]),
-                None,
-            )?];
-            let mut table = Self::table(Self::select(inner)?, Some(alias))?;
-            if !names.is_empty() {
-                table.children.push(Self::new(
-                    Kind::DerivedColumns,
-                    names.into_iter().map(Self::name).collect(),
-                ));
+        let source = match values.kind {
+            // Use a single query input to enforce scalar subquery
+            // cardinality. The assignment plan still owns defaults
+            // and all VALUES rows, including repeated target columns.
+            Kind::ValueList if values.contains_subquery() || columns.iter().any(Self::contains_subquery) => {
+                Self::project_values(&mut columns, values.into_children())?
             }
-            let mut outer = Box::<Select>::default();
-            outer.projection = vec![Self::projection(Self::new(Kind::Star, vec![]), None)];
-            outer.from = vec![table];
-            Self::new(Kind::InsertAliasedRows, vec![Self::select(outer)?])
-        } else {
-            match values.kind {
-                // Use a single query input to enforce scalar subquery
-                // cardinality. The assignment plan still owns defaults
-                // and all VALUES rows, including repeated target columns.
-                Kind::ValueList if values.contains_subquery() || columns.iter().any(Self::contains_subquery) => {
-                    Self::project_values(&mut columns, values.into_children())?
-                }
-                Kind::ValueList => Self::new(Kind::InsertRows, values.into_children()),
-                Kind::AssignList => Self::new(Kind::InsertAssignments, values.into_children()),
-                Kind::Select if values.children.iter().all(|child|
-                    matches!(child.kind, Kind::ProjectList | Kind::FromList))
-                    && crate::query::query_sources(&values).len() == 1
-                    && crate::query::table_source(&crate::query::query_sources(&values)[0]).kind == Kind::Values => {
-                    let mut from = values.into_children().into_iter()
-                        .find(|child| child.kind == Kind::FromList).unwrap();
-                    let mut table = from.children.pop().unwrap();
-                    let mut source = table.children.remove(0);
-                    let rows = source.children.pop().unwrap().into_children();
-                    Self::new(Kind::InsertRows, rows)
-                }
-                Kind::Select => Self::new(Kind::InsertQuery, vec![values]),
-                _ => unreachable!(),
-            }
+            Kind::ValueList => Self::new(Kind::InsertRows, values.into_children()),
+            Kind::Select => Self::new(Kind::InsertQuery, vec![values]),
+            _ => unreachable!(),
         };
         let mut target = vec![table];
         if let Some(alias) = target_alias {
@@ -1481,18 +1353,6 @@ impl Node {
         let mut children = vec![Self::new(Kind::InsertTarget, target), source];
         if !columns.is_empty() {
             children.push(Self::new(Kind::InsertColumns, columns));
-        }
-        if !assignments.is_empty() {
-            children.push(Self::new(Kind::DuplicateKeyAssignments, assignments));
-        }
-        if !hints.is_empty() {
-            children.push(Self::new(Kind::Hints, hints));
-        }
-        if replace {
-            children.push(Self::new(Kind::Replace, vec![]));
-        }
-        if ignore {
-            children.push(Self::new(Kind::Ignore, vec![]));
         }
         Ok(Self::new(Kind::Insert, children))
     }
@@ -1646,29 +1506,10 @@ impl Node {
 
     pub(crate) fn unary(op: &str, value: Self, start: usize) -> Result<Self, &'static str> {
         let end = value.end;
-        if op == "binary" {
-            let target = Self::new(Kind::CastType, vec![])
-                .text("varbinary".into())
-                .at(start, start + 6);
-            return Self::call(
-                vec![Name {
-                    text: "cast".into(),
-                    quoted: false,
-                    start,
-                    end: start + 6,
-                }],
-                None,
-                vec![value, target],
-                None,
-                false,
-                start,
-                end,
-            );
-        }
         let operator = match op {
             "+" => ast::UnaryOperator::Plus,
             "-" => ast::UnaryOperator::Minus,
-            "!" | "not" => ast::UnaryOperator::LogicalNot,
+            "not" => ast::UnaryOperator::LogicalNot,
             "~" => ast::UnaryOperator::BitwiseNot,
             "@" => ast::UnaryOperator::Absolute,
             "|/" => ast::UnaryOperator::SquareRoot,
@@ -1685,9 +1526,9 @@ impl Node {
         Self::binary_operands(op, vec![left, right]).expression(start, end)
     }
 
-    pub(crate) fn caret(postgres: bool, left: Self, right: Self) -> Result<Self, &'static str> {
+    pub(crate) fn caret(left: Self, right: Self) -> Result<Self, &'static str> {
         let (start, end) = (left.start, right.end);
-        let op = if postgres { ast::BinaryOperator::Power } else { ast::BinaryOperator::BitXor };
+        let op = ast::BinaryOperator::Power;
         Self::binary_node("^".into(), vec![left, right], op).expression(start, end)
     }
 
@@ -1788,7 +1629,7 @@ impl Node {
         }.expression(start, end)
     }
 
-    pub(crate) fn call(
+    pub(crate) fn special_function(
         mut name: Vec<Name>,
         modifier: Option<Kind>,
         arguments: Vec<Self>,
@@ -1800,89 +1641,17 @@ impl Node {
         if modifier.is_some() && arguments.is_empty() {
             return Err("function argument after ALL or DISTINCT");
         }
-        if name.len() > 1 {
-            return Self::named_function(name, modifier, arguments, window, start, end);
-        }
-        let mut name = name.pop().unwrap();
-        let function = if !name.quoted {
-            name.text.to_ascii_lowercase()
-        } else {
-            String::new()
-        };
-        if matches!(function.as_str(),
-            "ascii" | "date" | "day" | "year" | "time" | "month" | "quarter"
-                | "second" | "minute" | "microsecond" | "hour" | "timestamp" | "week"
-                | "dump" | "version" | "user" | "database"
-                | "coalesce" | "repeat" | "row_count" | "reverse" | "right" | "left"
-                | "replace" | "insert" | "truncate" | "format" | "normal" | "password"
-                | "ai" | "model" | "if" | "isnull")
-        {
-            name.text.clone_from(&function);
-        }
-        if !valid_function_name(&function) {
-            return Err("invalid function name");
-        }
-        if function == "cast" && (arguments.len() != 2
-            || !matches!(arguments[1].kind, Kind::CastType | Kind::DataType)) {
-            return Err("CAST requires an expression and AS type");
-        }
-        if matches!(function.as_str(), "substr" | "substring") {
-            return Err("substring syntax");
-        }
-        let kind = match function.as_str() {
-            "cast" => Kind::Cast,
-            "linestring" => Kind::LineString,
-            "polygon" => Kind::Polygon,
-            "multipoint" => Kind::MultiPoint,
-            "multilinestring" => Kind::MultiLineString,
-            "multipolygon" => Kind::MultiPolygon,
-            "geometrycollection" | "geomcollection" => Kind::GeometryCollection,
-            "percentile_cont" => Kind::PercentileCont,
-            "if" => Kind::If,
-            "isnull" => Kind::IsNull,
-            "now" | "current_timestamp" | "localtime" | "localtimestamp" => Kind::CurrentTimestamp,
-            "curtime" | "current_time" => Kind::CurrentTime,
-            "curdate" | "current_date" => Kind::CurrentDate,
-            "utc_timestamp" => Kind::UtcTimestamp,
-            "utc_time" => Kind::UtcTime,
-            "utc_date" => Kind::UtcDate,
-            "sysdate" => Kind::Sysdate,
-            "current_user" => Kind::CurrentUser,
-            _ => Kind::Function,
-        };
-        if matches!(function.as_str(), "substr" | "substring") {
-            name.text = "substr".into();
-        } else if function == "schema" {
-            name.text = "database".into();
-        } else if matches!(function.as_str(), "session_user" | "system_user") {
-            name.text = "user".into();
-        }
-        let timestamp = matches!(
-            kind,
-            Kind::CurrentTimestamp
-                | Kind::CurrentTime
-                | Kind::UtcTimestamp
-                | Kind::UtcTime
-                | Kind::Sysdate
-        );
-        if timestamp {
-            name.text = match kind {
-                Kind::CurrentTimestamp if matches!(function.as_str(), "localtimestamp" | "current_timestamp") => function.as_str(),
-                Kind::CurrentTimestamp => "now",
-                Kind::CurrentTime => "current_time",
-                _ => function.as_str(),
-            }.into();
-        }
-        // MySQL requires OVER for these unqualified, unquoted names. Keep
-        // the syntax check separate from the catalog's function classification.
-        let window_required = matches!(
-            function.as_str(),
-            "row_number" | "rank" | "dense_rank" | "percent_rank" | "cume_dist" | "ntile"
-                | "first_value" | "last_value" | "nth_value" | "lead" | "lag"
-        );
-        if window.is_none() && (window_required || followed_by_over) {
+        if window.is_none() && followed_by_over {
             return Err("OVER clause");
         }
+        let name = name.pop().unwrap();
+        let kind = match name.text.as_str() {
+            "now" | "current_timestamp" | "localtime" | "localtimestamp" => Kind::CurrentTimestamp,
+            "current_time" => Kind::CurrentTime,
+            "current_date" => Kind::CurrentDate,
+            "current_user" => Kind::CurrentUser,
+            _ => return Err("expected date, time or user function"),
+        };
         let mut function = Self::named_call(kind, Self::name(name), arguments);
         if let Some(modifier) = modifier {
             function.children.push(Self::new(modifier, vec![]));
@@ -1954,9 +1723,6 @@ impl Node {
     }
 
     pub(crate) fn select(query: Box<Select>) -> Result<Self, &'static str> {
-        if query.into.is_some() && query.into_end.is_some() {
-            return Err("one INTO clause");
-        }
         let mut children = Vec::new();
         if !query.options.is_empty() {
             children.push(Self::new(Kind::SelectOptions, query.options));
@@ -1988,15 +1754,6 @@ impl Node {
         }
         if !query.hints.is_empty() {
             children.push(Self::new(Kind::Hints, query.hints));
-        }
-        if let Some(into) = query.into_end {
-            let kind = match into.kind {
-                Kind::IntoVariables => Kind::TrailingIntoVariables,
-                Kind::IntoOutfile => Kind::TrailingIntoOutfile,
-                Kind::IntoDumpfile => Kind::TrailingIntoDumpfile,
-                _ => unreachable!(),
-            };
-            children.push(into.with_kind(kind));
         }
         children.extend(query.approximate);
         children.extend(query.vector_parameters);

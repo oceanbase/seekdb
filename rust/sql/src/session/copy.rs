@@ -319,7 +319,7 @@ impl Session {
 
     fn begin_copy(&mut self, bind: impl FnOnce(&Self) -> error::Result<Operation>) -> error::Result<Reply> {
         self.mode_fixed = true;
-        let implicit = self.autocommit() && self.active.is_none();
+        let implicit = self.active.is_none();
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(!implicit)?);
         }

@@ -588,7 +588,7 @@ impl Statements for Invocation<'_, '_> {
             let key = Session::session_key(action.as_text())?;
             use variables::Key;
             if matches!(key, Key::TransactionIsolation
-                | Key::TransactionReadOnly | Key::Autocommit)
+                | Key::TransactionReadOnly)
             {
                 return Err(sql_error::unsupported());
             }

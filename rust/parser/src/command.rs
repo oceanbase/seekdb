@@ -14,7 +14,7 @@
 
 use crate::{
     ast::{
-        CacheKind, TransactionAccess, TransactionIsolation,
+        TransactionAccess, TransactionIsolation,
         TransactionSetting, VariableScope,
     },
     node::{Kind, Node},
@@ -66,32 +66,6 @@ impl Node {
     }
 }
 
-pub struct TableLockInput<'a> {
-    pub table: &'a Node,
-    pub write: bool,
-}
-
-pub struct TableLocks<'a>(std::slice::Iter<'a, Node>);
-
-impl<'a> Iterator for TableLocks<'a> {
-    type Item = TableLockInput<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let lock = self.0.next()?;
-        Some(TableLockInput { table: &lock.children[0], write: lock.value != 0 })
-    }
-}
-
-pub enum TableLockSyntax<'a> {
-    Lock(TableLocks<'a>),
-    Unlock,
-}
-
-pub struct SessionKillSyntax<'a> {
-    pub target: &'a Node,
-    pub query_only: bool,
-}
-
 impl Node {
     pub fn is_start_transaction(&self) -> bool {
         self.kind == Kind::Begin && self.value == 1
@@ -118,25 +92,10 @@ impl Node {
         (self.kind == Kind::SetTransaction).then(|| transaction_setting(self))
     }
 
-    pub fn table_lock_command(&self) -> Option<TableLockSyntax<'_>> {
-        match self.kind {
-            Kind::LockTables => Some(TableLockSyntax::Lock(TableLocks(self.children.iter()))),
-            Kind::UnlockTables => Some(TableLockSyntax::Unlock),
-            _ => None,
-        }
-    }
-
-    pub fn kill_session(&self) -> Option<SessionKillSyntax<'_>> {
-        (self.kind == Kind::Kill).then(|| SessionKillSyntax {
-            target: &self.children[1],
-            query_only: self.children[0].value != 0,
-        })
-    }
 }
 
 pub(crate) fn transaction_setting(statement: &Node) -> TransactionSetting {
     let scope = match statement.children[0].value {
-        1 => VariableScope::Global,
         2 => VariableScope::Session,
         _ => VariableScope::Default,
     };
@@ -169,169 +128,13 @@ fn transaction_modes(scope: VariableScope, options: &Node) -> TransactionSetting
     }
 }
 
-pub(crate) fn freeze_is_major(statement: &Node) -> bool {
-    statement.children[0].value == 1
-}
-pub(crate) fn freeze_tablet_id(statement: &Node) -> &Node {
-    &statement.children[2]
-}
-
-pub enum FreezeTarget {
-    All,
-    Tablet(u64),
-    Invalid,
-}
-
-pub struct FreezeSyntax {
-    pub major: bool,
-    pub target: FreezeTarget,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RoleTransition {
-    ToStandby,
-    ToPrimary,
-    FailoverToPrimary,
-}
-
-pub struct RoleTransitionSyntax {
-    pub operation: RoleTransition,
-    pub verify: bool,
-}
-
-pub enum TracepointOption<'a> {
-    Name(&'a [u8]),
-    Number(i64),
-    Occurrence(i64),
-    Frequency(Option<i64>),
-    Error(i64),
-    Condition(i64),
-}
-
-impl Node {
-    pub fn freeze(&self) -> Option<FreezeSyntax> {
-        (self.kind == Kind::Freeze).then(|| {
-            let tablet = freeze_tablet_id(self);
-            let target = match tablet.kind {
-                Kind::Missing => FreezeTarget::All,
-                Kind::Int | Kind::Uint | Kind::SampleInt => FreezeTarget::Tablet(tablet.value),
-                _ => FreezeTarget::Invalid,
-            };
-            FreezeSyntax { major: freeze_is_major(self), target }
-        })
-    }
-
-    pub fn role_transition(&self) -> Option<RoleTransitionSyntax> {
-        let operation = match self.kind {
-            Kind::SwitchoverToStandby => RoleTransition::ToStandby,
-            Kind::SwitchoverToPrimary => RoleTransition::ToPrimary,
-            Kind::ActivateStandby => RoleTransition::FailoverToPrimary,
-            _ => return None,
-        };
-        Some(RoleTransitionSyntax { operation, verify: role_switch_verify(self) })
-    }
-
-    pub fn tracepoint(&self) -> Option<impl Iterator<Item = TracepointOption<'_>>> {
-        (self.kind == Kind::SetTracepoint).then(|| tracepoint_options(self).iter().map(|option| {
-            let value = tracepoint_value(option);
-            let number = value.value as i64;
-            match option.kind {
-                Kind::TracepointName => TracepointOption::Name(value.as_text()),
-                Kind::TracepointNumber => TracepointOption::Number(number),
-                Kind::TracepointOccurrence => TracepointOption::Occurrence(number),
-                Kind::TracepointFrequency => TracepointOption::Frequency((value.kind == Kind::Int).then_some(number)),
-                Kind::TracepointError => TracepointOption::Error(number),
-                Kind::TracepointMatch => TracepointOption::Condition(number),
-                _ => unreachable!(),
-            }
-        }))
-    }
-
-    pub fn cancel_task_id(&self) -> Option<&[u8]> {
-        (self.kind == Kind::CancelTask).then(|| self.children[0].as_text())
-    }
-}
-
-fn cache_flush_kind(statement: &Node) -> CacheKind {
-    match statement.children[0].text.as_str() {
-        "plan" => CacheKind::Plan,
-        "pl" => CacheKind::Procedure,
-        "ps" => CacheKind::PreparedStatement,
-        "lib" => CacheKind::Library,
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn role_switch_verify(statement: &Node) -> bool {
-    statement.value != 0
-}
-fn cache_flush_has_namespace(statement: &Node) -> bool {
-    statement.children[1].kind != Kind::Missing
-}
-fn cache_flush_namespace(statement: &Node) -> &[u8] {
-    statement.children[1].children[0].text.as_bytes()
-}
-fn cache_flush_filter_value(statement: &Node) -> &Node {
-    &statement.children[2].children[0]
-}
-fn cache_flush_has_databases(statement: &Node) -> bool {
-    statement.children[3].kind != Kind::Missing
-}
-fn cache_flush_databases(statement: &Node) -> &[u8] {
-    statement.children[3].children[0].text.as_bytes()
-}
-fn kv_cache_has_name(statement: &Node) -> bool {
-    statement.children[0].kind != Kind::Missing
-}
-fn kv_cache_name(statement: &Node) -> &[u8] {
-    statement.children[0].children[0].text.as_bytes()
-}
-pub enum CacheSelector<'a> {
-    All,
-    SqlId(&'a [u8]),
-    SchemaId(&'a Node),
-}
-
-pub enum CacheSyntax<'a> {
-    Sql {
-        cache: CacheKind,
-        namespace: Option<&'a [u8]>,
-        selector: CacheSelector<'a>,
-        databases: Option<&'a [u8]>,
-    },
-    KeyValue(Option<&'a [u8]>),
-    DagWarnings,
-}
-
-impl Node {
-    pub fn cache_command(&self) -> Option<CacheSyntax<'_>> {
-        match self.kind {
-            Kind::FlushCache => Some(CacheSyntax::Sql {
-                cache: cache_flush_kind(self),
-                namespace: cache_flush_has_namespace(self).then(|| cache_flush_namespace(self)),
-                selector: match self.children[2].kind {
-                    Kind::Missing => CacheSelector::All,
-                    Kind::SqlId => CacheSelector::SqlId(cache_flush_filter_value(self).as_text()),
-                    Kind::SchemaId => CacheSelector::SchemaId(cache_flush_filter_value(self)),
-                    _ => unreachable!(),
-                },
-                databases: cache_flush_has_databases(self).then(|| cache_flush_databases(self)),
-            }),
-            Kind::FlushKvCache => Some(CacheSyntax::KeyValue(
-                kv_cache_has_name(self).then(|| kv_cache_name(self)),
-            )),
-            Kind::FlushDagWarnings => Some(CacheSyntax::DagWarnings),
-            _ => None,
-        }
-    }
-}
-
 pub struct ConfigurationSyntax<'a> {
     pub name: &'a [u8],
     pub action: ConfigurationAction<'a>,
 }
 
 pub enum ConfigurationAction<'a> {
-    Set { value: &'a Node, comment: &'a [u8] },
+    Set { value: &'a Node },
     Reset,
 }
 
@@ -342,7 +145,6 @@ impl Node {
                 let action = if self.kind == Kind::SetConfig {
                     ConfigurationAction::Set {
                         value: configuration_value(assignment),
-                        comment: configuration_comment(assignment),
                     }
                 } else {
                     ConfigurationAction::Reset
@@ -362,169 +164,6 @@ pub(crate) fn configuration_name(assignment: &Node) -> &[u8] {
 pub(crate) fn configuration_value(assignment: &Node) -> &Node {
     &assignment.children[1]
 }
-pub(crate) fn configuration_comment(assignment: &Node) -> &[u8] {
-    assignment.children[2].text.as_bytes()
-}
-pub(crate) fn tracepoint_options(statement: &Node) -> &[Node] {
-    &statement.children[0].children
-}
-pub(crate) fn tracepoint_value(option: &Node) -> &Node {
-    &option.children[0]
-}
-
-#[derive(Clone, Copy)]
-pub enum GlobalAssignmentScope {
-    Global,
-    Session,
-}
-
-pub enum GlobalVariableSyntax {
-    Assignments(Vec<GlobalAssignmentScope>),
-    Transaction { isolation: bool, access: bool },
-}
-
-impl Node {
-    pub fn global_variable_settings(&self) -> Option<GlobalVariableSyntax> {
-        match self.kind {
-            Kind::VariableSet
-                if self.children.iter().any(|setting| {
-                    setting.kind == Kind::VariableValue
-                        && setting_scope(setting) == VariableScope::Global
-                }) =>
-            {
-                Some(GlobalVariableSyntax::Assignments(
-                    self.children
-                        .iter()
-                        .map(|setting| {
-                            if setting.kind == Kind::VariableValue
-                                && setting_scope(setting) == VariableScope::Global
-                            {
-                                GlobalAssignmentScope::Global
-                            } else {
-                                GlobalAssignmentScope::Session
-                            }
-                        })
-                        .collect(),
-                ))
-            }
-            Kind::SetTransaction => {
-                let setting = transaction_setting(self);
-                (setting.scope == VariableScope::Global).then_some(
-                    GlobalVariableSyntax::Transaction {
-                        isolation: setting.isolation != TransactionIsolation::Default,
-                        access: setting.access != TransactionAccess::Default,
-                    },
-                )
-            }
-            _ => None,
-        }
-    }
-}
-
 pub fn setting_assignments(statement: &Node) -> &[Node] {
     &statement.children
-}
-
-pub fn setting_target_value(assignment: &Node) -> Option<(&Node, &Node)> {
-    match (assignment.kind, assignment.children.as_slice()) {
-        (Kind::VariableValue, [target, value]) => Some((target, value)),
-        _ => None,
-    }
-}
-
-pub fn set_names(statement: &Node) -> Option<(&[u8], Option<&[u8]>)> {
-    if statement.kind != Kind::VariableSet {
-        return None;
-    }
-    let [assignment] = setting_assignments(statement) else {
-        return None;
-    };
-    if assignment.kind != Kind::SetNames {
-        return None;
-    }
-    Some((
-        setting_charset(assignment).as_text(),
-        setting_has_collation(assignment).then(|| setting_collation(assignment).as_text()),
-    ))
-}
-
-pub fn setting_scope(assignment: &Node) -> VariableScope {
-    match assignment.value {
-        1 => VariableScope::Global,
-        2 => VariableScope::Session,
-        _ => VariableScope::Default,
-    }
-}
-
-pub(crate) fn setting_charset(statement: &Node) -> &Node {
-    &statement.children[0]
-}
-
-pub(crate) fn setting_has_collation(statement: &Node) -> bool {
-    statement.kind == Kind::SetNames && statement.children[1].kind != Kind::Missing
-}
-
-pub(crate) fn setting_collation(statement: &Node) -> &Node {
-    &statement.children[1]
-}
-
-pub(crate) fn diagnostics_stacked(statement: &Node) -> bool {
-    statement.children[1].value == 0
-}
-
-pub(crate) fn diagnostics_condition(statement: &Node) -> &Node {
-    &statement.children[2]
-}
-
-pub(crate) fn diagnostics_items(statement: &Node) -> &[Node] {
-    &statement.children[3].children
-}
-
-pub(crate) fn diagnostics_target(item: &Node) -> &Node {
-    &item.children[0]
-}
-
-
-/// A diagnostic command keeps the previous statement's warning list available.
-pub enum ShowWarnings {
-    Count,
-    Rows { offset: u64, count: u64 },
-}
-
-impl Node {
-    pub fn show_warnings(&self) -> Option<ShowWarnings> {
-        if self.kind != Kind::ShowWarnings {
-            return None;
-        }
-        if self.value != 0 {
-            return Some(ShowWarnings::Count);
-        }
-        let limit = &self.children[0];
-        if limit.kind == Kind::Missing {
-            return Some(ShowWarnings::Rows { offset: 0, count: u64::MAX });
-        }
-        Some(ShowWarnings::Rows {
-            offset: limit.children[0].value,
-            count: limit.children[1].value,
-        })
-    }
-}
-
-impl Node {
-    pub fn variables_filter(&self) -> Option<(VariableScope, Option<(&[u8], &[u8])>)> {
-        if self.kind != Kind::ShowVariables {
-            return None;
-        }
-        let scope = if self.children[0].value == 1 {
-            VariableScope::Global
-        } else {
-            VariableScope::Session
-        };
-        let filter = &self.children[1];
-        match filter.kind {
-            Kind::Missing => Some((scope, None)),
-            Kind::LikeClause => Some((scope, Some((filter.children[0].as_text(), filter.children[1].as_text())))),
-            _ => None,
-        }
-    }
 }

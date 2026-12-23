@@ -279,9 +279,7 @@ impl Session {
         } else {
             None
         };
-        let concurrent_index = matches!(&command, DdlStatement::CreateIndex(i) if i.concurrently)
-            || matches!(&command, DdlStatement::ReindexRelation { concurrently: true, .. });
-        let implicit = self.active.is_none() && (self.autocommit() || database_command || tablespace_command.is_some() || concurrent_index);
+        let implicit = self.active.is_none();
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(false)?);
         }

@@ -89,13 +89,13 @@ impl Session {
     }
 
     pub(super) fn parameter_key(name: &[u8]) -> Option<Key> {
-        Key::named(name).filter(|key| *key != Key::Autocommit)
+        Key::named(name)
     }
 
     fn listed_parameters() -> impl Iterator<Item = Key> {
         // Identity parameters can be queried individually and reported on login.
         Key::all().filter(|key| {
-            !matches!(key, Key::Autocommit | Key::Role | Key::SessionAuthorization | Key::IsSuperuser)
+            !matches!(key, Key::Role | Key::SessionAuthorization | Key::IsSuperuser)
         })
     }
 
@@ -228,7 +228,7 @@ impl Session {
                     Key::TransactionIsolation if value != *self.parameter(key, &self.config.snapshot().effective) =>
                         return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                             "SET TRANSACTION ISOLATION LEVEL must be called before any query").into()),
-                    Key::TransactionIsolation | Key::TransactionReadOnly | Key::Autocommit => key.name(),
+                    Key::TransactionIsolation | Key::TransactionReadOnly => key.name(),
                     _ => {
                         options.push((key, key.show(&value)));
                         continue;
@@ -367,7 +367,7 @@ impl Session {
         operation: impl FnOnce(&mut Self) -> error::Result<T>,
     ) -> error::Result<T> {
         use super::TransactionCommand;
-        let implicit = self.active.is_none() && self.autocommit();
+        let implicit = self.active.is_none();
         if self.active.is_none() {
             self.begin()?;
         }

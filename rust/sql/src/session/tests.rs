@@ -956,7 +956,12 @@ fn index_snapshot_survives_main_wal_recycling() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("etc/test.conf");
     let config = Arc::new(Config::open(&path, Default::default()).unwrap());
-    let payload = ScalarValue::binary([0, 0xff].repeat(512 * 1024).into());
+    // Keep the payload incompressible so the writes span a WAL segment.
+    let mut state = 1u64;
+    let payload = ScalarValue::binary((0..131_072).flat_map(|_| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        state.to_le_bytes()
+    }).collect::<Vec<_>>().into());
     {
         let db = Instance::open(dir.path()).unwrap();
         let mut writer = Session::new(db.main.clone(), config.clone(), || false, 1);
@@ -966,7 +971,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         write("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)");
         write("INSERT INTO events VALUES (1, 10)");
         write("CREATE UNIQUE INDEX by_amount ON events(amount)");
-        write("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)");
+        write("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data BYTEA)");
         read("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").unwrap();
         read("START TRANSACTION").unwrap();
         assert_eq!(
@@ -976,7 +981,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         write("UPDATE events SET amount=11 WHERE id=1");
 
         // Only progress on the main WAL proves the reader outlived its redo.
-        let insert = b"INSERT INTO payloads VALUES (?, ?)";
+        let insert = b"INSERT INTO payloads VALUES ($1, $2)";
         let prepared = writer.describe_prepared(insert, &[]).unwrap().unwrap();
         for id in 1..=20 {
             let values = [ScalarValue::bigint(id), payload.clone()];
@@ -1495,7 +1500,7 @@ fn unsupported_integer_widths_cannot_replace_a_stored_column() {
             let error = query(&mut session, &sql).unwrap_err();
             assert_eq!(
                 crate::into_diagnostic(error).unwrap().state,
-                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                if ty == "INT UNSIGNED" { sql_error::SqlState::SYNTAX_ERROR } else { sql_error::SqlState::UNDEFINED_OBJECT },
                 "{sql}"
             );
         }
@@ -1679,11 +1684,9 @@ fn sql_functions_and_procedures_resolve_before_execution() {
     assert_eq!(query(&mut session, "SELECT f()").unwrap(), [vec![ScalarValue::integer(1)]]);
 
     for (source, state) in [
-        ("CREATE PROCEDURE p() BEGIN INSERT INTO sample VALUES (1); END", sql_error::SqlState::FEATURE_NOT_SUPPORTED),
+        ("CREATE PROCEDURE p() BEGIN INSERT INTO sample VALUES (1); END", sql_error::SqlState::SYNTAX_ERROR),
         ("CALL p()", sql_error::SqlState::UNDEFINED_FUNCTION),
     ] {
-        crate::parse_statement(source.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, Default::default())
-            .unwrap_or_else(|_| panic!("failed to parse {source}"));
         let error = crate::into_diagnostic(query(&mut session, source).unwrap_err()).unwrap();
         assert_eq!(error.state, state, "{source}");
     }

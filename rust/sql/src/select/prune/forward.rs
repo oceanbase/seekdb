@@ -66,7 +66,6 @@ fn plain(q: &Query<'_>) -> bool {
         && q.named_window_columns.is_empty()
         && !q.locks_rows()
         && !q.options.distinct
-        && q.output_target.is_none()
 }
 
 /// A scalar SELECT of one outer column makes just that range live.

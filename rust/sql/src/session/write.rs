@@ -1473,7 +1473,7 @@ impl Session {
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(Reply, usize)> {
-        let implicit = self.autocommit() && self.active.is_none();
+        let implicit = self.active.is_none();
         let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
             let (result, notices) = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
             if let Some((metadata, _)) = prepared {
@@ -1770,7 +1770,7 @@ impl Session {
             );
         }
         self.mode_fixed = true;
-        let implicit = self.autocommit() && self.active.is_none();
+        let implicit = self.active.is_none();
         let result = self.with_statement(implicit, |session, access, writer, control, pending| {
             let (result, _) = session.analyze_write(access, writer, control, pending, write, (types, values), Some(&named))?;
             Ok(result)

@@ -429,11 +429,11 @@ mod tests {
         let config = Config::open(&path, Values::new()).unwrap();
 
         let changes = [
-            Change::new(Key::Autocommit, Some(Input::Text("off".to_owned()))),
+            Change::new(Key::StandardStrings, Some(Input::Text("off".to_owned()))),
             Change::new(Key::Port, Some(Input::Text("70000".to_owned()))),
         ];
         assert!(config.update(&changes).is_err());
-        assert!(config.snapshot().effective.boolean(Key::Autocommit));
+        assert!(config.snapshot().effective.boolean(Key::StandardStrings));
         assert!(fs::read_to_string(&path).unwrap().is_empty());
     }
 

@@ -529,9 +529,9 @@ mod tests {
 
         assert!(!first.boolean(key));
         assert!(second.boolean(key));
-        first.assign(Key::Autocommit, Some(Value::Bool(false)), false, false);
-        assert!(!first.boolean(Key::Autocommit));
-        assert!(second.boolean(Key::Autocommit));
+        first.assign(Key::StandardStrings, Some(Value::Bool(false)), false, false);
+        assert!(!first.boolean(Key::StandardStrings));
+        assert!(second.boolean(Key::StandardStrings));
         assert!(first.get(Key::Port).is_none());
     }
 }

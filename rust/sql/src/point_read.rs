@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Recognize single-key queries. Verify literal tokens with the SQL scanner.
+//! Recognize single-key queries with a single integer operand.
 
 const MAX_SQL_BYTES: usize = 256;
 
@@ -79,30 +79,8 @@ impl<'a> PointRead<'a> {
         (self.prefix, self.suffix)
     }
 
-    pub fn template(self) -> Option<Vec<u8>> {
-        let scan = parser::scan_sql(
-            self.sql,
-            parser::ScanOptions {
-                mode: parser::SqlMode::default(),
-                parameterize: true,
-                filter_hints: false,
-                format: false,
-                batch_statement: false,
-                preserve_case: true,
-            },
-        );
-        let [literal] = scan.literals.as_slice() else {
-            return None;
-        };
-        if !scan.error.is_empty()
-            || literal.kind != parser::LiteralKind::Integer
-            || literal.start != self.prefix.len()
-            || literal.end != self.sql.len() - self.suffix.len()
-            || literal.value != self.value as u64
-        {
-            return None;
-        }
-        Some(scan.sql)
+    pub fn template(self) -> Vec<u8> {
+        [self.prefix, b"$1", self.suffix].concat()
     }
 }
 

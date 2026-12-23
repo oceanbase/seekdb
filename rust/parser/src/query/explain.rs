@@ -110,11 +110,7 @@ impl Node {
             [format, query] => (format, query),
             _ => return None,
         };
-        let mode = match format.kind {
-            Kind::ExplainTraditional => Access,
-            Kind::ExplainExtended => Extended,
-            _ => format.pg_explain_format()?,
-        };
+        let mode = format.pg_explain_format()?;
         match (query.kind, mode) {
             (Kind::Select, _) => Some((query, mode)),
             // Describe the cursor query without registering or fetching a portal.

@@ -206,7 +206,6 @@ enum SourceInputNode<'sql> {
     Table { image: bool, aliases: &'sql [Node] },
     Derived(DerivedTable<'sql>, Option<LateralPrefix>),
     HybridSearch(HybridSearchTable<'sql>),
-    Values(&'sql [Node]),
     Generator(GeneratorTable<'sql>),
     JsonTable(JsonTable<'sql>),
     Join(JoinInput<'sql>),
@@ -399,10 +398,6 @@ impl<'sql> SourceInput<'sql> {
                                 image: node.returning_image().is_some(),
                                 aliases: table.columns,
                             }));
-                        } else if let Some(rows) = node.as_values_rows() {
-                            completed.push(Subtree { id, first_table: input.leaves });
-                            input.leaves += 1;
-                            input.nodes.push((id, SourceInputNode::Values(rows)));
                         } else if let Some(table) = node.as_generator_table()
                             .filter(|table| table.function_source || table.alias.is_some() || context.generated_source_sequence.is_some())
                         {
@@ -642,23 +637,6 @@ impl<'sql> SourceInput<'sql> {
                     }
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(if image { JoinRow::default() } else { JoinRow::from_table(&scope[relation.0]) });
-                    }
-                    Source::Table(relation)
-                }
-                SourceInputNode::Values(syntax) => {
-                    let Some((mut value_table, columns)) = crate::values::bind_values_table(syntax, context, catalog)? else {
-                        return Ok(None);
-                    };
-                    if let Some(sequence) = context.generated_source_sequence {
-                        let Some((id, name)) = allocate_scoped_source_name(GeneratedSourceKind::Values, sequence, &scope) else {
-                            return Ok(None);
-                        };
-                        let RangeTableEntry::Values { generated, .. } = &mut value_table else { unreachable!() };
-                        *generated = Some((id, name));
-                    }
-                    let relation = scope.register(value_table, columns);
-                    if let Some(rows) = &mut rows {
-                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
                     }
                     Source::Table(relation)
                 }
@@ -917,9 +895,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some((syntax, sql)) = frame.view.parse_generated(sql) else { return Ok(None) };
     frame.deferred_child_checks.set(true);
     let generated = BindingContext {
-        allow_into: false,
         allow_found_rows: false,
-        allow_inserted_values: false,
         hidden_rowid_visible: true,
         ..context
     };
@@ -1005,10 +981,6 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
 ) -> error::Result<Option<Expr>> {
     use crate::OperandInput;
 
-    if let Some(name) = syntax.user_variable_reference() {
-        return Ok((context.creating_view.is_none() && !context.view_definition)
-            .then(|| Expr::UserVariable(name.to_vec())));
-    }
     if let Some(input) = OperandInput::read(syntax, context).filter(OperandInput::is_constant) {
         return input.bind(&Namespace::from_tables(&[]), context, ColumnScope::From, catalog);
     }
@@ -1405,7 +1377,6 @@ impl<'sql> JoinInput<'sql> {
                     query_windows: false,
                     named_windows: &[],
                     set_output: false,
-                    duplicate_key: None,
                     query: Some(frame),
                 };
                 return conditions

@@ -17,14 +17,6 @@ pub use sql_types::query::{FrameUnit, FrameBound, FrameIntervalUnit, FulltextMod
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum OdbcAction {
-    Expression,
-    Date,
-    Time,
-    Timestamp,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryNotation {
     None,
     Hex,
@@ -104,7 +96,6 @@ pub enum AggregateQuantifier {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VariableScope {
     Default,
-    Global,
     Session,
 }
 

@@ -28,7 +28,7 @@ use crate::{PointRead, RowStore};
 use crate::{
     SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
-    VariableAssignment, VariableProjection, VariableScope, VariableValue,
+    VariableAssignment, VariableScope, VariableValue,
 };
 use engine::{Isolation, Transaction};
 
@@ -567,13 +567,10 @@ impl Session {
         // The only parallel scan implemented today uses two worker ranges.
         settings.parallel_scan = matches!(current.get(Key::MaxParallelWorkersPerGather),
             Some(Setting::Integer(workers)) if *workers >= 2);
-        settings.sql_mode = settings.sql_mode.with_pipes_as_concat();
         settings.date_order = crate::temporal::DateOrder::from_style(style);
         settings.has_zone_history = matches!(current.get(Key::TimeZone),
             Some(Setting::TimeZone(variables::TimeZone::Named { .. })));
-        if current.boolean(Key::StandardStrings) {
-            settings.sql_mode = settings.sql_mode.with_standard_strings();
-        }
+        settings.standard_conforming_strings = current.boolean(Key::StandardStrings);
         settings
     }
 
@@ -779,9 +776,8 @@ impl Session {
         if parsed.is_empty() {
             return Ok(None);
         }
-        let count = usize::from(parsed.parameter_count().map_err(|error| match error {
-            crate::PrepareError::Unsupported => sql_error::unsupported(),
-            crate::PrepareError::TooManyParameters => sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "too many statement parameters").into(),
+        let count = usize::from(parsed.parameter_count().map_err(|_| {
+            sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "too many statement parameters")
         })?);
         let mut statement = parsed.classify().map_err(|error| parsed.locate(error))?;
         let hints = Parameters::Prepared(supplied);
@@ -806,14 +802,6 @@ impl Session {
             }
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 (Vec::new(), self.show_parameter(name)?.0)
-            }
-            Statement::Session(SessionCommand::ReadVariables { projections, has_row }) if count == 0 => {
-                let (columns, _) = self.read_variables(projections, has_row.ok_or_else(sql_error::unsupported)?)?;
-                (Vec::new(), columns)
-            }
-            Statement::Session(SessionCommand::ShowVariables { scope, like }) if count == 0 => {
-                let (columns, _) = self.show_variables(scope, like)?;
-                (Vec::new(), columns)
             }
             Statement::Ddl(crate::DdlStatement::CreateAs { explain: Some(options), .. }) if count == 0 => {
                 (Vec::new(), explain::plan_columns(options))
@@ -1183,7 +1171,7 @@ impl Session {
                             };
                             let rows = if options.analyze {
                                 self.mode_fixed = true;
-                                let implicit = self.autocommit() && self.active.is_none();
+                                let implicit = self.active.is_none();
                                 self.with_statement(implicit, |session, access, _, control, pending| {
                                     let start = options.summary.then(std::time::Instant::now);
                                     let (plan, origins, choice) = compile(access)?;
@@ -1265,22 +1253,6 @@ impl Session {
                 self.point_reads = PointReads::default();
                 Ok(Reply::DeallocateAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
-            Statement::Session(SessionCommand::UseDatabase(_)) => Err(sql_error::unsupported()),
-            Statement::Session(SessionCommand::SetNames { charset, collation: None }) => {
-                let charset = std::str::from_utf8(charset).map_err(|_| sql_error::syntax())?;
-                let key = Key::ClientEncoding;
-                let value = key.parse(charset).map_err(crate::diagnostic::configuration)?;
-                self.apply_setting(key, Some(value), false)?;
-                Ok(Reply::Command("SET", None))
-            }
-            Statement::Session(SessionCommand::SetNames { .. }) => Err(sql_error::unsupported()),
-            Statement::Session(SessionCommand::SetVariable(Some(variable))) => {
-                self.set_session(variable).map(|()| Reply::Command("SET", None))
-            }
-            Statement::Session(SessionCommand::SetGlobalVariables(variables)) => {
-                self.set_globals(variables)?;
-                Ok(Reply::Command("SET", None))
-            }
             Statement::Session(SessionCommand::AlterSystem(changes)) => {
                 if self.active.is_some() {
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
@@ -1292,14 +1264,6 @@ impl Session {
                     self.set_globals(changes)?;
                 }
                 Ok(Reply::Command("ALTER SYSTEM", None))
-            }
-            Statement::Session(SessionCommand::ReadVariables { projections, has_row }) => {
-                let rows = self.read_variables(projections, has_row.ok_or_else(sql_error::unsupported)?)?;
-                self.emit_rows(rows, &mut emit)
-            }
-            Statement::Session(SessionCommand::ShowVariables { scope, like }) => {
-                let rows = self.show_variables(scope, like)?;
-                self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::SetConstraints { names, deferred }) => {
                 self.set_constraints(&names, deferred)?;
@@ -1335,7 +1299,7 @@ impl Session {
                     self.write(query.analyzed_write(options), prepared, &mut emit)
                         .map(|_| Reply::Rows).map_err(|err| parsed.locate(err))
                 } else {
-                    let implicit = self.autocommit() && self.active.is_none();
+                    let implicit = self.active.is_none();
                     let params = execution_parameters(prepared);
                     let rows = self.with_statement(implicit, |session, access, writer, control, pending| {
                         session.analyze_query(access, writer, control, pending, query, params, options)
@@ -1353,7 +1317,7 @@ impl Session {
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.mode_fixed = true;
-                let implicit = self.autocommit() && self.active.is_none();
+                let implicit = self.active.is_none();
                 let ((columns, rows), labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
                     let rows = session.execute_writable_query(access, writer, control, pending, query,
                         execution_parameters(prepared))?;
@@ -1439,7 +1403,7 @@ impl Session {
         mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
-        let implicit = self.active.is_none() && self.autocommit();
+        let implicit = self.active.is_none();
         let ((columns, rows), labels) = self.with_statement(implicit, |session, access, _, control, pending| {
             let execution = compile(access, &mut PointReads::default())?;
             let (plan, parameters) = execution.parts();
@@ -1474,7 +1438,7 @@ impl Session {
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
-        let implicit = self.active.is_none() && self.autocommit();
+        let implicit = self.active.is_none();
         let probe = self.cancellation_probe();
         let control = self.read_control(&probe).with_sort_target(self.sort_target());
         let checks = RefCell::new(crate::rows::DeferredChecks::default());
@@ -1558,7 +1522,7 @@ impl Session {
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
         checks: Option<&RefCell<crate::rows::DeferredChecks>>,
     ) -> error::Result<T> {
-        let temporary = self.active.is_none() && self.autocommit();
+        let temporary = self.active.is_none();
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(!temporary)?);
         }
@@ -1622,33 +1586,16 @@ impl Session {
     }
 
     fn set_globals(&self, assignments: Vec<VariableAssignment<'_>>) -> error::Result<()> {
-        let snapshot = self.config.snapshot();
         let changes = assignments.into_iter().map(|assignment| {
             let key = Key::named(assignment.name).ok_or_else(|| crate::diagnostic::unknown_variable(assignment.name))?;
-            let value = self.setting_input(assignment.value, &snapshot.effective)?;
+            let value = Self::setting_input(assignment.value)?;
             Ok(Change::new(key, value))
         }).collect::<error::Result<Vec<_>>>()?;
-        self.update_global(&changes)
+        self.config.update(&changes).map_err(crate::diagnostic::configuration)
     }
 
-    fn update_global(&self, changes: &[Change]) -> error::Result<()> {
-        self.config.update(changes).map_err(crate::diagnostic::configuration)
-    }
-
-    fn variable<'a>(&'a self, name: &[u8], scope: VariableScope, global: &'a variables::Settings)
-        -> error::Result<&'a Setting>
-    {
-        let key = Key::named(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
-        match scope {
-            VariableScope::Global => Ok(global.get(key)),
-            VariableScope::Session => self.settings.get(key).ok_or_else(|| crate::diagnostic::unknown_variable(name)),
-            VariableScope::Default => Ok(self.settings.get(key).unwrap_or_else(|| global.get(key))),
-        }
-    }
-
-    fn setting_input(&self, value: VariableValue<'_>, global: &variables::Settings) -> error::Result<Option<Input>> {
+    fn setting_input(value: VariableValue<'_>) -> error::Result<Option<Input>> {
         let text = match value {
-            VariableValue::Reference(name, scope) => self.variable(name, scope, global)?.to_string(),
             VariableValue::Default => return Ok(None),
             VariableValue::Null => return Ok(Some(Input::Null)),
             VariableValue::Integer(value) => value.to_string(),
@@ -1661,15 +1608,6 @@ impl Session {
             VariableValue::Invalid => return Err(sql_error::unsupported()),
         };
         Ok(Some(Input::Text(text)))
-    }
-
-    fn set_session(&mut self, variable: VariableAssignment<'_>) -> error::Result<()> {
-        let key = Key::named(variable.name).ok_or_else(|| crate::diagnostic::unknown_variable(variable.name))?;
-        let key = Self::require_session_key(key)?;
-        let snapshot = self.config.snapshot();
-        let value = self.setting_input(variable.value, &snapshot.effective)?
-            .map(|input| input.parse(key)).transpose().map_err(crate::diagnostic::configuration)?;
-        self.apply_setting(key, value, false)
     }
 
     fn check_parameter_access(&self, key: Key) -> error::Result<()> {
@@ -1686,9 +1624,6 @@ impl Session {
         self.check_parameter_access(key)?;
         if local && self.active.is_none() { return Ok(()); }
         let value = change.as_ref().unwrap_or_else(|| self.settings.reset_value(key)).clone();
-        if key == Key::Autocommit && value == Setting::Bool(true) && !self.autocommit() {
-            self.transaction(TransactionCommand::Commit)?;
-        }
         match key {
             // These names describe only the current transaction. Future
             // transactions use the corresponding default_transaction_* keys.
@@ -1710,10 +1645,6 @@ impl Session {
         Ok(())
     }
 
-    fn autocommit(&self) -> bool {
-        self.settings.boolean(Key::Autocommit)
-    }
-
     fn isolation(&self) -> Isolation {
         transaction_isolation(self.settings.isolation())
     }
@@ -1733,45 +1664,6 @@ impl Session {
     ) -> error::Result<Reply> {
         emit(&columns, rows, ObjectNames::new(None))?;
         Ok(Reply::Rows)
-    }
-
-    fn read_variables(&self, projections: Vec<VariableProjection<'_>>, has_row: bool)
-        -> error::Result<QueryRows>
-    {
-        let snapshot = self.config.snapshot();
-        let mut columns = Vec::with_capacity(projections.len());
-        let mut row = Vec::with_capacity(projections.len());
-        for projection in projections {
-            let (name, scope) = projection.value.ok_or_else(sql_error::unsupported)?;
-            let (ty, value) = sql_value(self.variable(name, scope, &snapshot.effective)?)?;
-            columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, ty));
-            row.push(value);
-        }
-        Ok((columns, if has_row { vec![row] } else { Vec::new() }))
-    }
-
-    fn show_variables(&self, scope: VariableScope, like: Option<(&[u8], &[u8])>)
-        -> error::Result<QueryRows>
-    {
-        let snapshot = self.config.snapshot();
-        let mut rows = Vec::new();
-        for key in Key::all() {
-            if let Some((pattern, escape)) = like {
-                if !matches_pattern(key.name().as_bytes(), pattern, escape)? {
-                    continue;
-                }
-            }
-            let value = if scope == VariableScope::Global {
-                snapshot.effective.get(key)
-            } else {
-                self.settings.get(key).unwrap_or_else(|| snapshot.effective.get(key))
-            };
-            rows.push(vec![system_view::text(key.name()), system_view::text(value.to_string())]);
-        }
-        Ok((vec![
-            system_view::column(b"Variable_name", Oid::TEXT),
-            system_view::column(b"Value", Oid::TEXT),
-        ], rows))
     }
 
     fn set_active_mode(&mut self, isolation: Option<Isolation>, read_only: Option<bool>) -> error::Result<()> {
@@ -1933,16 +1825,6 @@ impl Session {
             VariableScope::Default => {
                 return self.set_active_mode(isolation, read_only);
             }
-            VariableScope::Global => {
-                let mut changes = Vec::new();
-                if let Some(isolation) = isolation {
-                    changes.push(Change::new(Key::TransactionIsolation, Some(Input::Text(config_isolation(isolation).name().to_owned()))));
-                }
-                if let Some(read_only) = read_only {
-                    changes.push(Change::new(Key::TransactionReadOnly, Some(Input::Text(read_only.to_string()))));
-                }
-                self.update_global(&changes)?;
-            }
         }
         Ok(())
     }
@@ -1998,14 +1880,11 @@ impl Session {
     fn savepoint(&mut self, command: SavepointCommand<'_>) -> error::Result<()> {
         let instance = self.instance.clone();
         let engine = instance.engine();
-        if self.active.is_none() && self.autocommit() {
+        if self.active.is_none() {
             return Err(command.outside_transaction());
         }
         let result = match command {
             SavepointCommand::Create(name) => {
-                if self.active.is_none() && !self.autocommit() {
-                    self.begin()?;
-                }
                 match self.active.as_ref() {
                     Some(tx) => engine.savepoint_named(tx, name),
                     None => Err(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint)),
@@ -2155,52 +2034,4 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
         Isolation::RepeatableRead => ConfigIsolation::RepeatableRead,
         Isolation::Serializable => ConfigIsolation::Serializable,
     }
-}
-
-fn sql_value(value: &Setting) -> error::Result<(Oid, ScalarValue)> {
-    Ok(match value {
-
-        Setting::Signed(value) => (Oid::INT8, ScalarValue::bigint(*value)),
-        Setting::Bool(value) => (Oid::INT8, ScalarValue::bigint(i64::from(*value))),
-        Setting::Integer(value) => match i64::try_from(*value) {
-            Ok(n) => (Oid::INT8, ScalarValue::bigint(n)),
-            Err(_) => (
-                Oid::NUMERIC,
-                ScalarValue::decimal(values::Decimal::from_integer((*value).into()))
-                    .map_err(|_| sql_error::invalid_row())?,
-            ),
-        },
-        Setting::Text(value) => (Oid::TEXT, system_view::text(value.as_bytes())),
-        other => (Oid::TEXT, system_view::text(other.to_string())),
-    })
-}
-
-fn matches_pattern(name: &[u8], pattern: &[u8], escape: &[u8]) -> error::Result<bool> {
-    let escape = match escape {
-        [] => None,
-        [byte] => Some(*byte),
-        _ => return Err(sql_error::unsupported()),
-    };
-    let mut matched = vec![false; name.len() + 1];
-    matched[0] = true;
-    let mut pattern = pattern.iter().copied();
-    while let Some(byte) = pattern.next() {
-        if escape == Some(byte) {
-            let literal = pattern.next().unwrap_or(byte);
-            for index in (1..=name.len()).rev() {
-                matched[index] = matched[index - 1] && literal.eq_ignore_ascii_case(&name[index - 1]);
-            }
-            matched[0] = false;
-        } else if byte == b'%' {
-            for index in 1..=name.len() {
-                matched[index] |= matched[index - 1];
-            }
-        } else {
-            for index in (1..=name.len()).rev() {
-                matched[index] = matched[index - 1] && (byte == b'_' || byte.eq_ignore_ascii_case(&name[index - 1]));
-            }
-            matched[0] = false;
-        }
-    }
-    Ok(matched[name.len()])
 }

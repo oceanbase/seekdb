@@ -198,7 +198,7 @@ impl Session {
         parent: crate::TableReference<'_>,
         child: crate::TableReference<'_>,
     ) -> error::Result<crate::session::Reply> {
-        if self.active.is_some() || !self.autocommit() {
+        if self.active.is_some() {
             return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                 "ALTER TABLE ... DETACH CONCURRENTLY cannot run inside a transaction block").into());
         }

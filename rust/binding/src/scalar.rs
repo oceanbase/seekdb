@@ -37,7 +37,6 @@ pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     WholeRow(&'sql [Node]),
-    InsertedColumn(&'sql [Node]),
     Constant(Expr),
     NumericOverflow(usize),
     BitString(&'sql [u8], bool, usize),
@@ -189,13 +188,6 @@ impl<'sql> OperandInput<'sql> {
                 with_zone,
                 precision: sql_types::FractionalSecondsPrecision::new(precision)?,
             });
-        }
-        if context.allow_inserted_values {
-            if let Some(column) = node.inserted_value_column() {
-                return ordinary_column_path(column, false)
-                    .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column, false)).flatten())
-                    .map(Self::InsertedColumn);
-            }
         }
         // The character set after USING is an identifier.
         if let Some((value, charset)) = node.convert_charset() {
@@ -433,7 +425,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::ParameterCandidate { .. } | Self::WholeRow(_) | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            Self::ParameterCandidate { .. } | Self::WholeRow(_) | Self::Column(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
             Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
@@ -506,12 +498,6 @@ impl<'sql> OperandInput<'sql> {
         parameters: &impl crate::BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         let value = match self {
-            Self::InsertedColumn(path) => {
-                let Some(duplicate) = scope.duplicate_key else {
-                    return Ok(None);
-                };
-                return duplicate.bind_column(path, scope, context, true, parameters);
-            }
             Self::WholeRow(path) => {
                 let Some(catalog) = parameters.builtins() else {return Ok(None)};
                 let mut current = scope;
@@ -539,9 +525,6 @@ impl<'sql> OperandInput<'sql> {
                 };
             }
             Self::Column(path) => {
-                if let Some(duplicate) = scope.duplicate_key {
-                    return duplicate.bind_column(path, scope, context, false, parameters);
-                }
                 let column = if context.unicode_column_names || location == ColumnScope::Order {
                     bind_catalog_column(path, scope, context, location, parameters)
                 } else {

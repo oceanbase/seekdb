@@ -87,37 +87,6 @@ use crate::{
     query::{child, list},
 };
 
-pub(crate) enum OutlineBody {
-    Statement { statement: Node, target: Option<Node> },
-    SqlId { value: Node, hint: Node },
-}
-
-pub(crate) struct Outline {
-    pub kind: Kind,
-    pub relation: Node,
-    pub body: Option<OutlineBody>,
-    pub format: bool,
-    pub replace: bool,
-}
-
-impl Outline {
-    pub fn into_node(self) -> Node {
-        let mut children = vec![self.relation];
-        match self.body {
-            Some(OutlineBody::Statement { statement, target }) => {
-                children.push(statement);
-                if let Some(target) = target {
-                    children.push(Node::new(Kind::OutlineTarget, vec![target]));
-                }
-            }
-            Some(OutlineBody::SqlId { value, hint }) => children.extend([value, hint]),
-            None => {}
-        }
-        Node::new(self.kind, children)
-            .value(u64::from(self.format) | (u64::from(self.replace) << 1))
-    }
-}
-
 pub(crate) fn outline_definition(node: &Node) -> crate::ast::OutlineDefinition<'_> {
     use crate::ast::{OutlineDefinition, OutlineSource};
     let source = if node.kind == Kind::DropOutline {
@@ -571,26 +540,6 @@ impl Node {
     }
 }
 
-pub(crate) struct TableLike {
-    pub relation: Node,
-    pub source: Node,
-    pub temporary: bool,
-    pub if_not_exists: bool,
-}
-
-impl TableLike {
-    pub fn into_node(self) -> Node {
-        let mut children = vec![self.relation, Node::new(Kind::TableLikeSource, vec![self.source])];
-        if self.temporary {
-            children.push(Node::new(Kind::Temporary, vec![]));
-        }
-        if self.if_not_exists {
-            children.push(Node::new(Kind::IfNotExists, vec![]));
-        }
-        Node::new(Kind::CreateTableLike, children)
-    }
-}
-
 pub(crate) fn table_like_relation(node: &Node) -> &Node {
     child(node, Kind::Relation).unwrap()
 }
@@ -948,34 +897,6 @@ fn primary_key_method(node: &Node) -> IndexMethod {
     }
 }
 
-pub(crate) struct Partition {
-    pub kind: Kind,
-    pub expression: Node,
-    pub start: usize,
-    pub end: usize,
-    pub count: Option<Node>,
-    pub elements: Option<Node>,
-    pub subpartition: Option<Node>,
-    pub template: bool,
-}
-
-impl Partition {
-    pub fn into_node(self) -> Node {
-        let mut children = vec![Node::new(Kind::PartitionExpression, vec![self.expression])];
-        let count = self.count.map(|count| Node::new(Kind::PartitionCount, vec![count]));
-        if matches!(self.kind, Kind::HashPartition | Kind::KeyPartition) {
-            children.extend(count);
-            children.extend(self.elements);
-            children.extend(self.subpartition);
-        } else {
-            children.extend(self.elements);
-            children.extend(self.subpartition);
-            children.extend(count);
-        }
-        Node::new(self.kind, children).value(u64::from(self.template)).at(self.start, self.end)
-    }
-}
-
 fn subpartition(node: &Node) -> Option<&Node> {
     node.children.iter().find(|child| matches!(child.kind,
         Kind::HashPartition | Kind::KeyPartition | Kind::RangePartition |
@@ -1040,26 +961,6 @@ impl Node {
 
     pub fn has_individual_subpartitions(&self) -> bool {
         !partition_elements(self).is_empty()
-    }
-}
-
-pub(crate) struct PartitionEntry {
-    pub kind: Kind,
-    pub name: Node,
-    pub values: Node,
-    pub engine: Option<Node>,
-    pub subpartitions: Option<Node>,
-}
-
-impl PartitionEntry {
-    pub fn into_node(self) -> Node {
-        let mut children = vec![self.name];
-        if self.values.kind != Kind::Missing {
-            children.push(self.values);
-        }
-        children.extend(self.engine);
-        children.extend(self.subpartitions);
-        Node::new(self.kind, children)
     }
 }
 

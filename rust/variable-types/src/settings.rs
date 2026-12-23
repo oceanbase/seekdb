@@ -92,7 +92,6 @@ const fn validate(entries: &[Definition]) {
 settings! {
     AllowInPlaceTablespaces => allow_in_place_tablespaces: SessionDefault, Bool(false), "allow tablespaces inside the data directory";
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
-    Autocommit => autocommit: SessionDefault, Bool(true), "commit each statement automatically";
     ByteaOutput => bytea_output: SessionDefault, Text(Cow::Borrowed("hex")), "format for bytea output";
     ClientEncoding => client_encoding: SessionDefault, Text(Cow::Borrowed("UTF8")), "client character encoding", report = true;
     ClientMinMessages => client_min_messages: SessionDefault, Text(Cow::Borrowed("notice")), "minimum severity sent to the client";

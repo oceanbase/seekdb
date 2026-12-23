@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::ast::{
-    AliasForm, IndexHintKind, InsertSource,
+    AliasForm, IndexHintKind,
     JoinCondition, JoinKind, ParallelPolicy, SampleMethod, SampleScope, SetOperator,
 };
 pub use crate::ast::{NullPlacement, SortDirection};
@@ -45,7 +45,6 @@ pub enum IdentityOverride {
 pub enum ExplainFormat {
     Postgres(PgExplainOptions),
     Access,
-    Extended,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -592,7 +591,7 @@ impl Node {
             || !self.children.iter().all(|node| {
                 matches!(
                     node.kind,
-                    Kind::WithClause | Kind::FromList | Kind::DeleteTargets | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit
+                    Kind::WithClause | Kind::FromList | Kind::DeleteTargets | Kind::Where
                 ) || is_timeout_hint_clause(node)
             })
         {
@@ -618,7 +617,7 @@ impl Node {
         if self.kind != Kind::Update
             || !self.children.iter().all(|node| {
                 matches!(node.kind,
-                    Kind::WithClause | Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit | Kind::Ignore
+                    Kind::WithClause | Kind::FromList | Kind::AssignList | Kind::Where
                 ) || is_timeout_hint_clause(node)
             })
         {
@@ -636,11 +635,6 @@ impl Node {
                         | Kind::InsertColumns
                         | Kind::InsertRows
                         | Kind::InsertQuery
-                        | Kind::InsertAliasedRows
-                        | Kind::InsertAssignments
-                        | Kind::Replace
-                        | Kind::Ignore
-                        | Kind::DuplicateKeyAssignments
                         | Kind::OnConflictDoNothing
                 ) || is_timeout_hint_clause(child)
             })
@@ -697,35 +691,13 @@ impl Node {
         table.partitions.is_empty().then_some((table, columns))
     }
 
-    pub fn insert_set_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
-        let assignments = child(self, Kind::InsertAssignments)?;
-        Some(assignments.children.iter().map(assignment_pair))
-    }
-
     pub fn on_conflict_do_nothing(&self) -> bool {
         child(self, Kind::OnConflictDoNothing).is_some()
-    }
-
-    pub fn insert_source_kind(&self) -> InsertSource {
-        insert_source(self)
     }
 
     pub fn insert_select(&self) -> Option<&Node> {
         let source = child(self, Kind::InsertQuery)?;
         source.children.first()
-    }
-
-    pub fn insert_duplicate_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
-        let assignments = child(self, Kind::DuplicateKeyAssignments)?;
-        Some(assignments.children.iter().map(assignment_pair))
-    }
-
-    pub fn insert_values_alias(&self) -> Option<DerivedTable<'_>> {
-        let source = child(self, Kind::InsertAliasedRows)?;
-        let [table] = query_sources(&source.children[0]) else {
-            return None;
-        };
-        table.as_derived_table()
     }
 
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
@@ -758,11 +730,6 @@ impl Node {
             snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
             partitions: table_partitions(self),
         })
-    }
-
-    pub fn as_values_rows(&self) -> Option<&[Node]> {
-        let [source] = self.children.as_slice() else { return None };
-        (self.kind == Kind::Table && source.kind == Kind::Values).then(|| values_rows(source))
     }
 
     pub fn as_generator_table(&self) -> Option<GeneratorTable<'_>> {
@@ -952,18 +919,18 @@ impl<'a> Query<'a> {
 
     pub fn has_only_projection_source_filter_limit(self) -> bool {
         self.0.children.iter().all(|node| matches!(
-            node.kind, Kind::ProjectList | Kind::FromList | Kind::Where | Kind::Limit | Kind::CommaLimit | Kind::Hints
+            node.kind, Kind::ProjectList | Kind::FromList | Kind::Where | Kind::Limit | Kind::Hints
         ))
     }
 
     pub fn has_only_approximate_read_clauses(self) -> bool {
         self.is_approximate() && self.0.children.iter().all(|node| matches!(
             node.kind, Kind::ProjectList | Kind::FromList | Kind::Order | Kind::Approximate
-                | Kind::VectorParameters | Kind::Limit | Kind::CommaLimit
+                | Kind::VectorParameters | Kind::Limit
         ))
     }
 
-    pub fn has_only_binding_clauses(self, allow_into: bool) -> bool {
+    pub fn has_only_binding_clauses(self) -> bool {
         self.0.children.iter().all(|node| {
             matches!(
                 node.kind,
@@ -977,7 +944,7 @@ impl<'a> Query<'a> {
                     | Kind::Approximate
                     | Kind::VectorParameters
                     | Kind::Limit
-                    | Kind::CommaLimit
+
                     | Kind::WithClause
                     | Kind::QueryLock
                     | Kind::NamedWindows
@@ -988,16 +955,8 @@ impl<'a> Query<'a> {
                     | Kind::IntersectAll
                     | Kind::ExceptAll
                     | Kind::Except
-            ) || (allow_into && matches!(node.kind,
-                Kind::IntoVariables | Kind::TrailingIntoVariables | Kind::IntoOutfile
-                    | Kind::TrailingIntoOutfile | Kind::IntoDumpfile | Kind::TrailingIntoDumpfile))
+            )
         })
-    }
-
-    pub fn into_variables(self) -> Option<&'a [Node]> {
-        let target = into(self.0)?;
-        matches!(target.kind, Kind::IntoVariables | Kind::TrailingIntoVariables)
-            .then(|| list(target, Kind::IntoVariableList))
     }
 
     pub fn values_list(self) -> bool {
@@ -1052,16 +1011,6 @@ impl<'a> Query<'a> {
             _ if lock.start == lock.end => LockClause::NoWait,
             _ => LockClause::Duration(lock.text.as_str()),
         })
-    }
-
-    pub fn has_into(self) -> bool {
-        into(self.0).is_some()
-    }
-
-    pub fn into_file(self) -> Option<(crate::IntoKind, crate::FileOutputDefinition<'a>)> {
-        let kind = crate::select_into::query_into_kind(self.0);
-        matches!(kind, crate::IntoKind::Outfile | crate::IntoKind::Dumpfile)
-            .then(|| (kind, crate::select_into::file_output_definition(self.0)))
     }
 
     pub fn projections(self) -> impl ExactSizeIterator<Item = Projection<'a>> + 'a {
@@ -1245,15 +1194,6 @@ fn required(node: &Node, kind: Kind) -> &Node {
     child(node, kind).unwrap()
 }
 
-pub(crate) fn explain_statement(explain: &Node) -> &Node {
-    explain.children.last().unwrap()
-}
-pub(crate) fn explain_has_statement_id(explain: &Node) -> bool {
-    child(explain, Kind::ExplainStatementId).is_some()
-}
-pub(crate) fn explain_statement_id(explain: &Node) -> &Node {
-    &required(explain, Kind::ExplainStatementId).children[0]
-}
 pub fn identifier_is_quoted(identifier: &Node) -> bool {
     identifier.value != 0
 }
@@ -1295,19 +1235,13 @@ fn limit(query: &Node) -> Option<&Node> {
     query
         .children
         .iter()
-        .find(|child| matches!(child.kind, Kind::Limit | Kind::CommaLimit))
+        .find(|child| matches!(child.kind, Kind::Limit))
 }
 pub(crate) fn query_has_limit(query: &Node) -> bool {
     limit(query).is_some()
 }
 pub(crate) fn query_limit(query: &Node) -> &Node {
     limit(query).unwrap()
-}
-pub(crate) fn query_has_lock(query: &Node) -> bool {
-    child(query, Kind::QueryLock).is_some()
-}
-pub(crate) fn query_lock(query: &Node) -> &Node {
-    &required(query, Kind::QueryLock).children[0]
 }
 pub(crate) fn query_hints(query: &Node) -> &[Node] {
     list(query, Kind::Hints)
@@ -1331,9 +1265,6 @@ impl Node {
         query_hints(self).iter().find_map(Self::positive_timeout_us)
     }
 }
-pub(crate) fn query_ctes(query: &Node) -> &[Node] {
-    list(query, Kind::WithClause)
-}
 fn set(query: &Node) -> Option<&Node> {
     query.children.iter().find(|child| {
         matches!(
@@ -1356,19 +1287,6 @@ pub(crate) fn query_set_operator(query: &Node) -> SetOperator {
 }
 pub(crate) fn query_set_operands(query: &Node) -> &[Node] {
     set(query).map_or(&[], |set| set.children.as_slice())
-}
-pub(crate) fn into(query: &Node) -> Option<&Node> {
-    query.children.iter().find(|child| {
-        matches!(
-            child.kind,
-            Kind::IntoVariables | Kind::TrailingIntoVariables
-                | Kind::IntoOutfile | Kind::TrailingIntoOutfile
-                | Kind::IntoDumpfile | Kind::TrailingIntoDumpfile
-        )
-    })
-}
-pub(crate) fn query_into_variables(query: &Node) -> &[Node] {
-    into(query).map_or(&[], |into| list(into, Kind::IntoVariableList))
 }
 pub(crate) fn query_approximate(query: &Node) -> bool {
     child(query, Kind::Approximate).is_some()
@@ -1435,14 +1353,14 @@ pub(crate) fn sort_null_placement(sort: &Node) -> NullPlacement {
     }
 }
 pub(crate) fn limit_count(limit: &Node) -> Option<&Node> {
-    let count = &limit.children[usize::from(limit.kind == Kind::CommaLimit)];
+    let count = &limit.children[0];
     (count.kind != Kind::Missing).then_some(count)
 }
 pub(crate) fn limit_has_offset(limit: &Node) -> bool {
     limit.children.len() == 2
 }
 pub(crate) fn limit_offset(limit: &Node) -> &Node {
-    &limit.children[usize::from(limit.kind == Kind::Limit)]
+    &limit.children[1]
 }
 pub(crate) fn cte_name(cte: &Node) -> &Node {
     required(cte, Kind::Ident)
@@ -1468,30 +1386,6 @@ pub(crate) fn insert_target(insert: &Node) -> &Node {
 }
 pub(crate) fn insert_columns(insert: &Node) -> &[Node] {
     list(insert, Kind::InsertColumns)
-}
-pub(crate) fn insert_source(insert: &Node) -> InsertSource {
-    if child(insert, Kind::InsertRows).is_some() {
-        InsertSource::Rows
-    } else if child(insert, Kind::InsertQuery).is_some() {
-        InsertSource::Query
-    } else if child(insert, Kind::InsertAliasedRows).is_some() {
-        InsertSource::AliasedRows
-    } else {
-        InsertSource::Assignments
-    }
-}
-pub(crate) fn insert_query(insert: &Node) -> &Node {
-    &child(insert, Kind::InsertQuery)
-        .unwrap_or_else(|| required(insert, Kind::InsertAliasedRows)).children[0]
-}
-pub(crate) fn insert_rows(insert: &Node) -> &[Node] {
-    list(insert, Kind::InsertRows)
-}
-pub(crate) fn insert_assignments(insert: &Node) -> &[Node] {
-    list(insert, Kind::InsertAssignments)
-}
-pub(crate) fn insert_on_duplicate(insert: &Node) -> &[Node] {
-    list(insert, Kind::DuplicateKeyAssignments)
 }
 pub fn row_elements(row: &Node) -> &[Node] {
     &row.children
@@ -1605,18 +1499,6 @@ pub(crate) fn table_partitions(table: &Node) -> &[Node] {
 pub(crate) fn table_index_hints(table: &Node) -> &[Node] {
     list(table, Kind::TableIndexHints)
 }
-pub(crate) fn table_has_sample(table: &Node) -> bool {
-    child(table, Kind::Sample).is_some()
-}
-pub(crate) fn table_sample(table: &Node) -> &Node {
-    required(table, Kind::Sample)
-}
-pub(crate) fn table_has_snapshot(table: &Node) -> bool {
-    child(table, Kind::Snapshot).is_some()
-}
-pub(crate) fn table_snapshot(table: &Node) -> &Node {
-    &required(table, Kind::Snapshot).children[0]
-}
 pub fn is_table_sample(sample: &Node) -> bool {
     sample.kind == Kind::Sample && sample.value == 1
 }
@@ -1711,9 +1593,6 @@ pub(crate) fn join_predicate(join: &Node) -> &Node {
 }
 pub(crate) fn join_columns(join: &Node) -> &[Node] {
     list(join, Kind::ColumnList)
-}
-pub(crate) fn values_rows(values: &Node) -> &[Node] {
-    list(values, Kind::ValuesRows)
 }
 pub(crate) fn unnest_arguments(table: &Node) -> &[Node] {
     list(table, Kind::ExprList)
@@ -1863,12 +1742,6 @@ pub(crate) fn hint_parallel_degree(hint: &Node) -> &Node {
 pub fn hint_timeout(hint: &Node) -> &Node {
     &hint.children[0]
 }
-pub(crate) fn hint_log_level(hint: &Node) -> &[u8] {
-    hint.children[0].text.as_bytes()
-}
-pub(crate) fn hint_load_batch_size(hint: &Node) -> &Node {
-    &hint.children[0]
-}
 pub(crate) fn hint_index_name(hint: &Node) -> &Node {
     &hint.children[2]
 }
@@ -1896,12 +1769,4 @@ impl Node {
             }
         })
     }
-}
-
-pub(crate) fn hybrid_search_table(table: &Node) -> &Node {
-    &table.children[0]
-}
-
-pub(crate) fn hybrid_search_parameters(table: &Node) -> &Node {
-    &table.children[1]
 }

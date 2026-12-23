@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, UnaryOperand, VariableScope};
+use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, UnaryOperand};
 
 use crate::{ddl, CompileSettings, DdlStatement};
 
@@ -83,7 +83,7 @@ pub(crate) enum Statement<'sql> {
 }
 
 pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
-    parse_with_mode(sql, bounds, settings, settings.sql_mode.parser_mode())
+    parse_postgres(sql, bounds, settings)
 }
 
 pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
@@ -91,7 +91,7 @@ pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileS
 }
 
 pub(crate) fn postgres_mode(settings: CompileSettings) -> parser::SqlMode {
-    parser::SqlMode { postgres: true, ansi_quotes: true, ..settings.sql_mode.parser_mode() }
+    parser::SqlMode { plpgsql: false, no_backslash_escapes: settings.standard_conforming_strings }
 }
 
 pub(crate) fn parse_stored_expression(sql: &str, settings: CompileSettings) -> error::Result<Parsed> {
@@ -122,9 +122,9 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                 ParseMode::Sql,
                 parser::StackBounds { low: bounds.low, high: bounds.high },
             ).map_err(|failure| {
-                let position = if failure.expanded_sql.is_empty() {
+                let position = {
                     let offset = failure.diagnostic.span.start;
-                    if mode.postgres && offset == source.len() {
+                    if offset == source.len() {
                         // Parsing strips trailing whitespace. At EOF the cursor
                         // belongs after that whitespace in the original SQL.
                         let tail = &sql[leading + source.len()..];
@@ -133,11 +133,9 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                     } else {
                         character_position(source, leading, offset)
                     }
-                } else {
-                    None
                 };
                 let span = failure.diagnostic.span;
-                let token = if mode.postgres && position.is_some() {
+                let token = if position.is_some() {
                     source.get(span.start..span.end).map(|s| String::from_utf8_lossy(s).into_owned())
                 } else {
                     None
@@ -281,7 +279,7 @@ impl ParsedStatement<'_> {
         Err(report.into())
     }
 
-    pub fn parameter_count(&self) -> Result<u16, PrepareError> {
+    pub fn parameter_count(&self) -> Result<u16, std::num::TryFromIntError> {
         let ParsedSyntax::Sql(parsed) = &self.syntax else {
             return Ok(0);
         };
@@ -290,10 +288,7 @@ impl ParsedStatement<'_> {
         if parsed.root().prepared_types().is_some() {
             return Ok(0);
         }
-        if parsed.named_parameters() {
-            return Err(PrepareError::Unsupported);
-        }
-        u16::try_from(parsed.parameters()).map_err(|_| PrepareError::TooManyParameters)
+        u16::try_from(parsed.parameters())
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -380,12 +375,6 @@ impl ParsedStatement<'_> {
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum PrepareError {
-    Unsupported,
-    TooManyParameters,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct TableReference<'sql> {
     pub schema: Option<&'sql [u8]>,
@@ -396,12 +385,6 @@ impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
     fn from(table: &parser::query::NamedTable<'sql>) -> Self {
         Self { schema: table.schema.map(Node::as_text), name: table.name.as_text() }
     }
-}
-
-pub(crate) enum RoleActivation {
-    None,
-    Default,
-    All,
 }
 
 #[derive(Clone, Copy)]
@@ -425,20 +408,12 @@ pub(crate) enum SessionCommand<'sql> {
     Execute { name: &'sql [u8], args: &'sql [Node], explain: Option<parser::query::PgExplainOptions> },
     Deallocate(&'sql [u8]),
     DeallocateAll,
-    UseDatabase(&'sql [u8]),
     SetTransaction(parser::TransactionSetting),
     SetTransactionSnapshot(&'sql [u8]),
     SetConstraints { names: Vec<TableReference<'sql>>, deferred: bool },
     Savepoint(SavepointCommand<'sql>),
-    SetGlobalVariables(Vec<VariableAssignment<'sql>>),
     AlterSystem(Vec<VariableAssignment<'sql>>),
-    ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
-    SetRole(RoleActivation),
     Identity { local: bool, authorization: bool, name: Option<&'sql [u8]> },
-    SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
-    SetVariable(Option<VariableAssignment<'sql>>),
-    ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
-    ShowWarnings(parser::ShowWarnings),
 }
 
 pub(crate) struct VariableAssignment<'sql> {
@@ -447,18 +422,12 @@ pub(crate) struct VariableAssignment<'sql> {
 }
 
 pub(crate) enum VariableValue<'sql> {
-    Reference(&'sql [u8], VariableScope),
     Default,
     Null,
     Integer(i128),
     Decimal { text: &'sql [u8], negative: bool },
     Text(&'sql [u8]),
     Invalid,
-}
-
-pub(crate) struct VariableProjection<'sql> {
-    pub value: Option<(&'sql [u8], VariableScope)>,
-    pub name: Option<&'sql [u8]>,
 }
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
@@ -503,9 +472,6 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
             SessionCommand::Deallocate(root.as_text())
         });
     }
-    if let Some(database) = root.use_database() {
-        return Some(SessionCommand::UseDatabase(database));
-    }
     if let Some((targets, deferred)) = root.constraint_settings() {
         return Some(SessionCommand::SetConstraints { names: ddl::target_names(targets), deferred });
     }
@@ -521,99 +487,20 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     if let Some(point) = point {
         return Some(SessionCommand::Savepoint(point));
     }
-    if let Some(show) = root.show_warnings() {
-        return Some(SessionCommand::ShowWarnings(show));
-    }
-    if let Some((charset, collation)) = parser::set_names(root) {
-        return Some(SessionCommand::SetNames { charset, collation });
-    }
-    if let Some((scope, like)) = root.variables_filter() {
-        return Some(SessionCommand::ShowVariables { scope, like });
-    }
     if let Some(assignments) = root.configuration() {
         let changes = assignments.map(|assignment| {
             let value = match assignment.action {
                 parser::ConfigurationAction::Reset => VariableValue::Default,
-                parser::ConfigurationAction::Set { value, .. } => variable_value(value),
+                parser::ConfigurationAction::Set { value } => variable_value(value),
             };
             VariableAssignment { name: assignment.name, value }
         });
         return Some(SessionCommand::AlterSystem(changes.collect()));
     }
-    if root.kind() == NodeKind::VariableSet {
-        let assignments = parser::setting_assignments(root);
-        if assignments.first().is_some_and(|first| parser::setting_scope(first) == VariableScope::Global) {
-            let global = assignments.iter().map(|assignment| {
-                if parser::setting_scope(assignment) == VariableScope::Session {
-                    return None;
-                }
-                variable_assignment(assignment)
-            }).collect::<Option<Vec<_>>>();
-            return Some(global.map_or(SessionCommand::SetVariable(None), SessionCommand::SetGlobalVariables));
-        }
-        let single = match assignments {
-            [assignment] => variable_assignment(assignment),
-            _ => None,
-        };
-        return Some(SessionCommand::SetVariable(single));
-    }
-    if let Some(role) = root.role_activation().filter(|role| role.session_only) {
-        let activation = match role.selection {
-            RoleSelection::None => RoleActivation::None,
-            RoleSelection::Default => RoleActivation::Default,
-            RoleSelection::All => RoleActivation::All,
-            _ => return None,
-        };
-        return Some(SessionCommand::SetRole(activation));
-    }
-    let query = root.as_query()?;
-    if !query.has_only_projection_source_filter_limit()
-        || !query.sources().is_empty()
-        || query.filter().is_some()
-        || !query.projections().any(|projection| {
-            let expression = projection.expression().as_node();
-            expression.kind() == NodeKind::SystemVariable
-        })
-    {
-        return None;
-    }
-    let projections = query.projections().map(|projection| {
-        let expression = projection.expression().as_node();
-        let value = if expression.kind() == NodeKind::SystemVariable {
-            let name = parser::expression::variable_name(expression).as_bytes();
-            Some((name, parser::expression::variable_scope(expression)))
-        } else {
-            None
-        };
-        let span = expression.span();
-        let name = projection.alias().map(Node::as_text)
-            .or_else(|| sql.get(span.start..span.end));
-        VariableProjection { value, name }
-    }).collect();
-    let has_row = if let Some(limit) = query.limit() {
-        let integer = |node: &Node| node.literal()
-            .filter(|literal| matches!(literal.kind, LiteralKind::Integer | LiteralKind::Unsigned))
-            .map(|literal| literal.integer);
-        limit.count.map_or(Some(1), integer).zip(limit.offset.map_or(Some(0), integer))
-            .map(|(count, offset)| count != 0 && offset == 0)
-    } else {
-        Some(true)
-    };
-    Some(SessionCommand::ReadVariables { projections, has_row })
-}
-
-fn variable_assignment(assignment: &Node) -> Option<VariableAssignment<'_>> {
-    let (target, value) = parser::setting_target_value(assignment)?;
-    if target.kind() == NodeKind::UserVariable {
-        return None;
-    }
-    Some(VariableAssignment { name: target.as_text(), value: variable_value(value) })
+    None
 }
 
 fn variable_value(node: &Node) -> VariableValue<'_> {
-    if node.kind() == NodeKind::SystemVariable {
-        return VariableValue::Reference(node.as_text(), parser::expression::variable_scope(node));
-    }
     if node.kind() == NodeKind::Default {
         return VariableValue::Default;
     }

@@ -91,7 +91,7 @@ impl ViewDefinitions {
             Entry::Vacant(entry) => {
                 let bounds = StackBounds { low: self.bounds.low, high: self.bounds.high };
                 let parsed = parser::parse(&view.definition, self.mode, ParseMode::Sql, bounds).ok()?;
-                if parsed.parameters() != 0 || parsed.is_pl() {
+                if parsed.parameters() != 0 {
                     return None;
                 }
                 Rc::as_ptr(entry.insert(Rc::new(StoredDefinition { sql: view.definition, parsed })))
@@ -106,7 +106,7 @@ impl ViewDefinitions {
     fn parse_generated(&self, sql: Vec<u8>) -> Option<(&Node, &[u8])> {
         let bounds = StackBounds { low: self.bounds.low, high: self.bounds.high };
         let parsed = parser::parse(&sql, self.mode, ParseMode::Sql, bounds).ok()?;
-        if parsed.parameters() != 0 || parsed.is_pl() {
+        if parsed.parameters() != 0 {
             return None;
         }
         let definition = Box::new(StoredDefinition { sql, parsed });
@@ -190,9 +190,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     let ancestor = ViewAncestor { id: table.id, parent: frame.view.ancestor };
     let context = BindingContext {
         default_schema: &table.schema,
-        allow_into: false,
         allow_found_rows: false,
-        allow_inserted_values: false,
         values_target: &[],
         order_parameter: OrderParameter::Unsupported,
         ..context

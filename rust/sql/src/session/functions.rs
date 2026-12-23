@@ -1316,7 +1316,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     settings.assign(key, change, true, true);
                 } else if matches!(
                     key,
-                    Key::TransactionIsolation | Key::TransactionReadOnly | Key::Autocommit
+                    Key::TransactionIsolation | Key::TransactionReadOnly
                 ) {
                     let snapshot = self.config.get_or_init(|| self.session.config.snapshot());
                     let current = Session::effective_parameter(

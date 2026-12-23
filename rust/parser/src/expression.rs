@@ -15,8 +15,8 @@
 use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
     FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
-    JsonScalars, JsonWrapper, LiteralKind, MembershipSource, OdbcAction, TypeName,
-    TypeSyntax, UnaryOperator, VariableScope, VectorMetric,
+    JsonScalars, JsonWrapper, LiteralKind, MembershipSource, TypeName,
+    TypeSyntax, UnaryOperator, VectorMetric,
 };
 use crate::node::{Kind, Node};
 use crate::query::{child, list};
@@ -64,19 +64,6 @@ pub enum CollectionChildren<'a> {
 }
 
 impl Node {
-    pub(crate) fn odbc_escape(action: &str, operand: Self, start: usize, end: usize) -> Result<Self, &'static str> {
-        let action = if action.eq_ignore_ascii_case("d") {
-            OdbcAction::Date
-        } else if action.eq_ignore_ascii_case("t") {
-            OdbcAction::Time
-        } else if action.eq_ignore_ascii_case("ts") {
-            OdbcAction::Timestamp
-        } else {
-            OdbcAction::Expression
-        };
-        Self::new(Kind::OdbcEscape, vec![operand]).value(action as u64).expression(start, end)
-    }
-
     pub fn as_binary(&self) -> Option<Binary<'_>> {
         (self.kind == Kind::Binary).then_some(Binary(self))
     }
@@ -333,20 +320,6 @@ pub(crate) fn is_call_expression(expression: &Node) -> bool {
 }
 
 impl Node {
-    pub fn inserted_value_column(&self) -> Option<&Node> {
-        let expression = self.unparenthesized();
-        if expression.kind != Kind::Function
-            || !is_call_expression(expression)
-            || !call_qualifiers(expression).is_empty()
-            || !call_name(expression).eq_ignore_ascii_case("values")
-        {
-            return None;
-        }
-        let [column] = call_arguments(expression) else {
-            return None;
-        };
-        (column.kind == Kind::Column).then_some(column)
-    }
 }
 pub fn call_name(call: &Node) -> &str {
     if let Some(name) = child(call, Kind::CallName) {
@@ -628,13 +601,6 @@ impl Node {
 pub(crate) fn aggregate_order(aggregate: &Node) -> &[Node] {
     list(aggregate, Kind::Order)
 }
-pub(crate) fn aggregate_has_separator(aggregate: &Node) -> bool {
-    child(aggregate, Kind::Separator).is_some()
-}
-pub(crate) fn aggregate_separator(aggregate: &Node) -> &Node {
-    &child(aggregate, Kind::Separator).unwrap().children[0]
-}
-
 pub struct CaseExpression<'a>(&'a Node);
 
 impl Node {
@@ -897,10 +863,6 @@ impl Node {
         Some((argument, integer))
     }
 
-    pub(crate) fn decimal_cast_argument(&self) -> Option<&Node> {
-        let (argument, target) = self.cast_parts()?;
-        (target.name == TypeName::Decimal).then_some(argument)
-    }
 }
 
 pub(crate) fn collation_argument(expression: &Node) -> &Node {
@@ -1074,27 +1036,6 @@ impl Node {
             }
         })
     }
-}
-pub fn variable_name(expression: &Node) -> &str {
-    if matches!(
-        expression.kind,
-        Kind::GetUserVariable | Kind::UserAssignment
-    ) {
-        expression.children[0].text.as_str()
-    } else {
-        expression.text.as_str()
-    }
-}
-pub fn variable_scope(expression: &Node) -> VariableScope {
-    match expression.value {
-        0 => VariableScope::Default,
-        1 => VariableScope::Global,
-        2 => VariableScope::Session,
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn variable_assignment_value(expression: &Node) -> &Node {
-    &expression.children[1]
 }
 pub fn named_argument_name(argument: &Node) -> &Node {
     let mut name = &argument.children[0];
@@ -1452,25 +1393,6 @@ pub fn json_options(expression: &Node) -> JsonOptions {
         options.on_error = response(values[2].value, false);
     }
     options
-}
-pub(crate) fn json_error_clause(expression: &Node) -> &Node {
-    match expression.kind {
-        Kind::JsonQuery => &expression.children[9],
-        Kind::JsonValue => &expression.children[7],
-        Kind::JsonColumn => &expression.children[4].children[2],
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn json_empty_clause(expression: &Node) -> &Node {
-    match expression.kind {
-        Kind::JsonQuery => &expression.children[10],
-        Kind::JsonValue => &expression.children[5],
-        Kind::JsonColumn => &expression.children[4].children[0],
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn json_mismatch_clause(expression: &Node) -> &Node {
-    &expression.children[11]
 }
 pub fn json_error_default(expression: &Node) -> &Node {
     if expression.kind == Kind::JsonColumn {
