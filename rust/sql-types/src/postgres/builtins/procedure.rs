@@ -231,8 +231,8 @@ macro_rules! builtin_procedures {
             RPAD_TEXT_INT4_TEXT = 874: rpad(TEXT, INT4, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Rpad);
             LPAD_TEXT_INT4 = 879: lpad(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Lpad);
             RPAD_TEXT_INT4 = 880: rpad(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Rpad);
-            LEFT = 3060: left(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Left);
-            RIGHT = 3061: right(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Right);
+            LEFT = 3060: left(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(left_text);
+            RIGHT = 3061: right(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(right_text);
             REGEXP_COUNT_TEXT_TEXT = 6254: regexp_count(TEXT, TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);
             REGEXP_COUNT_TEXT_TEXT_INT4 = 6255: regexp_count(TEXT, TEXT, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);
             REGEXP_COUNT_TEXT_TEXT_INT4_TEXT = 6256: regexp_count(TEXT, TEXT, INT4, TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);

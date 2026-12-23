@@ -199,8 +199,6 @@ pub enum SessionFunction {
     ParseIdent,
     StringToArray,
     StringToTable,
-    Left,
-    Right,
     Repeat,
     Lpad,
     Rpad,

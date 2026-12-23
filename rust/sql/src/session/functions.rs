@@ -755,14 +755,6 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 let fill = rest.first().map(text_arg).transpose()?.unwrap_or(" ");
                 pad_text(text_arg(value)?, width.max(0) as usize, fill, function == Lpad)
             }
-            (Left | Right, [value, count]) => {
-                let input = text_arg(value)?;
-                let n = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                let width = input.chars().count();
-                let take = if n < 0 { width.saturating_sub(n.unsigned_abs() as usize) } else { width.min(n as usize) };
-                let start = if function == Right { width - take } else { 0 };
-                Ok(text(input.chars().skip(start).take(take).collect::<String>()))
-            }
             (op @ (JsonbSet | JsonbInsert | JsonbSetLax | JsonbDeletePath), args) => json::edit_path(op, args),
             (JsonbDeleteIndex, [document, index]) => {
                 let index = index.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
