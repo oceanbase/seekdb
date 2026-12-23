@@ -16,3 +16,7 @@ explain(analyze,verbose,costs off,timing off,buffers off,summary off) update sam
 select * from sample;
 rollback;
 select * from sample;
+drop table sample;
+drop domain points;
+drop domain point_d;
+drop type coordinates;
