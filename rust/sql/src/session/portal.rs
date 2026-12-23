@@ -34,6 +34,7 @@ struct Entry {
     id: u64,
     info: super::cursor::Info,
     pinned: bool,
+    opening: bool,
     data: Option<Rows>,
 }
 
@@ -162,6 +163,7 @@ impl Portals {
                 id,
                 info,
                 pinned,
+                opening: true,
                 data: Some(data),
             },
         );
@@ -209,6 +211,7 @@ impl Portals {
             .get_mut(name)
             .filter(|entry| entry.id == id)
             .ok_or_else(|| missing(name))?;
+        entry.opening = false;
         entry.data = Some(rows);
         result
     }
@@ -216,6 +219,12 @@ impl Portals {
     pub(super) fn close(&self, name: &str, automatic: bool) -> error::Result<()> {
         let mut entries = self.entries.borrow_mut();
         let entry = entries.get(name).ok_or_else(|| missing(name))?;
+        if entry.opening && !automatic {
+            return Err(Diagnostic::error(
+                SqlState::INVALID_CURSOR_STATE,
+                format!(r#"cannot drop portal "{name}" while it is being set up"#),
+            ).into());
+        }
         if entry.pinned && !automatic {
             return Err(Diagnostic::error(
                 SqlState::INVALID_CURSOR_STATE,

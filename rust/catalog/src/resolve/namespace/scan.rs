@@ -185,6 +185,17 @@ impl ScanSource {
         matches!(&self.root, Root::Columns(data) if data.0.relkind == "p")
     }
 
+    /// Physical slot of a single, naturally ordered range key.
+    pub fn range_key_slot(&self, resolver: Resolver<'_, '_>) -> Result<Option<usize>> {
+        let Root::Columns(data) = &self.root else { return Ok(None) };
+        if !self.is_partitioned() { return Ok(None); }
+        let reader = resolver.reader;
+        if self.db != reader.db || self.version != reader.snapshot.version() {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
+        Ok(reader.partition_map(&data.0, &data.1)?.ordered_slot())
+    }
+
     pub fn open(
         self,
         resolver: Resolver<'_, '_>,

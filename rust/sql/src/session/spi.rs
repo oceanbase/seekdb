@@ -120,10 +120,74 @@ pub(super) fn prepare_select(
     super::compile_read(access, query, mode)
 }
 
+// Each execution owns its startup values. Do not pull a row at OPEN:
+// projection, volatile predicates, and row locks still belong to FETCH.
+#[derive(Default)]
+pub(super) struct CursorBounds(Vec<std::sync::Arc<scalar::PhysicalExpr>>);
+
+impl CursorBounds {
+    fn bind(
+        &mut self,
+        select: &mut crate::select::AnalyzedSelect<'_, &Access<'_>>,
+        resolver: catalog::Resolver<'_, '_>,
+        parameters: usize,
+    ) -> error::Result<()> {
+        use query::{BoundParameter, ColumnRef, Expr, Predicate, RangeTableEntry};
+        fn depends_on_row(expr: &Expr) -> bool {
+            matches!(expr, Expr::Column(_) | Expr::Subquery { .. }) || expr.any_child(depends_on_row)
+        }
+        let [RangeTableEntry::Table(range)] = select.query.relations.as_slice() else { return Ok(()) };
+        if range.only || select.query.filter.is_empty() { return Ok(()); }
+        let Some(table) = select.single_base_table() else { return Ok(()) };
+        let crate::rows::Source::Stored(source, ..) = &table.handle else { return Ok(()) };
+        let Some(slot) = source.range_key_slot(resolver)? else { return Ok(()) };
+        let key = *table.slots.get(slot).ok_or_else(sql_error::invalid_row)?;
+        for test in &mut select.query.filter {
+            let Predicate::Compare { operator, left, right, .. } = test else { continue };
+            if codegen::key_comparison(*operator).is_none() { continue; }
+            let (var, bound) = match (left, right) {
+                (Expr::Column(ColumnRef::Column(v)), bound)
+                | (bound, Expr::Column(ColumnRef::Column(v))) => (v, bound),
+                _ => continue,
+            };
+            if var.catalog_id() != Some(query::CatalogColumnId(key))
+                || depends_on_row(bound) || bound.is_volatile()
+                || !bound.exceeds_volatility(Volatility::Immutable)
+                || bound.contains_aggregate() || bound.contains_window()
+                || bound.contains_set_returning_call()
+            {
+                continue;
+            }
+            let Some(ty) = bound.try_return_type().filter(|ty| ty.is_signed_integer()) else { continue };
+            let program = codegen::session_expression(bound, &[])?;
+            *bound = Expr::Parameter(BoundParameter::Value {
+                index: parameters + self.0.len(),
+                parameter_type: ty.clone(),
+            });
+            self.0.push(program);
+        }
+        Ok(())
+    }
+
+    pub(super) fn initialize(&self, spi: &Spi<'_>, values: &mut Vec<ScalarValue>) -> error::Result<()> {
+        if self.0.is_empty() { return Ok(()); }
+        spi.evaluate(|eval| {
+            for program in &self.0 {
+                values.push(program.evaluate_with_values(&[], values, eval)?);
+            }
+            Ok(())
+        })
+    }
+}
+
 pub(super) enum Purpose<'a> {
     Query,
     ReturnQuery,
-    Cursor(Option<&'a mut Option<catalog::RelationVersion>>),
+    Cursor {
+        locator: Option<&'a mut Option<catalog::RelationVersion>>,
+        bounds: &'a mut CursorBounds,
+        parameters: usize,
+    },
     Expression(&'a mut bool),
 }
 
@@ -159,7 +223,7 @@ pub(super) fn prepare(
             query,
             explain: None,
         } => query,
-        crate::Statement::Write(write) if matches!(purpose, Purpose::Cursor(_)) => {
+        crate::Statement::Write(write) if matches!(purpose, Purpose::Cursor { .. }) => {
             validate_cursor_write(access, write, mode, parsed)?;
             return Ok(None);
         }
@@ -174,8 +238,11 @@ pub(super) fn prepare(
         || Ok(access),
     )
     .map_err(|err| parsed.locate(err))?;
-    if let Purpose::Cursor(Some(locator)) = purpose {
-        *locator = analyzed.cursor_locator()?;
+    if let Purpose::Cursor { locator, bounds, parameters } = purpose {
+        if let Some(locator) = locator {
+            *locator = analyzed.cursor_locator()?;
+        }
+        bounds.bind(&mut analyzed, resolver, parameters)?;
     } else if let Purpose::Expression(constant) = purpose {
         // Only a constant can fail during PG's planning-time expression evaluation.
         *constant = matches!(mode, Parameters::Simple)
