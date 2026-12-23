@@ -666,7 +666,7 @@ impl Session {
                 if copy.options.binary {
                     binary::write_row(schema, &row, output)?;
                 } else if copy.options.json {
-                    let access = match names.0 {
+                    let access = match names.labels {
                         Some(super::Labels::Live(_, access)) => Some(access),
                         _ => None,
                     };

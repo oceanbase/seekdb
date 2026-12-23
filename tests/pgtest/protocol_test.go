@@ -2011,3 +2011,31 @@ func TestDiscardAll(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBinaryCursor(t *testing.T) {
+	ctx, c := connect(t)
+	for _, sql := range []string{"begin", "declare bc binary scroll cursor with hold for select 42::int4 as n", "commit"} {
+		if _, err := c.Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := c.Exec(ctx, "select is_binary, is_holdable, is_scrollable from pg_cursors where name='bc'").ReadAll()
+	if err != nil || len(rows) != 1 || len(rows[0].Rows) != 1 || string(bytes.Join(rows[0].Rows[0], nil)) != "ttt" {
+		t.Fatalf("cursor metadata: %v %v", rows, err)
+	}
+	rows, err = c.Exec(ctx, "fetch next from bc").ReadAll()
+	if err != nil || len(rows) != 1 || rows[0].CommandTag.String() != "FETCH 1" ||
+		len(rows[0].FieldDescriptions) != 1 || rows[0].FieldDescriptions[0].Format != 1 ||
+		len(rows[0].Rows) != 1 || !bytes.Equal(rows[0].Rows[0][0], []byte{0, 0, 0, 42}) {
+		t.Fatalf("binary FETCH: %v %v", rows, err)
+	}
+	rows, err = c.Exec(ctx, "fetch next from bc").ReadAll()
+	if err != nil || len(rows) != 1 || rows[0].CommandTag.String() != "FETCH 0" || len(rows[0].Rows) != 0 {
+		t.Fatalf("empty FETCH: %v %v", rows, err)
+	}
+	// Bind result formats take precedence over DECLARE BINARY.
+	text := c.ExecParams(ctx, "fetch first from bc", nil, nil, nil, []int16{0}).Read()
+	if text.Err != nil || len(text.Rows) != 1 || string(text.Rows[0][0]) != "42" || text.FieldDescriptions[0].Format != 0 {
+		t.Fatalf("text Bind on binary cursor: %v", text)
+	}
+}

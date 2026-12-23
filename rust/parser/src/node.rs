@@ -1027,12 +1027,18 @@ impl Node {
 
     pub(crate) const CURSOR_HOLD: u64 = 4;
 
+    pub(crate) const CURSOR_BINARY: u64 = 8;
+
+    pub fn cursor_binary(&self) -> bool {
+        self.kind == Kind::PgDeclareCursor && self.value & Self::CURSOR_BINARY != 0
+    }
+
     pub fn cursor_hold(&self) -> bool {
         self.kind == Kind::PgDeclareCursor && self.value & Self::CURSOR_HOLD != 0
     }
 
     pub fn cursor_scroll(&self) -> Option<bool> {
-        let scroll = self.value & !Self::CURSOR_HOLD;
+        let scroll = self.value & !(Self::CURSOR_HOLD | Self::CURSOR_BINARY);
         (self.kind == Kind::PgDeclareCursor && scroll != 0).then_some(scroll == 1)
     }
 

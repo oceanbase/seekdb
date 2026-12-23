@@ -54,6 +54,7 @@ pub(super) struct Cursor {
     // Zero is before the first row, len + 1 is after the last row.
     at: usize,
     scroll: bool,
+    binary: bool,
     position: Option<Position>,
     command_mark: usize,
     command_source: Option<(engine::TabletId, Vec<usize>)>,
@@ -143,10 +144,10 @@ impl Info {
         Ok(Self { statement: std::str::from_utf8(source)?.to_owned(), created })
     }
 
-    pub(super) fn row(&self, name: &str, scroll: bool, hold: bool) -> Vec<ScalarValue> {
+    pub(super) fn row(&self, name: &str, scroll: bool, hold: bool, binary: bool) -> Vec<ScalarValue> {
         use crate::system_view::text;
         vec![
-            text(name), text(&self.statement), ScalarValue::boolean(hold), ScalarValue::boolean(false),
+            text(name), text(&self.statement), ScalarValue::boolean(hold), ScalarValue::boolean(binary),
             ScalarValue::boolean(scroll), ScalarValue::bigint(self.created),
         ]
     }
@@ -314,7 +315,8 @@ impl View<'_> {
     pub(crate) fn rows(&self) -> Vec<Vec<ScalarValue>> {
         let mut rows = self.sql.borrow().entries.iter().map(|(name, portal)| {
             portal.info.row(name, portal.cursor().is_some_and(|cursor| cursor.scroll),
-                portal.cursor().is_some_and(|cursor| cursor.retention != Retention::Transaction))
+                portal.cursor().is_some_and(|cursor| cursor.retention != Retention::Transaction),
+                portal.cursor().is_some_and(|cursor| cursor.binary))
         }).collect();
         self.procedural.append_rows(&mut rows);
         rows
@@ -397,6 +399,7 @@ impl Session {
             if implicit { self.begin()?; }
             let result = self.activity.cursors.get_mut().begin(name, source).and_then(|()| {
                 let cursor = self.declare_cursor(node, source, command.cursor_scroll()).map(|mut cursor| {
+                    cursor.binary = command.cursor_binary();
                     if command.cursor_hold() { cursor.retention = Retention::OnCommit; }
                     cursor
                 });
@@ -424,8 +427,9 @@ impl Session {
                 let view = commands.cursor_view(cursor.command_mark);
                 Cursor::resolve_commands(&mut rows, *tablet, slots, view.as_ref().unwrap_or(&commands))?;
             }
-            emit(&cursor.columns, rows, ObjectNames(None))?;
-            Ok(Reply::Rows)
+            let count = rows.len() as u64;
+            emit(&cursor.columns, rows, ObjectNames { labels: None, binary_cursor: cursor.binary })?;
+            Ok(Reply::Command("FETCH", Some(count)))
         } else {
             self.activity.cursors.get_mut().close(name)?;
             if name.is_empty() { self.portals.rollback(0); }
@@ -569,7 +573,7 @@ impl Session {
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, position, command_mark: self.commands.borrow().mark(), command_source, current: None }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, position, command_mark: self.commands.borrow().mark(), command_source, current: None }
     }
 
     fn buffer_limit(&self) -> error::Result<usize> {
@@ -601,8 +605,10 @@ impl Session {
                 let plan = super::compile_read(&view, query, super::Parameters::Simple)?;
                 let columns = plan.columns().to_vec();
                 let read = PendingRead { plan, bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
-                Ok(self.ready_cursor(node, command.cursor_scroll(), tracked,
-                    Some(Box::new(read)), columns, Vec::new()))
+                let mut cursor = self.ready_cursor(node, command.cursor_scroll(), tracked,
+                    Some(Box::new(read)), columns, Vec::new());
+                cursor.binary = command.cursor_binary();
+                Ok(cursor)
             })();
             self.activity.cursors.borrow_mut().finish(name, result)?;
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {

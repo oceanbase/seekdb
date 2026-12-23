@@ -1492,7 +1492,7 @@ impl Session {
         })?;
         self.publish_settings(result.settings);
         if let Some((columns, rows)) = result.returned {
-            emit(&columns, rows, super::ObjectNames(Some(super::Labels::Saved(&labels))))?;
+            emit(&columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
         }
         Ok((result.reply, notices))
     }

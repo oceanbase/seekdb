@@ -63,7 +63,19 @@ use point_reads::PointReads;
 
 /// Resolves symbolic PostgreSQL output using the statement's snapshot.
 #[derive(Clone, Copy)]
-pub struct ObjectNames<'a>(Option<Labels<'a>>);
+pub struct ObjectNames<'a> {
+    labels: Option<Labels<'a>>,
+    binary_cursor: bool,
+}
+
+impl<'a> ObjectNames<'a> {
+    fn new(labels: Option<Labels<'a>>) -> Self {
+        Self { labels, binary_cursor: false }
+    }
+
+    /// A binary SQL cursor supplies the default for simple-query FETCH.
+    pub fn binary_cursor(self) -> bool { self.binary_cursor }
+}
 
 #[derive(Default)]
 struct SavedLabels {
@@ -98,7 +110,7 @@ impl ObjectNames<'_> {
             return Ok(fields.iter().map(|(_, ty)| ty.base_type().oid()).collect());
         }
         if !ty.is_composite() { return Ok(Vec::new()); }
-        match self.0 {
+        match self.labels {
             Some(Labels::Live(_, access)) => record_output_types(access, ty.oid()),
             Some(Labels::Saved(saved)) => Ok(saved.records.get(&ty.oid()).cloned().unwrap_or_default()),
             None => Ok(Vec::new()),
@@ -107,12 +119,12 @@ impl ObjectNames<'_> {
 
     fn output_function(self, ty: &SqlType) -> error::Result<Option<catalog::TypeIo>> {
         if ty.native_size().is_none() { return Ok(None); }
-        let Some(Labels::Live(_, access)) = self.0 else { return Err(sql_error::unsupported()) };
+        let Some(Labels::Live(_, access)) = self.labels else { return Err(sql_error::unsupported()) };
         Ok(access.resolver()?.type_io(ty, false)?)
     }
 
     fn render_native(self, routine: &catalog::TypeIo, bytes: &[u8]) -> error::Result<Vec<u8>> {
-        let Some(Labels::Live(session, access)) = self.0 else { return Err(sql_error::unsupported()) };
+        let Some(Labels::Live(session, access)) = self.labels else { return Err(sql_error::unsupported()) };
         session.type_io(access.owner, routine, Some(bytes))
     }
 
@@ -124,12 +136,12 @@ impl ObjectNames<'_> {
     pub fn label(self, kind: Oid, id: u32) -> error::Result<String> {
         // Materialized RETURNING rows can outlive the statement snapshot.
         // Built-in type names do not require a catalog lookup.
-        if kind == Oid::REGTYPE && self.0.is_none() {
+        if kind == Oid::REGTYPE && self.labels.is_none() {
             if let Some(ty) = Oid(id).as_builtin() {
                 return Ok(ty.display_name().into());
             }
         }
-        match self.0.ok_or_else(sql_error::invalid_row)? {
+        match self.labels.ok_or_else(sql_error::invalid_row)? {
             Labels::Live(_, access) => Ok(access.resolver()?.object_name(kind, catalog::Oid(id))?),
             Labels::Saved(map) => map.objects.get(&(kind, id)).cloned().ok_or_else(sql_error::invalid_row),
         }
@@ -1279,7 +1291,7 @@ impl Session {
                     let labels = write::returning_labels(access, Some(&rows))?;
                     Ok((rows, labels))
                 }).map_err(|err| parsed.locate(err))?;
-                emit(&columns, rows, ObjectNames(Some(Labels::Saved(&labels))))?;
+                emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
                 Ok(Reply::Rows)
             }
             Statement::Select {
@@ -1380,7 +1392,7 @@ impl Session {
             pending.append(checks.into_inner());
             Ok((output, labels))
         })?;
-        emit(&columns, rows, ObjectNames(Some(Labels::Saved(&labels))))?;
+        emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
         Ok(Reply::Rows)
     }
 
@@ -1402,7 +1414,7 @@ impl Session {
             let mode = parallel::Mode::for_plan(access, plan);
             functions.run_read(plan, parameters, control, mode, |batch| {
                 let output = functions.output_columns(columns, &batch)?;
-                emit(&output, batch, ObjectNames(Some(Labels::Live(session, access))))
+                emit(&output, batch, ObjectNames::new(Some(Labels::Live(session, access))))
             })?;
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };
@@ -1436,7 +1448,7 @@ impl Session {
             if let Some(_locks) = if requires_owner { None } else { access.snapshot.try_statement_locks(reads.take().into_keys())? } {
                 self.next = TransactionOverrides::default();
                 let (columns, changes) = run(self, &access, execution?)?;
-                emit(&columns, Vec::new(), ObjectNames(None))?;
+                emit(&columns, Vec::new(), ObjectNames::new(None))?;
                 self.publish_read(changes, control)?;
                 return Ok(Reply::Rows);
             }
@@ -1455,7 +1467,7 @@ impl Session {
         if !implicit {
             self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
         }
-        emit(&columns, Vec::new(), ObjectNames(None))?;
+        emit(&columns, Vec::new(), ObjectNames::new(None))?;
         self.publish_read(changes, control)?;
         Ok(Reply::Rows)
     }
@@ -1670,7 +1682,7 @@ impl Session {
         (columns, rows): QueryRows,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        emit(&columns, rows, ObjectNames(None))?;
+        emit(&columns, rows, ObjectNames::new(None))?;
         Ok(Reply::Rows)
     }
 

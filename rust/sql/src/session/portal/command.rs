@@ -83,10 +83,10 @@ impl Session {
                             break;
                         }
                         let row = rows.current().ok_or_else(sql_error::invalid_row)?;
-                        emit(&rows.columns, vec![row[..rows.columns.len()].to_vec()], ObjectNames(Some(crate::session::Labels::Live(self, &access))))?;
+                        emit(&rows.columns, vec![row[..rows.columns.len()].to_vec()], ObjectNames::new(Some(crate::session::Labels::Live(self, &access))))?;
                         fetched += 1;
                     }
-                    emit(&rows.columns, Vec::new(), ObjectNames(None))?;
+                    emit(&rows.columns, Vec::new(), ObjectNames::new(None))?;
                     Ok(Reply::Command("FETCH", Some(fetched)))
                 })?;
                 self.publish_read(settings.into_inner(), control)?;

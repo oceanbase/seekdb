@@ -73,7 +73,7 @@ fn busy(name: &str) -> error::Error {
 impl Portals {
     pub(super) fn append_rows(&self, rows: &mut Vec<Row>) {
         rows.extend(self.entries.borrow().iter().map(|(name, entry)| {
-            entry.info.row(name, entry.data.as_ref().is_some_and(|data| data.scroll), false)
+            entry.info.row(name, entry.data.as_ref().is_some_and(|data| data.scroll), false, false)
         }));
     }
 
