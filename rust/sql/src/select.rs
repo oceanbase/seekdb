@@ -153,8 +153,9 @@ fn plan_conditional_constants(expr: &query::Expr, params: &[ScalarValue]) -> err
         }
         _ => return Ok(()),
     };
-    // A constant simple selector is handled by the normal comparison evaluator.
-    if case.operand.as_ref().is_some_and(|v| !v.depends_on_row()) {
+    // Only a constant selector can eliminate arms before planning their
+    // results. Row-independent stable or volatile calls still run at execution.
+    if case.operand.as_ref().is_some_and(|v| !v.depends_on_row() && v.is_immutable()) {
         return Ok(());
     }
     for [condition, result] in &case.arms {

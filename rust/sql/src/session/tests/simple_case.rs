@@ -47,13 +47,23 @@ fn simple_case_reuses_the_selector_and_stops_at_the_first_match() {
     );
     assert_eq!(
         run("SELECT CASE set_config('application_name', current_setting('application_name') || 'x', false)
-                    WHEN 'no' THEN 1/0 WHEN 'x' THEN 1 ELSE 1/0 END"),
+                    WHEN 'no' THEN 1 / (length(current_setting('application_name')) - 1)
+                    WHEN 'x' THEN 1 ELSE 1 / (length(current_setting('application_name')) - 1) END"),
         [vec![ScalarValue::integer(1)]]
     );
     assert_eq!(
         run("SELECT current_setting('application_name')"),
         [vec![text("x")]]
     );
+    // A nonconstant selector cannot discard the other arms at plan
+    // time. An immutable error there precedes the selector's side effect.
+    let error = query(
+        &mut session,
+        "SELECT CASE set_config('application_name', 'y', false)
+                    WHEN 'y' THEN 1 ELSE 1/0 END",
+    ).unwrap_err();
+    assert_eq!(crate::into_diagnostic(error).unwrap().state, sql_error::SqlState::DIVISION_BY_ZERO);
+    assert_eq!(query(&mut session, "SELECT current_setting('application_name')").unwrap(), [vec![text("x")]]);
     let error = query(
         &mut session,
         "SELECT CASE NULL::int4 WHEN 1/0 THEN 1 ELSE 2 END",
