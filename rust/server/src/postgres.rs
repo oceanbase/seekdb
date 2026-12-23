@@ -16,6 +16,7 @@ mod catalog_value;
 mod copy;
 mod errors;
 mod numeric;
+#[cfg(unix)]
 mod native_trigger;
 mod output;
 mod parameters;
@@ -146,6 +147,11 @@ pub(crate) fn serve(
     stream.set_nodelay(true)?;
     let peer = stream.try_clone()?;
     let signal: CancelSignal = Arc::default();
+    // The optional native C host uses a Unix socket pair for cancellable IPC.
+    #[cfg(unix)]
+    let trigger_host = native_trigger::configured();
+    #[cfg(windows)]
+    let trigger_host = None;
     let query = Arc::new(QueryHandler {
         input: Arc::default(),
         signal: signal.clone(),
@@ -163,7 +169,7 @@ pub(crate) fn serve(
                         .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
             },
             id,
-        ).with_trigger_host(native_trigger::configured()))),
+        ).with_trigger_host(trigger_host))),
         output: Arc::new(stream.try_clone()?),
 
     });

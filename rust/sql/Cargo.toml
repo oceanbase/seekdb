@@ -37,7 +37,12 @@ sql-session = { workspace = true }
 sql-types = { workspace = true }
 storage-row = { workspace = true }
 variables = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 plpgsql = { workspace = true }
