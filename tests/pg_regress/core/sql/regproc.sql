@@ -47,15 +47,15 @@ SELECT regrole('regress_regrole_test');
 SELECT regrole('"regress_regrole_test"');
 SELECT regnamespace('pg_catalog');
 SELECT regnamespace('"pg_catalog"');
-SELECT regdatabase('template1');
-SELECT regdatabase('"template1"');
+SELECT regdatabase('regression');
+SELECT regdatabase('"regression"');
 
 SELECT to_regrole('regress_regrole_test');
 SELECT to_regrole('"regress_regrole_test"');
 SELECT to_regnamespace('pg_catalog');
 SELECT to_regnamespace('"pg_catalog"');
-SELECT to_regdatabase('template1');
-SELECT to_regdatabase('"template1"');
+SELECT to_regdatabase('regression');
+SELECT to_regdatabase('"regression"');
 
 -- special "single dash" case
 
@@ -82,7 +82,7 @@ SELECT to_regdatabase('-')::oid;
 -- constant cannot be used here
 
 CREATE TABLE regrole_test (rolid OID DEFAULT 'regress_regrole_test'::regrole);
-CREATE TABLE regdatabase_test (datid OID DEFAULT 'template1'::regdatabase);
+CREATE TABLE regdatabase_test (datid OID DEFAULT 'regression'::regdatabase);
 
 /* If objects don't exist, raise errors. */
 
