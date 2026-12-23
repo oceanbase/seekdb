@@ -194,7 +194,7 @@ impl CatalogEdit<'_> {
             if (row.connoinherit != 0 || row.convalidated == 0)
                 && keys.iter().any(|key| key.as_slice() == attr.attname.as_bytes())
             {
-                if target.inherited() && row.connoinherit != 0 {
+                if target.ordinary() && target.inherited() && row.connoinherit != 0 {
                     return Err(Error::NotNullInheritance(row.conname, target.name().into()));
                 }
                 return Err(Error::PrimaryNotNull {
