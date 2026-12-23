@@ -70,7 +70,8 @@ impl Session {
                 session: self,
                 ddl: &ddl,
                 run: spi::Run {
-                    control: self.read_control(&probe),
+                    // Every row trigger shares the outer command's deadline.
+                    control: self.nested_control(tx, &probe)?,
                     settings,
                 },
                 pending: RefCell::new(Some(pending)),

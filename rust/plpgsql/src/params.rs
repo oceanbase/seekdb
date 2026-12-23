@@ -16,10 +16,11 @@ use super::*;
 use sql_spi::{Bind, Parameters};
 use sql_types::query::NameConflict;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Member {
     Field(usize),
     TableOid,
+    Missing(String),
 }
 
 type SlotRef = (usize, Option<Member>);
@@ -96,18 +97,26 @@ impl Parameters for Locals<'_, '_> {
         Some(id)
     }
     fn value(&self, id: usize) -> error::Result<(SqlType, ScalarValue)> {
-        let &(slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
+        let (slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
+        let slot = *slot;
         let frame = self.frame;
         let ns = &frame.program.namespace;
         let value = &frame.slots[slot];
         let (ty, value) = match field {
+            Some(Member::Missing(field)) => {
+                let name = ns.parameter_name(slot).ok_or_else(sql_error::invalid_row)?;
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::UNDEFINED_COLUMN,
+                    format!(r#"record "{name}" has no field "{field}""#),
+                ).into());
+            }
             Some(Member::TableOid) => {
                 let image = frame.images.as_ref().and_then(|images| images.get(slot))
                     .ok_or_else(sql_error::invalid_row)?;
                 (Oid::OID.sql_type(), &image.table_oid)
             }
             Some(Member::Field(index)) => {
-                let (_, ty, value) = frame.field(slot, index)?;
+                let (_, ty, value) = frame.field(slot, *index)?;
                 (ty.clone(), value)
             }
             None if ns.layouts.contains_key(&ns.types[slot]) => {
@@ -132,7 +141,8 @@ impl Parameters for Locals<'_, '_> {
         Ok((ty, value))
     }
     fn name(&self, id: usize) -> error::Result<(usize, String)> {
-        let &(slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
+        let (slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
+        let slot = *slot;
         let (order, name) = self
             .frame
             .program
@@ -142,8 +152,9 @@ impl Parameters for Locals<'_, '_> {
         Ok((
             order,
             match field {
+                Some(Member::Missing(field)) => format!("{name}.{field}"),
                 Some(Member::TableOid) => format!("{name}.tableoid"),
-                Some(Member::Field(i)) => format!("{name}.{}", self.frame.field(slot, i)?.0),
+                Some(Member::Field(i)) => format!("{name}.{}", self.frame.field(slot, *i)?.0),
                 None => name.to_owned(),
             },
         ))
@@ -183,7 +194,13 @@ impl Locals<'_, '_> {
     fn member(&self, slot: usize, name: &str) -> Option<SlotRef> {
         let member = match self.frame.field_index(slot, name) {
             Some(index) => Member::Field(index),
-            None if name == "tableoid" && self.frame.images.as_ref()?.get(slot).is_some() => Member::TableOid,
+            None if self.frame.images.as_ref()?.get(slot).is_some() => {
+                if name == "tableoid" {
+                    Member::TableOid
+                } else {
+                    Member::Missing(name.to_owned())
+                }
+            }
             None => return None,
         };
         Some((slot, Some(member)))

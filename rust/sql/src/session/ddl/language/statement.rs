@@ -516,7 +516,7 @@ impl Statements for Invocation<'_, '_> {
                         access, &parsed, crate::Statement::Select { query, explain }, &args, spi::Purpose::Query,
                     )
                     .and_then(|plan| plan.ok_or_else(sql_error::unsupported))
-                    .map_err(|error| sql_context(error, source))
+                    .map_err(|error| if capture { sql_context(error, source) } else { error })
                 };
                 // A DDL lock wait can invalidate even a negative lookup. Retry
                 // before pulling any rows, never after a side effect.

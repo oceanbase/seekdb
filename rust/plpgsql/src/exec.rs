@@ -690,7 +690,7 @@ impl Execution<'_> {
                 self.host.execute(source, bind, demand, names)
             })
             .map_err(|error| {
-                if !dynamic && into.is_none() {
+                if into.is_none() {
                     sql_context(self.host, error, source)
                 } else {
                     error
