@@ -704,26 +704,53 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             return join.visit::<false>(storage, self.writer.engine, snapshot, control, probe_bound, consume, &mut counts);
         }
+        let clocks = sample.and_then(|counts| Some((counts, self.terms?.scan_times.as_ref()?)));
+        // A unique-key lookup is part of the same physical scan, including misses.
+        let mut probe_start = None;
         let probed;
         let mut selection = selection;
         if let Some(key) = self.delete_key {
             if let Some((_, probe)) = key.index(storage) {
-                let Some(bounds) = probe_bound(&probe, key.value)? else { return Ok(()) };
+                probe_start = clocks.map(|_| std::time::Instant::now());
+                let Some(bounds) = probe_bound(&probe, key.value)? else {
+                    if let (Some((_, times)), Some(start)) = (clocks, probe_start) {
+                        let mut times = times.borrow_mut();
+                        times.resize_with(1, Default::default);
+                        times[0].record(None, start.elapsed());
+                    }
+                    return Ok(());
+                };
                 probed = bounds;
                 selection = ScanBounds::Encoded(&probed);
             }
         }
         for (slot, leaf) in storage.leaves().iter().enumerate() {
             if self.source_leaf.is_some_and(|id| id != leaf.oid()) { continue; }
+            let timing = clocks.map(|(counts, times)| {
+                (counts, times, probe_start.take().unwrap_or_else(std::time::Instant::now))
+            });
             let read = self.writer
                 .engine
                 .read(leaf.leaf()?.base.tablet, snapshot, None)?;
-            let mut rows = scan(storage, leaf, &read, selection)?;
+            let rows = scan(storage, leaf, &read, selection)?;
             let start = sample.filter(|_| storage.is_partitioned()).map(|s| (s, s.get()));
-            // The conflict guard checks USING on the conflicting row before
-            // evaluating user expressions. Hiding it here would cause a retry.
-            while let Some(row) = if self.probing_conflict { rows.advance_for_arbiter()? } else { rows.advance()? } {
-                consume(row)?;
+            if let Some((counts, times, started)) = timing {
+                let before = counts.get().rows;
+                let mut first = None;
+                rows.visit(self.probing_conflict, |row| {
+                    consume(row)?;
+                    // Filtering precedes delivery of the first qualifying image.
+                    if first.is_none() && counts.get().rows != before {
+                        first = Some(started.elapsed());
+                    }
+                    Ok(())
+                })?;
+                let elapsed = started.elapsed();
+                let mut times = times.borrow_mut();
+                times.resize_with(storage.leaves().len(), Default::default);
+                times[slot].record(first, elapsed);
+            } else {
+                rows.visit(self.probing_conflict, &mut consume)?;
             }
             if let (Some((counts, before)), Some(terms)) = (start, self.terms) {
                 let mut members = terms.leaf_images.borrow_mut();

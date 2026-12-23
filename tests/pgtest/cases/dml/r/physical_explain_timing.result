@@ -75,7 +75,7 @@ Insert on timed_w (actual time=START..END rows=2.00 loops=1)
 Planning Time: TIME ms
 Execution Time: TIME ms
 QUERY PLAN
-[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"timed_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"timed_w","Filter":"(i = 2)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"timed_w","Rows Removed by Filter":1.0}],"Relation Name":"timed_w"},"Planning Time":TIME}]
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"timed_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"timed_w","Filter":"(i = 2)","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"timed_w","Rows Removed by Filter":1.0}],"Relation Name":"timed_w"},"Planning Time":TIME}]
 QUERY PLAN
 Delete on timed_w (actual rows=1.00 loops=1)
   ->  Seq Scan on timed_w (actual rows=1.00 loops=1)
@@ -118,3 +118,39 @@ i
 8
 remaining
 0
+QUERY PLAN
+Update on img (actual time=START..END rows=2.00 loops=1)
+  ->  Seq Scan on img (actual time=START..END rows=2.00 loops=1)
+        Filter: (v >= 20)
+        Rows Removed by Filter: 1
+QUERY PLAN
+Delete on img (actual time=START..END rows=0.00 loops=1)
+  ->  Seq Scan on img (actual time=START..END rows=0.00 loops=1)
+        Filter: (v = '-1'::integer)
+        Rows Removed by Filter: 3
+QUERY PLAN
+Delete on img (actual time=START..END rows=0.00 loops=1)
+  ->  Index Scan using img_pkey on img (actual time=START..END rows=0.00 loops=1)
+        Index Cond: (k = 44)
+QUERY PLAN
+Delete on img (actual time=START..END rows=0.00 loops=1)
+  ->  Index Scan using img_pkey on img (actual time=START..END rows=1.00 loops=1)
+        Index Cond: (k = 2)
+QUERY PLAN
+Update on imgp (actual time=START..END rows=1.00 loops=1)
+  Update on imgpa imgp_1
+  Update on imgpb imgp_2
+  ->  Append (actual rows=1.00 loops=1)
+        ->  Seq Scan on imgpa imgp_1 (actual time=START..END rows=1.00 loops=1)
+              Filter: (v = 20)
+              Rows Removed by Filter: 1
+        ->  Seq Scan on imgpb imgp_2 (actual time=START..END rows=0.00 loops=1)
+              Filter: (v = 20)
+              Rows Removed by Filter: 1
+k	v
+1	10
+3	31
+k	v
+1	10
+2	21
+3	30

@@ -622,16 +622,17 @@ impl Plan {
             .loops;
         let mut aligned = true;
         let mut rows = 0;
-        let mut measure = |stats: executor::ImageStats| -> error::Result<()> {
+        let mut measure = |stats: executor::ImageStats, clock: Option<&crate::write::ImageTiming>| -> error::Result<()> {
             let scan = scans.next().ok_or_else(sql_error::invalid_row)?;
             scan.runtime = if stats.loops == 0 {
                 Runtime::NeverExecuted
             } else {
-                Runtime::measured(
-                    stats.rows,
-                    stats.loops,
-                    (!scan.filter.is_empty()).then_some(stats.removed),
-                )
+                Runtime::Measured {
+                    rows: stats.rows,
+                    loops: stats.loops,
+                    removed: (!scan.filter.is_empty()).then_some(stats.removed),
+                    timing: clock.and_then(|c| c.elapsed(stats.loops)),
+                }
             };
             Ok(())
         };
@@ -641,11 +642,12 @@ impl Plan {
             rows += images.rows;
             aligned &= images.loops == loops;
             let leaves = terms.leaf_images.borrow();
+            let times = terms.scan_times.as_ref().map(|times| times.borrow());
             if leaves.is_empty() {
-                measure(images)?;
+                measure(images, times.as_ref().and_then(|t| t.first()))?;
             } else {
-                for stats in leaves.iter() {
-                    measure(*stats)?;
+                for (slot, stats) in leaves.iter().enumerate() {
+                    measure(*stats, times.as_ref().and_then(|t| t.get(slot)))?;
                 }
             }
         }

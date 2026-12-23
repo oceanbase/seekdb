@@ -121,6 +121,28 @@ impl WriteTiming {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ImageTiming {
+    loops: u64,
+    startup: std::time::Duration,
+    total: std::time::Duration,
+}
+
+impl ImageTiming {
+    pub(crate) fn record(&mut self, first: Option<std::time::Duration>, total: std::time::Duration) {
+        self.loops += 1;
+        self.startup += first.unwrap_or(total);
+        self.total += total;
+    }
+
+    pub(crate) fn elapsed(&self, loops: u64) -> Option<[u64; 2]> {
+        if self.loops != loops || loops == 0 {
+            return None;
+        }
+        Some([self.startup.as_nanos().try_into().ok()?, self.total.as_nanos().try_into().ok()?])
+    }
+}
+
 /// Preserve the original qualifications separately from the view filters
 /// and internal locator probes which will be combined during lowering.
 #[derive(Default)]
@@ -130,6 +152,7 @@ pub(crate) struct WriteTerms {
     pub scoped: bool,
     pub timing: Option<Box<WriteTiming>>,
     pub images: std::cell::Cell<executor::ImageStats>,
+    pub scan_times: Option<std::cell::RefCell<Vec<ImageTiming>>>,
     pub leaf_images: std::cell::RefCell<Vec<executor::ImageStats>>,
     pub source: Option<Box<crate::session::WriteSourcePlan>>,
     pub rules: Option<Box<crate::session::BoundRules>>,
@@ -362,7 +385,10 @@ pub(crate) fn lower_action<T>(
     mut table: WriteTable<T>, mut bound: query::BoundWrite, conflict: bool,
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, settings, .. } = statement;
-    let mut terms = settings.explain_write.is_some().then(|| Box::new(WriteTerms::default()));
+    let mut terms = settings.explain_write.map(|options| Box::new(WriteTerms {
+        scan_times: (options.analyze && options.timing).then(Default::default),
+        ..Default::default()
+    }));
     if let Some(terms) = &mut terms {
         if matches!(kind,WriteKind::Insert) {
             terms.alias = node.insert_target_alias().map(std::str::from_utf8).transpose()?.map(str::to_owned);

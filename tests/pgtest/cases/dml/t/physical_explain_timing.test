@@ -74,3 +74,24 @@ rollback;
 select count(*) as remaining from timed_w;
 drop table timed_w;
 drop table timed_s;
+-- Time each qualifying image scan independently, including empty scans.
+begin;
+create table img(k int primary key, v int);
+insert into img values(1,10),(2,20),(3,30);
+create table imgp(k int, v int) partition by range(k);
+create table imgpa partition of imgp for values from (0) to (3);
+create table imgpb partition of imgp for values from (3) to (10);
+insert into imgp select * from img;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) update img set v=v+1 where v>=20 returning k;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) delete from img where v=-1;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) delete from img where k=44;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) delete from img where k=2;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off,summary off) update imgp set v=v+1 where v=20 returning k;
+select * from img order by k;
+select * from imgp order by k;
+rollback;

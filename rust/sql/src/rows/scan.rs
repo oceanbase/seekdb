@@ -157,6 +157,19 @@ pub(super) struct LeafCursor<'a> {
 }
 
 impl<'a> LeafCursor<'a> {
+    pub(super) fn visit(
+        mut self,
+        probing_conflict: bool,
+        mut consume: impl FnMut(values::Row) -> error::Result<()>,
+    ) -> error::Result<()> {
+        // The conflict guard checks USING on the conflicting row before
+        // evaluating user expressions. Hiding it here would cause a retry.
+        while let Some(row) = if probing_conflict { self.advance_for_arbiter()? } else { self.advance()? } {
+            consume(row)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn advance_for_arbiter(&mut self) -> error::Result<Option<values::Row>> {
         Ok(self.rows.advance()?.map(|row| self.table.parent_row(self.parent.codec().layout(), row)).transpose()?)
     }
