@@ -1653,20 +1653,21 @@ select sum(t2.b) over (partition by t2.a),
        sum(t2.d) over (partition by t2.a)
 from gtest32 as t1 left join gtest32 as t2 on (t1.a = t2.a)
 order by t1.a;
-                      QUERY PLAN                      
-------------------------------------------------------
+                         QUERY PLAN                         
+------------------------------------------------------------
  Sort
    Sort Key: t1.a
    ->  WindowAgg
          Window: w1 AS (PARTITION BY t2.a)
          ->  Sort
                Sort Key: t2.a
-               ->  Nested Loop Left Join
-                     Join Filter: (t1.a = t2.a)
-                     ->  Seq Scan on gtest32 t1
-                     ->  Materialize
-                           ->  Seq Scan on gtest32 t2
-(11 rows)
+               ->  Result
+                     ->  Nested Loop Left Join
+                           Join Filter: (t1.a = t2.a)
+                           ->  Seq Scan on gtest32 t1
+                           ->  Materialize
+                                 ->  Seq Scan on gtest32 t2
+(12 rows)
 
 select sum(t2.b) over (partition by t2.a),
        sum(t2.c) over (partition by t2.a),
@@ -1683,11 +1684,11 @@ order by t1.a;
 explain (costs off)
 select t1.a from gtest32 t1 left join gtest32 t2 on t1.a = t2.a
 where coalesce(t2.b, 1) = 2;
-               QUERY PLAN                
------------------------------------------
+                                            QUERY PLAN                                            
+--------------------------------------------------------------------------------------------------
  Hash Left Join
    Hash Cond: (t1.a = t2.a)
-   Filter: (COALESCE((t2.a * 2), 1) = 2)
+   Filter: (COALESCE(CASE WHEN (t2.a IS NOT NULL) THEN (t2.a * 2) ELSE NULL::integer END, 1) = 2)
    ->  Seq Scan on gtest32 t1
    ->  Hash
          ->  Seq Scan on gtest32 t2
@@ -1703,11 +1704,11 @@ where coalesce(t2.b, 1) = 2;
 explain (costs off)
 select t1.a from gtest32 t1 left join gtest32 t2 on t1.a = t2.a
 where coalesce(t2.b, 1) = 2 or t1.a is null;
-               QUERY PLAN                
------------------------------------------
+                                            QUERY PLAN                                            
+--------------------------------------------------------------------------------------------------
  Hash Left Join
    Hash Cond: (t1.a = t2.a)
-   Filter: (COALESCE((t2.a * 2), 1) = 2)
+   Filter: (COALESCE(CASE WHEN (t2.a IS NOT NULL) THEN (t2.a * 2) ELSE NULL::integer END, 1) = 2)
    ->  Seq Scan on gtest32 t1
    ->  Hash
          ->  Seq Scan on gtest32 t2
@@ -1723,18 +1724,20 @@ where coalesce(t2.b, 1) = 2 or t1.a is null;
 -- Ensure that the generation expressions are wrapped into PHVs if needed
 explain (verbose, costs off)
 select t2.* from gtest32 t1 left join gtest32 t2 on false;
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Nested Loop Left Join
-   Output: t2.a, (t2.a * 2), (20), (COALESCE(t2.f, 100)), t2.e, t2.f
-   Join Filter: false
-   ->  Seq Scan on generated_virtual_tests.gtest32 t1
-         Output: t1.a, t1.b, t1.c, t1.d, t1.e, t1.f
-   ->  Result
-         Output: t2.a, t2.e, t2.f, 20, COALESCE(t2.f, 100)
-         Replaces: Scan on t2
-         One-Time Filter: false
-(9 rows)
+                                                                                                                    QUERY PLAN                                                                                                                     
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Result
+   Output: t2.a, CASE WHEN (t2.a IS NOT NULL) THEN (t2.a * 2) ELSE NULL::integer END, CASE WHEN (t2.a IS NOT NULL) THEN (10 + 10) ELSE NULL::integer END, CASE WHEN (t2.a IS NOT NULL) THEN COALESCE(t2.f, 100) ELSE NULL::integer END, t2.e, t2.f
+   ->  Nested Loop Left Join
+         Output: t1.a, t1.b, t1.c, t1.d, t1.e, t1.f, t2.a, t2.b, t2.c, t2.d, t2.e, t2.f
+         Join Filter: false
+         ->  Seq Scan on generated_virtual_tests.gtest32 t1
+               Output: t1.a, t1.b, t1.c, t1.d, t1.e, t1.f
+         ->  Result
+               Output: t2.a, t2.b, t2.c, t2.d, t2.e, t2.f
+               Replaces: Scan on t2
+               One-Time Filter: false
+(11 rows)
 
 select t2.* from gtest32 t1 left join gtest32 t2 on false;
  a | b | c | d | e | f 
@@ -1745,20 +1748,22 @@ select t2.* from gtest32 t1 left join gtest32 t2 on false;
 
 explain (verbose, costs off)
 select * from gtest32 t group by grouping sets (a, b, c, d, e, f) having c = 20;
-                       QUERY PLAN                       
---------------------------------------------------------
+                               QUERY PLAN                                
+-------------------------------------------------------------------------
  HashAggregate
-   Output: a, ((a * 2)), (20), (COALESCE(f, 100)), e, f
+   Output: t.a, (t.a * 2), (10 + 10), COALESCE(t.f, 100), t.e, t.f
    Hash Key: t.a
    Hash Key: (t.a * 2)
-   Hash Key: 20
-   Hash Key: COALESCE(t.f, 100)
+   Hash Key: (10 + 10)
+   Hash Key: (COALESCE(t.f, 100))
    Hash Key: t.e
    Hash Key: t.f
-   Filter: ((20) = 20)
-   ->  Seq Scan on generated_virtual_tests.gtest32 t
-         Output: a, (a * 2), 20, COALESCE(f, 100), e, f
-(11 rows)
+   Filter: ((10 + 10) = 20)
+   ->  Result
+         Output: t.a, (t.a * 2), (10 + 10), COALESCE(t.f, 100), t.e, t.f
+         ->  Seq Scan on generated_virtual_tests.gtest32 t
+               Output: a, b, c, d, e, f
+(13 rows)
 
 select * from gtest32 t group by grouping sets (a, b, c, d, e, f) having c = 20;
  a | b | c  | d | e | f 
@@ -1773,15 +1778,17 @@ alter table gtest32 alter column e type bigint using b;
 explain (costs off)
 select 1 from gtest32 t1 where exists
   (select 1 from gtest32 t2 where t1.a > t2.a and t2.b = 2);
-             QUERY PLAN              
--------------------------------------
- Nested Loop Semi Join
-   Join Filter: (t1.a > t2.a)
+                QUERY PLAN                
+------------------------------------------
+ Result
+   SubPlan Filter: (t1.a > t2.a)
+   Filter: EXISTS(SubPlan exists_1)
    ->  Seq Scan on gtest32 t1
-   ->  Materialize
-         ->  Seq Scan on gtest32 t2
-               Filter: ((a * 2) = 2)
-(6 rows)
+   SubPlan exists_1
+     ->  Materialize
+           ->  Seq Scan on gtest32 t2
+                 Filter: ((t2.a * 2) = 2)
+(8 rows)
 
 select 1 from gtest32 t1 where exists
   (select 1 from gtest32 t2 where t1.a > t2.a and t2.b = 2);
@@ -1901,13 +1908,17 @@ CREATE TABLE gtestnn_child2 PARTITION OF gtestnn_parent2 (b GENERATED ALWAYS AS 
 INSERT INTO gtestnn_parent2 VALUES (0);
 EXPLAIN (COSTS OFF)
 SELECT a FROM gtestnn_parent2 WHERE a NOT IN (SELECT b FROM gtestnn_parent2);
-                       QUERY PLAN                        
----------------------------------------------------------
- Seq Scan on gtestnn_child2 gtestnn_parent2
-   Filter: (NOT (ANY (a = (hashed SubPlan any_1).col1)))
-   SubPlan any_1
-     ->  Seq Scan on gtestnn_child2 gtestnn_parent2_1
-(4 rows)
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Result
+   Filter: (ALL (gtestnn_parent2.a <> NULLIF(gtestnn_parent2_1.a, 0)))
+   ->  Seq Scan on gtestnn_child2 gtestnn_parent2
+   SubPlan all_1
+     ->  Hash
+           ->  Materialize
+                 ->  Result
+                       ->  Seq Scan on gtestnn_child2 gtestnn_parent2_1
+(8 rows)
 
 SELECT a FROM gtestnn_parent2 WHERE a NOT IN (SELECT b FROM gtestnn_parent2);
  a 
