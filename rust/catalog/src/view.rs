@@ -457,6 +457,8 @@ impl Attribute {
             attacl: None,
             attnotnull: 0,
             atthasdef: 0,
+            atthasmissing: 0,
+            attmissingval: None,
             attidentity: String::new(),
             attgenerated: String::new(),
             attislocal: 1,

@@ -774,6 +774,7 @@ relations! {
         _key: HiddenInt, attrelid: OID, attname: NAME, atttypid: OID, attnum: INT2,
         attnotnull: BOOL, atthasdef: BOOL, attisdropped: BOOL, attislocal: BOOL, attinhcount: INT2, atttypmod: INT4, attcollation: OID, attidentity: CHAR, attgenerated: CHAR,
         attlen: INT2, attstorage: CHAR, attcompression: CHAR, attstattarget: OptionalInt2, attacl: Acl, attoptions: OptionalArray, attfdwoptions: OptionalArray,
+        atthasmissing: BOOL, attmissingval: OptionalAnyArray,
         _id: HiddenInt, _kind: HiddenInt, _key_position: HiddenInt, _added: HiddenInt,
         _dropped: HiddenInt, _size: HiddenInt, _precision: HiddenInt, _scale: HiddenInt,
         _missing: HiddenBytes, _has_missing: HiddenInt, _virtual: HiddenInt,

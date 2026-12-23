@@ -1656,6 +1656,11 @@ pub(super) fn bind_function(
                 .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
                     format!("function {name} with the given arguments does not exist")).into())
         }).collect::<error::Result<Vec<_>>>()?
+    } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "random"
+        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
+        argument_slots(name, &["min", "max"], values, syntax.source)?
+            .into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| Diagnostic::error(
+                SqlState::UNDEFINED_FUNCTION, "function random with the given arguments does not exist"))?
     } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "parse_ident"
         && syntax.source.iter().any(|node| node.named_argument().is_some()) {
         let slots = argument_slots(name, &["str", "strict"], values, syntax.source)?;

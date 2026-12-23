@@ -173,6 +173,8 @@ impl Attribute {
             attacl: None,
             attnotnull: 1,
             atthasdef: 0,
+            atthasmissing: 0,
+            attmissingval: None,
             attidentity: String::new(),
             attgenerated: String::new(),
             attislocal: 1,
@@ -250,7 +252,17 @@ impl Attribute {
                 .and_then(|ty| ty.builtin()).ok_or(Error::InvalidCatalog)?;
             (storage.len_bytes().into(), storage.storage())
         };
+        let attmissingval = if !dropped && c.lifetime.added != 0 && s.has_original_default {
+            let value = row_store::decode_default(ty, &s.original_default).map_err(|_| Error::InvalidCatalog)?;
+            let text = sql_function::conversion::postgres_text(&value, ty.base_type().oid())
+                .map_err(|_| Error::InvalidCatalog)?;
+            Some(sql_types::postgres::encode_text_array([text]))
+        } else {
+            None
+        };
         Ok(Self {
+            atthasmissing: attmissingval.is_some().into(),
+            attmissingval,
             _key: (i64::from(rel) << 16) | attnum,
             attrelid: rel,
             attname,
