@@ -1,0 +1,7 @@
+--disable_query_log
+create table reference_values (k text, v integer);
+insert into reference_values values ('one', 1);
+create function reference_lookup(reference_values.k%TYPE) returns public.reference_values.v%TYPE language sql as 'select v from reference_values where k=$1';
+select reference_lookup('one') as found, pg_typeof(reference_lookup('one')) as result_type;
+drop function reference_lookup(text);
+drop table reference_values;
