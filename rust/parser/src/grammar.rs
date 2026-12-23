@@ -3041,7 +3041,10 @@ peg::parser! {
             = kw("add") value:domain_check() prop:constraint_property()? invalid:(kw("not") kw("valid"))? {
                 prop.unwrap_or_else(|| value.value(if invalid.is_some() { 2 } else { 1 }))
             }
-        rule add_check() -> Node = kw("add") value:check_constraint() invalid:(kw("not") kw("valid"))? { value.value(if invalid.is_some() { 2 } else { 1 }) }
+        rule add_check() -> Node = kw("add") value:check_constraint()
+            invalid:(kw("not") kw("valid") (enabled(mode.postgres) kw("enforced"))?)? {
+                value.value(if invalid.is_some() { 2 } else { 1 })
+            }
         rule validate_constraint() -> Node = kw("validate") kw("constraint") name:ident() { Node::new(Kind::ValidateConstraint,vec![Node::name(name)]) }
         rule drop_constraint() -> Node = kw("drop") kw("constraint") present:if_exists()? name:ident() behavior:drop_behavior() { Node::new(Kind::DropConstraint,vec![Node::name(name)]).value(behavior | present.is_some() as u64) }
         rule check_constraint() -> Node = name:constraint_name()?

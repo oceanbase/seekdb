@@ -173,6 +173,8 @@ pub enum Error {
     InheritanceMismatch(String),
     #[error(r#"constraint "{constraint}" conflicts with {kind} constraint on child table "{table}""#)]
     InheritanceConflict { constraint: String, kind: &'static str, table: String },
+    #[error(r#"constraint "{name}" conflicts with {kind} constraint on relation "{table}""#)]
+    CheckConflict { name: String, kind: &'static str, table: String },
     #[error("constraint must be validated on child tables too")]
     OnlyConstraintValidation,
     #[error(r#"cannot create not-null constraint "{name}" on column "{column}" of table "{table}""#)]

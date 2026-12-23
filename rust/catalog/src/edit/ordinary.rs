@@ -117,6 +117,11 @@ impl Parents {
             let count = self.checks.entry(name.clone()).or_default();
             *count += 1;
             if *count > 1 {
+                if check.enforced {
+                    if let Some(first) = self.copies.iter_mut().flat_map(|c| &mut c.checks).find(|c| c.name == *name) {
+                        first.enforced = true;
+                    }
+                }
                 self.merged_checks
                     .push((self.copies.len(), name.clone(), expr.clone()));
             }

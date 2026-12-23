@@ -45,6 +45,15 @@ impl Session {
         for check in &columns.checks {
             if let Some(raw) = check.name {
                 let key = std::str::from_utf8(raw)?;
+                if let Some(inherited) = parents.copies.iter().flat_map(|c| &c.checks).find(|c| c.name == key) {
+                    if check.no_inherit || (inherited.enforced && !check.enforced) {
+                        return Err(catalog::Error::CheckConflict {
+                            name: key.to_owned(),
+                            kind: if check.no_inherit { "inherited" } else { "NOT ENFORCED" },
+                            table: name.table.into(),
+                        }.into());
+                    }
+                }
                 if parents.merge_local_check(key) {
                     merged.push(key.to_owned());
                 }
