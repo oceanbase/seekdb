@@ -733,12 +733,6 @@ impl Origins {
     }
 }
 
-impl Plan {
-    pub(in crate::session) fn returning_output(&self) -> &[String] {
-        &self.steps.last().expect("RETURNING projection").output
-    }
-}
-
 // Columns are emitted in storage order. Edits within one column retain
 // the order in which the executor applies them to the previous value.
 fn write_output(

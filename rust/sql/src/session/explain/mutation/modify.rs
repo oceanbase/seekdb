@@ -14,10 +14,9 @@
 
 //! The write operation owns the input rows. The arbiter and the actual
 //! RETURNING projection report their outcomes independently of that input.
-use super::super::{json_plan::PlanNode, physical::Role, Plan};
+use super::super::{physical::{Action, ActionDetail, Leaf, Role, Runtime}, Plan};
 use super::*;
 use crate::write::InsertStats;
-use serde_json::{json, Value};
 
 enum Product<'a> {
     Row(&'a crate::rows::RowInput),
@@ -76,12 +75,6 @@ fn also_output(
         output.push(term);
     }
     Ok(output)
-}
-
-enum Input<'a> {
-    Source(Role, &'a Plan),
-    Values,
-    Returning(&'a Plan),
 }
 
 // Rule tests run against the image handed to the writer, after the
@@ -172,18 +165,11 @@ pub(in crate::session) struct Modification {
     probes: Vec<(super::super::physical::SubplanName, super::super::Plan)>,
 }
 
-struct Leaf {
-    name: String,
-    schema: Option<String>,
-    alias: String,
-}
-
 struct Outcome {
-    elapsed: Option<[f64; 2]>,
+    elapsed: Option<[u64; 2]>,
     loops: u64,
     returned: usize,
     stats: InsertStats,
-    rows_per_batch: f64,
     reads: Option<u64>,
 }
 
@@ -255,7 +241,6 @@ impl Modification {
                 loops: 1,
                 returned: 0,
                 stats: InsertStats::default(),
-                rows_per_batch: 0.,
                 reads,
             });
             self.tuples = skipped.map(|n| [0, 0, 0, n]);
@@ -309,7 +294,6 @@ impl Modification {
                 loops: 1,
                 returned: stats.returned,
                 stats: InsertStats::default(),
-                rows_per_batch: 0.,
                 reads,
             });
         }
@@ -432,7 +416,7 @@ impl Modification {
                 let outer = if let Some(input) = self.sources.pop() {
                     input
                 } else {
-                    Plan::rule_values(self.multiple, std::mem::take(&mut self.assignments), stats)
+                    Plan::write_values(self.multiple, std::mem::take(&mut self.assignments), stats)
                 };
                 outer.rule_select(read, copies)?
             }
@@ -464,7 +448,6 @@ impl Modification {
             loops: 0,
             returned: 0,
             stats: Default::default(),
-            rows_per_batch: 0.,
             reads: None,
         });
         for source in &mut self.sources {
@@ -490,7 +473,6 @@ impl Modification {
         total.stats.inputs += sample.stats.inputs;
         total.stats.batches += sample.stats.batches;
         total.stats.inserted += sample.stats.inserted;
-        total.rows_per_batch = total.stats.inputs as f64 / total.stats.batches.max(1) as f64;
         if let (Some(a), Some(b)) = (&mut total.reads, sample.reads) {
             *a += b;
         }
@@ -1125,7 +1107,7 @@ impl Modification {
     pub(in crate::session) fn completed(mut self, elapsed: Option<[std::time::Duration; 2]>) -> Self {
         if self.original.is_some() && self.products.is_empty() && self.replacement.is_none() {
             if let Some(outcome) = &mut self.measured {
-                outcome.elapsed = elapsed.map(|times| times.map(|t| t.as_nanos() as f64 / 1_000_000.0));
+                outcome.elapsed = elapsed.and_then(|[a, b]| Some([a.as_nanos().try_into().ok()?, b.as_nanos().try_into().ok()?]));
             }
         }
         self
@@ -1137,24 +1119,25 @@ impl Modification {
         json: bool,
         summary: Option<&super::super::Summary>,
     ) -> Result<QueryRows> {
-        if summary.is_none() || (definitions.is_empty() && (self.original.is_none() || !self.products.is_empty())) {
-            return self.with_definitions(definitions, json);
+        if definitions.is_empty() && (self.original.is_none() || !self.products.is_empty()) {
+            let mut plans = Vec::new();
+            self.ordered(&mut plans);
+            return super::super::rewritten(plans, json);
         }
-        super::super::Plan::modification(self)
-            .with_definitions(definitions)
-            .analyzed(json, None, summary)
+        let inline = definitions.is_empty() && self.replacement.is_none();
+        let plan = Plan::modification(self).with_definitions(definitions);
+        if json && inline && summary.is_none() && plan.inline_input() {
+            return super::super::json_plan::inline(plan.json());
+        }
+        plan.analyzed(json, None, summary)
     }
 
-    pub(in crate::session) fn with_definitions(
+    pub(super) fn with_definitions(
         self,
-        definitions: Vec<(String, super::super::Plan)>,
+        definitions: Vec<(String, Plan)>,
         json: bool,
     ) -> Result<QueryRows> {
-        if definitions.is_empty() && self.replacement.is_none() {
-            return self.rows(json);
-        }
-        let plan = super::super::Plan::modification(self).with_definitions(definitions);
-        plan.rows(json)
+        self.analyzed(definitions, json, None)
     }
 
     fn conflict_probes(
@@ -1316,7 +1299,6 @@ impl Modification {
             elapsed: None,
             loops: 1,
             returned,
-            rows_per_batch: stats.inputs as f64 / stats.batches.max(1) as f64,
             stats,
             reads,
         });
@@ -1363,7 +1345,6 @@ impl Modification {
                 elapsed: None,
                 loops: 1,
                 returned: 0,
-                rows_per_batch: stats.inputs as f64 / stats.batches.max(1) as f64,
                 stats,
                 reads: None,
             });
@@ -1380,374 +1361,89 @@ impl Modification {
         self
     }
 
-    pub(in crate::session::explain) fn measure_probe(
-        &mut self,
-        stats: crate::write::InsertRuleStats,
-    ) -> Result<()> {
-        let [scan] = self.sources.as_mut_slice() else {
-            return Err(sql_error::invalid_row());
-        };
-        scan.measure_probe(super::super::physical::Runtime::observed(
-            stats.probes,
-            stats.hits,
-            None,
-        ))?;
-        self.measured = Some(Outcome {
-            elapsed: None,
-            loops: stats.probes,
-            returned: 0,
-            stats: InsertStats::default(),
-            rows_per_batch: 0.,
-            reads: None,
-        });
-        Ok(())
-    }
-
-    fn ordered<'a>(&'a self, actions: &mut Vec<&'a Self>) {
-        let (before, after) = self
-            .products
-            .split_at(self.original.unwrap_or(self.products.len()));
-        for product in before {
-            product.ordered(actions);
+    fn ordered(mut self, plans: &mut Vec<Plan>) {
+        let after = self.products.split_off(self.original.unwrap_or(self.products.len()));
+        for product in std::mem::take(&mut self.products) {
+            product.ordered(plans);
         }
         if self.original.is_some() || self.replacement.is_some() {
-            actions.push(self);
+            plans.push(self.finish());
         }
         for product in after {
-            product.ordered(actions);
+            product.ordered(plans);
         }
     }
 
-    pub(in crate::session) fn rows(&self, json: bool) -> Result<QueryRows> {
-        if self.original.is_none() || !self.products.is_empty() {
-            let mut actions = vec![];
-            self.ordered(&mut actions);
-            if actions.is_empty() && !json {
-                return Ok(Tree::node("Query rewrites to nothing").rows());
-            }
-            if json {
-                return super::super::json_plan::documents(actions.into_iter().map(Self::object));
-            }
-            let mut lines = Vec::new();
-            for action in actions {
-                if !lines.is_empty() {
-                    lines.push(String::new());
-                }
-                lines.extend(action.text().0);
-            }
-            return Ok(Tree(lines).rows());
+    pub(in crate::session::explain) fn finish(self) -> Plan {
+        if let Some(plan) = self.replacement {
+            return plan;
         }
-        if json {
-            if let Some(plan) = &self.replacement {
-                return super::super::json_output(plan.json(), None);
+        let mut details = Vec::new();
+        if let Some(checks) = self.checks {
+            if let Some(condition) = checks.condition {
+                details.push(ActionDetail::Text("Rule Condition", condition));
             }
-            self.json_tree().rows()
-        } else {
-            Ok(self.text().rows())
-        }
-    }
-
-    fn output(&self) -> &[String] {
-        self.returning
-            .as_ref()
-            .map_or(&self.output, |plan| plan.returning_output())
-    }
-
-    // Initializers precede the write source. Per-row probes follow it,
-    // then RETURNING runs on the rows the writer accepted.
-    fn inputs(&self) -> impl Iterator<Item = Input<'_>> {
-        let probes = |init: bool| {
-            self.probes
-                .iter()
-                .filter(move |(name, _)| name.is_init() == init)
-                .map(|(name, plan)| Input::Source(Role::Attached(*name), plan))
-        };
-        let sources = self.sources.iter().map(|source| {
-            let role = if self.sources.len() == 1 {
-                Role::Outer
-            } else {
-                Role::Member
-            };
-            Input::Source(role, source)
-        });
-        probes(true)
-            .chain(sources)
-            .chain(self.sources.is_empty().then_some(Input::Values))
-            .chain(probes(false))
-            .chain(self.returning.as_ref().map(Input::Returning))
-    }
-
-    fn header(&self) -> Tree {
-        let mut label = quote(self.relation.clone());
-        if let Some(schema) = &self.schema {
-            label = format!("{}.{label}", quote(schema.clone()));
-        }
-        if let Some(alias) = &self.alias {
-            label.push_str(&format!(" {}", quote(alias.clone())));
-        }
-        if let Some(outcome) = &self.measured {
-            if outcome.loops == 0 {
-                label.push_str(" (never executed)");
-            } else {
-                label.push_str(" (actual ");
-                if let Some([startup, total]) = outcome.elapsed {
-                    label.push_str(&format!("time={startup:.3}..{total:.3} "));
-                }
-                label.push_str(&format!(
-                    "rows={}.00 loops={})",
-                    outcome.returned, outcome.loops
-                ));
+            if let Some(n) = checks.matched {
+                details.push(ActionDetail::Count("Rows Matching Rule", n));
+            }
+            if let Some(filter) = checks.filter {
+                details.push(ActionDetail::Text("Filter", filter));
+            }
+            if let Some(n) = checks.removed {
+                details.push(ActionDetail::Removed("Rows Removed by Filter", n));
             }
         }
-        let mut root = Tree::node(format!("{} on {label}", self.operation));
-        if !self.output().is_empty() {
-            root.detail(format!("Output: {}", self.output().join(", ")));
-        }
-        for leaf in &self.targets {
-            let name = quote(leaf.name.clone());
-            let relation = match &leaf.schema {
-                Some(schema) => format!("{}.{name}", quote(schema.clone())),
-                None => name,
-            };
-            root.detail(format!(
-                "{} on {relation} {}",
-                self.operation,
-                quote(leaf.alias.clone())
-            ));
-        }
-        if let Some(checks) = &self.checks {
-            if let Some(condition) = &checks.condition {
-                root.detail(format!("Rule Condition: {condition}"));
-            }
-            if let Some(count) = checks.matched {
-                root.detail(format!("Rows Matching Rule: {count}"));
-            }
-            if let Some(filter) = &checks.filter {
-                root.detail(format!("Filter: {filter}"));
-            }
-            if let Some(count) = checks.removed.filter(|&n| n != 0) {
-                root.detail(format!("Rows Removed by Filter: {count}"));
-            }
-        }
-        if let Some(info) = &self.conflict {
-            root.detail(format!("Conflict Resolution: {}", info.action));
+        if let Some(info) = self.conflict {
+            details.push(ActionDetail::Text("Conflict Resolution", info.action.into()));
             if !info.arbiters.is_empty() {
-                let names = info.arbiters.iter().cloned().map(quote).collect::<Vec<_>>();
-                root.detail(format!("Conflict Arbiter Indexes: {}", names.join(", ")));
+                details.push(ActionDetail::Arbiters(info.arbiters));
             }
-            if let Some(filter) = &info.filter {
-                root.detail(format!("Conflict Filter: {filter}"));
+            if let Some(filter) = info.filter {
+                details.push(ActionDetail::Text("Conflict Filter", filter));
+                if let Some(outcome) = &self.measured {
+                    details.push(ActionDetail::Removed("Rows Removed by Conflict Filter", outcome.stats.rejected));
+                }
             }
             if let Some(outcome) = &self.measured {
-                let stats = outcome.stats;
-                if stats.rejected > 0 {
-                    root.detail(format!(
-                        "Rows Removed by Conflict Filter: {}",
-                        stats.rejected
-                    ));
-                }
-                root.detail(format!("Tuples Inserted: {}", stats.inserted));
-                root.detail(format!("Conflicting Tuples: {}", stats.conflicts));
+                details.push(ActionDetail::Count("Tuples Inserted", outcome.stats.inserted));
+                details.push(ActionDetail::Count("Conflicting Tuples", outcome.stats.conflicts));
             }
         }
-        if let Some(counts) = self.tuples {
-            let actions = ["inserted", "updated", "deleted", "skipped"]
-                .into_iter()
-                .zip(counts)
-                .filter(|(_, n)| *n != 0)
-                .map(|(name, n)| format!("{name}={n}"))
-                .collect::<Vec<_>>();
-            if !actions.is_empty() {
-                root.detail(format!("Tuples: {}", actions.join(" ")));
-            }
-        }
-        root
-    }
-
-    fn values_text(&self) -> Tree {
-        let mut input = if self.multiple {
-            r#"Values Scan on "*VALUES*""#.to_owned()
-        } else {
-            "Result".to_owned()
+        let action = Action {
+            operation: self.operation,
+            relation: self.relation,
+            alias: self.alias,
+            schema: self.schema,
+            targets: self.targets,
+            tuples: self.tuples,
+            reads: self.measured.as_ref().and_then(|o| o.reads),
+            details,
         };
-        if let Some(outcome) = &self.measured {
-            let stats = outcome.stats;
-            if stats.batches == 0 {
-                input.push_str(" (never executed)");
-            } else {
-                input.push_str(&format!(
-                    " (actual rows={:.2} loops={})",
-                    outcome.rows_per_batch, stats.batches
-                ));
-            }
-        }
-        let mut child = Tree::node(input);
-        if !self.assignments.is_empty() {
-            child.detail(format!("Output: {}", self.assignments.join(", ")));
-        }
-        child
-    }
-
-    fn text(&self) -> Tree {
-        if let Some(plan) = &self.replacement {
-            return Tree(plan.text());
-        }
-        Tree(self.lines(Vec::new()))
-    }
-
-    pub(in crate::session::explain) fn lines(
-        &self,
-        definitions: Vec<(String, Vec<String>)>,
-    ) -> Vec<String> {
-        let mut root = self.header();
-        for (title, lines) in definitions {
-            root.subplan(&title, &Tree(lines));
-        }
-        for input in self.inputs() {
-            match input {
-                Input::Source(role, plan) => {
-                    let tree = Tree(plan.text());
-                    if let Some(title) = role.title() {
-                        root.subplan(&title, &tree);
-                    } else {
-                        root.child(tree);
-                    }
-                }
-                Input::Values => root.child(self.values_text()),
-                Input::Returning(plan) => root.0.extend(plan.returning_text()),
-            }
-        }
-        root.0
-    }
-
-    fn json_header(&self) -> PlanNode {
-        let mut root = PlanNode::new("ModifyTable", "Operation", self.operation);
-        if let Some(schema) = &self.schema {
-            root.add("Schema", schema.clone());
-        }
-        root.add("Relation Name", self.relation.as_str());
-        root.add(
-            "Alias",
-            self.alias.as_ref().unwrap_or(&self.relation).as_str(),
-        );
-        root.add("Disabled", false);
-        if let Some(counts) = self.tuples {
-            for (key, n) in [
-                "Tuples Inserted",
-                "Tuples Updated",
-                "Tuples Deleted",
-                "Tuples Skipped",
-            ]
-            .into_iter()
-            .zip(counts)
-            {
-                root.add(key, n);
-            }
-        }
-        if !self.targets.is_empty() {
-            let targets = self
-                .targets
-                .iter()
-                .map(|leaf| {
-                    let mut target = json!({"Relation Name":leaf.name, "Alias":leaf.alias});
-                    if let Some(schema) = &leaf.schema {
-                        target["Schema"] = json!(schema);
-                    }
-                    target
-                })
-                .collect();
-            root.add("Target Tables", Value::Array(targets));
-        }
-        if let Some(outcome) = &self.measured {
-            if let Some([startup, total]) = outcome.elapsed {
-                root.add("Actual Startup Time", startup);
-                root.add("Actual Total Time", total);
-            }
-            root.add("Actual Rows", outcome.returned);
-            root.add("Actual Loops", outcome.loops);
-            if let Some(reads) = outcome.reads {
-                root.add("Shared Read Blocks", reads);
-            }
-        }
-        if !self.output().is_empty() {
-            root.add("Output", json!(self.output()));
-        }
-        if let Some(checks) = &self.checks {
-            if let Some(condition) = &checks.condition {
-                root.add("Rule Condition", condition.as_str());
-            }
-            if let Some(count) = checks.matched {
-                root.add("Rows Matching Rule", count);
-            }
-            if let Some(filter) = &checks.filter {
-                root.add("Filter", filter.as_str());
-            }
-            if let Some(count) = checks.removed {
-                root.add("Rows Removed by Filter", count);
-            }
-        }
-        if let Some(info) = &self.conflict {
-            root.add("Conflict Resolution", info.action);
-            if !info.arbiters.is_empty() {
-                root.add("Conflict Arbiter Indexes", json!(info.arbiters));
-            }
-            if let Some(filter) = &info.filter {
-                root.add("Conflict Filter", filter.as_str());
-            }
-            if let Some(outcome) = &self.measured {
-                let stats = outcome.stats;
-                if info.filter.is_some() {
-                    root.add("Rows Removed by Conflict Filter", stats.rejected);
-                }
-                root.add("Tuples Inserted", stats.inserted);
-                root.add("Conflicting Tuples", stats.conflicts);
-            }
-        }
-        root
-    }
-
-    pub(in crate::session::explain) fn object(&self) -> Value {
-        if let Some(plan) = &self.replacement {
-            return plan.json();
-        }
-        self.json_tree().object()
-    }
-
-    fn json_tree(&self) -> PlanNode {
-        let mut root = self.json_header();
-        for input in self.inputs() {
-            match input {
-                Input::Source(role, plan) => root.child(role.annotate(plan.json())),
-                Input::Values => root.inline(self.values_input()),
-                Input::Returning(plan) => {
-                    for child in plan.returning_json() {
-                        root.child(child);
-                    }
-                }
-            }
-        }
-        root
-    }
-
-    fn values_input(&self) -> PlanNode {
-        let kind = if self.multiple {
-            "Values Scan"
-        } else {
-            "Result"
+        let runtime = match &self.measured {
+            None => Runtime::NotRequested,
+            Some(o) if o.loops == 0 => Runtime::NeverExecuted,
+            Some(o) => Runtime::Measured {
+                rows: o.returned as u64,
+                loops: o.loops,
+                removed: None,
+                timing: o.elapsed,
+            },
         };
-        let mut input = PlanNode::new(kind, "Parent Relationship", "Outer");
-        if self.multiple {
-            input.add("Alias", "*VALUES*");
+        // Initializers precede the source, per-row probes follow it. RETURNING
+        // supplies the output slots and the final group of attached plans.
+        let (inputs, probes): (Vec<_>, Vec<_>) = self.probes.into_iter()
+            .partition(|(name, _)| name.is_init());
+        let mut children: Vec<_> = inputs.into_iter().map(|(n, p)| (Role::Attached(n), p)).collect();
+        if self.sources.is_empty() {
+            let stats = self.measured.map(|o| o.stats);
+            children.push((Role::WriteInput, Plan::write_values(self.multiple, self.assignments, stats)));
+        } else {
+            let single = self.sources.len() == 1;
+            children.extend(self.sources.into_iter().map(|p| {
+                (if single { Role::Outer } else { Role::Member }, p)
+            }));
         }
-        input.add("Disabled", false);
-        if let Some(outcome) = &self.measured {
-            let stats = outcome.stats;
-            input.add("Actual Rows", outcome.rows_per_batch);
-            input.add("Actual Loops", stats.batches);
-        }
-        if !self.assignments.is_empty() {
-            input.add("Output", json!(self.assignments));
-        }
-        input
+        children.extend(probes.into_iter().map(|(n, p)| (Role::Attached(n), p)));
+        Plan::write_action(action, children, self.returning, self.output, runtime)
     }
 }

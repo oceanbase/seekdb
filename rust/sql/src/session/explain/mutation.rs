@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL text representation of a rewritten modification. Keep the
+//! Bind the actions of a rewritten modification. Keep the
 //! target, its OLD scan and any rule actions distinct: they may name the
 //! same physical relation with different range aliases.
 mod modify;
 pub(in crate::session) use modify::Modification;
 pub(in crate::session) mod view;
 
-use super::{Access, Parameters, QueryRows, system_view};
+use super::{Access, Parameters, QueryRows};
 
 use crate::{WriteKind, session::write::{PairJoin, WritePlan}, write::WriteView};
 use catalog::{Relation, Resolver, TriggerEvent};
@@ -86,45 +86,6 @@ fn and(terms: &[String]) -> String {
         terms[0].clone()
     } else {
         format!("({})", terms.join(" AND "))
-    }
-}
-
-/// One input of a plan, with indents relative to the owning operation.
-#[derive(Default)]
-struct Tree(Vec<String>);
-
-impl Tree {
-    fn node(label: impl Into<String>) -> Self {
-        Self(vec![label.into()])
-    }
-
-    fn detail(&mut self, line: impl AsRef<str>) {
-        self.0.push(format!("  {}", line.as_ref()));
-    }
-
-    fn child(&mut self, child: Tree) {
-        for (i, line) in child.0.into_iter().enumerate() {
-            let lead = if i == 0 { "  ->  " } else { "      " };
-            self.0.push(format!("{lead}{line}"));
-        }
-    }
-
-    fn subplan(&mut self, title: &str, input: &Tree) {
-        self.detail(title);
-        for (i, line) in input.0.iter().enumerate() {
-            let lead = if i == 0 { "    ->  " } else { "        " };
-            self.0.push(format!("{lead}{line}"));
-        }
-    }
-
-    fn rows(self) -> QueryRows {
-        (
-            super::columns(),
-            self.0
-                .into_iter()
-                .map(|s| vec![system_view::text(s)])
-                .collect(),
-        )
     }
 }
 

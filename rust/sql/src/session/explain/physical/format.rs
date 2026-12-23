@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath};
+use super::{ActionDetail, Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath};
 use serde_json::{json, Value};
 use sql_types::postgres::identifier::quote;
 
@@ -123,6 +123,12 @@ impl Role {
         let relationship = match self {
             Role::Definition(_) | Role::CycleValues => "InitPlan",
             Role::Attached(name) => name.role(),
+            Role::WriteInput => {
+                child["Parallel Aware"] = json!(false);
+                child["Async Capable"] = json!(false);
+                child["Disabled"] = json!(false);
+                "Outer"
+            }
             Role::Outer => "Outer",
             Role::Inner => "Inner",
             Role::Member => "Member",
@@ -136,28 +142,14 @@ impl Role {
             Self::Definition(name) => Some(format!("CTE {name}")),
             Self::CycleValues => Some("CYCLE values".to_owned()),
             Self::Attached(name) => Some(name.title()),
-            Self::Outer | Self::Inner | Self::Member => None,
+            Self::WriteInput | Self::Outer | Self::Inner | Self::Member => None,
         }
     }
 }
 
 impl Plan {
     pub(in crate::session) fn text(&self) -> Vec<String> {
-        self.render_text(vec![(Id(self.steps.len() - 1), 0, &Role::Outer)])
-    }
-
-    pub(in crate::session) fn returning_text(&self) -> Vec<String> {
-        let root = self.steps.last().expect("RETURNING projection");
-        self.render_text(
-            root.children
-                .iter()
-                .rev()
-                .map(|e| (e.child, 6, &e.role))
-                .collect(),
-        )
-    }
-
-    fn render_text<'a>(&'a self, mut todo: Vec<(Id, usize, &'a Role)>) -> Vec<String> {
+        let mut todo = vec![(Id(self.steps.len() - 1), 0usize, &Role::Outer)];
         let mut lines = Vec::new();
         while let Some((id, mut indent, role)) = todo.pop() {
             let step = &self.steps[id.0];
@@ -172,21 +164,16 @@ impl Plan {
             };
             match &step.op {
                 Operator::Modification(action) => {
-                    let definitions = step
-                        .children
-                        .iter()
-                        .map(|edge| {
-                            let title = edge.role.title().expect("definition title");
-                            let lines = self.render_text(vec![(edge.child, 0, &Role::Outer)]);
-                            (title, lines)
-                        })
-                        .collect();
-                    let mut output = action.0.lines(definitions).into_iter();
-                    line.push_str(&output.next().expect("modification header"));
-                    lines.push(line);
-                    let prefix = " ".repeat(indent);
-                    lines.extend(output.map(|detail| format!("{prefix}{detail}")));
-                    continue;
+                    line.push_str(&format!("{} on ", action.operation));
+                    if let Some(schema) = &action.schema {
+                        line.push_str(&quote(schema.clone()));
+                        line.push('.');
+                    }
+                    line.push_str(&quote(action.relation.clone()));
+                    if let Some(alias) = &action.alias {
+                        line.push(' ');
+                        line.push_str(&quote(alias.clone()));
+                    }
                 }
                 Operator::BitmapIndex { name, .. } => {
                     line.push_str(&format!("Bitmap Index Scan on {}", quote(name.clone())))
@@ -317,6 +304,33 @@ impl Plan {
                 lines.push(format!("{detail}Output: {}", step.output.join(", ")));
             }
             match &step.op {
+                Operator::Modification(action) => {
+                    for leaf in &action.targets {
+                        let schema = leaf.schema.clone().map(|s| format!("{}.", quote(s))).unwrap_or_default();
+                        lines.push(format!("{detail}{} on {schema}{} {}", action.operation,
+                            quote(leaf.name.clone()), quote(leaf.alias.clone())));
+                    }
+                    for field in &action.details {
+                        let value = match field {
+                            ActionDetail::Text(key, text) => format!("{key}: {text}"),
+                            ActionDetail::Removed(_, 0) => continue,
+                            ActionDetail::Count(key, n) | ActionDetail::Removed(key, n) => format!("{key}: {n}"),
+                            ActionDetail::Arbiters(names) => {
+                                let names = names.iter().cloned().map(quote).collect::<Vec<_>>();
+                                format!("Conflict Arbiter Indexes: {}", names.join(", "))
+                            }
+                        };
+                        lines.push(format!("{detail}{value}"));
+                    }
+                    if let Some(counts) = action.tuples {
+                        let values = ["inserted", "updated", "deleted", "skipped"].into_iter()
+                            .zip(counts).filter(|(_, n)| *n != 0)
+                            .map(|(key, n)| format!("{key}={n}")).collect::<Vec<_>>();
+                        if !values.is_empty() {
+                            lines.push(format!("{detail}Tuples: {}", values.join(" ")));
+                        }
+                    }
+                }
                 Operator::Recursive(union) => {
                     lines.push(format!("{detail}Distinct: {}", union.distinct));
                     for (key, value) in &union.traversal {
@@ -580,17 +594,7 @@ impl Plan {
     }
 
     pub(in crate::session) fn json(&self) -> Value {
-        Self::render_json(&self.steps)
-            .pop()
-            .expect("a description has a root")
-    }
-
-    pub(in crate::session) fn returning_json(&self) -> Vec<Value> {
-        let (root, steps) = self.steps.split_last().expect("RETURNING projection");
-        Self::children_json(root, &mut Self::render_json(steps))
-    }
-
-    fn render_json(steps: &[Step]) -> Vec<Value> {
+        let steps = &self.steps;
         let mut plans: Vec<Value> = Vec::with_capacity(steps.len());
         for step in steps {
             let mut plan = json!({});
@@ -617,16 +621,41 @@ impl Plan {
             }
             match &step.op {
                 Operator::Modification(action) => {
-                    let mut object = action.0.object();
-                    if !step.children.is_empty() {
-                        let mut children = Self::children_json(step, &mut plans);
-                        if let Some(inputs) = object["Plans"].as_array_mut() {
-                            children.append(inputs);
-                        }
-                        object["Plans"] = Value::Array(children);
+                    plan["Operation"] = json!(action.operation);
+                    plan["Parallel Aware"] = json!(false);
+                    plan["Async Capable"] = json!(false);
+                    if let Some(schema) = &action.schema {
+                        plan["Schema"] = json!(schema);
                     }
-                    plans.push(object);
-                    continue;
+                    plan["Relation Name"] = json!(action.relation);
+                    plan["Alias"] = json!(action.alias.as_ref().unwrap_or(&action.relation));
+                    plan["Disabled"] = json!(false);
+                    if let Some(counts) = action.tuples {
+                        for (key, n) in ["Tuples Inserted", "Tuples Updated", "Tuples Deleted", "Tuples Skipped"]
+                            .into_iter().zip(counts)
+                        {
+                            plan[key] = json!(n);
+                        }
+                    }
+                    if let Some(reads) = action.reads {
+                        plan["Shared Read Blocks"] = json!(reads);
+                    }
+                    if !action.targets.is_empty() {
+                        plan["Target Tables"] = Value::Array(action.targets.iter().map(|leaf| {
+                            let mut target = json!({"Relation Name":leaf.name, "Alias":leaf.alias});
+                            if let Some(schema) = &leaf.schema {
+                                target["Schema"] = json!(schema);
+                            }
+                            target
+                        }).collect());
+                    }
+                    for field in &action.details {
+                        match field {
+                            ActionDetail::Text(key, text) => plan[*key] = json!(text),
+                            ActionDetail::Count(key, n) | ActionDetail::Removed(key, n) => plan[*key] = json!(n),
+                            ActionDetail::Arbiters(names) => plan["Conflict Arbiter Indexes"] = json!(names),
+                        }
+                    }
                 }
                 Operator::Sample {
                     method,
@@ -932,7 +961,11 @@ impl Plan {
                         plan["Actual Startup Time"] = json!(startup);
                         plan["Actual Total Time"] = json!(total);
                     }
-                    plan["Actual Rows"] = json!(rows);
+                    plan["Actual Rows"] = if matches!(step.op, Operator::Modification(_)) && rows.fract() == 0.0 {
+                        json!(rows as u64)
+                    } else {
+                        json!(rows)
+                    };
                     plan["Actual Loops"] = json!(loops);
                     if let Some(n) = removed {
                         plan["Rows Removed by Filter"] = json!(n);
@@ -949,7 +982,7 @@ impl Plan {
             }
             plans.push(plan);
         }
-        plans
+        plans.pop().expect("a description has a root")
     }
 
     fn children_json(step: &Step, plans: &mut [Value]) -> Vec<Value> {

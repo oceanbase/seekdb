@@ -55,67 +55,36 @@ pub(in crate::session) fn rows(text: &str) -> error::Result<QueryRows> {
     Ok((json_columns(), vec![vec![result]]))
 }
 
-// Keep field insertion order until serialization. Inline nodes can be
-// indented without reparsing an already serialized JSON document.
-pub(super) struct PlanNode {
-    children: Vec<Child>,
-    properties: Vec<(&'static str, Value)>,
-}
-
-enum Child {
-    Inline(PlanNode),
-    Object(Value),
-}
-
-impl PlanNode {
-    pub(super) fn new(kind: &str, role: &'static str, value: &str) -> Self {
-        Self {
-            children: vec![],
-            properties: vec![
-                ("Node Type", json!(kind)),
-                (role, json!(value)),
-                ("Parallel Aware", json!(false)),
-                ("Async Capable", json!(false)),
-            ],
-        }
+// The inline-input wire format orders fields and keeps scalar arrays on
+// one line. The physical tree has already supplied all values and roles.
+pub(super) fn inline(mut plan: Value) -> error::Result<QueryRows> {
+    fn fields(node: &Value, indent: &str) -> String {
+        const ORDER: &[&str] = &[
+            "Node Type", "Operation", "Parent Relationship", "Parallel Aware", "Async Capable",
+            "Schema", "Relation Name", "Alias", "Disabled", "Target Tables",
+            "Actual Startup Time", "Actual Total Time", "Actual Rows", "Actual Loops",
+            "Shared Read Blocks", "Output", "Rule Condition", "Rows Matching Rule", "Filter",
+            "Rows Removed by Filter", "Conflict Resolution", "Conflict Arbiter Indexes",
+            "Conflict Filter", "Rows Removed by Conflict Filter", "Tuples Inserted",
+            "Conflicting Tuples",
+        ];
+        let mut fields: Vec<_> = node.as_object().expect("plan object").iter().collect();
+        fields.sort_by_key(|(key, _)| ORDER.iter().position(|name| name == key).unwrap_or(ORDER.len()));
+        fields.into_iter().map(|(key, value)| {
+            let text = match value {
+                Value::Array(items) => {
+                    let items = items.iter().map(Value::to_string).collect::<Vec<_>>();
+                    format!("[{}]", items.join(", "))
+                }
+                _ => value.to_string(),
+            };
+            format!(r#"{indent}"{key}": {text}"#)
+        }).collect::<Vec<_>>().join(",\n")
     }
 
-    pub(super) fn child(&mut self, value: Value) {
-        self.children.push(Child::Object(value));
-    }
-
-    pub(super) fn inline(&mut self, node: Self) {
-        self.children.push(Child::Inline(node));
-    }
-
-    pub(super) fn object(self) -> Value {
-        let mut object: Value = Value::Object(
-            self.properties
-                .into_iter()
-                .map(|(k, v)| (k.to_owned(), v))
-                .collect(),
-        );
-        if !self.children.is_empty() {
-            object["Plans"] = Value::Array(
-                self.children
-                    .into_iter()
-                    .map(|child| match child {
-                        Child::Object(value) => value,
-                        Child::Inline(plan) => plan.object(),
-                    })
-                    .collect(),
-            );
-        }
-        object
-    }
-
-    pub(super) fn rows(self) -> error::Result<QueryRows> {
-        // The one-inline-input protocol output uses ordered, indented
-        // fields with scalar arrays on one line.
-        if let [Child::Inline(input)] = self.children.as_slice() {
-            if input.children.is_empty() {
-                return rows(&format!(
-                    r#"[
+    let inputs = plan.as_object_mut().expect("plan object").remove("Plans").expect("inline input");
+    rows(&format!(
+        r#"[
   {{
     "Plan": {{
 {},
@@ -127,32 +96,7 @@ impl PlanNode {
     }}
   }}
 ]"#,
-                    self.fields("      "),
-                    input.fields("          ")
-                ));
-            }
-        }
-        output(self.object(), None)
-    }
-
-    pub(super) fn add(&mut self, name: &'static str, value: impl Into<Value>) {
-        self.properties.push((name, value.into()));
-    }
-
-    fn fields(&self, indent: &str) -> String {
-        self.properties
-            .iter()
-            .map(|(key, value)| {
-                let text = match value {
-                    Value::Array(names) => {
-                        let names = names.iter().map(Value::to_string).collect::<Vec<_>>();
-                        format!("[{}]", names.join(", "))
-                    }
-                    _ => value.to_string(),
-                };
-                format!(r#"{indent}"{key}": {text}"#)
-            })
-            .collect::<Vec<_>>()
-            .join(",\n")
-    }
+        fields(&plan, "      "),
+        fields(&inputs[0], "          ")
+    ))
 }

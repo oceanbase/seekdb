@@ -783,7 +783,30 @@ impl From<executor::SortStats> for SortRun {
 
 // A command is executed once per statement, outside recursive iterations.
 // Identical target names do not identify the same write.
-struct Action(super::mutation::Modification);
+pub(super) struct Action {
+    pub operation: &'static str,
+    pub relation: String,
+    pub schema: Option<String>,
+    pub alias: Option<String>,
+    pub targets: Vec<Leaf>,
+    pub tuples: Option<[u64; 4]>,
+    pub reads: Option<u64>,
+    pub details: Vec<ActionDetail>,
+}
+
+pub(super) struct Leaf {
+    pub name: String,
+    pub schema: Option<String>,
+    pub alias: String,
+}
+
+pub(super) enum ActionDetail {
+    Text(&'static str, String),
+    Count(&'static str, u64),
+    Removed(&'static str, u64),
+    Arbiters(Vec<String>),
+}
+
 impl PartialEq for Action {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)
@@ -1010,6 +1033,7 @@ impl Runtime {
 #[derive(PartialEq)]
 pub(super) enum Role {
     CycleValues,
+    WriteInput,
     Definition(String),
     Attached(subplan::Name),
     Outer,
@@ -1136,20 +1160,33 @@ impl Plan {
     }
 
     pub(in crate::session) fn modification(action: super::mutation::Modification) -> Self {
-        let mut action = action.into_single();
-        if let Some(plan) = action.replacement.take() {
-            return plan;
+        action.into_single().finish()
+    }
+
+    pub(super) fn write_action(
+        action: Action,
+        inputs: Vec<(Role, Plan)>,
+        returning: Option<Plan>,
+        mut output: Vec<String>,
+        runtime: Runtime,
+    ) -> Self {
+        let mut plan = Self { steps: Vec::new() };
+        let mut children: Vec<_> = inputs.into_iter().map(|(role, input)| Edge {
+            child: input.append(&mut plan.steps),
+            role,
+        }).collect();
+        if let Some(returning) = returning {
+            returning.append(&mut plan.steps);
+            let projection = plan.steps.pop().expect("RETURNING projection");
+            output = projection.output;
+            children.extend(projection.children);
         }
-        Self {
-            steps: vec![Step {
-                op: Operator::Modification(Box::new(Action(action))),
-                children: Vec::new(),
-                filter: Vec::new(),
-                output: Vec::new(),
-                runtime: Runtime::NotRequested,
-                fallbacks: 0,
-            }],
-        }
+        plan.step(Operator::Modification(Box::new(action)), children, output, runtime);
+        plan
+    }
+
+    pub(super) fn inline_input(&self) -> bool {
+        matches!(self.steps.last().map(|s| s.children.as_slice()), Some([Edge { role: Role::WriteInput, .. }]))
     }
 
     pub(in crate::session) fn with_definitions(self, definitions: Vec<(String, Self)>) -> Self {

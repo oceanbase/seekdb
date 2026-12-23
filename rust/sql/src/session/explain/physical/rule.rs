@@ -267,23 +267,14 @@ impl Plan {
         &mut self,
         stats: crate::write::InsertRuleStats,
     ) -> error::Result<()> {
-        let [step] = self.steps.as_mut_slice() else {
+        let [scan, action] = self.steps.as_mut_slice() else {
             return Err(sql_error::invalid_row());
         };
-        let Operator::Modification(action) = &mut step.op else {
+        if !matches!(action.op, Operator::Modification(_)) {
             return Err(sql_error::invalid_row());
-        };
-        action.0.measure_probe(stats)
-    }
-
-    pub(in crate::session::explain) fn measure_probe(
-        &mut self,
-        sample: Runtime,
-    ) -> error::Result<()> {
-        let [step] = self.steps.as_mut_slice() else {
-            return Err(sql_error::invalid_row());
-        };
-        step.runtime = sample;
+        }
+        scan.runtime = Runtime::observed(stats.probes, stats.hits, None);
+        action.runtime = Runtime::observed(stats.probes, 0, None);
         Ok(())
     }
 
@@ -626,7 +617,7 @@ impl Plan {
 }
 
 impl Plan {
-    pub(in crate::session::explain) fn rule_values(
+    pub(in crate::session::explain) fn write_values(
         multiple: bool,
         output: Vec<String>,
         stats: Option<crate::write::InsertStats>,

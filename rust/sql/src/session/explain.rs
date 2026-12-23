@@ -60,3 +60,21 @@ impl Plan {
         if json { json_output(self.json(), None) } else { Ok(text(self)) }
     }
 }
+
+// Rules produce an ordered list of independent physical statements.
+fn rewritten(plans: Vec<Plan>, json: bool) -> error::Result<QueryRows> {
+    if json {
+        return json_plan::documents(plans.iter().map(Plan::json));
+    }
+    let mut lines = Vec::new();
+    if plans.is_empty() {
+        lines.push(vec![system_view::text("Query rewrites to nothing")]);
+    }
+    for plan in plans {
+        if !lines.is_empty() {
+            lines.push(vec![system_view::text("")]);
+        }
+        lines.extend(text(plan).1);
+    }
+    Ok((columns(), lines))
+}
