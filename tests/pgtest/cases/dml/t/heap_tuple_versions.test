@@ -1,11 +1,12 @@
 --disable_query_log
 create temporary table versions(k integer);
---error 42701
 alter table versions add column ctid int;
---error 42701
-alter table versions rename k to ctid;
---error 42701
-create temporary table bad_locator(ctid int);
+alter table versions rename ctid to user_value;
+alter table versions rename user_value to ctid;
+insert into versions values (9,42);
+select ctid from versions;
+truncate versions;
+alter table versions drop column ctid;
 insert into versions values (1),(2) returning k;
 --error 42703
 select ctid from versions;

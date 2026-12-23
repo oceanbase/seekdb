@@ -123,7 +123,7 @@ impl Session {
             let name = aliases
                 .get(slot)
                 .map_or(output.name.as_slice(), parser::Node::as_text);
-            crate::ddl::check_column_name(name, true)?;
+            crate::ddl::check_column_name(name)?;
             if !seen.insert(name) {
                 return Err(crate::diagnostic::duplicate_column());
             }

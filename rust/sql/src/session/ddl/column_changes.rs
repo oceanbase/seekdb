@@ -493,7 +493,7 @@ fn apply_column<'a, 'eval>(
         | ColumnChange::Default(name, _) => *name,
     };
     if let ColumnChange::Add { name, .. } = &change {
-        crate::ddl::check_column_name(name, locked.target.schema().primary_key().is_none())?;
+        crate::ddl::check_column_name(name)?;
     }
     let found = plan.column(column_name);
     if let ColumnChange::Add {

@@ -216,8 +216,7 @@ impl Session {
                 );
             }
             [Cmd::Column(ColumnChange::Rename(from, to))] => {
-                let heap = *to == b"ctid" && !relation.is_view() && relation.scan_definition()?.has_rowid;
-                crate::ddl::check_column_name(to, heap)?;
+                crate::ddl::check_column_name(to)?;
                 return ddl.rename_column(owner, expected, text(from)?, text(to)?, actions.only);
             }
             [Cmd::Column(ColumnChange::Default(column, value))] => {
