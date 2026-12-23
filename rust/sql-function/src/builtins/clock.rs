@@ -26,29 +26,44 @@ const SECOND: i64 = 1_000_000;
 /// survive the conversion to a clock value.
 pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, TimeError> {
     let input = input.trim();
-    let Some((date, tail)) = input
-        .split_once(char::is_whitespace)
-        .filter(|(s, _)| s.matches('-').count() == 2 || s.starts_with(['J', 'j']))
-    else {
-        return Time::parse(input, default_east);
+    let (date, tail) = match input.split_once(char::is_whitespace) {
+        Some((day, tail)) if day.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && day.matches('-').count() == 2 || day.starts_with(['J', 'j']) => {
+            let date = sql_types::postgres::DateValue::parse_wall(day, sql_types::postgres::DateOrder::Ymd)
+                .map_err(|_| TimeError::Syntax)?;
+            let sql_types::postgres::DateValue::Finite(date) = date else { return Err(TimeError::Range) };
+            (Some(date), tail.trim())
+        }
+        _ => (None, input),
     };
-    let date = sql_types::postgres::DateValue::parse_wall(date, sql_types::postgres::DateOrder::Ymd)
-        .map_err(|_| TimeError::Syntax)?;
-    let sql_types::postgres::DateValue::Finite(date) = date else { return Err(TimeError::Range) };
-    let tail = tail.trim();
     match Time::parse(tail, default_east) {
         Err(TimeError::Syntax) => {}
         result => return result,
     }
-    let (wall, name) = tail
-        .rsplit_once(char::is_whitespace)
-        .ok_or(TimeError::Syntax)?;
-    let zone = jiff::tz::TimeZone::get(name).map_err(|_| TimeError::Syntax)?;
-    let mut clock = Time::parse(wall, default_east)?;
-    let midnight = i64::from(date.days()) * 86_400;
-    let east = zone
-        .offset_at_local(midnight + clock.micros / SECOND)
-        .map_err(|_| TimeError::Range)?;
+    let (wall, name) = tail.rsplit_once(char::is_whitespace).unwrap_or(("", tail));
+    if !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+        return Err(TimeError::Syntax);
+    }
+    let zone = jiff::tz::TimeZone::get(name).map_err(|_| {
+        if name.contains(['/', '-']) {
+            TimeError::UnknownZone(name.to_ascii_lowercase())
+        } else {
+            TimeError::Syntax
+        }
+    })?;
+    let mut clock = Time::parse(wall.trim(), default_east)?;
+    let east = if let Some(date) = date {
+        let midnight = i64::from(date.days()) * 86_400;
+        zone.offset_at_local(midnight + clock.micros / SECOND).map_err(|_| TimeError::Range)?
+    } else {
+        // A region without a date is unambiguous only if all its UTC
+        // offsets agree, including historical offsets (pg_get_timezone_offset).
+        let first = zone.to_offset(jiff::Timestamp::MIN);
+        if zone.following(jiff::Timestamp::MIN).any(|change| change.offset() != first) {
+            return Err(TimeError::Syntax);
+        }
+        first.seconds()
+    };
     clock.east = default_east.map(|_| east);
     Ok(clock)
 }

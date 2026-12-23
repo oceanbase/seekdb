@@ -695,6 +695,10 @@ fn convert_representation(
             let mut clock = super::clock::parse(&input, east).map_err(|why| {
                 use sql_error::SqlState;
                 let (state, message) = match why {
+                    TimeError::Displacement => (SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
+                        format!(r#"time zone displacement out of range: "{input}""#)),
+                    TimeError::UnknownZone(name) => (SqlState::INVALID_PARAMETER_VALUE,
+                        format!(r#"time zone "{name}" not recognized"#)),
                     TimeError::Syntax => (SqlState::INVALID_DATETIME_FORMAT,
                         format!(r#"invalid input syntax for type {}: "{input}""#,
                             if target == Oid::TIME { "time" } else { target.display_name() })),

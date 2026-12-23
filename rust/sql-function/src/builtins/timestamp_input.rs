@@ -82,7 +82,7 @@ pub(super) fn zone(token: &str, raw: &str) -> Result<Option<Zone>, Error> {
     }
     match fixed_offset(token) {
         Ok(east) => Ok(Some(Zone::Fixed(east))),
-        Err(TimeError::Range) => Err(displacement()),
+        Err(TimeError::Range | TimeError::Displacement) => Err(displacement()),
         Err(_) if token.eq_ignore_ascii_case("LMT") || token.eq_ignore_ascii_case("MMT") => {
             Ok(Some(Zone::Historic(token.to_owned())))
         }

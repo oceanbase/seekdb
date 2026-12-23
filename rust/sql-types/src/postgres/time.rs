@@ -25,6 +25,8 @@ pub struct Time {
 pub enum TimeError {
     Syntax,
     Range,
+    Displacement,
+    UnknownZone(String),
 }
 
 fn number(field: &str) -> Result<i64, TimeError> {
@@ -63,14 +65,11 @@ fn offset(zone: &str, stored: bool) -> Result<i32, TimeError> {
                 }
                 None => (number(parts)?, 0, 0),
             };
-            if seconds > 59 {
-                return Err(TimeError::Range);
-            }
-            if (!stored && hours > 15) || hours > i64::from(i32::MAX) / 3600 || minutes > 59 {
-                return Err(TimeError::Range);
+            if (!stored && hours > 15) || hours > i64::from(i32::MAX) / 3600 || minutes > 59 || seconds > 59 {
+                return Err(TimeError::Displacement);
             }
             let magnitude = i32::try_from(hours * 3600 + minutes * 60 + seconds)
-                .map_err(|_| TimeError::Range)?;
+                .map_err(|_| TimeError::Displacement)?;
             return Ok(sign * magnitude);
         }
         _ => return Err(TimeError::Syntax),
@@ -118,9 +117,14 @@ impl Time {
             .find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.')
             .unwrap_or(input.len());
         let mut fields = input[..end].split(':');
-        let mut hour = number(fields.next().ok_or(TimeError::Syntax)?)?;
-        let minute = number(fields.next().ok_or(TimeError::Syntax)?)?;
-        let seconds = fields.next().unwrap_or("0");
+        let first = number(fields.next().ok_or(TimeError::Syntax)?)?;
+        let second_field = fields.next().ok_or(TimeError::Syntax)?;
+        // DecodeTimeCommon treats two fields with a fractional part as
+        // minutes and seconds. Without the dot they are hours and minutes.
+        let (mut hour, minute, seconds) = match fields.next() {
+            None if second_field.contains('.') => (0, first, second_field),
+            tail => (first, number(second_field)?, tail.unwrap_or("0")),
+        };
         if fields.next().is_some() {
             return Err(TimeError::Syntax);
         }

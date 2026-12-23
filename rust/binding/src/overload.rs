@@ -1988,6 +1988,15 @@ fn apply_signature(
     let result_type = if proc.result == Oid::ANYELEMENT && matches!(proc.implementation,
         Implementation::Session(sql_types::postgres::routines::SessionFunction::JsonPopulate { .. })) {
         values.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
+    } else if matches!(proc.implementation,
+        Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentTime(_))) {
+        // The grammar has already validated and capped the precision.
+        match values.as_slice() {
+            [Expr::SignedInteger { value, .. }] => SqlType::from_catalog(
+                result, i32::try_from(*value).map_err(|_| sql_error::unsupported())?, Oid::INVALID,
+            ).ok_or_else(sql_error::unsupported)?,
+            _ => result.sql_type(),
+        }
     } else if let Some(array) = enum_array {
         array
     } else if result == Oid::RECORD && proc.kind == ProcedureKind::Aggregate
