@@ -80,6 +80,7 @@ impl<T> SortInput<T> {
 }
 
 enum OrderInput<'sql> {
+    RowStar(&'sql [parser::Node]),
     Position(i32),
     Expression(OperandInput<'sql>),
 }
@@ -103,6 +104,22 @@ impl<'sql> TailInput<'sql> {
         };
         let mut keys = Vec::with_capacity(order.len());
         for sort in order {
+            // A constructed record is never NULL. Its fields compare
+            // lexicographically, with NULL greater than any non-NULL field.
+            if context.catalog_types && scope == TailScope::Select {
+                if let Some(fields) = sort.expression.row_expression() {
+                    for field in fields {
+                        let value = match field.wildcard_path() {
+                            Some(path) if (1..=2).contains(&path.len()) => OrderInput::RowStar(path),
+                            _ => OrderInput::Expression(OperandInput::read(field, sort_context)?),
+                        };
+                        let mut key = SortInput::new(value, &sort, context);
+                        key.nulls_first = key.descending;
+                        keys.push(key);
+                    }
+                    continue;
+                }
+            }
             let value = match sort.expression.literal() {
                 Some(literal) if literal.kind == LiteralKind::Integer => {
                     if scope == TailScope::Write {
@@ -166,6 +183,22 @@ impl<'sql> TailInput<'sql> {
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
             let expression = match &key.value {
+                OrderInput::RowStar(path) => {
+                    let Some(table) = crate::namespace::qualified_table(path, scope, context)? else {
+                        return Ok(None);
+                    };
+                    for column in &table.columns {
+                        if column.visibility != crate::ColumnVisibility::Visible {
+                            continue;
+                        }
+                        scope.check_qualifier(table, &column.name)?;
+                        let value = Expr::Column(crate::ColumnRef::Column(table.column_ref(column)));
+                        let expr = output.iter().enumerate().find(|(_, item)| item.expression == value)
+                            .map(|(index, item)| item.reference(crate::OutputOrdinal(index))).unwrap_or(value);
+                        order.push(key.bound(expr));
+                    }
+                    continue;
+                }
                 OrderInput::Position(pos) => {
                     let index = (*pos as usize).wrapping_sub(1);
                     let Some(column) = output.get(index) else {

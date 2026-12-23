@@ -257,13 +257,42 @@ impl CatalogEdit<'_> {
         modes: Privileges,
         columns: &[(&str, Privileges)],
         change: PrivilegeChange,
-    ) -> Result<bool, Error> {
+        scope: GrantScope,
+    ) -> Result<Vec<GrantWarning>, Error> {
         let writer = self.writer();
         let read = writer.read;
         let mut table = Acl::load(read, class)?;
-        let mut allowed =
-            !modes.is_empty() && self.edit_acl(&mut table, None, grantees, modes, change)?;
-        if allowed {
+        let mut warnings = Vec::new();
+        let grantor = change.grantor().unwrap_or(self.actor);
+        let mut report = |column: Option<&Attribute>, requested: Privileges, applied: Privileges| -> Result<(), Error> {
+            if scope == GrantScope::DropOwned || applied == requested {
+                return Ok(());
+            }
+            // Having any privilege permits a warning instead of an error.
+            if applied.is_empty() {
+                let any = match column {
+                    None => !read.relation_rights(class, grantor)?.is_empty()
+                        || !read.relation_options(class, grantor)?.is_empty(),
+                    Some(attr) => read.has_column_grant(class,
+                        Some(crate::AttributeColumn::Number(attr.attnum as i16)), grantor,
+                        Privileges::COLUMN, Privileges::COLUMN)? == Some(true),
+                };
+                if !any {
+                    return Err(class.permission_denied());
+                }
+            }
+            if applied.is_empty() || scope == GrantScope::Listed {
+                warnings.push(GrantWarning::Restricted {
+                    relation: class.relname.clone(),
+                    column: column.map(|attr| attr.attname.clone()),
+                    empty: applied.is_empty(),
+                });
+            }
+            Ok(())
+        };
+        let applied = self.edit_acl(&mut table, None, grantees, modes, change)?;
+        report(None, modes, applied)?;
+        if !applied.is_empty() {
             writer.publish_acl(class, &table)?;
         }
         // A table REVOKE also removes explicit grants on its columns.
@@ -273,9 +302,10 @@ impl CatalogEdit<'_> {
             Privileges::default()
         };
         if columns.is_empty() && revoke.is_empty() {
-            return Ok(allowed || modes.is_empty());
+            return Ok(warnings);
         }
-        let attrs = read.all_attributes(class.oid)?;
+        let mut attrs = read.all_attributes(class.oid)?;
+        attrs.sort_unstable_by_key(|a| a.attnum);
         let mut requested = BTreeMap::<i64, Privileges>::new();
         for &(name, rights) in columns {
             AclKind::validate_for("column", Privileges::COLUMN, rights)?;
@@ -291,21 +321,23 @@ impl CatalogEdit<'_> {
         let original = Acl::load(read, class)?;
         for attr in attrs {
             let mut rights = requested.get(&attr.attnum).copied().unwrap_or_default();
-            if attr.attacl.is_some() {
+            if attr.attisdropped != 0 {
+                continue;
+            }
+            if attr.attacl.is_some() || !applied.contains(revoke) {
                 rights = rights.union(revoke);
             }
             if rights.is_empty() {
                 continue;
             }
             let mut acl = Acl::column(original.owner.clone(), &attr)?;
-            if self.edit_acl(&mut acl, Some(&original), grantees, rights, change)? {
+            let granted = self.edit_acl(&mut acl, Some(&original), grantees, rights, change)?;
+            report(Some(&attr), rights, granted)?;
+            if !granted.is_empty() {
                 writer.publish_column_acl(&attr, &acl)?;
-                allowed = true;
-            } else if requested.contains_key(&attr.attnum) {
-                return Err(class.permission_denied());
             }
         }
-        Ok(allowed)
+        Ok(warnings)
     }
 }
 

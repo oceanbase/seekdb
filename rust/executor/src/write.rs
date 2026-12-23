@@ -82,6 +82,24 @@ fn evaluate_assignment<W: StatementWriter>(
     }
 }
 
+/// Evaluate the assignment list once, before the insert conflict check.
+pub fn form_write_row<W: StatementWriter>(
+    writer: &W, storage: &W::Storage, assignments: &[Assignment],
+    before: Option<&Row>, parameters: &[ScalarValue], eval: EvalContext<'_>, number: u64,
+) -> Result<Row, W::Error> {
+    let layout = W::layout(storage);
+    let mut row = before.cloned().unwrap_or_else(|| Row::nulls(layout));
+    for assignment in assignments {
+        let slot = assignment.slot.0;
+        let assignment_site = Some(AssignmentSite { column: W::column_id(storage, slot), row: number });
+        let value = evaluate_assignment(
+            writer, storage, assignment, before, parameters, EvalContext { assignment_site, ..eval },
+        )?;
+        row.set_with_layout(layout, slot, value).map_err(Error::from)?;
+    }
+    Ok(row)
+}
+
 pub fn execute_write<W: StatementWriter>(
     operation: &WriteOperation,
     parameters: &[ScalarValue],
@@ -96,17 +114,9 @@ pub fn execute_write<W: StatementWriter>(
     match operation {
         WriteOperation::Insert(rows) => {
             let mut count = 0;
-            let layout = W::layout(storage);
             for (index, assignments) in rows.iter().enumerate() {
                 control.check()?;
-                let mut row = Row::nulls(layout);
-                for assignment in assignments {
-                    let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
-                    let value = evaluate_assignment(
-                        writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval },
-                    )?;
-                    row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
-                }
+                let row = form_write_row(writer, storage, assignments, None, parameters, eval, index as u64 + 1)?;
                 count += u64::from(writer.insert(storage, row.values())?);
             }
             Ok((count, count))
@@ -128,18 +138,10 @@ pub fn execute_write<W: StatementWriter>(
                 .iter()
                 .map(|assignment| W::column_id(storage, assignment.slot.0))
                 .collect::<Vec<_>>();
-            let layout = W::layout(storage);
             let mut changed = 0;
             for (index, before) in rows.into_iter().enumerate() {
                 control.check()?;
-                let mut after = before.clone();
-                for (assignment, &column) in assignments.iter().zip(&columns) {
-                    let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
-                    let value = evaluate_assignment(
-                        writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval },
-                    )?;
-                    after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
-                }
+                let after = form_write_row(writer, storage, assignments, Some(&before), parameters, eval, index as u64 + 1)?;
                 let (before, after) = (before.values(), after.values());
                 if writer.update(storage, before, after, &columns)? {
                     matched += 1;

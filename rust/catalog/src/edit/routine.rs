@@ -20,6 +20,9 @@ use sql_types::{postgres::routines::Volatility, SqlType};
 pub struct FunctionDefinition {
     pub extension: Option<Oid>,
     pub module: Option<String>,
+    pub procedure: bool,
+    pub security_definer: bool,
+    pub errors_only: bool,
     pub parallel: &'static str,
     pub leakproof: bool,
     pub replace: bool,
@@ -31,7 +34,9 @@ pub struct FunctionDefinition {
     pub names: Vec<String>,
     pub result: sql_types::SqlType,
     pub plpgsql: bool,
+    pub internal: bool,
     pub strict: bool,
+    pub assertions: Vec<query::FunctionAssertion>,
     pub notices: Vec<query::FunctionNotice>,
     pub returns_set: bool,
     pub volatility: Volatility,
@@ -40,6 +45,61 @@ pub struct FunctionDefinition {
 }
 
 impl CatalogEdit<'_> {
+    pub(super) fn require_language(&self, oid: Oid) -> Result<(), Error> {
+        use sql_types::postgres::acl::Privileges;
+        let read = self.writer().read;
+        let row = read.require::<Language>(oid)?;
+        if !self.superuser()? && (row.lanpltrusted == 0
+            || !read.has_acl(&row, self.actor, Privileges::USAGE, Privileges::default())?)
+        {
+            return Err(Error::RelationPermission("language", row.lanname));
+        }
+        Ok(())
+    }
+
+    pub fn stage_aggregate(&self, name: TableName<'_>, input: Oid, state: Oid, transition: Oid) -> Result<(), Error> {
+        use sql_types::postgres::{builtins::procedure, routines::ProcedureKind};
+        check_name(name.table)?;
+        let w = self.writer();
+        let ns = self.creation_namespace(w.read, name.schema)?;
+        let base = if input >= Oid(FIRST) {
+            let ty = self.bound_type(input)?;
+            self.require_type_usage(&ty)?;
+            if ty.typtype != "d" { return Err(Error::UnsupportedConstraint); }
+            ty.typbasetype
+        } else { input };
+        if !matches!(transition, procedure::INT4PL | procedure::INT4_SUM)
+            || procedure::signature(transition).is_none_or(|s| s.args != [state, base] || s.result != state)
+        {
+            return Err(Error::UnsupportedConstraint);
+        }
+        w.read.resolver().with_search_path(self.path).require_execute(transition)?;
+        let signature = argument_vector(&[input]);
+        let key = procedure_key(name.table, &signature, ns.oid);
+        if w.read.lookup::<Proc>(Oid(2691), &key)?.is_some() {
+            return Err(Error::FunctionExists(name.table.into()));
+        }
+        let oid = w.oid()?;
+        let mut refs = query::codec::References::default();
+        if input >= Oid(FIRST) { refs.row_types.insert(input); }
+        self.lock_references(&refs)?;
+        w.insert_with_defaults(&Proc {
+            oid, proname: name.table.into(), pronamespace: ns.oid, proowner: self.actor,
+            proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None, prolang: INTERNAL_LANGUAGE,
+            prorettype: state, pronargs: 1, provariadic: Oid::INVALID, proargtypes: signature,
+            proargnames: None, proisstrict: 0, proretset: 0, provolatile: Volatility::Immutable,
+            prokind: ProcedureKind::Aggregate, prosrc: "aggregate_dummy".into(), probin: None, prosqlbody: None, proconfig: None,
+            pronargdefaults: 0, proargdefaults: None, _body: Vec::new(),
+        }, ns.oid)?;
+        w.change(None, Some(&crate::bootstrap::aggregate::ordinary(oid, transition, Oid::INVALID, state)))?;
+        let address = ObjectAddress::procedure(oid);
+        w.record_dependency(address, ObjectAddress::namespace(ns.oid), DependencyKind::Normal)?;
+        if input >= Oid(FIRST) {
+            w.record_dependency(address, ObjectAddress::row_type(input), DependencyKind::Normal)?;
+        }
+        Ok(())
+    }
+
     pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
         if def.leakproof && !self.superuser()? {
             return Err(Error::LeakproofRequiresSuperuser);
@@ -47,6 +107,19 @@ impl CatalogEdit<'_> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
+        let wasm = matches!(def.body, query::FunctionBody::Wasm { .. });
+        let language = if wasm {
+            WASM_LANGUAGE
+        } else if def.internal {
+            INTERNAL_LANGUAGE
+        } else if def.plpgsql {
+            PLPGSQL_LANGUAGE
+        } else {
+            SQL_LANGUAGE
+        };
+        self.require_language(language)?;
+        use sql_types::postgres::routines::ProcedureKind;
+        let kind = if def.procedure { ProcedureKind::Procedure } else { ProcedureKind::Function };
         let signature = signature_vector(&def.args);
         let key = procedure_key(name.table, &signature, ns.oid);
         let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
@@ -64,7 +137,7 @@ impl CatalogEdit<'_> {
             if old.pronargdefaults > def.defaults.len() as i64 {
                 return Err(Error::RemoveFunctionDefaults);
             }
-            if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
+            if old.prokind != kind || old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
             if def.plpgsql && old.prorettype == Oid::RECORD {
@@ -86,11 +159,10 @@ impl CatalogEdit<'_> {
             || def
                 .body
                 .sql_type()
-                .is_none_or(|ty| ty.oid() != def.result.oid())
+                .is_none_or(|ty| if def.procedure { def.result.oid() != Oid::VOID || language != SQL_LANGUAGE || def.returns_set } else { ty.oid() != def.result.oid() })
         {
             return Err(Error::UnsupportedConstraint);
         }
-        let wasm = matches!(def.body, query::FunctionBody::Wasm { .. });
         if wasm != def.module.is_some() || (wasm && (!def.strict || def.returns_set || !self.superuser()?)) {
             return Err(Error::UnsupportedConstraint);
         }
@@ -102,7 +174,7 @@ impl CatalogEdit<'_> {
             (Vec::new(), query::codec::References::default())
         } else {
             query::codec::encode_body(
-                query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
+                query::codec::RoutineBody { result: def.body, assertions: def.assertions, notices: def.notices, atomic: def.atomic },
                 &def.args, &w.read.resolver(),
             ).map_err(|_| Error::UnsupportedConstraint)?
         };
@@ -134,8 +206,8 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: self.actor, proparallel: def.parallel.into(), prosecdef: 0, proleakproof: def.leakproof.into(), proacl: None,
-            prolang: if wasm { WASM_LANGUAGE } else if def.plpgsql { PLPGSQL_LANGUAGE } else { SQL_LANGUAGE },
+            proowner: self.actor, proparallel: def.parallel.into(), prosecdef: def.security_definer.into(), proleakproof: def.leakproof.into(), proacl: None,
+            prolang: language,
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
             provariadic: def.variadic,
@@ -148,8 +220,9 @@ impl CatalogEdit<'_> {
             proisstrict: def.strict.into(),
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
-            prokind: sql_types::postgres::routines::ProcedureKind::Function,
+            prokind: kind,
             prosrc, probin: def.module, prosqlbody, pronargdefaults, proargdefaults,
+            proconfig: def.errors_only.then(|| "{client_min_messages=error}".into()),
             _body: body,
         };
         let mut indexes = RecordIndexes::default();
@@ -224,6 +297,31 @@ impl CatalogEdit<'_> {
         self.lock_record(&row, catalog_storage::ObjectLockKind::Procedure, mode)
     }
 
+    pub fn change_function_owner(&self, oid: Oid, to: &str) -> Result<(), Error> {
+        let read = self.writer().read;
+        let row = read.require::<Proc>(oid)?;
+        if !row.user_defined() {
+            return Err(Error::WrongObjectType);
+        }
+        let owner = read.role_id(to)?;
+        if owner == row.proowner {
+            return Ok(());
+        }
+        if !self.superuser()? {
+            if !read.role_privilege(self.actor, row.proowner, "USAGE")? {
+                return Err(Error::NotOwner(row.prokind.object_type(), row.proname));
+            }
+            if !read.role_privilege(self.actor, owner, "SET")? {
+                return Err(Error::CannotSetRole(to.into()));
+            }
+            if !read.schema_access(owner, row.pronamespace, sql_types::postgres::acl::Privileges::CREATE)? {
+                let schema = read.require::<Namespace>(row.pronamespace)?;
+                return Err(Error::RelationPermission("schema", schema.nspname));
+            }
+        }
+        self.reassign_object(ObjectAddress::procedure(oid), owner)
+    }
+
     pub fn set_function_strict(&self, oid: Oid, strict: bool) -> Result<(), Error> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
@@ -287,7 +385,7 @@ impl CatalogEdit<'_> {
         let read = self.writer().read;
         let row = read.require::<Proc>(oid)?;
         if !read.role_privilege(self.actor, row.proowner, "USAGE")? {
-            return Err(Error::NotOwner("function", row.proname));
+            return Err(Error::NotOwner(row.prokind.object_type(), row.proname));
         }
         Ok(ObjectAddress::procedure(oid))
     }

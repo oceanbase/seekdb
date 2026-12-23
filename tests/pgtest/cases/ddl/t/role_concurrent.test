@@ -42,6 +42,24 @@ ROLLBACK;
 --reap
 SELECT pg_has_role('team_b','team_a','MEMBER') AS forward_path, pg_has_role('team_a','team_b','MEMBER') AS reverse_path;
 --switch default
+-- Four distinct endpoints across databases. The existing links are
+-- team_a -> team_b and team_c -> team_d, in member-to-parent order.
+CREATE ROLE team_c;
+CREATE ROLE team_d;
+GRANT team_d TO team_c;
+BEGIN;
+GRANT team_c TO team_b;
+--switch waiter
+--send
+GRANT team_a TO team_d;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 0LP01
+--reap
+--switch default
+SELECT pg_has_role('team_a','team_d','MEMBER') AS long_path, pg_has_role('team_d','team_a','MEMBER') AS cycle;
+DROP ROLE team_c, team_d;
 --disconnect waiter
 --disconnect observer
 DROP ROLE team_a, team_b;

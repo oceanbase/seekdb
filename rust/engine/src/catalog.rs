@@ -147,6 +147,35 @@ impl<'a> CatalogTransaction<'a> {
         Ok(value)
     }
 
+    fn reserve_row(&self, tablet: TabletId, key: &[u8]) -> error::Result<()> {
+        let start = std::time::Instant::now();
+        let (timeout, expired) = self.tx.wait_limit(start);
+        let engine = &self.engine.engine;
+        loop {
+            let wait = self.run_statement(|stmt| {
+                match engine.lock_statement_batch(&self.tx.0, &stmt.0, tablet, &[key]) {
+                    Ok(()) => Ok(None),
+                    Err(transaction::Error::Outcome(error::transaction::Failure::Conflict)) => {
+                        // Register while the statement snapshot is still live.
+                        let watch = engine.watch_statement_write_blocker(&self.tx.0, &stmt.0, tablet, &[key])
+                            .map_err(crate::TransactionError::classify)?;
+                        Ok(Some(watch))
+                    }
+                    Err(err) => Err(crate::TransactionError::classify(err).into()),
+                }
+            })?;
+            let Some(watch) = wait else { return Ok(()) };
+            let remaining = timeout.saturating_sub(start.elapsed());
+            let ready = match watch {
+                Some(release) => self.tx.wait_interruptible(remaining, |d| release.wait(d))?,
+                None => !remaining.is_zero(),
+            };
+            if !ready {
+                return Err(expired.into());
+            }
+        }
+    }
+
     fn change_record(&self, tablet: TabletId, change: Mutation<'_>) -> Result<(), TabletError> {
         let tx = self.tx;
         let start = std::time::Instant::now();
@@ -212,6 +241,27 @@ impl Edit for CatalogTransaction<'_> {
     }
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()> {
         Ok(self.engine.lock_object(self.tx, object, mode, nowait)?)
+    }
+    fn lock_row(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<catalog_storage::RowLockResult> {
+        use catalog_storage::RowLockResult;
+        // A repeatable-read statement can reject a stale key before locking it.
+        // Only refine that error if this key changed since the catalog scan.
+        let result = match self.reserve_row(tablet, key) {
+            Ok(()) => Ok(RowLockResult::Locked),
+            Err(err) if err.chain().any(|cause| matches!(
+                cause.downcast_ref::<error::transaction::Failure>(),
+                Some(error::transaction::Failure::StaleWrite)
+            )) => Err(err),
+            Err(err) => return Err(err),
+        };
+        let snapshot = self.engine.catalog_snapshot(self.tx)?;
+        let read = snapshot.tablets.pin_read(tablet, &snapshot.view)?;
+        match read.get_many(&[key])?.pop().flatten().map(|row| row.version) {
+            None => Ok(RowLockResult::Deleted),
+            Some(transaction::VisibleVersion::Committed { version }) if version > observed =>
+                Ok(RowLockResult::Updated),
+            _ => result,
+        }
     }
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()> {
         Ok(self.change_record(tablet, mutation)?)

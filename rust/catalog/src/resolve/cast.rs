@@ -59,7 +59,7 @@ impl Resolver<'_, '_> {
         match (row.castmethod, row.castfunc) {
             (CastMethod::Binary, Oid::INVALID) if registered() => {}
             (CastMethod::Function, function) if function >= Oid(FIRST) && row.oid >= Oid(FIRST) => {
-                row.validate_function(&self.reader.require::<Proc>(function)?)
+                row.validate_function(self.reader, &self.reader.require::<Proc>(function)?)
                     .map_err(|_| Error::InvalidCatalog)?;
             }
             (CastMethod::Function, function) if function != Oid::INVALID => {

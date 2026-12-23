@@ -180,7 +180,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::RepeatedParent(_) | Catalog::DuplicateRelation(_) | Catalog::IndexExists | Catalog::TableExists => Some(SqlState::DUPLICATE_TABLE),
             Catalog::MissingMember("database", _) => Some(SqlState::INVALID_CATALOG_NAME),
             Catalog::MissingMember("schema", _) => Some(SqlState::INVALID_SCHEMA_NAME),
-            Catalog::MissingMember(..) | Catalog::PublicationNotFound(_) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::InvalidLargeObjectRange => Some(SqlState::INVALID_PARAMETER_VALUE),
+            Catalog::DuplicateLargeObject => Some(SqlState::UNIQUE_VIOLATION),
+            Catalog::MissingLargeObject(_) | Catalog::MissingMember(..) | Catalog::PublicationNotFound(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::PublicationColumnList(..) => {
                 let mut report = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, catalog.to_string());
                 report.detail = Some("Column lists cannot be specified in publications containing FOR TABLES IN SCHEMA elements.".into());
@@ -199,9 +201,14 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::NotDomain(_) => Some(SqlState::WRONG_OBJECT_TYPE),
-            Catalog::SchemaDefaultScope | Catalog::PublicGrantOption | Catalog::CircularGrant | Catalog::InvalidRelationPrivilege(..) => Some(SqlState::INVALID_GRANT_OPERATION),
+            Catalog::DefaultScope(_) | Catalog::PublicGrantOption | Catalog::CircularGrant | Catalog::InvalidRelationPrivilege(..) => Some(SqlState::INVALID_GRANT_OPERATION),
             Catalog::MembershipCycle(..) | Catalog::CircularAdminGrant => Some(SqlState::INVALID_GRANT_OPERATION),
             Catalog::InvalidRolePrivilege(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
+            Catalog::UntrustedLanguage(_) => {
+                let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
+                report.detail = Some("GRANT and REVOKE are not allowed on untrusted languages, because only superusers can use untrusted languages.".into());
+                return Ok(report);
+            }
             Catalog::RoleDependencies(_, detail) | Catalog::RolePermission(_, detail) => {
                 let code = if matches!(catalog, Catalog::RoleDependencies(..)) {
                     SqlState::DEPENDENT_OBJECTS_STILL_EXIST
@@ -218,15 +225,17 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::LeakproofRequiresSuperuser => Some(SqlState::INSUFFICIENT_PRIVILEGE),
-            Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
+            Catalog::CannotGrantAs(_) | Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::IndexNotUnique(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::ReplicaNotUnique(_) | Catalog::ReplicaNullable(..) => Some(SqlState::WRONG_OBJECT_TYPE),
-            Catalog::InvalidReplicaIndex(..) | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
-            Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::RolePasswordUnsupported | Catalog::InvalidReplicaIndex(..) | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound
+            | Catalog::ConcurrentRoleDrop(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),
             Catalog::DatabaseExists => Some(SqlState::DUPLICATE_DATABASE),
+            Catalog::CannotOpenRelation(_) | Catalog::TupleUpdated | Catalog::TupleDeleted => Some(SqlState::INTERNAL_ERROR),
             Catalog::DatabaseNotFound => Some(SqlState::INVALID_CATALOG_NAME),
             Catalog::IdExhausted => Some(SqlState::PROGRAM_LIMIT_EXCEEDED),
             Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),
@@ -511,8 +520,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::TemporaryPersistence { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
+            Catalog::UnpopulatedView(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
-            Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::PartitionComparison(_)
             | Catalog::Storage(_)

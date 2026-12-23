@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE recipient;
+CREATE ROLE third_owner;
+CREATE TABLE moved(i int);
+ALTER TABLE moved OWNER TO donor;
+--source include/ddl_sessions.inc
+
+BEGIN;
+REASSIGN OWNED BY donor TO recipient;
+--switch waiter
+--send
+ALTER TABLE moved OWNER TO third_owner;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='moved';
+--error 2BP01
+DROP ROLE third_owner;
+DROP TABLE moved, unrelated;
+DROP ROLE donor, recipient, third_owner;

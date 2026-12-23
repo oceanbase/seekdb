@@ -204,6 +204,9 @@ macro_rules! field_type {
     (OptionalBytes) => {
         Some(Oid::BYTEA)
     };
+    (OptionalTimestamptz) => {
+        Some(Oid::TIMESTAMPTZ)
+    };
     (OptionalText) => {
         Some(Oid::TEXT)
     };
@@ -243,6 +246,7 @@ macro_rules! stored {
     (OptionalInt2) => { Option<i64> };
     (OptionalName) => { Option<String> };
     (OptionalText) => { Option<String> };
+    (OptionalTimestamptz) => { Option<i64> };
     (OptionalBytes) => { Option<Vec<u8>> };
     (OptionalOidArray) => { Option<String> };
     (OptionalInt2Array) => { Option<String> };
@@ -553,7 +557,10 @@ relations! {
     primary 6114 pg_subscription_oid_index (oid);
 
     table Role pg_authid 1260 true {
-        oid: OID, rolname: NAME, rolsuper: BOOL, rolinherit: BOOL, rolcanlogin: BOOL,
+        oid: OID, rolname: NAME, rolsuper: BOOL, rolinherit: BOOL,
+        rolcreaterole: BOOL, rolcreatedb: BOOL, rolcanlogin: BOOL,
+        rolreplication: BOOL, rolbypassrls: BOOL, rolconnlimit: INT4,
+        rolpassword: OptionalText, rolvaliduntil: OptionalTimestamptz,
     }
     primary 2677 pg_authid_oid_index (oid);
     index 2676 pg_authid_rolname_index (rolname) true;
@@ -667,13 +674,18 @@ relations! {
     primary 3468 pg_event_trigger_oid_index (oid);
 
     table LargeObjectMetadata pg_largeobject_metadata 2995 false {
-        oid: OID, lomowner: OID, lomacl: Acl,
+        oid: OID, lomowner: OID, lomacl: Acl, _dependency: HiddenInt,
     }
     primary 2996 pg_largeobject_metadata_oid_index (oid);
 
+    table LargeObject pg_largeobject 2613 false {
+        _key: HiddenInt, loid: OID, pageno: INT4, data: BYTEA,
+    }
+    primary 2683 pg_largeobject_loid_pn_index (loid, pageno);
+
     table Policy pg_policy 3256 false {
         oid: OID, polname: NAME, polrelid: OID, polcmd: CHAR, polpermissive: BOOL,
-        polroles: OID_ARRAY, polqual: PG_NODE_TREE, polwithcheck: PG_NODE_TREE,
+        polroles: OID_ARRAY, polqual: PG_NODE_TREE, polwithcheck: OptionalNode,
     }
     primary 3257 pg_policy_oid_index (oid);
     index 3258 pg_policy_polrelid_polname_index (polrelid, polname) true;
@@ -731,9 +743,10 @@ relations! {
         relisshared: BOOL, relpersistence: CHAR, relispartition: BOOL, relhassubclass: BOOL, relhasrules: BOOL,
         relam: OID, reltuples: FLOAT4, relchecks: INT2, relhastriggers: BOOL, relrowsecurity: BOOL,
         relforcerowsecurity: BOOL, reltablespace: OID, reloftype: OID, reltoastrelid: OID,
-        relreplident: CHAR, relpartbound: OptionalNode, reloptions: OptionalArray, relacl: Acl,
+        relreplident: CHAR, relpartbound: OptionalNode, reloptions: OptionalArray, relacl: Acl, relispopulated: BOOL,
         _revision: HiddenInt,
         _generation: HiddenInt,
+        _ranges: HiddenBytes,
     }
     primary 2662 pg_class_oid_index (oid);
     index 2663 pg_class_relname_nsp_index (relname, relnamespace) true as NAME_INDEX;
@@ -852,7 +865,7 @@ relations! {
         proargtypes: OID_VECTOR, provariadic: OID, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR(Volatility), prokind: CHAR(ProcedureKind),
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
         prolang: OID, prosrc: TEXT, probin: OptionalText, proargnames: OptionalArray, pronargdefaults: INT2,
-        proargdefaults: OptionalNode, prosqlbody: OptionalNode, _body: HiddenBytes,
+        proargdefaults: OptionalNode, prosqlbody: OptionalNode, proconfig: OptionalArray, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true as SIGNATURE_INDEX;
@@ -911,8 +924,8 @@ relations! {
     index 3604 pg_ts_dict_dictname_index (dictname, dictnamespace) true;
 
     table Operator pg_operator 2617 false {
-        oid: OID, oprname: NAME, oprnamespace: OID, oprleft: OID, oprright: OID,
-        oprresult: OID, oprcode: REGPROC, oprkind: CHAR,
+        oid: OID, oprname: NAME, oprnamespace: OID, oprowner: OID, oprleft: OID, oprright: OID,
+        oprresult: OID, oprcode: REGPROC, oprkind: CHAR, oprrest: REGPROC,
     }
     primary 2688 pg_operator_oid_index (oid);
     index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true as SIGNATURE_INDEX;

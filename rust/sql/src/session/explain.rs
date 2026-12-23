@@ -14,6 +14,7 @@
 
 //! Text plans use the same prepared scan and partition selection as execution.
 //! Only EXPLAIN retains SQL expressions for display.
+mod joins;
 mod transition;
 use super::{parallel::Mode, Access, Oid, Parameters, QueryRows};
 use crate::{select, system_view};
@@ -39,10 +40,12 @@ pub(super) fn describe(
         || Ok(access),
     )?;
     let mut description = None;
+    let mut join = None;
     let mut projection = Vec::new();
     let mut transition = None;
     let mut sources = None;
-    let plan = select::plan_observing_rewrite(resolver, analyzed, |expanded| {
+    let plan = select::plan_observing_rewrite(resolver, analyzed, |expanded, inputs| {
+        join = inputs;
         description = describe_scan(expanded, verbose);
         sources = sources::describe(resolver, expanded, verbose);
         if let Some(tables) = &access.transitions {
@@ -54,7 +57,9 @@ pub(super) fn describe(
         Ok(())
     })?;
     let mut lines = Vec::new();
-    if let Some(output) = transition.and_then(|output| output.describe(&plan, verbose)) {
+    if let (Some(join), Some((index, hash))) = (join, plan.join_path()) {
+        lines = joins::render(access, &join, index.copied(), hash)?;
+    } else if let Some(output) = transition.and_then(|output| output.describe(&plan, verbose)) {
         lines = output;
     } else if plan.scalar_safety.is_some() {
         lines = scalar_result(resolver, Mode::for_plan(access, &plan), &projection)?;

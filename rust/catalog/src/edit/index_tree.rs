@@ -227,7 +227,7 @@ impl CatalogEdit<'_> {
     }
 
     pub fn choose_index_name(&self, name: TableName<'_>, fields: &[&str], exclusion: bool) -> Result<String, Error> {
-        let table = self.lock_definition(name, &["r", "p"], catalog_storage::ObjectLockMode::Share)?;
+        let table = self.lock_definition(name, &["r", "m", "p"], catalog_storage::ObjectLockMode::Share)?;
         self.writer().object_name(&table, &index_label(&table.relname, fields, if exclusion { "excl" } else { "idx" }), true, NameScope::Relation)
     }
 
@@ -447,6 +447,10 @@ impl CatalogEdit<'_> {
                         Some(IndexPart::Column(id)) => *id,
                         _ => 0,
                     };
+                    if edit.table.index_owner.is_none() && (definition.predicate.is_some()
+                        || definition.parts.iter().any(|key| matches!(key, IndexPart::Expression(_)))) {
+                        edit.table.index_owner = Some(w.read.resolver().user_name(base.relowner)?);
+                    }
                     edit.add_index(Index {
                         access: crate::IndexAccess::Btree,
                         exclusion: false,

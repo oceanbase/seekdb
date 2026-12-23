@@ -1,4 +1,8 @@
-quoted_acl
-"role_""quoted"=r*/"role_""quoted"
-public_acl
-=r*w/root
+item
+"acl_""target"=r*w*/acl_actor
+valid
+t
+message	detail	hint	sql_error_code
+role "acl_missing" does not exist	NULL	NULL	42704
+message	detail	hint	sql_error_code
+a name must follow the "/" sign	NULL	NULL	22P02

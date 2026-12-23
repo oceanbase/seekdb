@@ -50,10 +50,22 @@ pub(crate) enum TypeNameChange<'a> {
 }
 
 pub(crate) enum DropKind {
+    MaterializedView,
     Sequence,
     View,
     Table,
     Index,
+}
+
+pub(crate) struct CreateAsStatement<'sql> {
+    pub materialized: bool,
+    pub storage: Vec<catalog::RelationOption<'sql>>,
+    pub unlogged: bool,
+    pub target: TableReference<'sql>,
+    pub query: crate::QuerySource<'sql>,
+    pub aliases: &'sql [Node],
+    pub data: bool,
+    pub if_not_exists: bool,
 }
 
 pub(crate) enum DdlStatement<'sql> {
@@ -80,7 +92,8 @@ pub(crate) enum DdlStatement<'sql> {
         unlogged: bool,
     },
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
-    ReindexIndex(TableReference<'sql>),
+    ReindexRelation { name: TableReference<'sql>, table: bool, concurrently: bool },
+    ReindexSchema(&'sql str),
     TruncateTable {
         tables: Vec<(TableReference<'sql>, bool)>,
         restart: bool,
@@ -105,6 +118,8 @@ pub(crate) enum DdlStatement<'sql> {
     Trigger(parser::StatementTrigger<'sql>),
     CreateExtension { name: &'sql str, if_not_exists: bool },
     DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
+    Aggregate(parser::TableNameSyntax<'sql>, &'sql parser::Node, parser::TableNameSyntax<'sql>, &'sql parser::Node),
+    Call(parser::TableNameSyntax<'sql>, &'sql [parser::Node]),
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     CreateRange(TableReference<'sql>, &'sql [Node]),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
@@ -131,15 +146,8 @@ pub(crate) enum DdlStatement<'sql> {
         target: TableReference<'sql>,
         unlogged: bool,
     },
-    CreateAs {
-        storage: Vec<catalog::RelationOption<'sql>>,
-        unlogged: bool,
-        target: TableReference<'sql>,
-        query: crate::QuerySource<'sql>,
-        aliases: &'sql [Node],
-        data: bool,
-        if_not_exists: bool,
-    },
+    RefreshView { target: TableReference<'sql>, data: bool, concurrently: bool },
+    CreateAs(CreateAsStatement<'sql>),
     AlterViewOptions(TableReference<'sql>, Vec<catalog::RelationOption<'sql>>),
     AlterView {
         target: TableReference<'sql>,
@@ -174,6 +182,8 @@ pub(crate) enum DdlStatement<'sql> {
         elements: &'sql [Node],
         source: &'sql [u8],
     },
+    SchemaOwner { name: &'sql str, owner: &'sql str },
+    RenameRole { name: &'sql str, dest: &'sql str },
     RenameSchema {
         name: &'sql str,
         dest: &'sql str,
@@ -183,6 +193,8 @@ pub(crate) enum DdlStatement<'sql> {
         behavior: DropBehavior,
         if_exists: bool,
     },
+    ConstraintsImmediate,
+    CreatePolicy { name: &'sql str, table: TableReference<'sql>, predicate: &'sql Node },
     Statistics(parser::StatisticsCommand<'sql>),
     CreatePublication {
         name: &'sql str,
@@ -203,6 +215,7 @@ pub(crate) enum DdlStatement<'sql> {
         names: Vec<&'sql str>,
         if_exists: bool,
     },
+    DatabaseOwner(&'sql str, parser::RoleSpec<'sql>),
     CreateDatabase {
         name: &'sql str,
         if_not_exists: bool,
@@ -244,6 +257,35 @@ pub(crate) fn prepare_ddl<'a>(
     settings: crate::CompileSettings,
 ) -> error::Result<Option<DdlStatement<'a>>> {
     let ddl = match node.kind() {
+        NodeKind::PgCreateMaterializedView | NodeKind::PgRefreshMaterializedView => {
+            let (nodes, data, concurrently) = node.materialized_view().ok_or_else(sql_error::syntax)?;
+            let target = create::table_target(TableNameSyntax::from_relation(&nodes[0]), false, false)?;
+            if node.kind() == NodeKind::PgRefreshMaterializedView {
+                DdlStatement::RefreshView { target, data, concurrently }
+            } else {
+                DdlStatement::CreateAs(CreateAsStatement {
+                    target, materialized: true, storage: vec![], unlogged: false,
+                    query: crate::QuerySource { node: &nodes[1], source, settings },
+                    aliases: &[], data, if_not_exists: false,
+                })
+            }
+        }
+        NodeKind::PgDropMaterializedView => {
+            let (names, if_exists, cascade) = node.materialized_view().ok_or_else(sql_error::syntax)?;
+            DdlStatement::DropRelations {
+                relations: target_names(names), kind: DropKind::MaterializedView, if_exists,
+                behavior: if cascade { DropBehavior::Cascade } else { DropBehavior::Restrict },
+            }
+        }
+        NodeKind::PgConstraintsImmediate => DdlStatement::ConstraintsImmediate,
+        NodeKind::PgCreatePolicy => {
+            let (name, table, predicate) = node.create_policy().ok_or_else(sql_error::syntax)?;
+            DdlStatement::CreatePolicy {
+                name: std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
+                table: TableReference { schema: table.schema.map(Node::as_text), name: table.table.as_text() },
+                predicate,
+            }
+        }
         NodeKind::PgCreateStatistics | NodeKind::PgDropStatistics
         | NodeKind::PgCommentStatistics | NodeKind::PgAlterStatistics =>
             DdlStatement::Statistics(node.statistics_command().ok_or_else(sql_error::syntax)?),
@@ -277,7 +319,14 @@ pub(crate) fn prepare_ddl<'a>(
             let name = std::str::from_utf8(node.as_text())?;
             let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
             let options = catalog::RoleOptions {
-                login: syntax.login, inherit: syntax.inherit, superuser: syntax.superuser,
+                login: syntax.login,
+                inherit: syntax.inherit,
+                superuser: syntax.superuser,
+                createrole: syntax.createrole,
+                createdb: syntax.createdb,
+                replication: syntax.replication,
+                bypassrls: syntax.bypassrls,
+                password: syntax.password,
             };
             if node.kind() == NodeKind::PgAlterRole {
                 DdlStatement::AlterRole { name, options }
@@ -393,6 +442,14 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::PgDropExtension => DdlStatement::DropExtension {
             name: std::str::from_utf8(node.as_text())?, if_exists: node.extension_missing_ok(), behavior: drop_behavior(node),
         },
+        NodeKind::PgCreateAggregate => {
+            let (name, input, transition, state) = node.pg_aggregate().ok_or_else(sql_error::syntax)?;
+            DdlStatement::Aggregate(name, input, transition, state)
+        }
+        NodeKind::PgCall => {
+            let (name, args) = node.pg_call().ok_or_else(sql_error::syntax)?;
+            DdlStatement::Call(name, args)
+        }
         NodeKind::PgDo => DdlStatement::Block(node.as_text(), node.span()),
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>
             DdlStatement::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
@@ -521,7 +578,8 @@ pub(crate) fn prepare_ddl<'a>(
                 {
                     return Err(sql_error::unsupported());
                 }
-                DdlStatement::CreateAs {
+                DdlStatement::CreateAs(CreateAsStatement {
+                    materialized: false,
                     storage: options::bind(syntax.storage, false, false)?,
                     unlogged: syntax.unlogged,
                     target: create::table_target(syntax.name, syntax.temporary, syntax.unlogged)?,
@@ -533,7 +591,7 @@ pub(crate) fn prepare_ddl<'a>(
                     aliases: as_query.aliases,
                     data: as_query.data,
                     if_not_exists: syntax.if_not_exists,
-                }
+                })
             } else {
                 DdlStatement::CreateTable(create::prepare(node)?)
             }
@@ -546,12 +604,17 @@ pub(crate) fn prepare_ddl<'a>(
                 name: name.table.as_text(),
             }, index.map(std::str::from_utf8).transpose()?)
         }
-        NodeKind::ReindexIndex => {
-            let name = node.reindex_index().ok_or_else(sql_error::syntax)?;
-            DdlStatement::ReindexIndex(TableReference {
-                schema: name.schema.map(Node::as_text),
-                name: name.table.as_text(),
-            })
+        NodeKind::ReindexSchema => DdlStatement::ReindexSchema(std::str::from_utf8(node.as_text())?),
+        NodeKind::ReindexIndex | NodeKind::ReindexTable => {
+            let (name, concurrently) = node.reindex_relation().ok_or_else(sql_error::syntax)?;
+            DdlStatement::ReindexRelation {
+                name: TableReference {
+                    schema: name.schema.map(Node::as_text),
+                    name: name.table.as_text(),
+                },
+                table: node.kind() == NodeKind::ReindexTable,
+                concurrently,
+            }
         }
         NodeKind::TruncateTable => {
             let Some(TableMutationSyntax::Truncate { tables, restart, cascade }) = node.table_mutation() else {
@@ -661,7 +724,7 @@ pub(crate) fn prepare_ddl<'a>(
                 name: syntax.index.as_text(),
             }
         }
-        NodeKind::CreateSchema | NodeKind::RenameSchema => {
+        NodeKind::CreateSchema | NodeKind::RenameSchema | NodeKind::PgSchemaOwner | NodeKind::PgRenameRole => {
             let (name, dest, optional) = node.schema_change().ok_or_else(sql_error::unsupported)?;
             let name = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
             match node.kind() {
@@ -671,6 +734,12 @@ pub(crate) fn prepare_ddl<'a>(
                     if_absent: optional,
                     elements: node.schema_elements(),
                     source,
+                },
+                NodeKind::PgSchemaOwner => DdlStatement::SchemaOwner {
+                    name, owner: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)?,
+                },
+                NodeKind::PgRenameRole => DdlStatement::RenameRole {
+                    name, dest: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)?,
                 },
                 _ => DdlStatement::RenameSchema {
                     name,
@@ -690,6 +759,10 @@ pub(crate) fn prepare_ddl<'a>(
                 if_exists,
                 behavior: drop_behavior(node),
             }
+        }
+        NodeKind::PgDatabaseOwner => {
+            let (name, owner) = node.database_owner().ok_or_else(sql_error::syntax)?;
+            DdlStatement::DatabaseOwner(name, owner)
         }
         NodeKind::CreateDatabase => {
             let Some(definition @ DatabaseDefinitionSyntax::Create {
@@ -893,6 +966,7 @@ pub(crate) fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser:
         .map_err(crate::ddl::column_error)?;
     crate::ddl::resolve_column_type(resolver, node, &mut column)?;
     let ty = column.sql_type.ok_or_else(sql_error::unsupported)?;
+    if ty.is_domain() || ty.is_named_enum() { return Ok(ty); }
     if let Some(t) = ty.builtin() {
         if t.pseudo() || t != ty.oid() { return Err(sql_error::unsupported()); }
         return Ok(t.sql_type());

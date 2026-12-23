@@ -65,7 +65,7 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn type_label(&self, oid: Oid) -> error::Result<String>;
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
         left: Oid, right: Oid,
-    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>>;
+    ) -> error::Result<Option<(Oid, std::sync::Arc<query::SqlFunction>)>>;
     fn require_execute(&self, oid: Oid) -> error::Result<()>;
     fn function_candidates(
         &self,

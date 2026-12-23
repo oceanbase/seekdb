@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE ROLE member_group;
+CREATE ROLE giver;
+CREATE ROLE receiver;
+CREATE ROLE other_group;
+CREATE ROLE other_member;
+CREATE ROLE independent;
+CREATE ROLE peer;
+GRANT member_group TO giver WITH ADMIN OPTION;
+GRANT member_group TO receiver GRANTED BY giver;
+--source include/ddl_sessions.inc
+BEGIN;
+DROP OWNED BY giver;
+--switch waiter
+BEGIN;
+GRANT other_group TO other_member;
+--send
+REVOKE member_group FROM receiver GRANTED BY giver;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+GRANT independent TO peer;
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+ROLLBACK;
+--switch default
+SELECT pg_has_role('other_member','other_group','MEMBER') AS prior_grant;
+SELECT count(*) AS grants_left FROM pg_auth_members WHERE grantor='giver'::regrole;
+SELECT pg_has_role('peer','independent','MEMBER') AS committed_grant;
+DROP ROLE independent, peer;
+DROP ROLE giver, receiver, member_group, other_group, other_member;
+DROP TABLE unrelated;

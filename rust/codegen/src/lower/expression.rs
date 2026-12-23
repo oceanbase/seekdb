@@ -375,7 +375,7 @@ impl<'a> Lowering<'a> {
                         result_type,
                     );
                 }
-                if def.uses_block() && !self.standalone {
+                if def.uses_block() && (!self.standalone || matches!(def.body, query::FunctionBody::Block { .. })) {
                     return Self::build(
                         PhysicalExprKind::SessionCall {
                             function: sql_types::postgres::routines::SessionFunction::Block {
@@ -401,6 +401,13 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::SqlCall {
                     arguments,
                     body: Lowering::new(&ids).expression(expr)?,
+                    assertions: def.assertions.iter().map(|check| {
+                        let mut lower = Lowering::new(&ids);
+                        Ok(scalar::FunctionAssertion {
+                            condition: lower.expression(&check.condition)?,
+                            message: check.message.as_ref().map(|msg| lower.expression(msg)).transpose()?,
+                        })
+                    }).collect::<Result<_, LoweringError>>()?,
                     returns_set: def.returns_set,
                     strict: def.strict,
                     notices: def

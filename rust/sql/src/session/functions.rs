@@ -29,6 +29,8 @@ use values::ScalarValue;
 mod wasm;
 mod json;
 mod privilege;
+mod large_object;
+pub(super) use large_object::Descriptors;
 mod range;
 mod sequence;
 
@@ -48,6 +50,43 @@ fn quote_value(value: &str) -> String {
         format!("E'{}'", escaped.replace('\\', "\\\\"))
     } else {
         format!("'{escaped}'")
+    }
+}
+
+fn format_values(pattern: &ScalarValue, values: &[ScalarValue]) -> error::Result<ScalarValue> {
+    let args = values.iter().map(|value| {
+        (!value.is_null()).then(|| text_arg(value).map(str::to_owned)).transpose()
+    }).collect::<error::Result<Vec<_>>>()?;
+    Ok(system_view::text(format_sql(text_arg(pattern)?, &args)?))
+}
+
+// Stored index expressions have no caller session. Expose the relation owner
+// and pure formatting only, never the caller's mutable execution services.
+pub(crate) struct StoredCalls<'a>(pub Option<&'a str>);
+
+impl ExecutionServices for StoredCalls<'_> {
+    fn session_value(&self, function: SessionFunction, args: &[ScalarValue])
+        -> Option<Result<ScalarValue, FunctionError>> {
+        Some(self.call(function, args))
+    }
+
+    fn call(&self, function: SessionFunction, args: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+        match (function, args) {
+            (SessionFunction::User, []) => self.0.map(system_view::text).ok_or(FunctionError::MissingInput),
+            (SessionFunction::Format, [pattern, values @ ..]) =>
+                format_values(pattern, values).map_err(|_| FunctionError::InvalidText),
+            _ => Err(FunctionError::MissingInput),
+        }
+    }
+
+    fn creation_namespace(&self) -> Result<Option<&str>, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn client_is_blocked_by(&self, _: u32, _: &[u32]) -> Result<bool, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn procedure_label(&self, oid: Oid) -> Result<Cow<'_, str>, FunctionError> {
+        Ok(sql_types::postgres::routines::procedure_label(oid))
     }
 }
 
@@ -307,7 +346,16 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                     if raw == "-" { return Ok(ScalarValue::bigint(0)); }
                     if let Ok(n) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(n.into())); }
                 }
-                let Some((schema, name)) = parser::postgres_object_name(raw) else {
+                // regrolein accepts punctuation inside an unquoted name.
+                // A quote only delimits an identifier at the start of a component.
+                let parsed = if matches!(function, ObjectId(Oid::REGROLE) | ToRegrole)
+                    && !raw.is_empty() && !raw.starts_with('"') && !raw.contains(['.', ' ', '\t', '\r', '\n'])
+                {
+                    Some((None, raw.to_ascii_lowercase()))
+                } else {
+                    parser::postgres_object_name(raw)
+                };
+                let Some((schema, name)) = parsed else {
                     return if matches!(function, ObjectId(_)) { Err(sql_error::syntax()) } else { Ok(ScalarValue::NULL) };
                 };
                 let resolver = self.access.resolver()?;
@@ -378,7 +426,7 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
             (Version, []) => Ok(text("PostgreSQL 19.0 (seekdb)")),
             (Database, []) => Ok(text(self.session.instance.connection.as_ref()
                 .ok_or_else(sql_error::invalid_row)?.name())),
-            (User, []) => Ok(text(self.session.settings.current_user())),
+            (User, []) => Ok(text(self.access.settings.map_or(&self.session.settings, |(_, s)| s).current_user())),
             (SessionUser, []) => Ok(text(self.session.settings.session_user())),
             (UserById, [oid]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
@@ -433,12 +481,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                     .collect::<error::Result<Vec<_>>>()?;
                 Ok(text(parts.join(text_arg(separator)?)))
             }
-            (Format, [pattern, values @ ..]) => {
-                let args = values.iter().map(|value| {
-                    (!value.is_null()).then(|| text_arg(value).map(str::to_owned)).transpose()
-                }).collect::<error::Result<Vec<_>>>()?;
-                Ok(text(format_sql(text_arg(pattern)?, &args)?))
-            }
+            (Format, [pattern, values @ ..]) => format_values(pattern, values),
             (CatalogVisible(class), [id]) => {
                 let visible = self.access.resolver()?.catalog_visible(class, oid_arg(id)?)?;
                 Ok(visible.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
@@ -577,8 +620,8 @@ Ok(self.access.resolver()?.constraint_definition(
                 #[cfg(test)]
                 self.namespace_loads.set(self.namespace_loads.get() + 1);
                 let pending = self.attempt().pending.borrow();
-                let settings = pending.as_deref().unwrap_or(&self.session.settings);
-                let path = self.session.path_for(settings);
+                let settings = pending.as_deref().unwrap_or_else(|| self.access.settings.map_or(&self.session.settings, |(_, s)| s));
+                let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.session.temporary.get());
                 let schema = self
                     .access
                     .resolver()?
@@ -636,14 +679,46 @@ Ok(self.access.resolver()?.constraint_definition(
                 let lsn = self.access.instance.engine().current_wal_lsn()?;
                 Ok(ScalarValue::bigint(sql_types::postgres::Lsn(lsn).packed()))
             }
-            (TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
-                | TypePrivilege | SchemaPrivilege | DatabasePrivilege | ObjectAcl, args) =>
+            (InputIsValid, [value, ty]) => {
+                Ok(ScalarValue::bigint(self.input_error(value, ty)?.is_none().into()))
+            }
+            (MakeAclItem | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
+                | TypePrivilege | SchemaPrivilege | DatabasePrivilege | LanguagePrivilege | LargeObjectPrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
             (SequenceData | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
+            (BrinSummarize | BrinDesummarize, [index, block]) => {
+                let block = block.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n != u32::MAX)
+                    .ok_or_else(|| Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "block number out of range"))?;
+                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                let engine = self.access.instance.engine();
+                let storage = engine.catalog_transaction(tx);
+                let snapshot = engine.catalog_snapshot(tx)?;
+                let catalog = self.access.instance.catalog()?.edit(&storage, &snapshot)
+                    .as_role(self.access.resolver()?.current_role()?)?;
+                let summarize = matches!(function, BrinSummarize);
+                let changed = catalog.brin_range(oid_arg(index)?, block, summarize)?;
+                Ok(if summarize { ScalarValue::bigint(changed.into()) } else { text("") })
+            }
+            (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate
+                | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 Ok(ScalarValue::bigint(tx.id() as i64))
+            }
+            (TerminateBackend, [pid, rest @ ..]) => {
+                let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
+                if rest.first().and_then(|v| v.as_i64().ok().flatten()).is_some_and(|n| n < 0) {
+                    return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                        "\"timeout\" must not be negative").into());
+                }
+                let Some(owner) = self.access.instance.backends.owner(pid) else {
+                    return Ok(ScalarValue::boolean(false));
+                };
+                self.access.resolver()?.check_terminate_backend(owner)?;
+                // Sessions share a process. Never deliver an OS signal using a session ID.
+                Err(sql_error::unsupported())
             }
             (BackendPid, []) => Ok(ScalarValue::bigint(self.session.state.client_id() as i32 as i64)),
             (IsBlocked, [pid, ids]) =>{let pid=pid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let ids=ids.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
@@ -667,7 +742,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     return Err(crate::diagnostic::unknown_variable());
                 };
                 let pending = self.attempt().pending.borrow();
-                Ok(self.setting(key, pending.as_deref().unwrap_or(&self.session.settings)))
+                Ok(self.setting(key, pending.as_deref().unwrap_or_else(|| self.access.settings.map_or(&self.session.settings, |(_, s)| s))))
 
             }
             (SetConfig,[v,..]) if v.is_null()=> Err(Diagnostic::error(
@@ -678,6 +753,7 @@ Ok(self.access.resolver()?.constraint_definition(
             (SetConfig, [name, value, local]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let key = Session::session_key(name)?;
+                self.session.check_setting(key)?;
                 if self.session.in_parallel() {
                     return Err(Diagnostic::error(
                         SqlState::INVALID_TRANSACTION_STATE,
@@ -768,6 +844,18 @@ impl Calls<'_> {
                     vec![system_view::text(name), system_view::text(value)]
                 });
                 Ok(Box::new(rows))
+            }
+            (SessionFunction::InputErrorInfo, [value, ty]) => {
+                let row = match self.input_error(value, ty).map_err(function_error)? {
+                    None => vec![ScalarValue::NULL; 4],
+                    Some(error) => vec![
+                        system_view::text(error.message),
+                        error.detail.map_or(ScalarValue::NULL, system_view::text),
+                        error.hint.map_or(ScalarValue::NULL, system_view::text),
+                        system_view::text(error.state.code()),
+                    ],
+                };
+                Ok(Box::new(std::iter::once(row)))
             }
             (SessionFunction::SequenceParameters | SessionFunction::SequenceData, [id]) => {
                 let row = self.sequence_record(function, id).map_err(function_error)?;

@@ -66,7 +66,7 @@ impl codec::Catalog for Resolver<'_, '_> {
     fn relation_by_oid(&self, oid: Oid) -> Result<codec::Relation> {
         let class = self.reader.require::<Class>(oid)?;
         let stored = match class.relkind.as_str() {
-            "r" | "p" => true,
+            "r" | "p" | "m" => true,
             "v" | "S" => false,
             _ => return Err(Error::InvalidCatalog),
         };
@@ -101,6 +101,10 @@ impl codec::Catalog for Resolver<'_, '_> {
             version: NonZeroU64::new(class._revision.try_into()?).ok_or(Error::InvalidCatalog)?,
             attributes,
         })
+    }
+
+    fn operator_procedure(&self, oid: Oid) -> Result<Oid> {
+        Ok(self.reader.require::<Operator>(oid)?.oprcode)
     }
 
     fn user_procedure(&self, oid: Oid) -> Result<bool> {

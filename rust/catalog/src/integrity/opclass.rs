@@ -27,6 +27,7 @@ impl Reader<'_> {
             }))
         };
         for op in self.all::<Operator>()?.into_iter().filter(|op| op.oid >= first) {
+            self.verify_owner(&op)?;
             self.require::<Namespace>(op.oprnamespace)?;
             ensure(op.accepts(&self.require::<Proc>(op.oprcode)?))?;
             for target in op.references() {

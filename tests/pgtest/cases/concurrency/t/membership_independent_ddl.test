@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE first_group;
+CREATE ROLE first_member;
+CREATE ROLE second_group;
+CREATE ROLE second_member;
+--source include/ddl_sessions.inc
+BEGIN;
+GRANT first_group TO first_member;
+--switch waiter
+BEGIN;
+SET LOCAL lock_timeout='3s';
+CREATE ROLE local_holder;
+GRANT second_group TO second_member;
+--switch default
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+COMMIT;
+--switch waiter
+COMMIT;
+--switch default
+SELECT pg_has_role('first_member','first_group','MEMBER') AS first_grant, pg_has_role('second_member','second_group','MEMBER') AS second_grant;
+DROP TABLE unrelated;
+DROP ROLE first_member, first_group, second_member, second_group, local_holder;

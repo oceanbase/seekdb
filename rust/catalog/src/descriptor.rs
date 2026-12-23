@@ -36,10 +36,10 @@ pub fn is_system_column(name: &[u8]) -> bool {
 }
 
 impl Database {
-    pub(crate) fn new(oid: Oid, name: String) -> Self {
+    pub(crate) fn new(oid: Oid, name: String, owner: Oid) -> Self {
         Self {
             dattablespace: Oid(1663),
-            oid, datname: name, datdba: Oid(10), datallowconn: 1,
+            oid, datname: name, datdba: owner, datallowconn: 1,
             encoding: 6, datlocprovider: "b".into(), datcollate: "C".into(), datctype: "C".into(),
             datlocale: Some("C".into()), daticurules: None, datacl: None,
         }
@@ -84,8 +84,10 @@ impl Class {
             relhassubclass: 0,
             relpartbound: None,
             relhasrules: (kind == "v").into(),
+            relispopulated: 1,
             _revision: 1,
             _generation: 0,
+            _ranges: Vec::new(),
         }
     }
 
@@ -111,7 +113,7 @@ impl Class {
     /// physical user column nor an entry in the relation's row type.
     pub(crate) fn system_attributes(&self) -> impl Iterator<Item = Attribute> {
         let rel = self.oid;
-        let table = matches!(self.relkind.as_str(), "r" | "p" | "S" | "t");
+        let table = matches!(self.relkind.as_str(), "r" | "m" | "p" | "S" | "t");
         SYSTEM_ATTRIBUTES.iter().filter(move |_| table).map(move |&(num, name, ty)| {
             Attribute::catalog_column(rel, num, name, ty)
         })
@@ -395,7 +397,7 @@ impl Reader<'_> {
     pub(crate) fn column_schema(self, c: &Class) -> Result<VersionedColumns> {
         let attrs = self.attributes(c.oid)?;
         if attrs.len() != usize::try_from(c.relnatts)?
-            || !matches!(c.relkind.as_str(), "r" | "p" | "c")
+            || !matches!(c.relkind.as_str(), "r" | "m" | "p" | "c")
             || c.oid < Oid(FIRST)
         {
             return Err(Error::InvalidCatalog);
@@ -435,7 +437,7 @@ impl Reader<'_> {
     }
 
     pub fn open(self, c: &Class) -> Result<Table> {
-        if c.relkind != "r" {
+        if !matches!(c.relkind.as_str(), "r" | "m") {
             return Err(Error::WrongObjectType);
         }
         let schema = self.column_schema(c)?;
@@ -472,6 +474,9 @@ impl Reader<'_> {
             }
         }
         Ok(Table {
+            index_owner: indexes.iter().any(|index| index.predicate.is_some()
+                || index.parts.iter().any(|key| matches!(key, IndexPart::Expression(_))))
+                .then(|| self.resolver().user_name(c.relowner)).transpose()?,
             compiler: self.compiler,
             name: c.relname.clone(),
             primary_name,

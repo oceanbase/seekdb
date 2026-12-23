@@ -100,7 +100,7 @@ impl Builtins for Catalog {
         _: &str,
         _: Oid,
         _: Oid,
-    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+    ) -> error::Result<Option<(Oid, std::sync::Arc<query::SqlFunction>)>> {
         Ok(None)
     }
 

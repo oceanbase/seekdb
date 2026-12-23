@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE dst_acl(a int, b text);
+CREATE TABLE src_acl(a int, b text);
+INSERT INTO dst_acl VALUES(1,'before');
+INSERT INTO src_acl VALUES(1,'after'),(2,'extra');
+CREATE ROLE merge_writer;
+GRANT SELECT(a) ON src_acl TO merge_writer;
+GRANT SELECT(a),UPDATE(b),INSERT(a,b) ON dst_acl TO merge_writer;
+SET ROLE merge_writer;
+--error 42501
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b=s.b WHEN NOT MATCHED THEN INSERT VALUES(a,NULL);
+--error 42501
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED AND s.b='after' THEN UPDATE SET b='a' WHEN NOT MATCHED THEN INSERT VALUES(a,NULL);
+--error 42501
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b='a' WHEN NOT MATCHED THEN INSERT VALUES(a,b);
+BEGIN;
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b='ok' WHEN NOT MATCHED THEN INSERT VALUES(a,NULL);
+ROLLBACK;
+RESET ROLE;
+SELECT * FROM dst_acl;
+GRANT SELECT(b) ON src_acl TO merge_writer;
+SET ROLE merge_writer;
+--error 42501
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b=t.b;
+--error 42501
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED AND t.b IS NOT NULL THEN UPDATE SET b=s.b;
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b=s.b WHEN NOT MATCHED THEN INSERT VALUES(a,b);
+RESET ROLE;
+SELECT * FROM dst_acl ORDER BY a;
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED AND t.b IS NOT NULL THEN DELETE;
+SELECT count(*) AS remaining FROM dst_acl;
+INSERT INTO dst_acl VALUES (1,'after');
+INSERT INTO src_acl VALUES (1,'duplicate');
+--error 21000
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b=s.b;
+SELECT a,b FROM dst_acl ORDER BY a;
+--error 21000
+MERGE INTO dst_acl t USING src_acl s ON t.a=s.a WHEN MATCHED THEN UPDATE SET b=t.b;
+SELECT a,b FROM dst_acl ORDER BY a;
+DROP TABLE dst_acl,src_acl;
+DROP ROLE merge_writer;

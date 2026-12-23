@@ -813,7 +813,7 @@ pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
         "date" => "date", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
         "smallint" => "int2", "int" => "int4", "bigint" => "int8",
         "bool" | "boolean" => "bool", "char" => "bpchar",
-        "varchar" => "varchar", "text" => "text", "decimal" => "numeric",
+        "varchar" => "varchar", "text" => "text", "decimal" => "numeric", "json" => "json",
         _ => return None,
     };
     Some((Some("pg_catalog"), canonical))

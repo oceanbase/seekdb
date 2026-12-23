@@ -25,6 +25,10 @@ impl Calls<'_> {
         if value.is_null() {
             return Ok("null".to_owned());
         }
+        if !ty.is_builtin() && self.access.resolver()?.is_enum(ty)? {
+            let declaration = self.access.resolver()?.resolve_type(ty, -1, Oid::INVALID)?;
+            return quote(value.view(&declaration).and_then(|v| v.named_enum_label()).map_err(|_| sql_error::invalid_row())?);
+        }
         let text = scalar::postgres_text(value, ty.as_builtin().unwrap_or(Oid::TEXT))
             .map_err(|_| sql_error::invalid_row())?;
         self.json_field(
@@ -49,7 +53,7 @@ impl Calls<'_> {
             {
                 Ok(text.to_owned())
             }
-            Some(Oid::JSON) => Ok(text.to_owned()),
+            Some(Oid::JSON | Oid::JSONB) => Ok(text.to_owned()),
             Some(array) if array.array_element().is_some() => {
                 let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
                 let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;

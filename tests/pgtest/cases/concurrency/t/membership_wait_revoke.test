@@ -1,0 +1,46 @@
+--disable_query_log
+CREATE ROLE member_group;
+CREATE ROLE giver;
+CREATE ROLE receiver;
+GRANT member_group TO giver WITH ADMIN OPTION;
+GRANT member_group TO receiver GRANTED BY giver;
+--source include/ddl_sessions.inc
+BEGIN;
+DROP OWNED BY giver;
+--switch waiter
+--send
+REVOKE member_group FROM receiver GRANTED BY giver;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+SELECT pg_has_role('receiver','member_group','MEMBER') AS retained;
+SELECT count(*) AS grants_left FROM pg_auth_members WHERE grantor='giver'::regrole;
+DROP ROLE giver, receiver, member_group;
+DROP TABLE unrelated;
+
+-- A row waiter must not pin the receiver role needed by the deleting transaction.
+CREATE ROLE member_group;
+CREATE ROLE giver;
+CREATE ROLE receiver;
+GRANT member_group TO giver WITH ADMIN OPTION;
+GRANT member_group TO receiver GRANTED BY giver;
+BEGIN;
+DROP OWNED BY giver;
+--switch waiter
+--send
+REVOKE member_group FROM receiver GRANTED BY giver;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+DROP ROLE receiver;
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+SELECT count(*) AS dropped_role FROM pg_roles WHERE rolname='receiver';
+DROP ROLE giver, member_group;

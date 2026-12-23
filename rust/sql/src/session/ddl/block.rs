@@ -652,7 +652,15 @@ impl Session {
         pending: Option<&mut crate::rows::DeferredChecks>, settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
         Self::with_routine_depth(&self.sql_source_depth, || {
-            let (name, source, def) = access.resolver()?.sql_source(oid)?;
+            let block = access.resolver()?.block_function(oid)?;
+            let commands = parser::routine_commands(block.source.as_bytes(), stack_bounds());
+            if block.definer || block.errors_only || block.definition.result.oid() == Oid::VOID
+                || commands.as_ref().is_some_and(|commands| commands.len() > 1)
+            {
+                let commands = commands.ok_or_else(sql_error::syntax)?;
+                return self.run_sql_body(access, &block, args, &commands, pending);
+            }
+            let catalog::BlockFunction { name, source, definition: def, .. } = block;
             let plan = self.sql_source_plan(access, source.as_bytes(), &def.args, def.result.oid())
                 .map_err(|error| {
                     let error = locate_body(error, source.as_bytes(), parser::Span::default());
@@ -722,9 +730,21 @@ impl Session {
         self.with_block_depth(|| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let current = settings.snapshot();
-            let path = self.path_for(current.as_deref().unwrap_or(&self.settings));
+            let caller = access.settings.map_or(&self.settings, |(_, state)| state);
+            let path = self.path_for(current.as_deref().unwrap_or(caller));
             let resolver = access.resolver()?.with_search_path(path);
-            let (name, source, names, mut def) = resolver.block_function(oid)?;
+            let block = resolver.block_function(oid)?;
+            let local;
+            let settings = if block.definer || block.errors_only || (current.is_none() && caller.current_role() != self.settings.current_role()) {
+                local = functions::AttemptSettings::default();
+                local.restore(Some(self.invocation_settings(access, &block)?.into()));
+                &local
+            } else {
+                settings
+            };
+            let current = settings.snapshot();
+            let resolver = resolver.with_search_path(self.path_for(current.as_deref().unwrap_or(&self.settings)));
+            let catalog::BlockFunction { name, source, names, definition: mut def, role, .. } = block;
             let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
             if polymorphic != Default::default() {
                 std::sync::Arc::make_mut(&mut def)
@@ -751,7 +771,7 @@ impl Session {
                 frame.set = Some(exec::SetResult::new(context, rows, resolver, &def.result, outputs)?);
             }
             let notice = |message| self.function_notice(message);
-            let ddl = self.ddl_context(owner)?.with_notice(&notice);
+            let ddl = self.ddl_context(owner)?.as_role(role).with_notice(&notice);
             let mut notices = Notices::default();
             let result = Execution {
                 session: self,

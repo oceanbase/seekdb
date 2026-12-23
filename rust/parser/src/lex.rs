@@ -23,7 +23,7 @@ pub(crate) fn identifier(byte: u8) -> bool {
 }
 
 pub(crate) fn reserved(word: &str, postgres: bool) -> bool {
-    if postgres && word.eq_ignore_ascii_case("key") {
+    if postgres && (word.eq_ignore_ascii_case("key") || word.eq_ignore_ascii_case("sql")) {
         return false;
     }
     // These type names are ordinary identifiers in PostgreSQL.

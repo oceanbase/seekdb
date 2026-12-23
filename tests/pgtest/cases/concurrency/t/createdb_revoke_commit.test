@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE ROLE maker CREATEDB;
+CREATE ROLE unrelated;
+--connect builder
+SET ROLE maker;
+SET lock_timeout='1s';
+--switch default
+BEGIN;
+ALTER ROLE unrelated NOINHERIT;
+--switch builder
+CREATE DATABASE independent;
+--switch default
+ROLLBACK;
+BEGIN;
+ALTER ROLE maker NOCREATEDB;
+--switch builder
+CREATE DATABASE fresh;
+--switch default
+COMMIT;
+--switch builder
+--error 42501
+CREATE DATABASE denied;
+--switch default
+SELECT datname,datdba::regrole AS owner_name FROM pg_database WHERE datname IN ('fresh','denied');
+DROP DATABASE fresh;
+DROP DATABASE independent;
+DROP ROLE maker, unrelated;

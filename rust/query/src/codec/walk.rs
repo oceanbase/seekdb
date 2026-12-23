@@ -170,7 +170,7 @@ impl<C: Catalog> Context<'_, C> {
             || arguments.iter().enumerate().any(|(index, arg)| {
                 let ty = routine.argument_type(index);
                 match ty {
-                    TypeOid::ANY => false,
+                    TypeOid::ANY | TypeOid::ANYELEMENT => false,
                     TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || input.oid() != expected),
                     TypeOid::ANYNONARRAY => arg.sql_type().is_none_or(|input| input.oid().category() == "A"),
                     _ => arg.sql_type().is_some_and(|input| input.base_type().oid() != ty),
@@ -301,7 +301,13 @@ impl<C: Catalog> Context<'_, C> {
                     self.references.relations.entry(oid).or_default();
                 }
             }
-            Function::Sql { oid, supplied } => {
+            Function::Sql { oid, supplied, operator } => {
+                if let Some(op) = operator {
+                    if self.catalog.operator_procedure(op).map_err(Error::Catalog)? != oid {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    self.references.operators.insert(op);
+                }
                 // Scalar SQL bodies currently have a closed, builtin-only
                 // call graph. Check before loading to prevent cycles.
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
@@ -481,7 +487,11 @@ impl<C: Catalog> Context<'_, C> {
                 self.references.row_types.insert(oid);
             }
             // Standalone stored row programs have no session snapshot.
-            Function::DomainCast(_) if self.row_expression => return Err(Error::Unsupported),
+            Function::DomainCast(_) if self.row_expression
+                && !matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) =>
+            {
+                return Err(Error::Unsupported);
+            }
             Function::DomainCast(oid) => {
                 let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
                 if self.catalog.domain_type(oid).map_err(Error::Catalog)?.as_ref() != Some(result)

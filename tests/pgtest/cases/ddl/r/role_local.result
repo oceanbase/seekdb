@@ -1,9 +1,13 @@
+parallel_mode
+on
 who	login
 alice	alice
 who	login
 root	root
 who	login
 alice	alice
+parallel_mode
+off
 who	login
 bob	root
 who	login

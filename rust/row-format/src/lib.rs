@@ -20,9 +20,11 @@ use storage_row::TabletId;
 pub enum IndexEncoding {
     Signed,
     Tuple,
+    Brin,
     BigEndianPrefix,
     NamePrefix,
     PackedColumn,
+    PackedOid,
 }
 
 /// The base write and every maintained index for a single physical leaf.
@@ -42,6 +44,7 @@ pub struct IndexTarget {
     pub nulls_not_distinct: bool,
 }
 
+pub mod brin;
 mod keys;
 pub use keys::{append as append_key, CoveringKey, equality_key, KeyFormat, KeyPart, RecordKey, UniqueProbe};
 mod expression;

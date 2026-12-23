@@ -30,12 +30,12 @@ use row_store::{IndexEncoding, KeyFormat};
 use std::ops::RangeInclusive;
 
 pub(crate) enum BaseRead {
-    Stored { table: Relation, reads: Vec<(usize, TabletRead)>, with_oid: Option<RowLayout> },
+    Stored { table: Relation, reads: Vec<(usize, TabletRead)>, with_oid: Option<RowLayout>, for_update: bool },
     Virtual { layout: RowLayout, rows: std::sync::Arc<Vec<Vec<ScalarValue>>> },
 }
 
 pub(crate) enum Probe {
-    Clustered,
+    Clustered(IndexEncoding),
     Secondary { read: TabletRead, encoding: IndexEncoding, format: KeyFormat, id: Oid },
 }
 
@@ -95,7 +95,7 @@ impl Access<'_> {
                 )?))
             })
             .collect::<error::Result<_>>()?;
-        Ok(BaseRead::Stored { table, reads, with_oid })
+        Ok(BaseRead::Stored { table, reads, with_oid, for_update: self.binding(version)?.for_update })
     }
 }
 
@@ -103,15 +103,21 @@ pub(super) struct LeafCursor<'a> {
     parent: &'a RowLayout,
     table: &'a Relation,
     rows: crate::RowCursor<'a>,
+    lock: Option<(engine::CatalogTransaction<'a>, u64)>,
 }
 
 impl<'a> LeafCursor<'a> {
     pub(super) fn advance(&mut self) -> error::Result<Option<values::Row>> {
-        Ok(self
-            .rows
-            .advance()?
-            .map(|row| self.table.parent_row(self.parent, row))
-            .transpose()?)
+        let Some((key, row)) = self.rows.advance_keyed()? else { return Ok(None) };
+        if let Some((tx, version)) = &self.lock {
+            use catalog_storage::{Edit, RowLockResult};
+            match tx.lock_row(self.table.leaf()?.base.tablet, &key, *version)? {
+                RowLockResult::Locked => {}
+                RowLockResult::Updated | RowLockResult::Deleted =>
+                    return Err(error::transaction::Failure::StaleWrite.into()),
+            }
+        }
+        Ok(Some(self.table.parent_row(self.parent, row)?))
     }
 }
 
@@ -131,7 +137,8 @@ impl executor::PortalReader for Access<'_> {
             BaseRead::Virtual { rows, .. } if matches!(bounds, ScanBounds::Full) =>
                 Ok(Box::new((0..rows.len()).map(move |index| Ok(rows[index].clone())))),
             BaseRead::Virtual { .. } => Err(sql_error::unsupported()),
-            BaseRead::Stored { table, reads, with_oid } => {
+            BaseRead::Stored { for_update: true, .. } => Err(sql_error::unsupported()),
+            BaseRead::Stored { table, reads, with_oid, .. } => {
                 use std::ops::Bound::{Included, Excluded, Unbounded};
                 let (first, last) = endpoints(bounds);
                 let streams = reads.into_iter().map(|(index, read)| {
@@ -188,6 +195,7 @@ pub(super) fn scan<'a>(
         parent: parent.codec().layout(),
         table,
         rows: row_store::scan(table.codec(), read, first, last)?,
+        lock: None,
     })
 }
 
@@ -289,9 +297,19 @@ impl ScanReader for Access<'_> {
         selection: ScanBounds,
     ) -> error::Result<QueryCursor<'a>> {
         match table {
-            BaseRead::Stored { table, reads, with_oid } => {
+            BaseRead::Stored { table, reads, with_oid, for_update } => {
                 let cursors = reads.iter()
-                    .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
+                    .map(|(i, read)| {
+                        let mut cursor = scan(table, &table.leaves()[*i], read, selection)?;
+                        if *for_update {
+                            let tx = self.owner.ok_or_else(sql_error::invalid_row)?;
+                            if tx.is_read_only() {
+                                return Err(error::transaction::Failure::ReadOnly.into());
+                            }
+                            cursor.lock = Some((self.instance.engine().catalog_transaction(tx), self.snapshot.version()));
+                        }
+                        Ok(cursor)
+                    })
                     .collect::<error::Result<Vec<_>>>()?;
                 Ok(QueryCursor::Stored(cursors.into_iter(), with_oid.as_ref()))
             }
@@ -320,7 +338,7 @@ impl<'tx> IndexReader for Access<'tx> {
         };
         let target = table.index_target(*id)?;
         if target.tablet == table.leaf()?.base.tablet {
-            return Ok(Probe::Clustered);
+            return Ok(Probe::Clustered(target.encoding));
         }
         let read = self
             .instance
@@ -339,7 +357,7 @@ impl<'tx> IndexReader for Access<'tx> {
         check: &mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
         use scalar::Comparison;
-        let BaseRead::Stored { table, reads, with_oid } = base else { return Err(sql_error::invalid_row()) };
+        let BaseRead::Stored { table, reads, with_oid, .. } = base else { return Err(sql_error::invalid_row()) };
         let Probe::Secondary { read: index, encoding: IndexEncoding::Tuple, id, .. } = probe else { return Err(sql_error::invalid_row()) };
         let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
@@ -379,9 +397,9 @@ impl<'tx> IndexReader for Access<'tx> {
             return Err(sql_error::invalid_row());
         };
         let (read, encoding, format) = match probe {
-            Probe::Clustered => (
+            Probe::Clustered(encoding) => (
                 &reads.first().ok_or_else(sql_error::invalid_row)?.1,
-                IndexEncoding::PackedColumn,
+                *encoding,
                 KeyFormat::default(),
             ),
             Probe::Secondary { read, encoding, format, .. } => (read, *encoding, *format),

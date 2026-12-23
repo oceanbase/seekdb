@@ -42,6 +42,12 @@ impl Reader<'_> {
         if roles.contains(&object.acl_owner()) && (!options.is_empty() || object.acl().is_none()) {
             return Ok(true);
         }
+        if object.kind()? == AclKind::LargeObject
+            && ((rights.contains(Privileges::SELECT) && roles.contains(&Role::READ_ALL_DATA))
+                || (rights.contains(Privileges::UPDATE) && roles.contains(&Role::WRITE_ALL_DATA)))
+        {
+            return Ok(true);
+        }
         if object.kind()? == AclKind::Schema
             && rights.contains(Privileges::USAGE)
             && (roles.contains(&Role::READ_ALL_DATA) || roles.contains(&Role::WRITE_ALL_DATA))
@@ -91,6 +97,15 @@ impl Reader<'_> {
 
     pub(crate) fn acl_object(self, kind: AclKind, name: &str) -> Result<Oid, Error> {
         match kind {
+            AclKind::LargeObject => {
+                let oid = Oid(name.parse().map_err(|_| Error::InvalidCatalog)?);
+                self.get::<LargeObjectMetadata>(oid)?.map(|row| row.oid)
+                    .ok_or(Error::MissingLargeObject(oid.0))
+            }
+            AclKind::Language => self
+                .lookup::<Language>(Oid(2681), name.as_bytes())?
+                .map(|row| row.oid)
+                .ok_or_else(|| Error::MissingMember("language", name.into())),
             AclKind::Database => self
                 .lookup::<Database>(Oid(2671), name.as_bytes())?
                 .map(|db| db.oid)
@@ -105,10 +120,10 @@ impl Reader<'_> {
 
 impl CatalogEdit<'_> {
     pub fn change_function_privileges(
-        &self, ids: &[Oid], grantees: &[&str], modes: Option<Privileges>, change: PrivilegeChange,
+        &self, kind: &'static str, ids: &[Oid], grantees: &[&str], modes: Option<Privileges>, change: PrivilegeChange,
     ) -> Result<Vec<String>, Error> {
         let rights = modes.unwrap_or(Privileges::EXECUTE);
-        AclKind::Function.validate(rights)?;
+        AclKind::validate_for(kind, Privileges::EXECUTE, rights)?;
         let read = self.writer().read;
         let mut warnings = Vec::new();
         for &name in grantees {
@@ -135,7 +150,8 @@ impl CatalogEdit<'_> {
     pub fn change_type_privileges(
         &self, ids: &[Oid], domain: bool, grantees: &[&str],
         modes: Option<Privileges>, change: PrivilegeChange,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<String>, Error> {
+        let mut warnings = Vec::new();
         let rights = modes.unwrap_or_else(|| AclKind::Type.modes());
         AclKind::Type.validate(rights)?;
         for id in ids.iter().copied().collect::<BTreeSet<_>>() {
@@ -154,10 +170,13 @@ impl CatalogEdit<'_> {
             }
             self.lock_scalar_type(&row, ObjectLockMode::ShareRowExclusive)?;
             if !self.apply_privileges(&row, grantees, rights, change)? {
-                return Err(Error::RelationPermission("type", row.typname));
+                if !self.writer().read.has_acl(&row, self.actor, Privileges::USAGE, Default::default())? {
+                    return Err(Error::RelationPermission("type", row.typname));
+                }
+                warnings.push(row.typname);
             }
         }
-        Ok(())
+        Ok(warnings)
     }
 
     pub fn change_scope_privileges(
@@ -167,7 +186,8 @@ impl CatalogEdit<'_> {
         grantees: &[&str],
         modes: Option<Privileges>,
         change: PrivilegeChange,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<String>, Error> {
+        let mut warnings = Vec::new();
         let rights = modes.unwrap_or_else(|| kind.modes());
         kind.validate(rights)?;
         let r = self.writer().read;
@@ -177,6 +197,22 @@ impl CatalogEdit<'_> {
             .collect::<Result<BTreeSet<_>, _>>()?;
         for id in ids {
             let (allowed, name) = match kind {
+                AclKind::Language => {
+                    let row = r.require::<Language>(id)?;
+                    if row.lanpltrusted == 0 {
+                        return Err(Error::UntrustedLanguage(row.lanname));
+                    }
+                    let applied = self.apply_privileges(&row, grantees, rights, change)?;
+                    if !applied && r.has_acl(&row, self.actor, Privileges::USAGE, Privileges::default())? {
+                        warnings.push(row.lanname);
+                        continue;
+                    }
+                    (applied, row.lanname)
+                }
+                AclKind::LargeObject => {
+                    let row = r.require::<LargeObjectMetadata>(id)?;
+                    (self.apply_privileges(&row, grantees, rights, change)?, id.0.to_string())
+                }
                 AclKind::Database => {
                     let db = r.require::<Database>(id)?;
                     (
@@ -202,7 +238,7 @@ impl CatalogEdit<'_> {
                 return Err(Error::RelationPermission(kind.name(), name));
             }
         }
-        Ok(())
+        Ok(warnings)
     }
 
     pub(in crate::edit) fn revoke_object_grants(
@@ -213,6 +249,7 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         let id = object.object_id;
         let revoke = PrivilegeChange::Revoke {
+            grantor: None,
             option_only: false,
             cascade: true,
         };
@@ -223,11 +260,18 @@ impl CatalogEdit<'_> {
                     ObjectLockMode::AccessExclusive,
                     None,
                 )?;
-                self.edit_relation_grants(&row, roles, row.all_privileges(), &[], revoke)?;
+                self.edit_relation_grants(&row, roles, row.all_privileges(), &[], revoke, GrantScope::DropOwned)?;
             }
             kind if kind == Database::DEF.oid => {
                 let db = w.read.require::<Database>(id)?;
                 self.apply_privileges(&db, roles, Privileges::DATABASE, revoke)?;
+            }
+            kind if kind == Language::DEF.oid => {
+                self.apply_privileges(&w.read.require::<Language>(id)?, roles, Privileges::USAGE, revoke)?;
+            }
+            kind if kind == LargeObject::DEF.oid => {
+                let row = w.read.require::<LargeObjectMetadata>(id)?;
+                self.apply_privileges(&row, roles, AclKind::LargeObject.modes(), revoke)?;
             }
             kind if kind == DefaultAcl::DEF.oid => {
                 w.revoke_default(&w.read.require::<DefaultAcl>(id)?, roles)?
@@ -254,7 +298,9 @@ impl CatalogEdit<'_> {
         change: PrivilegeChange,
     ) -> Result<(), Error> {
         let row = self.writer().read.require::<T>(id)?;
-        self.lock_record(&row, kind, ObjectLockMode::AccessExclusive)?;
+        // Protect the object from deletion. Like a normal grant, serialize
+        // the actual ACL update on the catalog tuple, not the object lock.
+        self.lock_record(&row, kind, ObjectLockMode::RowShare)?;
         self.apply_privileges(&row, roles, row.kind()?.modes(), change)?;
         Ok(())
     }

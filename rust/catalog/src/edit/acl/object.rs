@@ -20,6 +20,8 @@ use super::*;
 pub enum AclKind {
     Table,
     Sequence,
+    LargeObject,
+    Language,
     Database,
     Schema,
     Function,
@@ -31,10 +33,11 @@ impl AclKind {
         match self {
             Self::Table => Privileges::TABLE,
             Self::Sequence => Privileges::SEQUENCE,
+            Self::LargeObject => Privileges::SELECT.union(Privileges::UPDATE),
             Self::Database => Privileges::DATABASE,
             Self::Schema => Privileges::SCHEMA,
             Self::Function => Privileges::EXECUTE,
-            Self::Type => Privileges::USAGE,
+            Self::Type | Self::Language => Privileges::USAGE,
         }
     }
 
@@ -42,7 +45,7 @@ impl AclKind {
         match self {
             Self::Database => Privileges::TEMPORARY.union(Privileges::CONNECT),
             Self::Function => Privileges::EXECUTE,
-            Self::Type => Privileges::USAGE,
+            Self::Type | Self::Language => Privileges::USAGE,
             _ => Privileges::default(),
         }
     }
@@ -51,10 +54,12 @@ impl AclKind {
         match self {
             Self::Table => "table",
             Self::Sequence => "sequence",
+            Self::LargeObject => "large object",
             Self::Database => "database",
             Self::Schema => "schema",
             Self::Function => "function",
             Self::Type => "type",
+            Self::Language => "language",
         }
     }
 
@@ -91,6 +96,10 @@ impl AclKind {
 }
 
 pub(crate) trait AclRecord: Record<Key = Oid> + Eq {
+    fn acl_address(&self) -> ObjectAddress {
+        let class = if Self::DEF.oid == LargeObjectMetadata::DEF.oid { LargeObject::DEF.oid } else { Self::DEF.oid };
+        ObjectAddress::whole(class, self.key())
+    }
     fn acl_owner(&self) -> Oid;
     fn acl(&self) -> Option<&str>;
     fn set_acl(&mut self, value: String);
@@ -119,6 +128,9 @@ macro_rules! acl_record {
 }
 
 acl_record!(Class, relowner, relacl, row => Ok(if row.relkind == "S" { AclKind::Sequence } else { AclKind::Table }));
+acl_record!(Language, lanowner, lanacl, _lang => Ok(AclKind::Language),
+    if _lang.lanpltrusted != 0 { Privileges::USAGE } else { Privileges::default() });
+acl_record!(LargeObjectMetadata, lomowner, lomacl, _row => Ok(AclKind::LargeObject));
 acl_record!(Database, datdba, datacl, _row => Ok(AclKind::Database));
 acl_record!(Namespace, nspowner, nspacl, _ns => Ok(AclKind::Schema),
 match _ns.oid {

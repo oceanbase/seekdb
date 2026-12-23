@@ -165,7 +165,7 @@ fn late_negative_lookup_cannot_displace_a_published_database() {
         .load(&before, index, key, || {
             let missing = catalog.shared(&before).database_by_name(name)?;
             let tx = engine.begin(engine::Isolation::ReadCommitted, false).map_err(error::Error::from)?;
-            catalog.edit(&engine.catalog_transaction(&tx), &before).stage_create_database(name)?;
+            catalog.edit(&engine.catalog_transaction(&tx), &before).stage_create_database(Oid(10), name)?;
             engine.commit(&tx).map_err(error::Error::from)?;
             let current = engine.snapshot(None).map_err(error::Error::from)?;
             let found = cache.load(&current, index, key, || {
@@ -196,7 +196,7 @@ fn oversized_records_bypass_admission() {
     let key = b"large";
     let large = cache
         .load(&snapshot, root, key, || {
-            Ok(Some(Database::new(Oid(42), "a".repeat(SLOT_BYTES))))
+            Ok(Some(Database::new(Oid(42), "a".repeat(SLOT_BYTES), Oid(10))))
         })
         .unwrap();
     assert_eq!(large.unwrap().datname.len(), SLOT_BYTES);
@@ -222,7 +222,7 @@ fn colliding_keys_evict_without_cross_database_hits() {
         .map(|db| DatabaseId(db).root(Class::DEF.oid))
         .find(|tablet| slot(*tablet, &first) == slot(local, &first))
         .unwrap();
-    let present = Some(Database::new(Oid(5), "local".into()));
+    let present = Some(Database::new(Oid(5), "local".into(), Oid(10)));
     let absent: Option<Database> = None;
     assert_eq!(
         cache

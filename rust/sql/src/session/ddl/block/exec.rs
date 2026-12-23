@@ -833,6 +833,10 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     .map_err(|error| super::locate_body(error, body, span))?;
                 Ok(0)
             }
+            crate::Statement::Ddl(crate::DdlStatement::DatabaseOwner(name, owner)) => {
+                self.ddl.change_database_owner(name, self.session.role_name(owner))?;
+                Ok(0)
+            }
             crate::Statement::Ddl(crate::DdlStatement::CommentFunction(reference, text)) => {
                 let oid = super::super::routine::function_reference(access.resolver()?, reference, self.notices)?;
                 self.ddl.comment_function(oid, text)?;

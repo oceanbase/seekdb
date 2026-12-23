@@ -110,7 +110,7 @@ fn implicit_name(mut expr: &query::Expr) -> &'static str {
             function: Function::Cast | Function::CatalogCast { .. } | Function::RegclassLiteral | Function::RegprocLiteral,
             return_type,
             ..
-        } => return_type.builtin().map_or("?column?", |ty| ty.name()),
+        } => return_type.builtin().map_or("?column?", |ty| ty.name().strip_prefix('_').unwrap_or(ty.name())),
         Expr::Call { function: Function::MinMax { greatest }, .. } => {
             if *greatest { "greatest" } else { "least" }
         }

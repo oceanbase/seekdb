@@ -23,6 +23,12 @@ type Entry = (i64, usize, Vec<ScalarValue>);
 
 pub(super) enum Prepared<'a, S> {
     Table(S),
+    Hash {
+        outer: scalar::InputSlot,
+        layout: RowLayout,
+        buckets: std::collections::HashMap<i64, Vec<Vec<ScalarValue>>>,
+        _memory: Reservation<'a>,
+    },
     Lookup {
         outer: &'a [scalar::InputSlot],
         layout: RowLayout,
@@ -209,6 +215,35 @@ impl IntegerKeys<'_> {
 }
 
 impl<'m, S> Prepared<'m, S> {
+    pub(super) fn build_hash<R: StatementReader<Storage = S>>(
+        self, reader: &R, (outer, inner): (scalar::InputSlot, scalar::InputSlot),
+        filters: &[std::sync::Arc<scalar::PhysicalExpr>], eval: EvalContext<'_>,
+        control: ExecContext<'_>, memory: &'m MemoryBudget,
+    ) -> Result<Self, R::Error> {
+        let Self::Table(storage) = self else { return Err(R::invalid_row()) };
+        let layout = R::layout(&storage).clone();
+        let mut reservation = memory.reserve();
+        reservation.grow(layout.heap_bytes())?;
+        let mut buckets = std::collections::HashMap::new();
+        let mut rows = reader.scan(&storage, ScanBounds::Full)?;
+        'scan: while let Some(row) = rows.advance()? {
+            control.check()?;
+            let values = row.into_row_values(&layout).map_err(scalar::Error::from)?;
+            for filter in filters {
+                let test = filter.evaluate_with_context(&values, eval)?;
+                if test.truth().map_err(scalar::Error::from)? != scalar::Truth::True { continue 'scan; }
+            }
+            let Some(key) = values.get(inner.0).ok_or_else(R::invalid_row)?
+                .as_i64().map_err(scalar::Error::from)? else { continue };
+            reservation.grow(row_bytes(&values))?;
+            if !buckets.contains_key(&key) {
+                reservation.grow(2 * size_of::<(i64, Vec<Vec<ScalarValue>>)>())?;
+            }
+            buckets.entry(key).or_insert_with(Vec::new).push(values);
+        }
+        Ok(Self::Hash { outer, layout, buckets, _memory: reservation })
+    }
+
     /// Secondary ordering by original position preserves duplicate order.
     /// A failed reservation drops all retained rows before the normal rescan.
     pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
@@ -307,7 +342,7 @@ impl<'m, S> Prepared<'m, S> {
     pub(super) fn layout<R: StatementReader<Storage = S>>(&self) -> &RowLayout {
         match self {
             Self::Table(s) => R::layout(s),
-            Self::Lookup { layout, .. } => layout,
+            Self::Hash { layout, .. } | Self::Lookup { layout, .. } => layout,
             Self::Rows { layout, .. } | Self::Function(layout, ..) => layout,
         }
     }
@@ -319,6 +354,12 @@ impl<'m, S> Prepared<'m, S> {
     ) -> Result<impl Cursor<Error = R::Error> + 'a, R::Error> {
         match self {
             Self::Table(storage) => Ok(Rows::Scan(reader.scan(storage, bounds)?)),
+            Self::Hash { outer: slot, layout, buckets, .. } => {
+                let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
+                let key = left.get(slot.0).ok_or_else(R::invalid_row)?.as_i64().map_err(scalar::Error::from)?;
+                let rows = key.and_then(|k| buckets.get(&k)).map_or(&[][..], Vec::as_slice);
+                Ok(Rows::Saved(layout, rows.iter()))
+            }
             Self::Lookup {
                 outer: slots,
                 layout,

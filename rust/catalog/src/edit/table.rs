@@ -136,10 +136,19 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         columns: &[&str],
-    ) -> Result<TableEdit, Error> {
-        let class = self.lock_with_privilege(
-            name, &["r"], catalog_storage::ObjectLockMode::ShareUpdateExclusive, Privileges::MAINTAIN,
-        )?;
+    ) -> Result<Option<TableEdit>, Error> {
+        let read = self.writer().read;
+        let class = self.relation_target(read, name)?.ok_or(Error::TableNotFound)?;
+        if class.relkind != "r" {
+            return Err(Error::WrongObjectType);
+        }
+        // VACUUM and ANALYZE also allow the database owner on non-shared tables.
+        if !read.relation_rights(&class, self.actor)?.contains(Privileges::MAINTAIN)
+            && !read.role_privilege(self.actor, Role::DATABASE_OWNER, "USAGE")?
+        {
+            return Ok(None);
+        }
+        let class = self.lock_relation_path(class, catalog_storage::ObjectLockMode::ShareUpdateExclusive)?;
         let edit = self.open_locked(class, name.schema)?;
         if edit.before.oid < Oid(crate::FIRST) {
             return Err(Error::WrongObjectType);
@@ -153,13 +162,14 @@ impl CatalogEdit<'_> {
                 return Err(Error::UnknownAttribute((*column).into(), name.table.into()));
             }
         }
-        Ok(edit)
+        Ok(Some(edit))
     }
 
-    pub fn publish_cardinality(&self, edit: TableEdit, count: u64) -> Result<(), Error> {
+    pub fn publish_cardinality(&self, edit: TableEdit, count: u64, ranges: Option<Vec<u8>>) -> Result<(), Error> {
         let old = edit.before;
         let mut new = old.clone();
         new.reltuples = (count as f32).into();
+        if let Some(ranges) = ranges { new._ranges = ranges; }
         if old != new {
             let writer = self.writer();
             writer.change(Some(&old), Some(&new))?;
@@ -170,6 +180,13 @@ impl CatalogEdit<'_> {
 
     pub fn table(&self, name: TableName<'_>) -> Result<TableEdit, Error> {
         self.lock_table(name, catalog_storage::ObjectLockMode::AccessExclusive)
+    }
+
+    pub fn lock_index_target(
+        &self, name: TableName<'_>, mode: catalog_storage::ObjectLockMode,
+    ) -> Result<TableEdit, Error> {
+        let class = self.lock_definition(name, &["r", "m"], mode)?;
+        self.open_locked(class, name.schema)
     }
 
     pub fn lock_table(

@@ -4,3 +4,5 @@ forward_path	reverse_path
 f	t
 forward_path	reverse_path
 f	t
+long_path	cycle
+t	f

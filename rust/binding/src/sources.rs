@@ -411,6 +411,11 @@ impl<'sql> SourceInput<'sql> {
                             input.nodes.push((id, SourceInputNode::Derived(table, lateral)));
                         } else {
                             let join = node.as_joined_table()?;
+                            if join.alias.is_some() {
+                                // A single aliased root exposes the joined row and hides both inputs.
+                                if roots.len() != 1 || !std::ptr::eq(root, node) { return None; }
+                                input.needs_rows = true;
+                            }
                             let right_first = join.kind == JoinKind::Right && node.has_lateral_source();
                             // The output row keeps SQL column order when source binding is reversed.
                             input.needs_rows |= right_first;
@@ -490,12 +495,12 @@ impl<'sql> SourceInput<'sql> {
             } else {
                 None
             };
-            Some((source, name, cte, table.snapshot, table.partitions))
+            Some((source, name, cte, table.snapshot, table.partitions, table.columns))
         }).collect() else {
             return Ok(None);
         };
         let mut lookups = read_catalog_tables(
-            named.iter().filter_map(|(source, _, cte, _, _)| cte.is_none().then_some(source)),
+            named.iter().filter_map(|(source, _, cte, _, _, _)| cte.is_none().then_some(source)),
             catalog,
             frame.view.inside_definition(),
             context.hidden_rowid_visible,
@@ -510,7 +515,7 @@ impl<'sql> SourceInput<'sql> {
         for (id, node) in self.nodes {
             let source = match node {
                 SourceInputNode::Table => {
-                    let (source, name, cte, snapshot, partitions) = named.next().expect("named FROM source");
+                    let (source, name, cte, snapshot, partitions, aliases) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
                         if source.index_hints.is_some() || snapshot.is_some() || !partitions.is_empty() {
                             return Ok(None);
@@ -564,6 +569,14 @@ impl<'sql> SourceInput<'sql> {
                         }
                         relation
                     };
+                    if !aliases.is_empty() {
+                        let mut columns = scope[relation.0].columns.iter_mut()
+                            .filter(|column| column.visibility == ColumnVisibility::Visible);
+                        for alias in aliases {
+                            let column = columns.next().ok_or_else(crate::diagnostic::query_width)?;
+                            column.name = alias.as_text().to_vec();
+                        }
+                    }
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
                     }
@@ -1293,6 +1306,7 @@ impl<'sql> JoinInput<'sql> {
                 let namespace = Namespace {
                     tables: &scope[self.tables.clone()],
                     hidden_tables: None,
+                    join_alias: None,
                     rows: Some([left_row.columns.as_slice(), right_row.columns.as_slice()]),
                     full_keys,
                     output: None,

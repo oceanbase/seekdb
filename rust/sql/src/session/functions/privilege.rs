@@ -16,6 +16,32 @@ use super::{oid_arg, text_arg, Calls, Diagnostic, ScalarValue, SessionFunction, 
 use sql_types::postgres::{acl::Privileges, Oid};
 
 impl Calls<'_> {
+    pub(super) fn input_error(
+        &self, value: &ScalarValue, target: &ScalarValue,
+    ) -> error::Result<Option<Diagnostic>> {
+        let resolver = self.access.resolver()?;
+        let snapshot = crate::catalog::Snapshot::new((), crate::catalog::Parameters::Simple, resolver);
+        let ty = binding::type_input(&snapshot, text_arg(target)?)?;
+        let raw = text_arg(value)?;
+        if ty == Oid::ACLITEM {
+            let item = match raw.parse::<sql_types::postgres::acl::AclItem>() {
+                Ok(item) => item,
+                Err(message) => return Ok(Some(Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, message))),
+            };
+            for name in [item.grantee, item.grantor] {
+                if !name.is_empty() && name.parse::<u32>().is_err() && resolver.role_oid(&name)?.is_none() {
+                    return Ok(Some(Diagnostic::error(SqlState::UNDEFINED_OBJECT,
+                        format!(r#"role "{name}" does not exist"#))));
+                }
+            }
+            return Ok(None);
+        }
+        match scalar::postgres_input(raw.into(), ty, -1) {
+            Ok(_) => Ok(None),
+            Err(error) => Ok(Some(crate::diagnostic::into_diagnostic(error.into())?)),
+        }
+    }
+
     pub(super) fn privilege_function(
         &self,
         function: SessionFunction,
@@ -24,6 +50,23 @@ impl Calls<'_> {
         use SessionFunction::*;
         let resolver = self.access.resolver()?;
         let (roles, relation, modes, column) = match (function, arguments) {
+            (MakeAclItem, [grantee, grantor, modes, grantable]) => {
+                let mut rights = Privileges::default();
+                for mode in text_arg(modes)?.split(',').map(str::trim) {
+                    rights = rights.union(Privileges::from_name(mode).ok_or_else(|| {
+                        Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                            format!(r#"unrecognized privilege type: "{mode}""#))
+                    })?);
+                }
+                let grantee = oid_arg(grantee)?;
+                let item = sql_types::postgres::acl::AclItem {
+                    grantee: if grantee == Oid::INVALID { String::new() } else { resolver.user_name(grantee)? },
+                    grantor: resolver.user_name(oid_arg(grantor)?)?,
+                    rights,
+                    options: if grantable.as_i64() == Ok(Some(1)) { rights } else { Privileges::default() },
+                };
+                return Ok(ScalarValue::binary(item.to_string().into_bytes().into()));
+            }
             (ObjectAcl, [class, object, sub]) => {
                 let number = sub
                     .as_i64()
@@ -52,6 +95,8 @@ impl Calls<'_> {
             DatabasePrivilege => catalog::AclKind::Database,
             SchemaPrivilege => catalog::AclKind::Schema,
             SequencePrivilege => catalog::AclKind::Sequence,
+            LanguagePrivilege => catalog::AclKind::Language,
+            LargeObjectPrivilege => catalog::AclKind::LargeObject,
             _ => catalog::AclKind::Table,
         };
         let privileges = text_arg(modes)?;
@@ -77,7 +122,7 @@ impl Calls<'_> {
             } else {
                 binding::type_input(&snapshot, raw)?
             }
-        } else if matches!(kind, catalog::AclKind::Database | catalog::AclKind::Schema) {
+        } else if matches!(kind, catalog::AclKind::Database | catalog::AclKind::Schema | catalog::AclKind::Language) {
             resolver.acl_object(kind, text_arg(relation)?)?
         } else {
             let raw = text_arg(relation)?;
@@ -118,6 +163,8 @@ impl Calls<'_> {
         } else {
             resolver.has_object_privilege(id, role, rights, options, kind)?
         };
-        Ok(answer.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
+        let compat = kind == catalog::AclKind::LargeObject
+            && self.session.settings.boolean(super::Key::LoCompatPrivileges);
+        Ok(answer.map_or(ScalarValue::NULL, |v| ScalarValue::bigint((compat || v).into())))
     }
 }

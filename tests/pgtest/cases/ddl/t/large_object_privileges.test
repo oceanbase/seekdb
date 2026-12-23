@@ -1,0 +1,70 @@
+--disable_query_log
+CREATE ROLE blob_owner;
+CREATE ROLE blob_reader;
+SET ROLE blob_owner;
+SELECT lo_create(2301);
+GRANT SELECT ON LARGE OBJECT 2301 TO blob_reader;
+BEGIN;
+SELECT lo_open(2301, x'20000'::int);
+SELECT lowrite(0, 'abcd');
+SELECT lo_close(0);
+SELECT lo_put(2301, 2047, 'ef');
+SELECT lo_get(2301, 2046, 3);
+COMMIT;
+RESET ROLE;
+SET ROLE blob_reader;
+SELECT has_largeobject_privilege(2301, 'SELECT') AS can_read, has_largeobject_privilege(2301, 'UPDATE') AS can_write;
+SELECT loread(lo_open(2301, x'40000'::int), 4);
+--disable_result_log
+--error 55000
+SELECT lowrite(lo_open(2301, x'40000'::int), 'x');
+--error 42501
+SELECT lo_put(2301, 1, 'x');
+--error 42501
+SELECT lo_unlink(2301);
+--error 42501
+SET lo_compat_privileges = true;
+--error 42501
+SELECT * FROM pg_largeobject LIMIT 0;
+--enable_result_log
+RESET ROLE;
+SELECT pageno FROM pg_largeobject WHERE loid=2301 ORDER BY pageno;
+BEGIN;
+SET ROLE blob_owner;
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON LARGE OBJECTS TO blob_reader;
+SELECT lo_create(2302);
+SELECT has_largeobject_privilege('blob_reader',2302,'SELECT') AS inherited;
+SELECT lo_truncate(lo_open(2301,x'20000'::int),2);
+SELECT lo_get(2301);
+SELECT lo_unlink(2301);
+ROLLBACK;
+SELECT oid, lomacl FROM pg_largeobject_metadata WHERE oid IN (2301,2302) ORDER BY oid;
+SELECT lo_get(2301,2046,3);
+REVOKE SELECT ON LARGE OBJECT 2301 FROM blob_reader;
+GRANT CREATE ON SCHEMA public TO blob_owner;
+SET ROLE blob_owner;
+CREATE FUNCTION blob_prefix() RETURNS bytea LANGUAGE sql SECURITY DEFINER AS 'SELECT lo_get(2301,0,4)';
+REVOKE EXECUTE ON FUNCTION blob_prefix() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION blob_prefix() TO blob_reader;
+RESET ROLE;
+SET ROLE blob_reader;
+--disable_result_log
+--error 42501
+SELECT lo_get(2301,0,4);
+--enable_result_log
+SELECT blob_prefix() AS via_owner;
+SELECT current_user AS after_call;
+--disable_result_log
+--error 42501
+SELECT lo_get(2301,0,4);
+--enable_result_log
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION blob_prefix() FROM blob_reader;
+SET ROLE blob_reader;
+--error 42501
+SELECT blob_prefix();
+RESET ROLE;
+DROP FUNCTION blob_prefix();
+REVOKE CREATE ON SCHEMA public FROM blob_owner;
+SELECT lo_unlink(oid) FROM pg_largeobject_metadata WHERE oid=2301;
+DROP ROLE blob_owner, blob_reader;

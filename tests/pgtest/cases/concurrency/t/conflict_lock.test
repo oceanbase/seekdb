@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE reservations (n int UNIQUE, total int);
+INSERT INTO reservations VALUES (1,5);
+BEGIN;
+INSERT INTO reservations(n) VALUES(1) ON CONFLICT(n) DO SELECT FOR UPDATE RETURNING total;
+--connect other
+SET lock_timeout='200ms';
+--error 55P03
+UPDATE reservations SET total=6 WHERE n=1;
+--switch default
+ROLLBACK;
+--switch other
+UPDATE reservations SET total=7 WHERE n=1;
+--switch default
+--disconnect other
+SELECT n,total FROM reservations;
+BEGIN;
+INSERT INTO reservations VALUES (1,99) ON CONFLICT(n) DO SELECT FOR UPDATE RETURNING total;
+COMMIT;
+--connect after_commit
+SET lock_timeout='200ms';
+UPDATE reservations SET total=8 WHERE n=1;
+--switch default
+--disconnect after_commit
+SELECT total AS after_commit FROM reservations;
+DROP TABLE reservations;

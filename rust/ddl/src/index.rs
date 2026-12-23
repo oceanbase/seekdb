@@ -16,6 +16,7 @@ use super::{Ddl, DropBehavior};
 use catalog::{CatalogEdit, Index, RelationVersion, TableChange, TableName};
 use catalog::{ObjectAddress, TableEdit};
 use std::collections::BTreeSet;
+use storage_row::RowRead;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexKind {
@@ -28,18 +29,92 @@ pub enum IndexKind {
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn cluster_table(&self, name: TableName<'_>, index: Option<&str>) -> error::Result<()> {
         self.execute(|catalog| {
-            let mut edit = catalog.lock_cluster_table(name, index)?;
-            let source = edit.table().clone().into_descriptor()?;
-            let schema = edit.table().schema().clone();
-            let action = super::columns::StorageAction::Rewrite;
-            let retired = self.stage_altered_layout(&catalog, &mut edit, &schema, action)?;
-            let target = edit.table().clone().into_descriptor()?;
-            catalog.stage_table(edit, TableChange::Storage)?;
-            self.apply_rows(super::rewrite::RowWork {
-                source, target, schema, action, retired,
-                checks: Vec::new(), transforms: Default::default(),
-                generated: Vec::new(), identities: Vec::new(),
-            })
+            let (edit, secondary) = catalog.lock_cluster_table(name, index)?;
+            match secondary {
+                Some(id) => self.cluster_secondary(&catalog, edit, id),
+                None => self.rewrite_table(&catalog, edit),
+            }
+        })
+    }
+
+    fn cluster_secondary(
+        &self, catalog: &CatalogEdit<'_>, mut edit: TableEdit, id: catalog::Oid,
+    ) -> error::Result<()> {
+        use std::ops::Bound::Unbounded;
+        let source = edit.table().clone().into_descriptor()?;
+        let index = source.index_target(id)?;
+        let read = self.storage.read(edit.table().tablet)?;
+        let rows = read.scan(storage_row::ScanRange {
+            lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+        })?;
+        let mut ordered = Vec::new();
+        for row in rows {
+            // Only hidden row ids can be reassigned in secondary-key order.
+            if edit.table().schema().primary_key().is_some() {
+                return Err(catalog::Error::UnsupportedConstraint.into());
+            }
+            let (key, data) = row?;
+            let values = source.codec().decode(&key, &data, None)?.into_values();
+            let entry = index.entry(source.codec(), &key, &values)?.ok_or(catalog::Error::InvalidCatalog)?;
+            ordered.push((entry.key, values));
+        }
+        drop(read);
+        ordered.sort_by(|a, b| a.0.cmp(&b.0));
+        let schema = edit.table().schema().clone();
+        let retired = self.stage_altered_layout(catalog, &mut edit, &schema, super::columns::StorageAction::Rewrite)?;
+        let target = edit.table().clone().into_descriptor()?;
+        catalog.stage_table(edit, TableChange::Storage)?;
+        self.storage.with_statement(|statement| {
+            let writer = row_store::RowWriter::new(statement);
+            for (_, values) in ordered {
+                writer.insert(target.leaf()?, &values)?;
+            }
+            Ok(())
+        })?;
+        self.retire(&retired)
+    }
+
+    fn rewrite_table(&self, catalog: &CatalogEdit<'_>, mut edit: TableEdit) -> error::Result<()> {
+        let source = edit.table().clone().into_descriptor()?;
+        let schema = edit.table().schema().clone();
+        let action = super::columns::StorageAction::Rewrite;
+        let retired = self.stage_altered_layout(catalog, &mut edit, &schema, action)?;
+        let target = edit.table().clone().into_descriptor()?;
+        catalog.stage_table(edit, TableChange::Storage)?;
+        self.apply_rows(super::rewrite::RowWork {
+            source, target, schema, action, retired,
+            checks: Vec::new(), transforms: Default::default(),
+            generated: Vec::new(), identities: Vec::new(),
+        })
+    }
+
+    fn rebuild_table_indexes(&self, catalog: &CatalogEdit<'_>, edit: TableEdit) -> error::Result<()> {
+        if edit.table().schema().primary_key().is_some() {
+            // The primary index is the row store. Rebuild all roots in one pass.
+            return self.rewrite_table(catalog, edit);
+        }
+        let ids: Vec<_> = edit.table().indexes.iter().map(|index| index.oid).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.reindex_secondary(catalog, edit, &ids)
+    }
+
+    pub fn reindex_table(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
+        self.execute(|catalog| {
+            for edit in catalog.lock_reindex_table(name, concurrently)? {
+                self.rebuild_table_indexes(&catalog, edit)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn reindex_schema(&self, schema: &str) -> error::Result<()> {
+        self.execute(|catalog| {
+            for edit in catalog.lock_reindex_schema(schema)? {
+                self.rebuild_table_indexes(&catalog, edit)?;
+            }
+            Ok(())
         })
     }
 
@@ -68,46 +143,54 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         for &id in ids {
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
-            self.backfill_index(
-                target, table.tablet, table.revision, index.unique, index.unique.then_some(table),
-                &mut |key, row| Ok(index.backfill(source.codec(), key, row)?),
+            self.backfill_projected(
+                catalog, target, table, index.unique,
+                (index.encoding == row_store::IndexEncoding::Brin).then_some(index.tablet),
+                |key, row| Ok(index.backfill(source.codec(), key, row)?),
             )?;
         }
         catalog.stage_table(edit, TableChange::Storage)?;
         self.retire(&retired)
     }
 
-    pub fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
+    pub fn reindex(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
         self.execute(|catalog| {
-            let (mut edit, secondary) = catalog.lock_reindex(name)?;
-            if let Some(id) = secondary {
-                return self.reindex_secondary(&catalog, edit, &[id]);
+            for (edit, secondary) in catalog.lock_reindex(name, concurrently)? {
+                if let Some(id) = secondary {
+                    self.reindex_secondary(&catalog, edit, &[id])?;
+                } else {
+                    self.reindex_primary(&catalog, edit)?;
+                }
             }
-            let source = edit.table().clone().into_descriptor()?;
-            let new = catalog.new_tablets(1)?[0];
-            let old = edit.replace_primary_root(new)?;
-            let table = edit.table();
-            // A clustered primary key owns the row storage. Secondary
-            // keys refer to unchanged primary values, not row addresses.
-            self.storage.stage_roots(&[new])?;
-            self.stage_layout(new, table.schema())?;
-            let mut base = table.clone();
-            base.indexes.clear();
-            let dest = base.into_descriptor()?;
-            self.apply_rows(super::rewrite::RowWork {
-                source,
-                target: dest,
-                schema: table.schema().clone(),
-                checks: Vec::new(),
-                transforms: Default::default(),
-                generated: Vec::new(),
-                identities: Vec::new(),
-                action: super::columns::StorageAction::Rewrite,
-                retired: Vec::new(),
-            })?;
-            catalog.stage_table(edit, TableChange::Storage)?;
-            self.retire(&[old])
+            Ok(())
         })
+    }
+
+    fn reindex_primary(&self, catalog: &CatalogEdit<'_>, mut edit: TableEdit) -> error::Result<()> {
+        let source = edit.table().clone().into_descriptor()?;
+        let new = catalog.new_tablets(1)?[0];
+        let old = edit.replace_primary_root(new)?;
+        let table = edit.table();
+        // A clustered primary key owns the row storage. Secondary
+        // keys refer to unchanged primary values, not row addresses.
+        self.storage.stage_roots(&[new])?;
+        self.stage_layout(new, table.schema())?;
+        let mut base = table.clone();
+        base.indexes.clear();
+        let dest = base.into_descriptor()?;
+        self.apply_rows(super::rewrite::RowWork {
+            source,
+            target: dest,
+            schema: table.schema().clone(),
+            checks: Vec::new(),
+            transforms: Default::default(),
+            generated: Vec::new(),
+            identities: Vec::new(),
+            action: super::columns::StorageAction::Rewrite,
+            retired: Vec::new(),
+        })?;
+        catalog.stage_table(edit, TableChange::Storage)?;
+        self.retire(&[old])
     }
 
     pub fn drop_indexes(
@@ -137,7 +220,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             for (schema, table) in owners {
                 let owner = TableName { schema, table: &table };
                 if catalog.lock_partition_tree(owner)?.is_none() {
-                    edits.push(catalog.table(owner)?);
+                    edits.push(catalog.lock_index_target(owner, catalog_storage::ObjectLockMode::AccessExclusive)?);
                 }
             }
             self.remove_indexes(catalog, edits, &roots, behavior)
@@ -260,7 +343,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         access: catalog::IndexAccess,
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
             let unique = kind != IndexKind::Ordinary;
@@ -269,7 +352,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             } else {
                 catalog_storage::ObjectLockMode::Share
             };
-            let mut edit = catalog.lock_table(name, mode)?;
+            let mut edit = catalog.lock_index_target(name, mode)?;
             edit.require_identity(expected)?;
             // Resolve namespace collisions before allocating a root or
             // checking data uniqueness. The catalog key arbitrates concurrent DDL.
@@ -292,8 +375,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             edit.add_index(index)?;
             edit.advance_revision()?;
             let table = edit.table();
-            self.backfill_index(target, table.tablet, table.revision, unique,
-                unique.then_some(table), &mut project)?;
+            self.backfill_projected(
+                &catalog, target, table, unique,
+                (access == catalog::IndexAccess::Brin).then_some(tablet), project,
+            )?;
             catalog
                 .stage_table(edit, TableChange::Index { constraint: false })
                 .map_err(error::Error::from)

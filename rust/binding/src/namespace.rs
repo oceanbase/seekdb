@@ -174,6 +174,7 @@ impl FullJoinKeys {
 pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) tables: &'scope Scope<'sql>,
     pub(crate) hidden_tables: Option<(usize, usize)>,
+    pub(crate) join_alias: Option<&'sql [u8]>,
     pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
     pub(crate) full_keys: &'scope [FullJoinKeys],
     pub(crate) output: Option<&'scope [TargetEntry<'sql>]>,
@@ -191,6 +192,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
         Self {
             tables,
             hidden_tables: None,
+            join_alias: None,
             rows: None,
             full_keys: &[],
             output: None,
@@ -316,7 +318,7 @@ pub(crate) fn defer_host_group_checks(query: &Query<'_>, pending: &Cell<bool>) {
 
 // Resolve a qualifier before looking at column names. A matching local
 // alias hides every outer occurrence, even when it lacks the requested column.
-fn qualified_table<'a, 'sql>(
+pub(crate) fn qualified_table<'a, 'sql>(
     qualifier: &[Node],
     scope: &'a Namespace<'_, 'sql>,
     context: BindingContext<'_>,
@@ -458,7 +460,9 @@ fn bind_column_matching(
             context,
         )
     };
-    if qualifier.is_empty() {
+    if qualifier.is_empty() || matches!((scope.join_alias, qualifier),
+        (Some(alias), [q]) if names_equal(alias, q.as_text()))
+    {
         if let Some(rows) = scope.rows {
             return unique(
                 rows.into_iter()

@@ -110,6 +110,7 @@ pub(super) fn execute(
             table,
             function,
             event,
+            deferred,
             transitions,
             arguments,
         } => {
@@ -127,18 +128,15 @@ pub(super) fn execute(
                     )
                 })?;
             resolver.require_execute(oid)?;
-            let arguments = arguments
-                .iter()
-                .map(|node| text(node.as_text()))
-                .collect::<error::Result<Vec<_>>>()?;
-            ddl.create_trigger(
-                target.name(),
-                text(name)?,
-                oid,
+            let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
+            ddl.create_trigger(target.name(), catalog::TriggerDefinition {
+                name: text(name)?,
+                function: oid,
                 event,
-                &arguments,
-                transition_names(event, transitions)?,
-            )?;
+                deferred,
+                arguments: &arguments,
+                transitions: transition_names(event, transitions)?,
+            })?;
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Drop {

@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE ROLE grant_recipient;
+CREATE ROLE new_schema_owner;
+CREATE SCHEMA grant_scope;
+CREATE TABLE grant_scope.items (id integer);
+CREATE VIEW grant_scope.listing AS SELECT id FROM grant_scope.items;
+CREATE SEQUENCE grant_scope.counter;
+GRANT USAGE ON SCHEMA grant_scope TO grant_recipient;
+GRANT SELECT ON ALL TABLES IN SCHEMA grant_scope TO grant_recipient;
+SELECT has_table_privilege('grant_recipient', 'grant_scope.items', 'select') AS base_ok, has_table_privilege('grant_recipient', 'grant_scope.listing', 'select') AS view_ok, has_sequence_privilege('grant_recipient','grant_scope.counter','select') AS seq_ok;
+CREATE TABLE grant_scope.later(id integer);
+SET ROLE grant_recipient;
+SELECT count(*) AS existing_view FROM grant_scope.listing;
+--error 42501
+SELECT id FROM grant_scope.later;
+RESET ROLE;
+REVOKE ALL ON ALL TABLES IN SCHEMA grant_scope FROM grant_recipient;
+SET ROLE grant_recipient;
+--error 42501
+SELECT id FROM grant_scope.items;
+--error 42501
+SELECT id FROM grant_scope.listing;
+RESET ROLE;
+ALTER SCHEMA grant_scope OWNER TO new_schema_owner;
+ALTER ROLE new_schema_owner RENAME TO moved_schema_owner;
+SELECT rolname FROM pg_namespace, pg_roles WHERE pg_namespace.nspname='grant_scope' AND pg_namespace.nspowner=pg_roles.oid;
+SET SESSION ROLE moved_schema_owner;
+--disable_result_log
+DROP SCHEMA grant_scope CASCADE;
+--enable_result_log
+RESET ROLE;
+DROP ROLE grant_recipient, moved_schema_owner;

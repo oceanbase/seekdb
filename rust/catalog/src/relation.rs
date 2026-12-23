@@ -235,17 +235,19 @@ impl Table {
             } else if index.parts.is_empty() {
                 codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?
             } else {
-                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec)?)
+                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec, self.index_owner.as_deref())?)
             };
+            let brin = index.access == crate::IndexAccess::Brin;
+            let encoding = if brin { IndexEncoding::Brin } else { encoding };
             indexes.push(IndexDescriptor {
                 exclusion: index.exclusion,
                 partial: index.predicate.is_some(),
                 oid: index.oid,
                 name: index.name,
-                column: index.column,
+                column: if brin { 0 } else { index.column },
             });
             targets.push(IndexTarget {
-                predicate: crate::compile_index_predicate(index.predicate.as_deref(), self.compiler, &codec)?,
+                predicate: crate::compile_index_predicate(index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref())?,
                 parts,
                 tablet: index.tablet,
                 column: index.column,
@@ -305,6 +307,7 @@ pub struct TransitionNames {
 }
 
 pub struct StatementTrigger {
+    pub deferred: bool,
     pub inherited: bool,
     pub transitions: TransitionNames,
     pub(crate) kind: i64,

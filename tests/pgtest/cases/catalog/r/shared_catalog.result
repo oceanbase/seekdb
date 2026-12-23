@@ -1,12 +1,14 @@
 oid	datname	datdba	datallowconn	dattablespace	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
 5	test	10	t	1663	6	b	C	C	C	NULL	NULL
-oid	rolname	rolsuper	rolinherit	rolcanlogin
-10	root	t	t	t
-3374	pg_read_all_settings	f	t	f
-3375	pg_read_all_stats	f	t	f
-6181	pg_read_all_data	f	t	f
-6182	pg_write_all_data	f	t	f
-6337	pg_maintain	f	t	f
+oid	rolname	rolsuper	rolinherit	rolcreaterole	rolcreatedb	rolcanlogin	rolreplication	rolbypassrls	rolconnlimit	rolpassword	rolvaliduntil
+10	root	t	t	t	t	t	t	t	-1	NULL	NULL
+3374	pg_read_all_settings	f	t	f	f	f	f	f	-1	NULL	NULL
+3375	pg_read_all_stats	f	t	f	f	f	f	f	-1	NULL	NULL
+4200	pg_signal_backend	f	t	f	f	f	f	f	-1	NULL	NULL
+6171	pg_database_owner	f	t	f	f	f	f	f	-1	NULL	NULL
+6181	pg_read_all_data	f	t	f	f	f	f	f	-1	NULL	NULL
+6182	pg_write_all_data	f	t	f	f	f	f	f	-1	NULL	NULL
+6337	pg_maintain	f	t	f	f	f	f	f	-1	NULL	NULL
 oid	roleid	member	grantor	admin_option	inherit_option	set_option
 dbid	classid	objid	objsubid	refclassid	refobjid	deptype
 0	1262	5	0	1260	10	o

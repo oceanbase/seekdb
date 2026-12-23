@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE DATABASE grant_db;
+CREATE ROLE guest;
+--source include/ddl_sessions.inc
+
+BEGIN;
+DROP ROLE guest;
+CREATE ROLE guest;
+--switch waiter
+--send
+GRANT CREATE ON DATABASE grant_db TO guest;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 42704
+--reap
+--switch default
+SELECT has_database_privilege('guest','grant_db','CREATE') AS granted;
+
+BEGIN;
+GRANT CREATE ON DATABASE grant_db TO guest;
+--switch waiter
+--send
+DROP ROLE guest;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE ROLE unrelated;
+COMMIT;
+--switch waiter
+--error 2BP01
+--reap
+--switch default
+SELECT has_database_privilege('guest','grant_db','CREATE') AS granted;
+DROP DATABASE grant_db;
+DROP ROLE guest, unrelated;

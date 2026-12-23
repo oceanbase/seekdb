@@ -4,6 +4,8 @@ CREATE ROLE bob;
 SET ROLE bob;
 BEGIN;
 SET LOCAL SESSION AUTHORIZATION alice;
+SET LOCAL debug_parallel_query = 1;
+SELECT current_setting('debug_parallel_query') AS parallel_mode;
 SELECT current_user AS who, session_user AS login;
 SAVEPOINT restricted;
 --error 42501
@@ -14,6 +16,7 @@ SELECT current_user AS who, session_user AS login;
 ROLLBACK TO restricted;
 SELECT current_user AS who, session_user AS login;
 COMMIT;
+SELECT current_setting('debug_parallel_query') AS parallel_mode;
 SELECT current_user AS who, session_user AS login;
 BEGIN;
 SET LOCAL ROLE alice;

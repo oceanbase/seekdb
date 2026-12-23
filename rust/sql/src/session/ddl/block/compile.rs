@@ -228,6 +228,12 @@ struct Compiler<'a, 'b, 'c> {
     labels: Vec<loops::Label>,
 }
 
+pub(in crate::session::ddl) struct StoredProjection<'a> {
+    pub sql: std::borrow::Cow<'a, [u8]>,
+    pub notices: Vec<query::FunctionNotice>,
+    pub assertions: Vec<(&'a [u8], Option<&'a [u8]>)>,
+}
+
 impl Program {
     pub(in crate::session::ddl) fn compile(
         resolver: Resolver<'_, '_>,
@@ -374,7 +380,7 @@ impl Program {
 
     pub(in crate::session::ddl) fn stored_expression(
         &self,
-    ) -> Option<(std::borrow::Cow<'_, [u8]>, Vec<query::FunctionNotice>)> {
+    ) -> Option<StoredProjection<'_>> {
         if self.namespace.has_aliases
             || !self.root.locals.is_empty()
             || !self.root.handlers.is_empty()
@@ -386,11 +392,15 @@ impl Program {
             return None;
         };
         let mut notices = Vec::new();
+        let mut assertions = Vec::new();
         for statement in prior {
-            let Action::Raise(spec) = &statement.action else {
-                return None;
-            };
-            notices.push(spec.stored_notice(self.found)?);
+            match &statement.action {
+                Action::Raise(spec) => notices.push(spec.stored_notice(self.found)?),
+                Action::Assert { condition, message } if notices.is_empty() => {
+                    assertions.push((condition.sql.as_slice(), message.as_ref().map(|m| m.sql.as_slice())));
+                }
+                _ => return None,
+            }
         }
         let sql = match (&expr.row, expr.sql.strip_prefix(b"SELECT ")) {
             (Some(_), Some(fields)) => {
@@ -398,7 +408,7 @@ impl Program {
             }
             _ => std::borrow::Cow::Borrowed(expr.sql.as_slice()),
         };
-        Some((sql, notices))
+        Some(StoredProjection { sql, notices, assertions })
     }
 }
 

@@ -26,9 +26,14 @@ fn compile_row_expression(
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
     let program = codegen::row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
-    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice| {
+    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, owner| {
         scalar::with_standalone_context(|context| {
-            Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, ..context })?)
+            let services = session::StoredCalls(owner);
+            let functions = sql_function::FunctionContext {
+                services: if owner.is_some() { &services } else { context.functions.services },
+                ..context.functions
+            };
+            Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, functions, ..context })?)
         })
     }))
 }

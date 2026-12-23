@@ -25,4 +25,4 @@ ALTER TABLE wide SET LOGGED;
 SELECT a,b FROM wide;
 SELECT a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.reltoastrelid WHERE c.relname='wide' AND attnum>0 ORDER BY attnum;
 DROP TABLE wide,short_row;
-SELECT count(*) AS leftover FROM pg_class WHERE relnamespace=99;
+SELECT count(*) AS leftover FROM pg_class WHERE relnamespace=99 AND NOT relisshared;

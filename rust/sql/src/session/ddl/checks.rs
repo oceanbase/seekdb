@@ -152,8 +152,10 @@ impl Session {
         if value.contains_set_returning_call() {
             let location = match usage {
                 ddl::ExpressionUse::Check => "check constraints",
-                ddl::ExpressionUse::Index => "index expressions",
+                ddl::ExpressionUse::Policy => "policy expressions",
+                ddl::ExpressionUse::Index | ddl::ExpressionUse::IndexPredicate => "index expressions",
                 ddl::ExpressionUse::Statistics => "statistics expressions",
+                ddl::ExpressionUse::Routine => "procedure expressions",
                 ddl::ExpressionUse::Assignment(_) => "column expressions",
             };
             return Err(sql_error::Diagnostic::error(
@@ -166,14 +168,23 @@ impl Session {
                 if !matches!(def.body, query::FunctionBody::Expression(_)))
                 || expr.any_child(requires_session)
         }
-        if requires_session(&value) {
+        // Constant PL predicates are folded by CREATE INDEX under the
+        // owner's restricted session, before any row is processed.
+        let foldable = matches!(usage, ddl::ExpressionUse::IndexPredicate)
+            && !value.depends_on_row() && !value.uses_parameter();
+        if !foldable && requires_session(&value) {
             return Err(sql_error::unsupported());
         }
         if let ddl::ExpressionUse::Assignment(ty) = usage {
             return binding::assignment_expression(&lookup, value, ty);
         }
-        if matches!(usage, ddl::ExpressionUse::Index)
-            && value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
+        let index = matches!(usage, ddl::ExpressionUse::Index | ddl::ExpressionUse::IndexPredicate);
+        let value = if index {
+            resolver.prepare_index_expression(value)?
+        } else {
+            value
+        };
+        if index && value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
         {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_OBJECT_DEFINITION,
@@ -181,13 +192,17 @@ impl Session {
             )
             .into());
         }
-        if matches!(usage, ddl::ExpressionUse::Check)
+        if matches!(usage, ddl::ExpressionUse::Check | ddl::ExpressionUse::Policy)
             && !matches!(value, query::Expr::Null)
             && value.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type())
         {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::DATATYPE_MISMATCH,
-                "argument of CHECK must be type boolean",
+                if matches!(usage, ddl::ExpressionUse::Policy) {
+                    "argument of POLICY must be type boolean"
+                } else {
+                    "argument of CHECK must be type boolean"
+                },
             )
             .into());
         }

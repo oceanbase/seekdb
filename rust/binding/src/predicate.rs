@@ -153,6 +153,7 @@ impl BindPredicate for Predicate {
 
 pub(crate) enum PredicateInput<'sql> {
     NullTest(OperandInput<'sql>, bool),
+    RowNullTest(&'sql [Node], bool),
     BooleanTest(OperandInput<'sql>, bool, bool),
     Compare(Comparison, [OperandInput<'sql>; 2]),
     Like {
@@ -198,6 +199,11 @@ impl<'sql> PredicateInput<'sql> {
             ));
         }
         if let Some((subject, negated)) = node.null_test() {
+            if context.catalog_types {
+                if let Some(path) = subject.row_wildcard().filter(|path| !path.is_empty()) {
+                    return Some(Self::RowNullTest(path, negated));
+                }
+            }
             return Some(Self::NullTest(read(subject)?, negated));
         }
         if context.catalog_types {
@@ -245,6 +251,7 @@ impl<'sql> PredicateInput<'sql> {
     pub(crate) fn any_operand(&self, test: impl Fn(&OperandInput<'sql>) -> bool) -> bool {
         match self {
             Self::BooleanTest(operand, ..) | Self::NullTest(operand, _) | Self::Not(operand) | Self::Truth(operand) => test(operand),
+            Self::RowNullTest(path, _) => test(&OperandInput::Column(path)),
             Self::Compare(_, operands) => operands.iter().any(test),
             Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
             Self::Logical(_, operands) => operands.iter().any(test),
@@ -283,6 +290,26 @@ impl<'sql> PredicateInput<'sql> {
             };
         }
         let predicate = match self {
+            Self::RowNullTest(path, negated) => {
+                // Row IS NULL and IS NOT NULL both require every field to
+                // satisfy the test. A mix of nulls and values matches neither.
+                let test = |column| Expr::Predicate(Box::new(Predicate::NullTest {
+                    operand: Expr::Column(column), negated: *negated, row_width: None,
+                }));
+                let operands: Vec<_> = if let (Some(alias), [q]) = (scope.join_alias, *path) {
+                    if !parameters.identifier_names_equal(alias, q.as_text()) { return Ok(None); }
+                    scope.rows.ok_or_else(sql_error::unsupported)?.into_iter().flatten()
+                        .filter(|c| c.visible).map(|c| test(c.star_value.clone())).collect()
+                } else {
+                    let Some(table) = crate::namespace::qualified_table(path, scope, context)? else {
+                        return Ok(None);
+                    };
+                    table.columns.iter().filter(|c| c.visibility == crate::ColumnVisibility::Visible)
+                        .map(|c| test(ColumnRef::Column(table.column_ref(c)))).collect()
+                };
+                if operands.is_empty() { return Ok(None); }
+                Predicate::Logical { operator: LogicalOperator::And, operands }
+            }
             Self::NullTest(value, negated) => {
                 Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null, parameters)?
             }
