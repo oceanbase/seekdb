@@ -5787,7 +5787,11 @@ peg::parser! {
                 let format = ExplainSetting::format(options.unwrap_or_default());
                 Ok(Node::new(Kind::ExplainCreateAs, vec![format, creation]))
             }
-        rule explain() -> Node = (kw("explain") / kw("describe") / kw("desc")) hints()?
+        rule explain() -> Node
+            = enabled(mode.postgres) kw("explain") execution:execute_named() {
+                Node::new(Kind::Explain, vec![ExplainSetting::format(vec![]), execution])
+            }
+            / (kw("explain") / kw("describe") / kw("desc")) hints()?
             format:(enabled(mode.postgres) "(" _ options:(explain_option() ++ ("," _)) ")" _
                     { ExplainSetting::format(options) }
                 / kind:(kw("basic") { Kind::ExplainBasic } / kw("outline") { Kind::ExplainOutline }

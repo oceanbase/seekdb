@@ -738,6 +738,10 @@ impl Session {
             Statement::Ddl(crate::DdlStatement::CreateAs { explain: Some(options), .. }) if count == 0 => {
                 (Vec::new(), explain::plan_columns(options))
             }
+            Statement::Session(SessionCommand::Execute { name, args, explain: None }) if count == 0 => {
+                let statement = self.require_statement(name, args.len())?;
+                (Vec::new(), statement.metadata.columns.clone())
+            }
             Statement::Session(SessionCommand::Execute { explain: Some(options), .. }) if count == 0 => {
                 (Vec::new(), explain::plan_columns(options))
             }

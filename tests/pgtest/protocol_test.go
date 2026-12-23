@@ -1956,3 +1956,31 @@ func TestBinaryCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeExecute(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "create temp table events(k integer); prepare add_event(int) as insert into events values ($1) returning k as event_id").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		query string
+		name  string
+		oid   uint32
+	}{
+		{"execute add_event(42)", "event_id", pgtype.Int4OID},
+		{"explain execute add_event(42)", "QUERY PLAN", pgtype.TextOID},
+		{"explain (format json) execute add_event(42)", "QUERY PLAN", pgtype.JSONOID},
+	} {
+		stmt, err := c.Prepare(ctx, "", check.query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stmt.Fields) != 1 || stmt.Fields[0].Name != check.name || stmt.Fields[0].DataTypeOID != check.oid {
+			t.Fatalf("%s: unexpected fields %v", check.query, stmt.Fields)
+		}
+	}
+	result, err := c.Exec(ctx, "select count(*) from events").ReadAll()
+	if err != nil || string(result[0].Rows[0][0]) != "0" {
+		t.Fatalf("Describe modified events: %v %v", result, err)
+	}
+}
