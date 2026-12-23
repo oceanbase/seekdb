@@ -436,14 +436,16 @@ fn encode_value(
                     let text = if ty.enum_element().is_some() {
                         resolved = ty.enum_array_text(text).ok_or_else(sql_error::invalid_row)?;
                         &resolved
-                    } else if matches!(oid, Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY)
+                    } else if matches!(oid, Oid::DATE_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY)
                         && format == FieldFormat::Text {
                         let mut array = sql_types::postgres::Array::parse(text, oid)
                             .ok_or_else(sql_error::invalid_row)?;
                         let options = &encoding.options;
                         let style = sql_types::postgres::DateStyle::parse(&options.date_style);
                         for item in array.elements.iter_mut().flatten() {
-                            if oid == Oid::INTERVAL_ARRAY {
+                            if oid == Oid::DATE_ARRAY {
+                                *item = values::array::date_value(item).ok_or_else(sql_error::invalid_row)?.text(style);
+                            } else if oid == Oid::INTERVAL_ARRAY {
                                 let duration = sql::interval::parse(item).map_err(|_| sql_error::invalid_row())?;
                                 *item = sql::interval::format(duration, &options.interval_style);
                             } else {
@@ -540,7 +542,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     Some(text_parameter(ty.oid(), bytes)?)
                 }
                 Type::BOOL_ARRAY | Type::NUMERIC_ARRAY | Type::BYTEA_ARRAY | Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
-                | Type::INET_ARRAY | Type::CIDR_ARRAY
+                | Type::INET_ARRAY | Type::CIDR_ARRAY | Type::DATE_ARRAY | Type::TIME_ARRAY
                 | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::OID_ARRAY | Type::TEXT_ARRAY
                 | Type::REGCLASS_ARRAY | Type::REGTYPE_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
                     let kind = ty.oid();

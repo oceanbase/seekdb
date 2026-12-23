@@ -28,6 +28,7 @@ pub fn supports_builtin(oid: Oid) -> bool {
                 | Oid::JSONB_ARRAY
                 | Oid::XID_ARRAY
                 | Oid::TIMESTAMP_ARRAY
+                | Oid::DATE_ARRAY | Oid::TIME_ARRAY
                 | Oid::TIMESTAMPTZ_ARRAY
                 | Oid::INT2_VECTOR_ARRAY
                 | Oid::OID_VECTOR_ARRAY
@@ -73,11 +74,21 @@ pub(crate) fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Orderin
             let parse = |s: &str| Network::parse(s, oid == Oid::CIDR_ARRAY).map(network_key);
             a.compare_by(&b, |x, y| Some(parse(x)?.cmp(&parse(y)?)))
         }
+        Oid::DATE_ARRAY => a.compare_by(&b, |x, y| Some(date_value(x)?.cmp(&date_value(y)?))),
+        Oid::TIME_ARRAY => a.compare_by(&b, |x, y| Some(time_micros(x)?.cmp(&time_micros(y)?))),
         Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => a.compare_by(&b, |x, y| {
             Some(timestamp_micros(x)?.cmp(&timestamp_micros(y)?))
         }),
         _ => a.compare(&b, oid),
     }
+}
+
+pub fn date_value(s: &str) -> Option<sql_types::postgres::DateValue> {
+    sql_types::postgres::DateValue::parse(s, sql_types::postgres::DateOrder::Ymd).ok()
+}
+
+pub fn time_micros(s: &str) -> Option<i64> {
+    Some(Time::from_storage(s, false).ok()?.micros)
 }
 
 // Both timestamp array types store ISO text with no session formatting.

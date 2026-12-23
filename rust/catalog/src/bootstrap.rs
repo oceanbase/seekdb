@@ -32,7 +32,7 @@ pub(crate) mod aggregate;
 mod cardinal;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v32";
+const FORMAT: &[u8] = b"pg-catalog-v33";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 const MAINTENANCE_DB: DatabaseId = DatabaseId(6);
@@ -570,6 +570,7 @@ trait Seed: Copy {
                     _ => Oid::INVALID,
                 },
                 oprcom, oprnegate, oprcanmerge,
+                oprcanhash: i64::from(index::hash_joinable(operator.oid)),
             })?;
         }
         for aggregate in aggregate::entries() {

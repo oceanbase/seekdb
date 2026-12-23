@@ -1380,6 +1380,10 @@ impl Resolver<'_, '_> {
                 }
                 continue;
             }
+            if column.class_id == Operator::DEF.oid {
+                objects.push(self.operator_label(column.object_id)?);
+                continue;
+            }
             if column.class_id == Cast::DEF.oid {
                 objects.push(self.cast_label(column.object_id)?);
                 continue;

@@ -151,7 +151,14 @@ impl crate::catalog::Builtins for Binder<'_> {
     }
 
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
-        Ok(self.resolver.type_oid(schema, name)?)
+        let oid = self.resolver.type_oid(schema, name)?;
+        if let Some(id) = oid.filter(|id| !id.is_builtin()) {
+            if self.resolver.type_definition(id)?.is_some_and(|ty| ty.typisdefined == 0) {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT,
+                    format!(r#"type "{name}" is only a shell"#)).into());
+            }
+        }
+        Ok(oid)
     }
 
     fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])

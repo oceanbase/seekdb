@@ -1,0 +1,47 @@
+std_str	esc_str	ustr_default	ustr_bang	dq_empty	dq_tagged	nested_comment
+a\nb	a
+bABCD	data	data	dollar 'body'	inner $$ text	42
+continued_literal
+line1line2
+col
+7
+ucol
+9
+dec_u	hex_u	oct_u	bin_u	sci_u
+1000000	8191	63	165	100050
+add_before_bitand	add_before_bitor	custom_op_after_arith	qual_binary_op
+3	7	42	42
+const_char_unbounded	const_character_unbounded	const_nchar_unbounded	national_unbounded	const_char_3	cast_char_1	cast_bpchar_unbounded
+hello	hello	hello	hello	hel	h	hello
+c_int	c_null	c_empty	cws_int	cws_null	fmt_bool_arr	fmt_text_arr	fmt_pos	fmt_null_arr
+123	t	t	1,2,3	t	t, f	true, false	second, first	Hello
+sim_t	sim_f	sim_esc_t	sim_empty_esc	sim_null_esc
+t	f	t	t	NULL
+ov1	ov2	ov3	ov_bytea
+abc45f	yabadabadoo	bubba	\x11aabb44
+attname	decl
+id	integer
+code	bpchar
+flags	boolean[]
+nums	bigint[]
+k	length	fl
+1	5	{true,false}
+2	4	{false,true}
+x	y	octet_length
+1	alpha	5
+2	beta  	6
+id	format	concat_ws
+1	true:false	10,20
+attname	decl
+id	integer
+code	bpchar
+flags	boolean[]
+nums	bigint[]
+note	bpchar
+id	code	flag_str	num_str	patched_note
+1	alpha	true/false	10-20	OKit
+2	beta  	false/true	30-40	OKit
+id	code	note
+1	alpha	init
+id	code	note
+2	beta  	init

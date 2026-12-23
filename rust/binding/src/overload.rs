@@ -525,6 +525,11 @@ fn conversion_path(
         if let Some(rule) = catalog.cast(ty.oid(), to)?.filter(|c| c.context <= context) {
             return Ok(Some(ConversionPath::Catalog(rule)));
         }
+        // A user base type has a physical representation, but does not
+        // inherit the implicit cast graph of that representation.
+        if catalog.is_base_definition(ty.oid())? {
+            return resolve::conversion_path(catalog, ty.oid(), to, context);
+        }
     }
     resolve::conversion_path(catalog, ty.base_type().oid(), to, context)
 }
@@ -691,6 +696,10 @@ pub(crate) fn coerce(
         sql_type.get_or_insert(to.sql_type());
     }
     if let Some(from) = input(&value) {
+        let from = match value.try_return_type() {
+            Some(ty) if ty.is_domain() && catalog.is_base_definition(ty.oid())? => ty.oid(),
+            _ => from,
+        };
         // Anonymous rows use TEXT as their carrier. Keep an explicit cast so
         // predicates on the resulting string do not inspect the row fields.
         if context == Coercion::Explicit && from == Oid::TEXT && to == Oid::TEXT
@@ -712,7 +721,7 @@ pub(crate) fn coerce(
             };
             return Err(Diagnostic::error(
                 state,
-                format!("cannot cast type {} to {}", from.display_name(), to.display_name()),
+                format!("cannot cast type {} to {}", catalog.type_label(from)?, to.display_name()),
             )
             .into());
         }
@@ -825,7 +834,6 @@ pub(crate) fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> er
     match (builtin, sizes) {
         (Oid::INTERVAL, [n]) => builtin.declared(*n as u32),
         (Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
-        (Oid::BIT, []) if name == "bit" => builtin.declared(1),
         (Oid::BIT | Oid::VARBIT, [n]) => {
             if !(1..=SqlType::MAX_BITS).contains(n) {
                 let limit = if *n < 1 { "must be at least 1".into() }

@@ -917,7 +917,7 @@ fn convert_representation(
         | Oid::INT2_VECTOR_ARRAY
         | Oid::XID_ARRAY
         | Oid::OID_VECTOR_ARRAY
-        | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMP_ARRAY
+        | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY
         | Oid::INT2_ARRAY
         | Oid::OID_ARRAY
         | Oid::REGCLASS_ARRAY
@@ -938,7 +938,7 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = if matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
+            let mut array = if matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
                 let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 let mut failure = None;
@@ -956,6 +956,12 @@ fn convert_representation(
             };
             if matches!(target, Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::TEXT_ARRAY) {
                 for item in array.elements.iter_mut().flatten() {
+                    // The boolean-to-text cast spells out true/false. Array
+                    // serialization instead uses boolout's one-letter form.
+                    if source == Oid::BOOL_ARRAY {
+                        let element = input_value(context, std::mem::take(item), &Oid::BOOL.sql_type())?;
+                        *item = postgres_text(&element, Oid::BOOL)?;
+                    }
                     if source == Oid::BPCHAR_ARRAY && target != Oid::BPCHAR_ARRAY {
                         item.truncate(item.trim_end_matches(' ').len());
                     }

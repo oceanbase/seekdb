@@ -21,7 +21,7 @@ use pgwire::error::PgWireResult;
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
 use sql_error::SqlState;
-use sql_types::postgres::{Array, ArrayDimension, FloatText, Oid, TupleId, Uuid};
+use sql_types::postgres::{time::Time, DateStyle, DateValue, Array, ArrayDimension, FloatText, Oid, TupleId, Uuid};
 use values::ScalarValue;
 
 use super::catalog_value::SystemId;
@@ -81,6 +81,15 @@ fn decode_element<'a>(element: Oid, raw: &'a [u8], scratch: &'a mut String) -> O
         Oid::BYTEA => {
             *scratch = sql::bytea_output(raw, false);
             return Some(scratch);
+        }
+        Oid::DATE => {
+            *scratch = DateValue::from_wire(i32::from_be_bytes(raw.try_into().ok()?))?.text(DateStyle::Iso);
+            return Some(scratch);
+        }
+        Oid::TIME => {
+            let micros = i64::from_be_bytes(raw.try_into().ok()?);
+            if !(0..=86_400_000_000).contains(&micros) { return None; }
+            write!(scratch, "{}", Time { micros, east: None })
         }
         Oid::UUID => write!(scratch, "{}", Uuid::from_slice(raw).ok()?),
         Oid::TID => write!(
@@ -192,6 +201,14 @@ fn encode_element(element: Oid, value: &str, out: &mut BytesMut) -> Option<()> {
         Oid::FLOAT8 => {
             out.put_i32(8);
             out.put_f64(value.parse().ok()?);
+        }
+        Oid::DATE => {
+            out.put_i32(4);
+            out.put_i32(values::array::date_value(value)?.wire_days());
+        }
+        Oid::TIME => {
+            out.put_i32(8);
+            out.put_i64(values::array::time_micros(value)?);
         }
         Oid::INT2 => {
             out.put_i32(2);

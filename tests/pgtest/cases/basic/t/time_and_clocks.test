@@ -1,0 +1,98 @@
+--disable_query_log
+SELECT oid, typname, typlen, typcategory FROM pg_type WHERE oid = 1083;
+SELECT oid, proname, proisstrict, provolatile, prorettype, proargtypes FROM pg_proc WHERE oid IN (1102, 1103, 1104, 1105, 1106, 1145, 1316, 1370, 1419, 1968, 2024, 2029, 2338, 2340, 2366, 2367) ORDER BY oid;
+SELECT castsource, casttarget, castfunc, castcontext FROM pg_cast WHERE (castsource IN (1082, 1083, 1114) AND casttarget IN (1082, 1083, 1114, 1186)) ORDER BY castsource, casttarget;
+SELECT TIME '00:00:00' AS t_zero, TIME '04:05' AS t_hm, TIME '040506' AS t_compact, TIME '04:05.5' AS t_ms_frac, TIME '12:00 AM' AS t_12am, TIME '12:00 PM' AS t_12pm, TIME '04:05 PM' AS t_pm, TIME(2) '04:05:06.789' AS t_round;
+SELECT TIME '23:59:59.999999' AS t_max_sub, '23:59:59.9999999'::time AS t_7nines, TIME '23:59:60' AS t_leap, TIME '24:00:00' AS t_24, TIME(0) '23:59:59.9' AS t_roll0, TIME '04:05:06.789-8' AS t_off, TIME '04:05:06 UTC' AS t_abbr, '2003-03-07 15:36:39 America/New_York'::time AS t_iana;
+SELECT TIME '24:00:00' > TIME '23:59:59.999999' AS end_gt, TIME '24:00:00' = TIME '00:00:00' AS end_eq_zero, GREATEST(TIME '04:05:06', TIME '24:00:00', TIME '12:00:00') AS t_max, LEAST(TIME '04:05:06', TIME '00:00:00', TIME '12:00:00') AS t_min;
+SELECT TIMESTAMP(2) '2024-12-31 23:59:59.999' AS ts_year_rollover, TIMESTAMP '2024-12-31 23:59:59.9999999' AS ts_7nines, '2024-12-31 23:59:59.9999999'::timestamp AS cast_7nines, TIMESTAMP '2024-05-06' AS ts_date_only, TIMESTAMP '2024-05-06T01:02:03' AS ts_iso_t, TIMESTAMP '2024-05-06 24:00:00' AS ts_24_rollover, '2024-05-06 24:00:00'::timestamp AS cast_ts_24, TIME(9) '04:05:06.123456789' AS tm_clamp9, TIMESTAMP(9) '2024-05-06 04:05:06.123456789' AS ts_clamp9, (TIMESTAMP '2024-05-06 23:59:59.9')::time(0) AS ts_time_rollover, (TIMESTAMP '2024-05-06 14:15:16.789')::date AS ts_to_date, (DATE '2024-05-06')::timestamp AS date_to_ts, (TIME '04:05:06')::interval AS time_to_iv, ('25:30:00'::interval)::time AS iv_gt24, ('-01:00:00'::interval)::time AS iv_neg;
+SELECT DATE '2024-05-06' = TIMESTAMP '2024-05-06 00:00:00' AS dt_eq_midnight, DATE '2024-05-06' < TIMESTAMP '2024-05-06 00:00:00.000001' AS dt_lt_eps, TIMESTAMP '2024-05-05 23:59:59.999999' < DATE '2024-05-06' AS ts_lt_dt, DATE '2024-05-06' BETWEEN TIMESTAMP '2024-05-05 12:00:00' AND TIMESTAMP '2024-05-06 12:00:00' AS dt_between_ts, COALESCE(NULL::date, TIMESTAMP '2024-05-07 01:02:03') AS dt_ts_coal;
+SET DateStyle TO 'ISO, DMY';
+SELECT DATE '06/05/2024' AS dmy_d1, '06/05/2024'::date AS dmy_d2, ('06/05/' || '2024')::date AS dmy_dyn, TIMESTAMP '06/05/2024 01:02:03' AS dmy_ts, TIMESTAMP(2) '06/05/2024 01:02:03.789' AS dmy_tsp;
+SET DateStyle TO 'ISO, MDY';
+SELECT DATE '06/05/2024' AS mdy_d1, '06/05/2024'::date AS mdy_d2, TIMESTAMP(2) '06/05/2024 01:02:03.789' AS mdy_tsp;
+SET DateStyle TO 'ISO, YMD';
+SELECT '2024/05/06'::date AS ymd_d1, '1999-1-8'::date AS single_digit_iso;
+RESET DateStyle;
+SET TimeZone TO 'Asia/Shanghai';
+SELECT CURRENT_DATE = LOCALTIMESTAMP::date AS tz_shanghai_day_eq, LOCALTIME >= TIME '00:00:00' AND LOCALTIME <= TIME '24:00:00' AS tz_shanghai_lt_ok;
+SET TimeZone TO 'UTC';
+SELECT CURRENT_DATE = LOCALTIMESTAMP::date AS tz_utc_day_eq, pg_typeof(CURRENT_DATE) AS cd_ty, pg_typeof(LOCALTIME) AS lt_ty, pg_typeof(LOCALTIMESTAMP) AS lts_ty;
+RESET TimeZone;
+--error 22007
+SELECT '15:36:39 America/New_York'::time;
+--error 22007
+SELECT '12:34:xx'::time;
+--error 22008
+SELECT TIME '25:00:00';
+--error 22008
+SELECT TIME '24:00:00.000001';
+--error 22008
+SELECT TIME '23:59:60.01';
+--error 22008
+SELECT TIME '13:00 PM';
+--error 22008
+SELECT TIME '12:60:00';
+--error 22008
+SELECT CASE WHEN false THEN TIME(2) '25:00:00' END;
+--error 22008
+SELECT CASE WHEN false THEN TIMESTAMP(2) '2024-02-30 01:02:03' END;
+--error 22007
+SELECT CASE WHEN false THEN DATE 'not-a-date' END;
+--error 22007
+SELECT CASE WHEN false THEN TIMESTAMP 'not-a-ts' END;
+--error 22008
+SELECT CASE WHEN false THEN DATE '2024-02-30' END;
+--error 22008
+SELECT CASE WHEN false THEN '2024-02-30'::date END;
+--error 22008
+SELECT TIMESTAMP '2024-05-06 24:00:00.000001';
+--error 42725
+SELECT TIME '01:00:00' + TIME '02:00:00';
+CREATE TABLE schedule_events (id int PRIMARY KEY, event_date date NOT NULL DEFAULT CURRENT_DATE, slot_time time(4) NOT NULL DEFAULT LOCALTIME(2), created_at timestamp(2) NOT NULL DEFAULT LOCALTIMESTAMP(2), CONSTRAINT valid_window CHECK (slot_time BETWEEN SYMMETRIC TIME '24:00:00' AND TIME '00:00:00'));
+CREATE INDEX idx_schedule_slot ON schedule_events(slot_time);
+SELECT a.attname, a.atttypid, a.atttypmod, format_type(a.atttypid, a.atttypmod) AS decl FROM pg_attribute a JOIN pg_class c ON a.attrelid = c.oid WHERE c.relname = 'schedule_events' AND a.attnum > 0 ORDER BY a.attnum;
+INSERT INTO schedule_events (id, event_date, slot_time, created_at) VALUES (1, DATE '2024-05-06', TIME '00:00:00', TIMESTAMP '2024-05-06 00:00:00'), (2, DATE '2024-05-06', TIME '09:30:15.6789', TIMESTAMP '2024-05-06 09:30:15.68'), (3, DATE '2024-05-07', TIME '23:59:59.99999', TIMESTAMP '2024-05-07 12:00:00');
+INSERT INTO schedule_events (id) VALUES (4);
+SELECT id, slot_time FROM schedule_events WHERE slot_time = TIME '24:00:00' ORDER BY id;
+SELECT id, slot_time FROM schedule_events WHERE slot_time BETWEEN TIME '09:00:00' AND TIME '24:00:00' AND id <= 3 ORDER BY id;
+SELECT DISTINCT slot_time FROM schedule_events WHERE id <= 3 ORDER BY slot_time;
+SELECT slot_time, count(*) AS slot_cnt FROM schedule_events WHERE id <= 3 GROUP BY slot_time ORDER BY slot_time DESC;
+CREATE TABLE milestones (m_id int PRIMARY KEY, m_ts timestamp);
+INSERT INTO milestones VALUES (10, TIMESTAMP '2024-05-06 00:00:00'), (20, TIMESTAMP '2024-05-06 18:00:00');
+SELECT s.id, m.m_id FROM schedule_events s JOIN milestones m ON s.event_date = m.m_ts WHERE s.id <= 3 ORDER BY s.id, m.m_id;
+ALTER TABLE schedule_events ALTER COLUMN slot_time TYPE time(2);
+CREATE VIEW v_clocks AS SELECT CURRENT_DATE AS cd, LOCALTIME AS lt, LOCALTIME(2) AS lt2, LOCALTIMESTAMP(2) AS lts2;
+--kill
+--start
+SELECT id, event_date, slot_time FROM schedule_events WHERE id <= 3 ORDER BY id;
+SELECT id FROM schedule_events WHERE slot_time = TIME '24:00:00' AND id <= 3;
+INSERT INTO schedule_events (id) VALUES (5);
+SELECT count(*) AS total_after_restart FROM schedule_events WHERE event_date IS NOT NULL AND slot_time IS NOT NULL AND created_at IS NOT NULL;
+SELECT cd = CURRENT_DATE AS v_cd_ok, lt IS NOT NULL AS v_lt_ok, pg_typeof(lt2) AS lt2_ty, pg_typeof(lts2) AS lts2_ty FROM v_clocks;
+SELECT pg_get_viewdef('v_clocks'::regclass, true) AS view_sql;
+PREPARE p_tm AS SELECT $1::time(2) AS rounded, $1::time > TIME '12:00:00' AS is_afternoon;
+EXECUTE p_tm('04:05:06.789');
+EXECUTE p_tm('24:00:00');
+--error 22008
+EXECUTE p_tm('25:00:00');
+EXECUTE p_tm(NULL);
+DEALLOCATE PREPARE p_tm;
+DROP VIEW v_clocks;
+DROP TABLE milestones;
+DROP TABLE schedule_events;
+SELECT TIMESTAMP '1999-12-31 23:59:59.5'::timestamp(0) AS before_epoch, TIMESTAMP '2000-01-01 00:00:00.5'::timestamp(0) AS after_epoch, DATE '2024-060' AS leap_day;
+SELECT DATE '-infinity'::timestamp AS lo, TIMESTAMP 'infinity'::date AS hi, date 'infinity' = timestamp 'infinity' AS same_inf, timestamp '-infinity'::time AS no_time;
+--error 22023
+SELECT TIME '12:01 No/Place';
+SELECT extract(millisecond from time '01:02:03.12') AS ms,
+       extract(second from time '01:02:03.12') AS sec,
+       extract(epoch from time '24:00:00') AS midnight,
+       date_part('second', time '01:02:03.12') AS part;
+--error 0A000
+SELECT extract(day from time '12:00:00');
+--error 22023
+SELECT date_part('fortnight', time '12:00:00');
+SELECT ('{2024-02-29,infinity}'::date[])[1] AS leap_day,
+       ('{04:05,24:00}'::time[])[2] AS midnight,
+       '{0002-01-01 BC}'::date[] < '{0001-01-01 BC}'::date[] AS earlier;

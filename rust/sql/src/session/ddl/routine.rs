@@ -423,7 +423,7 @@ impl Session {
                         Some(id) => {
                             if resolver.type_definition(id)?.is_some_and(|row| row.typisdefined == 0) {
                                 let kind = if incoming { "return" } else { "argument" };
-                                let mut notice = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
+                                let mut notice = super::super::Notice::new("NOTICE", SqlState::WRONG_OBJECT_TYPE,
                                     format!("{kind} type {label} is only a shell"));
                                 if !incoming { notice.position = Some(arg.span().start + 1); }
                                 notices.0.push(notice);
@@ -460,7 +460,7 @@ impl Session {
             ddl.create_io_function(resolver.creation_target(name)?,input,result,std::str::from_utf8(body.source)?,None)?;
             for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result,"return", None)] {
                 if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
-                    let mut notice = super::super::Notice::new("NOTICE",SqlState::SUCCESSFUL_COMPLETION,
+                    let mut notice = super::super::Notice::new("NOTICE",SqlState::WRONG_OBJECT_TYPE,
                         format!("{kind} type {} is only a shell",row.typname));
                     notice.position = position;
                     notices.0.push(notice);
@@ -480,7 +480,7 @@ impl Session {
             {
                 if let Some(id) = crate::ddl::declared_type_oid(resolver, node)? {
                     if let Some(row) = resolver.type_definition(id)?.filter(|r| r.is_base_definition() && r.typisdefined == 0) {
-                        let mut notice = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
+                        let mut notice = super::super::Notice::new("NOTICE", SqlState::WRONG_OBJECT_TYPE,
                             format!("argument type {} is only a shell", row.typname));
                         notice.position = Some(node.span().start + 1);
                         notices.0.push(notice);

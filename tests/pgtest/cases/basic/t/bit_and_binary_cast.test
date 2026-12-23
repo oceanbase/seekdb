@@ -1,0 +1,42 @@
+# PG BIT preserves the significant bit count. Only a registered binary cast
+# can reinterpret the representation of a fixed-width base type.
+--disable_query_log
+select x'1' as nibble, bit '01' as literal, 1::bit(4) as padded,
+       (-1)::bit(12)::int as widened, b'1' > b'011' as ordered;
+--error 22023
+select 1::bit(0);
+--error 22P02
+select '12'::bit(2);
+begin;
+create type rawword;
+rollback;
+create type rawword;
+--error 42704
+select '0'::rawword;
+create function word_input(cstring) returns rawword immutable strict language internal as 'int4in';
+create function word_output(rawword) returns cstring immutable strict language internal as 'int4out';
+create type rawword (input=word_input, output=word_output, like=real);
+--error 42P17
+create cast (rawword as bigint) without function;
+create cast (integer as rawword) without function;
+--error 42846
+select 42::rawword::integer;
+create cast (rawword as integer) without function;
+create cast (rawword as real) without function;
+create cast (real as rawword) without function;
+--kill
+--start
+select '42'::rawword as value, '1'::real::rawword::integer as ieee_one;
+with vals(bits) as (values (x'80000000'),(x'00000001'),(x'7fc00011'))
+select f as value, f::rawword::integer as original
+  from (select bits::integer::rawword::real as f from vals offset 0) t
+ order by original;
+--error 2BP01
+drop type rawword restrict;
+begin;
+drop type rawword cascade;
+rollback;
+select '1'::real::rawword::integer as after_rollback;
+drop type rawword cascade;
+--error 42704
+select '0'::rawword;

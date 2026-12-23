@@ -571,10 +571,15 @@ peg::parser! {
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
             }
             / start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz")
-                / kw("char") / kw("character") / kw("varchar") / kw("numeric") / kw("decimal")
+                / kw("char") / kw("character") / kw("nchar") / kw("national") / kw("varchar") / kw("numeric") / kw("decimal")
                 / kw("double") kw("precision") / kw("float") / kw("bit") / kw("varbit")
-                / ident() ("." _ qualified_ident())? [b'\'']) target:pg_cast_type() value:string() {?
+                / ident() ("." _ qualified_ident())? [b'\'']) target:pg_const_type() value:string() {?
                 let end=value.end;
+                // PG ConstCharacter does not supply CHAR's default cast width.
+                let mut target = target;
+                if target.text.as_str() == "char" && target.children.is_empty() {
+                    target.text = "bpchar".into();
+                }
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
             }
@@ -881,9 +886,17 @@ peg::parser! {
         rule unary(level: usize) -> Node = parts:unary_parts(level) {?
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
-        rule angle_operator() = [b'<'|b'>'] [b'<'|b'>'] [b'<'|b'>']+
+        rule pg_operator(generic: bool) -> &'input str
+            = #{|input: &[u8], pos| {
+                match crate::lex::postgres::operator(&input[pos..]) {
+                    Some(op) if generic && matches!(op, "+" | "-" | "*" | "/" | "%" | "^" | "||" |
+                        "<" | ">" | "=" | "<=" | ">=" | "<>" | "!=" | "=>") => peg::RuleResult::Failed,
+                    Some(op) => peg::RuleResult::Matched(pos + op.len(), op),
+                    None => peg::RuleResult::Failed,
+                }
+            }}
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~~*" / "!~~" / "~~*" / "~~" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) symbol:pg_operator(true) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
@@ -893,7 +906,7 @@ peg::parser! {
                 Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
             }
             left:(@) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~~*" / "!~~" / "~~*" / "~~" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:pg_operator(false) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -906,14 +919,14 @@ peg::parser! {
                 Node::unary(op, value?, start)
             }
             --
-            left:(@) pos:position!() op:syntax_text(<$("+" / "-")>) _ !((kw("any") / kw("some") / kw("all"))) right:@ {
+            left:(@) pos:position!() !pg_operator(true) op:syntax_text(<$("+" / "-")>) _ !((kw("any") / kw("some") / kw("all"))) right:@ {
                 Node::binary(op.into(),left?,right?).map(|node| node.value(pos as u64))
             }
             --
-            left:(@) at:position!() op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s }
+            left:(@) at:position!() !pg_operator(true) op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s }
                 ) !((kw("any") / kw("some") / kw("all"))) right:@ { Node::binary(op.into(),left?,right?) }
             --
-            left:(@) "^" _ right:@ { Node::caret(left?, right?) }
+            left:(@) !pg_operator(true) "^" _ right:@ { Node::caret(left?, right?) }
             --
             left:(@) kw("at") keyword("local") end:position!() _ {
                 let value = left?;
@@ -1787,7 +1800,22 @@ peg::parser! {
                 let m = range.typmod(n).ok_or("interval precision")?;
                 Node::number(&m.to_string(),start,end)
             }
+        rule pg_const_type() -> Node
+            = start:position!() [b'n'|b'N'] &"'" end:position!() {
+                Node::new(Kind::CastType, vec![]).text("bpchar".into()).at(start, end)
+            }
+            / pg_base_type()
         rule pg_cast_type() -> Node
+            = target:pg_base_type() {
+                let mut target = target;
+                // BIT without a length defaults to one bit in CAST and
+                // declarations, but the typed-literal grammar has no typmod.
+                if target.text.as_str() == "bit" && target.children.is_empty() {
+                    target.children.push(Node::new(Kind::Int, vec![]).value(1).text("1".into()));
+                }
+                target
+            }
+        rule pg_base_type() -> Node
             = start:position!() target:pg_type_target()
               parameters:("(" _ values:(enabled(target.1=="numeric")
                 v:(numeric_modifier() ++ ("," _)) { v } / v:(type_size() ++ ("," _)) { v }) ")" _ { values })?
@@ -1824,9 +1852,9 @@ peg::parser! {
                 / name:pg_float_type() { name.into() }
                 / kw("decimal") { "numeric".into() }
                 / kw("bit") kw("varying") { "varbit".into() }
-                / (kw("character") / kw("char")) kw("varying") { "varchar".into() }
+                / (kw("character") / kw("char") / kw("nchar") / kw("national") (kw("char") / kw("character"))) kw("varying") { "varchar".into() }
                 / "\"char\"" _ { "\"char\"".into() }
-                / (kw("char") / kw("character")) { "char".into() }
+                / (kw("char") / kw("character") / kw("nchar") / kw("national") (kw("char") / kw("character"))) { "char".into() }
                 / value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() }
                 / value:ident() { value.text })
         rule serial_type() -> Node
@@ -2410,7 +2438,7 @@ peg::parser! {
             }
         rule operator_name() -> Node
             = schema:(s:qualified_ident() "." _ {s})? start:position!()
-                symbol:syntax_text(<$([b'?'|b'<'|b'>'|b'='|b'!'|b'~'|b'@'|b'#'|b'%'|b'^'|b'&'|b'|'|b'+'|b'-'|b'*'|b'/']+)>) end:position!() _ {?
+                symbol:pg_operator(false) end:position!() _ {?
                 let text = if symbol == "!=" { "<>".into() } else { symbol.into() };
                 Node::relation(schema.into_iter().chain([Name {text, quoted: true, start, end}]).collect())
             }
@@ -2424,6 +2452,7 @@ peg::parser! {
             / kw("join") "=" _ kw("eqjoinsel") { (5,Node::missing()) }
             / kw("negator") "=" _ name:operator_name() { (6,name) }
             / kw("merges") { (7,Node::missing()) }
+            / kw("hashes") { (8,Node::missing()) }
 
         rule operator_member() -> Node
             = kw("operator") number:sequence_number() name:operator_name()
@@ -3236,15 +3265,16 @@ peg::parser! {
             }
             / kw("create") kw("operator") name:operator_name()
                 "(" _ properties:(operator_property() ++ ("," _)) ")" _ {?
-                let mut args = [None, None, None, None, None, None, None, None];
+                let mut args = [None, None, None, None, None, None, None, None, None];
                 for (index, node) in properties {
                     if args[index].replace(node).is_some() { return Err("duplicate operator property"); }
                 }
-                let [Some(proc), left, Some(right), commutator, restrict, _, negator, merges] = args else {return Err("binary operator properties")};
+                let [Some(proc), left, Some(right), commutator, restrict, _, negator, merges, hashes] = args else {return Err("binary operator properties")};
                 if commutator.as_ref().is_some_and(|op| op.as_text() != name.as_text()) {
                     return Err("self-commutating operator");
                 }
-                let flags = u64::from(commutator.is_some()) | (u64::from(merges.is_some()) << 1);
+                let flags = u64::from(commutator.is_some()) | (u64::from(merges.is_some()) << 1)
+                    | (u64::from(hashes.is_some()) << 2);
                 Ok(Node::new(Kind::CreateOperator, vec![name, Node::optional(left), right, proc, Node::optional(negator), Node::optional(restrict)]).value(flags))
             }
             / kw("alter") kw("operator") name:operator_name()

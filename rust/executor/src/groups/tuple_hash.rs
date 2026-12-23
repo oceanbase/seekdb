@@ -16,11 +16,10 @@
 //! length-delimited equality key for comparing colliding entries.
 use super::{Error, MemoryBudget, MemoryLimit, Oid, RowLayout, ScalarValue, SortKey};
 use crate::memory::Reservation;
-use sql_types::postgres::{hash_bytes_extended, hash_int4, Array};
+use sql_types::postgres::{hash_bytes_extended, hash_integer_extended, Array};
 
 fn integer_hash(value: i64) -> u32 {
-    let high = (value >> 32) as i32;
-    hash_int4(value as i32 ^ if value < 0 { !high } else { high }) as u32
+    hash_integer_extended(value, 0) as u32
 }
 
 fn field_hash(value: &ScalarValue, ty: Oid) -> Result<u32, Error> {
