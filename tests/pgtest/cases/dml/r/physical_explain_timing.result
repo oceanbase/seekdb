@@ -52,3 +52,20 @@ QUERY PLAN
 [{"Execution Time":TIME,"Plan":{"Actual Loops":0,"Actual Rows":0,"Node Type":"Result"},"Planning Time":TIME}]
 created_rows
 0
+QUERY PLAN
+CTE Scan on w (actual time=START..END rows=1.00 loops=1)
+  CTE w
+    ->  Insert on clock_w (actual rows=1.00 loops=1)
+          ->  Result (actual rows=1.00 loops=1)
+Planning Time: TIME ms
+Execution Time: TIME ms
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Actual Startup Time":TIME,"Actual Total Time":TIME,"Alias":"w","CTE Name":"w","Node Type":"CTE Scan","Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"clock_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"clock_w","Subplan Name":"CTE w"}]},"Planning Time":TIME}]
+QUERY PLAN
+[{"Execution Time":TIME,"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1,"Alias":"clock_w","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Insert","Parallel Aware":false,"Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Async Capable":false,"Disabled":false,"Node Type":"Result","Parallel Aware":false,"Parent Relationship":"Outer"}],"Relation Name":"clock_w","Subplan Name":"CTE w"}]},"Planning Time":TIME}]
+i
+1
+2
+3
+remaining
+0

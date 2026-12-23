@@ -35,3 +35,16 @@ select x from timed;
 explain (analyze,format json,timing on,summary on) create temp table timed_empty as select 43 as x with no data;
 select count(*) as created_rows from timed_empty;
 rollback;
+-- A writable definition runs once even when the SELECT ignores it.
+create temp table clock_w(i int);
+begin;
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+explain(analyze,costs off,buffers off) with w as (insert into clock_w values(1) returning i) select * from w;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,timing on,summary on) with w as (insert into clock_w values(2) returning i) select * from w;
+--replace_regex /("([^"]* )?Time":)[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+explain(analyze,format json,timing off,summary on) with w as (insert into clock_w values(3) returning i) select 42;
+select * from clock_w order by i;
+rollback;
+select count(*) as remaining from clock_w;
+drop table clock_w;

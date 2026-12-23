@@ -74,11 +74,17 @@ impl Session {
         params: (Parameters<'_>, &[ScalarValue]), options: PgExplainOptions,
     ) -> error::Result<QueryRows> {
         if query.node.requires_cte_materialization() && super::commands::has_commands(query) {
-            if options.timing || options.summary {
-                return Err(sql_error::unsupported());
-            }
             query.settings.explain_write = Some(options);
-            return self.execute_writable_query(access, writer, control, pending, query, params);
+            let mut after = AfterQueue::default();
+            let (super::commands::Output::Read(_), Some(mut group)) = self.command_group(
+                access, writer, control, pending, &mut after, query, params, None,
+            )? else {
+                return Err(sql_error::invalid_row());
+            };
+            let execution = explain::Summary::start(&group.summary);
+            after.finish(access, writer, pending)?;
+            explain::Summary::executed(&mut group.summary, execution);
+            return group.plan.analyzed(options.json, group.reads, group.summary.as_ref());
         }
         let mut run = explain::Analysis::new(self, control, pending, params.1, options);
         let mut after = (query.node.requires_cte_materialization()
@@ -87,7 +93,9 @@ impl Session {
         let writes = after.as_mut().map(|after| Writes { writer, after });
         let plan = explain::read(access, query, params.0, options.verbose, Some(&mut run), writes)?;
         if let Some(after) = after {
+            let execution = explain::Summary::start(&run.summary);
             after.finish(access, writer, run.pending)?;
+            explain::Summary::executed(&mut run.summary, execution);
         }
         run.output(plan)
     }

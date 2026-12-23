@@ -15,7 +15,7 @@
 //! Observe command groups after the same binding and access-path changes
 //! used for execution. Each command has its own binding and slot namespace.
 use super::*;
-use crate::session::explain::{self, mutation::Modification, Origins, Plan};
+use crate::session::explain::{mutation::Modification, Origins, Plan};
 use parser::query::PgExplainOptions;
 
 enum Part {
@@ -40,7 +40,7 @@ impl<'a> Observation<'a> {
             options,
             parts: Vec::new(),
             ranges: Vec::new(),
-            metrics: options.analyze.then(Default::default),
+            metrics: options.analyze.then(|| executor::PlanMetrics::with_timing(options.timing)),
         }
     }
 
@@ -196,15 +196,10 @@ pub(in crate::session) fn describe(
 
 pub(super) fn output(
     mut main: Output,
-    plan: Plan,
+    group: super::GroupPlan,
     json: bool,
-    reads: Option<u64>,
 ) -> error::Result<Output> {
-    let rows = if json {
-        explain::json_output(plan.json(), reads)?
-    } else {
-        explain::text(plan)
-    };
+    let rows = group.plan.analyzed(json, group.reads, group.summary.as_ref())?;
     match &mut main {
         Output::Read(result) => *result = rows,
         Output::Write(write) => write.returned = Some(rows),

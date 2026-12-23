@@ -308,7 +308,7 @@ impl super::Session {
             };
             (
                 result,
-                CommandPlan::Group(plan.ok_or_else(sql_error::invalid_row)?.0),
+                CommandPlan::Group(plan.ok_or_else(sql_error::invalid_row)?.plan),
             )
         } else {
             let mut plan = self.bind_mutation(

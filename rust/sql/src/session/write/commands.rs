@@ -31,6 +31,13 @@ mod membership;
 mod description;
 pub(in crate::session) use description::describe;
 use description::Observation;
+use crate::session::explain::{Plan, Summary};
+
+pub(super) struct GroupPlan {
+    pub plan: Plan,
+    pub reads: Option<u64>,
+    pub summary: Option<Summary>,
+}
 
 pub(in crate::session) fn has_commands(query: QuerySource<'_>) -> bool {
     let clause = query.node.materialized_with_clause();
@@ -525,8 +532,8 @@ impl Session {
     ) -> error::Result<Output> {
         let (main,plan) = self.command_group(access,writer,control,pending,after,query,params,named)?;
         match plan {
-            Some((plan,reads)) => description::output(main,plan,
-                query.settings.explain_write.ok_or_else(sql_error::invalid_row)?.json,reads),
+            Some(group) => description::output(main, group,
+                query.settings.explain_write.ok_or_else(sql_error::invalid_row)?.json),
             None => Ok(main),
         }
     }
@@ -543,17 +550,21 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
         named: Option<&super::NamedWrite<'_>>,
-    ) -> error::Result<(Output,Option<(crate::session::explain::Plan, Option<u64>)>)> {
+    ) -> error::Result<(Output,Option<GroupPlan>)> {
         let mut group = writer.nested();
         group.with_start = Some(writer.snapshot.current_write_position()?);
         let writer = &group;
         let options = query.settings.explain_write.filter(|o| o.analyze);
         let mut observation = options.map(|o| Observation::new(o, named.map_or(&[], |n| n.display)));
+        let mut summary = options.filter(|o| o.summary).map(|_| Summary::default());
+        let planning = Summary::start(&summary);
         let (common, mut commands, body) = bind_group(access, Some(writer), control, query, params.0, observation.as_mut())?;
         if let Some(named) = named {
             let main = commands.last().ok_or_else(sql_error::invalid_row)?;
             named.selected(main.columns())?;
         }
+        Summary::planned(&mut summary, planning);
+        let execution = Summary::start(&summary);
         let start = options.filter(|o| o.buffers).map(|_| engine::thread_block_reads());
         let control = match observation.as_ref().and_then(|o| o.metrics.as_ref()) {
             Some(metrics) => control.with_metrics(metrics),
@@ -613,13 +624,14 @@ impl Session {
         }
         let main = results.main.ok_or_else(sql_error::invalid_row)?;
         if let Some(observation) = observation {
+            Summary::executed(&mut summary, execution);
             let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
             let returned = match &main {
                 Output::Read((_, rows)) => rows.len(),
                 Output::Write(write) => write.returned.as_ref().map_or(0, |(_, rows)| rows.len()),
             };
             let plan = observation.finish(access, &results.common, commands, returned)?;
-            return Ok((main,Some((plan,reads))));
+            return Ok((main, Some(GroupPlan { plan, reads, summary })));
         }
         Ok((main,None))
     }
