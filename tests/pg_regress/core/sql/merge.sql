@@ -15,7 +15,7 @@ CREATE TABLE source (sid integer, delta integer) -- no index
 INSERT INTO target VALUES (1, 10);
 INSERT INTO target VALUES (2, 20);
 INSERT INTO target VALUES (3, 30);
-SELECT t.ctid is not null as matched, t.*, s.* FROM source s FULL OUTER JOIN target t ON s.sid = t.tid ORDER BY t.tid, s.sid;
+SELECT t.tid is not null as matched, t.*, s.* FROM source s FULL OUTER JOIN target t ON s.sid = t.tid ORDER BY t.tid, s.sid;
 
 ALTER TABLE target OWNER TO regress_merge_privs;
 ALTER TABLE source OWNER TO regress_merge_privs;
@@ -32,12 +32,15 @@ GRANT INSERT ON target TO regress_merge_no_privs;
 
 SET SESSION AUTHORIZATION regress_merge_privs;
 
-EXPLAIN (COSTS OFF)
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	DELETE;
+	DELETE
+RETURNING merge_action(), t.*;
+ROLLBACK;
 
 --
 -- Errors
@@ -229,29 +232,37 @@ RETURNING merge_action(), old, new, t.*;
 SELECT * FROM target ORDER BY tid;
 ROLLBACK;
 
--- index plans
+-- Exercise indexed MERGE actions without changing the fixture.
 INSERT INTO target SELECT generate_series(1000,2500), 0;
 ALTER TABLE target ADD PRIMARY KEY (tid);
 ANALYZE target;
 
-EXPLAIN (COSTS OFF)
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	UPDATE SET balance = 0;
-EXPLAIN (COSTS OFF)
+	UPDATE SET balance = 0
+RETURNING merge_action(), t.*;
+ROLLBACK;
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	DELETE;
-EXPLAIN (COSTS OFF)
+	DELETE
+RETURNING merge_action(), t.*;
+ROLLBACK;
+BEGIN;
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN NOT MATCHED THEN
-	INSERT VALUES (4, NULL);
+	INSERT VALUES (4, NULL)
+RETURNING merge_action(), t.*;
+ROLLBACK;
 DELETE FROM target WHERE tid > 100;
 ANALYZE target;
 

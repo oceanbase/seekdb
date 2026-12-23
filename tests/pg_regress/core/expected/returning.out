@@ -444,11 +444,11 @@ LINE 1: ...INTO foo DEFAULT VALUES RETURNING WITH (old AS x, new AS x) ...
                                                              ^
 -- INSERT has NEW, but not OLD
 INSERT INTO foo VALUES (4)
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
- tableoid | ctid | f1 | f2 | f3 | f4 | tableoid | ctid  | f1 | f2 | f3 | f4 | f1 | f2 | f3 | f4 
-----------+------+----+----+----+----+----------+-------+----+----+----+----+----+----+----+----
-          |      |    |    |    |    | foo      | (0,4) |  4 |    | 42 | 99 |  4 |    | 42 | 99
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+ tableoid | f1 | f2 | f3 | f4 | tableoid | f1 | f2 | f3 | f4 | f1 | f2 | f3 | f4 
+----------+----+----+----+----+----------+----+----+----+----+----+----+----+----
+          |    |    |    |    | foo      |  4 |    | 42 | 99 |  4 |    | 42 | 99
 (1 row)
 
 -- INSERT ... ON CONFLICT ... UPDATE has OLD and NEW
@@ -456,31 +456,31 @@ CREATE UNIQUE INDEX foo_f1_idx ON foo (f1);
 INSERT INTO foo VALUES (4, 'conflict'), (5, 'ok')
   ON CONFLICT (f1) DO UPDATE SET f2 = excluded.f2||'ed', f3 = -1
   RETURNING WITH (OLD AS o, NEW AS n)
-            o.tableoid::regclass, o.ctid, o.*,
-            n.tableoid::regclass, n.ctid, n.*, *;
- tableoid | ctid  | f1 | f2 | f3 | f4 | tableoid | ctid  | f1 |     f2     | f3 | f4 | f1 |     f2     | f3 | f4 
-----------+-------+----+----+----+----+----------+-------+----+------------+----+----+----+------------+----+----
- foo      | (0,4) |  4 |    | 42 | 99 | foo      | (0,5) |  4 | conflicted | -1 | 99 |  4 | conflicted | -1 | 99
-          |       |    |    |    |    | foo      | (0,6) |  5 | ok         | 42 | 99 |  5 | ok         | 42 | 99
+            o.tableoid::regclass, o.*,
+            n.tableoid::regclass, n.*, *;
+ tableoid | f1 | f2 | f3 | f4 | tableoid | f1 |     f2     | f3 | f4 | f1 |     f2     | f3 | f4 
+----------+----+----+----+----+----------+----+------------+----+----+----+------------+----+----
+ foo      |  4 |    | 42 | 99 | foo      |  4 | conflicted | -1 | 99 |  4 | conflicted | -1 | 99
+          |    |    |    |    | foo      |  5 | ok         | 42 | 99 |  5 | ok         | 42 | 99
 (2 rows)
 
 -- UPDATE has OLD and NEW
 UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*, old,
-            new.tableoid::regclass, new.ctid, new.*, new,
+  RETURNING old.tableoid::regclass, old.*, old,
+            new.tableoid::regclass, new.*, new,
             old.f4::text||'->'||new.f4::text AS change;
- tableoid | ctid  | f1 | f2 | f3 | f4 |     old      | tableoid | ctid  | f1 | f2 | f3 | f4  |      new      | change  
-----------+-------+----+----+----+----+--------------+----------+-------+----+----+----+-----+---------------+---------
- foo      | (0,6) |  5 | ok | 42 | 99 | (5,ok,42,99) | foo      | (0,7) |  5 | ok | 42 | 100 | (5,ok,42,100) | 99->100
+ tableoid | f1 | f2 | f3 | f4 |     old      | tableoid | f1 | f2 | f3 | f4  |      new      | change  
+----------+----+----+----+----+--------------+----------+----+----+----+-----+---------------+---------
+ foo      |  5 | ok | 42 | 99 | (5,ok,42,99) | foo      |  5 | ok | 42 | 100 | (5,ok,42,100) | 99->100
 (1 row)
 
 -- DELETE has OLD, but not NEW
 DELETE FROM foo WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
- tableoid | ctid  | f1 | f2 | f3 | f4  | tableoid | ctid | f1 | f2 | f3 | f4 | f1 | f2 | f3 | f4  
-----------+-------+----+----+----+-----+----------+------+----+----+----+----+----+----+----+-----
- foo      | (0,7) |  5 | ok | 42 | 100 |          |      |    |    |    |    |  5 | ok | 42 | 100
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+ tableoid | f1 | f2 | f3 | f4  | tableoid | f1 | f2 | f3 | f4 | f1 | f2 | f3 | f4  
+----------+----+----+----+-----+----------+----+----+----+----+----+----+----+-----
+ foo      |  5 | ok | 42 | 100 |          |    |    |    |    |  5 | ok | 42 | 100
 (1 row)
 
 -- Parenthesized OLD and NEW

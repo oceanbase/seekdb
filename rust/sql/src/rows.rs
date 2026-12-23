@@ -1731,7 +1731,6 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     system(catalog::TABLE_OID_COLUMN, catalog::TABLE_OID_NAME, sql_types::Oid::OID)?;
     system(catalog::XMIN_COLUMN, catalog::XMIN_NAME, sql_types::Oid::XID)?;
     if has_rowid && primary_key.is_some() && !partitioned && temporary {
-        system(catalog::CTID_COLUMN, "ctid", sql_types::Oid::TID)?;
         system(catalog::CMIN_COLUMN, "cmin", sql_types::Oid::CID)?;
         system(catalog::CMAX_COLUMN, "cmax", sql_types::Oid::CID)?;
     }

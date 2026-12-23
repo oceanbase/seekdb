@@ -420,10 +420,6 @@ pub struct TupleId {
 }
 
 impl TupleId {
-    pub fn new(block: u32, offset: u16) -> Self {
-        Self { block, offset }
-    }
-
     pub fn parse(text: &str) -> Option<Self> {
         let (block, offset) = text.trim().strip_prefix('(')?.strip_suffix(')')?.split_once(',')?;
         let block = block.trim_start().parse::<i64>().ok()?;

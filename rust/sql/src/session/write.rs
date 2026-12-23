@@ -114,7 +114,6 @@ struct Returning {
     output: Vec<String>,
     needs_xmin: bool,
     needs_xmax: bool,
-    needs_tid: bool,
     versions: Vec<RowVersion>,
     source_width: usize,
     // For scalar subplans, map source scan slots to captured input fields.
@@ -404,12 +403,6 @@ impl Returning {
             }
         }
         slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN]);
-        let needs_tid = analyzed.query.visit_returning_columns(|_, _, id| id == Some(catalog::CTID_COLUMN));
-        let tid_start = slots.len();
-        if needs_tid {
-            // Current, OLD and NEW physical addresses precede the user images.
-            slots.extend([catalog::CTID_COLUMN, 0, 0]);
-        }
         let image_start = slots.len();
         if !images.is_empty() {
             // The final two slots distinguish an absent image from a row
@@ -552,7 +545,6 @@ impl Returning {
                             let id = var.catalog_id()?.0;
                             let slot = match id {
                                 catalog::TABLE_OID_COLUMN => target_width - 4 + version,
-                                catalog::CTID_COLUMN => tid_start + 1 + version,
                                 _ => image_start + version * image_width + slots[..image_width].iter().position(|slot| *slot == id)?,
                             };
                             var.relation = query::RelationIndex(0);
@@ -590,7 +582,7 @@ impl Returning {
             ReturningProjection::Row { expressions, parameters: read.into_parameter_types() }
         };
         let versions = images.iter().map(|(_, new)| if *new { RowVersion::New } else { RowVersion::Old }).collect();
-        Ok(Self { observation, output, columns, projection, needs_xmin, needs_xmax, needs_tid, versions, query_source, source_width: captured.len() })
+        Ok(Self { observation, output, columns, projection, needs_xmin, needs_xmax, versions, query_source, source_width: captured.len() })
     }
 }
 
@@ -2106,7 +2098,7 @@ impl Session {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
             let project = |image: crate::rows::write::ReturnedRow, system: bool| -> error::Result<values::Row> {
                 control.check()?;
-                let crate::rows::write::ReturnedRow { row: image, event: action, old_heap, old_xmin, table: leaf, old_table } = image;
+                let crate::rows::write::ReturnedRow { row: image, event: action, old_xmin, table: leaf, old_table } = image;
                 let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
                 let mut values = image.into_values();
                 if plan.target.rule_image.is_some() {
@@ -2142,7 +2134,7 @@ impl Session {
                         if !present {
                             // An absent version has the exact same slot layout
                             // as the target including the system attributes.
-                            let extra = 3 * usize::from(table.is_temporary() && crate::rows::has_heap_locator(table));
+                            let extra = 2 * usize::from(table.is_temporary() && crate::rows::has_heap_locator(table));
                             combined.resize(combined.len() + width + 3 + extra, ScalarValue::NULL);
                             return Ok(());
                         }
@@ -2150,11 +2142,7 @@ impl Session {
                         row.push(ScalarValue::bigint(relation.into()));
                         row.push(xmin.clone());
                         if table.is_temporary() && crate::rows::has_heap_locator(table) {
-                            let (tid, word) = match old_heap {
-                                Some(previous) if offset == width => previous,
-                                _ => crate::rows::command_word(access.commands, table, &row)?,
-                            };
-                            row.push(ScalarValue::bigint(tid));
+                            let word = crate::rows::command_word(access.commands, table, &row)?;
                             row.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
                         }
                         row.push(xmax.clone());
@@ -2184,22 +2172,8 @@ impl Session {
                     let slot = width + 1;
                     values.insert(slot, xmin);
                     values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
-                    let mut image_start = slot + 2;
-                    if output.needs_tid {
-                        let Target::Table(table) = destination else { return Err(sql_error::unsupported()) };
-                        let (tid, _) = crate::rows::command_word(access.commands, table, &values)?;
-                        let current = ScalarValue::bigint(tid);
-                        let old = match action {
-                            catalog::TriggerEvent::Insert => ScalarValue::NULL,
-                            catalog::TriggerEvent::Update => ScalarValue::bigint(old_heap.ok_or_else(sql_error::invalid_row)?.0),
-                            _ => current.clone(),
-                        };
-                        let new = if action == catalog::TriggerEvent::Delete { ScalarValue::NULL } else { current.clone() };
-                        values.splice(image_start..image_start, [current, old, new]);
-                        image_start += 3;
-                    }
                     if !output.versions.is_empty() {
-                        let versions = image_start + width * 2;
+                        let versions = slot + 2 + width * 2;
                         values.splice(versions..versions, [
                             ScalarValue::bigint(old_table.into()),
                             ScalarValue::bigint(leaf.into()),

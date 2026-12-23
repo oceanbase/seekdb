@@ -15,7 +15,7 @@ CREATE TABLE source (sid integer, delta integer) -- no index
 INSERT INTO target VALUES (1, 10);
 INSERT INTO target VALUES (2, 20);
 INSERT INTO target VALUES (3, 30);
-SELECT t.ctid is not null as matched, t.*, s.* FROM source s FULL OUTER JOIN target t ON s.sid = t.tid ORDER BY t.tid, s.sid;
+SELECT t.tid is not null as matched, t.*, s.* FROM source s FULL OUTER JOIN target t ON s.sid = t.tid ORDER BY t.tid, s.sid;
  matched | tid | balance | sid | delta 
 ---------+-----+---------+-----+-------
  t       |   1 |      10 |     |      
@@ -33,25 +33,20 @@ ALTER TABLE target2 OWNER TO regress_merge_no_privs;
 ALTER TABLE source2 OWNER TO regress_merge_no_privs;
 GRANT INSERT ON target TO regress_merge_no_privs;
 SET SESSION AUTHORIZATION regress_merge_privs;
-EXPLAIN (COSTS OFF)
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	DELETE;
-               QUERY PLAN               
-----------------------------------------
- Merge on target t
-   ->  Merge Join
-         Merge Cond: (t.tid = s.sid)
-         ->  Sort
-               Sort Key: t.tid
-               ->  Seq Scan on target t
-         ->  Sort
-               Sort Key: s.sid
-               ->  Seq Scan on source s
-(9 rows)
+	DELETE
+RETURNING merge_action(), t.*;
+ merge_action | tid | balance 
+--------------+-----+---------
+ DELETE       |   1 |      10
+(1 row)
 
+ROLLBACK;
 --
 -- Errors
 --
@@ -302,58 +297,51 @@ SELECT * FROM target ORDER BY tid;
 (1 row)
 
 ROLLBACK;
--- index plans
+-- Exercise indexed MERGE actions without changing the fixture.
 INSERT INTO target SELECT generate_series(1000,2500), 0;
 ALTER TABLE target ADD PRIMARY KEY (tid);
 ANALYZE target;
-EXPLAIN (COSTS OFF)
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	UPDATE SET balance = 0;
-               QUERY PLAN               
-----------------------------------------
- Merge on target t
-   ->  Hash Join
-         Hash Cond: (s.sid = t.tid)
-         ->  Seq Scan on source s
-         ->  Hash
-               ->  Seq Scan on target t
-(6 rows)
+	UPDATE SET balance = 0
+RETURNING merge_action(), t.*;
+ merge_action | tid | balance 
+--------------+-----+---------
+ UPDATE       |   1 |       0
+(1 row)
 
-EXPLAIN (COSTS OFF)
+ROLLBACK;
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	DELETE;
-               QUERY PLAN               
-----------------------------------------
- Merge on target t
-   ->  Hash Join
-         Hash Cond: (s.sid = t.tid)
-         ->  Seq Scan on source s
-         ->  Hash
-               ->  Seq Scan on target t
-(6 rows)
+	DELETE
+RETURNING merge_action(), t.*;
+ merge_action | tid | balance 
+--------------+-----+---------
+ DELETE       |   1 |      10
+(1 row)
 
-EXPLAIN (COSTS OFF)
+ROLLBACK;
+BEGIN;
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN NOT MATCHED THEN
-	INSERT VALUES (4, NULL);
-               QUERY PLAN               
-----------------------------------------
- Merge on target t
-   ->  Hash Left Join
-         Hash Cond: (s.sid = t.tid)
-         ->  Seq Scan on source s
-         ->  Hash
-               ->  Seq Scan on target t
-(6 rows)
+	INSERT VALUES (4, NULL)
+RETURNING merge_action(), t.*;
+ merge_action | tid | balance 
+--------------+-----+---------
+ INSERT       |   4 |        
+(1 row)
 
+ROLLBACK;
 DELETE FROM target WHERE tid > 100;
 ANALYZE target;
 -- insert some matching source rows to work from

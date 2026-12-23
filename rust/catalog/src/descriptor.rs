@@ -20,7 +20,6 @@ use sql_types::SqlType;
 pub use catalog_types::{ROWID_ATTRIBUTE, ROWID_COLUMN, ROWID_NAME};
 /// Version and relation attributes have no storage ID. Their bound IDs
 /// are sign-extended negative attribute numbers.
-pub const CTID_COLUMN: u64 = ROWID_ATTRIBUTE as u64;
 pub const XMIN_NAME: &str = "xmin";
 pub const XMIN_COLUMN: u64 = (-2_i16) as u64;
 pub const CMIN_COLUMN: u64 = (-3_i16) as u64;

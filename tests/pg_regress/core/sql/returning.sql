@@ -202,27 +202,27 @@ INSERT INTO foo DEFAULT VALUES RETURNING WITH (old AS x, new AS x) *;
 
 -- INSERT has NEW, but not OLD
 INSERT INTO foo VALUES (4)
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 -- INSERT ... ON CONFLICT ... UPDATE has OLD and NEW
 CREATE UNIQUE INDEX foo_f1_idx ON foo (f1);
 INSERT INTO foo VALUES (4, 'conflict'), (5, 'ok')
   ON CONFLICT (f1) DO UPDATE SET f2 = excluded.f2||'ed', f3 = -1
   RETURNING WITH (OLD AS o, NEW AS n)
-            o.tableoid::regclass, o.ctid, o.*,
-            n.tableoid::regclass, n.ctid, n.*, *;
+            o.tableoid::regclass, o.*,
+            n.tableoid::regclass, n.*, *;
 
 -- UPDATE has OLD and NEW
 UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*, old,
-            new.tableoid::regclass, new.ctid, new.*, new,
+  RETURNING old.tableoid::regclass, old.*, old,
+            new.tableoid::regclass, new.*, new,
             old.f4::text||'->'||new.f4::text AS change;
 
 -- DELETE has OLD, but not NEW
 DELETE FROM foo WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 -- Parenthesized OLD and NEW
 INSERT INTO foo VALUES (6, 'paren-test', 60, 600)

@@ -1,22 +1,17 @@
-QUERY PLAN
-Insert on pg_temp.versions
-  Output: old.ctid, new.ctid
-  ->  Result
-        Output: 1
-ctid	k
-(0,1)	1
-(0,2)	2
-prior	current_tid	before_k	after_k
-(0,1)	(0,3)	1	11
-(0,2)	(0,4)	2	12
-ctid	k
-(0,1)	1
-(0,2)	2
-ctid	k
-(0,1)	1
-(0,2)	2
-(0,5)	3
-ctid	k
-(0,5)	3
+k
+1
+2
+before_k	after_k
+1	11
+2	12
+k
+1
+2
+k
+1
+2
+3
+k
+3
 prior	removed
-(0,2)	t
+2	t

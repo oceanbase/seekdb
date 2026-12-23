@@ -507,7 +507,6 @@ impl<'s> Resolver<'s, '_> {
             for (id, label) in [
                 (crate::TABLE_OID_COLUMN, crate::TABLE_OID_NAME),
                 (crate::ROWID_COLUMN, crate::ROWID_NAME),
-                (crate::CTID_COLUMN, "ctid"),
                 (crate::XMIN_COLUMN, crate::XMIN_NAME),
             ] {
                 fields.insert(id, format!("{range}.{label}"));
@@ -1344,9 +1343,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let entry = q.relations.get(index).ok_or(Error::InvalidCatalog)?;
         let quote_minimally = self.pretty || self.show_operators;
         let column = match (entry, var.identity) {
-            (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::CTID_COLUMN => {
-                display_name(b"ctid", quote_minimally)?
-            }
             (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::XMIN_COLUMN => {
                 display_name(crate::XMIN_NAME.as_bytes(), quote_minimally)?
             }
