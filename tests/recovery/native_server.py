@@ -1263,6 +1263,41 @@ def run_catalog_contention(binary, work):
             a.execute("ROLLBACK")
 
 
+def expect_idle_timeout(client, request=b"", responses=b""):
+    # No further frontend message should be necessary to trigger the
+    # timeout, and ReadyForQuery must not follow a fatal error.
+    with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+        sock.settimeout(5)
+        with sock.makefile("rb") as reader:
+            if request:
+                sock.sendall(request + frame(b"H"))
+                assert reader.read(len(responses)) == responses
+            tag, length = struct.unpack("!cI", reader.read(5))
+            assert tag == b"E", tag
+            fields = reader.read(length - 4).split(b"\0")
+            assert b"SFATAL" in fields and b"C25P04" in fields, fields
+            assert reader.read(1) == b""
+
+
+def check_extended_commit(port, password, observer):
+    # Two Executes share a transaction even with transaction_timeout disabled.
+    request = (parse_frame(b"", b"INSERT INTO locked_rows VALUES (3,30)")
+               + bind_frame(b"") + execute_frame())
+    with closing(connect(port, password)) as client, socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+        sock.settimeout(5)
+        with sock.makefile("rb") as reader:
+            sock.sendall(request + frame(b"H"))
+            done = frame(b"1") + frame(b"2") + frame(b"C", b"INSERT 0 1\0")
+            assert reader.read(len(done)) == done
+            assert observer.execute("SELECT value FROM locked_rows WHERE id=3").fetchall() == []
+            failed = exchange(sock, reader, request, frame(b"S"))
+            assert failed[-2:] == [(b"E", b"23505"), (b"Z", b"I")], failed
+            assert observer.execute("SELECT value FROM locked_rows WHERE id=3").fetchall() == []
+            committed = exchange(sock, reader, request, frame(b"S"))
+            assert committed[-2:] == [(b"C", b"INSERT 0 1\0"), (b"Z", b"I")], committed
+            assert observer.execute("SELECT value FROM locked_rows WHERE id=3").fetchone() == (30,)
+
+
 def check_transaction_timeout(port, password):
     with closing(connect(port, password)) as client:
         assert client.execute("SHOW transaction_timeout").fetchone() == ("0",)
@@ -1272,19 +1307,27 @@ def check_transaction_timeout(port, password):
         client.execute("SET LOCAL transaction_timeout=0")
         client.execute("SELECT pg_sleep(0.4)")
         client.execute("ROLLBACK TO before_disable")
+        assert client.execute("SHOW transaction_timeout").fetchone() == ("300ms",)
+        # Restoring the value on subtransaction abort does not start a timer.
+        client.execute("SELECT pg_sleep(0.4)")
+        client.execute("SET LOCAL transaction_timeout='300ms'")
         client.execute("UPDATE locked_rows SET value=99 WHERE id=2")
-        # No further frontend message should be necessary to trigger the
-        # timeout, and ReadyForQuery must not follow a fatal error.
-        with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
-            sock.settimeout(5)
-            with sock.makefile("rb") as reader:
-                tag, length = struct.unpack("!cI", reader.read(5))
-                assert tag == b"E", tag
-                fields = reader.read(length - 4).split(b"\0")
-                assert b"SFATAL" in fields and b"C25P04" in fields, fields
-                assert reader.read(1) == b""
+        expect_idle_timeout(client)
+
+    # An extended-protocol transaction starts at Parse. Even a successful
+    # Execute must remain rollbackable until Sync.
+    parse = parse_frame(b"", b"UPDATE locked_rows SET value=88 WHERE id=2")
+    for request, responses in (
+        (parse, frame(b"1")),
+        (parse + bind_frame(b"") + execute_frame(),
+         frame(b"1") + frame(b"2") + frame(b"C", b"UPDATE 1\0")),
+    ):
+        with closing(connect(port, password)) as client:
+            client.execute("SET transaction_timeout='300ms'")
+            expect_idle_timeout(client, request, responses)
 
     with closing(connect(port, password)) as client:
+        check_extended_commit(port, password, client)
         row = client.execute("SELECT value FROM locked_rows WHERE id=2 FOR UPDATE NOWAIT")
         assert row.fetchone() == (20,)
         client.execute("BEGIN")
@@ -1293,6 +1336,12 @@ def check_transaction_timeout(port, password):
         assert client.execute("SHOW transaction_timeout").fetchone() == ("0",)
         client.execute("SELECT pg_sleep(0.3)")
         client.execute("SET transaction_timeout='200ms'")
+        client.execute("BEGIN")
+        client.execute("SAVEPOINT before_error")
+        expect_error(client, "SELECT 1/0", "22012")
+        client.execute("ROLLBACK TO before_error")
+        client.execute("SELECT pg_sleep(0.3)")
+        client.execute("COMMIT")
         client.execute("SET statement_timeout='200ms'")
         diag = expect_error(client, "SELECT pg_sleep(1)", "25P04",
                             "terminating connection due to transaction timeout")

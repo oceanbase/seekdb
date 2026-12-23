@@ -1806,18 +1806,24 @@ impl Session {
             if (self.disconnected)() {
                 return Err(executor::ReadInterruption::Cancelled.into());
             }
-            self.publish_settings(changes);
+            self.publish_settings(changes)?;
         }
         Ok(())
     }
 
-    pub(super) fn publish_settings(&mut self, changes: Option<Box<SessionSettings>>) {
+    pub(super) fn publish_settings(&mut self, changes: Option<Box<SessionSettings>>) -> error::Result<()> {
         if let Some(mut settings) = changes {
             if self.active.is_none() {
                 settings.finish(true);
             }
+            let timeout = variables::Key::TransactionTimeout;
+            let changed = self.settings.get(timeout) != settings.get(timeout);
             self.settings = *settings;
+            if changed {
+                self.refresh_transaction_timeout()?;
+            }
         }
+        Ok(())
     }
 }
 

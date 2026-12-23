@@ -309,6 +309,7 @@ pub struct Session {
     large_objects: RefCell<functions::Descriptors>,
     transaction_timestamp: i64,
     implicit_deadline: Option<Instant>,
+    extended: bool,
     // A READ COMMITTED query need not leave an engine snapshot behind.
     mode_fixed: bool,
     settings: SessionSettings,
@@ -415,6 +416,7 @@ impl Session {
             large_objects: Default::default(),
             transaction_timestamp: 0,
             implicit_deadline: None,
+            extended: false,
             mode_fixed: false,
             settings: SessionSettings::inherit(snapshot),
             next: TransactionOverrides::default(),
@@ -584,9 +586,14 @@ impl Session {
                     self.activity.cursors.get_mut().rollback_to(name);
                     self.commands.get_mut().rollback_to(name);
                     self.portals.restore(name, true);
-                self.deferred.rollback_to(name, &self.activity.constraints);
+                    self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
-                    return self.refresh_transaction_timeout();
+                    // PostgreSQL cancels outstanding timers on error recovery,
+                    // even when a savepoint keeps the outer transaction alive.
+                    if tx.deadline().is_some() {
+                        self.instance.engine().set_deadline(self.active.as_mut().unwrap(), None)?;
+                    }
+                    return Ok(());
                 }
             }
             self.failed_mode = Some(Self::transaction_mode(tx));
@@ -643,7 +650,28 @@ impl Session {
 
     /// Only an open transaction can expire while waiting for the frontend.
     pub fn transaction_deadline(&self) -> Option<Instant> {
-        self.active.as_ref().and_then(Transaction::deadline)
+        match &self.active {
+            Some(tx) => tx.deadline(),
+            None if self.extended => self.implicit_deadline,
+            None => None,
+        }
+    }
+
+    /// Parse, Bind and Execute share one implicit transaction until Sync.
+    pub fn start_extended_command(&mut self, database: Option<&str>) -> error::Result<()> {
+        if !self.extended && self.active.is_none() {
+            self.start(database)?;
+            self.set_transaction_timestamp()?;
+            self.extended = true;
+        }
+        Ok(())
+    }
+
+    pub fn finish_extended_block(&mut self, commit: bool) -> error::Result<()> {
+        if std::mem::take(&mut self.extended) && self.implicit_block {
+            self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
+        }
+        Ok(())
     }
 
     fn new_deadline(&self) -> Option<Instant> {
@@ -651,13 +679,17 @@ impl Session {
     }
 
     fn refresh_transaction_timeout(&mut self) -> error::Result<()> {
-        let Some(tx) = self.active.as_ref() else { return Ok(()) };
-        let armed = tx.deadline().is_some();
+        if self.active.is_none() && !self.extended { return Ok(()); }
+        let armed = self.transaction_deadline().is_some();
         // PostgreSQL keeps the original timer on a positive-to-positive
         // change. Enabling it inside a transaction starts it at SET time.
         if armed != self.timeout(Key::TransactionTimeout).is_some() {
             let deadline = self.new_deadline();
-            self.instance.engine().set_deadline(self.active.as_mut().unwrap(), deadline)?;
+            if let Some(tx) = &mut self.active {
+                self.instance.engine().set_deadline(tx, deadline)?;
+            } else {
+                self.implicit_deadline = deadline;
+            }
         }
         Ok(())
     }
@@ -923,7 +955,7 @@ impl Session {
         if self.active.is_none() { self.portals.clear(); }
         // NOW and LOCALTIMESTAMP see the first command's time, including
         // across savepoints and retries.
-        if self.active.is_none() {
+        if self.active.is_none() && !self.extended {
             self.set_transaction_timestamp()?;
         }
         let settings = self.compile_settings();
@@ -992,7 +1024,7 @@ impl Session {
         if let Some((metadata, _)) = prepared {
             metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
         }
-        let reply = match statement {
+        match statement {
             Statement::Transaction(TransactionCommand::Chain { commit }) => {
                 let failed = self.failed_mode.take();
                 let mode = failed.or_else(|| self.active.as_ref().map(Self::transaction_mode))
@@ -1115,6 +1147,7 @@ impl Session {
             Statement::Session(SessionCommand::ResetParameter(name)) => {
                 if name.eq_ignore_ascii_case(b"all") {
                     self.settings.reset_all(self.active.is_some());
+                    self.refresh_transaction_timeout()?;
                 } else if let Some(name) = Self::custom_name(name)? {
                     self.settings.assign_custom(name, "", false, self.active.is_some());
                 } else {
@@ -1347,9 +1380,7 @@ impl Session {
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),
-        }?;
-        self.refresh_transaction_timeout()?;
-        Ok(reply)
+        }
     }
 
     fn read(
@@ -1673,6 +1704,9 @@ impl Session {
             _ => {}
         }
         self.settings.assign(key, change, local, self.active.is_some());
+        if key == Key::TransactionTimeout {
+            self.refresh_transaction_timeout()?;
+        }
         Ok(())
     }
 
@@ -2005,8 +2039,12 @@ impl Session {
                     self.activity.cursors.get_mut().rollback_to(name);
                     self.commands.get_mut().rollback_to(name);
                     self.portals.restore(name, true);
-                self.deferred.rollback_to(name, &self.activity.constraints);
+                    self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
+                    // Rollback restores the setting but doesn't start a new timer.
+                    if self.timeout(Key::TransactionTimeout).is_none() {
+                        self.refresh_transaction_timeout()?;
+                    }
                 }
                 SavepointCommand::Release(name) => {
                     self.portals.restore(name, false);
@@ -2030,6 +2068,7 @@ impl Session {
 
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
         self.implicit_block = false;
+        self.extended = false;
         if let TransactionCommand::Begin(settings) | TransactionCommand::Start(settings) = command {
             if self.active.is_some() {
                 return Ok(());

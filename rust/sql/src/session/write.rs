@@ -1482,7 +1482,7 @@ impl Session {
             let labels = returning_labels(access, result.returned.as_ref())?;
             Ok((result, labels, notices))
         })?;
-        self.publish_settings(result.settings);
+        self.publish_settings(result.settings)?;
         if let Some((columns, rows)) = result.returned {
             emit(&columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
         }
@@ -1775,7 +1775,7 @@ impl Session {
             let (result, _) = session.analyze_write(access, writer, control, pending, write, (types, values), Some(&named))?;
             Ok(result)
         })?;
-        self.publish_settings(result.settings);
+        self.publish_settings(result.settings)?;
         result.returned.ok_or_else(sql_error::invalid_row)
     }
 
@@ -2350,7 +2350,12 @@ impl Session {
             }
         })();
 
-        if implicit && result.is_ok() {
+        if implicit && result.is_ok() && self.extended {
+            // CommandComplete can precede Sync. Keep these writes rollbackable
+            // if the client times out or a later command in the batch fails.
+            self.active = Some(txn);
+            self.implicit_block = true;
+        } else if implicit && result.is_ok() {
             let ready = self.deferred.validate(self, &instance, &txn, self.search_path());
             self.deferred = Default::default();
             self.activity.constraints = Default::default();
@@ -2398,7 +2403,7 @@ impl Session {
         } else {
             self.active = Some(txn);
         }
-        self.publish_settings(successful_settings);
+        self.publish_settings(successful_settings)?;
         result
     }
 

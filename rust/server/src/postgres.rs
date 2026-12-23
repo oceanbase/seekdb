@@ -269,13 +269,15 @@ impl Connection {
                     if let Some(end) = end {
                         let next = timeout_at(Instant::from_std(end), socket.next()).await;
                         // A buffered command can win the poll even after expiry.
-                        if next.is_err() || std::time::Instant::now() >= end {
-                            let mut error = errors::diagnostic(sql_error::Diagnostic::transaction_timeout());
-                            errors::ProtocolErrors.on_error(&socket, &mut error);
-                            process_error(&mut socket, error, true).await?;
-                            break;
+                        match next {
+                            Ok(message) if std::time::Instant::now() < end => message,
+                            _ => {
+                                let mut error = errors::diagnostic(sql_error::Diagnostic::transaction_timeout());
+                                errors::ProtocolErrors.on_error(&socket, &mut error);
+                                process_error(&mut socket, error, true).await?;
+                                break;
+                            }
                         }
-                        next.unwrap()
                     } else {
                         socket.next().await
                     }
@@ -284,9 +286,19 @@ impl Connection {
             let Some(Ok(message)) = next else { break };
             if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
             let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
+            let start = if socket.transaction_status() == TransactionStatus::Idle
+                && matches!(socket.state(), State::ReadyForQuery)
+                && matches!(message, PgWireFrontendMessage::Parse(_) | PgWireFrontendMessage::Bind(_)
+                    | PgWireFrontendMessage::Describe(_) | PgWireFrontendMessage::Execute(_))
+            {
+                let database = socket.metadata().get("database").map(String::as_str);
+                self.query.session.lock().unwrap().start_extended_command(database).map_err(errors::query_error)
+            } else {
+                Ok(())
+            };
             let extended = match socket.state() {
                 State::CopyInProgress(extended) => extended,
-                _ => message.is_extended_query(),
+                _ => message.is_extended_query() && !matches!(message, PgWireFrontendMessage::Sync(_)),
             };
             let resume = if matches!(socket.state(), State::CopyInProgress(false))
                 && matches!(message, PgWireFrontendMessage::CopyDone(_))
@@ -295,7 +307,9 @@ impl Connection {
             } else {
                 None
             };
-            let result = if let Some(rest) = resume {
+            let result = if let Err(error) = start {
+                Err(error)
+            } else if let Some(rest) = resume {
                 socket.set_state(State::QueryInProgress);
                 let pending = self.query.complete_input().map(Some);
                 let statements: Vec<_> = rest.iter().map(String::as_str).collect();
@@ -363,7 +377,11 @@ fn portal_name(name: &str) -> &str {
 
 impl ErrorHandler for QueryHandler {
     fn on_error<C: ClientInfo>(&self, client: &C, error: &mut PgWireError) {
-        if client.transaction_status() == TransactionStatus::Transaction {
+        if client.transaction_status() == TransactionStatus::Idle {
+            if let Err(failure) = self.session.lock().unwrap().finish_extended_block(false) {
+                *error = errors::query_error(failure);
+            }
+        } else if client.transaction_status() == TransactionStatus::Transaction {
             let mut session = self.session.lock().unwrap();
             if let Err(failure) = session.abort_failed_scope() {
                 *error = errors::query_error(failure);
@@ -869,8 +887,10 @@ input: self.input.clone(),
         // portal may be bound before Sync and executed afterwards.
         let status = client.transaction_status();
         if status == TransactionStatus::Idle {
-            self.session.lock().unwrap().clear_bound_portals();
+            let mut session = self.session.lock().unwrap();
+            session.clear_bound_portals();
             client.portal_store().clear_portals();
+            session.finish_extended_block(true).map_err(errors::query_error)?;
         }
         pgwire::api::query::send_ready_for_query(client, status).await
     }

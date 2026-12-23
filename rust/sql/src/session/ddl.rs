@@ -314,7 +314,7 @@ impl Session {
             })?;
         }
         if result.is_ok() {
-            self.publish_settings(settings);
+            self.publish_settings(settings)?;
         }
         let (reply, build) = result.map_err(|error| parsed.locate(error))?;
         if let Some(id) = build {

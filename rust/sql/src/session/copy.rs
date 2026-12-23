@@ -554,7 +554,7 @@ impl Session {
                 after.finish(access, writer, pending)?;
                 Ok((count, functions.changes()))
             })?;
-        self.publish_settings(changes);
+        self.publish_settings(changes)?;
         Ok(count)
     }
 
