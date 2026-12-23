@@ -1,0 +1,42 @@
+longest	backref	shortest
+ab	a	abc
+replaced	count
+foo[123]bar[456]	2
+pos	missing
+4	t
+groups
+{foo,1}
+{foo,2}
+parts	chars
+{"",a,b}	{你,好}
+part
+a
+b
+
+c
+captures	ci
+{b,NULL}	t
+boundary	word
+foo baz	{foo}
+unicode_upper	unicode_lower	ascii_upper
+STRASSE	äbc	ß
+compared	same
+t	f
+codepoint	decoded	pair	title
+20320	你	😀	Hi World
+l	r	f	t
+xyx中	你	a	b中b
+bits	octal	hex
+11111111111111111111111111111111	1777777777777777777777	ffffffff
+decoded	b64
+1122334455	YQ==
+crc	castagnoli	sha224	sha384	sha512
+3421780262	3808858755	28	48	64
+byte	bit	changed	high
+255	1	\xff	\x80
+count	trimmed	matches
+10	\x0102	t
+escaped	converted
+\000\001\012\\\377	\000\001\012\\\377
+len	padded	text_size	bytes	tail	hex
+2	4096	100000	100000	abab	ffff

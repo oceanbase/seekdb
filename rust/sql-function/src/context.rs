@@ -28,6 +28,7 @@ pub struct FunctionContext<'execution> {
 }
 
 pub struct SetContext<'a> {
+    pub input_collation: Option<Oid>,
     pub fields: &'a [(String, Oid)],
     pub reserve: &'a mut dyn FnMut(usize) -> bool,
 }
@@ -49,31 +50,20 @@ pub trait ExecutionServices {
     ) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
-    fn call_set(
-        &self,
-        _function: SessionFunction,
-        _arguments: &[ScalarValue],
-    ) -> Result<crate::SetRows, FunctionError> {
-        Err(FunctionError::MissingInput)
-    }
     /// Polymorphic calls can carry an anonymous result descriptor that
     /// cannot be reconstructed from the procedure OID.
     fn call_typed(&self, function: SessionFunction, arguments: &[ScalarValue], _result: &sql_types::SqlType)
         -> Result<ScalarValue, FunctionError> {
         self.call(function, arguments)
     }
-    fn call_set_typed(&self, function: SessionFunction, arguments: &[ScalarValue], _result: &sql_types::SqlType)
-        -> Result<crate::SetRows, FunctionError> {
-        self.call_set(function, arguments)
-    }
     fn call_set_in(
         &self,
-        function: SessionFunction,
-        arguments: &[ScalarValue],
-        result: &sql_types::SqlType,
+        _function: SessionFunction,
+        _arguments: &[ScalarValue],
+        _result: &sql_types::SqlType,
         _set: SetContext<'_>,
     ) -> Result<crate::SetRows, FunctionError> {
-        self.call_set_typed(function, arguments, result)
+        Err(FunctionError::MissingInput)
     }
     /// Live, non-dropped fields of a named row type in the execution snapshot.
     fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {

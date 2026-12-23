@@ -255,12 +255,12 @@ macro_rules! builtin_procedures {
             REGEXP_SUBSTR_TEXT_TEXT_INT4_INT4 = 6267: regexp_substr(TEXT, TEXT, INT4, INT4) -> TEXT, null Strict, Immutable, Always, scalar(regexp_search);
             REGEXP_SUBSTR_TEXT_TEXT_INT4_INT4_TEXT = 6268: regexp_substr(TEXT, TEXT, INT4, INT4, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(regexp_search);
             REGEXP_SUBSTR_TEXT_TEXT_INT4_INT4_TEXT_INT4 = 6269: regexp_substr(TEXT, TEXT, INT4, INT4, TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(regexp_search);
-            REGEXP_MATCH_TEXT_TEXT = 3396: regexp_match(TEXT, TEXT) -> TEXT_ARRAY, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RegexpMatch);
-            REGEXP_MATCH_TEXT_TEXT_TEXT = 3397: regexp_match(TEXT, TEXT, TEXT) -> TEXT_ARRAY, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RegexpMatch);
+            REGEXP_MATCH_TEXT_TEXT = 3396: regexp_match(TEXT, TEXT) -> TEXT_ARRAY, null Strict, Immutable, Always, scalar(regexp_match);
+            REGEXP_MATCH_TEXT_TEXT_TEXT = 3397: regexp_match(TEXT, TEXT, TEXT) -> TEXT_ARRAY, null Strict, Immutable, Always, scalar(regexp_match);
             REGEXP_MATCHES_TEXT_TEXT = 2763: regexp_matches(TEXT, TEXT) -> TEXT_ARRAY, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RegexpMatches);
             REGEXP_MATCHES_TEXT_TEXT_TEXT = 2764: regexp_matches(TEXT, TEXT, TEXT) -> TEXT_ARRAY, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RegexpMatches);
-            REGEXP_REPLACE_TEXT_TEXT_TEXT = 2284: regexp_replace(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RegexpReplace);
-            REGEXP_REPLACE_TEXT_TEXT_TEXT_TEXT = 2285: regexp_replace(TEXT, TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RegexpReplace);
+            REGEXP_REPLACE_TEXT_TEXT_TEXT = 2284: regexp_replace(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(regexp_replace);
+            REGEXP_REPLACE_TEXT_TEXT_TEXT_TEXT = 2285: regexp_replace(TEXT, TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(regexp_replace);
             DPOW = 232: dpow(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power), operator 965 "^";
             POW = 1346: pow(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power);
             POWER = 1368: power(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power);

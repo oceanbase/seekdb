@@ -201,7 +201,7 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let regex = if let Some(re) = cache.get().filter(|re| re.source == pattern) {
         re
     } else {
-        compiled = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
+        compiled = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }, call.input_collation()).map_err(Error::Function)?;
         cache.get_or_init(|| compiled.clone());
         &compiled
     };

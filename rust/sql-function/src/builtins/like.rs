@@ -17,8 +17,8 @@ use sql_types::{postgres::builtins::procedure::*, Oid};
 use std::borrow::Cow;
 use values::ScalarValue;
 
-fn utf8(bytes: &[u8]) -> Result<&str, Error> {
-    charset::decode_utf8(bytes).map_err(|_| Error::InvalidText)
+fn utf8(bytes: &[u8]) -> Result<Cow<'_, str>, Error> {
+    crate::call::decode_text(bytes, charset::TextCollation::C)
 }
 
 /// As in PG like_escape, convert an explicit ESCAPE to the internal backslash
@@ -27,7 +27,8 @@ fn normalize<'a>(pattern: &'a [u8], escape: &[u8], binary: bool) -> Result<Cow<'
     if escape == b"\\" {
         return Ok(Cow::Borrowed(pattern));
     }
-    if if binary { escape.len() > 1 } else { utf8(escape)?.chars().nth(1).is_some() } {
+    let too_long = if binary { escape.len() > 1 } else { utf8(escape)?.chars().nth(1).is_some() };
+    if too_long {
         let mut error = sql_error::Diagnostic::error(
             sql_error::SqlState::INVALID_ESCAPE_SEQUENCE,
             "invalid escape string",

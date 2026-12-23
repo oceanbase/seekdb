@@ -16,14 +16,14 @@
 use fancy_regex::{Captures, Regex, RegexBuilder};
 use sql_error::{Diagnostic, SqlState};
 
-fn invalid(reason: &str) -> Diagnostic {
+fn invalid(reason: &str) -> Box<Diagnostic> {
     Diagnostic::error(
         SqlState::INVALID_REGULAR_EXPRESSION,
         format!("invalid regular expression: {reason}"),
-    )
+    ).into()
 }
 
-fn complexity() -> Diagnostic {
+fn complexity() -> Box<Diagnostic> {
     invalid("regular expression is too complex")
 }
 
@@ -54,7 +54,92 @@ fn prefer(body: &mut String, begin: usize, lazy: bool) {
     }
 }
 
-fn translate(pattern: &str) -> Result<String, Diagnostic> {
+#[derive(Clone, Copy, PartialEq)]
+enum Syntax {
+    Advanced,
+    Basic,
+    Extended,
+    Literal,
+}
+
+// See PG's parse_re_flags and regc_lex.c:prefixes. Directors and embedded
+// options are processed once, before lexing any atoms or constraints.
+struct Options {
+    syntax: Syntax,
+    global: bool,
+    insensitive: bool,
+    expanded: bool,
+    dot_newline: bool,
+    multiline: bool,
+}
+
+impl Options {
+    fn apply(&mut self, flags: &str, embedded: bool) -> Result<(), Box<Diagnostic>> {
+        for flag in flags.chars() {
+            match flag {
+                'g' if !embedded => self.global = true,
+                'i' => self.insensitive = true,
+                'c' => self.insensitive = false,
+                'q' => self.syntax = Syntax::Literal,
+                'e' if embedded => self.syntax = Syntax::Extended,
+                // External e clears REG_ADVANCED, which includes REG_EXTENDED.
+                'b' | 'e' => self.syntax = Syntax::Basic,
+                'x' => self.expanded = true,
+                't' => self.expanded = false,
+                'n' | 'm' | 'p' | 's' | 'w' => {
+                    self.dot_newline = matches!(flag, 's' | 'w');
+                    self.multiline = matches!(flag, 'n' | 'm' | 'w');
+                }
+                _ if embedded => return Err(invalid("invalid embedded option")),
+                _ => return Err(Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE,
+                    format!("invalid regular expression option: \"{flag}\""),
+                ).into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn parse<'a>(mut source: &'a str, flags: &str) -> Result<(Self, &'a str), Box<Diagnostic>> {
+        let mut opt = Self {
+            syntax: Syntax::Advanced, global: false, insensitive: false,
+            expanded: false, dot_newline: true, multiline: false,
+        };
+        opt.apply(flags, false)?;
+        if opt.syntax == Syntax::Literal {
+            if opt.expanded || !opt.dot_newline || opt.multiline {
+                return Err(invalid("invalid argument to regex function"));
+            }
+        } else if let Some(rest) = source.strip_prefix("***=") {
+            opt.syntax = Syntax::Literal;
+            source = rest;
+        } else if let Some(rest) = source.strip_prefix("***:") {
+            opt.syntax = Syntax::Advanced;
+            source = rest;
+        } else if source.starts_with("***") {
+            return Err(invalid("quantifier operand invalid"));
+        }
+        if opt.syntax == Syntax::Advanced {
+            if let Some(rest) = source.strip_prefix("(?").filter(|s| s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)) {
+                let (options, body) = rest.split_once(')').ok_or_else(|| invalid("invalid embedded option"))?;
+                opt.apply(options, true)?;
+                source = body;
+            }
+        }
+        if opt.syntax == Syntax::Literal {
+            opt.expanded = false;
+            opt.multiline = false;
+            opt.dot_newline = true;
+        }
+        Ok((opt, source))
+    }
+}
+
+fn translate(pattern: &str, syntax: Syntax, unicode: bool) -> Result<String, Box<Diagnostic>> {
+    if syntax == Syntax::Literal {
+        return Ok(regex::escape(pattern));
+    }
+    let word = if unicode { r"[\p{Alphabetic}\p{Nd}_]" } else { "[[:word:]]" };
     let mut out = String::with_capacity(pattern.len());
     let mut input = pattern.chars().peekable();
     let mut class = false;
@@ -62,16 +147,49 @@ fn translate(pattern: &str) -> Result<String, Diagnostic> {
     let mut stack = Vec::new();
     let mut nullable = 0usize;
     while let Some(c) = input.next() {
+        let c = if syntax == Syntax::Basic && !class {
+            match c {
+                '(' | ')' | '{' | '}' | '+' | '?' | '|' => {
+                    out.push('\\');
+                    out.push(c);
+                    continue;
+                }
+                '\\' if matches!(input.peek(), Some('(' | ')' | '{' | '}')) => input.next().unwrap(),
+                _ => c,
+            }
+        } else {
+            c
+        };
         match c {
             '\\' => {
                 let Some(next) = input.next() else {
                     return Err(invalid("invalid escape \\ sequence"));
                 };
                 match next {
-                    'm' if !class => out.push_str(r"(?<!\w)(?=\w)"),
-                    'M' if !class => out.push_str(r"(?<=\w)(?!\w)"),
-                    'y' if !class => out.push_str(r"\b"),
-                    'Y' if !class => out.push_str(r"\B"),
+                    '1'..='9' if syntax == Syntax::Basic && !class => {
+                        out.push('\\');
+                        out.push(next);
+                    }
+                    _ if syntax != Syntax::Advanced => {
+                        out.push_str(&regex::escape(next.encode_utf8(&mut [0; 4])));
+                    }
+                    'm' if !class => out.push_str(&format!("(?<!{word})(?={word})")),
+                    'M' if !class => out.push_str(&format!("(?<={word})(?!{word})")),
+                    'y' if !class => out.push_str(&format!("(?:(?<!{word})(?={word})|(?<={word})(?!{word}))")),
+                    'Y' if !class => out.push_str(&format!("(?:(?<!{word})(?!{word})|(?<={word})(?={word}))")),
+                    'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
+                        let set = match next {
+                            'd' | 'D' if unicode => r"\p{Nd}",
+                            's' | 'S' if unicode => r"\p{White_Space}",
+                            'd' | 'D' => "[:digit:]",
+                            's' | 'S' => "[:space:]",
+                            _ => &word[1..word.len()-1],
+                        };
+                        out.push('[');
+                        if next.is_uppercase() { out.push('^'); }
+                        out.push_str(set);
+                        out.push(']');
+                    }
                     'b' => out.push_str(r"\x08"),
                     'B' => out.push_str(r"\\"),
                     'Z' if !class => out.push_str(r"\z"),
@@ -104,6 +222,22 @@ fn translate(pattern: &str) -> Result<String, Diagnostic> {
                         out.push('\\');
                         out.push(next);
                     }
+                }
+                continue;
+            }
+            '[' if class && input.peek() == Some(&':') => {
+                input.next();
+                let name: String = input.by_ref().take_while(|&ch| ch != ':').collect();
+                if input.next() != Some(']') { return Err(invalid("brackets [] not balanced")); }
+                match name.as_str() {
+                    "alpha" if unicode => out.push_str(r"\p{Alphabetic}"),
+                    "alnum" if unicode => out.push_str(r"\p{Alphabetic}\p{Nd}"),
+                    "word" if unicode => out.push_str(r"\p{Alphabetic}\p{Nd}_"),
+                    "digit" if unicode => out.push_str(r"\p{Nd}"),
+                    "lower" if unicode => out.push_str(r"\p{Lowercase}"),
+                    "upper" if unicode => out.push_str(r"\p{Uppercase}"),
+                    "space" if unicode => out.push_str(r"\p{White_Space}"),
+                    _ => out.push_str(&format!("[:{name}:]")),
                 }
                 continue;
             }
@@ -251,47 +385,26 @@ fn empty_candidates(pattern: &str) -> Option<String> {
 }
 
 impl Pattern {
-    pub(crate) fn compile(source: &str, flags: &str) -> Result<Self, Diagnostic> {
-        let mut global = false;
-        let mut literal = false;
-        let mut insensitive = false;
-        let mut dot_newline = true;
-        let mut multiline = false;
-        let mut expanded = false;
-        for flag in flags.chars() {
-            match flag {
-                'g' => global = true,
-                'i' => insensitive = true,
-                'c' => insensitive = false,
-                'q' => literal = true,
-                'x' => expanded = true,
-                't' => expanded = false,
-                'n' | 'm' | 'p' | 's' | 'w' => {
-                    dot_newline = matches!(flag, 's' | 'w');
-                    multiline = matches!(flag, 'n' | 'm' | 'w');
-                }
-                _ => {
-                    return Err(Diagnostic::error(
-                        SqlState::INVALID_PARAMETER_VALUE,
-                        format!("invalid regular expression option: \"{flag}\""),
-                    ))
-                }
-            }
-        }
-        let pattern = if literal {
-            regex::escape(source)
-        } else {
-            translate(source)?
-        };
+    pub(crate) fn compile(source: &str, flags: &str, collation: Option<sql_types::Oid>) -> Result<Self, Box<Diagnostic>> {
+        let (options, body) = Options::parse(source, flags)?;
+        let Options { syntax, global, insensitive, expanded, dot_newline, multiline } = options;
+        let pattern = translate(body, syntax, collation == Some(sql_types::Oid::UNICODE_FAST_COLLATION))?;
         let build = |p: &str| {
             RegexBuilder::new(p)
                 .case_insensitive(insensitive)
                 .dot_matches_new_line(dot_newline)
                 .multi_line(multiline)
-                .ignore_whitespace(expanded && !literal)
+                .ignore_whitespace(expanded)
                 .backtrack_limit(1_000_000)
                 .build()
-                .map_err(|_| invalid("invalid regular expression"))
+                .map_err(|error| match error {
+                    fancy_regex::Error::ParseError(_, fancy_regex::ParseError::InvalidBackref) =>
+                        invalid("invalid backreference number"),
+                    fancy_regex::Error::CompileError(cause)
+                        if matches!(*cause, fancy_regex::CompileError::InvalidBackref(_)) =>
+                        invalid("invalid backreference number"),
+                    _ => invalid("invalid regular expression"),
+                })
         };
         let expression = build(&pattern)?;
         // A single enclosing capture retains the same group numbers in
@@ -312,7 +425,7 @@ impl Pattern {
                 .case_insensitive(insensitive)
                 .dot_matches_new_line(dot_newline)
                 .multi_line(multiline)
-                .ignore_whitespace(expanded && !literal)
+                .ignore_whitespace(expanded)
                 .build()
                 .ok()
         });
@@ -329,7 +442,7 @@ impl Pattern {
         if self.candidate.is_some() {
             return Ok(self.captures(input, 0)?.is_some());
         }
-        self.expression.is_match(input).map_err(|_| complexity())
+        self.expression.is_match(input).map_err(|_| *complexity())
     }
 
     pub(crate) fn captures<'a>(
@@ -340,7 +453,7 @@ impl Pattern {
         let mut result = self
             .expression
             .captures_from_pos(input, start)
-            .map_err(|_| complexity())?;
+            .map_err(|_| *complexity())?;
         let Some(mut best) = result.as_ref().and_then(|c| c.get(0)) else {
             return Ok(None);
         };
@@ -361,7 +474,7 @@ impl Pattern {
         for branch in &self.alternatives {
             if let Some(captures) = branch
                 .captures_from_pos(input, start)
-                .map_err(|_| complexity())?
+                .map_err(|_| *complexity())?
             {
                 let hit = captures.get(0).unwrap();
                 if hit.start() == best.start() && hit.end() > best.end() {
@@ -418,8 +531,9 @@ pub fn regexp_matches(
     pattern: &str,
     flags: &str,
     set: bool,
+    collation: Option<sql_types::Oid>,
 ) -> Result<Vec<Vec<Option<String>>>, Diagnostic> {
-    let re = Pattern::compile(pattern, flags)?;
+    let re = Pattern::compile(pattern, flags, collation).map_err(|e| *e)?;
     if re.global && !set {
         let mut report = Diagnostic::error(
             SqlState::INVALID_PARAMETER_VALUE,
@@ -465,7 +579,9 @@ pub fn regexp_prefix(pattern: &str) -> Option<(String, bool)> {
             _ => false,
         }
     }
-    let tree = Expr::parse_tree(&translate(pattern).ok()?).ok()?;
+    let (options, body) = Options::parse(pattern, "").ok()?;
+    if options.insensitive || options.expanded || options.multiline { return None; }
+    let tree = Expr::parse_tree(&translate(body, options.syntax, false).ok()?).ok()?;
     let Expr::Concat(parts) = &tree.expr else {
         return None;
     };
@@ -522,19 +638,19 @@ fn flags(call: &FunctionCall<'_>, index: usize) -> Result<String, FunctionError>
     }
 }
 
-fn compile(source: &str, flags: &str, name: &str) -> Result<Pattern, Diagnostic> {
-    let pattern = Pattern::compile(source, flags)?;
+fn compile(source: &str, flags: &str, name: &str, collation: Option<sql_types::Oid>) -> Result<Pattern, Box<Diagnostic>> {
+    let pattern = Pattern::compile(source, flags, collation)?;
     if pattern.global {
         return Err(Diagnostic::error(
             SqlState::INVALID_PARAMETER_VALUE,
             format!("{name}() does not support the \"global\" option"),
-        ));
+        ).into());
     }
     Ok(pattern)
 }
 
 pub(crate) fn regexp_like(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let pattern = compile(&call.text(1)?, &flags(call, 2)?, "regexp_like").map_err(report)?;
+    let pattern = compile(&call.text(1)?, &flags(call, 2)?, "regexp_like", call.input_collation()).map_err(FunctionError::Function)?;
     Ok(ScalarValue::boolean(
         pattern.is_match(&call.text(0)?).map_err(report)?,
     ))
@@ -542,7 +658,7 @@ pub(crate) fn regexp_like(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 
 pub(crate) fn regexp_count(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let start = number(call, 2, "start", 1, 1..)?;
-    let pattern = compile(&call.text(1)?, &flags(call, 3)?, "regexp_count").map_err(report)?;
+    let pattern = compile(&call.text(1)?, &flags(call, 3)?, "regexp_count", call.input_collation()).map_err(FunctionError::Function)?;
     let mut count = 0;
     pattern
         .visit(&call.text(0)?, start, 0, |_| count += 1)
@@ -562,7 +678,7 @@ pub(crate) fn regexp_search(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     } else {
         "regexp_substr"
     };
-    let pattern = compile(&call.text(1)?, &flags(call, option)?, name).map_err(report)?;
+    let pattern = compile(&call.text(1)?, &flags(call, option)?, name, call.input_collation()).map_err(FunctionError::Function)?;
     let input = call.text(0)?;
     let mut matched = None;
     pattern
@@ -583,10 +699,35 @@ pub(crate) fn regexp_search(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     }
 }
 
+pub(crate) fn regexp_match(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let groups = regexp_matches(&call.text(0)?, &call.text(1)?, &flags(call, 2)?, false, call.input_collation()).map_err(report)?;
+    match groups.into_iter().next() {
+        Some(parts) => call.text_result(&sql_types::postgres::Array::vector(1, parts).to_string()),
+        None => Ok(ScalarValue::NULL),
+    }
+}
+
+pub(crate) fn regexp_replace(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let flags = flags(call, 3)?;
+    let re = Pattern::compile(&call.text(1)?, &flags, call.input_collation()).map_err(|mut error| {
+        if flags.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            error.hint = Some("If you meant to use regexp_replace() with a start parameter, cast the fourth argument to integer explicitly.".into());
+        }
+        FunctionError::Function(error)
+    })?;
+    let input = call.value(0)?;
+    if input.is_native_text() {
+        let raw = input.as_bytes()?.ok_or(FunctionError::InvalidProgram)?;
+        return super::extended::replace_native_text(raw, &re, &call.text(2)?).map_err(report);
+    }
+    let result = super::extended::replace_matches(&call.text(0)?, &re, &call.text(2)?, 1, usize::from(!re.global)).map_err(report)?;
+    call.text_result(&result)
+}
+
 pub(crate) fn replace_at(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let start = number(call, 3, "start", 1, 1..)?;
     let occurrence = number(call, 4, "n", 1, 0..)?;
-    let re = Pattern::compile(&call.text(1)?, &flags(call, 5)?).map_err(report)?;
+    let re = Pattern::compile(&call.text(1)?, &flags(call, 5)?, call.input_collation()).map_err(FunctionError::Function)?;
     let result =
         super::extended::replace_matches(&call.text(0)?, &re, &call.text(2)?, start, occurrence)
             .map_err(report)?;
@@ -598,13 +739,14 @@ pub fn regexp_split(
     pattern: &str,
     flags: &str,
     table: bool,
+    collation: Option<sql_types::Oid>,
 ) -> Result<Vec<String>, Diagnostic> {
     let name = if table {
         "regexp_split_to_table"
     } else {
         "regexp_split_to_array"
     };
-    let re = compile(pattern, flags, name)?;
+    let re = compile(pattern, flags, name, collation).map_err(|e| *e)?;
     let mut parts = Vec::new();
     let mut end = 0;
     re.visit(input, 1, 0, |captures| {
@@ -625,7 +767,7 @@ pub fn regexp_split(
 
 pub(crate) fn split_array(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let parts =
-        regexp_split(&call.text(0)?, &call.text(1)?, &flags(call, 2)?, false).map_err(report)?;
+        regexp_split(&call.text(0)?, &call.text(1)?, &flags(call, 2)?, false, call.input_collation()).map_err(report)?;
     let array = sql_types::postgres::Array::vector(1, parts.into_iter().map(Some).collect());
     call.text_result(&array.to_string())
 }
@@ -721,7 +863,7 @@ pub(crate) fn similar_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, 
 
 fn similar_extract(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let source = similar_pattern(&call.text(1)?, &call.text(2)?)?;
-    let re = Pattern::compile(&source, "").map_err(report)?;
+    let re = Pattern::compile(&source, "", call.input_collation()).map_err(FunctionError::Function)?;
     let input = call.text(0)?;
     let found = re
         .captures(&input, 0)

@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT 'É' COLLATE pg_unicode_fast ILIKE 'é' AS folded, 'É' COLLATE "C" ILIKE 'é' AS ascii, 'İ' COLLATE pg_unicode_fast ILIKE '_' AS expanded;
+SELECT substring('é' COLLATE pg_unicode_fast FROM '[[:alpha:]]') AS letter, substring('ab' FROM '\x0061') AS hex;
+SELECT substring('aaab' FROM '(?b)a\{2\}') AS basic, substring('ab' FROM '(?e)(a|ab)') AS extended;
+SELECT regexp_like('aa','a+','b') AS basic, regexp_like('aa','a+','e') AS external, regexp_like('aa','(?e)a+') AS embedded;
+SELECT initcap('élÈVE' COLLATE pg_unicode_fast) AS title, initcap('ΟΣ' COLLATE pg_unicode_fast) AS greek;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT random() IN (1, 4, 8.0);
+EXPLAIN (VERBOSE, COSTS OFF) SELECT random()::int IN (1, 4, 8.0);
+SELECT regexp_matches('中' COLLATE pg_unicode_fast, '\w') AS unicode_word;
+SELECT regexp_split_to_table('a٢b' COLLATE pg_unicode_fast, '\d') AS part;
+--error 2201B
+SELECT regexp_like('aa', '\(a\)\1');

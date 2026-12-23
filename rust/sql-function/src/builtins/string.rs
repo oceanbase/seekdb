@@ -269,7 +269,7 @@ pub(crate) fn text_position(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
 
 pub(crate) fn regex_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let error = |e| FunctionError::Function(Box::new(e));
-    let re = super::regexp::Pattern::compile(&call.text(1)?, "").map_err(error)?;
+    let re = super::regexp::Pattern::compile(&call.text(1)?, "", call.input_collation()).map_err(FunctionError::Function)?;
     let input = call.text(0)?;
     let hit = re.captures(&input, 0).map_err(error)?.and_then(|c| c.get(usize::from(c.len() > 1)));
     hit.map_or(Ok(ScalarValue::NULL), |m| call.text_result(m.as_str()))

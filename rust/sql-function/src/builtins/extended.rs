@@ -241,21 +241,6 @@ fn json_field(
 
 /// PostgreSQL expands \& and \1 through \9 in replacement strings.
 /// Literal dollar signs have no special meaning here.
-pub fn regexp_replace(
-    input: &str,
-    pattern: &str,
-    replacement: &str,
-    flags: &str,
-) -> Result<String, sql_error::Diagnostic> {
-    let re = super::regexp::Pattern::compile(pattern, flags).map_err(|mut error| {
-        if flags.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-            error.hint = Some("If you meant to use regexp_replace() with a start parameter, cast the fourth argument to integer explicitly.".into());
-        }
-        error
-    })?;
-    replace_matches(input, &re, replacement, 1, usize::from(!re.global))
-}
-
 pub(super) fn replace_matches(
     input: &str, re: &super::regexp::Pattern, replacement: &str, start: usize, occurrence: usize,
 ) -> Result<String, sql_error::Diagnostic> {
@@ -271,10 +256,9 @@ pub(super) fn replace_matches(
 /// PostgreSQL matches wide characters but copies captures from the
 /// original byte ranges. An extension can supply a noncanonical sequence
 /// which does not round-trip through Unicode.
-pub fn replace_native_text(
-    raw: &[u8], pattern: &str, replacement: &str, flags: &str,
+pub(super) fn replace_native_text(
+    raw: &[u8], re: &super::regexp::Pattern, replacement: &str,
 ) -> Result<ScalarValue, sql_error::Diagnostic> {
-    let re = super::regexp::Pattern::compile(pattern, flags)?;
     let mut source = raw;
     let mut text = String::new();
     let mut offsets = vec![0];
@@ -290,7 +274,7 @@ pub fn replace_native_text(
         offsets.resize(text.len() + 1, raw.len() - rest.len());
     }
     let mut result = Vec::new();
-    let last = replace_into(&text, &re, replacement, 1, usize::from(!re.global), |part| {
+    let last = replace_into(&text, re, replacement, 1, usize::from(!re.global), |part| {
         match part {
             Piece::Source(begin, end) => result.extend_from_slice(&raw[offsets[begin]..offsets[end]]),
             Piece::Literal(ch) => result.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),

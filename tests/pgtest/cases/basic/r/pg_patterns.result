@@ -1,0 +1,21 @@
+folded	ascii	expanded
+t	f	f
+letter	hex
+é	a
+basic	extended
+aa	ab
+basic	external	embedded
+f	f	t
+title	greek
+Élève	Ος
+QUERY PLAN
+Result
+  Output: (random() = ANY ('{1,4,8}'::double precision[]))
+QUERY PLAN
+Result
+  Output: (((random())::integer)::numeric = ANY ('{1,4,8.0}'::numeric[]))
+unicode_word
+{中}
+part
+a
+b
