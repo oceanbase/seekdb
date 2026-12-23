@@ -60,7 +60,7 @@ DELETE FROM events WHERE id=3;
 --enable_command_tag ONCE
 DELETE FROM events WHERE id=3;
 SELECT id FROM events ORDER BY id;
-SET autocommit=0;
+SET @@session.autocommit=0;
 SET SESSION TRANSACTION READ ONLY;
 --error 25006
 DELETE FROM events WHERE id=2;
@@ -75,7 +75,7 @@ SHOW default_transaction_read_only;
 SET SESSION TRANSACTION READ WRITE;
 CREATE TABLE allowed(id BIGINT PRIMARY KEY);
 
-SET autocommit=1;
+SET @@session.autocommit=1;
 DROP TABLE events;
 DROP TABLE allowed;
 BEGIN TRANSACTION READ ONLY;

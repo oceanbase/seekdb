@@ -1,0 +1,23 @@
+--disable_query_log
+SELECT count(*) AS hidden FROM pg_settings
+WHERE name IN ('character_set_client', 'character_set_connection', 'character_set_database',
+               'character_set_filesystem', 'character_set_results', 'character_set_server',
+               'character_set_system', 'ncharacter_set_connection', 'collation_connection',
+               'collation_database', 'collation_server', 'default_collation_for_utf8mb4',
+               'autocommit', 'version', 'version_comment', 'is_superuser', 'role', 'session_authorization');
+SELECT name FROM pg_show_all_settings()
+WHERE name IN ('role', 'is_superuser', 'session_authorization', 'version', 'autocommit', 'server_encoding');
+SHOW role;
+SELECT current_setting('is_superuser') AS superuser_status, current_setting('session_authorization') AS login;
+--error 42704
+SHOW version_comment;
+--error 42704
+SET autocommit=0;
+--error 42704
+SELECT set_config('character_set_client','latin1',false);
+SELECT current_setting('autocommit', true) IS NULL AS unavailable;
+SET @@session.autocommit=0;
+SELECT @@autocommit AS automatic;
+SET @@session.autocommit=1;
+SELECT @@autocommit AS automatic;
+SHOW VARIABLES LIKE 'character_set_client';

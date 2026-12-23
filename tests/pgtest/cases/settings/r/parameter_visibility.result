@@ -1,0 +1,16 @@
+hidden
+0
+name
+server_encoding
+role
+none
+superuser_status	login
+on	root
+unavailable
+t
+automatic
+0
+automatic
+1
+Variable_name	Value
+character_set_client	utf8mb4

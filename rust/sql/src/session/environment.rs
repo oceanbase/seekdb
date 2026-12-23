@@ -88,8 +88,34 @@ impl Session {
         Ok(Some(name))
     }
 
+    // MySQL system variables use @@ and SHOW VARIABLES. They share storage
+    // with session parameters but do not participate in the PG GUC interface.
+    fn is_parameter(key: &Key) -> bool {
+        use Key::*;
+        !matches!(key,
+            Autocommit | CharacterSetClient | CharacterSetConnection | CharacterSetDatabase |
+            CharacterSetFilesystem | CharacterSetResults | CharacterSetServer | CharacterSetSystem |
+            CollationConnection | CollationDatabase | CollationServer | DefaultCollationForUtf8mb4 |
+            NcharacterSetConnection | Version | VersionComment)
+    }
+
+    pub(super) fn parameter_key(name: &[u8]) -> Option<Key> {
+        Key::named(name).filter(Self::is_parameter)
+    }
+
+    fn listed_parameters() -> impl Iterator<Item = Key> {
+        // Identity parameters can be queried individually and reported on login.
+        Key::all().filter(Self::is_parameter).filter(|key| {
+            !matches!(key, Key::Role | Key::SessionAuthorization | Key::IsSuperuser)
+        })
+    }
+
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {
-        let key = Key::named(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
+        let key = Self::parameter_key(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
+        Self::require_session_key(key)
+    }
+
+    pub(super) fn require_session_key(key: Key) -> error::Result<Key> {
         if !key.session() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::CANT_CHANGE_RUNTIME_PARAM,
@@ -138,7 +164,7 @@ impl Session {
         use system_view::text;
         use values::ScalarValue;
         let snapshot = config.snapshot();
-        Key::all()
+        Self::listed_parameters()
             .map(|key| {
                 let value = Self::effective_parameter(key, &snapshot.effective, settings, owner);
                 let reset = if key.session() {
@@ -181,7 +207,7 @@ impl Session {
                 [b"name".as_slice(), b"setting", b"description"]
                     .map(|n| column(n, Oid::TEXT))
                     .into(),
-                Key::all()
+                Self::listed_parameters()
                     .map(|key| vec![text(key.name()), text(show(key)), text(key.description())])
                     .collect(),
             ));
@@ -190,7 +216,7 @@ impl Session {
             let value = self.settings.custom(label).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
             return Ok((vec![column(label.as_bytes(), Oid::TEXT)], vec![vec![text(value)]]));
         }
-        let key = Key::named(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
+        let key = Self::parameter_key(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
         Ok((
             vec![column(key.name().as_bytes(), Oid::TEXT)],
             vec![vec![text(show(key))]],

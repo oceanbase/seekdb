@@ -1254,7 +1254,7 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (CurrentSetting, [name, ..]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
-                let Some(key) = Key::named(name) else {
+                let Some(key) = Session::parameter_key(name) else {
                     let pending = self.pending().borrow();
                     let settings = pending.as_deref().unwrap_or(&self.session.settings);
                     if let Some(value) = std::str::from_utf8(name).ok().and_then(|n| settings.custom(n)) {

@@ -1620,7 +1620,8 @@ impl Session {
     }
 
     fn set_session(&mut self, variable: VariableAssignment<'_>) -> error::Result<()> {
-        let key = Self::session_key(variable.name)?;
+        let key = Key::named(variable.name).ok_or_else(|| crate::diagnostic::unknown_variable(variable.name))?;
+        let key = Self::require_session_key(key)?;
         let snapshot = self.config.snapshot();
         let value = self.setting_input(variable.value, &snapshot.effective)?
             .map(|input| input.parse(key)).transpose().map_err(crate::diagnostic::configuration)?;
