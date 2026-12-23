@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{ActionDetail, Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath};
+use super::{
+    ActionDetail, Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath,
+};
 use serde_json::{json, Value};
 use sql_types::postgres::identifier::quote;
 
@@ -306,15 +308,25 @@ impl Plan {
             match &step.op {
                 Operator::Modification(action) => {
                     for leaf in &action.targets {
-                        let schema = leaf.schema.clone().map(|s| format!("{}.", quote(s))).unwrap_or_default();
-                        lines.push(format!("{detail}{} on {schema}{} {}", action.operation,
-                            quote(leaf.name.clone()), quote(leaf.alias.clone())));
+                        let schema = leaf
+                            .schema
+                            .clone()
+                            .map(|s| format!("{}.", quote(s)))
+                            .unwrap_or_default();
+                        lines.push(format!(
+                            "{detail}{} on {schema}{} {}",
+                            action.operation,
+                            quote(leaf.name.clone()),
+                            quote(leaf.alias.clone())
+                        ));
                     }
                     for field in &action.details {
                         let value = match field {
                             ActionDetail::Text(key, text) => format!("{key}: {text}"),
                             ActionDetail::Removed(_, 0) => continue,
-                            ActionDetail::Count(key, n) | ActionDetail::Removed(key, n) => format!("{key}: {n}"),
+                            ActionDetail::Count(key, n) | ActionDetail::Removed(key, n) => {
+                                format!("{key}: {n}")
+                            }
                             ActionDetail::Arbiters(names) => {
                                 let names = names.iter().cloned().map(quote).collect::<Vec<_>>();
                                 format!("Conflict Arbiter Indexes: {}", names.join(", "))
@@ -323,9 +335,12 @@ impl Plan {
                         lines.push(format!("{detail}{value}"));
                     }
                     if let Some(counts) = action.tuples {
-                        let values = ["inserted", "updated", "deleted", "skipped"].into_iter()
-                            .zip(counts).filter(|(_, n)| *n != 0)
-                            .map(|(key, n)| format!("{key}={n}")).collect::<Vec<_>>();
+                        let values = ["inserted", "updated", "deleted", "skipped"]
+                            .into_iter()
+                            .zip(counts)
+                            .filter(|(_, n)| *n != 0)
+                            .map(|(key, n)| format!("{key}={n}"))
+                            .collect::<Vec<_>>();
                         if !values.is_empty() {
                             lines.push(format!("{detail}Tuples: {}", values.join(" ")));
                         }
@@ -631,8 +646,14 @@ impl Plan {
                     plan["Alias"] = json!(action.alias.as_ref().unwrap_or(&action.relation));
                     plan["Disabled"] = json!(false);
                     if let Some(counts) = action.tuples {
-                        for (key, n) in ["Tuples Inserted", "Tuples Updated", "Tuples Deleted", "Tuples Skipped"]
-                            .into_iter().zip(counts)
+                        for (key, n) in [
+                            "Tuples Inserted",
+                            "Tuples Updated",
+                            "Tuples Deleted",
+                            "Tuples Skipped",
+                        ]
+                        .into_iter()
+                        .zip(counts)
                         {
                             plan[key] = json!(n);
                         }
@@ -641,19 +662,30 @@ impl Plan {
                         plan["Shared Read Blocks"] = json!(reads);
                     }
                     if !action.targets.is_empty() {
-                        plan["Target Tables"] = Value::Array(action.targets.iter().map(|leaf| {
-                            let mut target = json!({"Relation Name":leaf.name, "Alias":leaf.alias});
-                            if let Some(schema) = &leaf.schema {
-                                target["Schema"] = json!(schema);
-                            }
-                            target
-                        }).collect());
+                        plan["Target Tables"] = Value::Array(
+                            action
+                                .targets
+                                .iter()
+                                .map(|leaf| {
+                                    let mut target =
+                                        json!({"Relation Name":leaf.name, "Alias":leaf.alias});
+                                    if let Some(schema) = &leaf.schema {
+                                        target["Schema"] = json!(schema);
+                                    }
+                                    target
+                                })
+                                .collect(),
+                        );
                     }
                     for field in &action.details {
                         match field {
                             ActionDetail::Text(key, text) => plan[*key] = json!(text),
-                            ActionDetail::Count(key, n) | ActionDetail::Removed(key, n) => plan[*key] = json!(n),
-                            ActionDetail::Arbiters(names) => plan["Conflict Arbiter Indexes"] = json!(names),
+                            ActionDetail::Count(key, n) | ActionDetail::Removed(key, n) => {
+                                plan[*key] = json!(n)
+                            }
+                            ActionDetail::Arbiters(names) => {
+                                plan["Conflict Arbiter Indexes"] = json!(names)
+                            }
                         }
                     }
                 }
@@ -961,11 +993,12 @@ impl Plan {
                         plan["Actual Startup Time"] = json!(startup);
                         plan["Actual Total Time"] = json!(total);
                     }
-                    plan["Actual Rows"] = if matches!(step.op, Operator::Modification(_)) && rows.fract() == 0.0 {
-                        json!(rows as u64)
-                    } else {
-                        json!(rows)
-                    };
+                    plan["Actual Rows"] =
+                        if matches!(step.op, Operator::Modification(_)) && rows.fract() == 0.0 {
+                            json!(rows as u64)
+                        } else {
+                            json!(rows)
+                        };
                     plan["Actual Loops"] = json!(loops);
                     if let Some(n) = removed {
                         plan["Rows Removed by Filter"] = json!(n);

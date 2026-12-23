@@ -985,6 +985,13 @@ pub(super) enum Runtime<T = u64> {
 }
 
 impl Runtime {
+    pub(super) fn nanos([startup, total]: [std::time::Duration; 2]) -> Option<[u64; 2]> {
+        Some([
+            startup.as_nanos().try_into().ok()?,
+            total.as_nanos().try_into().ok()?,
+        ])
+    }
+
     pub(super) fn observed(loops: u64, rows: u64, removed: Option<u64>) -> Self {
         if loops == 0 {
             Self::NeverExecuted
@@ -1159,10 +1166,6 @@ impl Plan {
         Id(steps.len() - 1)
     }
 
-    pub(in crate::session) fn modification(action: super::mutation::Modification) -> Self {
-        action.into_single().finish()
-    }
-
     pub(super) fn write_action(
         action: Action,
         inputs: Vec<(Role, Plan)>,
@@ -1171,22 +1174,36 @@ impl Plan {
         runtime: Runtime,
     ) -> Self {
         let mut plan = Self { steps: Vec::new() };
-        let mut children: Vec<_> = inputs.into_iter().map(|(role, input)| Edge {
-            child: input.append(&mut plan.steps),
-            role,
-        }).collect();
+        let mut children: Vec<_> = inputs
+            .into_iter()
+            .map(|(role, input)| Edge {
+                child: input.append(&mut plan.steps),
+                role,
+            })
+            .collect();
         if let Some(returning) = returning {
             returning.append(&mut plan.steps);
             let projection = plan.steps.pop().expect("RETURNING projection");
             output = projection.output;
             children.extend(projection.children);
         }
-        plan.step(Operator::Modification(Box::new(action)), children, output, runtime);
+        plan.step(
+            Operator::Modification(Box::new(action)),
+            children,
+            output,
+            runtime,
+        );
         plan
     }
 
     pub(super) fn inline_input(&self) -> bool {
-        matches!(self.steps.last().map(|s| s.children.as_slice()), Some([Edge { role: Role::WriteInput, .. }]))
+        matches!(
+            self.steps.last().map(|s| s.children.as_slice()),
+            Some([Edge {
+                role: Role::WriteInput,
+                ..
+            }])
+        )
     }
 
     pub(in crate::session) fn with_definitions(self, definitions: Vec<(String, Self)>) -> Self {
@@ -1685,9 +1702,7 @@ impl<'a> Description<'a> {
                                 rows: s.rows,
                                 loops: s.loops,
                                 removed: removed.filter(|_| !step.filter.is_empty()),
-                                timing: s.elapsed().and_then(|(startup, total)| {
-                                    Some([startup.as_nanos().try_into().ok()?, total.as_nanos().try_into().ok()?])
-                                }),
+                                timing: s.elapsed().and_then(|times| Runtime::nanos(times.into())),
                             }
                         }
                         Some(_) => Runtime::NeverExecuted,

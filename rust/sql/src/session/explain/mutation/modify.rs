@@ -14,7 +14,10 @@
 
 //! The write operation owns the input rows. The arbiter and the actual
 //! RETURNING projection report their outcomes independently of that input.
-use super::super::{physical::{Action, ActionDetail, Leaf, Role, Runtime}, Plan};
+use super::super::{
+    physical::{Action, ActionDetail, Leaf, Role, Runtime},
+    Plan,
+};
 use super::*;
 use crate::write::InsertStats;
 
@@ -1104,40 +1107,29 @@ impl Modification {
 
     // A rewrite may run several actions, so never charge that whole interval
     // to a single product or to the replaced original.
-    pub(in crate::session) fn completed(mut self, elapsed: Option<[std::time::Duration; 2]>) -> Self {
+    pub(in crate::session) fn completed(
+        mut self,
+        elapsed: Option<[std::time::Duration; 2]>,
+    ) -> Self {
         if self.original.is_some() && self.products.is_empty() && self.replacement.is_none() {
             if let Some(outcome) = &mut self.measured {
-                outcome.elapsed = elapsed.and_then(|[a, b]| Some([a.as_nanos().try_into().ok()?, b.as_nanos().try_into().ok()?]));
+                outcome.elapsed = elapsed.and_then(Runtime::nanos);
             }
         }
         self
     }
 
-    pub(in crate::session) fn analyzed(
+    pub(in crate::session) fn plans(
         self,
-        definitions: Vec<(String, super::super::Plan)>,
-        json: bool,
-        summary: Option<&super::super::Summary>,
-    ) -> Result<QueryRows> {
+        definitions: Vec<(String, Plan)>,
+    ) -> super::super::WritePlans {
+        use super::super::WritePlans;
         if definitions.is_empty() && (self.original.is_none() || !self.products.is_empty()) {
             let mut plans = Vec::new();
             self.ordered(&mut plans);
-            return super::super::rewritten(plans, json);
+            return WritePlans::Rewritten(plans);
         }
-        let inline = definitions.is_empty() && self.replacement.is_none();
-        let plan = Plan::modification(self).with_definitions(definitions);
-        if json && inline && summary.is_none() && plan.inline_input() {
-            return super::super::json_plan::inline(plan.json());
-        }
-        plan.analyzed(json, None, summary)
-    }
-
-    pub(super) fn with_definitions(
-        self,
-        definitions: Vec<(String, Plan)>,
-        json: bool,
-    ) -> Result<QueryRows> {
-        self.analyzed(definitions, json, None)
+        WritePlans::Single(Plan::modification(self).with_definitions(definitions))
     }
 
     fn conflict_probes(
@@ -1352,17 +1344,10 @@ impl Modification {
         Ok(())
     }
 
-    // Nested commands can have a single unconditional replacement. Its
-    // target and input are the root seen by the enclosing CTE.
-    pub(in crate::session::explain) fn into_single(mut self) -> Self {
-        while self.original.is_none() && self.replacement.is_none() && self.products.len() == 1 {
-            self = self.products.pop().unwrap();
-        }
-        self
-    }
-
     fn ordered(mut self, plans: &mut Vec<Plan>) {
-        let after = self.products.split_off(self.original.unwrap_or(self.products.len()));
+        let after = self
+            .products
+            .split_off(self.original.unwrap_or(self.products.len()));
         for product in std::mem::take(&mut self.products) {
             product.ordered(plans);
         }
@@ -1374,7 +1359,7 @@ impl Modification {
         }
     }
 
-    pub(in crate::session::explain) fn finish(self) -> Plan {
+    fn finish(self) -> Plan {
         if let Some(plan) = self.replacement {
             return plan;
         }
@@ -1394,19 +1379,31 @@ impl Modification {
             }
         }
         if let Some(info) = self.conflict {
-            details.push(ActionDetail::Text("Conflict Resolution", info.action.into()));
+            details.push(ActionDetail::Text(
+                "Conflict Resolution",
+                info.action.into(),
+            ));
             if !info.arbiters.is_empty() {
                 details.push(ActionDetail::Arbiters(info.arbiters));
             }
             if let Some(filter) = info.filter {
                 details.push(ActionDetail::Text("Conflict Filter", filter));
                 if let Some(outcome) = &self.measured {
-                    details.push(ActionDetail::Removed("Rows Removed by Conflict Filter", outcome.stats.rejected));
+                    details.push(ActionDetail::Removed(
+                        "Rows Removed by Conflict Filter",
+                        outcome.stats.rejected,
+                    ));
                 }
             }
             if let Some(outcome) = &self.measured {
-                details.push(ActionDetail::Count("Tuples Inserted", outcome.stats.inserted));
-                details.push(ActionDetail::Count("Conflicting Tuples", outcome.stats.conflicts));
+                details.push(ActionDetail::Count(
+                    "Tuples Inserted",
+                    outcome.stats.inserted,
+                ));
+                details.push(ActionDetail::Count(
+                    "Conflicting Tuples",
+                    outcome.stats.conflicts,
+                ));
             }
         }
         let action = Action {
@@ -1431,19 +1428,44 @@ impl Modification {
         };
         // Initializers precede the source, per-row probes follow it. RETURNING
         // supplies the output slots and the final group of attached plans.
-        let (inputs, probes): (Vec<_>, Vec<_>) = self.probes.into_iter()
-            .partition(|(name, _)| name.is_init());
-        let mut children: Vec<_> = inputs.into_iter().map(|(n, p)| (Role::Attached(n), p)).collect();
+        let mut children = Vec::with_capacity(self.probes.len() + self.sources.len().max(1));
+        let mut probes = Vec::new();
+        for (name, plan) in self.probes {
+            let inputs = if name.is_init() {
+                &mut children
+            } else {
+                &mut probes
+            };
+            inputs.push((Role::Attached(name), plan));
+        }
         if self.sources.is_empty() {
             let stats = self.measured.map(|o| o.stats);
-            children.push((Role::WriteInput, Plan::write_values(self.multiple, self.assignments, stats)));
+            children.push((
+                Role::WriteInput,
+                Plan::write_values(self.multiple, self.assignments, stats),
+            ));
         } else {
             let single = self.sources.len() == 1;
-            children.extend(self.sources.into_iter().map(|p| {
-                (if single { Role::Outer } else { Role::Member }, p)
-            }));
+            children.extend(
+                self.sources
+                    .into_iter()
+                    .map(|p| (if single { Role::Outer } else { Role::Member }, p)),
+            );
         }
-        children.extend(probes.into_iter().map(|(n, p)| (Role::Attached(n), p)));
+        children.extend(probes);
         Plan::write_action(action, children, self.returning, self.output, runtime)
+    }
+}
+
+impl Plan {
+    // A single unconditional replacement supplies the root seen by the enclosing CTE.
+    pub(in crate::session) fn modification(mut action: Modification) -> Self {
+        while action.original.is_none()
+            && action.replacement.is_none()
+            && action.products.len() == 1
+        {
+            action = action.products.pop().unwrap();
+        }
+        action.finish()
     }
 }

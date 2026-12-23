@@ -241,9 +241,9 @@ pub(in crate::session) fn describe(
     };
     if let Some(action) = merge_read(access, write.into(), types, verbose, display)? {
         validate(&[])?;
-        return action.with_definitions(definitions, options.json);
+        return action.plans(definitions).rows(options.json, None);
     }
     let plan = WritePlan::describe_command(access, write, types)?;
     validate(plan.columns())?;
-    Modification::direct(access,&plan,verbose,display)?.with_definitions(definitions,options.json)
+    Modification::direct(access,&plan,verbose,display)?.plans(definitions).rows(options.json, None)
 }

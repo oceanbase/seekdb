@@ -1631,7 +1631,7 @@ impl Session {
         let execution = Summary::start(&run.summary);
         after.finish(statement_access, writer, run.pending)?;
         Summary::executed(&mut run.summary, execution);
-        result.returned = Some(action.analyzed(definitions, options.json, run.summary.as_ref())?);
+        result.returned = Some(action.plans(definitions).rows(options.json, run.summary.as_ref())?);
         Ok((result, notices))
     }
 
@@ -1662,7 +1662,7 @@ impl Session {
             let returned = measure.map(|options| {
                 let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
                 super::explain::mutation::Modification::merge(access, &pair, &[], options.verbose, display, reads)?
-                    .completed(elapsed).analyzed(Vec::new(), options.json, summary.as_ref())
+                    .completed(elapsed).plans(Vec::new()).rows(options.json, summary.as_ref())
             }).transpose()?;
             return Ok(WriteResult { reply: Reply::Command("MERGE", Some(0)), returned, settings: functions.changes() });
         }
@@ -1682,7 +1682,7 @@ impl Session {
             source.attach(&metrics);
             let skipped = metrics.get(read.root()).map(|stats| stats.rows);
             let action = action.read_result(source.finish(), Some((skipped, reads)));
-            result.returned = Some(action.completed(elapsed).analyzed(Vec::new(), options.json, summary.as_ref())?);
+            result.returned = Some(action.completed(elapsed).plans(Vec::new()).rows(options.json, summary.as_ref())?);
             return Ok(result);
         }
         self.run_merge_read(access, control, &bound.plan(resolver)?, parameters)

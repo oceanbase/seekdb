@@ -61,20 +61,41 @@ impl Plan {
     }
 }
 
-// Rules produce an ordered list of independent physical statements.
-fn rewritten(plans: Vec<Plan>, json: bool) -> error::Result<QueryRows> {
-    if json {
-        return json_plan::documents(plans.iter().map(Plan::json));
-    }
-    let mut lines = Vec::new();
-    if plans.is_empty() {
-        lines.push(vec![system_view::text("Query rewrites to nothing")]);
-    }
-    for plan in plans {
-        if !lines.is_empty() {
-            lines.push(vec![system_view::text("")]);
+pub(in crate::session) enum WritePlans {
+    Single(Plan),
+    Rewritten(Vec<Plan>),
+}
+
+impl WritePlans {
+    pub(in crate::session) fn rows(
+        self,
+        json: bool,
+        summary: Option<&Summary>,
+    ) -> error::Result<QueryRows> {
+        // Rules produce an ordered list of independent statements. No individual
+        // statement owns the combined execution time of the entire rewrite.
+        let plans = match self {
+            Self::Single(plan) => {
+                if json && summary.is_none() && plan.inline_input() {
+                    return json_plan::inline(plan.json());
+                }
+                return plan.analyzed(json, None, summary);
+            }
+            Self::Rewritten(plans) => plans,
+        };
+        if json {
+            return json_plan::documents(plans.iter().map(Plan::json));
         }
-        lines.extend(text(plan).1);
+        let mut lines = Vec::new();
+        if plans.is_empty() {
+            lines.push(vec![system_view::text("Query rewrites to nothing")]);
+        }
+        for plan in plans {
+            if !lines.is_empty() {
+                lines.push(vec![system_view::text("")]);
+            }
+            lines.extend(text(plan).1);
+        }
+        Ok((columns(), lines))
     }
-    Ok((columns(), lines))
 }

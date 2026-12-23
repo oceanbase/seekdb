@@ -60,29 +60,61 @@ pub(in crate::session) fn rows(text: &str) -> error::Result<QueryRows> {
 pub(super) fn inline(mut plan: Value) -> error::Result<QueryRows> {
     fn fields(node: &Value, indent: &str) -> String {
         const ORDER: &[&str] = &[
-            "Node Type", "Operation", "Parent Relationship", "Parallel Aware", "Async Capable",
-            "Schema", "Relation Name", "Alias", "Disabled", "Target Tables",
-            "Actual Startup Time", "Actual Total Time", "Actual Rows", "Actual Loops",
-            "Shared Read Blocks", "Output", "Rule Condition", "Rows Matching Rule", "Filter",
-            "Rows Removed by Filter", "Conflict Resolution", "Conflict Arbiter Indexes",
-            "Conflict Filter", "Rows Removed by Conflict Filter", "Tuples Inserted",
+            "Node Type",
+            "Operation",
+            "Parent Relationship",
+            "Parallel Aware",
+            "Async Capable",
+            "Schema",
+            "Relation Name",
+            "Alias",
+            "Disabled",
+            "Target Tables",
+            "Actual Startup Time",
+            "Actual Total Time",
+            "Actual Rows",
+            "Actual Loops",
+            "Shared Read Blocks",
+            "Output",
+            "Rule Condition",
+            "Rows Matching Rule",
+            "Filter",
+            "Rows Removed by Filter",
+            "Conflict Resolution",
+            "Conflict Arbiter Indexes",
+            "Conflict Filter",
+            "Rows Removed by Conflict Filter",
+            "Tuples Inserted",
             "Conflicting Tuples",
         ];
         let mut fields: Vec<_> = node.as_object().expect("plan object").iter().collect();
-        fields.sort_by_key(|(key, _)| ORDER.iter().position(|name| name == key).unwrap_or(ORDER.len()));
-        fields.into_iter().map(|(key, value)| {
-            let text = match value {
-                Value::Array(items) => {
-                    let items = items.iter().map(Value::to_string).collect::<Vec<_>>();
-                    format!("[{}]", items.join(", "))
-                }
-                _ => value.to_string(),
-            };
-            format!(r#"{indent}"{key}": {text}"#)
-        }).collect::<Vec<_>>().join(",\n")
+        fields.sort_by_key(|(key, _)| {
+            ORDER
+                .iter()
+                .position(|name| name == key)
+                .unwrap_or(ORDER.len())
+        });
+        fields
+            .into_iter()
+            .map(|(key, value)| {
+                let text = match value {
+                    Value::Array(items) => {
+                        let items = items.iter().map(Value::to_string).collect::<Vec<_>>();
+                        format!("[{}]", items.join(", "))
+                    }
+                    _ => value.to_string(),
+                };
+                format!(r#"{indent}"{key}": {text}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",\n")
     }
 
-    let inputs = plan.as_object_mut().expect("plan object").remove("Plans").expect("inline input");
+    let inputs = plan
+        .as_object_mut()
+        .expect("plan object")
+        .remove("Plans")
+        .expect("inline input");
     rows(&format!(
         r#"[
   {{
