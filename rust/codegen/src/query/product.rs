@@ -19,7 +19,7 @@ use executor::plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode, PhysicalPlan,
     Projection, ProjectionItem,
 };
-use query::{ColumnRef, Expr, Function, JoinKind, Predicate};
+use query::{ColumnRef, Comparison, Expr, Function, JoinKind, Predicate};
 use sql_types::{postgres::builtins::procedure::*, RowLayout, SqlType};
 use std::collections::BTreeMap;
 
@@ -160,10 +160,31 @@ pub(super) fn build<C: PlanCatalog>(
         slots[pos] = &[0];
         let mut lower = Lowering::join(slots);
         let mut predicates = Vec::new();
+        // A series has one column and no statistics. Like PG's
+        // clauselist_selectivity, pair inequalities on that column rather
+        // than treating the two endpoints as independent predicates.
+        let (mut lower_bound, mut upper_bound) = (false, false);
         for p in spec.filter.iter().filter(|p| local_filter(p) == Some(pos)) {
             predicates.push(lower.predicate(p)?);
-            rows = (rows / 3.0).max(1.0);
+            let Predicate::Compare { operator, left, .. } = p else {
+                return Err(Unsupported.into());
+            };
+            let column_left = matches!(left, Expr::Column(_));
+            match operator.operation() {
+                Some(Comparison::Lt | Comparison::Le) if column_left => upper_bound = true,
+                Some(Comparison::Gt | Comparison::Ge) if !column_left => upper_bound = true,
+                Some(Comparison::Gt | Comparison::Ge | Comparison::Lt | Comparison::Le) => {
+                    lower_bound = true;
+                }
+                _ => rows /= 3.0,
+            }
         }
+        rows *= match (lower_bound, upper_bound) {
+            (true, true) => 0.005,
+            (false, false) => 1.0,
+            _ => 1.0 / 3.0,
+        };
+        rows = rows.max(1.0);
         let Inner::Query(plan) = input(scan, &[], &[], &[], catalog, parameters)?.source else {
             return Err(Unsupported.into());
         };
@@ -196,6 +217,9 @@ pub(super) fn build<C: PlanCatalog>(
         // Replaying a compound inner avoids reopening the join for every
         // match. A singleton prefix can just drive the next function.
         let materialize = order.len() > 1 && estimate > 1.0;
+        // The per-probe path opens the immutable series lazily. Retaining a
+        // reusable inner buffer only pays off for multiple expected probes.
+        let per_probe = estimate <= 1.0;
         estimate *= rows;
         let (outer, inner) = if materialize {
             order.insert(0, next);
@@ -227,7 +251,7 @@ pub(super) fn build<C: PlanCatalog>(
                 predicates: Vec::new(),
                 output: JoinOutput::Matches,
                 left_nulls: None,
-                lateral: false,
+                lateral: per_probe,
                 parent_width: 0,
             },
         };

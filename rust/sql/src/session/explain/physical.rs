@@ -1472,10 +1472,13 @@ fn sort_keys(
     }
     keys.iter()
         .map(|k| {
-            let label = slots
-                .get(k.slot.0)?
-                .as_ref()?
-                .key(&input_layout.column(k.slot.0)?.sql_type)?;
+            let slot = slots.get(k.slot.0)?.as_ref()?;
+            // A cast is a non-variable ORDER BY expression. The group
+            // target below the sort still prints the cast itself.
+            let label = match slot {
+                Label::Coercion(s) => format!("({s})"),
+                _ => slot.key(&input_layout.column(k.slot.0)?.sql_type)?,
+            };
             sort_key(k, label)
         })
         .collect()
@@ -2993,7 +2996,14 @@ impl<'a> Description<'a> {
                         vec![out.id],
                     );
                 } else if computed {
-                    out.id = self.step(Operator::Result, Source::Node(node), vec![out.id]);
+                    // A join can project coerced keys in its own target list.
+                    // A separate Result remains necessary for other expressions.
+                    let join_casts = matches!(self.steps[out.id.0].op, Operator::Join { .. })
+                        && !out.slots.is_empty()
+                        && out.slots.iter().all(|s| matches!(s, Some(Label::Coercion(_))));
+                    if !join_casts {
+                        out.id = self.step(Operator::Result, Source::Node(node), vec![out.id]);
+                    }
                 }
                 if verbose && !out.slots.is_empty() {
                     self.describe_output(out.id, &out.slots);

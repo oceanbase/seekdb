@@ -49,6 +49,7 @@ impl Folded {
 #[derive(Clone)]
 pub(super) enum Label {
     Plain(String),
+    Coercion(String),
     BoundOnly(String),
     ProbeRow(String, usize),
     Partial {
@@ -87,6 +88,7 @@ impl Label {
             | Self::Guarded { expression: s, .. }
             | Self::ProbeRow(s, _)
             | Self::BoundOnly(s)
+            | Self::Coercion(s)
             | Self::Plain(s)
             | Self::Parameter(s)
             | Self::Value(s, _)
@@ -129,6 +131,7 @@ impl Label {
             Self::Partial { output: s, .. }
             | Self::ProbeRow(s, _)
             | Self::BoundOnly(s)
+            | Self::Coercion(s)
             | Self::Plain(s)
             | Self::Parameter(s)
             | Self::Value(s, _)
@@ -376,6 +379,7 @@ pub(super) fn project(
                             {
                                 Label::Literal(label)
                             }
+                            Expr::Convert { .. } | Expr::BinaryCast { .. } => Label::Coercion(label),
                             Expr::FirstNonNull { .. }
                             | Expr::SqlCall { .. }
                             | Expr::SessionCall { .. } => Label::Call(label),
@@ -865,6 +869,8 @@ pub(super) fn term(
                         )
                         .and_then(|v| v.iso_text())
                         .map(|day| date_label(access, day)),
+                        sql_types::Oid::UUID => sql_types::postgres::parse_uuid(value.as_bytes().ok()??)
+                            .map(|id| id.to_string()),
                         sql_types::Oid::JSONPATH => json::postgres::jsonpath::normalize(
                             std::str::from_utf8(value.as_bytes().ok()??).ok()?,
                         )
