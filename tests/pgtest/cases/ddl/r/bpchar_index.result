@@ -1,9 +1,7 @@
 QUERY PLAN
-Result
+Index Scan using padded_a_key on public.padded
   Output: padded.a, padded.b, (padded.a)::bpchar
-  ->  Index Scan using padded_a_key on public.padded
-        Output: a, b
-        Index Cond: ((padded.a)::bpchar = '狼'::bpchar)
+  Index Cond: ((padded.a)::bpchar = '狼'::bpchar)
 b
 wolf
 b

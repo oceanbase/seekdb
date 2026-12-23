@@ -35,6 +35,18 @@ fn constant(expr: &PhysicalExpr, generic: bool) -> bool {
     }
 }
 
+impl PhysicalExpr {
+    /// A closed immutable call can be evaluated without a row or a session.
+    /// Keep errors in the original expression so a dead arm stays unevaluated.
+    pub fn plan_literal(&self) -> Option<ScalarValue> {
+        if constant(self, true) || input_cast(self, true) {
+            self.evaluate(&[]).ok()
+        } else {
+            None
+        }
+    }
+}
+
 fn input_cast(expr: &PhysicalExpr, generic: bool) -> bool {
     let Kind::Convert { input } = expr.kind() else { return false };
     let result = expr.result_type();

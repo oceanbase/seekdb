@@ -102,6 +102,53 @@ fn simple_case_infers_one_selector_type_across_multiple_when_arms() {
 }
 
 #[test]
+fn case_binds_when_before_then_and_validates_unknown_comparison_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let description = session
+        .describe_prepared(b"SELECT CASE 1 WHEN $1 THEN $1::text ELSE 'other' END", &[])
+        .unwrap().unwrap();
+    assert_eq!(description.parameters, [Some(Oid::INT4.sql_type())]);
+    for sql in [
+        "SELECT CASE 1 WHEN 'bad' THEN 0 WHEN false THEN 1 END",
+        "SELECT NULLIF('invalid', 1)",
+        "SELECT NULLIF(true, '3')",
+    ] {
+        let error = session.describe_prepared(sql.as_bytes(), &[]).err().unwrap();
+        assert_eq!(crate::into_diagnostic(error).unwrap().state,
+            sql_error::SqlState::INVALID_TEXT_REPRESENTATION, "{sql}");
+    }
+}
+
+#[test]
+fn case_planning_keeps_bound_conditions_local_to_each_execution() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let sql = b"SELECT CASE WHEN $1 THEN 7 ELSE 1/0 END";
+    let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
+    for condition in [true, false, true] {
+        let mut rows = Vec::new();
+        let parameters = [ScalarValue::boolean(condition)];
+        let result = session.query(sql, Some((&prepared, &parameters)), false, |_, batch, _| {
+            rows.extend(batch);
+            Ok(())
+        });
+        if condition {
+            result.unwrap();
+            assert_eq!(rows, [vec![ScalarValue::integer(7)]]);
+        } else {
+            let error = result.err().unwrap();
+            assert_eq!(crate::into_diagnostic(error).unwrap().state,
+                sql_error::SqlState::DIVISION_BY_ZERO);
+        }
+    }
+}
+
+#[test]
 fn simple_case_resolves_cross_type_equality_per_when_arm() {
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
@@ -135,4 +182,43 @@ fn simple_case_resolves_cross_type_equality_per_when_arm() {
         query(&mut session, sql).unwrap(),
         [vec![ScalarValue::integer(2)]]
     );
+}
+
+#[test]
+fn conditional_planning_checks_reachable_constants_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE inputs(k int PRIMARY KEY, i int)").unwrap();
+    query(&mut session, "INSERT INTO inputs VALUES (1, 1)").unwrap();
+    assert_eq!(
+        query(&mut session, "SELECT COALESCE(NULL, k, 1/0) FROM inputs").unwrap(),
+        [vec![ScalarValue::integer(1)]]
+    );
+    for sql in [
+        "SELECT COALESCE(i, 1/0) FROM inputs",
+        "SELECT i > 100 AND 1/0 = 1 FROM inputs",
+        "SELECT i IN (i, 1/0) FROM inputs",
+    ] {
+        let error = query(&mut session, sql).unwrap_err();
+        assert_eq!(crate::into_diagnostic(error).unwrap().state,
+            sql_error::SqlState::DIVISION_BY_ZERO, "{sql}");
+    }
+    let sql = b"SELECT COALESCE($1::int, 1/0) FROM inputs";
+    let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
+    for value in [ScalarValue::integer(4), ScalarValue::NULL, ScalarValue::integer(7)] {
+        let mut rows = Vec::new();
+        let result = session.query(sql, Some((&prepared, std::slice::from_ref(&value))), false, |_, batch, _| {
+            rows.extend(batch);
+            Ok(())
+        });
+        if value.is_null() {
+            let error = result.err().unwrap();
+            assert_eq!(crate::into_diagnostic(error).unwrap().state, sql_error::SqlState::DIVISION_BY_ZERO);
+        } else {
+            result.unwrap();
+            assert_eq!(rows, [vec![value]]);
+        }
+    }
 }

@@ -2992,7 +2992,10 @@ impl<'a> Description<'a> {
                         Source::Node(node),
                         vec![out.id],
                     );
-                } else if computed {
+                } else if computed
+                    && !(matches!(self.steps[out.id.0].op, Operator::Scan { .. })
+                        && expressions::scan_relabels(expressions))
+                {
                     out.id = self.step(Operator::Result, Source::Node(node), vec![out.id]);
                 }
                 if verbose && !out.slots.is_empty() {

@@ -303,6 +303,41 @@ fn projected_integer(expr: &PhysicalExpr) -> Option<String> {
     )
 }
 
+fn length_coercion(expr: &PhysicalExpr) -> Option<&PhysicalExpr> {
+    let Expr::Call { function, arguments, .. } = expr.kind() else { return None };
+    let [input, modifier, ..] = arguments.as_ref() else { return None };
+    let ty = expr.result_type();
+    let Expr::Constant(value) = modifier.kind() else { return None };
+    if ty.typmod() < 0 || value.as_i64().ok()?? != i64::from(ty.typmod()) {
+        return None;
+    }
+    sql_types::postgres::builtins::CASTS.iter().any(|c| {
+        c.source == input.result_type().oid() && c.target == ty.oid() && c.function == function.oid()
+    }).then_some(input)
+}
+
+// Display direct column relabels and length coercions on the scan target
+// list. Retain a separate Result for general expressions and subqueries.
+pub(super) fn scan_relabels(projection: &Projection) -> bool {
+    let Projection::Expressions { items, .. } = projection else { return false };
+    items.iter().all(|item| match item {
+        ProjectionItem::Forward(_) => true,
+        ProjectionItem::Constant(_) => false,
+        ProjectionItem::Compute { expr, .. } => {
+            let input = match expr.kind() {
+                Expr::Convert { input } | Expr::BinaryCast { input } => input.as_ref(),
+                _ => match length_coercion(expr) {
+                    Some(input) => input,
+                    None => return false,
+                },
+            };
+            matches!(input.kind(), Expr::Input(_))
+                && input.result_type().oid() == expr.result_type().oid()
+                && input.result_type().typmod() != expr.result_type().typmod()
+        }
+    })
+}
+
 pub(super) fn terminal_projection(
     projection: &Projection,
     mut input: Slots,
@@ -592,6 +627,23 @@ fn quoted(value: &values::ScalarValue) -> Option<String> {
         "'{}'",
         std::str::from_utf8(bytes).ok()?.replace('\'', "''")
     ))
+}
+
+// A homogeneous constant IN list has the same typed array representation
+// as the RHS of a scalar-array comparison. Preserve NULL and array escaping.
+fn membership_array(access: &Access<'_>, members: &[Arc<PhysicalExpr>]) -> Option<String> {
+    let ty = members.first()?.result_type().oid();
+    if members.len() < 2 || ty.is_true_array() || members.iter().any(|v| v.result_type().oid() != ty) {
+        return None;
+    }
+    let array = ty.array_type()?;
+    let elements = members.iter().map(|expr| {
+        let value = expr.plan_literal()?;
+        if value.is_null() { Some(None) } else { Some(Some(scalar::type_output(&value, ty).ok()?)) }
+    }).collect::<Option<Vec<_>>>()?;
+    let value = scalar::collect_array(elements, ty).ok()?;
+    let name = access.resolver().ok()?.format_type(array, None).ok()?;
+    Some(format!("{}::{name}", quoted(&value)?))
 }
 
 fn json_operand(expr: &PhysicalExpr) -> Option<&PhysicalExpr> {
@@ -1170,6 +1222,10 @@ pub(super) fn term(
             all,
             ..
         } => {
+            if let Some(array) = membership_array(access, members) {
+                let op = if *all { "<> ALL" } else { "= ANY" };
+                return Some(format!("({} {op} ({array}))", child(input)?));
+            }
             let op = if *all { "NOT IN" } else { "IN" };
             let members = members
                 .iter()
@@ -1264,20 +1320,22 @@ pub(super) fn term(
                     _ => None,
                 };
             }
+            let ty = expr.result_type();
+            if let Some(value) = length_coercion(expr) {
+                let target = access.resolver().ok()?.format_type(ty.oid(), Some(ty.typmod())).ok()?;
+                return Some(format!("({})::{target}", child(value)?));
+            }
             if let [value] = arguments.as_ref() {
-                let target = expr.result_type().oid();
-                if value.result_type().is_signed_integer()
-                    && sql_types::postgres::routines::builtin_cast_function(
-                        value.result_type().oid(),
-                        target,
-                    ) == Some(function.oid())
-                {
-                    if let Expr::Constant(v) = value.kind() {
-                        return Some(format!(
-                            "'{}'::{}",
-                            v.as_i64().ok()??,
-                            target.display_name()
-                        ));
+                let target = ty.oid();
+                if sql_types::postgres::routines::builtin_cast_function(
+                    value.result_type().oid(), target,
+                ) == Some(function.oid()) {
+                    if let Some(literal) = expr.plan_literal() {
+                        let label = constant(access, &literal, ty)?;
+                        return Some(match label {
+                            Label::Integer(n) => format!("'{n}'::{}", target.display_name()),
+                            other => other.text()?.to_owned(),
+                        });
                     }
                     return Some(format!("({})::{}", child(value)?, target.display_name()));
                 }

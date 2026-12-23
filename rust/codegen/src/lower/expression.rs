@@ -236,6 +236,16 @@ impl<'a> Lowering<'a> {
     fn call(&mut self, function: Arc<FunctionInfo>, volatility: sql_types::postgres::routines::Volatility, arguments: Box<[Arc<PhysicalExpr>]>) -> PhysicalExprKind {
         let site = self.next_site;
         self.next_site += 1;
+        // Reduce immutable operands before constructing the enclosing operator.
+        // This also makes the same literal available to EXPLAIN and execution.
+        let mut arguments = arguments;
+        for arg in &mut arguments {
+            if matches!(arg.kind(), PhysicalExprKind::Call { .. }) {
+                if let Some(value) = arg.plan_literal() {
+                    *arg = PhysicalExpr::constant(value, arg.result_type().clone());
+                }
+            }
+        }
         PhysicalExprKind::Call { function, arguments, site, volatility }
     }
 

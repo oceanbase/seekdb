@@ -150,7 +150,7 @@ Sort
   Sort Key: draws.k
   ->  Sample Scan
         Output: draws.k
-        Sampling: bernoulli ('100'::real) REPEATABLE (float8('42.5'::numeric))
+        Sampling: bernoulli ('100'::real) REPEATABLE ('42.5'::double precision)
         Filter: (draws.k > 1)
         ->  Seq Scan on pg_temp.draws
               Output: k, rate
@@ -161,13 +161,13 @@ Sort (actual rows=2.00 loops=1)
   Sort Method: heapsort  Memory: 1kB
   ->  Sample Scan (actual rows=2.00 loops=1)
         Output: draws.k
-        Sampling: bernoulli ('100'::real) REPEATABLE (float8('42.5'::numeric))
+        Sampling: bernoulli ('100'::real) REPEATABLE ('42.5'::double precision)
         Filter: (draws.k > 1)
         Rows Removed by Filter: 1
         ->  Seq Scan on pg_temp.draws (actual rows=3.00 loops=1)
               Output: k, rate
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["draws.k"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Filter":"(draws.k > 1)","Node Type":"Sample Scan","Output":["draws.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"draws","Node Type":"Seq Scan","Output":["k","rate"],"Parent Relationship":"Outer","Relation Name":"draws","Schema":"pg_temp"}],"Repeatable Seed":"float8('42.5'::numeric)","Rows Removed by Filter":1.0,"Sampling Method":"bernoulli","Sampling Parameters":["'100'::real"]}],"Sort Key":["draws.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Sort","Output":["draws.k"],"Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Filter":"(draws.k > 1)","Node Type":"Sample Scan","Output":["draws.k"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Alias":"draws","Node Type":"Seq Scan","Output":["k","rate"],"Parent Relationship":"Outer","Relation Name":"draws","Schema":"pg_temp"}],"Repeatable Seed":"'42.5'::double precision","Rows Removed by Filter":1.0,"Sampling Method":"bernoulli","Sampling Parameters":["'100'::real"]}],"Sort Key":["draws.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":1}}]
 count
 3
 QUERY PLAN
