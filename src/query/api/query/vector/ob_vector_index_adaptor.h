@@ -442,8 +442,10 @@ struct ObVectorIndexMemData
 public:
   TO_STRING_KV(K(rb_flag_), K_(is_init), K_(scn), K_(ref_cnt), K(vid_bound_.max_vid_), K(vid_bound_.min_vid_), KP_(index), KPC_(bitmap), KP_(mem_ctx));
   void free_resource(ObIAllocator *allocator_);
-  bool is_inited() const { return is_init_; }
-  void set_inited() { is_init_ = true; }
+  // Readers can bypass mem_data_rwlock_ once initialization (including
+  // installation of a restored graph and its bitmap) has been published.
+  bool is_inited() const { return ATOMIC_LOAD(&is_init_); }
+  void set_inited() { ATOMIC_STORE(&is_init_, true); }
   void set_vid_bound(ObVidBound other) {
     vid_bound_.max_vid_ = vid_bound_.max_vid_ > other.max_vid_ ? vid_bound_.max_vid_ : other.max_vid_;
     vid_bound_.min_vid_ = vid_bound_.min_vid_ < other.min_vid_ ? vid_bound_.min_vid_ : other.min_vid_;

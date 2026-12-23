@@ -1335,9 +1335,15 @@ int get_serialize_size(VectorIndexPtr index_handler, int64_t &size)
   } else if (index->GetNumElements() > 0) {
     // Only nonempty HNSW with use_old_serial_format maps GetMemoryUsage to
     // calcSerializeSize. The caller still checks the actual stream length.
-    size = index->GetMemoryUsage();
-    if (size <= 0) {
-      ret = OB_SERIALIZE_ERROR;
+    try {
+      size = index->GetMemoryUsage();
+      if (size <= 0) {
+        ret = OB_SERIALIZE_ERROR;
+      }
+    } catch (const std::bad_alloc &) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } catch (...) {
+      ret = OB_ERR_VSAG_RETURN_ERROR;
     }
   }
   return ret;

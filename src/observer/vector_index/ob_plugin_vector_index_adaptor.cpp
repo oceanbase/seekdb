@@ -388,7 +388,7 @@ void free_memdata_resource(ObVectorIndexRecordType type,
     memdata->index_ = nullptr;
   }
   free_hnswsq_array_data(memdata, allocator);
-  memdata->is_init_ = false;
+  ATOMIC_STORE(&memdata->is_init_, false);
 }
 
 void free_hnswsq_array_data(ObVectorIndexMemData *&memdata, ObIAllocator *allocator)
@@ -2027,7 +2027,7 @@ int ObPluginVectorIndexAdaptor::inherit_index_id_watermarks_from(ObPluginVectorI
       }
       // A private replacement may have a different set of Delta nodes. The
       // first read must verify durable rows committed during the switch.
-      if (!config::_enable_vector_delta_checkpoint() && old_last_read_scn.is_valid()
+      if (!DeltaCheckpoint::enabled_for(*this) && old_last_read_scn.is_valid()
           && old_last_read_scn > incr_data_->last_read_scn_) {
         incr_data_->last_read_scn_.atomic_set(old_last_read_scn);
       }
@@ -3084,11 +3084,13 @@ bool ObPluginVectorIndexAdaptor::check_if_complete_delta(roaring::api::roaring64
   if (gene_vid_cnt == 0 && count > 0) {
     res = true;
   } else if (is_mem_data_init_atomic(VIRT_INC)) {
-    roaring::api::roaring64_bitmap_t *delta_bitmap = ATOMIC_LOAD(&(incr_data_->bitmap_->insert_bitmap_));
+    TCRLockGuard members_guard(incr_data_->bitmap_rwlock_);
+    auto *delta_bitmap = incr_data_->bitmap_->insert_bitmap_;
     if (!roaring64_bitmap_is_subset(gene_bitmap, delta_bitmap)) {
       res = true;
     } else if (count > 0 && is_mem_data_init_atomic(VIRT_BITMAP)) { // andnot_bitmap is null, if count = 0, do nothing
-      roaring::api::roaring64_bitmap_t *index_bitmap = ATOMIC_LOAD(&(vbitmap_data_->bitmap_->insert_bitmap_));
+      TCRLockGuard index_guard(vbitmap_data_->bitmap_rwlock_);
+      auto *index_bitmap = vbitmap_data_->bitmap_->insert_bitmap_;
       if (!roaring64_bitmap_is_subset(index_bitmap, delta_bitmap)) {
         res = true;
       }

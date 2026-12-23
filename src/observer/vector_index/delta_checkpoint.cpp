@@ -410,8 +410,7 @@ int DeltaCheckpoint::catch_up(ObPluginVectorIndexAdaptor &previous,
                               ObPluginVectorIndexAdaptor &replacement, SCN base_scn)
 {
   int ret = OB_SUCCESS;
-  if (!config::_enable_vector_delta_checkpoint() || !supports_delta_checkpoint(replacement)
-      || !replacement.is_complete()) {
+  if (!enabled_for(replacement) || !replacement.is_complete()) {
     return ret;
   }
   const auto &param = *static_cast<ObVectorIndexParam *>(replacement.get_algo_data());
@@ -500,11 +499,16 @@ void DeltaCheckpoint::run(ObPluginVectorIndexMgr &manager)
   }
 }
 
+bool DeltaCheckpoint::enabled_for(ObPluginVectorIndexAdaptor &adapter)
+{
+  return config::_enable_vector_delta_checkpoint() && supports_delta_checkpoint(adapter);
+}
+
 bool DeltaCheckpoint::needs_replay(ObPluginVectorIndexAdaptor &adapter)
 {
   auto *data = adapter.get_incr_data();
   return data != nullptr && !data->is_inited() && !ATOMIC_LOAD(&data->checkpoint_probed_)
-      && config::_enable_vector_delta_checkpoint() && supports_delta_checkpoint(adapter);
+      && enabled_for(adapter);
 }
 
 bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
@@ -559,7 +563,9 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
     } else if (OB_FAIL(decode_graph(*candidate.incr_data_, key, read_scn, blob, nodes))) {
     } else if (OB_FAIL(fill_missing_vectors(candidate, read_scn, *view.get_bitmaps(), missing_count))) {
     } else if (OB_FAIL(candidate.get_inc_index_row_cnt(final_nodes))) {
-    } else if (final_nodes < nodes || final_nodes - nodes > missing_count) {
+    } else if (final_nodes - nodes != missing_count) {
+      // A row might have been NULL or unavailable at this read version.
+      // Do not claim coverage when not all expected nodes were added.
       ret = OB_INVALID_DATA;
     } else {
       // Never replace an initialized handler. A concurrent insert may have
@@ -575,8 +581,8 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
       std::swap(data.bitmap_, source.bitmap_);
       std::swap(data.index_, source.index_);
       data.vid_bound_ = source.vid_bound_;
-      data.checkpoint_changes_ = source.checkpoint_changes_;
-      data.checkpoint_dirty_since_ = source.checkpoint_dirty_since_;
+      ATOMIC_STORE(&data.checkpoint_changes_, source.checkpoint_changes_);
+      ATOMIC_STORE(&data.checkpoint_dirty_since_, source.checkpoint_dirty_since_);
       // Do not install saved SCNs or visibility bitmaps. This query owns the
       // authoritative read view, including deletes and rolled-back writes.
       ATOMIC_STORE(&data.can_skip_, NOT_SKIP);

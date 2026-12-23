@@ -28,7 +28,10 @@ public:
   static int catch_up(ObPluginVectorIndexAdaptor &previous,
                       ObPluginVectorIndexAdaptor &replacement, SCN base_scn);
   static void run(ObPluginVectorIndexMgr &manager);
+  static bool enabled_for(ObPluginVectorIndexAdaptor &adapter);
   static bool needs_replay(ObPluginVectorIndexAdaptor &adapter);
+  // True when this read can skip ordinary Delta construction, either
+  // because it was restored or because the Base refresh will replace it.
   static bool try_restore(ObPluginVectorIndexAdaptor &adapter,
                           ObVectorQueryAdaptorResultContext &view, SCN read_scn);
 private:
