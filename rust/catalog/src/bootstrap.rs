@@ -407,11 +407,11 @@ trait Seed: Copy {
             })?;
         }
         for (oid, name, trusted, handler) in [
-            (Oid(12), "internal", false, 0),
-            (Oid(13), "c", false, 0),
-            (Proc::WASM, "wasm", false, 0),
-            (Proc::SQL, "sql", true, 0),
-            (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
+            (INTERNAL_LANGUAGE, "internal", false, 0),
+            (C_LANGUAGE, "c", false, 0),
+            (WASM_LANGUAGE, "wasm", false, 0),
+            (SQL_LANGUAGE, "sql", true, 0),
+            (PLPGSQL_LANGUAGE, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
         ] {
             self.accept(&Language {
                 oid, lanname: name.into(), lanowner: Oid(10), lanispl: (handler != 0).into(),
@@ -603,7 +603,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         oid: p.oid,
         proname: p.name.into(),
         proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
-        prolang: Oid(12),
+        prolang: INTERNAL_LANGUAGE,
         prosrc: p.name.into(), probin: None,
         proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
         _body: Vec::new(),
@@ -621,20 +621,20 @@ fn procedure(p: &ProcedureSignature) -> Proc {
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
     PROCEDURES.iter().copied().map(procedure).chain([
-        (3, "heap_tableam_handler", "2281", 269, 12),
-        (330, "bthandler", "2281", 325, 12),
-        (331, "hashhandler", "2281", 325, 12),
-        (Proc::PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, 13),
-        (3717, "prsd_start", "2281 23", 2281, 12),
-        (3718, "prsd_nexttoken", "2281 2281 2281", 2281, 12),
-        (3719, "prsd_end", "2281", 2278, 12),
-        (3721, "prsd_lextype", "2281", 2281, 12),
-        (3725, "dsimple_init", "2281", 2281, 12),
-        (3726, "dsimple_lexize", "2281 2281 2281 2281", 2281, 12),
-        (4374, "iso8859_1_to_utf8", "23 23 2275 2281 23 16", 23, 13),
+        (3, "heap_tableam_handler", "2281", 269, INTERNAL_LANGUAGE),
+        (330, "bthandler", "2281", 325, INTERNAL_LANGUAGE),
+        (331, "hashhandler", "2281", 325, INTERNAL_LANGUAGE),
+        (Proc::PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, C_LANGUAGE),
+        (3717, "prsd_start", "2281 23", 2281, INTERNAL_LANGUAGE),
+        (3718, "prsd_nexttoken", "2281 2281 2281", 2281, INTERNAL_LANGUAGE),
+        (3719, "prsd_end", "2281", 2278, INTERNAL_LANGUAGE),
+        (3721, "prsd_lextype", "2281", 2281, INTERNAL_LANGUAGE),
+        (3725, "dsimple_init", "2281", 2281, INTERNAL_LANGUAGE),
+        (3726, "dsimple_lexize", "2281 2281 2281 2281", 2281, INTERNAL_LANGUAGE),
+        (4374, "iso8859_1_to_utf8", "23 23 2275 2281 23 16", 23, C_LANGUAGE),
     ].into_iter().map(|(id, name, args, result, language)| Proc {
         proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
-        oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(), probin: None,
+        oid: Oid(id), proname: name.into(), prolang: language, prosrc: name.into(), probin: None,
         proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
         proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,

@@ -507,6 +507,16 @@ pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
     bytes
 }
 
+// Reserved pg_language OIDs referenced by pg_proc.prolang. Allocate new built-in
+// languages here using an unused pg_language OID below Oid::FIRST_USER.
+pub(crate) const INTERNAL_LANGUAGE: Oid = Oid(12);
+pub(crate) const C_LANGUAGE: Oid = Oid(13);
+pub(crate) const SQL_LANGUAGE: Oid = Oid(14);
+pub(crate) const PLPGSQL_LANGUAGE: Oid = Oid(14534);
+// 15991 was manually reserved for the local Wasm runtime from the unused
+// built-in IDs. Each Wasm function receives its own pg_proc.oid.
+pub(crate) const WASM_LANGUAGE: Oid = Oid(15991);
+
 relations! {
     table Database pg_database 1262 true {
         oid: OID, datname: NAME, datdba: OID, datallowconn: BOOL, dattablespace: OID,

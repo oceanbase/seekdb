@@ -95,7 +95,7 @@ impl Resolver<'_, '_> {
             || row.pronargdefaults != 0
             || row.proargdefaults.is_some()
             || row.prosqlbody.is_some()
-            || row.prolang != Oid(12)
+            || row.prolang != INTERNAL_LANGUAGE
             || row.proretset != i64::from(routine(row.oid).is_some_and(Routine::returns_set))
             || row.pronamespace != PG_CATALOG
         {

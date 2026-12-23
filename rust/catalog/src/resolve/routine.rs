@@ -30,17 +30,14 @@ impl Proc {
         identifier::quote(self.proname.clone())
     }
 
-    pub(crate) const WASM: Oid = Oid(15991);
-    pub(crate) const SQL: Oid = Oid(14);
-    pub(crate) const PLPGSQL: Oid = Oid(14534);
     pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
 
     pub(crate) fn user_defined(&self) -> bool {
-        matches!(self.prolang, Self::SQL | Self::PLPGSQL | Self::WASM)
+        matches!(self.prolang, SQL_LANGUAGE | PLPGSQL_LANGUAGE | WASM_LANGUAGE)
     }
 
     pub(crate) fn trigger_source(&self) -> Result<&str> {
-        if self.prolang != Self::PLPGSQL || self.prorettype != Oid::TRIGGER
+        if self.prolang != PLPGSQL_LANGUAGE || self.prorettype != Oid::TRIGGER
             || self.pronargdefaults != 0 || self.proargdefaults.is_some() || self.prosqlbody.is_some()
             || self.pronargs != 0 || !self.proargtypes.is_empty() || self.proretset != 0 {
             return Err(Error::WrongObjectType);
@@ -71,7 +68,7 @@ impl Resolver<'_, '_> {
     pub fn wasm_function(self, oid: Oid) -> Result<(String, String, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
-        if proc.prolang != Proc::WASM { return Err(Error::WrongObjectType); }
+        if proc.prolang != WASM_LANGUAGE { return Err(Error::WrongObjectType); }
         let def = self.load_function(proc.clone())?;
         Ok((proc.probin.ok_or(Error::InvalidCatalog)?, proc.prosrc, def))
     }
@@ -134,7 +131,7 @@ impl Resolver<'_, '_> {
     /// ALTER has determined which uses require a stable record layout.
     pub(crate) fn function_program(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
         if !p.user_defined() || p.prokind != ProcedureKind::Function || p.prosrc.is_empty() != p.prosqlbody.is_some()
-            || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
+            || (p.prosqlbody.is_some() && (p.prolang != SQL_LANGUAGE || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
         }
         p.argument_names()?;
@@ -155,7 +152,7 @@ impl Resolver<'_, '_> {
         }
         let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
         let (query::codec::RoutineBody { result: body, notices, atomic }, refs) = if bytes.is_empty()
-            && p.prolang == Proc::SQL && p.prosqlbody.is_none() && p.proretset == 0
+            && p.prolang == SQL_LANGUAGE && p.prosqlbody.is_none() && p.proretset == 0
         {
             (query::codec::RoutineBody {
                 result: query::FunctionBody::SqlSource(p.prorettype), notices: vec![], atomic: false,
@@ -167,9 +164,9 @@ impl Resolver<'_, '_> {
             })?
         };
         if (matches!(&body, query::FunctionBody::Block { .. } if
-                p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty()))
-            || matches!(body, query::FunctionBody::Wasm { .. }) != (p.prolang == Proc::WASM)
-            || p.probin.is_some() != (p.prolang == Proc::WASM)
+                p.prolang != PLPGSQL_LANGUAGE || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty()))
+            || matches!(body, query::FunctionBody::Wasm { .. }) != (p.prolang == WASM_LANGUAGE)
+            || p.probin.is_some() != (p.prolang == WASM_LANGUAGE)
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {
@@ -182,7 +179,7 @@ impl Resolver<'_, '_> {
             }
         }
         Ok((Arc::new(SqlFunction {
-            plpgsql: p.prolang == Proc::PLPGSQL,
+            plpgsql: p.prolang == PLPGSQL_LANGUAGE,
             parallel: match p.proparallel.as_str() {
                 "s" => query::ParallelSafety::Safe,
                 "r" => query::ParallelSafety::Restricted,

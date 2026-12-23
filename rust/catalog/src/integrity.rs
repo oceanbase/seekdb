@@ -592,7 +592,7 @@ impl Reader<'_> {
                 && (4..=63).contains(&t.tgtype) && t.tgtype & 33 != 33
                 && t.tgnargs == t.tgargs.iter().filter(|&&b| b == 0).count() as i64
                 && (t.tgargs.is_empty() || t.tgargs.last() == Some(&0)))?;
-            ensure(self.require::<Proc>(t.tgfoid)?.prolang == Proc::PLPGSQL)?;
+            ensure(self.require::<Proc>(t.tgfoid)?.prolang == PLPGSQL_LANGUAGE)?;
             let kind = if t.tgparentid == Oid::INVALID {
                 DependencyKind::Auto
             } else {

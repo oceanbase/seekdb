@@ -3,3 +3,4 @@ SELECT oid,proname,pronargs,proargtypes,provariadic,prorettype,provolatile,prois
 SELECT oid,pg_get_function_arguments(oid) AS args FROM pg_proc WHERE oid IN (3059,3167,3539,3540) ORDER BY oid;
 SELECT oid,castsource,casttarget,castcontext,castmethod FROM pg_cast WHERE (castsource IN (2202,2204) AND casttarget IN (23,24,26)) OR (casttarget IN (2202,2204) AND castsource IN (23,24,26)) ORDER BY oid;
 SELECT p.proname,p.proisstrict,p.provolatile FROM pg_language l JOIN pg_proc p ON p.oid=l.lanplcallfoid WHERE l.lanname='plpgsql';
+SELECT oid,lanname FROM pg_language ORDER BY oid;

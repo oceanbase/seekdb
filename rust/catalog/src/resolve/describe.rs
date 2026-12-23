@@ -188,7 +188,7 @@ impl Resolver<'_, '_> {
             Volatility::Volatile => "",
         };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
-        let body = if p.prolang == Proc::WASM {
+        let body = if p.prolang == WASM_LANGUAGE {
             let module = p.probin.as_deref().ok_or(Error::InvalidCatalog)?;
             format!("AS '{}', '{}'", module.replace('\'', "''"), p.prosrc.replace('\'', "''"))
         } else if p.prosqlbody.is_some() {

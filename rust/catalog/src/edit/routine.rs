@@ -135,7 +135,7 @@ impl CatalogEdit<'_> {
             proname: name.table.into(),
             pronamespace: ns.oid,
             proowner: self.actor, proparallel: def.parallel.into(), prosecdef: 0, proleakproof: def.leakproof.into(), proacl: None,
-            prolang: if wasm { Proc::WASM } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
+            prolang: if wasm { WASM_LANGUAGE } else if def.plpgsql { PLPGSQL_LANGUAGE } else { SQL_LANGUAGE },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
             provariadic: def.variadic,
@@ -231,7 +231,7 @@ impl CatalogEdit<'_> {
         if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
             return Err(Error::NotOwner("function", old.proname));
         }
-        if old.prolang == Proc::WASM && !strict {
+        if old.prolang == WASM_LANGUAGE && !strict {
             return Err(Error::UnsupportedConstraint);
         }
         if old.proisstrict == i64::from(strict) {
